@@ -21,7 +21,10 @@ meter { width: 100%; height: 5px; accent-color: var(--vscode-progressBar-backgro
 .row:last-child { border-bottom: 0; }
 .row strong { display: block; font-weight: 500; }
 .summary { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: flex-start; }
-.summary strong { display: block; font-size: 24px; font-weight: 500; }
+/* 교시: "최소한의 깔끔하고 우아하고 정렬된 디자인으로 구현한다." */
+[data-kind="resources"] h2 { margin-bottom: 4px; }
+.summary > div { display: flex; align-items: baseline; gap: 8px; }
+.summary strong { font-size: 20px; font-weight: 500; }
 .empty { display: grid; justify-items: center; align-content: center; gap: 16px; min-height: 220px; text-align: center; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fit,minmax(230px,1fr)); gap: 12px; }
 .gallery button { text-align: left; min-height: 100px; background: var(--vscode-sideBar-background); color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); }

@@ -1,3 +1,4 @@
+// 교시: "영어 사용을 원칙으로 한다."
 // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
 // One worker owns one module and its complete guest memory.
 const WORD=4, LAYOUT_BYTES=6*WORD, OUTPUT_BYTES=65536*9/8+64, READY=1, OK=2;
@@ -6,7 +7,7 @@ const PREFIX='wasm-direct::guest::files::';
 const align=(value,alignment)=>Math.ceil(value/alignment)*alignment;
 const module=WebAssembly.instantiateStreaming(fetch(new URL('./file-work.wasm',import.meta.url)),{env:{
   'wasm-direct::runtime::current::id':()=>1,
-  'wasm-direct::runtime::abort':()=>{throw Error('파일 작업이 종료되었습니다.');},
+  'wasm-direct::runtime::abort':()=>{throw Error('The file action ended.');},
   'wasm-direct::runtime::wake':()=>{},
   'wasm-direct::runtime::current::wake':()=>{}
 }}).then(({instance})=>{
@@ -40,7 +41,7 @@ self.addEventListener('message',async event=>{
     // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
     // A stream dictionary can grow guest memory during this call.
     const ready=exports[prefix+'start'](state),completed=new DataView(exports.memory.buffer);
-    if(ready!==READY || completed.getUint8(result)!==OK)throw Error('파일 작업 결과를 읽지 못했습니다.');
+    if(ready!==READY || completed.getUint8(result)!==OK)throw Error('The file action result is unreadable.');
     const length=completed.getUint32(result+WORD,true),answer=new Uint8Array(exports.memory.buffer,output,length).slice();
     self.postMessage({bytes:answer.buffer},[answer.buffer]);
   } catch(error) {self.postMessage({error:error.message});}

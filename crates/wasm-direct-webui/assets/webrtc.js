@@ -1,3 +1,4 @@
+// 교시: "영어 사용을 원칙으로 한다."
 // GStreamer offer/answer messages use the authenticated desktop connection.
 // ICE selects the media path; the browser verifies the peer's DTLS fingerprint.
 export class DesktopPeer {
@@ -8,17 +9,17 @@ export class DesktopPeer {
     peer.ontrack=event=>{this.track(event).catch(error=>{if(!this.closed)this.fail(error);});};
     peer.ondatachannel=({channel})=>{
       if(this.closed||channel.label!=='controller-input-v1'){channel.close();return;}
-      if(this.input||!channel.ordered||channel.maxRetransmits!==null||channel.maxPacketLifeTime!==null){channel.close();this.fail(Error('기기의 입력 연결을 확인할 수 없습니다.'));return;}
+      if(this.input||!channel.ordered||channel.maxRetransmits!==null||channel.maxPacketLifeTime!==null){channel.close();this.fail(Error('The device input connection is invalid.'));return;}
       this.input=channel;
       channel.onopen=()=>{if(!this.closed){this.inputReady=true;this.onInputReady();}};
-      channel.onmessage=event=>{if(this.closed)return;try{if(typeof event.data!=='string'||event.data.length>65536)throw Error('기기의 입력 응답을 확인할 수 없습니다.');this.control(JSON.parse(event.data));}catch(error){this.fail(error);}};
+      channel.onmessage=event=>{if(this.closed)return;try{if(typeof event.data!=='string'||event.data.length>65536)throw Error('The device input response is invalid.');this.control(JSON.parse(event.data));}catch(error){this.fail(error);}};
       channel.onclosing=channel.onclose=()=>{this.inputReady=false;if(!this.closed)this.fail(Error('desktop-input-channel-closed'));};
-      channel.onerror=()=>{if(!this.closed)this.fail(Error('기기와의 입력 연결을 확인해 주세요.'));};
+      channel.onerror=()=>{if(!this.closed)this.fail(Error('Check the device input connection.'));};
     };
     peer.onconnectionstatechange=()=>{
       clearTimeout(this.reconnect);
-      if(peer.connectionState==='failed')this.fail(Error('기기와 직접 연결하지 못했습니다. 네트워크 연결을 확인해 주세요.'));
-      else if(peer.connectionState==='disconnected')this.reconnect=setTimeout(()=>{if(!this.closed)this.fail(Error('기기와의 직접 연결이 끊어졌습니다.'));},5000);
+      if(peer.connectionState==='failed')this.fail(Error('The direct device connection failed. Check the network connection.'));
+      else if(peer.connectionState==='disconnected')this.reconnect=setTimeout(()=>{if(!this.closed)this.fail(Error('The direct device connection dropped.'));},5000);
     };
   }
   sendInput(value) {
@@ -32,7 +33,7 @@ export class DesktopPeer {
     this.queue=this.queue.then(async()=>{
       if(this.closed)return;
       if(message.sdp){
-        if(message.sdp.type!=='offer'||this.peer.remoteDescription)throw Error('화면 연결 정보가 올바르지 않습니다.');
+        if(message.sdp.type!=='offer'||this.peer.remoteDescription)throw Error('The screen connection details are invalid.');
         await this.peer.setRemoteDescription(message.sdp);if(this.closed)return;
         for(const candidate of this.candidates)await this.peer.addIceCandidate(candidate);
         this.candidates=[];
@@ -41,8 +42,8 @@ export class DesktopPeer {
         this.send({sdp:{type:'answer',sdp:this.peer.localDescription.sdp}});
       }else if(message.ice){
         if(this.peer.remoteDescription)await this.peer.addIceCandidate(message.ice);
-        else {if(this.candidates.length>=128)throw Error('화면 연결 후보가 너무 많습니다.');this.candidates.push(message.ice);}
-      }else throw Error('화면 연결 정보가 올바르지 않습니다.');
+        else {if(this.candidates.length>=128)throw Error('Too many screen connection candidates.');this.candidates.push(message.ice);}
+      }else throw Error('The screen connection details are invalid.');
     });
     return this.queue;
   }
@@ -51,11 +52,11 @@ export class DesktopPeer {
     if('jitterBufferTarget' in receiver)receiver.jitterBufferTarget=0;
     if('playoutDelayHint' in receiver)receiver.playoutDelayHint=0;
     if(track.kind==='audio'){
-      if(this.audioTrack)throw Error('오디오 스트림이 중복되었습니다.');
+      if(this.audioTrack)throw Error('Duplicate audio stream.');
       this.audioTrack=track;await this.audio(track);return;
     }
     if(track.kind!=='video'){track.stop();return;}
-    if(this.videoTrack)throw Error('화면 스트림이 중복되었습니다.');
+    if(this.videoTrack)throw Error('Duplicate screen stream.');
     this.videoTrack=track;
     if('MediaStreamTrackProcessor' in window){
       const reader=this.reader=new MediaStreamTrackProcessor({track,maxBufferSize:1}).readable.getReader();

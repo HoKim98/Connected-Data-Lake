@@ -243,7 +243,6 @@ proc-macro2 = { version = "=1.0", default-features = false }
 quick-xml = { version = "=0.40", default-features = false }
 quote = { version = "=1.0", default-features = false }
 rand = { version = "=0.10", default-features = false }
-rayon = { version = "=1.12", default-features = false }
 regex = { version = "=1.12", default-features = false }
 ring = { version = "=0.17", default-features = false }
 ruzstd = { version = "=0.8", default-features = false }

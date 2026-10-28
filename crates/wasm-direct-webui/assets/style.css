@@ -264,7 +264,8 @@ label input,label select,label textarea{width:100%}
 .check-label input{width:15px}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
 .span-two{grid-column:1/-1}
-.profile-form{max-width:540px}
+/* 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다. 화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." */
+.profile-form{width:100%}
 .profile-form>.actions{margin-top:20px}
 .info-row{display:flex;justify-content:space-between;gap:25px;padding:15px 0;border-bottom:1px solid var(--border);font-size:12px}
 .info-row>span:first-child{color:var(--muted)}
@@ -280,9 +281,8 @@ label input,label select,label textarea{width:100%}
 .device-card .device-updated{margin-top:19px;font-size:10px;color:var(--muted)}
 .detail-panel{position:fixed;inset:68px 0 0 auto;width:420px;max-width:100%;z-index:25;background:var(--surface);border-left:1px solid var(--border);box-shadow:-12px 0 35px var(--shadow);display:flex;flex-direction:column}
 /* 교시: "우측 패널의 등장과 퇴장에 항상 애니메이션이 있어야 한다." */
-.detail-panel{transform:translateX(0);opacity:1;transition:transform 160ms cubic-bezier(.2,.7,.2,1),opacity 160ms,display 160ms allow-discrete}
-.detail-panel[hidden]{transform:translateX(100%);opacity:0}
-@starting-style{.detail-panel{transform:translateX(100%);opacity:0}}
+.detail-panel{transform:translateX(0);opacity:1;visibility:visible;transition:transform 160ms cubic-bezier(.2,.7,.2,1),opacity 160ms,visibility 0s}
+.detail-panel[hidden]{display:flex!important;transform:translateX(100%);opacity:0;visibility:hidden;pointer-events:none;transition:transform 160ms cubic-bezier(.2,.7,.2,1),opacity 160ms,visibility 0s linear 160ms}
 .detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:73px;padding:20px 25px;border-bottom:1px solid var(--border);flex-shrink:0}
 .detail-head h2{font-size:16px;overflow-wrap:anywhere}
 .detail-body{padding:24px;overflow:auto;scrollbar-gutter:stable both-edges;overscroll-behavior:contain;flex:1}
@@ -429,8 +429,6 @@ main{padding:24px}
 .overview-network{grid-column:1/8;grid-row:3}
 .overview-attention{grid-column:8/13;grid-row:3}
 .overview-storage{grid-column:1/-1;grid-row:4;min-height:150px;max-height:none}
-.storage-summary{display:flex;gap:25px}
-.storage-summary-row{flex:1;border-bottom:0}
 .overview-categories{grid-template-columns:repeat(3,1fr)}
 .intro{grid-template-columns:1fr}
 .intro-network{padding:25px}
@@ -681,7 +679,8 @@ h1{font-size:24px}
 .file-drawer-row>.file-row{flex:1;min-width:0;border:0}
 .file-drawer-row .file-row>span{overflow-wrap:anywhere}
 .capacity-status{padding:10px 0}
-.desktop-screen.dragging::after {content:"바탕 화면에 업로드";position:absolute;inset:16px;display:grid;place-items:center;border:2px dashed var(--monokai-blue);border-radius:12px;background:var(--backdrop);color:var(--monokai-white);font-size:20px;font-weight:650;pointer-events:none;z-index:4;}
+/* 교시: "영어 사용을 원칙으로 한다." */
+.desktop-screen.dragging::after {content:"Upload to desktop";position:absolute;inset:16px;display:grid;place-items:center;border:2px dashed var(--monokai-blue);border-radius:12px;background:var(--backdrop);color:var(--monokai-white);font-size:20px;font-weight:650;pointer-events:none;z-index:4;}
 
 .network-preview .graph-node.major .graph-title{font-size:12px}
 .network-preview .graph-node .graph-caption{font-size:9px}
@@ -754,7 +753,8 @@ input[type=checkbox],input[type=radio]{width:16px;height:16px;min-height:0;flex-
 .dashboard-menu-section{margin-top:24px}
 .dashboard-menu-section .workspace-label{margin:0 12px 10px}
 #dashboard-menu{border:1px dashed transparent;border-radius:10px;min-height:44px;padding:3px}
-#dashboard-menu.empty::after{content:"대시보드를 여기로 끌어 놓으세요";display:block;padding:12px 10px;font-size:11px;line-height:1.6;color:var(--muted)}
+/* 교시: "영어 사용을 원칙으로 한다." */
+#dashboard-menu.empty::after{content:"Drop dashboards here";display:block;padding:12px 10px;font-size:11px;line-height:1.6;color:var(--muted)}
 #dashboard-menu.accepting{border-color:var(--accent);background:var(--accent-soft)}
 #dashboard-menu.drop-target{border-color:var(--accent-line);background:var(--accent-soft)}
 #dashboard-menu .nav{position:relative;min-width:0}
@@ -973,7 +973,8 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 /* 교시: "모든 UI 는 가로 정렬을 원칙으로 하되, 가독성을 자체 판단하여 정렬 기준을 재량껏 바꿀 수 있다." */
 #vpn-settings-form .form-grid{align-items:start}
 .desktop-grid,.controller-grid,.modec-summary,.modec-stages{gap:var(--space-grid);align-items:stretch;justify-content:center}
-.desktop-grid{display:flex;flex-wrap:wrap}.desktop-grid>.remote-card{flex:1 1 310px;max-width:390px;min-width:0}
+/* 교시: "화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." */
+.desktop-grid{display:flex;flex-wrap:wrap;justify-content:flex-start;width:100%}.desktop-grid>.remote-card{flex:1 1 310px;max-width:390px;min-width:0}
 .controller-grid{grid-template-columns:repeat(auto-fit,minmax(310px,390px))}
 .inventory-table{table-layout:fixed;min-width:760px}
 .inventory-table.storage-table{min-width:920px}
@@ -1009,7 +1010,8 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 .storage-summary-row>span{justify-content:center;flex-wrap:wrap;gap:8px}.storage-summary-row .capacity-label{justify-content:center;gap:8px}
 .capacity{margin-left:auto;margin-right:auto}.dashboard-card-open{align-items:center}.modec-directory h3,.device-facts{justify-content:center}
 .page-heading>:not(:first-child){grid-column:3;justify-self:end}.page-heading p{display:none}
-.actions{justify-content:center}.profile-form{margin:0 auto;text-align:left}.profile-form form{display:grid}.profile-form form>label{width:100%}.profile-form label,.profile-form input,.profile-form select{text-align:left}.profile-form .actions{justify-content:flex-start}.profile-form form>.button{margin-top:20px}
+/* 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다." */
+.actions{justify-content:center}.profile-form{margin:0;text-align:left}.profile-form form{display:grid}.profile-form form>label{width:100%}.profile-form label,.profile-form input,.profile-form select{text-align:left}.profile-form .actions{justify-content:flex-start}.profile-form form>.button{margin-top:20px}
 .info-row{display:flex;gap:20px;text-align:left}.info-row>span{min-width:0;overflow-wrap:anywhere}.info-row>span:first-child{flex:0 0 112px}.info-row>span:last-child{flex:1}
 .profile-form form>.actions{margin-top:20px}.dashboard-gallery{grid-template-columns:repeat(auto-fit,minmax(250px,320px));justify-content:center}.dashboard-card-actions{justify-content:center}
 .modec-stage>.button{width:100%}.modec-stage-top{display:flex;justify-content:flex-start}.modec-stage-top>.modec-budget{margin-left:auto}
@@ -1020,10 +1022,9 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 
 /* 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다." */
 .file-roots .capacity{margin:0 auto;min-width:0}
-.file-roots .file-host{display:flex;justify-content:center;align-items:center;gap:12px}
+.file-roots .file-name{text-align:left}
+.file-roots .file-host{display:flex;justify-content:flex-start;align-items:center;gap:6px;color:var(--muted);font-size:11px}
 .file-toolbar>input[type=search]{width:min(320px,100%);margin:0}
-.file-roots th:first-child{width:36%}.file-roots th:nth-child(2){width:20%}.file-roots th:nth-child(3){width:28%}.file-roots th:nth-child(4){width:16%}
-@media(max-width:760px){.file-roots th:first-child{width:44%}.file-roots th:nth-child(2){width:24%}.file-roots th:nth-child(3){width:32%}}
 
 /* 교시: "채널에는 응답을 시험할 기능이 존재해야 한다." */
 .modec-talk{flex:1;min-height:0;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:14px;scroll-behavior:smooth}
@@ -1037,7 +1038,7 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 /* 교시: "설치 안내 페이지엔 현재 OS 의 심볼 이미지를 적극 사용하라." */
 /* 교시: "컨트롤러 설치 안내 페이지는 소개 페이지이자, 홍보 페이지이기도 하다. 소개 정보를 포함하라." */
 /* 교시: "설치 안내 페이지는 예외로 Flex 도 가운데 정렬한다." */
-.installation{display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:28px;width:100%;min-height:calc(100dvh - 180px);margin:0;text-align:center}
+.installation{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;width:100%;min-height:calc(100dvh - 180px);margin:0;text-align:center}
 .installation h1{margin:0}
 .installation-intro{display:grid;justify-items:center;gap:12px}
 .installation-intro>.icon{width:56px;height:56px}
@@ -1069,7 +1070,7 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 .installation-command code{flex:1;min-width:0}
 @media (prefers-color-scheme:dark){.installation-os{filter:invert(1)}}
 @media (prefers-color-scheme:dark){.installation-platforms img{filter:invert(1)}}
-@media(max-width:760px){.installation{gap:24px;min-height:0;padding:12px 0}.installation-features{grid-template-columns:1fr;gap:10px}.installation-features>li{padding:16px}.installation-os{width:64px;height:64px}}
+@media(max-width:760px){.installation{gap:24px;min-height:0;padding:12px 0}.installation-features{gap:10px}.installation-features>li{padding:16px}.installation-os{width:64px;height:64px}}
 
 /* 교시: "맥OS 나 plank 패널을 쓰는 환경에서 콘솔 접속 시, 대시보드가 깨져보인다." */
 /* 교시: "처리방침 버튼 좌측 탭으로 옮기지? 대시보드 스크롤바 없어야 한다는 원칙 위반이네?" */
@@ -1092,6 +1093,13 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
   .dashboard-widget .all-clear{padding:24px 4px;gap:12px}
 }
 @media(min-width:761px) and (max-height:760px){
+  /* 교시: "맥OS 나 plank 패널을 쓰는 환경에서 콘솔 접속 시, 대시보드가 깨져보인다." */
+  .sidebar{padding-top:18px}
+  .workspace-label{margin:18px 14px 8px}
+  nav{gap:2px}
+  .nav{min-height:34px;padding:7px 15px}
+  .dashboard-menu-section{margin-top:12px}
+  .sidebar-bottom{padding-top:12px}
   .overview-main{padding-top:16px;padding-bottom:16px}
   .overview-main .page-heading{margin-bottom:14px;min-height:40px;gap:12px}
   .overview-main .page-heading h1{font-size:24px}

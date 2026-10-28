@@ -80,8 +80,6 @@ pub async fn destination(resource: &Resource) -> Result<String> {
 pub struct Live {
     pub record: Mount,
     pub process: Option<u64>,
-    pub stdout: String,
-    pub stderr: String,
     pub control: String,
 }
 
@@ -180,18 +178,6 @@ async fn start_with(
             &request.target,
         ],
     );
-    let stdout = settings
-        .state
-        .join("proc")
-        .join(format!("mount-{id}.out"))
-        .to_string_lossy()
-        .into_owned();
-    let stderr = settings
-        .state
-        .join("proc")
-        .join(format!("mount-{id}.err"))
-        .to_string_lossy()
-        .into_owned();
     builtins::fs::mkdir(
         &native_path(&settings.state.join("proc"))?,
         consts::DIRECTORY_PERMISSIONS,
@@ -281,14 +267,19 @@ async fn start_with(
     // 교시: "마운트를 했더니 터미널 창이 켜지는 형편없는 일이 없도록 하라."
     // Native mount drivers have a Windows GUI subsystem. Their core process
     // handle does not bind the volume to a parent-monitored tool helper.
+    // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
+    // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+    // 파일밖에 없어야 한다."
+    // A driver reports its failure through its exit status and the mount
+    // cache error file; standard streams go to the null device.
     let process = settings
         .processes
         .spawn(
             &program,
             &argv,
             &settings.state.to_string_lossy(),
-            &stdout,
-            &stderr,
+            "",
+            "",
         )
         .await;
     let process = match process {
@@ -357,8 +348,6 @@ async fn start_with(
             error: None,
         },
         process: Some(process),
-        stdout,
-        stderr,
         control,
     })
 }
@@ -407,7 +396,7 @@ pub async fn stop(
     live: &mut Live,
     kind: &ResourceKind,
 ) -> Result<()> {
-    let target = &live.record.target;
+    let target = &live.record.target.clone();
     // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
     // 허용하고, 예외는 없다."
     let _ = kind;
@@ -436,8 +425,7 @@ pub async fn stop(
                     builtins::time::sleep(consts::INTERVAL).await?;
                     continue;
                 }
-                settings.processes.release(process).await?;
-                live.process = None;
+                release(settings, live, process).await?;
             }
             if cfg!(windows) && target.len() != consts::DRIVE_LENGTH {
                 builtins::fs::mkdir(
@@ -454,6 +442,26 @@ pub async fn stop(
         builtins::time::sleep(consts::INTERVAL).await?;
     }
     bail!(TimedOut, "mount removal has not finished")
+}
+
+// 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
+// 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로 제거되도록
+// 하라."
+// The exited driver's handle and stop file end with its mount.
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+pub async fn release(
+    settings: &Settings,
+    live: &mut Live,
+    process: u64,
+) -> Result<()> {
+    settings.processes.release(process).await?;
+    live.process = None;
+    match builtins::fs::unlink(&PathBuf::try_from(live.control.as_str())?)
+        .await
+    {
+        Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든

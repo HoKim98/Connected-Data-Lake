@@ -6,7 +6,7 @@
   "protocol": "openid-connect",
   "publicClient": true,
   "standardFlowEnabled": true,
-  "redirectUris": ["http://localhost:17835/callback"],
+  "redirectUris": ["http://127.0.0.1/callback"],
   "defaultClientScopes": ["profile", "email", "roles"],
   "attributes": {"pkce.code.challenge.method": "S256"},
   "protocolMappers": [{

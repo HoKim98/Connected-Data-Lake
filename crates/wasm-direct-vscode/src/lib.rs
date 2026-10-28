@@ -1,7 +1,7 @@
 //! Data Pond's Windows VS Code application and native installation owner.
 
 #![cfg_attr(
-    all(windows, feature = "installer"),
+    all(windows, any(feature = "console", feature = "installer")),
     feature(const_default, const_trait_impl, thread_local)
 )]
 
@@ -34,11 +34,11 @@ pub struct Console {
     pub tooltip: String,
     pub install_question: String,
     pub install_accept: String,
+    pub install_reject: String,
     pub install_progress: String,
     pub install_command: String,
     pub install_declined: String,
     pub install_notice: String,
-    pub installer: String,
 }
 
 #[cfg(feature = "console")]
@@ -53,10 +53,10 @@ pub fn console() -> Console {
         tooltip: consts::TOOLTIP.into(),
         install_question: consts::INSTALL_QUESTION.into(),
         install_accept: consts::INSTALL_ACCEPT.into(),
+        install_reject: consts::INSTALL_REJECT.into(),
         install_progress: consts::INSTALL_PROGRESS.into(),
         install_command: consts::INSTALL_COMMAND.into(),
         install_declined: consts::INSTALL_DECLINED.into(),
         install_notice: consts::INSTALL_NOTICE.into(),
-        installer: consts::INSTALLER.into(),
     }
 }

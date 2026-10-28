@@ -12,6 +12,7 @@ CDL_OUTPUT=
 CDL_MAKEAPPX=
 CDL_RUNTIME=
 CDL_CRT=
+CDL_BOOTSTRAP=
 CDL_IDENTITY=${WASM_DIRECT_MSIX_IDENTITY:-}
 CDL_PUBLISHER=${WASM_DIRECT_MSIX_PUBLISHER:-}
 CDL_PUBLISHER_NAME=${WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME:-}
@@ -30,6 +31,7 @@ while [ "$#" -gt 0 ]; do
         --makeappx) CDL_MAKEAPPX=$2 ;;
         --runtime) CDL_RUNTIME=$2 ;;
         --crt) CDL_CRT=$2 ;;
+        --bootstrap) CDL_BOOTSTRAP=$2 ;;
         --env-file) CDL_ENV_FILE=$2 ;;
         --version) CDL_VERSION=$2 ;;
         --arch) CDL_ARCH=$2 ;;
@@ -53,10 +55,11 @@ CDL_IDENTITY=${CDL_IDENTITY:-${WASM_DIRECT_MSIX_IDENTITY:-}}
 CDL_PUBLISHER=${CDL_PUBLISHER:-${WASM_DIRECT_MSIX_PUBLISHER:-}}
 CDL_PUBLISHER_NAME=${CDL_PUBLISHER_NAME:-${WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME:-}}
 
-# Windows reserves this publisher namespace for unsigned executable packages.
+# Windows requires the unsigned marker to be the last publisher field.
 CDL_UNSIGNED_NAMESPACE=OID.2.25.311729368913984317654407730594956997722=1
 case "$CDL_PUBLISHER" in
-    *"$CDL_UNSIGNED_NAMESPACE"*) ;;
+    *"$CDL_UNSIGNED_NAMESPACE") ;;
+    *"$CDL_UNSIGNED_NAMESPACE"*) fail 'The unsigned publisher marker must be the last field.' ;;
     ?*) CDL_PUBLISHER="$CDL_PUBLISHER, $CDL_UNSIGNED_NAMESPACE" ;;
     *) fail 'The Windows package publisher is required.' ;;
 esac
@@ -154,8 +157,25 @@ find "$CDL_RUNTIME" -type f -print |
 for CDL_LIBRARY in "$CDL_CRT"/*.dll; do
     mapped_file "$CDL_LIBRARY" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64/bin/$(basename -- "$CDL_LIBRARY")"
 done
+# 교시: "프로그램 추가/제거에서 Data Pond App 아이콘 배경이 투명이 아니다.
+# 모든 상황에서 아이콘 배경은 투명을 원칙으로 한다."
+# Windows draws the logo on a system plate without the unplated
+# target size assets and the resource index that names them.
+CDL_RESOURCES=$CDL_STAGING/resources
+mapped_resource() {
+    mkdir -p "$(dirname -- "$CDL_RESOURCES/$2")"
+    cp -f "$1" "$CDL_RESOURCES/$2"
+    printf '"%s" "%s"\r\n' \
+        "$(wslpath -w "$CDL_RESOURCES/$2")" "$2" >> "$CDL_MAPPING"
+}
 for CDL_LOGO in Logo44.png Logo50.png Logo150.png; do
-    mapped_file "$CDL_ASSETS/$CDL_LOGO" "Assets/$CDL_LOGO"
+    mapped_resource "$CDL_ASSETS/$CDL_LOGO" "Assets/$CDL_LOGO"
+done
+for CDL_SIZE in 16 20 24 30 32 36 40 48 60 64 72 80 96 256; do
+    for CDL_FORM in '' _altform-unplated _altform-lightunplated; do
+        mapped_resource "$CDL_ASSETS/Logo44.targetsize-$CDL_SIZE.png" \
+            "Assets/Logo44.targetsize-$CDL_SIZE$CDL_FORM.png"
+    done
 done
 
 xml_replacement() {
@@ -173,16 +193,64 @@ sed \
 printf '"%s" "%s"\r\n' \
     "$(wslpath -w "$CDL_STAGING/AppxManifest.xml")" AppxManifest.xml \
     >> "$CDL_MAPPING"
+# 교시: "프로그램 추가/제거에서 Data Pond App 아이콘 배경이 투명이 아니다.
+# 모든 상황에서 아이콘 배경은 투명을 원칙으로 한다."
+CDL_MAKEPRI=$(dirname -- "$CDL_MAKEAPPX")/makepri.exe
+[ -x "$CDL_MAKEPRI" ] || fail "MakePri does not exist: $CDL_MAKEPRI"
+"$CDL_MAKEPRI" new /pr "$(wslpath -w "$CDL_RESOURCES")" \
+    /cf "$(wslpath -w "$CDL_ASSETS/priconfig.xml")" \
+    /mn "$(wslpath -w "$CDL_STAGING/AppxManifest.xml")" \
+    /of "$(wslpath -w "$CDL_STAGING/resources.pri")" /o > "$CDL_LOG" 2>&1 \
+    || fail "MakePri failed. See the private build log: $CDL_LOG"
+printf '"%s" "%s"\r\n' \
+    "$(wslpath -w "$CDL_STAGING/resources.pri")" resources.pri \
+    >> "$CDL_MAPPING"
 
 if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
     /p "$(wslpath -w "$CDL_OUTPUT")" /o > "$CDL_LOG" 2>&1; then
     CDL_PACKAGE_SHA=$(sha256sum "$CDL_OUTPUT")
     CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
+    # The package identity uses the Windows publisher ID encoding.
+    CDL_PUBLISHER_ID=$(printf '%s' "$CDL_PUBLISHER" \
+        | iconv -f UTF-8 -t UTF-16LE \
+        | openssl dgst -sha256 -binary \
+        | dd bs=8 count=1 2>/dev/null \
+        | base32 \
+        | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567' '0123456789abcdefghjkmnpqrstvwxyz' \
+        | tr -d '=\n')
+    [ "${#CDL_PUBLISHER_ID}" = 13 ] || fail 'Cannot derive the Windows publisher ID.'
+    CDL_FULL_NAME=${CDL_IDENTITY}_${CDL_VERSION}_${CDL_PACKAGE_ARCH}__${CDL_PUBLISHER_ID}
+    CDL_METADATA=$(dirname -- "$CDL_OUTPUT")/controller-windows.json
+    jq -cn --arg fullName "$CDL_FULL_NAME" \
+        --arg url "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")" \
+        --arg sha256 "$CDL_PACKAGE_SHA" \
+        '{fullName:$fullName,url:$url,sha256:$sha256,allowUnsigned:true}' \
+        > "$CDL_METADATA"
+    if [ -n "$CDL_BOOTSTRAP" ]; then
+        sh "$CDL_DIRECTORY/package-winget.sh" \
+            --bootstrap "$CDL_BOOTSTRAP" \
+            --package "$CDL_OUTPUT" \
+            --release "$CDL_METADATA" \
+            --output "${CDL_OUTPUT%.msix}.exe" \
+            --publisher "$CDL_PUBLISHER_NAME" \
+            --origin "$CDL_ORIGIN"
+    fi
     CDL_CATALOG=$(dirname -- "$CDL_OUTPUT")/installers.tsv
+    # Keep the catalog entries for the other published packages.
+    CDL_CATALOG_TEMP=$(mktemp "${CDL_CATALOG}.XXXXXX")
+    trap 'rm -f "$CDL_CATALOG_TEMP"' 0
+    if [ -f "$CDL_CATALOG" ]; then
+        awk -F '\t' -v arch="$CDL_ARCH" \
+            '$1 != "windows" || $2 != "windows" || $3 != "11" || $4 != arch || $5 != "msix"' \
+            "$CDL_CATALOG" > "$CDL_CATALOG_TEMP"
+    fi
     printf 'windows\twindows\t11\t%s\tmsix\t%s\t%s\n' \
         "$CDL_ARCH" "$CDL_PACKAGE_SHA" "$(basename -- "$CDL_OUTPUT")" \
-        > "$CDL_CATALOG"
+        >> "$CDL_CATALOG_TEMP"
+    mv -f "$CDL_CATALOG_TEMP" "$CDL_CATALOG"
+    trap - 0
     printf 'Prepared MSIX: %s\n' "$CDL_OUTPUT"
+    printf 'Prepared package metadata: %s\n' "$CDL_METADATA"
     printf 'Prepared package catalog: %s\n' "$CDL_CATALOG"
 else
     CDL_STATUS=$?

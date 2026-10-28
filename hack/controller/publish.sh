@@ -40,7 +40,7 @@ if [ -f "$CDL_ENV_FILE" ]; then
     CDL_ENV_FILE=$(CDPATH= cd -- "$(dirname -- "$CDL_ENV_FILE")" && pwd)/$(basename -- "$CDL_ENV_FILE")
     . "$CDL_ENV_FILE"
 fi
-CDL_ORIGIN=${CDL_ORIGIN:-${WASM_DIRECT_RELEASE_ORIGIN:-}}
+CDL_ORIGIN=${CDL_ORIGIN:-${WASM_DIRECT_RELEASE_ORIGIN:-https://get.mobilex.kr}}
 
 case "$CDL_ORIGIN" in
     https://*) ;;
@@ -141,13 +141,23 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
             *) fail "Invalid native package content: $CDL_PACKAGE" ;;
         esac
     fi
-    CDL_PACKAGE_SHA=$(digest "$CDL_PACKAGE")
-    CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
     CDL_FILENAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
     if [ "$CDL_PLATFORM" = windows ]; then
         CDL_FILENAME=wasm-direct-installer-windows-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
     fi
     publish "$CDL_PACKAGE" "$CDL_FILENAME"
+    if [ "$CDL_PLATFORM:$CDL_FORMAT" = windows:exe ]; then
+        [ -s "$CDL_GROUP/winget.json" ] || fail "WinGet metadata is missing: $CDL_GROUP"
+        install -m 644 "$CDL_GROUP/winget.json" "$CDL_DOWNLOADS/winget.json"
+        # package-winget.sh emits the matching manifest beside its EXE.
+        if [ ! -d "${CDL_GROUP%/exe}/winget" ]; then
+            CDL_MANIFEST=${CDL_PACKAGE%.exe}.winget
+            [ -s "$CDL_MANIFEST" ] || fail "WinGet manifest is missing: $CDL_MANIFEST"
+            CDL_FORMAT=winget
+            publish "$CDL_MANIFEST" "${CDL_FILENAME%.exe}.winget"
+            CDL_FORMAT=exe
+        fi
+    fi
 done
 
 ###########################################################

@@ -1,15 +1,16 @@
 // Layout edits stay in this window until the user saves them.
+// 교시: "영어 사용을 원칙으로 한다."
 export const widgets = {
-  cpu:{name:"컴퓨팅",icon:"cpu",description:"전체 프로세서 사용량",w:3,h:3},
-  memory:{name:"메모리",icon:"memory-stick",description:"사용 중인 메모리와 전체 용량",w:3,h:3},
-  storage:{name:"스토리지",icon:"hard-drive",description:"사용량과 남은 저장 공간",w:3,h:3},
-  traffic:{name:"트래픽",icon:"network",description:"네트워크 수신·송신 사용량",w:3,h:3},
-  resources:{name:"리소스 요약",icon:"server",description:"노드·파일시스템·네트워크·실습 현황",w:12,h:2},
-  topology:{name:"연결 지도",icon:"network",description:"기기와 리소스의 연결 그래프",w:6,h:7},
-  attention:{name:"확인할 사항",icon:"bell",description:"연결과 여유 공간을 확인할 항목",w:3,h:7},
-  volumes:{name:"스토리지 여유 공간",icon:"hard-drive",description:"파일시스템별 가용 용량",w:4,h:7},
-  desktops:{name:"원격 실습",icon:"monitor",description:"기기 상태와 원격 화면 연결",w:5,h:7},
-  security:{name:"접근 상태",icon:"shield-check",description:"계정에 연결된 기기의 접근 상태",w:3,h:7},
+  cpu:{name:"Compute",icon:"cpu",description:"Total processor usage",w:3,h:3},
+  memory:{name:"Memory",icon:"memory-stick",description:"Memory in use and total capacity",w:3,h:3},
+  storage:{name:"Storage",icon:"hard-drive",description:"Usage and remaining space",w:3,h:3},
+  traffic:{name:"Traffic",icon:"network",description:"Network receive and send usage",w:3,h:3},
+  resources:{name:"Resource summary",icon:"server",description:"Nodes, filesystems, networks and labs",w:12,h:2},
+  topology:{name:"Connection map",icon:"network",description:"Graph of devices and resources",w:6,h:7},
+  attention:{name:"Attention",icon:"bell",description:"Connections and free space to check",w:3,h:7},
+  volumes:{name:"Free storage",icon:"hard-drive",description:"Available capacity per filesystem",w:4,h:7},
+  desktops:{name:"Remote labs",icon:"monitor",description:"Device state and remote screens",w:5,h:7},
+  security:{name:"Access",icon:"shield-check",description:"Access of devices linked to the account",w:3,h:7},
 };
 const copy=value=>structuredClone(value);
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,Math.round(value)));
@@ -18,11 +19,11 @@ export function firstSpace(placed,w,h,start=0) {
   for(let y=start;y+h<=48;y++)for(let x=0;x+w<=12;x++) {
     const candidate={x,y,w,h};if(!placed.some(item=>overlaps(candidate,item)))return candidate;
   }
-  throw Error("위젯을 더 배치할 공간이 없습니다. 크기를 줄이거나 다른 대시보드에 추가해 주세요.");
+  throw Error("The dashboard is full. Make widgets smaller or add this one to another dashboard.");
 }
 export function place(items,id,patch) {
   const result=copy(items),moved=result.find(item=>item.id===id);
-  if(!moved)throw Error("위젯을 찾을 수 없습니다.");
+  if(!moved)throw Error("Widget missing.");
   Object.assign(moved,patch);moved.w=clamp(moved.w,2,12);moved.h=clamp(moved.h,2,24);
   moved.x=clamp(moved.x,0,12-moved.w);moved.y=clamp(moved.y,0,48-moved.h);
   const placed=[moved];
@@ -61,20 +62,20 @@ export class DashboardStudio {
     if(this.menuElement!==element || this.menuMarkup!==html){element.innerHTML=html;this.menuElement=element;this.menuMarkup=html;}
     element.parentElement.hidden=!this.loaded;
     element.classList.toggle("empty",!this.state.menu.length);
-    element.setAttribute("aria-label","대시보드를 끌어 놓아 메뉴에 추가하거나 순서를 변경합니다");
+    element.setAttribute("aria-label","Drop dashboards here to add them to the menu or reorder them");
   }
   library() {
     if(!this.loaded)return this.failed();
-    const card=(page,template=false)=>`<article class="dashboard-card" ${template?"":`draggable="true" data-dashboard-card="${this.escape(page.id)}"`}><button class="dashboard-card-open" data-action="dashboard-${template?"create":"open"}" data-id="${this.escape(page.id)}">${this.preview(page)}<span class="dashboard-card-title">${this.escape(page.name)}${!template&&this.state.default===page.id?'<small>기본</small>':""}</span><span class="muted">${page.widgets.length}개 위젯</span></button><div class="dashboard-card-actions">${template?this.button("create","사용하기",page.id,"small"):this.button("pin",this.state.menu.includes(page.id)?"메뉴에서 숨기기":"메뉴에 추가",page.id,"small")}${template?"":this.button("settings",this.icon("settings-2")+"설정",page.id,"small")}</div></article>`;
-    return `<div class="page-heading"><div><h1>대시보드</h1><p>필요한 정보를 배치하고 왼쪽 메뉴에 끌어 놓으세요.</p></div>${this.button("create",this.icon("plus")+"새 대시보드","balanced","primary")}</div><section class="dashboard-library"><h2>내 대시보드</h2><div class="dashboard-gallery">${this.state.pages.map(page=>card(page)).join("") || `<div class="dashboard-empty">${this.icon("layout-dashboard")}<p>대시보드를 만들어 필요한 정보를 모아 보세요.</p>${this.button("create","대시보드 만들기","balanced","primary")}</div>`}</div><h2>템플릿</h2><div class="dashboard-gallery templates">${this.templates.map(page=>card(page,true)).join("")}</div></section>`;
+    const card=(page,template=false)=>`<article class="dashboard-card" ${template?"":`draggable="true" data-dashboard-card="${this.escape(page.id)}"`}><button class="dashboard-card-open" data-action="dashboard-${template?"create":"open"}" data-id="${this.escape(page.id)}">${this.preview(page)}<span class="dashboard-card-title">${this.escape(page.name)}${!template&&this.state.default===page.id?'<small>Default</small>':""}</span><span class="muted">${page.widgets.length} widgets</span></button><div class="dashboard-card-actions">${template?this.button("create","Use",page.id,"small"):this.button("pin",this.state.menu.includes(page.id)?"Hide from menu":"Add to menu",page.id,"small")}${template?"":this.button("settings",this.icon("settings-2")+"Settings",page.id,"small")}</div></article>`;
+    return `<div class="page-heading"><div><h1>Dashboards</h1><p>Arrange the information you need and drag it to the left menu.</p></div>${this.button("create",this.icon("plus")+"New dashboard","balanced","primary")}</div><section class="dashboard-library"><h2>My dashboards</h2><div class="dashboard-gallery">${this.state.pages.map(page=>card(page)).join("") || `<div class="dashboard-empty">${this.icon("layout-dashboard")}<p>Create a dashboard to gather the information you need.</p>${this.button("create","Create dashboard","balanced","primary")}</div>`}</div><h2>Templates</h2><div class="dashboard-gallery templates">${this.templates.map(page=>card(page,true)).join("")}</div></section>`;
   }
-  failed() {return `<section class="panel"><div class="panel-body dashboard-empty">${this.icon("layout-dashboard")}<span class="status-dot amber" aria-label="연결 상태"></span></div></section>`;}
+  failed() {return `<section class="panel"><div class="panel-body dashboard-empty">${this.icon("layout-dashboard")}<span class="status-dot amber" aria-label="Connection state"></span></div></section>`;}
   toolbar(id) {
-    return this.draft?.id===id?`<span class="dashboard-edit-label">배치 편집</span>${this.button("add",this.icon("plus")+"위젯 추가",id)}${this.button("copy","다른 이름으로 저장",id)}${this.button("cancel","취소",id)}${this.button("save","저장",id,"primary")}`:`${this.button("library","대시보드")}${this.button("settings",this.icon("settings-2")+"설정",id)}${this.button("edit",this.icon("pencil")+"배치 편집",id)}`;
+    return this.draft?.id===id?`<span class="dashboard-edit-label">Edit layout</span>${this.button("add",this.icon("plus")+"Add widget",id)}${this.button("copy","Save as",id)}${this.button("cancel","Cancel",id)}${this.button("save","Save",id,"primary")}`:`${this.button("library","Dashboards")}${this.button("settings",this.icon("settings-2")+"Settings",id)}${this.button("edit",this.icon("pencil")+"Edit layout",id)}`;
   }
   layout(page,renderWidget) {
     const editing=this.draft?.id===page.id;
-    return `<div class="dashboard-layout${editing?" editing":""}" data-dashboard-layout="${this.escape(page.id)}">${page.widgets.map(item=>`<section class="dashboard-widget widget-${item.kind}" data-widget="${this.escape(item.id)}">${editing?`<div class="widget-edit-bar"><button type="button" class="widget-move" data-widget-move aria-label="${this.escape(item.title || widgets[item.kind].name)} 이동. 방향키로 위치를 조절합니다."><span aria-hidden="true">⠿</span><span>${this.escape(item.title || widgets[item.kind].name)}</span></button><button type="button" class="widget-tool" data-action="dashboard-widget" data-id="${this.escape(item.id)}" aria-label="위젯 설정">${this.icon("settings-2")}</button><button type="button" class="widget-tool" data-action="dashboard-remove-widget" data-id="${this.escape(item.id)}" aria-label="위젯 삭제">${this.icon("x")}</button></div>`:""}<div class="dashboard-widget-content">${renderWidget(item)}</div>${editing?'<button class="widget-resize" data-widget-resize aria-label="위젯 크기 조절. 방향키로 크기를 조절합니다."></button>':""}</section>`).join("")}${!page.widgets.length?`<div class="dashboard-empty">${this.icon("layout-dashboard")}<h2>필요한 정보를 추가하세요</h2>${this.button(editing?"add":"edit",editing?"위젯 추가":"배치 편집",page.id,"primary")}</div>`:""}</div>`;
+    return `<div class="dashboard-layout${editing?" editing":""}" data-dashboard-layout="${this.escape(page.id)}">${page.widgets.map(item=>`<section class="dashboard-widget widget-${item.kind}" data-widget="${this.escape(item.id)}">${editing?`<div class="widget-edit-bar"><button type="button" class="widget-move" data-widget-move aria-label="Move ${this.escape(item.title || widgets[item.kind].name)}. Use the arrow keys to set the position."><span aria-hidden="true">⠿</span><span>${this.escape(item.title || widgets[item.kind].name)}</span></button><button type="button" class="widget-tool" data-action="dashboard-widget" data-id="${this.escape(item.id)}" aria-label="Widget settings">${this.icon("settings-2")}</button><button type="button" class="widget-tool" data-action="dashboard-remove-widget" data-id="${this.escape(item.id)}" aria-label="Remove widget">${this.icon("x")}</button></div>`:""}<div class="dashboard-widget-content">${renderWidget(item)}</div>${editing?'<button class="widget-resize" data-widget-resize aria-label="Resize widget. Use the arrow keys to set the size."></button>':""}</section>`).join("")}${!page.widgets.length?`<div class="dashboard-empty">${this.icon("layout-dashboard")}<h2>Add the information you need</h2>${this.button(editing?"add":"edit",editing?"Add widget":"Edit layout",page.id,"primary")}</div>`:""}</div>`;
   }
   applyLayout(root,page) {
     const grid=root.querySelector("[data-dashboard-layout]");if(!grid)return;
@@ -136,33 +137,33 @@ export class DashboardStudio {
     const page=this.page(id);
     if(name==="edit") {
       if(!page)return;if(this.draft?.id===id){this.render();return;}
-      if(this.dirty)return this.drawer("편집 중인 대시보드",`<p class="detail-description">${this.escape(this.draft.name)}의 배치를 먼저 저장하거나 편집을 취소해 주세요.</p><div class="drawer-actions">${this.button("open","편집 화면으로",this.draft.id)}${this.button("save","저장",this.draft.id,"primary")}${this.button("cancel","편집 취소",this.draft.id)}</div>`);
+      if(this.dirty)return this.drawer("Dashboard being edited",`<p class="detail-description">Save the layout of ${this.escape(this.draft.name)} first, or cancel editing.</p><div class="drawer-actions">${this.button("open","Back to editing",this.draft.id)}${this.button("save","Save",this.draft.id,"primary")}${this.button("cancel","Cancel editing",this.draft.id)}</div>`);
       this.draft=copy(page);this.dirty=false;this.render();return;
     }
     if(name==="cancel"){this.draft=null;this.dirty=false;this.closeDrawer();this.render();return;}
     if(name==="save") {
-      await this.commit({operation:"layout",id:this.draft.id,widgets:copy(this.draft.widgets)});this.draft=null;this.dirty=false;this.closeDrawer();this.render();this.notice("대시보드를 저장했습니다.");return;
+      await this.commit({operation:"layout",id:this.draft.id,widgets:copy(this.draft.widgets)});this.draft=null;this.dirty=false;this.closeDrawer();this.render();this.notice("Dashboard saved.");return;
     }
-    if(name==="add") {return this.drawer("위젯 추가",`<p class="detail-description">대시보드에 표시할 정보를 선택하세요.</p><div class="widget-catalog">${Object.entries(widgets).map(([kind,item])=>`<button class="widget-choice" data-action="dashboard-add-widget" data-id="${kind}"><span>${this.icon(item.icon)}</span><span><strong>${item.name}</strong><small>${item.description}</small></span>${this.icon("plus")}</button>`).join("")}</div>`);}
+    if(name==="add") {return this.drawer("Add widget",`<p class="detail-description">Choose the information to show on the dashboard.</p><div class="widget-catalog">${Object.entries(widgets).map(([kind,item])=>`<button class="widget-choice" data-action="dashboard-add-widget" data-id="${kind}"><span>${this.icon(item.icon)}</span><span><strong>${item.name}</strong><small>${item.description}</small></span>${this.icon("plus")}</button>`).join("")}</div>`);}
     if(name==="add-widget") {
-      if(!this.draft||!widgets[id])return;if(this.draft.widgets.length>=32)throw Error("한 대시보드에 위젯을 32개까지 추가할 수 있습니다.");
+      if(!this.draft||!widgets[id])return;if(this.draft.widgets.length>=32)throw Error("A dashboard holds up to 32 widgets.");
       const item=widgets[id];this.draft.widgets.push({id:crypto.randomUUID(),kind:id,title:"",...firstSpace(this.draft.widgets,item.w,item.h)});this.dirty=true;this.closeDrawer();this.render();return;
     }
     if(name==="remove-widget"){this.draft.widgets=this.draft.widgets.filter(item=>item.id!==id);this.dirty=true;this.render();return;}
     if(name==="widget") {
       const item=this.draft?.widgets.find(item=>item.id===id);if(!item)return;
-      return this.drawer("위젯 설정",`<p class="detail-description">${widgets[item.kind].description}</p><form id="dashboard-widget-form" data-id="${this.escape(id)}"><label>제목<input name="title" maxlength="80" value="${this.escape(item.title)}" placeholder="${widgets[item.kind].name}"></label><label>너비<input type="range" name="w" min="2" max="12" value="${item.w}"><span class="range-labels"><span>좁게</span><span>넓게</span></span></label><label>높이<input type="range" name="h" min="2" max="24" value="${item.h}"><span class="range-labels"><span>낮게</span><span>높게</span></span></label><div class="drawer-form-actions"><button class="button primary" type="submit">적용</button></div></form>`);
+      return this.drawer("Widget settings",`<p class="detail-description">${widgets[item.kind].description}</p><form id="dashboard-widget-form" data-id="${this.escape(id)}"><label>Title<input name="title" maxlength="80" value="${this.escape(item.title)}" placeholder="${widgets[item.kind].name}"></label><label>Width<input type="range" name="w" min="2" max="12" value="${item.w}"><span class="range-labels"><span>Narrow</span><span>Wide</span></span></label><label>Height<input type="range" name="h" min="2" max="24" value="${item.h}"><span class="range-labels"><span>Short</span><span>Tall</span></span></label><div class="drawer-form-actions"><button class="button primary" type="submit">Apply</button></div></form>`);
     }
     if(name==="create"||name==="copy") {
       const template=name==="copy"?copy(page):copy(this.templates.find(item=>item.id===id)||this.templates[0]);
       if(!template)return;this.creating=template;this.creationId=crypto.randomUUID();this.copying=name==="copy";this.copiedDraft=this.copying&&this.draft?.id===template.id;
-      return this.drawer(name==="copy"?"다른 이름으로 저장":"대시보드 만들기",`${this.preview(template)}<form id="dashboard-create-form"><label>이름<input name="name" required maxlength="80" value="${this.escape(template.name+(name==="copy"?" 사본":""))}"></label><label class="checkbox-field"><input name="pin" type="checkbox" checked><span>왼쪽 메뉴에 추가</span></label><div class="drawer-form-actions"><button class="button primary" type="submit">만들기</button></div></form>`);
+      return this.drawer(name==="copy"?"Save as":"Create dashboard",`${this.preview(template)}<form id="dashboard-create-form"><label>Name<input name="name" required maxlength="80" value="${this.escape(template.name+(name==="copy"?" copy":""))}"></label><label class="checkbox-field"><input name="pin" type="checkbox" checked><span>Add to left menu</span></label><div class="drawer-form-actions"><button class="button primary" type="submit">Create</button></div></form>`);
     }
     if(name==="settings") {
       if(!page)return;const index=this.state.menu.indexOf(id);
-      return this.drawer("대시보드 설정",`${this.preview(page)}<form id="dashboard-page-form" data-id="${this.escape(id)}"><label>이름<input name="name" required maxlength="80" value="${this.escape(page.name)}"></label><button class="button primary" type="submit">이름 저장</button></form><div class="drawer-actions">${this.button("pin",index>=0?"메뉴에서 숨기기":"메뉴에 추가",id)}${this.button("default",this.state.default===id?"기본 대시보드":"기본 대시보드로 설정",id)}${this.button("copy","복제",id)}${this.button("delete","삭제",id,"danger")}</div>${index>=0?`<section class="detail-section"><h3>메뉴 순서</h3><div class="actions">${this.button("menu-up","위로",id)}${this.button("menu-down","아래로",id)}</div></section>`:""}`);
+      return this.drawer("Dashboard settings",`${this.preview(page)}<form id="dashboard-page-form" data-id="${this.escape(id)}"><label>Name<input name="name" required maxlength="80" value="${this.escape(page.name)}"></label><button class="button primary" type="submit">Save name</button></form><div class="drawer-actions">${this.button("pin",index>=0?"Hide from menu":"Add to menu",id)}${this.button("default",this.state.default===id?"Default dashboard":"Set as default dashboard",id)}${this.button("copy","Duplicate",id)}${this.button("delete","Delete",id,"danger")}</div>${index>=0?`<section class="detail-section"><h3>Menu order</h3><div class="actions">${this.button("menu-up","Up",id)}${this.button("menu-down","Down",id)}</div></section>`:""}`);
     }
-    if(name==="delete")return this.drawer("대시보드 삭제",`<p class="detail-description">${this.escape(page.name)}의 배치를 삭제합니다.</p><div class="drawer-actions">${this.button("delete-confirm","삭제",id,"danger")}</div>`);
+    if(name==="delete")return this.drawer("Delete dashboard",`<p class="detail-description">This deletes the layout of ${this.escape(page.name)}.</p><div class="drawer-actions">${this.button("delete-confirm","Delete",id,"danger")}</div>`);
     let edit;
     if(name==="pin")edit={operation:"pin",id,pinned:!this.state.menu.includes(id)};
     else if(name==="default")edit={operation:"default",id};
@@ -175,7 +176,7 @@ export class DashboardStudio {
     await this.commit(edit);
     if(name==="delete-confirm") {if(this.draft?.id===id){this.draft=null;this.dirty=false;}this.closeDrawer();await this.navigate("dashboards","");}
     else {this.closeDrawer();this.render();}
-    this.notice("대시보드 설정을 저장했습니다.");
+    this.notice("Dashboard settings saved.");
   }
   async submit(event) {
     const form=event.target;if(!["dashboard-create-form","dashboard-widget-form","dashboard-page-form"].includes(form.id))return;
@@ -185,15 +186,15 @@ export class DashboardStudio {
         const item=this.draft.widgets.find(item=>item.id===form.dataset.id);
         this.change(item.id,{w:Number(data.get("w")),h:Number(data.get("h")),title:data.get("title").trim()});this.closeDrawer();this.render();return;
       }
-      const name=data.get("name").trim();if(!name)throw Error("대시보드 이름을 입력해 주세요.");
+      const name=data.get("name").trim();if(!name)throw Error("Enter a dashboard name.");
       if(form.id==="dashboard-create-form") {
         const page={...copy(this.creating),id:this.creationId,name};
-        if(this.state.pages.length>=32)throw Error("대시보드는 32개까지 만들 수 있습니다.");
+        if(this.state.pages.length>=32)throw Error("Create up to 32 dashboards.");
         await this.commit({operation:"create",page,pin:data.has("pin")});if(this.copiedDraft){this.draft=null;this.dirty=false;}
-        this.closeDrawer();await this.navigate("dashboards",page.id);this.notice("대시보드를 만들었습니다.");
+        this.closeDrawer();await this.navigate("dashboards",page.id);this.notice("Dashboard created.");
       }else {
         await this.commit({operation:"rename",id:form.dataset.id,name});if(this.draft?.id===form.dataset.id)this.draft.name=name;
-        this.closeDrawer();this.render();this.notice("대시보드 이름을 저장했습니다.");
+        this.closeDrawer();this.render();this.notice("Dashboard name saved.");
       }
     }catch(error){this.notice(error.message,true);}finally{button.disabled=false;}
   }
@@ -219,6 +220,6 @@ export class DashboardStudio {
     if(this.saving||!this.state.pages.some(page=>page.id===id))return;
     const next=copy(this.state);next.menu=next.menu.filter(entry=>entry!==id);
     const at=target?next.menu.indexOf(target.dataset.dashboardMenu):-1;next.menu.splice(at<0?next.menu.length:at+(after?1:0),0,id);
-    try {await this.commit({operation:"position",id,before:next.menu[next.menu.indexOf(id)+1] || null});this.render();this.notice("대시보드 메뉴를 저장했습니다.");}catch(error){this.notice(error.message,true);}
+    try {await this.commit({operation:"position",id,before:next.menu[next.menu.indexOf(id)+1] || null});this.render();this.notice("Dashboard menu saved.");}catch(error){this.notice(error.message,true);}
   }
 }

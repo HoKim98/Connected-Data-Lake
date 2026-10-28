@@ -154,7 +154,11 @@ async fn recv_some_halting(
 ) -> Result<Option<Vec<u8>>> {
     let receive = Box::pin(async move {
         let mut chunk = Vec::new();
-        let read = builtins::socket::recv(fd, &mut chunk, count, false).await;
+        // 교시: "로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을
+        // 원칙으로 한다."
+        // Deliver the available HTTP bytes to its framing decoder. The
+        // exact-record reader below accumulates chunks to its target length.
+        let read = builtins::socket::recv(fd, &mut chunk, count, true).await;
         read.map(|_| chunk)
     });
     settle(receive, halt).await.transpose()

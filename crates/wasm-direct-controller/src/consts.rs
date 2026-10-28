@@ -20,6 +20,12 @@ pub const UPDATE_SECONDS: u64 = 30 * 60;
 pub const ENV_UPDATE_SECONDS: &str = "WASM_DIRECT_CONTROLLER_UPDATE_SECONDS";
 pub const TOOL_POLL_MILLISECONDS: u64 = 25;
 pub(crate) const TASK_COMPLETIONS: i32 = 1;
+// 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+// 순서대로 두어야 한다."
+#[cfg(windows)]
+pub(crate) const STOP_SECONDS: u64 = 30;
+#[cfg(windows)]
+pub(crate) const STOP_EXIT_CODE: u32 = 0;
 pub const ENV_CONFIG: &str = "WASM_DIRECT_CONTROLLER_CONFIG";
 pub const ENV_STATE: &str = "WASM_DIRECT_CONTROLLER_STATE";
 pub const ENV_LISTEN: &str = "WASM_DIRECT_CONTROLLER_LISTEN";

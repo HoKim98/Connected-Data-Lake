@@ -1,3 +1,4 @@
+// 교시: "영어 사용을 원칙으로 한다."
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 import {lowLatencyAvc} from '/assets/avc.js';
 const buttonMasks=[1,4,2,8,16];
@@ -17,7 +18,7 @@ export class DesktopSession {
     const effective={...options};
     const failed=error=>{if(generation===this.generation&&!this.closed)this.fail(error);};
     try {
-    if(!('VideoDecoder' in window))throw Object.assign(Error('이 브라우저에서 WebCodecs를 사용할 수 없습니다. 최신 데스크톱 브라우저로 접속해 주세요.'),{retryable:false});
+    if(!('VideoDecoder' in window))throw Object.assign(Error('This browser lacks WebCodecs. Open the console in a current desktop browser.'),{retryable:false});
     if(options.audio){this.audioContext=new AudioContext({latencyHint:'interactive',sampleRate:48000});await this.audioContext.resume();this.nextAudio=0;}
     if(this.closed||generation!==this.generation)return;
     // A lost HTTP reply must resume the same durable request. A new capture
@@ -34,7 +35,7 @@ export class DesktopSession {
     if(session.closed){failed(Error('desktop-session-refresh'));return;}
     this.session=session.session;
     const ws=this.socket=new WebSocket(session.url);ws.binaryType='arraybuffer';
-    this.connectTimer=setTimeout(()=>failed(Error('기기의 화면 연결을 확인해 주세요.')),30000);
+    this.connectTimer=setTimeout(()=>failed(Error('Check the device screen connection.')),30000);
     ws.onopen=()=>{
       if(this.closed||generation!==this.generation)return;
       try{
@@ -64,11 +65,11 @@ export class DesktopSession {
     this.lastPing=now;this.send({type:'ping',time:Date.now()});
   }
   send(value){
-    if(this.socket?.readyState===WebSocket.OPEN){if(this.socket.bufferedAmount>4*1024*1024)throw Error('전송 큐가 가득 찼습니다. 네트워크 상태를 확인해 주세요.');this.socket.send(JSON.stringify(value));}
+    if(this.socket?.readyState===WebSocket.OPEN){if(this.socket.bufferedAmount>4*1024*1024)throw Error('The send queue is full. Check the network.');this.socket.send(JSON.stringify(value));}
   }
   async control(value){
     if(value.type==='ready'){
-      if(this.ready)throw Error('화면 연결 정보가 중복되었습니다. 다시 연결해 주세요.');
+      if(this.ready)throw Error('Duplicate screen connection details. Connect again.');
       this.ready=value;this.commandAbort?.abort();this.startClipboard();
       const generation=this.generation,frame=frame=>{if(generation!==this.generation){frame.close?.();return;}try{this.display(frame);}catch(error){this.fail(error);}},fail=error=>{if(generation===this.generation)this.fail(error);};
       this.video=new VideoDecoder({output:frame,error:fail});
@@ -85,10 +86,10 @@ export class DesktopSession {
       if(value.code==='busy'){
         if(value.operation==='get')this.clipboard.requested=0;
         else if(value.operation==='set'&&this.clipboard.sending)this.clipboard.sending.retry=true;
-      }else{this.clipboard.requested=0;this.clipboard.sending=null;this.clipboardWarning('원격 기기의 클립보드에 접근할 수 없습니다. 기기의 로그인 상태와 클립보드 권한을 확인해 주세요.');}
+      }else{this.clipboard.requested=0;this.clipboard.sending=null;this.clipboardWarning('The remote clipboard is unavailable. Check the device sign-in and clipboard permission.');}
     }
     }else if(value.type==='ended'||value.type==='reset'){this.fail(Error('desktop-session-refresh'));
-    }else if(value.type==='error'){const message=({encoder:'선택한 인코더를 시작할 수 없습니다. 기기의 GPU 드라이버와 인코더 설정을 확인해 주세요.',capture:'화면을 캡처할 수 없습니다. 기기의 화면 기록 권한과 모니터 연결을 확인해 주세요.',input:'키보드·마우스 제어를 시작할 수 없습니다. 기기의 손쉬운 사용 권한을 확인해 주세요.',audio:'소리를 캡처할 수 없습니다. 기기의 오디오 장치와 접근 권한을 확인해 주세요.',stream:'기기의 화면 연결을 확인해 주세요.'})[value.code] || value.message || '화면 연결을 확인해 주세요.';if(value.fatal)this.fail(Object.assign(Error(message),{retryable:!['encoder','capture','input','audio'].includes(value.code)}));else this.notify(message,true);}
+    }else if(value.type==='error'){const message=({encoder:'The selected encoder failed to start. Check the device GPU driver and encoder settings.',capture:'Screen capture failed. Check the device screen recording permission and monitor connection.',input:'Keyboard and mouse control failed to start. Check the device accessibility permission.',audio:'Audio capture failed. Check the device audio device and permission.',stream:'Check the device screen connection.'})[value.code] || value.message || 'Check the screen connection.';if(value.fatal)this.fail(Object.assign(Error(message),{retryable:!['encoder','capture','input','audio'].includes(value.code)}));else this.notify(message,true);}
   }
   display(frame){
     try{
@@ -117,7 +118,7 @@ export class DesktopSession {
     const codec=this.ready.options.codec;let name=codec==='vp9'?'vp09.00.10.08':codec==='av1'?'av01.0.08M.08':'avc1.42E01E';
     if(codec==='h264'){for(let i=0;i+7<bytes.length;i++){const n=bytes[i]===0&&bytes[i+1]===0?(bytes[i+2]===1?3:bytes[i+2]===0&&bytes[i+3]===1?4:0):0;if(n&&(bytes[i+n]&31)===7){name='avc1.'+[bytes[i+n+1],bytes[i+n+2],bytes[i+n+3]].map(n=>n.toString(16).padStart(2,'0')).join('');break;}}}
     const config={codec:name,optimizeForLatency:true,hardwareAcceleration:'prefer-hardware',codedWidth:this.ready.options.width,codedHeight:this.ready.options.height};
-    let support=await VideoDecoder.isConfigSupported(config);if(!support.supported){config.hardwareAcceleration='no-preference';support=await VideoDecoder.isConfigSupported(config);}if(!support.supported)throw Object.assign(Error('선택한 코덱을 브라우저가 디코딩할 수 없습니다. 다른 코덱을 선택해 주세요.'),{retryable:false});
+    let support=await VideoDecoder.isConfigSupported(config);if(!support.supported){config.hardwareAcceleration='no-preference';support=await VideoDecoder.isConfigSupported(config);}if(!support.supported)throw Object.assign(Error('The browser cannot decode the selected codec. Choose another codec.'),{retryable:false});
     if(this.closed||generation!==this.generation||decoder!==this.video)return;this.videoConfig=support.config;decoder.configure(this.videoConfig);this.videoConfigured=true;
   }
   async media(bytes){
@@ -221,10 +222,10 @@ export class DesktopSession {
   }
   async lockPointer(){
     if(this.closed||!this.options.input||!this.ready?.capabilities?.relativePointer)return;
-    if(!this.canvas.requestPointerLock)throw Error('이 브라우저에서는 마우스를 고정할 수 없습니다.');
+    if(!this.canvas.requestPointerLock)throw Error('This browser lacks mouse lock.');
     this.canvas.focus();
     try{await this.canvas.requestPointerLock({unadjustedMovement:true});}
-    catch(error){if(error.name!=='NotSupportedError')throw Error('마우스를 고정하지 못했습니다. 화면으로 돌아와 다시 눌러 주세요.');await this.canvas.requestPointerLock();}
+    catch(error){if(error.name!=='NotSupportedError')throw Error('Mouse lock failed. Return to the screen and press again.');await this.canvas.requestPointerLock();}
   }
   unlockPointer(){if(typeof document!=='undefined'&&document.pointerLockElement===this.canvas)document.exitPointerLock();}
   async setInput(enabled){
@@ -318,7 +319,7 @@ export class DesktopSession {
     }).catch(()=>{});
     this.syncClipboard(true);
   }
-  clipboardWarning(message='클립보드 자동 동기화를 위해 브라우저 사이트 설정에서 클립보드 접근을 허용해 주세요. 화면에서 붙여넣기는 계속 사용할 수 있습니다.'){
+  clipboardWarning(message='Allow clipboard access in the browser site settings for automatic clipboard sync. Pasting on the screen keeps working.'){
     if(!this.clipboard||this.clipboard.warned||this.closed)return;
     this.clipboard.warned=true;this.notify(message,true);
   }
@@ -394,8 +395,8 @@ export class DesktopSession {
   }
   sendClipboard(text,paste=false){
     const state=this.clipboard;if(!state||this.closed||!this.options.input)return;
-    if(state.transferring){this.notify('파일 전송을 완료한 뒤 다시 붙여넣어 주세요.',true);return;}
-    if(new TextEncoder().encode(text).length>1024*1024){this.notify('클립보드 텍스트는 1 MiB까지 동기화할 수 있습니다.',true);return;}
+    if(state.transferring){this.notify('Paste again after the file transfer completes.',true);return;}
+    if(new TextEncoder().encode(text).length>1024*1024){this.notify('Clipboard text syncs up to 1 MiB.',true);return;}
     if(state.sending){state.next={text,paste};return;}
     state.files=false;state.nativeFiles=false;state.readyFileVersion=undefined;state.pendingFileVersion=undefined;state.offer=null;this.onState({state:'clipboard-text'});state.local=text;state.pending=undefined;state.sending={text,paste};
     this.send({type:'clipboard-set',text});
@@ -412,11 +413,11 @@ export class DesktopSession {
   }
   async pasteFiles(files,entries=[]){
     const state=this.clipboard;if(!state||this.closed)return;
-    if(state.transferring)throw Error('파일 전송을 완료한 뒤 다시 붙여넣어 주세요.');
+    if(state.transferring)throw Error('Paste again after the file transfer completes.');
     state.transferring=true;state.next=null;state.pending=undefined;
     try{
       const deadline=Date.now()+5000;
-      while((state.sending||state.reading||state.writing||state.requested)&&!this.closed&&state===this.clipboard){if(Date.now()>deadline)throw Error('클립보드 연결을 확인한 뒤 다시 붙여넣어 주세요.');await new Promise(resolve=>setTimeout(resolve,10));}
+      while((state.sending||state.reading||state.writing||state.requested)&&!this.closed&&state===this.clipboard){if(Date.now()>deadline)throw Error('Check the clipboard connection and paste again.');await new Promise(resolve=>setTimeout(resolve,10));}
       if(this.closed||state!==this.clipboard)return;
       try{state.local=await navigator.clipboard.readText();}catch{state.local=undefined;}
       const copied=await this.onState({state:'upload',files,entries,clipboard:true});

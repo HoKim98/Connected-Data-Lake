@@ -1,6 +1,7 @@
 export const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
 export const icon = name => `<svg class="icon" aria-hidden="true"><use href="#cdl-icon-${escape(name)}"></use></svg>`;
-export const names = {node:"노드",network:"네트워크",kubernetes:"클러스터","storage-class":"스토리지 클래스","persistent-volume":"스토리지 볼륨","persistent-volume-claim":"스토리지 요청","block-device":"디스크",cephfs:"CephFS","wasm-direct-fs":"wasm-direct-fs"};
+// 교시: "영어 사용을 원칙으로 한다."
+export const names = {node:"Node",network:"Network",kubernetes:"Cluster","storage-class":"Storage class","persistent-volume":"Storage volume","persistent-volume-claim":"Storage claim","block-device":"Disk",cephfs:"CephFS","wasm-direct-fs":"wasm-direct-fs"};
 // 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다."
 export const symbols = {node:"server",network:"network",kubernetes:"network",cephfs:"hard-drive","wasm-direct-fs":"data-pond","block-device":"hard-drive","persistent-volume":"hard-drive","persistent-volume-claim":"folder"};
 export const bytes = value => {
@@ -10,7 +11,7 @@ export const bytes = value => {
   return `${(number / 1024 ** exponent).toLocaleString("ko-KR", {maximumFractionDigits: exponent > 1 ? 1 : 0})} ${["B","KiB","MiB","GiB","TiB","PiB"][exponent]}`;
 };
 export const percent = (used, total) => total > 0 ? Math.max(0, Math.min(100, used / total * 100)) : null;
-export const platformName = value => ({windows:"Windows",linux:"Linux",macos:"macOS"})[value] || value || "기기";
+export const platformName = value => ({windows:"Windows",linux:"Linux",macos:"macOS"})[value] || value || "Device";
 export const deviceName = record => record.label || (/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(record.info.name) ? `${platformName(record.info.platform)} · ${record.info.name.slice(-8)}` : record.info.name);
 const deviceNode=record=>Object.values(record?.snapshot?.resources || {}).find(resource=>resource.kind==="node" && resource.machine===record.info.machine && resource.details?.platform===record.info.platform);
 // 교시: "토폴로지에 PC 와 DESKTOP-G1FCDN8 가 따로 있는게 정상으로 보이냐?"
@@ -74,7 +75,7 @@ export function filesystemRoots(locations, records, local) {
   return [...roots.values()].map(root=>root.location);
 }
 
-export const stateName = color => ({green:"초록",amber:"노랑",red:"빨강"})[color];
+export const stateName = color => ({green:"green",amber:"yellow",red:"red"})[color];
 export const status = (color, label = "") => `<span class="status ${color}" role="status" aria-label="${escape(label || stateName(color))}"><span class="status-dot ${color}" aria-hidden="true"></span>${escape(label)}</span>`;
 
 export function stateOf(resource, connected = true) {
@@ -103,12 +104,12 @@ export function availableGraph(graph, resources = {}) {
   return {...graph,vertices,edges:graph.edges.filter(edge=>visible.has(edge.from) && visible.has(edge.to))};
 }
 
-export function capacity(total, available, label = "사용 가능") {
+export function capacity(total, available, label = "Available") {
   const known = Number.isFinite(total) && total > 0 && Number.isFinite(available);
   const free = known ? Math.max(0, Math.min(total, available)) : null;
   if (!known) return `<div class="capacity-status">${status("amber")}</div>`;
   const used = known ? percent(total - free, total) : null;
-  return `<div class="capacity ${known ? "" : "unknown"}"><div class="capacity-label"><span>${escape(label)}</span><strong>${known ? bytes(free) : ""}</strong></div><meter min="0" max="100" value="${used ?? 0}" low="75" high="90" optimum="0" aria-label="${known ? `전체 ${bytes(total)}, 사용 가능 ${bytes(free)}` : ""}"></meter><div class="capacity-total">${known ? `전체 ${bytes(total)} · ${Math.round(used)}% 사용` : ""}</div></div>`;
+  return `<div class="capacity ${known ? "" : "unknown"}"><div class="capacity-label"><span>${escape(label)}</span><strong>${known ? bytes(free) : ""}</strong></div><meter min="0" max="100" value="${used ?? 0}" low="75" high="90" optimum="0" aria-label="${known ? `${bytes(total)} total, ${bytes(free)} available` : ""}"></meter><div class="capacity-total">${known ? `${bytes(total)} total · ${Math.round(used)}% used` : ""}</div></div>`;
 }
 
 // One physical or shared volume can have many bind mount observations.
@@ -126,18 +127,18 @@ export function volumes(disks = []) {
 
 export function volumeName(disk) {
   const mount = (disk.mountPoint || "").replace(/^\/host(?=\/|$)/, "") || "/";
-  if (mount === "/") return "시스템 볼륨 (/)";
+  if (mount === "/") return "System volume (/)";
   if (/^[a-z]:[\\/]?$/i.test(mount)) {
     const drive=mount.slice(0,2),suffix=`(${drive})`;
     let label=(disk.name || "").trim();
     if(label.endsWith(suffix))label=label.slice(0,-suffix.length).trim();
-    return `${label && !/^PhysicalDrive\d+$/i.test(label)?label:"로컬 디스크"} (${drive})`;
+    return `${label && !/^PhysicalDrive\d+$/i.test(label)?label:"Local disk"} (${drive})`;
   }
   if (/\/(?:kubelet|containerd|docker)\//.test(mount)) {
     const kind = ({ceph:"CephFS",nfs:"NFS",nfs4:"NFS",cifs:"SMB"})[disk.filesystem];
-    return kind ? `${kind} 볼륨` : `스토리지 볼륨 · ${(disk.name || "").split("/").at(-1)}`;
+    return kind ? `${kind} volume` : `Storage volume · ${(disk.name || "").split("/").at(-1)}`;
   }
-  return mount.split(/[\\/]/).filter(Boolean).at(-1) || disk.name || "파일시스템";
+  return mount.split(/[\\/]/).filter(Boolean).at(-1) || disk.name || "Filesystem";
 }
 
 export function resourceName(resource) {
@@ -148,10 +149,10 @@ export function resourceName(resource) {
     // 교시: "별칭이나 human-readable UI/UX 등 표현법과는 구분하라."
     if(Number.isInteger(data.Number) || /^PhysicalDrive\d+$/i.test(resource.name || "") || /^\/dev\//.test(resource.name || "")) {
       const size=data.Size ?? data.size ?? data.totalBytes;
-      return `저장장치${size>0?` · ${bytes(size)}`:""}`;
+      return `Storage device${size>0?` · ${bytes(size)}`:""}`;
     }
   }
-  return resource.name || names[resource.kind] || "리소스";
+  return resource.name || names[resource.kind] || "Resource";
 }
 
 // Published controller history is immutable for each owner, device and
@@ -281,33 +282,33 @@ export function properties(rows) {
 
 export function details(resource, context) {
   const data = resource.details || {}, node = data.status?.nodeInfo || {};
-  const kind = names[resource.kind] || ({machine:"노드","net-interface":"네트워크 인터페이스",gateway:"게이트웨이",workspace:"워크스페이스"})[resource.kind] || "연결 리소스";
+  const kind = names[resource.kind] || ({machine:"Node","net-interface":"Network interface",gateway:"Gateway",workspace:"Workspace"})[resource.kind] || "Linked resource";
   const rows = [
-    ["종류",kind], ["기기",context.host], ["그룹",resource.group], ["네임스페이스",resource.namespace],
-    ["운영체제",data.platform ? platformName(data.platform) : node.osImage], ["아키텍처",data.arch || node.architecture],
-    ["프로세서",data.cpuCount ? `${data.cpuCount} 코어` : undefined], ["메모리",data.memoryBytes ? bytes(data.memoryBytes) : undefined],
-    ["사용 가능한 메모리",data.availableMemoryBytes !== undefined ? bytes(data.availableMemoryBytes) : undefined],
-    ["파일시스템",data.filesystem], ["마운트 위치",data.mountPoint || context.mount?.target], ["저장 위치",data.root],
+    ["Type",kind], ["Device",context.host], ["Group",resource.group], ["Namespace",resource.namespace],
+    ["Operating system",data.platform ? platformName(data.platform) : node.osImage], ["Architecture",data.arch || node.architecture],
+    ["Processor",data.cpuCount ? `${data.cpuCount} cores` : undefined], ["Memory",data.memoryBytes ? bytes(data.memoryBytes) : undefined],
+    ["Available memory",data.availableMemoryBytes !== undefined ? bytes(data.availableMemoryBytes) : undefined],
+    ["Filesystem",data.filesystem], ["Mount point",data.mountPoint || context.mount?.target], ["Storage path",data.root],
     // 교시: "최소한의 깔끔하고 우아하고 정렬된 디자인으로 구현한다."
-    ["연결 주소",data.source], ["하드웨어 주소",data.mac === "00:00:00:00:00:00" ? undefined : data.mac],
-    ["주소",Array.isArray(data.addresses) ? data.addresses.join(" · ") : undefined],
+    ["Endpoint",data.source], ["Hardware address",data.mac === "00:00:00:00:00:00" ? undefined : data.mac],
+    ["Address",Array.isArray(data.addresses) ? data.addresses.join(" · ") : undefined],
     // 교시: "이렇게 생성한 인터페이스는 Windows/Linux/맥에서 네트워크 인터페이스로 인식될 수 있어야 하며"
     // 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다."
     ["VPN",data.vpn?.protocol], ["MTU",context.vpnOptions ? undefined : data.vpn?.mtu],
-    ["연결 유지",data.vpn && !context.vpnOptions ? `${data.vpn.keepalive}초` : undefined],
-    ["VPN 기기",data.vpn ? `${data.vpn.peers.length}` : undefined],
-    ["스토리지 제공자",data.provisioner || data.spec?.csi?.driver], ["스토리지 클래스",data.spec?.storageClassName],
-    ["용량",data.spec?.capacity?.storage], ["볼륨",data.spec?.volumeName],
-    ["접근 방식",data.spec?.accessModes?.map(mode => ({ReadWriteOnce:"한 노드에서 읽기·쓰기",ReadWriteMany:"여러 노드에서 읽기·쓰기",ReadOnlyMany:"여러 노드에서 읽기",ReadWriteOncePod:"한 워크로드에서 읽기·쓰기"})[mode] || mode).join(" · ")],
-    ["클러스터",data.context], ["최근 확인",context.updated],
+    ["Keepalive",data.vpn && !context.vpnOptions ? `${data.vpn.keepalive} s` : undefined],
+    ["VPN devices",data.vpn ? `${data.vpn.peers.length}` : undefined],
+    ["Storage provisioner",data.provisioner || data.spec?.csi?.driver], ["Storage class",data.spec?.storageClassName],
+    ["Capacity",data.spec?.capacity?.storage], ["Volume",data.spec?.volumeName],
+    ["Access mode",data.spec?.accessModes?.map(mode => ({ReadWriteOnce:"Read and write from one node",ReadWriteMany:"Read and write from many nodes",ReadOnlyMany:"Read from many nodes",ReadWriteOncePod:"Read and write from one workload"})[mode] || mode).join(" · ")],
+    ["Cluster",data.context], ["Last seen",context.updated],
   ];
-  const description = ({node:"이 기기의 컴퓨팅 자원과 연결 상태를 확인합니다.",network:"기기와 다른 리소스를 연결하는 네트워크입니다.",kubernetes:"노드와 워크로드, 스토리지를 함께 관리하는 클러스터입니다.","block-device":"파일과 애플리케이션 데이터를 저장하는 디스크입니다.","wasm-direct-fs":"워크스페이스의 파일을 보관하고 여러 기기에서 연결하는 파일시스템입니다.",cephfs:"여러 기기가 함께 사용하는 분산 파일시스템입니다.","storage-class":"새 스토리지를 만들 때 적용하는 제공 방식과 정책입니다.","persistent-volume":"클러스터에서 제공하는 영구 스토리지입니다.","persistent-volume-claim":"워크로드가 사용할 영구 스토리지 요청입니다."})[resource.kind] || "워크스페이스 안에서 연결된 리소스입니다. 연결 관계는 토폴로지에서 확인할 수 있습니다.";
-  return `<div class="detail-summary"><span class="detail-symbol">${icon(symbols[resource.kind] || "network")}</span><div><h3>${escape(resource.name || resource.hostname || kind)}</h3>${status(context.color)}</div></div><p class="detail-description">${description}</p>${context.capacity || ""}${properties(rows)}${data.status?.conditions?.length ? `<section class="detail-section"><h3>상태 점검</h3>${data.status.conditions.map(condition => `<div class="condition">${status(condition.type === "Ready" ? condition.status === "True" ? "green" : condition.status === "Unknown" ? "amber" : "red" : condition.status === "False" ? "green" : "amber")}<span>${escape(({Ready:"노드 준비",MemoryPressure:"메모리 여유",DiskPressure:"디스크 여유",PIDPressure:"프로세스 여유",NetworkUnavailable:"네트워크 연결"})[condition.type] || "서비스 점검")}</span></div>`).join("")}</section>` : ""}`;
+  const description = ({node:"Compute resources and connection state of this device.",network:"A network that links the device with other resources.",kubernetes:"A cluster that manages nodes, workloads and storage together.","block-device":"A disk that stores files and application data.","wasm-direct-fs":"A filesystem that keeps workspace files and connects from many devices.",cephfs:"A distributed filesystem shared by many devices.","storage-class":"The provisioner and policy applied to new storage.","persistent-volume":"Persistent storage provided by the cluster.","persistent-volume-claim":"A persistent storage claim for workloads."})[resource.kind] || "A resource linked inside the workspace. The topology shows its links.";
+  return `<div class="detail-summary"><span class="detail-symbol">${icon(symbols[resource.kind] || "network")}</span><div><h3>${escape(resource.name || resource.hostname || kind)}</h3>${status(context.color)}</div></div><p class="detail-description">${description}</p>${context.capacity || ""}${properties(rows)}${data.status?.conditions?.length ? `<section class="detail-section"><h3>Health checks</h3>${data.status.conditions.map(condition => `<div class="condition">${status(condition.type === "Ready" ? condition.status === "True" ? "green" : condition.status === "Unknown" ? "amber" : "red" : condition.status === "False" ? "green" : "amber")}<span>${escape(({Ready:"Node ready",MemoryPressure:"Memory headroom",DiskPressure:"Disk headroom",PIDPressure:"Process headroom",NetworkUnavailable:"Network reachable"})[condition.type] || "Service check")}</span></div>`).join("")}</section>` : ""}`;
 }
 
 // The management plane joins independent discovered networks without claiming
 // an observed physical link. Inventory and graph identities remain unchanged.
-export function topology(records, resources, base, workspaceName = "워크스페이스", compact = false) {
+export function topology(records, resources, base, workspaceName = "Workspace", compact = false) {
   records=records.map(record=>{
     const node=Object.values(record.snapshot?.resources || {}).find(resource=>resource.kind==="node"&&resource.details?.platform===record.info.platform);
     return node?{...record,info:{...record.info,name:node.name,machine:node.machine}}:record;
@@ -351,7 +352,7 @@ export function topology(records, resources, base, workspaceName = "워크스페
     if(uuid)identities.set(uuid.toLowerCase(),owner);
     machines.set(machine,machines.has(machine)&&machines.get(machine)!==owner?null:owner);
     add({id:owner,kind:"machine",name:deviceName(host),controller:host.info.id,color:host.color,platform:host.info.platform});
-    connect(root,owner,"management","워크스페이스 관리 연결","dashed");
+    connect(root,owner,"management","Workspace management link","dashed");
     graphs.push({graph:record.snapshot?.graph,owner,controller:record.info.id});
   }
   // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
@@ -416,7 +417,7 @@ export function topology(records, resources, base, workspaceName = "워크스페
     for(const {graph,owner,controller} of graphs)for(const vertex of graph?.vertices || [])count(owner,vertex.id,controller,vertex.members?.length || 1);
     for(const {graph,owner} of graphs)for(const edge of graph?.edges || []) {
       const from=alias(owner,edge.from),to=alias(owner,edge.to);
-      if(vertices.has(from)&&vertices.has(to))connect(from,to,edge.kind || "network",edge.kind==="contains"?"포함 관계":"조사된 연결",edge.line || "solid");
+      if(vertices.has(from)&&vertices.has(to))connect(from,to,edge.kind || "network",edge.kind==="contains"?"Containment":"Surveyed link",edge.line || "solid");
     }
     for(const resource of resources) {
       const owner=ownerOf(resource.controller);
@@ -436,7 +437,7 @@ export function topology(records, resources, base, workspaceName = "워크스페
   }
   for(const {graph,owner} of graphs)for(const edge of graph?.edges || []) {
     const from=resolve(owner,edge.from),to=resolve(owner,edge.to);
-    if(vertices.has(from)&&vertices.has(to))connect(from,to,edge.kind || "network",edge.kind==="contains"?"포함 관계":"조사된 연결",edge.line || "solid");
+    if(vertices.has(from)&&vertices.has(to))connect(from,to,edge.kind || "network",edge.kind==="contains"?"Containment":"Surveyed link",edge.line || "solid");
   }
   for(const resource of resources) {
     const owner=ownerOf(resource.controller);
@@ -448,7 +449,7 @@ export function topology(records, resources, base, workspaceName = "워크스페
       continue;
     }
     add({id,kind:resource.kind,name:resourceName(resource),resource,controller:resource.controller,host:hostOf(resource.controller),color});
-    connect(vertices.has(owner)?owner:root,id,"inventory","기기에서 조사한 리소스","dashed");
+    connect(vertices.has(owner)?owner:root,id,"inventory","Resource surveyed by the device","dashed");
   }
   // A disconnected component still belongs to the controller that discovered
   // it. Connect one representative, retaining every observed edge within it.
@@ -466,7 +467,7 @@ export function topology(records, resources, base, workspaceName = "워크스페
   for(let index=0;index<rows.length;index++)if(component(index)!==component(origin)) {
     const vertex=rows[index],owner=ownerOf(vertex.controller);
     const from=vertices.has(owner)?owner:root;
-    connect(from,vertex.id,"inventory","조사 범위","dashed");join(indices.get(from),index);
+    connect(from,vertex.id,"inventory","Survey scope","dashed");join(indices.get(from),index);
   }
   return {vertices:rows,edges};
 }

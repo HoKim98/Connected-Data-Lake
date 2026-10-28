@@ -1,4 +1,4 @@
-# wasm-direct-controller
+# Data Pond
 
 ## 상시 요구사항
 
@@ -8,108 +8,201 @@
 
 교시 원문: “모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?” 모든 클릭 행위에 같은 기능 준비 완료 기준을 적용한다.
 
-## Data Pond — Microsoft Store 등록 양식
+## Microsoft Store submission
 
-Data Pond의 Partner Center 제출 양식이다. 가격·시장·설명은 아래 입력안을 사용하고, 계정·인증 식별값은 발급처의 실제 값을 사용한다. Store 인증과 게시에는 아래 패키지 제약 해소 및 Microsoft의 승인이 필요하다. 기능별 실행 범위는 [STATUS.md](STATUS.md)에 기록한다.
+교시 원문: "아래 정보를 crates/wasm-direct-controller/README.md 에 포함하라. 앱 이름은 \"Data Pond\"로 한다. 적절히 모든 양식을 작성하라. 사실과 다른 경우 내가 교시한다."
 
-### 1. 가격 책정 및 가용성
+These are the submission entries for **Data Pond**. Product choices use the values below. Account identity, rating certificates and review credentials come from the publisher's Partner Center account. [STATUS.md](STATUS.md) records the executable feature set and package delivery work.
 
-| 양식 항목 | 입력값 |
+### 1. Pricing and availability
+
+| Field | Entry |
 | --- | --- |
-| 기본 가격 | 무료 / Free |
-| 국가 및 지역 | Partner Center에서 제공 가능한 모든 시장 |
-| 대상 고객 | 공개 / Public audience |
-| 검색 및 획득 | Store에서 검색·탐색·직접 링크로 찾고 설치할 수 있음 |
-| 판매 시작 | 인증 통과 후 게시 완료 시점 |
-| 판매 종료 | 설정하지 않음 |
-| 무료 평가판 | 없음 — 앱 자체가 무료 |
-| 할인 및 예약 가격 | 없음 |
-| 예약 주문 | 사용하지 않음 |
-| 앱 내 구매·구독·광고 | 없음 |
-| 조직의 대량 취득 | 제공되는 경우 허용 |
+| Base price | Free |
+| Markets | All markets offered for this product in Partner Center |
+| Audience | Public |
+| Discoverability | Available through search, browsing and the product link |
+| Publication | Publish upon certification |
+| Trial, preorder and discount offers | None |
+| Advertising, subscriptions and in-app purchases | None |
 
-계정이 필요한 서비스임을 제품 설명 첫 문단에 표시한다. 무료 앱을 유료 상품이나 체험판으로 표현하지 않는다. [가격·가용성 양식](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/price-and-availability)
+The product description identifies the required console account and internet service. The corresponding fields are documented in [Pricing and availability](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/price-and-availability).
 
-### 2. 속성
+### 2. Properties
 
-| 양식 항목 | 입력값 |
+| Field | Entry |
 | --- | --- |
-| 제품 이름 | Data Pond |
-| 기본 범주 | Utilities & tools / 유틸리티 및 도구 |
-| 보조 범주 | Productivity / 생산성 |
-| 게임 여부 | 아니요 |
-| 게시자 표시 이름 | `.env`의 `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` |
-| 개발자·지원 이메일 | `.env`의 `WASM_DIRECT_SUPPORT_EMAIL` |
-| 제품 웹사이트 | `.env`의 `WASM_DIRECT_CONSOLE_ORIGIN` |
-| 설치 파일 배포 사이트 | `.env`의 `WASM_DIRECT_RELEASE_ORIGIN` |
-| 개인정보 접근·수집·전송 | 예 |
-| 개인정보 종류 | 계정 식별자·이메일·장치 UUID·장치 및 리소스 정보·사용자가 접근하는 파일·화면·오디오·클립보드·네트워크 연결 정보 |
-| 개인정보 처리방침 URL | `${WASM_DIRECT_CONSOLE_ORIGIN}/assets/privacy.html` |
-| 인터넷 연결 | 계정 로그인, 원격 접근, 릴리스 확인에 필요. 설치 파일 자체는 오프라인 설치용 |
-| 지원 장치 | Windows 데스크톱 PC |
-| 최소 OS·아키텍처 | Windows 11, x64 (`10.0.22000.0`) |
-| 권장 OS | 최신 지원 Windows 11 x64 |
-| 입력 장치 | 키보드·마우스 |
-| 최소 메모리·디스크·GPU | 별도의 검증되지 않은 수치를 입력하지 않음. 패키지 크기는 실제 빌드 산출물로 산정 |
-| 접근성·펜·터치 등 추가 선언 | 실행으로 확인한 항목만 선언. 현재 별도 선언 없음 |
-| 외부 구매·재화·현금 도박 | 없음 |
+| Product name | Data Pond |
+| Primary category | Utilities & tools |
+| Secondary category | Productivity |
+| Product type | Desktop utility |
+| Display mode | 2D desktop |
+| Publisher display name | `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME`, matched to the publisher account |
+| Support email | `WASM_DIRECT_SUPPORT_EMAIL` |
+| Website | `https://console.mobilex.kr` |
+| Package distribution | `https://get.mobilex.kr` |
+| Privacy policy | `https://console.mobilex.kr/assets/privacy.html` |
+| Personal information | Account identity, email, device UUID, resource inventory and connection metadata; files, screen, audio and clipboard content used by the requested operation |
+| Account requirement | A console account associated with the controller |
+| Network requirement | Internet access for sign-in, remote connections and release discovery |
+| Device family | Windows desktop PC |
+| Minimum operating system | Windows 11 x64, build `10.0.22000.0` |
+| Input | Keyboard and mouse |
+| Memory, storage and GPU | Declare measurements from the submitted package and its exercised feature set |
+| Accessibility and additional hardware declarations | Declare the functions exercised in the submitted package |
 
-개인정보를 다루는 Win32 앱에는 공개 처리방침이 필요하다. 지원·설문·알림 연락처에는 지정한 이메일을 사용한다. 법인명·주소·전화번호·사업자 정보는 실제 Partner Center 게시자 프로필에서 가져오며 저장소 작성자명으로 임의 대체하지 않는다. [속성 양식](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/enter-app-properties)
+Partner Center accepts a primary category, an optional secondary category and support information. Personal-data access requires a privacy-policy URL. [App properties](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/enter-app-properties)
 
-### 3. 연령별 등급
+### 3. Age ratings
 
-IARC 설문 입력안은 다음과 같다. 실제 설문은 앞선 답변에 따라 질문이 달라지므로 화면의 질문 의미에 맞춰 입력한다. 최종 국가별 등급·인증서·IARC ID는 설문 제출 후 발급값을 사용한다. 특정 연령 등급을 이미 획득했다고 표시하지 않는다. [IARC 절차](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/age-ratings)
-
-| 질문 주제 | 답변 및 설명 |
+| Questionnaire subject | Entry |
 | --- | --- |
-| 앱 유형 | 유틸리티 / 생산성 도구, 게임 아님 |
-| 개발자가 제공하는 폭력·공포·선정성·비속어 | 없음 |
-| 개발자가 제공하는 약물·주류·담배·도박 콘텐츠 | 없음 |
-| 현금 도박·모의 도박·무작위 유료 아이템 | 없음 |
-| 구매 | 없음 |
-| 사용자 간 채팅·공개 게시판·소셜 피드 | 없음. 현재 제출 범위에 채널·응답체계 기능을 포함하지 않음 |
-| 사용자가 제공하는 임의 콘텐츠 접근 | 있음. 로그인한 사용자의 장치에 있는 파일·화면을 표시할 수 있음 |
-| 제한 없는 인터넷 콘텐츠 접근 | 원격 데스크톱에서 브라우저 등 임의 프로그램을 조작할 수 있으므로, 그 간접 접근을 포함하는 질문에는 예 |
-| 위치 공유 | GPS 등 지리적 위치를 사용자에게 공유하는 기능 없음. IP 주소 등 연결 메타데이터는 처리방침에 명시 |
-| 개인정보 처리 | 있음. 로그인 계정과 장치 식별자를 사용 |
-| 설문 연락 이메일 | `.env`의 `WASM_DIRECT_SUPPORT_EMAIL` |
+| App category | Utility / productivity |
+| Publisher-provided violence, sexual content, profanity, drugs and gambling | None |
+| Purchases, paid random items and advertising | None |
+| Public chat, social feeds and user posts | None in the submitted feature set |
+| User-provided content | The signed-in user's files and connected desktop |
+| Internet content | Desktop control can expose a browser and other user applications; disclose that access when the question includes indirect browsing |
+| Geographic location sharing | None |
+| Personal information | Account and device identifiers; see the privacy policy |
+| Rating contact | `WASM_DIRECT_SUPPORT_EMAIL` |
+| IARC rating ID and regional certificates | Values issued for this product by IARC |
 
-### 4. 패키지
+Enter these product facts into the questionnaire, then use its issued regional ratings. IARC derives the classifications from the submitted answers. [Age ratings](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/age-ratings)
 
-| 항목 | 값 |
+### 4. Packages
+
+| Field | Entry |
 | --- | --- |
-| 형식 | 별도 `wasm-direct-installer` crate의 GUI 없는 무서명 Rust EXE와 WinGet 매니페스트 |
-| 제품 표시 이름 | Data Pond |
-| 대상 장치군 | `Windows.Desktop` |
-| 프로세서 | `x64` |
-| 최소 버전 | `10.0.22000.0` |
-| 패키지 언어 | `ko-KR` — 영문 Store 설명은 별도 제공. 설치 화면은 Windows가 제공 |
-| 앱 ID | `DataPond` |
-| 실행 파일 | `wasm-direct-controller.exe` |
-| 앱 실행 | 로그인한 사용자 세션에서 트레이와 컨트롤러를 함께 실행 |
-| 실행 모델 | 네이티브 Win32, `uap10:RuntimeBehavior="packagedClassicApp"`, `uap10:TrustLevel="mediumIL"` |
-| 상주 프로세스 | `wasm-direct-controller.exe` 하나가 트레이·HTTP·리소스·로그를 소유 |
-| 제한된 기능 | `runFullTrust` — 아래 인증 참고사항에 사용 사유 기재 |
-| 설정·로그 위치 | Microsoft가 관리하는 사용자별 `LocalCacheFolder` |
-| 설치 파일명 | `wasm-direct-installer-windows-11-x86_64.exe` |
-| WinGet 설치 파일 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.exe` |
-| MSIX 설치 파일 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` |
-| WinGet 패키지 | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget` |
-| WinGet 식별자 | `HoKim.DataPond` |
-| WinGet 설치 형식 | `exe`, `ElevationRequirement: elevationRequired`, `--silent` |
-| Package download | HTTP 307 from the public filename to `/downloads/blobs/<sha256sum>.blob`; the blob response retains the public filename through `Content-Disposition` |
-| 배포 서명 | 사용자 교시까지 unsigned |
-| 설치 후 갱신 요구 | 자동 업데이트. 컨트롤러·보조 실행 파일·드라이버·앱 로컬 런타임을 함께 갱신 |
-| `Identity.Name` | 비공개 `.env`의 `WASM_DIRECT_MSIX_IDENTITY` |
-| `Identity.Publisher` | 비공개 `.env`의 `WASM_DIRECT_MSIX_PUBLISHER` |
-| `PublisherDisplayName` | 비공개 `.env`의 `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` |
-| 패키지 버전 | 빌드 입력의 증가하는 4자리 숫자 버전. 마지막 자리는 `0`; 콘솔 코드에 고정하지 않음 |
-| Store Product ID·PFN | Partner Center 발급값. 이름·UUID로 추측하지 않음 |
-| Store URL | 실제 Product ID 발급 후 `https://apps.microsoft.com/detail/<ProductId>` |
+| Store package | MSIX built from [AppxManifest.xml](../../deploy/controller/windows/msix/AppxManifest.xml) |
+| WinGet distribution | Rust EXE containing the MSIX, described by the WinGet manifest and REST catalog |
+| Display name / application ID | `Data Pond` / `DataPond` |
+| Device family / architecture | `Windows.Desktop` / `x64` |
+| Minimum OS / manifest compatibility target | `10.0.22000.0` / `10.0.26100.0` |
+| Package resource language | `en-US` |
+| Executable | `wasm-direct-controller.exe` |
+| Runtime / trust declaration | `packagedClassicApp` / `mediumIL` |
+| Restricted capabilities | `allowElevation`, `runFullTrust`, `unvirtualizedResources` |
+| Startup task | `DataPond`, in the signed-in user's session |
+| Package identity | `WASM_DIRECT_MSIX_IDENTITY` |
+| Publisher identity | `WASM_DIRECT_MSIX_PUBLISHER` |
+| Publisher display name | `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` |
+| Store identity and Product ID | Exact values from Partner Center product identity |
+| Version | Four-part numeric package version from the release input; Store revision component `0` |
+| WinGet identifier / source | `HoKim.DataPond` / `DataPond` at `https://get.mobilex.kr/winget` |
+| WinGet installer declaration | `exe`, `elevationRequired`, silent argument `--silent` |
+| Installer payload | Controller, engine DLL, runtime libraries, WinFsp and WinSpd installers, configuration defaults and component licenses |
+| Application data | Microsoft-managed per-user `LocalCacheFolder`, containing `config.json` and `logs` |
+| App symbols | Data Pond artwork with transparent backgrounds |
 
-패키지 식별값은 `.env` 또는 CI의 환경변수에서 공급한다. 설치된 로컬 패키지와 갱신 패키지는 같은 identity와 publisher를 사용한다. WinGet 매니페스트는 Rust EXE의 URL·버전·체크섬을 담으며 설치 형식은 `exe`다. 설치 파일은 포함된 MSIX를 임시 디렉터리에 풀고 관리자 권한의 `AddPackageOptions.AllowUnsigned`로 배포한 뒤 임시 파일을 제거한다. Windows가 앱 등록·제거·사용자 데이터를 관리한다. 설치 중 화면 사용은 Windows의 승격 절차에 한정한다. MSIX 생성 코드는 Store 제출용으로 유지한다. 배포 경로는 `get.mobilex.kr`이며 Store 심사와 독립적으로 제공한다. Store 제출용 식별자와 게시 링크는 Partner Center 발급값을 사용한다. [WinGet 매니페스트](https://learn.microsoft.com/en-us/windows/package-manager/package/manifest), [무서명 패키지 배포](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package)
+| Public package name | Download URL |
+| --- | --- |
+| WinGet manifest | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget` |
+| WinGet EXE payload | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.exe` |
+| MSIX package | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` |
 
-패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [MSIX 패키징](../../hack/controller/package-windows.sh)이 MakeAppx로 MSIX를 만들고, [WinGet 패키징](../../hack/controller/package-winget.sh)이 Rust 설치 실행파일에 패키지를 담아 EXE와 WinGet 매니페스트를 생성한다. `--origin`은 공개 다운로드 서버를 지정한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. Windows의 패키지 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+Each public filename redirects with HTTP 307 to `/downloads/blobs/<sha256sum>.blob`. The blob response retains the public filename in `Content-Disposition`. The console's Windows installation page presents the WinGet command. Package publication and clean-machine installation remain tracked in [TODO.md](TODO.md).
+
+[package-windows.sh](../../hack/controller/package-windows.sh) assembles the MSIX. [package-winget.sh](../../hack/controller/package-winget.sh) embeds that package in the Rust installer and writes its manifest and REST metadata. The installer installs its bundled drivers, deploys the package and activates the controller. Its source uses `AddPackageOptions.AllowUnsigned`; the executable's elevated token supplies the required OS privileges.
+
+The unsigned development package uses Microsoft's special publisher OID. A Store submission uses the assigned Partner Center publisher identity, which produces a distinct package identity. Microsoft describes unsigned installation as a development facility and documents signed distribution separately. The requested unsigned WinGet distribution remains the development delivery path. [Unsigned packages](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package), [Store package requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
+
+The Store submission must disclose its driver dependencies and privileged capabilities. Store policy 10.2.4 covers external drivers; 10.2.5 covers updates for Store-ingested packages. The separate HTTPS EXE/MSI submission route in 10.2.9 requires signed binaries, an immutable versioned URL and a standalone silent installer. The current unsigned EXE belongs to the WinGet development channel. [Microsoft Store policies](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies)
+
+### 5. Microsoft Store listing
+
+**Language:** English (`en-US`)
+
+**Product name:** Data Pond
+
+**Short description:** Manage your PC's files, devices and virtual drives from one console.
+
+**Description:**
+
+Data Pond connects your Windows PC to your account at console.mobilex.kr. Sign-in requires internet access. Virtual drive mounting uses the included WinFsp and WinSpd driver dependencies.
+
+Browse your files and folders, upload and download content, and view connected devices in one place. Mount a directory or filesystem as a Windows drive and use its files in your desktop applications. Resource information updates automatically as the controller discovers your PC.
+
+Use the Filesystem page for both folder access and drive mounting. The console provides a shared view of your connected resources with light and dark themes.
+
+**Features:**
+
+- Browse, upload, download and preview files.
+- Mount filesystems and directories as Windows drives.
+- View discovered devices, resources and connection state.
+- Use a shared console with light and dark themes.
+
+**Release notes:** Windows filesystem access, drive mounting and automatic device discovery through the Data Pond console.
+
+**Search terms:** file manager, virtual drive, device management, network, filesystem, data, Data Pond
+
+**Copyright and license:** Ho Kim. GPL-3.0-or-later WITH Classpath-exception-2.0. Bundled components retain their own copyright notices and licenses.
+
+**Additional terms:** Use Data Pond with devices and data you own or administer. Installing the controller enables the associated console account to operate that device. The repository and bundled component licenses govern redistribution.
+
+The listing describes the Windows features exercised in [STATUS.md](STATUS.md). [Store listing fields](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/add-and-edit-store-listing-info)
+
+| Media | Content |
+| --- | --- |
+| Product symbol | Transparent Data Pond artwork |
+| Overview screenshot | Actual connected device and resource overview |
+| Filesystem screenshot | Actual folder listing, preview and mounting controls |
+| Screenshot format | PNG, desktop dimensions of at least 1366 × 768, captured from the submitted application |
+| Screenshot captions | “See connected devices and resources.” / “Browse files and mount a Windows drive.” |
+| Account and file content | Use a dedicated review device and nonsensitive sample files |
+| Optional trailers and promotional images | Omitted |
+
+The submission uses screenshots of actual product operation. [Screenshot and image requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/screenshots-and-images)
+
+### 6. Submission options
+
+| Field | Entry |
+| --- | --- |
+| Publication | Publish upon certification |
+| Submission notifications | Publisher account owner and `WASM_DIRECT_SUPPORT_EMAIL` |
+| Review account | A dedicated console account provided in private certification notes |
+| Review device | Windows 11 x64 with the submitted package and its bundled drivers |
+| Credential storage | Partner Center's private submission fields |
+
+**Notes for certification:**
+
+> Data Pond is a Windows device and filesystem administration application controlled through https://console.mobilex.kr. Use the dedicated review credentials supplied with this submission.
+>
+> Install the submitted package and sign in to the console on the same PC. Open Filesystem, select a filesystem or directory, and use Mount. Open the resulting drive in a Windows application and read and write a sample file. Use the console to upload, download and preview that file. Remove the sample and disconnect the created mount.
+>
+> The package declares runFullTrust for native Win32 operations, allowElevation for privileged operations, and unvirtualizedResources for direct filesystem and registry access. Its startup task belongs to the signed-in desktop session. The controller's intended tray menu is Open, About, Stop.
+>
+> Drive mounting depends on WinFsp and WinSpd. VPN functionality also uses a Windows tunnel driver. Supply the matching driver package and certification details with the submission. The WinGet delivery channel bundles its driver installers; the MSIX submission's clean-machine driver deployment remains tracked in the repository status document.
+>
+> The WinGet controller discovers executable updates at get.mobilex.kr. The Store submission must use the update mechanism applicable to its distribution route. Declare the submitted package's actual update behavior and driver installation flow with the accompanying release artifacts.
+
+These notes accompany the package selected for submission. [Submission options](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/manage-submission-options)
+
+### 7. Publisher identity and submission assets
+
+| Field | Entry or authoritative source |
+| --- | --- |
+| Product name reservation | Reserve Data Pond in the publisher's Partner Center account |
+| Developer account | Publisher's actual individual or company account |
+| Legal name, address, telephone and business details | Publisher's Partner Center profile |
+| Tax and payout information | Account fields requested by Partner Center for the chosen commercial setup |
+| Regional trader disclosures | Publisher's actual legal and trader information |
+| Product identity | Product ID, package name, publisher and package family name assigned to the product |
+| Store URL | `https://apps.microsoft.com/detail/<ProductId>` using the assigned Product ID |
+| Privacy policy | [Published policy](https://console.mobilex.kr/assets/privacy.html), maintained in [privacy.html](../wasm-direct-webui/assets/privacy.html) |
+| License materials | Repository LICENSE and bundled dependency notices |
+| Encryption disclosures | TLS, account authentication and VPN cryptography used by the submitted package |
+| Rating materials | Issued IARC ID and regional classification data |
+| Driver materials | Exact driver versions and certification records for the submitted package |
+| Review access | Dedicated account, available console service and concrete filesystem instructions |
+
+The submission inputs above preserve the publisher's actual legal identity and Microsoft-issued identifiers. Package execution, deployment and Store publication have separate entries in [STATUS.md](STATUS.md) and [TODO.md](TODO.md).
+
+## Windows package runtime
+
+The following implementation notes describe the package source. Their executable status is recorded in [STATUS.md](STATUS.md).
+
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [MSIX 패키징](../../hack/controller/package-windows.sh)이 MakeAppx로 MSIX를 만들고, [WinGet 패키징](../../hack/controller/package-winget.sh)이 Rust 설치 실행파일에 패키지를 담아 EXE와 WinGet 매니페스트를 생성한다. `--origin`은 공개 다운로드 서버를 지정한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. 앱 아이콘은 16·20·24·30·32·36·40·48·60·64·72·80·96·256픽셀 `Square44x44Logo` 대상 크기 자산을 기본, `altform-unplated`, `altform-lightunplated` 이름으로 담고, MakePri가 `priconfig.xml`로 만든 `resources.pri`가 이 자산을 색인한다. Windows는 설정의 앱 목록, 시작, 작업 표시줄, Alt-Tab, 알림에서 배경판 없이 투명한 Data Pond 심볼을 표시한다. [앱 아이콘 구성](https://learn.microsoft.com/en-us/windows/apps/design/iconography/app-icon-construction) Windows의 패키지 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 
 교시: "설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 
@@ -139,6 +232,10 @@ The WinGet EXE installs bundled `winfsp.msi` and `winspd.msi` with `F.Main,F.Use
 
 The package declares `allowElevation` for the controller's elevated execution and `unvirtualizedResources` for direct AppData and HKCU writes. Console resource operations address the same files and registry entries used by other applications. Controller configuration and logs use the package's Microsoft-managed `LocalCacheFolder`. The installer starts the controller with its existing elevated token; package declarations alone grant no additional token privileges. [Elevation capability](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/app-capability-declarations), [MSIX write virtualization](https://learn.microsoft.com/en-us/windows/msix/desktop/flexible-virtualization)
 
+교시: "탐색기에서 꺼내기 작동 되지도 않네?"
+
+The package's `Eject` application declares the `wasm-direct-fs-driver.exe` execution alias, and its `Controller` application declares the `wasm-direct-controller.exe` execution alias. Each mounted drive registers its drive icon and the File Explorer `Eject` verb in the signed-in user's class hive. The verb starts the driver alias, so File Explorer runs the driver with the package identity and the driver removes the volume through WinFsp. The startup task token and the installer token both write that hive. The mount owner records the removed volume and the console shows the unmounted state. Package registration creates the alias, and Windows applies a staged registration to a package whose processes have all exited. Tray `Stop` and the lifecycle shutdown close every mount first and end the resident at its stop deadline; each driver removes its volume as its owning controller exits. [App execution alias](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap3-appexecutionalias), [Update while in use](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap17-updatewhileinuse)
+
 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
 
 The `winget` feature of `wasm-direct-webui` serves the Data Pond REST source at `https://get.mobilex.kr/winget`. Package publication writes `winget.json` beside the release files; the source reads that catalog from the release image volume. Information, package search and installer manifests share the published EXE's version, URL and SHA-256. The installation command registers the source and installs `HoKim.DataPond` from `DataPond` in an administrator session. The Windows branch of the Bourne installer reuses an existing source and calls WinGet directly. [WinGet sources](https://learn.microsoft.com/en-us/windows/package-manager/winget/source), [REST source schema](https://github.com/microsoft/winget-cli-restsource/blob/main/documentation/WinGet-1.10.0.yaml)
@@ -165,135 +262,15 @@ The `winget` feature of `wasm-direct-webui` serves the Data Pond REST source at 
 
 Windows 설정의 **앱 → 설치된 앱 → Data Pond → 고급 옵션**에서 **데이터**와 **총 사용량**을 표시하고, **초기화**로 사용자별 앱 데이터를 삭제한다. `config.json`과 `logs`는 이 사용자 저장소에 포함된다. 이 동작의 실행 상태는 `STATUS.md`의 **Microsoft 앱 데이터·사용량·초기화** 항목에 표시한다. 리소스 원장·계정 바인딩·VPN·작업 상태의 추가 저장 파일 정리는 **단일 JSON·생애주기 로그·메모리 상태** 항목에서 관리한다. [Windows 설정과 같은 초기화 동작](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync)
 
-현재 개발 요구사항은 `get.mobilex.kr`의 릴리스를 기본 30분마다 조회하고 모든 연결을 유지하며 갱신하는 것이다. Store 정책 10.2.5는 Store 패키지로 제출되는 제품의 설치·업데이트 경로를 규정한다. 따라서 외부 자동 업데이트가 있는 현재 배포물을 Store 배포와 동일하다고 취급하거나 해당 동작을 심사에서 숨기지 않는다. 드라이버 의존성도 정책 10.2.4에 따라 인증 메모에 기재한다. [Microsoft Store 정책](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies)
-
-### 5. Microsoft Store 목록
-
-#### 한국어 — ko-KR
-
-**제품 이름:** Data Pond
-
-**간단한 설명:** 브라우저에서 내 PC의 파일, 장치, 원격 데스크톱을 한곳에서 관리하세요.
-
-**설명:**
-
-Data Pond는 `console.mobilex.kr`의 계정과 연결해 사용하는 Windows 컨트롤러입니다. 서비스 로그인과 원격 기능에는 인터넷이 필요합니다. 가상 드라이브와 VPN 기능에는 Windows 커널 드라이버가 필요하며, 현재 MSIX 패키지가 그 드라이버를 설치하지는 않습니다.
-
-설치한 PC의 파일과 장치를 브라우저에서 확인하고 제어할 수 있습니다. 파일시스템 화면에서 폴더를 열고 파일을 다루며, 지원하는 디렉토리와 장치를 Windows 드라이브로 마운트할 수 있습니다. 원격 데스크톱으로 연결한 PC의 화면과 입력을 제어하고 장치 및 네트워크 상태를 확인하세요.
-
-사용자 기능은 웹 콘솔에서 제공합니다. Windows가 설치와 제거를 관리하며, 사용자 세션의 컨트롤러가 트레이 아이콘을 표시합니다. 로컬 설치 화면은 Windows의 공식 설치 절차를 사용합니다.
-
-**주요 기능:**
-
-- 파일·폴더 탐색과 읽기·쓰기
-- 디렉토리 및 장치의 Windows 드라이브 마운트
-- 원격 데스크톱 화면·입력 제어
-- 장치·리소스·네트워크 상태 조회
-- Monokai 블랙·화이트 웹 콘솔
-
-**이 버전의 새로운 기능:** Windows 컨트롤러와 웹 콘솔을 연결하는 첫 Microsoft Store 배포입니다. 파일시스템, 장치 조회, 원격 데스크톱을 제공합니다.
-
-위 새 기능 문구는 첫 Store 제출에 사용한다. 출시 전에 실행 완료되지 않은 기능은 그 제출의 설명에서 제외한다. 연결을 유지하는 전체 네이티브 자동 업데이트는 아직 완료로 홍보하지 않는다.
-
-**검색어 — 7개:** 파일 관리, 원격 데스크톱, 가상 드라이브, 장치 관리, 네트워크, 데이터, Data Pond
-
-**저작권 및 라이선스:** © 2026 Ho Kim. GPL-3.0-or-later WITH Classpath-exception-2.0. 포함된 구성 요소에는 각 원저작자의 라이선스가 적용됩니다.
-
-**추가 사용 조건:** 사용자가 소유하거나 관리 권한을 부여받은 장치와 데이터에 사용합니다. 설치 후 로그인한 계정에서 해당 장치를 제어할 수 있습니다. 오픈소스 라이선스에 따른 권리와 의무가 적용됩니다.
-
-#### English — en-US Store listing
-
-**Product name:** Data Pond
-
-**Short description:** Manage your PC's files, devices, and remote desktop from one web console.
-
-**Description:**
-
-Data Pond is a Windows controller for an account at `console.mobilex.kr`. Sign-in and remote features require an internet connection. Virtual drives and VPN features require Windows kernel drivers; the current MSIX package does not install those drivers.
-
-Browse files and folders, read and write data, and mount supported directories and devices as Windows drives. Open a remote desktop to control the connected PC's screen and input, and inspect its devices and network status.
-
-Use the web console for everyday control. Windows manages installation and removal. One controller process runs in the signed-in user's desktop session and owns its notification-area icon and native resources.
-
-**Features:** File management; virtual drive mounting; remote desktop control; device and network status; Monokai light and dark themes.
-
-**What's new:** First Microsoft Store release of the Windows controller, with filesystem access, device discovery, and remote desktop control through the web console.
-
-**Search terms — 7:** file manager, remote desktop, virtual drive, device management, network, data, Data Pond
-
-**Copyright:** © 2026 Ho Kim. GPL-3.0-or-later WITH Classpath-exception-2.0. Bundled components retain their respective licenses.
-
-**Additional terms:** Use only with devices and data you own or are authorized to administer. The signed-in account can control an enrolled device. The applicable open-source licenses govern use and redistribution.
-
-#### 이미지와 미디어
-
-| 제출 자료 | 구성 |
-| --- | --- |
-| 앱 심볼 | 저장소의 원본 Data Pond 파란색 세 물결 심볼 |
-| 첫 스크린샷 | 실제 콘솔 개요 — "연결한 PC의 장치와 리소스를 한눈에 확인하세요." |
-| 두 번째 스크린샷 | 실제 파일시스템 — "파일과 폴더를 열고 Windows 드라이브로 연결하세요." |
-| 세 번째 스크린샷 | 실제 원격 데스크톱 — "브라우저에서 연결된 PC의 화면과 입력을 제어하세요." |
-| 네 번째 스크린샷 | 실제 Windows 설치 화면 — Windows가 제공하는 MSIX 설치 절차 |
-| 캡처 형식 | PNG, 데스크톱 최소 1366×768. 실제 Chrome headless 실행 화면 사용 |
-| 개인정보 | 게시 전 계정·사용자 파일·장치 정보가 노출되지 않는 실제 화면을 선정 |
-| 예고편·추가 홍보 이미지 | 제출하지 않음 |
-
-스크린샷과 설명은 실제 제출 패키지 동작과 일치해야 한다. Store 목록에는 최소 설명과 스크린샷이 필요하다. [목록 작성](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/add-and-edit-store-listing-info), [이미지 규격](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/screenshots-and-images)
-
-### 6. 제출 옵션
-
-| 양식 항목 | 입력값 |
-| --- | --- |
-| 게시 옵션 | 인증 통과 후 게시 |
-| 별도 게시 예약·보류 | 설정하지 않음 |
-| 알림 수신자 | Partner Center 계정 소유자와 `.env`의 `WASM_DIRECT_SUPPORT_EMAIL` |
-| 변경 유형 | 첫 제출: 새 앱 |
-| 심사용 로그인 정보 | 실제 전용 심사 계정의 사용자명·암호를 Partner Center의 비공개 인증 메모에만 입력. 개인 계정을 제공하거나 저장소에 암호를 기록하지 않음 |
-
-**Notes for certification — 입력 문안:**
-
-> Data Pond is a Windows device and filesystem administration application controlled through https://console.mobilex.kr/. The package contains the native controller directly. Windows owns package installation and removal; it does not launch a separate installation wizard. Please use the dedicated review account supplied privately with this submission.
->
-> Install the supplied package and sign in at the console on the same PC. Data Pond runs in the signed-in user's desktop session and owns its tray icon. Open Filesystem to browse a directory and read and write a file. Open Remote Desktop to view and control the enrolled PC. Windows package removal stops the controller and removes the application. Mount and VPN review includes the kernel driver dependency described below.
->
-> The `runFullTrust` capability is used for native Win32 filesystem, device, networking, desktop capture, and input operations. The desktop process owns its resource connections and diagnostics. The package declares a startup task for that process, and the console supplies the application UI.
->
-> The implementation depends on WinFsp/WinSpd and a WireGuard-compatible kernel tunnel driver. MSIX does not install these drivers. Bundled MSI or DLL files are not evidence of installed drivers, so clean-machine mount and VPN operation remains unresolved for this submission. The desktop process and user-data lifecycle use the final package for execution. The non-Store controller also checks get.mobilex.kr for executable updates; Store delivery must comply with Store update requirements before submission.
->
-> There are no advertisements, paid add-ons, subscriptions, or public social feeds in this submission. Features deferred in the repository status document are not part of the certified product description.
-
-제출 전에 해결한 항목은 실제 구현에 맞춰 위 인증 메모를 갱신한다. 심사 계정·서비스·제한된 기능 사용 사유는 심사자가 실제 사용할 수 있는 내용을 기재한다. [제출 옵션과 인증 메모](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/manage-submission-options)
-
-### 7. 계정·법적 정보와 게시 준비
-
-| 항목 | 작성값 또는 발급 경로 |
-| --- | --- |
-| 앱 이름 예약 | Partner Center에서 `Data Pond` 예약 |
-| 개발자 계정 유형 | 업무·사업용 배포 작성안은 Company. 법적 실체·대표자·주소는 실제 계정 검증 자료를 사용 |
-| 게시자 법적 이름·주소·전화·사업자/납세 정보 | Partner Center의 검증된 게시자 프로필 원문. 미제공 개인정보를 추측해서 채우지 않음 |
-| 수익·결제 계정 | 무료·앱 내 구매 없음. Partner Center가 요구하는 계정 정보만 등록 |
-| 이메일 검증 | `.env`의 `WASM_DIRECT_SUPPORT_EMAIL`의 실제 수신·Partner Center 알림 주소 검증 |
-| EU 등 시장별 게시자 표시 | 검증된 게시자/사업자 정보 사용 |
-| 제품 ID | 이름 예약 후 발급된 Product ID, Package Identity Name, Publisher, PFN을 빌드 입력에 전달 |
-| 라이선스 | 저장소 LICENSE와 포함 구성 요소의 라이선스·저작권 고지 제공 |
-| 암호화·수출 관련 질문 | TLS·인증·VPN 암호화를 사용한다고 답변. 알고리즘과 실제 배포 대상에 근거해 해당 양식 작성 |
-| MSIX 서명 | 자체 서명 없이 제출. 인증 후 Microsoft Store가 서명 |
-| 비밀 정보 | 개인 키·암호·심사용 비밀번호는 패키지, README, public 이미지에 포함하지 않음 |
-| 기존 다운로드 교체 | 실제 Store 제품이 게시되고 설치 흐름을 실행한 뒤 콘솔 버튼을 발급된 Store URL로 교체 |
-
-교시: "privacy.html 는 어디로 갔지?"
-
-[개인정보 처리방침](https://console.mobilex.kr/assets/privacy.html)은 로그인 없이 공개되며 콘솔 좌측 메뉴의 사용자 설정 아래에서 열 수 있다. 원문은 [privacy.html](../wasm-direct-webui/assets/privacy.html)이다. 별도 SCRATCH public 이미지의 image volume에서 서빙하며, 계정·장치·파일·원격 접속·업데이트 정보, 보관과 전송, 열람·삭제 요청 방법을 설명한다. 본 README에 별도 사본을 두지 않고 게시 원문을 갱신한다. 실제 게시자 법적 정보와 지역별 고지는 Store 제출 대상에 맞춰 반영한다.
-
 ## Native package distribution
 
 [설치 스크립트](../../hack/controller/install.sh)는 OS·CPU·Linux 배포판을 선택하고
 `get.mobilex.kr`의 `installers.tsv`에서 패키지 경로를 읽는다. 배포 메타데이터는
 메모리에 유지하며 임시 저장소에는 다운로드 패키지 파일 하나를 만든다.
 Linux는 네이티브 패키지 관리자가 의존성 설치를 담당한다. macOS는 다운로드한
-패키지를 Installer로 연다. Windows 계열 셸은 `.winget` 매니페스트를 다운로드하고
-`winget install --manifest`로 같은 MSIX를 설치한다. WinGet이 읽을 임시 파일명은
-`.yaml`이며 설치 스크립트가 종료할 때 제거한다.
+패키지를 Installer로 연다. Windows 계열 셸은 `get.mobilex.kr/winget`의
+`DataPond` REST 공급원을 등록하고 `HoKim.DataPond`를 WinGet으로 설치한다.
+WinGet은 해당 카탈로그의 Rust EXE를 실행하여 포함된 MSIX와 드라이버를 설치한다.
 WSL은 해당 Linux 배포판의 경로를 사용한다.
 
 | 배포 대상 | 패키지 빌드 입력 | 설치·부팅·제거 |
@@ -303,7 +280,7 @@ WSL은 해당 Linux 배포판의 경로를 사용한다.
 | Arch Linux | `--format pacman` | ALPM 의존성 해결, systemd 서비스, pacman 제거 |
 | Alpine Linux | `--format apk` | APK 의존성 해결, OpenRC 서비스, apk 제거 |
 | macOS | `--format pkg` | Installer 소개·라이선스·완료 화면, LaunchDaemon, 패키지에 포함된 로컬 제거 마법사 |
-| Windows | MSIX와 WinGet 매니페스트 | MSIX 직접 설치, WinGet 자동 설치, Windows 패키지 제거 및 사용자 세션의 자동 시작 |
+| Windows | MSIX, Rust EXE, WinGet 매니페스트와 REST 메타데이터 | WinGet의 EXE 실행, Windows 패키지 배포와 제거, 사용자 세션의 자동 시작 |
 
 [Linux 패키지 조립](../../hack/controller/package-linux.sh)은 `--distribution`,
 `--release`, `--format`, `--dependencies`를 받는다. `--dependencies`는 해당

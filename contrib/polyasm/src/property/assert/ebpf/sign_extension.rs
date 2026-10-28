@@ -1,0 +1,391 @@
+//! Sign extension: the values the `movsx` move (`r0 = (s8)r0`,
+//! `w0 = (s16)w0`) and the `ldsx` load (`r0 = *(s8 *)(r10 - 8)`) answer,
+//! the signed ranges the kernel tracks through them, and the frame pointer
+//! a sign extension turns into a number.
+//!
+//! The family gathers, below `tools/testing/selftests/bpf`:
+//!
+//! - `progs/verifier_movsx.c`: `mov32sx_s8`, `mov32sx_s16`, `mov64sx_s8`,
+//!   `mov64sx_s16`, `mov64sx_s32`, `mov32sx_s8_range`, `mov32sx_s16_range`,
+//!   `mov32sx_s16_range_2`, `mov64sx_s8_range`, `mov64sx_s16_range`,
+//!   `mov64sx_s32_range`, `mov64sx_s16_r10`, `mov64sx_s32_varoff_1`,
+//!   `mov64sx_s32_varoff_2`, `mov64sx_s32_varoff_3`, `mov64sx_s8_range_check`,
+//!   `mov32sx_s8_range_check` and the `dummy_test` of compilers without the
+//!   cpuv4 instructions.
+//! - `progs/verifier_ldsx.c`, the frame programs: `ldsx_s8`, `ldsx_s16`,
+//!   `ldsx_s32`, `ldsx_s8_range_priv`, `ldsx_s16_range`, `ldsx_s32_range` and
+//!   the `dummy_test` of compilers without the cpuv4 instructions.
+
+use super::*;
+
+/// `progs/verifier_movsx.c:13` to `:61`, the five constant moves ("MOV32SX,
+/// S8", "MOV32SX, S16", "MOV64SX, S8", "MOV64SX, S16", "MOV64SX, S32"):
+/// each sign-extends one constant, and `mov64sx_s32` shifts the extended
+/// `-2` right by one. `__success __success_unpriv` with `__retval(0x23)`,
+/// `__retval(0xFFFFff23)`, `__retval(-2)`, `__retval(0xf23)` and
+/// `__retval(-1)`: the kernel loads each program for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn mov32sx_s8() -> u64 {
+        let mut r0 = u64::from(0xff23_u32);
+        r0 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
+    fn mov32sx_s16() -> u64 {
+        let mut r0 = u64::from(0xff23_u32);
+        r0 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
+    fn mov64sx_s8() -> u64 {
+        let mut r0: u64 = 0x1fe;
+        r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn mov64sx_s16() -> u64 {
+        let mut r0: u64 = 0xf0f23;
+        r0 = i64::from(low16(r0).cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn mov64sx_s32() -> u64 {
+        let mut r0 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
+        r0 = i64::from(low32(r0).cast_signed()).cast_unsigned();
+        r0 >>= 1;
+        r0
+    }
+
+    holds!(
+        mov32sx_s8,
+        mov32sx_s16,
+        mov64sx_s8,
+        mov64sx_s16,
+        mov64sx_s32,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/verifier_movsx.c:74` to `:183`, the range programs ("MOV32SX, S8,
+/// range_check", "MOV32SX, S16, range_check", "MOV32SX, S16, range_check
+/// 2", "MOV64SX, S8, range_check", "MOV64SX, S16, range_check", "MOV64SX,
+/// S32, range_check"): a random number sign-extended from 8, 16 or 32 bits
+/// stays inside the signed range of that width, and `mov32sx_s16_range_2`
+/// shifts the extended `0xffffffff` of `w2 = (s16)w1` right by one.
+/// `__success __success_unpriv __retval(1)`: the kernel loads each program
+/// for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn mov32sx_s8_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
+        if low32(r1).cast_signed() > 0x7f {
+            return 2;
+        }
+        if low32(r1).cast_signed() < -0x80 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov32sx_s16_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
+        if low32(r1).cast_signed() > 0x7fff {
+            return 2;
+        }
+        if low32(r1).cast_signed() < -0x80ff {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov32sx_s16_range_2() -> u64 {
+        let r1: u64 = 65535;
+        let mut r2 =
+            u64::from(i32::from(low16(r1).cast_signed()).cast_unsigned());
+        r2 >>= 1;
+        if r2 != 0x7fffFFFF {
+            return 0;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov64sx_s8_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = i64::from(low8(r0).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7f {
+            return 2;
+        }
+        if r1.cast_signed() < -0x80 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov64sx_s16_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = i64::from(low16(r0).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fff {
+            return 2;
+        }
+        if r1.cast_signed() < -0x8000 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov64sx_s32_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = i64::from(low32(r0).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fffffff {
+            return 2;
+        }
+        if r1.cast_signed() < -0x80000000 {
+            return 2;
+        }
+        1
+    }
+
+    holds!(
+        mov32sx_s8_range,
+        mov32sx_s16_range,
+        mov32sx_s16_range_2,
+        mov64sx_s8_range,
+        mov64sx_s16_range,
+        mov64sx_s32_range,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/verifier_movsx.c:205`, `mov64sx_s16_r10` ("MOV64SX, S16, R10 Sign
+/// Extension"): `r1 = (s16)r10` turns the frame pointer into a number, and
+/// `bpf_trace_printk` takes that number as its format string.
+/// `__failure __msg("R1 type=scalar expected=fp, pkt, pkt_meta, map_key,
+/// map_value, mem, ringbuf_mem, buf, trusted_ptr_")`, `__failure_unpriv
+/// __msg_unpriv("R10 sign-extension part of pointer")`: the kernel ends the
+/// load for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn mov64sx_s16_r10() -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr_range().end;
+        let mut r1: u64 = 553656332;
+        frame[..4].copy_from_slice(&low32(r1).to_le_bytes());
+        r1 = i64::from(low16(address(r10)).cast_signed()).cast_unsigned();
+        r1 = r1.wrapping_add_signed(-8);
+        let r2: u64 = 3;
+        let _ = r2 <= r1;
+        bpf_trace_printk(
+            core::ptr::with_exposed_provenance(offset(r1)),
+            low32(r2),
+        );
+        0
+    }
+
+    breaks!(mov64sx_s16_r10 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_movsx.c:227`, `mov64sx_s32_varoff_1` ("MOV32SX, S8,
+/// var_off u32_max"): the frame byte at `r10 - 387`, sign-extended into
+/// `w7`, reaches `0xffffff80` and above, so the backward jump on
+/// `w7 >= 0x2533823b` repeats the same state. `__failure __msg("infinite
+/// loop detected")`, `__failure_unpriv __msg_unpriv("back-edge from insn 2
+/// to 0")`: the kernel ends the load for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn mov64sx_s32_varoff_1(slot: u8) -> u64 {
+        loop {
+            let r3 = u64::from(slot);
+            let r7 =
+                u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
+            if low32(r7) < 0x2533823b {
+                break;
+            }
+        }
+        u64::from(0_u32)
+    }
+
+    breaks!(mov64sx_s32_varoff_1 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_movsx.c:245` and `:273`, `mov64sx_s32_varoff_2` and
+/// `mov64sx_s32_varoff_3` ("MOV32SX, S8, var_off not u32_max, positive
+/// after s8 extension", "... negative after s8 extension"): `r3 & 0xf` and
+/// `(r3 & 0xf) | 0x80`, sign-extended from 8 bits, stay below 16 and below
+/// -5, so the write of the frame pointer stands on a dead path.
+/// `__success __retval(0) __success_unpriv` (the unprivileged form
+/// translates to `w0 = 0; exit; nospec; goto pc-1`): the kernel loads both
+/// programs for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn mov64sx_s32_varoff_2(random: u32) -> u64 {
+        let mut r3 = u64::from(random);
+        r3 &= 0xf;
+        let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
+        if low32(r7).cast_signed() >= 16 {
+            return ended();
+        }
+        u64::from(0_u32)
+    }
+
+    #[inline(never)]
+    fn mov64sx_s32_varoff_3(random: u32) -> u64 {
+        let mut r3 = u64::from(random);
+        r3 &= 0xf;
+        r3 |= 0x80;
+        let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
+        if low32(r7).cast_signed() >= -5 {
+            return ended();
+        }
+        u64::from(0_u32)
+    }
+
+    holds!(mov64sx_s32_varoff_2, mov64sx_s32_varoff_3 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_movsx.c:302` and `:322`, `mov64sx_s8_range_check` and
+/// `mov32sx_s8_range_check` ("MOV64SX, S8, unsigned range_check", "MOV32SX,
+/// S8, unsigned range_check"): `(r0 & 0x1) + 0xfe`, sign-extended from 8
+/// bits, answers `-2` or `-1`, whose unsigned reading stays at or above
+/// `0xfffffffffffffffe` (and `0xfffffffe` for the `w` form).
+/// `__success __retval(0)`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn mov64sx_s8_range_check(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x1;
+        r0 = r0.wrapping_add(0xfe);
+        r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
+        if r0 < 0xfffffffffffffffe {
+            return r0;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn mov32sx_s8_range_check(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 = u64::from(low32(r0) & 0x1);
+        r0 = u64::from(low32(r0).wrapping_add(0xfe));
+        r0 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
+        if low32(r0) < 0xfffffffe {
+            return r0;
+        }
+        0
+    }
+
+    holds!(mov64sx_s8_range_check, mov32sx_s8_range_check => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/verifier_movsx.c:344` and `progs/verifier_ldsx.c:437`,
+/// `dummy_test` ("cpuv4 is not supported by compiler or jit, use a dummy
+/// test"): the program a compiler without the cpuv4 instructions builds in
+/// place of each file, returning 0. `__success`: the kernel loads it.
+const _: () = {
+    #[inline(never)]
+    fn dummy_test() -> u64 {
+        0
+    }
+
+    holds!(dummy_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_ldsx.c:20` to `:54`, `ldsx_s8`, `ldsx_s16` and
+/// `ldsx_s32` ("LDSX, S8", "LDSX, S16", "LDSX, S32"): a sign-extending load
+/// of the low 1, 2 or 4 bytes of the frame slot at `r10 - 8`, and `ldsx_s32`
+/// shifts the loaded `-2` right by one. `__success __success_unpriv` with
+/// `__retval(-2)`, `__retval(-2)` and `__retval(-1)`: the kernel loads each
+/// program for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn ldsx_s8() -> u64 {
+        let r1: u64 = 0x3fe;
+        let slot = r1;
+        i64::from(low8(slot).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn ldsx_s16() -> u64 {
+        let r1: u64 = 0x3fffe;
+        let slot = r1;
+        i64::from(low16(slot).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn ldsx_s32() -> u64 {
+        let r1 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
+        let slot = r1;
+        let mut r0 = i64::from(low32(slot).cast_signed()).cast_unsigned();
+        r0 >>= 1;
+        r0
+    }
+
+    holds!(ldsx_s8, ldsx_s16, ldsx_s32 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_ldsx.c:72` to `:127`, `ldsx_s8_range_priv`,
+/// `ldsx_s16_range` and `ldsx_s32_range` ("LDSX, S8 range checking,
+/// privileged", "LDSX, S16 range checking", "LDSX, S32 range checking"): a
+/// random number spilled to `r10 - 8` and loaded back sign-extended from 1,
+/// 2 or 4 bytes stays inside the signed range of that width
+/// (`__msg("R1=scalar(smin=smin32=-128,smax=smax32=127)")` at
+/// `__log_level(2)` for the first). `__success __retval(1)` for the
+/// privileged loader alone on the first, and `__success __success_unpriv
+/// __retval(1)` on the other two: the kernel loads each program.
+const _: () = {
+    #[inline(never)]
+    fn ldsx_s8_range_priv(random: u32) -> u64 {
+        let slot = u64::from(random);
+        let r1 = i64::from(low8(slot).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7f {
+            return 2;
+        }
+        if r1.cast_signed() < -0x80 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn ldsx_s16_range(random: u32) -> u64 {
+        let slot = u64::from(random);
+        let r1 = i64::from(low16(slot).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fff {
+            return 2;
+        }
+        if r1.cast_signed() < -0x8000 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn ldsx_s32_range(random: u32) -> u64 {
+        let slot = u64::from(random);
+        let r1 = i64::from(low32(slot).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fffFFFF {
+            return 2;
+        }
+        if r1.cast_signed() < -0x80000000 {
+            return 2;
+        }
+        1
+    }
+
+    holds!(ldsx_s8_range_priv, ldsx_s16_range, ldsx_s32_range => [
+        LinuxSafe, XDP,
+    ]);
+};

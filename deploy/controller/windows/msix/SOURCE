@@ -3,7 +3,18 @@
 Logo44.png, Logo50.png, Logo150.png use the existing Data Pond symbol from
 crates/wasm-direct-webui/assets/data-pond.png. The original proportions are
 retained inside transparent square package assets. Rendered through native
-Chrome headless on console.mobilex.kr on 2026-10-26.
+Chrome headless on console.mobilex.kr.
+
+교시: "프로그램 추가/제거에서 Data Pond App 아이콘 배경이 투명이 아니다. 모든
+상황에서 아이콘 배경은 투명을 원칙으로 한다."
+
+Logo44.targetsize-*.png are the Square44x44Logo target size assets at 16, 20,
+24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96 and 256 pixels, rendered from the
+same symbol through native Chrome headless with transparent corners.
+hack/controller/package-windows.sh places each one under its plain,
+_altform-unplated and _altform-lightunplated names, and MakePri indexes them
+into resources.pri with priconfig.xml. Windows then shows the transparent
+symbol in Settings, Start, the taskbar, Alt-Tab and notifications.
 
 AppxManifest.xml is a build template. Partner Center identity and version
 values enter through hack/controller/package-windows.sh arguments; they are not generated

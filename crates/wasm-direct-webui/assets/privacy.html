@@ -1,13 +1,14 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- 교시: "privacy.html 는 어디로 갔지?" -->
   <!-- 교시: "색상, 테마 등은 반드시 Monokai 블랙/화이트를 따른다" -->
+  <!-- 교시: "영어 사용을 원칙으로 한다." -->
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Data Pond의 개인정보 처리 항목, 이용 목적, 보관과 삭제 및 문의 방법을 안내합니다.">
-  <title>개인정보 처리방침 · Data Pond</title>
+  <meta name="description" content="How Data Pond processes personal information, why, how long it keeps it, and how to contact us.">
+  <title>Privacy Policy · Data Pond</title>
   <link rel="icon" type="image/png" href="/assets/data-pond.png">
   <link rel="stylesheet" href="/assets/style.css">
   <link rel="stylesheet" href="/assets/privacy.css">
@@ -16,51 +17,51 @@
   <main class="privacy-document">
     <header>
       <a class="privacy-brand" href="/"><img src="/assets/data-pond.png" alt="" width="40" height="40"><span>Data Pond</span></a>
-      <h1>개인정보 처리방침</h1>
-      <p class="privacy-date">시행일 · <time datetime="2026-10-26">2026년 10월 26일</time></p>
-      <p>이 방침은 Data Pond 컨트롤러와 console.mobilex.kr 콘솔, 릴레이 및 get.mobilex.kr 설치·업데이트 배포 서비스에 적용됩니다. Data Pond는 사용자가 자신의 장치, 파일시스템과 원격 화면을 관리할 수 있도록 다음 정보를 처리합니다.</p>
+      <h1>Privacy Policy</h1>
+      <p class="privacy-date">Effective · <time datetime="2026-10-26">October 26, 2026</time></p>
+      <p>This policy covers the Data Pond controller, the console.mobilex.kr console, the relay and the get.mobilex.kr installation and update distribution service. Data Pond processes the following information so that users manage their own devices, filesystems and remote screens.</p>
     </header>
 
     <section aria-labelledby="information">
-      <h2 id="information">처리하는 정보와 목적</h2>
+      <h2 id="information">Information we process and why</h2>
       <dl>
-        <dt>계정과 로그인</dt>
-        <dd>사용자 식별자, 사용자 이름, 이메일, 표시 이름과 로그인 토큰을 사용하여 계정을 확인하고 해당 계정의 컨트롤러를 연결합니다. 로그인 자격 증명은 콘솔의 계정 서비스를 통해 처리됩니다.</dd>
-        <dt>장치와 리소스</dt>
-        <dd>머신 UUID, 장치 이름, 운영체제, 하드웨어·디스크·파일시스템·네트워크 정보, 리소스 목록, 설정 및 연결 상태를 처리합니다. 컨트롤러가 접근 가능한 리소스를 자동으로 조사하여 콘솔에 표시하고 사용자가 요청한 작업을 수행하는 데 사용합니다.</dd>
-        <dt>파일과 원격 접속</dt>
-        <dd>해당 기능을 사용할 때 파일 이름·경로·내용, 마운트 입출력, 원격 화면, 오디오, 키보드·마우스 입력, 클립보드와 네트워크 패킷을 처리합니다. 이 정보에는 사용자의 파일이나 화면에 포함된 개인정보가 있을 수 있습니다.</dd>
-        <dt>업데이트와 서비스 운영</dt>
-        <dd>컨트롤러 버전, 운영체제와 아키텍처를 사용하여 릴리스를 선택합니다. 서비스 연결 과정에서 IP 주소, 요청 경로, 접속 시각, 처리 결과와 오류 등 연결·운영 정보가 처리될 수 있습니다. 이는 파일 배포, 연결 유지와 문제 해결에 사용됩니다.</dd>
+        <dt>Account and sign-in</dt>
+        <dd>The user identifier, username, email, display name and sign-in tokens identify the account and link the controllers of that account. The account service of the console processes sign-in credentials.</dd>
+        <dt>Devices and resources</dt>
+        <dd>Data Pond processes the machine UUID, device name, operating system, hardware, disk, filesystem and network details, the resource list, settings and connection state. The controller surveys the resources it reaches, shows them in the console and uses them to run the actions the user requests.</dd>
+        <dt>Files and remote access</dt>
+        <dd>When the user runs these features, Data Pond processes file names, paths and content, mount input and output, the remote screen, audio, keyboard and mouse input, the clipboard and network packets. This information includes any personal information inside the user's files or screens.</dd>
+        <dt>Updates and service operation</dt>
+        <dd>The controller version, operating system and architecture select the release. Connecting to the service involves connection and operation details such as the IP address, request path, access time, result and errors. These serve file distribution, connection keepalive and troubleshooting.</dd>
       </dl>
     </section>
 
     <section aria-labelledby="storage">
-      <h2 id="storage">정보의 저장과 보관</h2>
-      <p>계정 연결, 컨트롤러 설정과 작업 상태는 해당 장치의 컨트롤러에 저장됩니다. 브라우저는 로그인 세션과 화면 설정을 저장하며, 다운로드한 파일은 사용자가 선택한 저장 위치에 남습니다. 파일 작업의 결과는 사용자가 지정한 파일시스템에 반영됩니다.</p>
-      <p>계정 서비스에는 계정 정보가 저장됩니다. 콘솔 서비스에는 계정에 연결된 컨트롤러·리소스 정보와 작업 이력이 저장될 수 있습니다. 컨트롤러를 제거하거나 브라우저에서 로그아웃하는 것만으로 서버의 계정 정보와 이력이 함께 삭제되지는 않습니다.</p>
-      <p>릴레이의 실시간 컨트롤러 등록 정보는 WebSocket 연결이 살아 있는 동안 메모리에 유지하며, 연결이 종료되면 폐기합니다. 릴레이는 파일·화면 등 요청 데이터를 전달하는 경로로 사용되며, 해당 콘텐츠의 보관소로 사용하지 않습니다. 이 실시간 등록 정보의 수명과 계정 서비스·운영 기록의 보관은 서로 다릅니다.</p>
-      <p>저장된 계정 정보, 장치 연결 정보와 서비스 기록의 열람·삭제는 아래 연락처로 요청할 수 있습니다. 로컬 파일과 브라우저 다운로드는 해당 장치에서 직접 관리할 수 있습니다.</p>
+      <h2 id="storage">Storage and retention</h2>
+      <p>The controller on each device stores the account link, controller settings and action state. The browser stores the sign-in session and screen settings, and downloaded files stay in the location the user chooses. File actions write their results to the filesystem the user selects.</p>
+      <p>The account service stores account details. The console service stores controller and resource details linked to the account and the action log. Removing the controller or signing out of the browser leaves the account details and log on the server.</p>
+      <p>The relay keeps live controller registrations in memory while the WebSocket connection stays open and discards them when the connection closes. The relay carries request data such as files and screens and keeps none of that content. The lifetime of these live registrations is separate from the retention of the account service and operation records.</p>
+      <p>Request access to or deletion of stored account details, device links and service records through the contact below. Local files and browser downloads stay under the user's control on each device.</p>
     </section>
 
     <section aria-labelledby="transfer">
-      <h2 id="transfer">정보의 전송과 접근</h2>
-      <p>요청한 기능을 수행하는 데 필요한 정보는 사용자의 브라우저, 계정에 연결된 컨트롤러, 로그인 서비스, 콘솔·릴레이와 배포 서버 사이에서 처리됩니다. 로컬 컨트롤러를 사용할 수 없는 경우에는 로그인한 계정의 연결된 컨트롤러로 릴레이를 통해 접근합니다. 원격 파일·화면의 내용도 이 경로를 통과할 수 있습니다.</p>
-      <p>외부 서비스 연결에는 HTTPS 또는 WSS를 사용하며, 같은 장치의 브라우저와 로컬 컨트롤러는 루프백 HTTP로 통신합니다. 컨트롤러는 요청 사용자의 인증 정보를 확인합니다. 사용자가 원격 장치에서 실행하는 별도 프로그램이나 연결한 외부 서비스의 정보 처리는 해당 서비스의 정책을 따릅니다.</p>
-      <p>Data Pond는 광고 추적이나 광고 식별자를 사용하지 않으며 개인정보를 광고 목적으로 판매하지 않습니다.</p>
+      <h2 id="transfer">Transfer and access</h2>
+      <p>The information each requested feature needs moves between the user's browser, the controllers linked to the account, the sign-in service, the console and relay, and the distribution server. When the local controller is unavailable, the console reaches a linked controller of the signed-in account through the relay. Remote file and screen content also travels this path.</p>
+      <p>Connections to external services use HTTPS or WSS, and the browser and local controller on the same device talk over loopback HTTP. The controller checks the credentials of the requesting user. Separate programs the user runs on a remote device and external services the user connects follow their own policies.</p>
+      <p>Data Pond uses no advertising tracking or advertising identifiers and sells no personal information for advertising.</p>
     </section>
 
     <section aria-labelledby="controls">
-      <h2 id="controls">사용자의 선택과 권리</h2>
-      <p>사용자는 콘솔에서 사용할 장치와 기능을 선택하고, 마운트와 원격 접속을 종료하거나 로그아웃할 수 있습니다. 계정 설정에서 계정 정보를 수정할 수 있으며, 컨트롤러를 제거하여 해당 장치의 컨트롤러 실행을 종료할 수 있습니다.</p>
-      <p>계정과 저장된 서비스 데이터의 열람·정정·삭제 또는 처리 중지를 요청하려면 아래 이메일로 연락해 주세요. 요청 대상 계정과 처리 범위를 확인하여 결과를 안내합니다. 비밀번호, 개인 키나 파일의 민감한 내용을 이메일에 첨부할 필요는 없습니다.</p>
+      <h2 id="controls">Your choices and rights</h2>
+      <p>In the console, users choose the devices and features they use, end mounts and remote sessions, and sign out. Account settings update account details, and removing the controller ends the controller on that device.</p>
+      <p>To access, correct or delete the account and stored service data, or to stop its processing, email the address below. We confirm the account and scope of the request and reply with the result. Keep passwords, private keys and sensitive file content out of the email.</p>
     </section>
 
     <section aria-labelledby="contact">
-      <h2 id="contact">문의와 방침 변경</h2>
+      <h2 id="contact">Contact and changes</h2>
       <!-- 교시: "이메일 주소는 ho.kim@smartx.kr 를 원칙으로 한다" -->
-      <p>개인정보 문의: Data Pond 담당 Ho Kim · <a href="mailto:ho.kim@smartx.kr">ho.kim@smartx.kr</a></p>
-      <p>처리하는 정보나 서비스의 동작이 변경되면 이 페이지의 내용과 시행일을 갱신합니다.</p>
+      <p>Privacy contact: Ho Kim, Data Pond · <a href="mailto:ho.kim@smartx.kr">ho.kim@smartx.kr</a></p>
+      <p>When the information we process or the service behavior changes, we update this page and its effective date.</p>
     </section>
   </main>
 </body>

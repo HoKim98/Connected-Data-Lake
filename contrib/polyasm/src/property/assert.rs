@@ -1,5 +1,8 @@
 //! Proves a set of self-evident static verification.
 
+mod ebpf;
+mod verilog;
+
 use core::sync::atomic::{self, AtomicU32};
 
 use ::polyasm_format::{

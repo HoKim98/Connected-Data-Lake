@@ -11,11 +11,13 @@ function activate(context) {
   const changes = new vscode.EventEmitter();
   const filesChanged = new vscode.EventEmitter();
   const output = vscode.window.createOutputChannel(app.title);
-  let session, connection, snapshot, panel, page = {view: "dashboard"};
-  let introduction, installation, signingIn, refreshing, renewal, filesystem, disposed = false, polling, failure = "";
+  let session, connection, registration, snapshot, panel, page = {view: "dashboard"};
+  let introduction, installation, signingIn, refreshing, renewal, filesystem, disposed = false, polling, failure = "", installGeneration = 0;
   const desktops = new Map();
   // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다."
-  const credentials = context.secrets.get(ui.sessionKey).then(value => { if (value) session = JSON.parse(value); });
+  // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+  // Restore the account through a fresh token before controller registration.
+  const credentials = context.secrets.get(ui.sessionKey).then(value => { if (value) session = {...JSON.parse(value), expiresAt: 0}; });
   const report = error => { output.appendLine(error.message); void vscode.window.showErrorMessage(error.message); };
   const publish = () => {
     changes.fire();
@@ -26,28 +28,36 @@ function activate(context) {
   };
 
   // 교시: "설치와 재설치는 별개가 아닌 하나의 명령이다"
-  const install = () => installation ??= vscode.window.withProgress(
-    {location: vscode.ProgressLocation.Notification, title: app.installProgress},
-    () => native.installController(vscode.Uri.joinPath(context.extensionUri, app.installer).fsPath),
-  ).then(() => { connection = undefined; return refresh(); }).catch(report)
-    .finally(() => { installation = undefined; });
+  const install = () => {
+    if (installation) return installation;
+    installGeneration += 1;
+    return installation = vscode.window.withProgress(
+      {location: vscode.ProgressLocation.Notification, title: app.installProgress},
+      () => native.installController(),
+    ).then(() => { connection = undefined; registration = undefined; return refresh(); }).catch(report)
+      .finally(() => { installation = undefined; });
+  };
 
   // 교시: "만약 사용자가 설치에 동의하지 않는다고 응답한 경우, 다시는 질문 창을 띄우지 않는다."
   const connect = () => introduction ??= (async () => {
     if (installation || context.globalState.get(app.installDeclined, false)) return;
-    if (await native.controllerPresent() || installation) return;
-    const answer = await vscode.window.showInformationMessage(app.installQuestion, {modal: true}, app.installAccept);
-    if (answer !== app.installAccept) {
+    const generation = installGeneration;
+    // 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를 묻는 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
+    if (await native.controllerPresent() || installation || generation !== installGeneration || disposed) return;
+    const answer = await vscode.window.showInformationMessage(app.installQuestion, {modal: true}, app.installAccept, app.installReject);
+    if (answer === app.installReject) {
       await context.globalState.update(app.installDeclined, true);
       // 교시: "vscode command 로 언제든 설치할 수 있음을 정중히 1회 안내한다."
       void vscode.window.showInformationMessage(app.installNotice);
       return;
     }
-    await install();
+    if (answer === app.installAccept && generation === installGeneration && !disposed) await install();
   })().catch(report).finally(() => { introduction = undefined; });
 
   const remember = async value => {
-    session = {...session, ...value, expiresAt: Date.now() + value.expires_in * ui.second};
+    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+    const lifetime = Math.min(value.expires_in, value.refresh_expires_in || value.expires_in);
+    session = {...session, ...value, expiresAt: Date.now() + lifetime * ui.second};
     await context.secrets.store(ui.sessionKey, JSON.stringify(session));
   };
   const access = async () => {
@@ -66,10 +76,17 @@ function activate(context) {
 
   async function request(path, method = "GET", body) {
     const token = await access();
-    connection ??= JSON.parse(await native.discoverController());
-    return JSON.parse(await native.controllerRequest(connection.base, token || "", path, method, body === undefined ? "" : JSON.stringify(body)));
+    const current = connection ??= JSON.parse(await native.discoverController());
+    try {
+      return JSON.parse(await native.controllerRequest(current.base, token || "", path, method, body === undefined ? "" : JSON.stringify(body)));
+    } catch (error) {
+      // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+      if (connection === current) { connection = undefined; registration = undefined; }
+      throw error;
+    }
   }
   async function remote(controller, path, method, body) {
+    connection ??= JSON.parse(await native.discoverController());
     if (controller === connection.info.controllerId) return request(path, method, body);
     return request("/v1/remote", "POST", {controller, operation: ui.operations[path], body: body ?? null});
   }
@@ -80,6 +97,15 @@ function activate(context) {
     if (!session || disposed) return Promise.resolve();
     return refreshing ??= (async () => {
       connection ??= JSON.parse(await native.discoverController());
+      // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+      // Retry registration with the saved credentials after connection errors
+      // and whenever either the controller address or access token changes.
+      const token = await access();
+      if (registration?.base !== connection.base || registration?.token !== token) {
+        const base = connection.base;
+        await request(ui.loginPath, "POST", {background: true});
+        registration = {base, token};
+      }
       const [workspace, dashboards, telemetry] = await Promise.all([
         request("/v1/workspace"), request("/v1/dashboards"), request("/v1/telemetry"),
       ]);
@@ -89,7 +115,14 @@ function activate(context) {
       if (local) local.telemetry = telemetry;
       const resources = [], mounts = [], peers = new Map(), catalog = new Set();
       for (const record of controllers) {
+        const hidden = new Set();
         for (const resource of Object.values(record.snapshot?.resources || {})) {
+          // 교시: "여기서 대시보드는 콘솔의 것과 그대로 연동"
+          const details = resource.details || {};
+          if (details.discoveryError || details.linkUp === false || (details.status?.conditions || []).some(value =>
+            value.type === "Ready" && (value.status === "False" || value.status === "Unknown"))) {
+            hidden.add(resource.id); if (resource.uuid) hidden.add(resource.uuid); continue;
+          }
           const key = `${record.info.id}/${resource.id}`;
           if (catalog.has(key)) continue;
           catalog.add(key); resources.push({...resource, controller: record.info.id});
@@ -97,8 +130,19 @@ function activate(context) {
             if (peer.connected) peers.set([record.info.id, peer.controller || peer.id || peer.publicKey].sort().join("/"), peer);
           }
         }
-        for (const mount of Object.values(record.snapshot?.mounts || {})) {
-          if (mount.state === "mounted") mounts.push({...mount, controller: record.info.id});
+        const graph = record.snapshot?.graph;
+        if (graph) {
+          const vertices = graph.vertices.filter(value => !hidden.has(value.id) && value.present !== false && value.linkUp !== false &&
+            !["down", "lowerlayerdown", "notpresent", "disconnected"].includes(String(value.oper_state || "").toLowerCase()));
+          const visible = new Set(vertices.map(value => value.id));
+          record.snapshot.graph = {...graph, vertices, edges: graph.edges.filter(value => visible.has(value.from) && visible.has(value.to))};
+        }
+        // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
+        // The unmount command and status count refer to this PC's mounts.
+        if (record.info.id === connection.info.controllerId) {
+          for (const mount of Object.values(record.snapshot?.mounts || {})) {
+            if (mount.state === "mounted") mounts.push({...mount, controller: record.info.id});
+          }
         }
       }
       snapshot = {user: workspace.user, profile: workspace.profile, controllers, resources, mounts, dashboards: dashboards.state,
@@ -170,14 +214,26 @@ function activate(context) {
       let destination;
       try { destination = await provider.stat(to); }
       catch (error) { if (error.code !== "FileNotFound") throw error; }
-      if (destination) {
-        if (!options.overwrite) throw vscode.FileSystemError.FileExists(to);
-        await provider.delete(to, {recursive: true});
+      if (destination && !options.overwrite) throw vscode.FileSystemError.FileExists(to);
+      // 교시: "vscode extension 형태로도 컨트롤러를 설치하고, 콘솔 제어가 가능하게 한다."
+      // Preserve the complete source before changing an overlapping target.
+      async function readTree(uri, type) {
+        if (type !== vscode.FileType.Directory) return {contents: await provider.readFile(uri)};
+        const entries = await provider.readDirectory(uri), children = [];
+        for (const [name, childType] of entries) {
+          children.push({name, tree: await readTree(vscode.Uri.joinPath(uri, name), childType)});
+        }
+        return {children};
       }
-      if (source.type === vscode.FileType.Directory) {
-        await provider.createDirectory(to);
-        for (const [name] of await provider.readDirectory(from)) await provider.copy(vscode.Uri.joinPath(from, name), vscode.Uri.joinPath(to, name), options);
-      } else await provider.writeFile(to, await provider.readFile(from), {create: true, overwrite: options.overwrite});
+      async function writeTree(uri, tree) {
+        if (tree.children) {
+          await provider.createDirectory(uri);
+          for (const child of tree.children) await writeTree(vscode.Uri.joinPath(uri, child.name), child.tree);
+        } else await provider.writeFile(uri, tree.contents, {create: true, overwrite: options.overwrite});
+      }
+      const tree = await readTree(from, source.type);
+      if (destination) await provider.delete(to, {recursive: true});
+      await writeTree(to, tree);
     },
     async rename(from, to, options) {
       const entry = entryOf(from), destination = entryOf(to);
@@ -232,10 +288,19 @@ function activate(context) {
     if (target.view === "file") return vscode.commands.executeCommand("vscode.open", uriOf(target));
     page = target;
     if (panel) { publish(); panel.reveal(); return; }
-    panel = vscode.window.createWebviewPanel(ui.panelType, app.title, vscode.ViewColumn.Active, {
+    // 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다."
+    const restored = vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab =>
+      tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith(ui.panelType));
+    await vscode.window.tabGroups.close(restored, true);
+    await present(vscode.window.createWebviewPanel(ui.panelType, app.title, vscode.ViewColumn.Active, {
       enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [asset("")],
-    });
-    const current = panel; current.iconPath = icon;
+    }));
+  }
+  // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+  async function present(current) {
+    panel = current;
+    current.iconPath = icon;
+    current.webview.options = {enableScripts: true, localResourceRoots: [asset("")]};
     current.onDidDispose(() => {
       if (panel === current) panel = undefined;
     }, undefined, context.subscriptions);
@@ -256,12 +321,17 @@ function activate(context) {
       const body = {operation, id: message.id};
       if (operation === "pin") body.pinned = !snapshot.dashboards.menu.includes(message.id);
       if (operation === "layout") body.widgets = message.widgets;
-      snapshot.dashboards = (await request("/v1/dashboards", "PATCH", body)).state; publish(); return;
+      snapshot.dashboards = (await request("/v1/dashboards", "PATCH", body)).state;
+      publish();
+      // 교시: "여기서 대시보드는 콘솔의 것과 그대로 연동"
+      if (operation === "layout") await panel?.webview.postMessage({type: "dashboard-saved", id: message.id, widgets: message.widgets});
+      return;
     }
     if (message.type === "files") return vscode.commands.executeCommand(`${app.view}.focus`);
     if (message.type === "unmount") { await request("/v1/umount", "POST", {id: message.id}); await refresh(); }
   }
   async function mount(node) {
+    connection ??= JSON.parse(await native.discoverController());
     const entry = node.data;
     const body = {resource: entry.location, path: entry.path || "", readOnly: false};
     if (entry.controller !== connection.info.controllerId) {
@@ -305,19 +375,23 @@ function activate(context) {
       try {
         const capabilities = await remote(controller, "/v1/desktop", "GET");
         const encoder = capabilities.encoders.find(value => value.gpu) || capabilities.encoders[0];
-        const options = {codec: encoder.codec, encoder: encoder.name};
+        // 교시: "vscode 에 최적화된 콘솔 재구현을 사용하는 것을 원칙으로 하고"
+        const monitor = capabilities.monitors.find(value => value.primary) || capabilities.monitors[0];
+        const options = {monitor: monitor.id, codec: encoder.codec, encoder: encoder.name};
         opened = await request("/v1/desktop/sessions", "POST", {controller, options});
         if (active.closed) return;
-        await native.desktopStream(opened.url, JSON.stringify({role: "viewer", session: opened.session, token: await access()}), (bytes, text) => {
-          if (active.closed) return "null";
+        await native.desktopStream(opened.url, JSON.stringify({role: "viewer", session: opened.session, token: await access()}), ([bytes, text, reply]) => {
+          if (active.closed) { void reply.send("null").catch(report); return; }
           if (bytes.length) void current.webview.postMessage({type: "desktop-frame", text, data: text ? bytes.toString("utf8") : new Uint8Array(bytes)});
           if (Date.now() - active.ping >= ui.heartbeat) {
             active.ping = Date.now(); active.commands.push({type: "ping", time: active.ping});
           }
-          return JSON.stringify(active.commands.splice(0));
+          // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+          void reply.send(JSON.stringify(active.commands.splice(0))).catch(report);
         });
       } finally {
-        void current.webview.postMessage({type: "desktop-ended"});
+        // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+        if (!active.closed) void current.webview.postMessage({type: "desktop-ended"});
         if (opened) await request(`/v1/desktop/sessions/${opened.session}`, "DELETE", {controller});
         await refresh();
       }
@@ -329,6 +403,12 @@ function activate(context) {
   status.name = app.title; status.command = app.command; status.show(); publish();
   context.subscriptions.push(
     tree, status, changes, filesChanged, output,
+    vscode.window.registerWebviewPanelSerializer(ui.panelType, {
+      async deserializeWebviewPanel(current, state) {
+        page = state?.page || {view: "dashboard"};
+        await present(current);
+      },
+    }),
     vscode.workspace.registerFileSystemProvider(ui.fileScheme, provider, {isCaseSensitive: false}),
     vscode.commands.registerCommand(app.command, () => open()),
     vscode.commands.registerCommand(ui.navigate, open),

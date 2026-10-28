@@ -18,7 +18,15 @@ use windows_sys::Win32::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
         MonitorFromPoint,
     },
-    System::SystemInformation::GetSystemDirectoryW,
+    System::{
+        LibraryLoader::GetModuleFileNameW,
+        Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD,
+            RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+            RegOpenKeyExW, RegSetKeyValueW,
+        },
+        SystemInformation::GetSystemDirectoryW,
+    },
     UI::Shell::{
         DefSubclassProc, NOTIFYICONIDENTIFIER, RemoveWindowSubclass,
         SetWindowSubclass, Shell_NotifyIconGetRect,
@@ -209,6 +217,119 @@ unsafe extern "system" fn procedure(
     unsafe { DefSubclassProc(window, message, word, parameter) }
 }
 
+// 교시: "Windows 에서 Data Pond (즉 컨트롤러) 는 항상 패널 아이콘이
+// 있어야 한다." Explorer records each notification icon by executable path;
+// a new package path stays in the overflow area until its entry is promoted.
+// The package manifest disables registry write virtualization, so the value
+// reaches the user's own NotifyIconSettings entry.
+fn promote() -> bool {
+    let mut module = [0u16; consts::SYSTEM_PATH_UNITS];
+    let length = unsafe {
+        GetModuleFileNameW(
+            ptr::null_mut(),
+            module.as_mut_ptr(),
+            module.len() as u32,
+        )
+    } as usize;
+    if length == 0 || length >= module.len() {
+        return false;
+    }
+    let Ok(module) = String::from_utf16(&module[..length]) else {
+        return false;
+    };
+    // The package directory and file name identify this icon's shell entry.
+    let start = module
+        .rmatch_indices('\\')
+        .nth(consts::SETTINGS_COMPONENTS - 1)
+        .map_or(0, |(index, _)| index);
+    let executable = &module[start..];
+    let mut key: HKEY = ptr::null_mut();
+    // SAFETY: the terminated subkey name and the output handle outlive the
+    // call.
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            consts::SETTINGS,
+            0,
+            KEY_READ | KEY_SET_VALUE,
+            &mut key,
+        )
+    } != 0
+    {
+        return false;
+    }
+    let mut done = false;
+    let mut index = 0;
+    let mut name = [0u16; consts::SETTINGS_NAME_UNITS];
+    let mut value = [0u16; consts::SETTINGS_PATH_UNITS];
+    loop {
+        let mut units = name.len() as u32;
+        // SAFETY: the opened key and the unit-counted name buffer are live.
+        if unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                name.as_mut_ptr(),
+                &mut units,
+                ptr::null(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } != 0
+        {
+            break;
+        }
+        index += 1;
+        let mut bytes = size_of_val(&value) as u32;
+        // SAFETY: the enumerated name is terminated and the value buffer is
+        // byte-counted.
+        if unsafe {
+            RegGetValueW(
+                key,
+                name.as_ptr(),
+                consts::SETTINGS_PATH,
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                value.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        } != 0
+        {
+            continue;
+        }
+        let end = value
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(value.len());
+        let Ok(recorded) = String::from_utf16(&value[..end]) else {
+            continue;
+        };
+        if !recorded
+            .get(recorded.len().saturating_sub(executable.len())..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(executable))
+        {
+            continue;
+        }
+        let flag = 1u32;
+        // SAFETY: the enumerated name and the DWORD value outlive the call.
+        done = unsafe {
+            RegSetKeyValueW(
+                key,
+                name.as_ptr(),
+                consts::SETTINGS_PROMOTED,
+                REG_DWORD,
+                ptr::from_ref(&flag).cast(),
+                size_of::<u32>() as u32,
+            )
+        } == 0;
+        break;
+    }
+    // SAFETY: the key was opened above and closes once.
+    unsafe { RegCloseKey(key) };
+    done
+}
+
 struct Dispatch(HWND);
 
 impl Drop for Dispatch {
@@ -225,6 +346,13 @@ impl Drop for Dispatch {
 // without replacing the window, icon or controller process.
 pub(crate) fn dispatch() -> bool {
     let window = unsafe { FindWindowW(consts::CLASS, ptr::null()) };
+    // 교시: "Windows 에서 Data Pond (즉 컨트롤러) 는 항상 패널 아이콘이
+    // 있어야 한다."
+    // Explorer creates the entry after the icon appears. The window keeps
+    // the promotion across automatic engine updates.
+    if unsafe { GetPropW(window, consts::PROMOTED) }.is_null() && promote() {
+        unsafe { SetPropW(window, consts::PROMOTED, 1usize as _) };
+    }
     let tracking = Cell::new(false);
     let attached = unsafe {
         SetWindowSubclass(

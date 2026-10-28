@@ -23,9 +23,11 @@ pub(super) struct Enrollments {
 }
 
 pub(super) enum Command {
-    Begin(User, String, TypedTx<Result<bool>>),
+    Begin(User, String, bool, TypedTx<Result<bool>>),
     Read(String, TypedTx<Result<Value>>),
-    Registered(String, Result<()>),
+    Registered(String, u64, Result<()>),
+    #[cfg(feature = "inventory")]
+    Discovered(String),
     Report(String, u64, Result<()>, TypedTx<bool>),
     Cancel(TypedTx<bool>),
     Close(TypedTx<bool>),
@@ -33,10 +35,11 @@ pub(super) enum Command {
 
 struct Enrollment {
     user: User,
+    token: String,
+    attempt: u64,
     generation: Option<u64>,
     value: Option<Value>,
     replies: Vec<TypedTx<Result<Value>>>,
-    work: Option<LocalJoinHandle<()>>,
 }
 
 impl Enrollments {
@@ -52,11 +55,16 @@ impl Enrollments {
         ))
     }
 
-    pub async fn begin(&self, user: User, token: String) -> Result<()> {
+    pub async fn begin(
+        &self,
+        user: User,
+        token: String,
+        discover: bool,
+    ) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self
             .commands
-            .send(Command::Begin(user, token, reply.tx))
+            .send(Command::Begin(user, token, discover, reply.tx))
             .await
         {
             Ok(()) => reply.rx.next().await?,
@@ -142,26 +150,83 @@ pub(super) async fn run(
     commands: TypedPipe2<Command>,
 ) -> Result<()> {
     let mut entries = BTreeMap::<String, Enrollment>::new();
+    let mut registrations = BTreeMap::<u64, LocalJoinHandle<()>>::new();
+    let mut next_attempt = 0_u64;
     let mut cancelled = false;
     let mut closing = None;
+    #[cfg(feature = "inventory")]
+    let mut discoveries = BTreeMap::<String, LocalJoinHandle<()>>::new();
     let result = async {
         loop {
             match commands.rx.next().await? {
-                Command::Begin(user, token, reply) => {
+                Command::Begin(user, token, discover, reply) => {
                     if cancelled {
                         answer(reply, Err(ErrorKind::Interrupted.into())).await;
                         continue;
                     }
+                    // 교시: "인지가능한 모든 리소스를 등록해야 하므로"
+                    // "모두 즉각 반응하고"
+                    #[cfg(feature = "inventory")]
+                    if discover
+                        && state.settings.subsystems.inventory()
+                        && !discoveries.contains_key(&user.sub)
+                    {
+                        let resident = state.clone();
+                        let discovery_user = user.clone();
+                        let completed = commands.tx.detach();
+                        let subject = user.sub.clone();
+                        let work = spawn_local(async move {
+                            match resident.discover(&discovery_user).await {
+                                Ok(_) => {
+                                    let _ = resident.wake.notify().await;
+                                }
+                                Err(error) => {
+                                    if let Some(diagnostics) =
+                                        &resident.settings.diagnostics
+                                    {
+                                        let _ = diagnostics
+                                            .write(
+                                                crate::platform::DiagnosticLevel::Error,
+                                                format_args!(
+                                                    "initial discovery: {error}"
+                                                ),
+                                            )
+                                            .await;
+                                    }
+                                }
+                            }
+                            let _ = completed
+                                .send(Command::Discovered(subject))
+                                .await;
+                        });
+                        discoveries.insert(user.sub.clone(), work);
+                    }
+                    #[cfg(not(feature = "inventory"))]
+                    let _ = discover;
                     if entries
                         .get(&user.sub)
-                        .is_some_and(|entry| entry.value.is_none())
+                        .is_some_and(|entry| {
+                            entry.value.is_none() && entry.token == token
+                        })
                     {
                         answer(reply, Ok(true)).await;
                         continue;
                     }
+                    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당
+                    // 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+                    let replies = entries
+                        .remove(&user.sub)
+                        .map(|entry| entry.replies)
+                        .unwrap_or_default();
+                    next_attempt = next_attempt.wrapping_add(1);
+                    while registrations.contains_key(&next_attempt) {
+                        next_attempt = next_attempt.wrapping_add(1);
+                    }
+                    let attempt = next_attempt;
                     let registered = commands.tx.detach();
                     let resident = state.clone();
                     let subject = user.sub.clone();
+                    let current_token = token.clone();
                     let work = spawn_local(async move {
                         let result = crate::relay::register(
                             &resident.settings,
@@ -170,17 +235,19 @@ pub(super) async fn run(
                         )
                         .await;
                         let _ = registered
-                            .send(Command::Registered(subject, result))
+                            .send(Command::Registered(subject, attempt, result))
                             .await;
                     });
+                    registrations.insert(attempt, work);
                     entries.insert(
                         user.sub.clone(),
                         Enrollment {
                             user,
+                            token: current_token,
+                            attempt,
                             generation: None,
                             value: None,
-                            replies: Vec::new(),
-                            work: Some(work),
+                            replies,
                         },
                     );
                     answer(reply, Ok(true)).await;
@@ -198,11 +265,19 @@ pub(super) async fn run(
                         }
                     }
                 }
-                Command::Registered(subject, registration) => {
-                    if let Some(entry) = entries.get_mut(&subject) {
-                        if let Some(work) = entry.work.take() {
-                            work.await;
-                        }
+                #[cfg(feature = "inventory")]
+                Command::Discovered(subject) => {
+                    if let Some(work) = discoveries.remove(&subject) {
+                        work.await;
+                    }
+                }
+                Command::Registered(subject, attempt, registration) => {
+                    if let Some(work) = registrations.remove(&attempt) {
+                        work.await;
+                    }
+                    if let Some(entry) = entries.get_mut(&subject)
+                        && entry.attempt == attempt
+                    {
                         let registered = if cancelled {
                             Err(ErrorKind::Interrupted.into())
                         } else {
@@ -263,8 +338,13 @@ pub(super) async fn run(
                     closing = Some(reply);
                 }
             }
+            #[cfg(feature = "inventory")]
+            let discoveries_done = discoveries.is_empty();
+            #[cfg(not(feature = "inventory"))]
+            let discoveries_done = true;
             if closing.is_some()
-                && entries.values().all(|entry| entry.work.is_none())
+                && registrations.is_empty()
+                && discoveries_done
             {
                 answer(closing.take().unwrap(), true).await;
                 return Ok(());

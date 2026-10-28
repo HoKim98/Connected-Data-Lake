@@ -11,8 +11,9 @@ const $ = (selector) => document.querySelector(selector);
 const text = (element,value) => {value=String(value ?? "");if(element.textContent!==value)element.textContent=value;};
 const main = $("#main");
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
-const names = {node:"노드",network:"네트워크",kubernetes:"Kubernetes", "storage-class":"StorageClass", "persistent-volume":"PersistentVolume", "persistent-volume-claim":"PVC", "block-device":"블록 디바이스", cephfs:"CephFS", "wasm-direct-fs":"wasm-direct-fs"};
-const views = {overview:"개요",dashboards:"대시보드",resources:"리소스",topology:"토폴로지",files:"파일시스템",profile:"사용자 설정",controllers:"기기",installation:"컨트롤러 설치",desktop:"원격 데스크톱",channels:"채널",responses:"응답체계"};
+// 교시: "영어 사용을 원칙으로 한다."
+const names = {node:"Node",network:"Network",kubernetes:"Kubernetes", "storage-class":"StorageClass", "persistent-volume":"PersistentVolume", "persistent-volume-claim":"PVC", "block-device":"Block device", cephfs:"CephFS", "wasm-direct-fs":"wasm-direct-fs"};
+const views = {overview:"Overview",dashboards:"Dashboards",resources:"Resources",topology:"Topology",files:"Filesystems",profile:"User settings",controllers:"Devices",installation:"Install controller",desktop:"Remote desktop",channels:"Channels",responses:"Responses"};
 const symbols = {node:"▧",network:"⌘",kubernetes:"◈",cephfs:"▤","wasm-direct-fs":"▤","block-device":"▣"};
 let config, user, profile = {}, tokens, doc = {resources:{},mounts:{},graph:{vertices:[],edges:[]}}, local;
 let view = "overview", controller = false, search = "", groupBy = "category", busy = false;
@@ -80,12 +81,12 @@ function routeState() {
   search = params.get("search") || "";
   groupBy=["category","group","machine"].includes(params.get("group"))?params.get("group"):profile.groupBy || "category";
   routeRevision=view==="topology" && parts[2]==="history" && /^\d+$/.test(parts[3])?parts[3]:"";
-  fileRoute=undefined;fileRouteError=invalid?"파일시스템 주소를 확인해 주세요.":"";
+  fileRoute=undefined;fileRouteError=invalid?"Check the filesystem address.":"";
   if(view==="files" && parts.length>1) {
     // The catalog ID is one encoded URL segment, not a filesystem path.
     // Volume IDs contain separators; only directory segments reject them.
     const pathParts=[...parts.slice(0,2),...parts.slice(3)];
-    if(parts.length<3 || parts[2]?.includes("\0") || parts[2]?.length>1024 || pathParts.some(part=>/[\/\\\u0000]/.test(part) || part==="." || part===".."))fileRouteError="파일시스템 주소를 확인해 주세요.";
+    if(parts.length<3 || parts[2]?.includes("\0") || parts[2]?.length>1024 || pathParts.some(part=>/[\/\\\u0000]/.test(part) || part==="." || part===".."))fileRouteError="Check the filesystem address.";
     else fileRoute={controller:parts[1],id:parts[2],path:parts.slice(3).join("/")};
   }
   historical = undefined;
@@ -105,7 +106,7 @@ async function restoreRoute() {
   fileDrag=undefined;clearFileDrop();
   ++directoryRequest;++modec.turn;++modec.drawerTurn;closeDrawer();routeState();
   const leftDesktop=previous==="desktop" && view!=="desktop";
-  fileLocation=fileRoute?(catalogLocations(fileRoute.controller).find(location=>location.id===fileRoute.id) || fileRoot(fileRoute.controller,{id:fileRoute.id,name:"파일시스템"})):undefined;
+  fileLocation=fileRoute?(catalogLocations(fileRoute.controller).find(location=>location.id===fileRoute.id) || fileRoot(fileRoute.controller,{id:fileRoute.id,name:"Filesystems"})):undefined;
   fileDirectory=directoryCatalog.peek(fileLocation,fileRoute?.path || "",fileSort) || {path:fileRoute?.path || "",entries:[]};fileLoading=!!fileRoute;fileError=false;fileDirectoryLocation=fileLocation;
   if(leftDesktop) {
     stopDesktop();desktopTarget="";
@@ -133,7 +134,7 @@ async function restoreRoute() {
       redraw=true;
     }else if(view==="files" && fileRoute) {
       const destination=fileRoute;
-      if(!online(destination.controller))throw Error("기기를 연결하면 파일시스템을 사용할 수 있습니다.");
+      if(!online(destination.controller))throw Error("Connect the device to use the filesystem.");
       // The requested queue authenticates its location. Its directory read
       // can finish before the separate display name and capabilities arrive.
       fileLocation=catalogLocations(destination.controller).find(location=>location.id===destination.id) || fileLocation;
@@ -177,7 +178,7 @@ let fileRemoteExecution=true;
 let fileTransfer, remoteClipboard, fileSyncJob, fileSyncTimer, fileCatalogAt=0;
 let fileSort={key:"name",direction:1}, fileSelection, fileDrag, filePreview, fileInspector=0;
 const fileCollator=new Intl.Collator("ko",{numeric:true,sensitivity:"base"});
-const fileDate=new Intl.DateTimeFormat("ko-KR",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
+const fileDate=new Intl.DateTimeFormat("en-US",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 let fileCatalogItems=[],fileRows=[],fileMarkup="",fileMarkupLocation="";
 // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
 let fileRootSort={key:"name",direction:1},fileRootSelection;
@@ -188,7 +189,8 @@ const fileCatalog=new FileTable({
     const id=JSON.stringify({controller:location.controller,id:location.id}),active=fileRootSelection===id&&!$("#detail-panel").hidden;
     row.tabIndex=0;row.dataset.fileRoot=id;row.setAttribute('aria-selected',active);row.classList.toggle('selected',active);
   },
-  render:location=>`<td><span class="file-name"><span class="file-emoji" aria-hidden="true">📁</span><span>${escape(location.name)}</span></span></td><td><span class="file-host">${status(online(location.controller)?"green":"red","")}${escape(controllerName(location.controller))}</span></td><td>${capacity(location.totalBytes,location.availableBytes)}</td><td>${escape(location.filesystem || "파일시스템")}</td>`,
+  // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+  render:location=>`<td><span class="file-name"><span class="file-emoji" aria-hidden="true">📁</span><span>${escape(location.name)}<small class="file-host">${status(online(location.controller)?"green":"red","")}${escape(controllerName(location.controller))}</small></span></span></td><td>—</td><td>${capacity(location.totalBytes,location.availableBytes)}</td><td>${escape(location.filesystem || "Filesystems")}</td>`,
 });
 const filePath = entry => [fileDirectory.path,entry.name].filter(Boolean).join("/");
 const fileEntry = path => fileDirectory.entries.find(entry=>filePath(entry)===path);
@@ -204,19 +206,19 @@ const fileTable=new FileTable({
   render:entry=>{const kind=fileKind(entry);return `<td><span class="file-name"><span class="file-emoji" aria-hidden="true">${kind.emoji}</span><span>${escape(entry.name)}</span></span></td><td>${entry.modified?fileDate.format(entry.modified):"—"}</td><td>${entry.directory || entry.size===null?"—":bytes(entry.size)}</td><td>${escape(kind.label)}</td>`;},
 });
 const fileKind = entry => {
-  if(entry.directory)return {emoji:"📁",label:"폴더"};
+  if(entry.directory)return {emoji:"📁",label:"Folder"};
   const extension=entry.name.split(".").at(-1).toLowerCase();
   for(const [extensions,emoji,label,mime] of [
-    ["png jpg jpeg gif webp avif bmp ico svg","🖼️","이미지","image/"],
-    ["mp4 webm mov mkv avi","🎞️","동영상","video/"],
-    ["mp3 wav ogg opus m4a flac aac","🎵","오디오","audio/"],
-    ["zip tar gz tgz bz2 xz 7z rar","📦","압축 파일"],
-    ["pdf","📕","PDF 문서"],["doc docx odt txt md rtf","📝","문서"],
-    ["xls xlsx ods csv parquet","📊","데이터"],["ppt pptx odp","📽️","프레젠테이션"],
-    ["js ts jsx tsx rs py c h cpp go java sh yaml yml json html css toml","💻","소스 코드"],
-    ["poly wasm safetensors onnx pt gguf","🧩","모델 · 프로그램"]
+    ["png jpg jpeg gif webp avif bmp ico svg","🖼️","Image","image/"],
+    ["mp4 webm mov mkv avi","🎞️","Video","video/"],
+    ["mp3 wav ogg opus m4a flac aac","🎵","Audio","audio/"],
+    ["zip tar gz tgz bz2 xz 7z rar","📦","Archive"],
+    ["pdf","📕","PDF document"],["doc docx odt txt md rtf","📝","Document"],
+    ["xls xlsx ods csv parquet","📊","Data"],["ppt pptx odp","📽️","Presentation"],
+    ["js ts jsx tsx rs py c h cpp go java sh yaml yml json html css toml","💻","Source code"],
+    ["poly wasm safetensors onnx pt gguf","🧩","Model · Program"]
   ])if(extensions.split(" ").includes(extension))return {emoji,label,mime:mime?mime+({jpg:"jpeg",svg:"svg+xml",mp3:"mpeg",m4a:"mp4",mov:"quicktime"}[extension] || extension):undefined};
-  return {emoji:"📄",label:extension?`${extension.toUpperCase()} 파일`:"파일"};
+  return {emoji:"📄",label:extension?`${extension.toUpperCase()} file`:"File"};
 };
 const fileLocations=new Map(), fileRequests=new Map(), fileSessions=new Map(), fileErrors=new Map(), fileDetailQueries=new Map();
 const directoryCatalog=new DirectoryCatalog((location,path,order)=>fileCommand("list",{path,offset:0,sort:order.key,descending:order.direction===-1},undefined,location));
@@ -232,7 +234,7 @@ function activity(text,persist=true) {
   if (activityText !== text) {activityText=text;if(persist)saveNotice(text,"info");}
   if (activityDismissed)return;
   if (!element.querySelector("[data-activity-text]")) {
-    element.innerHTML=`<span class="spinner" aria-hidden="true"></span><span data-activity-text></span><button class="button small" data-transfer-cancel>취소</button><button class="toast-close" aria-label="진행 메시지 닫기">${icon("x")}</button>`;
+    element.innerHTML=`<span class="spinner" aria-hidden="true"></span><span data-activity-text></span><button class="button small" data-transfer-cancel>Cancel</button><button class="toast-close" aria-label="Close progress message">${icon("x")}</button>`;
     element.querySelector(".toast-close").onclick=()=>{activityDismissed=true;element.replaceChildren();};
     element.querySelector("[data-transfer-cancel]").onclick=()=>{if(fileTransfer)fileTransfer.cancelled=true;};
     // 교시: "새 알림은 10초 후 자동으로 화면 밖으로 나가게 한다."
@@ -256,7 +258,7 @@ function deviceRecord(id) {
   const direct=project("localDevice",[localId,localInfo,local,localTelemetry,user?.sub],()=>{
     const resources=Object.values(local.resources || {}),node=resources.find(resource=>resource.kind==="node" && resource.details?.platform===localInfo.platform);
     const sample=localTelemetry?.controller===id && localTelemetry.owner===user?.sub?localTelemetry.sample:undefined;
-    return {info:{...localInfo,id:localId,name:node?.name || "이 PC",machine:node?.machine || ""},snapshot:snapshot(id),lastSeen:sample?.sampledAt || 0,
+    return {info:{...localInfo,id:localId,name:node?.name || "This PC",machine:node?.machine || ""},snapshot:snapshot(id),lastSeen:sample?.sampledAt || 0,
       telemetry:sample || {cpuCount:node?.details?.cpuCount,totalMemoryBytes:node?.details?.memoryBytes,disks:resources.filter(resource=>resource.details?.mountPoint).map(resource=>({...resource.details,name:resource.name}))}};
   });
   return registered?{...registered,info:{...registered.info,...direct.info},snapshot:direct.snapshot,lastSeen:direct.lastSeen || registered.lastSeen,
@@ -270,11 +272,11 @@ function devices() {
   return [...hosts.values()];
 }
 const online = id => controller && (id===localId || !!(record(id) && !record(id).revoked && !record(id).stopped && Date.now()/1000-record(id).lastSeen<=90));
-const controlAttributes = id => `data-control-target="${escape(id || "")}"${!id || !online(id) || historical?' disabled title="기기를 연결하면 사용할 수 있습니다"':""}`;
+const controlAttributes = id => `data-control-target="${escape(id || "")}"${!id || !online(id) || historical?' disabled title="Available once the device connects"':""}`;
 // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
-const mountController = () => controller ? localId : "";
-const controllerName = id => (deviceRecord(id)?presentation.deviceName(presentation.deviceHost(deviceRecord(id),records())):null) || (id===localId ? localInfo?.name || "이 PC" : "공통 등록");
-const time = value => value ? new Date(value*1000).toLocaleString("ko-KR") : "아직 조사하지 않음";
+const mountController = () => controller && !relayMachine ? localId : "";
+const controllerName = id => (deviceRecord(id)?presentation.deviceName(presentation.deviceHost(deviceRecord(id),records())):null) || (id===localId ? localInfo?.name || "This PC" : "Shared");
+const time = value => value ? new Date(value*1000).toLocaleString("en-US") : "Not surveyed yet";
 const snapshot = id => {
   const source=historical?.controller===id?historical.snapshot:id===localId && local?local:record(id)?.snapshot;
   return source?project(`visibleSnapshot:${id}`,[source],()=>({...source,resources:Object.fromEntries(Object.entries(source.resources || {}).filter(([,resource])=>presentation.resourceAvailable(resource))),graph:presentation.availableGraph(source.graph,source.resources)})):undefined;
@@ -287,7 +289,7 @@ function scopedRecords() {
 const canControl = () => !historical && (selected ? online(selected) : controller || records().some(item=>online(item.info.id)));
 function targetController(preferred="") {
   const id=preferred || selected || (controller ? localId : "") || records().find(item=>online(item.info.id))?.info.id;
-  if(!id || !online(id) || historical) throw new Error("기기의 연결을 확인해 주세요. 연결되면 이 작업을 실행할 수 있습니다.");
+  if(!id || !online(id) || historical) throw new Error("Check the device connection. This action runs once the device connects.");
   return id;
 }
 function rawResource(resource) {
@@ -381,7 +383,7 @@ async function remoteRequest(id,path,method,body) {
   const operations={"POST /v1/modec":"modec","GET /v1/resources":"resources","GET /v1/desktop":"desktop","POST /v1/desktop/start":"desktop-start","POST /v1/desktop/stop":"desktop-stop","POST /v1/mount":"mount","POST /v1/umount":"umount","GET /v1/shares":"shares","POST /v1/files":"files","POST /v1/shutdown":"shutdown"};
   // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
   operations["POST /v1/vpn"]="vpn";
-  const operation=operations[`${method} ${path}`];if(!operation) throw new Error("이 원격 작업은 지원하지 않습니다.");
+  const operation=operations[`${method} ${path}`];if(!operation) throw new Error("This remote action is unavailable.");
   // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
   return fetchRequest(backendBase+"/v1/remote","POST",{controller:id,operation,body:body ?? null},600000);
 }
@@ -405,7 +407,7 @@ function receiveNotifications(value,older=false) {
 function noticeMessage(value) {
   const message=String(value);
   return message.startsWith("이 PC는 연결됐지만 원격 등록을 완료하지 못했습니다:")
-    ?"기기를 계정에 연결하지 못했습니다.":message;
+    ?"The device could not join the account.":message;
 }
 function saveNotice(message, level) {
   const entry={id:crypto.randomUUID(),message:noticeMessage(message).slice(0,1600),level};
@@ -434,7 +436,7 @@ function dismissNotice(element,remove=true) {
 function notice(message, error = false) {
   const entry=saveNotice(message,error?"error":"success");
   const toast=document.createElement("div");toast.className=`toast ${error?"error":"success"}`;toast.role=error?"alert":"status";
-  toast.innerHTML=`<span class="status-dot ${error?"red":"green"}" aria-hidden="true"></span><span>${escape(entry.message)}</span><button class="toast-close" aria-label="알림 닫기">${icon("x")}</button>`;
+  toast.innerHTML=`<span class="status-dot ${error?"red":"green"}" aria-hidden="true"></span><span>${escape(entry.message)}</span><button class="toast-close" aria-label="Close notification">${icon("x")}</button>`;
   const close=toast.querySelector(".toast-close");close.onclick=()=>toast.remove();
   $("#notice").append(toast);
   // 교시: "새 알림은 10초 후 자동으로 화면 밖으로 나가게 한다."
@@ -449,7 +451,7 @@ function openDrawer(title, body) {
 }
 function closeDrawer() {++modec.drawerTurn;releaseFilePreview();fileInspector++;fileSelection=undefined;fileRootSelection=undefined;$("#detail-panel").hidden=true;fileCatalog.paint(true);drawerReturnFocus?.focus?.({preventScroll:true});}
 function notificationContent() {
-  return `<p class="detail-description">닫은 알림도 여기에서 다시 볼 수 있습니다.</p><div class="notification-history">${notificationState.entries.map(entry=>`<article class="notification-entry" data-notification="${escape(entry.id)}"><span class="status-dot ${entry.level==="error"?"red":entry.level==="warning"?"amber":"green"}"></span><div><p>${escape(noticeMessage(entry.message))}</p><time>${time(entry.createdAt)}</time></div></article>`).join("") || empty("새 알림이 없습니다","작업이 완료되면 이곳에서 확인할 수 있습니다.")}</div>${notificationState.previousPage!==null?button("older-notifications","이전 알림 보기","wide"):""}`;
+  return `<p class="detail-description">Closed notifications stay here.</p><div class="notification-history">${notificationState.entries.map(entry=>`<article class="notification-entry" data-notification="${escape(entry.id)}"><span class="status-dot ${entry.level==="error"?"red":entry.level==="warning"?"amber":"green"}"></span><div><p>${escape(noticeMessage(entry.message))}</p><time>${time(entry.createdAt)}</time></div></article>`).join("") || empty("No new notifications","Completed actions appear here.")}</div>${notificationState.previousPage!==null?button("older-notifications","Show earlier notifications","wide"):""}`;
 }
 async function refreshNotifications(older=false) {
   const sequence=fileInspector;
@@ -465,7 +467,7 @@ async function refreshNotifications(older=false) {
   notificationState.unread=Math.max(0,notificationState.total-notificationState.readThrough);updateNotificationCount();
 }
 async function notificationPanel(older=false) {
-  if(!older)openDrawer("알림",notificationContent());
+  if(!older)openDrawer("Notifications",notificationContent());
   await refreshNotifications(older);
 }
 
@@ -484,14 +486,14 @@ function remember(value) {
 }
 
 async function access(minimumLifetime=30000) {
-  if (!tokens) throw new Error("로그인이 필요합니다.");
+  if (!tokens) throw new Error("Sign-in required.");
   if (claims(tokens.access_token).exp * 1000 < Date.now() + minimumLifetime) {
     const proxySession = !tokens.refresh_token && config.authProxyLogin;
     renewal ??= fetch(proxySession ? "/api/auth/session" : "/api/auth/token", proxySession ? {} : {method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({grant_type:"refresh_token",refresh_token:tokens.refresh_token})})
       .then(async response => {
         if (!response.ok) {
-          const error=new Error(response.status===401?"로그인이 만료되었습니다. 다시 로그인해 주세요.":"로그인 서버에 연결하지 못했습니다. 다시 연결해 주세요.");
+          const error=new Error(response.status===401?"The sign-in expired. Sign in again.":"The sign-in server connection failed. Connect again.");
           error.status=response.status;throw error;
         }
         const next = await response.json();
@@ -506,7 +508,7 @@ async function request(path, method="GET", body, locally=false, target="") {
   // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
   if(/^\/api\/(workspace|dashboards|notifications|profile|controllers)(?:\/|$)/.test(path)) {
     if(!controller)await detect();
-    if(!controller)throw new Error("연결된 컨트롤러가 필요합니다.");
+    if(!controller)throw new Error("A connected controller is required.");
     return fetchRequest(backendBase+path.replace("/api/",path.startsWith("/api/controllers")?"/v1/catalog/":"/v1/"),method,body,120000);
   }
   if(locally) {
@@ -555,9 +557,9 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
     method,headers:{Authorization:`Bearer ${authorization}`,"Content-Type":"application/json"},
     ...(body===undefined?{}:{body:JSON.stringify(body)}),
     signal:deadline,
-  }).catch(cause=>{throw new Error("서버에 연결하지 못했습니다. 연결을 확인하고 다시 실행해 주세요.",{cause});});
+  }).catch(cause=>{throw new Error("The server connection failed. Check the connection and run the action again.",{cause});});
   const result=await response.json().catch(()=>({}));
-  if(!response.ok) {const error=new Error(result.error || `요청이 완료되지 않았습니다 (${response.status}).`);error.status=response.status;throw error;}
+  if(!response.ok) {const error=new Error(result.error || `The request failed (${response.status}).`);error.status=response.status;throw error;}
   return backendResult(result,route);
 }
 
@@ -590,12 +592,12 @@ async function callback() {
   const rejected=message=>{const error=new Error(message);error.status=401;error.preserveSession=true;return error;};
   let saved;
   try {saved=JSON.parse(pending || "null");}
-  catch {throw rejected("로그인 요청을 확인할 수 없습니다. 다시 로그인해 주세요.");}
+  catch {throw rejected("The sign-in request is invalid. Sign in again.");}
   const age=Date.now()-saved?.at;
   if(!saved || typeof saved.state!=="string" || !saved.state || saved.state!==query.get("state") ||
      typeof saved.nonce!=="string" || !saved.nonce || typeof saved.verifier!=="string" || !/^[A-Za-z0-9._~-]{43,128}$/.test(saved.verifier) ||
      !Number.isFinite(saved.at) || age<0 || age>600000) {
-    throw rejected("로그인 요청을 확인할 수 없습니다. 다시 로그인해 주세요.");
+    throw rejected("The sign-in request is invalid. Sign in again.");
   }
   // Restore the validated local destination before exchanging the one-use
   // code, so cancellation or a server error cannot discard the file address.
@@ -606,20 +608,20 @@ async function callback() {
     }catch { /* An invalid destination remains at the console root. */ }
   }
   routeState();
-  if(query.get("error"))throw rejected("로그인 요청이 취소되었습니다.");
-  if(!query.get("code"))throw rejected("로그인 요청을 확인할 수 없습니다. 다시 로그인해 주세요.");
+  if(query.get("error"))throw rejected("The sign-in was cancelled.");
+  if(!query.get("code"))throw rejected("The sign-in request is invalid. Sign in again.");
   const response=await fetch("/api/auth/token",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({grant_type:"authorization_code",code:query.get("code"),code_verifier:saved.verifier})})
-    .catch(cause=>{const error=new Error("로그인 서버에 연결하지 못했습니다. 다시 로그인해 주세요.",{cause});error.reauthenticate=true;throw error;});
+    .catch(cause=>{const error=new Error("The sign-in server connection failed. Sign in again.",{cause});error.reauthenticate=true;throw error;});
   if(!response.ok) {
-    const error=new Error(response.status===401?"로그인을 완료할 수 없습니다. 다시 로그인해 주세요.":"로그인 서버에 연결하지 못했습니다. 다시 로그인해 주세요.");
+    const error=new Error(response.status===401?"The sign-in is incomplete. Sign in again.":"The sign-in server connection failed. Sign in again.");
     error.status=response.status;error.reauthenticate=true;error.preserveSession=true;throw error;
   }
   let result,identity;
   try {result=await response.json();identity=claims(result.id_token);}
-  catch {throw rejected("로그인 응답의 사용자 정보를 확인할 수 없습니다.");}
+  catch {throw rejected("The sign-in response has no valid user information.");}
   if(!identity || identity.nonce!==saved.nonce || identity.iss!==config.issuer || identity.aud!==config.clientId || typeof result.access_token!=="string" || !result.access_token) {
-    throw rejected("로그인 응답의 사용자 정보를 확인할 수 없습니다.");
+    throw rejected("The sign-in response has no valid user information.");
   }
   remember(result);
 }
@@ -653,23 +655,25 @@ async function detect() {
     let available=false;
     let base=config.controllerUrl,machine="";
     try {
-      // 교시: "실사용자는 다중컨트롤러를 절대 운용하지 않는다."
-      // The installed resident retains its configured address across updates.
-      const response=await fetch(config.controllerUrl+"/v1/info",{signal:AbortSignal.timeout(3500)});
-      if(!response.ok)throw response.status;
-      const info=await response.json();
-      if(info.controller!==true)throw new Error("컨트롤러 연결을 확인하고 있습니다.");
-      localInfo=info;localId=localInfo.controllerId;available=true;
+      // 교시: "로컬 컨트롤러가 있으면 이를 항상 우선한다."
+      const found=await Promise.any(config.controllerOrigins.map(async origin=>{
+        const response=await fetch(origin+"/v1/info",{signal:AbortSignal.timeout(3500)});
+        if(!response.ok)throw response.status;
+        const info=await response.json();
+        if(info.controller!==true)throw new Error("Checking the controller connection.");
+        return {origin,info};
+      }));
+      base=found.origin;localInfo=found.info;localId=localInfo.controllerId;available=true;
     } catch { /* Automatic discovery retains the last inventory. */ }
     // 교시: "GET 으로 현재 사용자의 살아있는 컨트롤러를 조회한 다음, 그 중 하나를 활용하고, 하나도 없으면 설치 안내 페이지로 리디렉션한다."
     if(!available && tokens) {
       const authorization=await access();
       const response=await fetch("/relay",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(10000)});
       if(!response.ok) {
-        const error=new Error("컨트롤러 연결 목록을 불러오는 중입니다.");error.status=response.status;throw error;
+        const error=new Error("Loading the controller connections.");error.status=response.status;throw error;
       }
       const controllers=await response.json();
-      if(!Array.isArray(controllers))throw new Error("컨트롤러 연결 목록을 불러오는 중입니다.");
+      if(!Array.isArray(controllers))throw new Error("Loading the controller connections.");
       const candidates=[...controllers.filter(item=>item.machine===relayMachine),...controllers.filter(item=>item.machine!==relayMachine)];
       for(const remote of candidates) {
         if(typeof remote.machine!=="string" || !remote.machine)continue;
@@ -680,7 +684,7 @@ async function detect() {
         if(info?.controller!==true)continue;
         localInfo=info;localId=info.controllerId;base=target;machine=remote.machine;available=true;break;
       }
-      if(!available && controllers.length)throw new Error("등록된 컨트롤러에 연결하는 중입니다.");
+      if(!available && controllers.length)throw new Error("Connecting to the registered controller.");
     }
     if(!available) {localInfo=undefined;localId="";relayAccount="";}
     if(previous!==localId) {local=undefined;localTelemetry=undefined;relayAccount="";}
@@ -690,7 +694,7 @@ async function detect() {
     if(!controller && user) {installRedirected=true;view="installation";writeRoute(routeURL(view,""),true);}
     const indicator=$("#controller-indicator");
     indicator.className=`connection${controller?" connected":""}`;
-    indicator.lastElementChild.textContent=controller?(relayMachine?"연결됨":"이 기기에 연결됨"):"이 기기";
+    indicator.lastElementChild.textContent=controller?(relayMachine?"Connected":"Connected to this device"):"This device";
   })().finally(()=>detecting=undefined);
   return detecting;
 }
@@ -752,17 +756,17 @@ function introduction() {
 async function readInstallationPackages() {
   const catalog=new URL("installers.tsv",config.releaseManifest);
   const response=await fetch(catalog,{cache:"no-cache",credentials:"omit"});
-  if(!response.ok)throw Error("설치 파일 목록을 가져오지 못했습니다.");
+  if(!response.ok)throw Error("The installer list failed to load.");
   const seen=new Set(),packages=[];
   for(const line of (await response.text()).split(/\r?\n/)) {
     if(!line)continue;
     const columns=line.split("\t");
-    if(columns.length!==7)throw Error("설치 파일 목록을 확인할 수 없습니다.");
+    if(columns.length!==7)throw Error("The installer list is invalid.");
     const [platform,distribution,release,arch,format,,file]=columns;
     const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg"],windows:["msix","winget"]};
-    if(!formats[platform]?.includes(format) || !file.match(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/))throw Error("설치 파일 목록을 확인할 수 없습니다.");
+    if(!formats[platform]?.includes(format) || !file.match(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/))throw Error("The installer list is invalid.");
     const key=[platform,distribution,release,arch,format].join("/");
-    if(seen.has(key))throw Error("설치 파일 목록을 확인할 수 없습니다.");
+    if(seen.has(key))throw Error("The installer list is invalid.");
     seen.add(key);
     packages.push({platform,distribution,release,arch,format,url:new URL(file,catalog).href});
   }
@@ -774,30 +778,30 @@ async function readInstallationPackages() {
 function overview() {
   if(!dashboards.loaded)return dashboards.failed();
   const page=dashboards.page(view==="dashboards"?dashboardId:dashboards.state.default);
-  if(!page)return dashboardId?heading("대시보드를 찾을 수 없습니다","저장된 대시보드에서 선택해 주세요.",dashboards.button("library","대시보드 열기")):dashboards.library();
+  if(!page)return dashboardId?heading("Dashboard missing","Choose one of the saved dashboards.",dashboards.button("library","Open dashboards")):dashboards.library();
   const list=resources(), hosts=devices(), metric=aggregate(hosts), disks=metric.disks.sort((a,b)=>a.availableBytes/a.totalBytes-b.availableBytes/b.totalBytes);
   const inventory=presentation.inventoryCounts(hosts,list);
   const attention=[];
-  for(const item of hosts)if(!online(item.info.id))attention.push({color:"red",title:controllerName(item.info.id),text:"기기 연결을 확인해 주세요",action:"device-details",id:item.info.id});
-  for(const resource of list)if(resource.details?.discoveryError)attention.push({color:"amber",title:resource.name,text:"리소스 조사 상태를 확인해 주세요",action:"details",id:resource.id});
-  for(const disk of disks)if(disk.availableBytes/disk.totalBytes<.1)attention.push({color:"amber",title:disk.host,text:`${presentation.volumeName(disk)} · 사용 가능 ${bytes(disk.availableBytes)}`,action:"device-details",id:disk.controller});
-  const counts=[["server","노드",inventory.nodes,"resources"],["hard-drive","파일시스템",inventory.filesystems,"files"],["network","네트워크",inventory.networks,"topology"],["server","클러스터",inventory.clusters,"resources"],["shield-check","보안",hosts.filter(item=>item.revoked).length?`${hosts.filter(item=>item.revoked).length}개 해제`:"계정 인증","security-details"],["graduation-cap","수업 · 원격 실습",`${metric.sessions}개 세션`,"desktop"]];
+  for(const item of hosts)if(!online(item.info.id))attention.push({color:"red",title:controllerName(item.info.id),text:"Check the device connection",action:"device-details",id:item.info.id});
+  for(const resource of list)if(resource.details?.discoveryError)attention.push({color:"amber",title:resource.name,text:"Check the resource survey",action:"details",id:resource.id});
+  for(const disk of disks)if(disk.availableBytes/disk.totalBytes<.1)attention.push({color:"amber",title:disk.host,text:`${presentation.volumeName(disk)} · ${bytes(disk.availableBytes)} available`,action:"device-details",id:disk.controller});
+  const counts=[["server","Nodes",inventory.nodes,"resources"],["hard-drive","Filesystems",inventory.filesystems,"files"],["network","Network",inventory.networks,"topology"],["server","Cluster",inventory.clusters,"resources"],["shield-check","Security",hosts.filter(item=>item.revoked).length?`${hosts.filter(item=>item.revoked).length} revoked`:"Account verified","security-details"],["graduation-cap","Classes · Remote labs",`${metric.sessions} sessions`,"desktop"]];
   const widget=item=>{
     const title=fallback=>escape(item.title || fallback);
-    if(item.kind==="cpu")return gauge(item.title || "컴퓨팅",metric.cores?`${metric.busyCores.toFixed(1)} / ${metric.cores} 코어`:"—","연결된 기기 합계",metric.cpuPercent,"blue","cpu");
-    if(item.kind==="memory")return gauge(item.title || "메모리",metric.memory?bytes(metric.memory-metric.freeMemory):"—",metric.memory?`전체 ${bytes(metric.memory)}`:"",metric.memoryPercent,"violet","memory-stick");
-    if(item.kind==="storage")return gauge(item.title || "스토리지",metric.storage?bytes(metric.storage-metric.freeStorage):"—",metric.storage?`사용 가능 ${bytes(metric.freeStorage)}`:"",metric.storagePercent,"teal","hard-drive");
-    if(item.kind==="traffic")return gauge(item.title || "트래픽",metric.interfaces?`${((metric.received+metric.transmitted)*8/1e6).toFixed(1)} Mbps`:"—",metric.interfaces?`수신 ${bytes(metric.received)}/s · 송신 ${bytes(metric.transmitted)}/s`:"",metric.trafficPercent,"orange","network");
+    if(item.kind==="cpu")return gauge(item.title || "Compute",metric.cores?`${metric.busyCores.toFixed(1)} / ${metric.cores} cores`:"—","All connected devices",metric.cpuPercent,"blue","cpu");
+    if(item.kind==="memory")return gauge(item.title || "Memory",metric.memory?bytes(metric.memory-metric.freeMemory):"—",metric.memory?`${bytes(metric.memory)} total`:"",metric.memoryPercent,"violet","memory-stick");
+    if(item.kind==="storage")return gauge(item.title || "Storage",metric.storage?bytes(metric.storage-metric.freeStorage):"—",metric.storage?`${bytes(metric.freeStorage)} available`:"",metric.storagePercent,"teal","hard-drive");
+    if(item.kind==="traffic")return gauge(item.title || "Traffic",metric.interfaces?`${((metric.received+metric.transmitted)*8/1e6).toFixed(1)} Mbps`:"—",metric.interfaces?`In ${bytes(metric.received)}/s · Out ${bytes(metric.transmitted)}/s`:"",metric.trafficPercent,"orange","network");
     if(item.kind==="resources")return `<div class="widget-resource-summary">${item.title?`<h2>${title("")}</h2>`:""}<div class="overview-categories">${counts.map(([symbol,label,count,action])=>`<button class="overview-category" data-action="${action}">${icon(symbol)}<span>${label}<strong>${escape(count)}</strong></span></button>`).join("")}</div></div>`;
     // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
-    if(item.kind==="topology")return `<section class="panel widget-network"><div class="panel-head"><h2>${title("연결 지도")}</h2>${button("topology","전체 보기","small")}</div><div class="network-preview"><svg data-dashboard-graph class="topology" role="group" tabindex="0" aria-label="리소스 연결 그래프"></svg></div><div class="graph-legend"><span><i class="legend-line management"></i>워크스페이스 관리 연결</span>${list.some(resource=>resource.details?.vpn?.peers?.some(peer=>peer.connected))?'<span><i class="legend-line vpn"></i>VPN</span>':""}</div></section>`;
-    if(item.kind==="attention")return `<section class="panel"><div class="panel-head"><h2>${title("확인할 사항")}</h2>${status(attention.some(item=>item.color==="red")?"red":attention.length?"amber":"green",`${attention.length}건`)}</div><div class="attention-list">${attention.map(item=>`<button class="attention-item" data-action="${item.action}" data-id="${escape(item.id)}"><span class="status-dot ${item.color}"></span><span><strong>${escape(item.title)}</strong><small>${escape(item.text)}</small></span>${icon("chevron-right")}</button>`).join("") || `<div class="all-clear">${status("green")}<strong>주의가 필요한 항목이 없습니다</strong></div>`}</div></section>`;
-    if(item.kind==="volumes")return `<section class="panel"><div class="panel-head"><h2>${title("스토리지 여유 공간")}</h2>${button("files","전체 보기","small")}</div><div class="storage-summary">${disks.map(disk=>`<button class="storage-summary-row" data-action="device-details" data-id="${escape(disk.controller)}"><span>${escape(disk.host)} <small>${escape(presentation.volumeName(disk))}</small></span>${capacity(disk.totalBytes,disk.availableBytes)}</button>`).join("") || `<p class="widget-empty">연결된 파일시스템이 없습니다.</p>`}</div></section>`;
-    if(item.kind==="desktops")return `<section class="panel"><div class="panel-head"><h2>${title("원격 실습")}</h2>${button("desktop","전체 보기","small")}</div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(online(device.info.id)?"green":"red")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${platformName(device.info.platform)} · ${Number(device.telemetry?.desktopSessions || 0)}개 세션</small></span></button>${button("desktop-connect","화면 열기","small",`data-id="${escape(device.info.id)}" ${controlAttributes(device.info.id)}`)}</div>`).join("") || `<p class="widget-empty">연결된 기기가 없습니다.</p>`}</div></section>`;
-    if(item.kind==="security")return `<section class="panel"><div class="panel-head"><h2>${title("접근 상태")}</h2>${button("security-details","계정 보기","small")}</div><div class="widget-security-summary">${icon("shield-check")}<div><strong>${escape(user.username)}</strong><span>Keycloak 인증</span></div></div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(device.revoked?"red":online(device.info.id)?"green":"amber")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${device.revoked?"접근 해제됨":"접근 허용됨"}</small></span></button></div>`).join("")}</div></section>`;
+    if(item.kind==="topology")return `<section class="panel widget-network"><div class="panel-head"><h2>${title("Connection map")}</h2>${button("topology","View all","small")}</div><div class="network-preview"><svg data-dashboard-graph class="topology" role="group" tabindex="0" aria-label="Resource graph"></svg></div><div class="graph-legend"><span><i class="legend-line management"></i>Workspace management link</span>${list.some(resource=>resource.details?.vpn?.peers?.some(peer=>peer.connected))?'<span><i class="legend-line vpn"></i>VPN</span>':""}</div></section>`;
+    if(item.kind==="attention")return `<section class="panel"><div class="panel-head"><h2>${title("Attention")}</h2>${status(attention.some(item=>item.color==="red")?"red":attention.length?"amber":"green",`${attention.length}`)}</div><div class="attention-list">${attention.map(item=>`<button class="attention-item" data-action="${item.action}" data-id="${escape(item.id)}"><span class="status-dot ${item.color}"></span><span><strong>${escape(item.title)}</strong><small>${escape(item.text)}</small></span>${icon("chevron-right")}</button>`).join("") || `<div class="all-clear">${status("green")}<strong>Nothing needs attention</strong></div>`}</div></section>`;
+    if(item.kind==="volumes")return `<section class="panel"><div class="panel-head"><h2>${title("Free storage")}</h2>${button("files","View all","small")}</div><div class="storage-summary">${disks.map(disk=>`<button class="storage-summary-row" data-action="device-details" data-id="${escape(disk.controller)}"><span>${escape(disk.host)} <small>${escape(presentation.volumeName(disk))}</small></span>${capacity(disk.totalBytes,disk.availableBytes)}</button>`).join("") || `<p class="widget-empty">No connected filesystems.</p>`}</div></section>`;
+    if(item.kind==="desktops")return `<section class="panel"><div class="panel-head"><h2>${title("Remote labs")}</h2>${button("desktop","View all","small")}</div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(online(device.info.id)?"green":"red")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${platformName(device.info.platform)} · ${Number(device.telemetry?.desktopSessions || 0)} sessions</small></span></button>${button("desktop-connect","Open screen","small",`data-id="${escape(device.info.id)}" ${controlAttributes(device.info.id)}`)}</div>`).join("") || `<p class="widget-empty">No connected devices.</p>`}</div></section>`;
+    if(item.kind==="security")return `<section class="panel"><div class="panel-head"><h2>${title("Access")}</h2>${button("security-details","View account","small")}</div><div class="widget-security-summary">${icon("shield-check")}<div><strong>${escape(user.username)}</strong><span>Keycloak sign-in</span></div></div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(device.revoked?"red":online(device.info.id)?"green":"amber")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${device.revoked?"Revoked":"Allowed"}</small></span></button></div>`).join("")}</div></section>`;
     return "";
   };
-  return heading(escape(page.name),"자원 사용 현황과 주의가 필요한 항목입니다.",dashboards.toolbar(page.id))+dashboards.layout(page,widget);
+  return heading(escape(page.name),"Resource usage and items that need attention.",dashboards.toolbar(page.id))+dashboards.layout(page,widget);
 }
 
 function storageCapacity(resource,mount=allMounts().find(item=>item.resource===resource.sourceId && item.controller===localId)) {
@@ -813,17 +817,17 @@ const inventoryTable=new ResourceTable({
   render:item=>item.groupTitle!==undefined?`<th colspan="${inventoryColumns}" class="inventory-group" scope="rowgroup">${escape(item.groupTitle)} <span>${item.count}</span></th>`:resourceTableRow(item),
 });
 function resourceTableRow(resource) {
-    const attached=inventoryMounts.find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===localId);
+    const target=mountController(),attached=target && inventoryMounts.find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===target);
     // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
-    const removable=!attached && resource.controller===localId && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
+    const removable=target && !attached && resource.controller===target && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
     const unavailable=!!historical || !!resource.controller && !online(resource.controller), storage=["cephfs","wasm-direct-fs","block-device","persistent-volume"].includes(resource.kind);
-    return `<td><div class="resource-icon"><span>${icon(presentation.symbols[resource.kind] || "server")}</span><div><button class="text-button resource-name" title="${escape(resource.name)}" data-action="details" data-id="${escape(resource.id)}">${escape(resource.name)}</button><div class="resource-meta">${presentation.names[resource.kind] || escape(resource.kind)}</div></div></div>${storage?storageCapacity(resource,inventoryAllMounts.find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===localId) || null):""}</td><td><div class="resource-host" title="${escape(controllerName(resource.controller))}">${escape(controllerName(resource.controller))}</div><div class="resource-meta">${escape(resource.group || "공통")} · ${escape(resource.namespace || "default")}</div></td><td>${status(stateOf(resource,!unavailable),attached&&!unavailable?"마운트됨":undefined)}</td><td><div class="actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"연결 해제":"마운트","small",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(attached?.controller || mountController(resource))}`):""}${button("details","자세히 보기","small",`data-id="${escape(resource.id)}"`)}</div></td>`;
+    return `<td><div class="resource-icon"><span>${icon(presentation.symbols[resource.kind] || "server")}</span><div><button class="text-button resource-name" title="${escape(resource.name)}" data-action="details" data-id="${escape(resource.id)}">${escape(resource.name)}</button><div class="resource-meta">${presentation.names[resource.kind] || escape(resource.kind)}</div></div></div>${storage?storageCapacity(resource,inventoryAllMounts.find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===localId) || null):""}</td><td><div class="resource-host" title="${escape(controllerName(resource.controller))}">${escape(controllerName(resource.controller))}</div><div class="resource-meta">${escape(resource.group || "Shared")} · ${escape(resource.namespace || "default")}</div></td><td>${status(stateOf(resource,!unavailable),attached&&!unavailable?"Mounted":undefined)}</td><td><div class="actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"Detach":"Mount","small",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(mountController())}`):""}${button("details","Details","small",`data-id="${escape(resource.id)}"`)}</div></td>`;
 }
 function table(list,groups) {
-  if(!list.length)return empty("리소스가 없습니다","");
+  if(!list.length)return empty("No resources","");
   inventoryAllMounts=allMounts();inventoryMounts=inventoryAllMounts.filter(mount=>mount.state==="mounted");
   inventoryRows=groups?[...groups].flatMap(([name,rows])=>[{groupTitle:name,count:rows.length},...rows]):list;
-  return `<div class="table-wrap"><table id="inventory-table" class="inventory-table" aria-rowcount="${inventoryRows.length+1}"><colgroup>${[34,28,15,23].map(width=>`<col data-inventory-width="${width}">`).join("")}</colgroup><thead><tr aria-rowindex="1"><th>이름</th><th>기기 · 그룹</th><th>상태</th><th>관리</th></tr></thead><tbody id="inventory-rows"></tbody></table></div>`;
+  return `<div class="table-wrap"><table id="inventory-table" class="inventory-table" aria-rowcount="${inventoryRows.length+1}"><colgroup>${[34,28,15,23].map(width=>`<col data-inventory-width="${width}">`).join("")}</colgroup><thead><tr aria-rowindex="1"><th>Name</th><th>Device · Group</th><th>Status</th><th>Manage</th></tr></thead><tbody id="inventory-rows"></tbody></table></div>`;
 }
 
 // 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다니까?"
@@ -831,15 +835,15 @@ function resourceView() {
   const list = resources().filter(resource => [resource.name,resource.kind,resource.group,resource.namespace,resource.machine].join(" ").toLowerCase().includes(search.toLowerCase()));
   // 교시: "별칭이나 human-readable UI/UX 등 표현법과는 구분하라."
   const groups = Map.groupBy(list, resource => groupBy === "category" ? names[resource.kind] || resource.kind : groupBy === "machine" ? controllerName(resource.controller) : resource[groupBy] || "Local");
-  return heading("리소스", "") +
-    `<section class="panel"><div class="toolbar"><input id="search" aria-label="리소스 검색" placeholder="리소스 검색…" value="${escape(search)}"><div><select id="group-by" aria-label="리소스 그룹화"><option value="category" ${groupBy === "category" ? "selected" : ""}>카테고리별</option><option value="group" ${groupBy === "group" ? "selected" : ""}>그룹별</option><option value="machine" ${groupBy === "machine" ? "selected" : ""}>기기별</option></select></div></div>${table(list,groups)}</section>`;
+  return heading("Resources", "") +
+    `<section class="panel"><div class="toolbar"><input id="search" aria-label="Search resources" placeholder="Search resources…" value="${escape(search)}"><div><select id="group-by" aria-label="Group resources"><option value="category" ${groupBy === "category" ? "selected" : ""}>By category</option><option value="group" ${groupBy === "group" ? "selected" : ""}>By group</option><option value="machine" ${groupBy === "machine" ? "selected" : ""}>By device</option></select></div></div>${table(list,groups)}</section>`;
 }
 
 function topologyView() {
   const data=graphData(),counts={green:0,amber:0,red:0};
   for(const node of data.vertices)if(node.kind!=="workspace")counts[node.color || "amber"]++;
-  return heading("토폴로지","")+
-    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>전체 연결</strong><span>${data.vertices.length-1}개 리소스 · ${data.edges.length}개 연결</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="토폴로지 검색" placeholder="이름으로 연결 찾기"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="네트워크와 리소스 연결 그래프. 방향키로 이동하고 더하기와 빼기로 확대합니다."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="축소">−</button><output data-graph-scale aria-label="확대 비율">100%</output><button class="button icon-button" data-graph="in" aria-label="확대">+</button><span></span><button class="button" data-graph="collapse" aria-label="리소스 그룹 모두 접기">${icon("network")}모두 접기</button><button class="button" data-graph="fit">${icon("maximize")}화면 맞춤</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>조사된 연결</span><span><i class="legend-line management"></i>관리·포함 관계</span>${data.edges.some(edge=>edge.kind==="vpn")?'<span><i class="legend-line vpn"></i>VPN</span>':""}<span class="graph-help">노드 선택 · 휠로 확대 · 드래그로 이동</span></div></section>`;
+  return heading("Topology","")+
+    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>All links</strong><span>${data.vertices.length-1} resources · ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${data.edges.some(edge=>edge.kind==="vpn")?'<span><i class="legend-line vpn"></i>VPN</span>':""}<span class="graph-help">Select nodes · Wheel to zoom · Drag to move</span></div></section>`;
 }
 function graph() {
   for(const graph of topologyGraphs)graph.dispose();topologyGraphs=[];topologyGraph=undefined;
@@ -856,11 +860,11 @@ function graph() {
 
 function openTopologyNode(vertex) {
   if(vertex.members) {
-    openDrawer(vertex.name,`<div class="detail-summary"><span class="detail-symbol">${icon(vertex.symbol)}</span><div><h3>${escape(vertex.name)}</h3>${status(vertex.color,`${vertex.members.length}개`)}</div></div><p class="detail-description">${escape(controllerName(vertex.controller))}</p><div class="topology-members">${vertex.members.map(node=>`<button class="attention-item" data-action="topology-node" data-id="${escape(node.id)}"><span class="status-dot ${node.color || "amber"}"></span><span>${escape(node.name || node.hostname || presentation.names[node.kind] || vertex.name)}</span>${icon("chevron-right")}</button>`).join("")}</div><div class="drawer-actions">${button("topology-expand","그래프에서 펼치기","primary",`data-id="${escape(vertex.id)}"`)}</div>`);return;
+    openDrawer(vertex.name,`<div class="detail-summary"><span class="detail-symbol">${icon(vertex.symbol)}</span><div><h3>${escape(vertex.name)}</h3>${status(vertex.color,`${vertex.members.length}`)}</div></div><p class="detail-description">${escape(controllerName(vertex.controller))}</p><div class="topology-members">${vertex.members.map(node=>`<button class="attention-item" data-action="topology-node" data-id="${escape(node.id)}"><span class="status-dot ${node.color || "amber"}"></span><span>${escape(node.name || node.hostname || presentation.names[node.kind] || vertex.name)}</span>${icon("chevron-right")}</button>`).join("")}</div><div class="drawer-actions">${button("topology-expand","Expand in graph","primary",`data-id="${escape(vertex.id)}"`)}</div>`);return;
   }
   if(vertex.id.startsWith("view:host:")) {
     deviceDetails(vertex.controller);
-    if(vertex.children?.length)$("#detail-body").insertAdjacentHTML("beforeend",`<div class="drawer-actions">${button("topology-expand",`연결된 자원 ${vertex.children.length}개 펼치기`,"primary",`data-id="${escape(vertex.id)}"`)}</div>`);
+    if(vertex.children?.length)$("#detail-body").insertAdjacentHTML("beforeend",`<div class="drawer-actions">${button("topology-expand",`Expand ${vertex.children.length} linked resources`,"primary",`data-id="${escape(vertex.id)}"`)}</div>`);
     return;
   }
   if(vertex.resource)return showDetails(vertex.resource);
@@ -876,21 +880,22 @@ function filesView() {
     const entries=fileDirectory.order?.key===fileSort.key && fileDirectory.order.direction===fileSort.direction?fileDirectory.entries:[...fileDirectory.entries].sort((a,b)=>Number(b.directory)-Number(a.directory) || fileSort.direction*(fileSort.key==="name"?fileCollator.compare(a.name,b.name):fileSort.key==="type"?fileCollator.compare(fileKind(a).label,fileKind(b).label):(a[fileSort.key] || 0)-(b[fileSort.key] || 0)) || fileCollator.compare(a.name,b.name));
     fileRows=entries;
     const column=(key,label)=>fileColumn(fileSort,key,label);
-    return heading(escape(fileLocation.name),"",button("file-benchmark","성능 측정","small"))+
-      `<section class="panel file-browser" aria-busy="${fileLoading}" data-folder="${escape(fileDirectory.path)}"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="파일시스템 경로">${button("file-home","/","small",'aria-label="모든 파일시스템"')}<span aria-hidden="true">›</span>${crumb(fileLocation.name,"",!parts.length)}${parts.map((part,index)=>`<span aria-hidden="true">›</span>${crumb(part,parts.slice(0,index+1).join("/"),index===parts.length-1)}`).join("")}</nav><div class="actions"><label class="file-execution"><input id="file-remote-execution" type="checkbox" ${fileRemoteExecution?"checked":""}>원격으로 실행</label>${button("file-mkdir",`${icon("folder-plus")}새 폴더`,"small",`${controlAttributes(fileLocation.controller)}${writable?"":" disabled"}`)}<label class="button small upload-button">${icon("file-up")}파일 업로드<input type="file" id="file-upload" multiple hidden ${writable?"":"disabled"}></label><label class="button small upload-button">${icon("upload")}폴더 업로드<input type="file" id="directory-upload" multiple webkitdirectory hidden ${writable?"":"disabled"}></label></div><div class="file-drop-hint" aria-live="polite" hidden></div></div><div class="table-wrap"><table class="file-table" aria-rowcount="${(fileDirectory.total ?? entries.length)+1}"><thead><tr>${column("name","이름")}${column("modified","수정한 날짜")}${column("size","크기")}${column("type","종류")}</tr></thead><tbody id="file-rows"></tbody></table></div>${!fileLoading&&!fileError&&!entries.length?empty("빈 폴더입니다","파일이나 폴더를 이곳에 끌어 놓으세요."):""}${fileError?`<div class="file-retry">${status("red")}</div>`:""}${fileDirectory.next!==null && fileDirectory.next!==undefined?`<div class="panel-foot">${button("file-more","더 보기","",`${controlAttributes(fileLocation.controller)}${fileLoading?" disabled":""}`)}</div>`:""}</section>`;
+    return heading(escape(fileLocation.name),"",button("file-benchmark","Benchmark","small"))+
+      `<section class="panel file-browser" aria-busy="${fileLoading}" data-folder="${escape(fileDirectory.path)}"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}<span aria-hidden="true">›</span>${crumb(fileLocation.name,"",!parts.length)}${parts.map((part,index)=>`<span aria-hidden="true">›</span>${crumb(part,parts.slice(0,index+1).join("/"),index===parts.length-1)}`).join("")}</nav><div class="actions"><label class="file-execution"><input id="file-remote-execution" type="checkbox" ${fileRemoteExecution?"checked":""}>Run remotely</label>${button("file-mkdir",`${icon("folder-plus")}New folder`,"small",`${controlAttributes(fileLocation.controller)}${writable?"":" disabled"}`)}<label class="button small upload-button">${icon("file-up")}Upload files<input type="file" id="file-upload" multiple hidden ${writable?"":"disabled"}></label><label class="button small upload-button">${icon("upload")}Upload folder<input type="file" id="directory-upload" multiple webkitdirectory hidden ${writable?"":"disabled"}></label></div><div class="file-drop-hint" aria-live="polite" hidden></div></div><div class="table-wrap"><table class="file-table" aria-rowcount="${(fileDirectory.total ?? entries.length)+1}"><thead><tr>${column("name","Name")}${column("modified","Date modified")}${column("size","Size")}${column("type","Type")}</tr></thead><tbody id="file-rows"></tbody></table></div>${!fileLoading&&!fileError&&!entries.length?empty("Empty folder","Drop files or folders here."):""}${fileError?`<div class="file-retry">${status("red")}</div>`:""}${fileDirectory.next!==null && fileDirectory.next!==undefined?`<div class="panel-foot">${button("file-more","More","",`${controlAttributes(fileLocation.controller)}${fileLoading?" disabled":""}`)}</div>`:""}</section>`;
   }
-  if(fileRoute || fileRouteError) return heading("파일시스템","파일과 폴더를 관리하세요.")+
-    `<section class="panel file-browser" aria-busy="${fileLoading}"><nav class="file-toolbar file-breadcrumb" aria-label="파일시스템 경로">${button("file-home","/","small",'aria-label="모든 파일시스템"')}${fileRoute?.path.split("/").filter(Boolean).map((part,index,parts)=>`<span aria-hidden="true">›</span>${button("file-route-path",escape(part),"small",`data-id="${escape(parts.slice(0,index+1).join("/"))}"`)}`).join("") || ""}</nav>${fileRouteError?`<div class="file-retry">${status("red","")}<span>${escape(fileRouteError)}</span></div>`:""}</section>`;
+  if(fileRoute || fileRouteError) return heading("Filesystems","Manage files and folders.")+
+    `<section class="panel file-browser" aria-busy="${fileLoading}"><nav class="file-toolbar file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}${fileRoute?.path.split("/").filter(Boolean).map((part,index,parts)=>`<span aria-hidden="true">›</span>${button("file-route-path",escape(part),"small",`data-id="${escape(parts.slice(0,index+1).join("/"))}"`)}`).join("") || ""}</nav>${fileRouteError?`<div class="file-retry">${status("red","")}<span>${escape(fileRouteError)}</span></div>`:""}</section>`;
   const ids=new Set([...fileLocations.keys(),...records().map(item=>item.info.id),...(controller?[localId]:[])]);
   const hosts=new Map([...ids].map(id=>[id,controllerName(id)])),needle=search.trim().toLocaleLowerCase();
   const root=location=>/^([a-z]:[\\/]?|\/|\/host\/?|\/System\/Volumes\/Data)$/i.test(location.mountPoint || "");
   // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
-  const compare=(a,b)=>fileRootSort.direction*(fileRootSort.key==="size"?(a.availableBytes || 0)-(b.availableBytes || 0):fileCollator.compare(fileRootSort.key==="device"?hosts.get(a.controller):fileRootSort.key==="type"?a.filesystem:a.name,fileRootSort.key==="device"?hosts.get(b.controller):fileRootSort.key==="type"?b.filesystem:b.name));
-  const locations=presentation.filesystemRoots([...ids].flatMap(catalogLocations),records(),localId).filter(location=>!needle || `${location.name} ${hosts.get(location.controller)} ${location.filesystem || ""}`.toLocaleLowerCase().includes(needle)).sort((a,b)=>Number(b.controller===localId)-Number(a.controller===localId) || compare(a,b) || Number(root(b))-Number(root(a)) || fileCollator.compare(hosts.get(a.controller),hosts.get(b.controller)));
+  const compare=(a,b)=>fileRootSort.direction*(fileRootSort.key==="size"?(a.totalBytes || 0)-(b.totalBytes || 0):fileCollator.compare(fileRootSort.key==="type"?a.filesystem || "":a.name,fileRootSort.key==="type"?b.filesystem || "":b.name));
+  // 교시: "애초에 모든 리소스는 로컬/원격을 구분할 필요조차 없다."
+  const locations=presentation.filesystemRoots([...ids].flatMap(catalogLocations),records(),localId).filter(location=>!needle || `${location.name} ${hosts.get(location.controller)} ${location.filesystem || ""}`.toLocaleLowerCase().includes(needle)).sort((a,b)=>compare(a,b) || Number(root(b))-Number(root(a)) || fileCollator.compare(hosts.get(a.controller),hosts.get(b.controller)));
   fileCatalogItems=locations;
-  return heading("파일시스템","")+
-    `<section class="panel file-browser"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="파일시스템 경로">${button("file-home","/","small",'aria-label="모든 파일시스템" aria-current="location"')}</nav><input type="search" id="search" aria-label="파일시스템 검색" placeholder="파일시스템 검색" value="${escape(search)}"></div><div class="table-wrap"><table class="file-table file-roots" aria-label="파일시스템" aria-rowcount="${locations.length+1}"><thead><tr>${fileColumn(fileRootSort,"name","이름")}${fileColumn(fileRootSort,"device","기기")}${fileColumn(fileRootSort,"size","용량")}${fileColumn(fileRootSort,"type","종류")}</tr></thead><tbody id="file-catalog"></tbody></table></div>`+
-    (fileRequests.size || records().some(item=>online(item.info.id)&&!fileLocations.has(item.info.id)&&!fileErrors.has(item.info.id))?"":!locations.length&&!fileErrors.size?empty("파일시스템이 없습니다",""):"")+
+  return heading("Filesystems","")+
+    `<section class="panel file-browser"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems" aria-current="location"')}</nav><input type="search" id="search" aria-label="Search filesystems" placeholder="Search filesystems" value="${escape(search)}"></div><div class="table-wrap"><table class="file-table file-roots" aria-label="Filesystems" aria-rowcount="${locations.length+1}"><thead><tr>${fileColumn(fileRootSort,"name","Name")}<th>Date modified</th>${fileColumn(fileRootSort,"size","Size")}${fileColumn(fileRootSort,"type","Type")}</tr></thead><tbody id="file-catalog"></tbody></table></div>`+
+    (fileRequests.size || records().some(item=>online(item.info.id)&&!fileLocations.has(item.info.id)&&!fileErrors.has(item.info.id))?"":!locations.length&&!fileErrors.size?empty("No filesystems",""):"")+
     [...fileErrors.keys()].map(id=>`<div class="file-retry">${status("red")}<span>${escape(controllerName(id))}</span></div>`).join("")+`</section>`;
 }
 function releaseFilePreview() {
@@ -903,7 +908,7 @@ function paintFilePreview(type,url,name,preview=$("#file-preview")) {
 }
 async function inspectAttachment(row,index) {
   const file=row.files[index],kind=fileKind(file),id=`${row.id}/${index}`,channel=modec.channelInfo(row.channel),provider=modec.transport(channel?.identity.transport);
-  openDrawer(file.name,`<div class="file-preview" id="file-preview"><span class="file-hero-emoji" aria-hidden="true">${kind.emoji}</span></div><div class="detail-summary file-summary"><div><h3>${escape(file.name)}</h3><p>${escape(kind.label)}</p></div></div>${presentation.properties([["크기",bytes(file.bytes)],["받은 날짜",new Date(row.receivedAt).toLocaleString("ko-KR")],["채널",provider.name],["보낸 사람",modec.senderName(row)]])}<div class="drawer-actions file-actions">${button("modec-save-file",icon("folder")+"파일시스템에 저장","primary",`data-id="${id}"`)}${button("modec-message",icon("messages-square")+"대화 보기","",`data-id="${row.id}"`)}</div>`);
+  openDrawer(file.name,`<div class="file-preview" id="file-preview"><span class="file-hero-emoji" aria-hidden="true">${kind.emoji}</span></div><div class="detail-summary file-summary"><div><h3>${escape(file.name)}</h3><p>${escape(kind.label)}</p></div></div>${presentation.properties([["Size",bytes(file.bytes)],["Date received",new Date(row.receivedAt).toLocaleString("en-US")],["Channels",provider.name],["Sender",modec.senderName(row)]])}<div class="drawer-actions file-actions">${button("modec-save-file",icon("folder")+"Save to filesystem","primary",`data-id="${id}"`)}${button("modec-message",icon("messages-square")+"View conversation","",`data-id="${row.id}"`)}</div>`);
   const sequence=fileInspector;
   loadFileLocations().catch(()=>{});
   const text=/\.(txt|md|csv|log)$/i.test(file.name)&&file.bytes<=1024*1024;
@@ -924,7 +929,7 @@ async function saveAttachment(row,index) {
   const draw=(confirmed=false)=>{
     const parts=directory.split("/").filter(Boolean);
     submit.disabled=!available();
-    container.innerHTML=`<nav class="file-breadcrumb" aria-label="저장할 폴더 경로"><button type="button" class="button small" data-attachment-home>/</button>${destination?`<span aria-hidden="true">›</span><button type="button" class="button small" data-attachment-folder="">${escape(destination.name)}</button>${parts.map((part,i)=>`<span aria-hidden="true">›</span><button type="button" class="button small" data-attachment-folder="${escape(parts.slice(0,i+1).join("/"))}"${i===parts.length-1?' aria-current="location"':""}>${escape(part)}</button>`).join("")}`:""}</nav><div class="folder-picker">${destination?entries.filter(entry=>entry.directory).map(entry=>`<button type="button" class="folder-choice" data-attachment-folder="${escape([directory,entry.name].filter(Boolean).join("/"))}"><span aria-hidden="true">📁</span><span>${escape(entry.name)}</span>${icon("chevron-right")}</button>`).join("")+(confirmed&&!entries.some(entry=>entry.directory)?'<p class="folder-empty">하위 폴더가 없습니다.</p>':"")+(offset!==undefined&&offset!==null?'<button type="button" class="button small folder-more" data-attachment-more>더 보기</button>':""):roots().map((location,i)=>`<button type="button" class="folder-choice" data-attachment-root="${i}"${!online(location.controller)||location.readOnly?' disabled':""}><span aria-hidden="true">📁</span><span><strong>${escape(location.name)}</strong><small>${escape(controllerName(location.controller))}</small></span>${status(online(location.controller)?"green":"red","")}</button>`).join("")+(confirmed&&!roots().length?'<p class="folder-empty">연결된 파일시스템이 없습니다.</p>':"")}</div>`;
+    container.innerHTML=`<nav class="file-breadcrumb" aria-label="Destination folder path"><button type="button" class="button small" data-attachment-home>/</button>${destination?`<span aria-hidden="true">›</span><button type="button" class="button small" data-attachment-folder="">${escape(destination.name)}</button>${parts.map((part,i)=>`<span aria-hidden="true">›</span><button type="button" class="button small" data-attachment-folder="${escape(parts.slice(0,i+1).join("/"))}"${i===parts.length-1?' aria-current="location"':""}>${escape(part)}</button>`).join("")}`:""}</nav><div class="folder-picker">${destination?entries.filter(entry=>entry.directory).map(entry=>`<button type="button" class="folder-choice" data-attachment-folder="${escape([directory,entry.name].filter(Boolean).join("/"))}"><span aria-hidden="true">📁</span><span>${escape(entry.name)}</span>${icon("chevron-right")}</button>`).join("")+(confirmed&&!entries.some(entry=>entry.directory)?'<p class="folder-empty">No subfolders.</p>':"")+(offset!==undefined&&offset!==null?'<button type="button" class="button small folder-more" data-attachment-more>More</button>':""):roots().map((location,i)=>`<button type="button" class="folder-choice" data-attachment-root="${i}"${!online(location.controller)||location.readOnly?' disabled':""}><span aria-hidden="true">📁</span><span><strong>${escape(location.name)}</strong><small>${escape(controllerName(location.controller))}</small></span>${status(online(location.controller)?"green":"red","")}</button>`).join("")+(confirmed&&!roots().length?'<p class="folder-empty">No connected filesystems.</p>':"")}</div>`;
     container.querySelector('[data-attachment-home]').onclick=()=>{++sequence;destination=undefined;directory="";entries=[];offset=undefined;draw(true);};
     container.querySelectorAll('[data-attachment-root]').forEach(button=>button.onclick=()=>{destination=roots()[Number(button.dataset.attachmentRoot)];paint("");});
     container.querySelectorAll('[data-attachment-folder]').forEach(button=>button.onclick=()=>paint(button.dataset.attachmentFolder));
@@ -940,25 +945,25 @@ async function saveAttachment(row,index) {
       entries=more?[...entries,...result.entries]:result.entries;offset=result.next;draw(true);
     }catch(error){if(current===sequence&&container.isConnected&&$("#dialog").open)notice(error.message,true);}
   };
-  dialog("파일시스템에 저장",escape(file.name),'<div id="attachment-folders"></div>',async()=>{
-    if(!available())throw Error("저장할 폴더를 선택해 주세요.");
+  dialog("Save to filesystem",escape(file.name),'<div id="attachment-folders"></div>',async()=>{
+    if(!available())throw Error("Choose a destination folder.");
     const location=destination,path=directory,name=file.name;
-    if(fileTransfer)throw Error("진행 중인 파일 전송을 완료하거나 취소해 주세요.");
-    fileTransfer={cancelled:false};busy=true;activity(`${name} · 저장`);let transfer;
+    if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
+    fileTransfer={cancelled:false};busy=true;activity(`${name} · Save`);let transfer;
     try {
       transfer=await fileCommand("upload",{path:[path,name].filter(Boolean).join("/"),size:file.bytes,overwrite:false},undefined,location);
       const partSize=Math.min(transfer.partSize,1024*1024);
-      if(!Number.isInteger(partSize)||partSize<1)throw Error("파일 전송 크기를 확인할 수 없습니다.");
+      if(!Number.isInteger(partSize)||partSize<1)throw Error("The file transfer size is invalid.");
       for(let offset=0;offset<file.bytes;offset+=partSize){
-        if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+        if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
         const data=await modec.fileRange(row,index,offset,Math.min(partSize,file.bytes-offset));
-        if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+        if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
         await fileCommand("write",{transfer:transfer.transfer,offset},data,location);
         activity(`${name} · ${bytes(offset+data.length)} / ${bytes(file.bytes)}`,false);
       }
-      if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+      if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
       await fileCommand("finish",{transfer:transfer.transfer},undefined,location);transfer=undefined;
-      notice(`${location.name}에 ${name}을 저장했습니다.`);
+      notice(`Saved ${name} to ${location.name}.`);
       writeRoute(routeURL("files","",{controller:location.controller,id:location.id,path},""));await restoreRoute();
       await inspectFile([path,name].filter(Boolean).join("/"));
     } finally {if(transfer)await fileCommand("cancel",{transfer:transfer.transfer},undefined,location).catch(()=>{});fileTransfer=undefined;busy=false;activity("");releaseFileSessions();}
@@ -970,20 +975,20 @@ async function saveAttachment(row,index) {
 function fileMountAction(location,path="") {
   const resource=resourceById(`${location.controller}:${location.id}`);
   if(!resource || !["cephfs","wasm-direct-fs","block-device","persistent-volume"].includes(resource.kind))return "";
-  const attached=allMounts().find(mount=>mount.resource===resource.sourceId && (mount.path || "")===path && mount.controller===localId && mount.state==="mounted");
-  const removable=!path && resource.controller===localId && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
-  return button(attached?"umount":removable?"unmount-volume":"file-mount",attached||removable?"연결 해제":"마운트","",`data-id="${escape(attached?.id || (removable?resource.id:JSON.stringify({controller:location.controller,id:location.id,path})))}" ${controlAttributes(localId)}`);
+  const target=mountController(),attached=target && allMounts().find(mount=>mount.resource===resource.sourceId && (mount.path || "")===path && mount.controller===target && mount.state==="mounted");
+  const removable=target && !path && resource.controller===target && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
+  return button(attached?"umount":removable?"unmount-volume":"file-mount",attached||removable?"Detach":"Mount","",`data-id="${escape(attached?.id || (removable?resource.id:JSON.stringify({controller:location.controller,id:location.id,path})))}" ${controlAttributes(target)}`);
 }
 function fileActions(entry,path,menu=false) {
   const location=fileLocation;
   const attr=`data-id="${escape(path)}" ${controlAttributes(location.controller)}`,write=attr+(location.readOnly?' disabled':"");
-  const items=[...(entry.directory?[["file-folder","folder","폴더 열기",attr]]:[["file-download","download","다운로드",attr]]),["file-rename","pencil","이름 바꾸기",write],["file-move","folder","이동",write],...(location.operations?.includes("copy")?[["file-copy","copy","복사",write]]:[]),["file-compress","archive","압축 다운로드",attr],...(location.operations?.includes("extract")&&fileKind(entry).label==="압축 파일"?[["file-extract","archive","압축 풀기",write]]:[]),["file-delete","trash-2","삭제",write]];
+  const items=[...(entry.directory?[["file-folder","folder","Open folder",attr]]:[["file-download","download","Download",attr]]),["file-rename","pencil","Rename",write],["file-move","folder","Move",write],...(location.operations?.includes("copy")?[["file-copy","copy","Copy",write]]:[]),["file-compress","archive","Download as archive",attr],...(location.operations?.includes("extract")&&fileKind(entry).label==="Archive"?[["file-extract","archive","Extract",write]]:[]),["file-delete","trash-2","Delete",write]];
   return items.map(([action,symbol,label,data])=>button(action,`${icon(symbol)}${label}`,menu?"menu-item":action==="file-delete"?"danger":"",`${data}${menu?' role="menuitem"':""}`)).join("")+(entry.directory&&!menu?fileMountAction(location,path):"");
 }
 async function inspectFile(path) {
   const entry=fileEntry(path),location=fileLocation;if(!entry)return;
   const kind=fileKind(entry);
-  openDrawer(entry.name,`<div class="file-preview" id="file-preview"><span class="file-hero-emoji" aria-hidden="true">${kind.emoji}</span></div><div class="detail-summary file-summary"><div><h3>${escape(entry.name)}</h3><p>${escape(kind.label)}</p></div>${status(online(location.controller)?"green":"red","")}</div>${presentation.properties([["크기",entry.directory?undefined:bytes(entry.size)],["수정한 날짜",entry.modified?new Date(entry.modified).toLocaleString("ko-KR"):undefined],["파일시스템",location.name],["위치",[location.name,fileDirectory.path].filter(Boolean).join(" / ")],["기기",controllerName(location.controller)]])}<section class="detail-section" id="file-metadata" hidden></section><div class="drawer-actions file-actions">${fileActions(entry,path)}</div>`);
+  openDrawer(entry.name,`<div class="file-preview" id="file-preview"><span class="file-hero-emoji" aria-hidden="true">${kind.emoji}</span></div><div class="detail-summary file-summary"><div><h3>${escape(entry.name)}</h3><p>${escape(kind.label)}</p></div>${status(online(location.controller)?"green":"red","")}</div>${presentation.properties([["Size",entry.directory?undefined:bytes(entry.size)],["Date modified",entry.modified?new Date(entry.modified).toLocaleString("en-US"):undefined],["Filesystems",location.name],["Location",[location.name,fileDirectory.path].filter(Boolean).join(" / ")],["Devices",controllerName(location.controller)]])}<section class="detail-section" id="file-metadata" hidden></section><div class="drawer-actions file-actions">${fileActions(entry,path)}</div>`);
   fileSelection={path,location,entry};const sequence=fileInspector;
   main.querySelectorAll('[data-file]').forEach(row=>{const active=row.dataset.file===path;row.classList.toggle('selected',active);row.setAttribute('aria-selected',active);});
   if(!online(location.controller))return;
@@ -1010,7 +1015,7 @@ async function readFilePreview(location,path,entry,current) {
       if(!current())return;
       const positions=Array.from({length:Math.min(4,Math.ceil((transfer.size-offset)/1048576))},(_,i)=>offset+i*1048576);
       const parts=await Promise.all(positions.map(offset=>fileCommand("read",{transfer:transfer.transfer,offset},undefined,location)));
-      for(let i=0;i<parts.length;i++){if(parts[i].offset!==positions[i] || parts[i].data.length!==Math.min(1048576,transfer.size-positions[i]))throw Error("파일 미리보기 전송을 확인할 수 없습니다.");chunks.push(parts[i].data);}
+      for(let i=0;i<parts.length;i++){if(parts[i].offset!==positions[i] || parts[i].data.length!==Math.min(1048576,transfer.size-positions[i]))throw Error("The preview transfer is invalid.");chunks.push(parts[i].data);}
     }
     if(current())return new Blob(chunks,{type:fileKind(entry).mime || "application/octet-stream"});
   } finally {
@@ -1029,17 +1034,17 @@ function loadFileMetadata(selection) {
 function renderFileMetadata() {
   const selection=fileSelection,section=$("#file-metadata");if(!selection?.metadata||!section)return;
   const entries=Object.entries(selection.metadata.attributes || {}),writable=fileWritable();section.hidden=false;
-  section.innerHTML=`<div class="metadata-heading"><h3>추가 정보</h3>${button("file-metadata-add",`${icon("plus")}추가`,"small",writable?"":"disabled")}</div><dl class="metadata-fields">${entries.map(([key,value])=>`<div class="metadata-field"><dt>${escape(key)}</dt><dd><span>${escape(value)}</span><span class="actions">${button("file-metadata-edit",icon("pencil"),"small icon-button",`data-id="${escape(key)}" aria-label="${escape(key)} 수정"${writable?"":" disabled"}`)}${button("file-metadata-delete",icon("x"),"small icon-button",`data-id="${escape(key)}" aria-label="${escape(key)} 제거"${writable?"":" disabled"}`)}</span></dd></div>`).join("")}</dl>`;
+  section.innerHTML=`<div class="metadata-heading"><h3>Details</h3>${button("file-metadata-add",`${icon("plus")}Add`,"small",writable?"":"disabled")}</div><dl class="metadata-fields">${entries.map(([key,value])=>`<div class="metadata-field"><dt>${escape(key)}</dt><dd><span>${escape(value)}</span><span class="actions">${button("file-metadata-edit",icon("pencil"),"small icon-button",`data-id="${escape(key)}" aria-label="Edit ${escape(key)}"${writable?"":" disabled"}`)}${button("file-metadata-delete",icon("x"),"small icon-button",`data-id="${escape(key)}" aria-label="Remove ${escape(key)}"${writable?"":" disabled"}`)}</span></dd></div>`).join("")}</dl>`;
 }
 function editFileMetadata(key) {
   const selection=fileSelection;if(!selection?.metadata)return;
-  dialog(key===null?"추가 정보":"정보 수정","파일을 찾고 분류할 때 사용할 정보를 입력하세요.",`<label>항목 이름<input name="key" required maxlength="128" value="${escape(key || "")}" ${key===null?"":"readonly"}></label><label>내용<input name="value" required maxlength="4096" value="${escape(selection.metadata.attributes?.[key] || "")}"></label>`,data=>saveFileMetadata(data.get("key"),data.get("value"),selection));
+  dialog(key===null?"Details":"Edit details","Enter details used to find and sort files.",`<label>Field name<input name="key" required maxlength="128" value="${escape(key || "")}" ${key===null?"":"readonly"}></label><label>Value<input name="value" required maxlength="4096" value="${escape(selection.metadata.attributes?.[key] || "")}"></label>`,data=>saveFileMetadata(data.get("key"),data.get("value"),selection));
 }
 async function saveFileMetadata(key,value,selection=fileSelection) {
   if(!selection)return;
   const result=await fileCommand("metadata-update",{path:selection.path,key,value,revision:selection.metadata.revision},undefined,selection.location);
   if(fileSelection===selection){selection.metadata=result;renderFileMetadata();}
-  notice(value===null?"정보를 제거했습니다.":"정보를 저장했습니다.");
+  notice(value===null?"Details removed.":"Details saved.");
 }
 function fileDialog(title,text,fields,submit) {
   const location=fileLocation,directory=fileDirectory.path,selection=fileSelection;
@@ -1056,29 +1061,29 @@ function fileDialog(title,text,fields,submit) {
 async function moveFile(path,directory,location=fileLocation,copy=false,entry=fileEntry(path),remote=fileRemoteExecution) {
   const destination=[directory,path.split("/").at(-1)].filter(Boolean).join("/");
   if(destination===path)return;
-  if(directory===path || directory.startsWith(path+"/"))throw Error("폴더를 자기 안으로 이동할 수 없습니다.");
+  if(directory===path || directory.startsWith(path+"/"))throw Error("A folder stays outside itself.");
   // 교시: "브라우저에서 실행 시, 즉 \"원격으로 실행\" 옵션을 비활성화하면
   // 동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
   if(copy&&!remote)await copyFileInBrowser(path,destination,entry.directory,location);
   else await fileCommand(copy?"copy":"rename",{path,destination},undefined,location);
   if(fileLocation===location){closeDrawer();await openDirectory(fileDirectory.path);}
-  notice(copy?"파일을 복사했습니다.":"파일을 이동했습니다.");
+  notice(copy?"File copied.":"File moved.");
 }
 
 // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이 가능해야 하며"
 // The worker owns the copied bytes; file queues publish them to the same store.
 async function copyFileInBrowser(path,destination,directory,location) {
-  if(fileTransfer)throw Error("진행 중인 파일 전송을 완료하거나 취소해 주세요.");
+  if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
   const work=new FileWork(),pending=[{path,destination,directory}];
   const entries=async function*(path){
     let offset=0;
     do {const page=await command("list",{path,offset});yield* page.entries;offset=page.next;}while(offset!==null&&offset!==undefined);
   };
-  const current=()=>{if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");};
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · 복사`);
+  const current=()=>{if(fileTransfer.cancelled)throw Error("File transfer cancelled.");};
+  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · Copy`);
   try {
-    for await(const entry of entries(destination.split('/').slice(0,-1).join('/')))if(entry.name===destination.split('/').at(-1))throw Error("같은 이름의 파일이나 폴더가 있습니다.");
+    for await(const entry of entries(destination.split('/').slice(0,-1).join('/')))if(entry.name===destination.split('/').at(-1))throw Error("A file or folder with the same name exists.");
     while(pending.length) {
       current();const item=pending.pop();
       if(item.directory) {
@@ -1091,7 +1096,7 @@ async function copyFileInBrowser(path,destination,directory,location) {
           output=await command("upload",{path:item.destination,size:input.size,overwrite:false});
           for(let offset=0;offset<input.size;) {
             current();const part=await command("read",{transfer:input.transfer,offset});
-            if(part.offset!==offset||part.data.length!==Math.min(input.partSize,input.size-offset))throw Error("파일 전송 내용을 확인할 수 없습니다.");
+            if(part.offset!==offset||part.data.length!==Math.min(input.partSize,input.size-offset))throw Error("The file transfer content is invalid.");
             for(let start=0;start<part.data.length;start+=FILE_WORK_CHUNK) {
               current();const data=await work.copy(part.data.subarray(start,start+FILE_WORK_CHUNK));
               await command("write",{transfer:output.transfer,offset:offset+start},data);
@@ -1117,7 +1122,7 @@ async function movePicker(path,copy=false) {
   const location=fileLocation,entry=fileEntry(path),remote=fileRemoteExecution;let directory=fileDirectory.path,sequence=0,ready=false,entries=[],offset,container,submit;
   const draw=(next,confirmed,more=false,scroll=0)=>{
     const parts=next.split("/").filter(Boolean),folders=entries.filter(entry=>entry.directory);
-    container.innerHTML=`<nav class="file-breadcrumb" aria-label="대상 폴더 경로"><button type="button" class="button small" data-move-folder="">/</button>${parts.map((part,i)=>`<span aria-hidden="true">›</span><button type="button" class="button small" data-move-folder="${escape(parts.slice(0,i+1).join("/"))}"${i===parts.length-1?' aria-current="location"':""}>${escape(part)}</button>`).join("")}</nav><div class="folder-picker">${folders.map(entry=>{const target=[next,entry.name].filter(Boolean).join("/");return `<button type="button" class="folder-choice" data-move-folder="${escape(target)}"${target===path||target.startsWith(path+"/")?" disabled":""}><span aria-hidden="true">📁</span><span>${escape(entry.name)}</span>${icon("chevron-right")}</button>`;}).join("")}${confirmed&&!folders.length?'<p class="folder-empty">하위 폴더가 없습니다.</p>':""}${offset!==null&&offset!==undefined?'<button type="button" class="button small folder-more" data-move-more>더 보기</button>':""}</div>`;
+    container.innerHTML=`<nav class="file-breadcrumb" aria-label="Destination folder path"><button type="button" class="button small" data-move-folder="">/</button>${parts.map((part,i)=>`<span aria-hidden="true">›</span><button type="button" class="button small" data-move-folder="${escape(parts.slice(0,i+1).join("/"))}"${i===parts.length-1?' aria-current="location"':""}>${escape(part)}</button>`).join("")}</nav><div class="folder-picker">${folders.map(entry=>{const target=[next,entry.name].filter(Boolean).join("/");return `<button type="button" class="folder-choice" data-move-folder="${escape(target)}"${target===path||target.startsWith(path+"/")?" disabled":""}><span aria-hidden="true">📁</span><span>${escape(entry.name)}</span>${icon("chevron-right")}</button>`;}).join("")}${confirmed&&!folders.length?'<p class="folder-empty">No subfolders.</p>':""}${offset!==null&&offset!==undefined?'<button type="button" class="button small folder-more" data-move-more>More</button>':""}</div>`;
     container.querySelectorAll('[data-move-folder]').forEach(button=>button.onclick=()=>paint(button.dataset.moveFolder));
     container.querySelector('[data-move-more]')?.addEventListener('click',()=>paint(directory,true));
     if(more)container.querySelector('.folder-picker').scrollTop=scroll;
@@ -1140,18 +1145,18 @@ async function movePicker(path,copy=false) {
       notice(error.message,true);
     }
   };
-  dialog(copy?"복사할 위치":"이동할 위치",escape(path.split("/").at(-1)),`<div id="move-folders"></div>`,()=>{if(ready)return moveFile(path,directory,location,copy,entry,remote);});
+  dialog(copy?"Copy to":"Move to",escape(path.split("/").at(-1)),`<div id="move-folders"></div>`,()=>{if(ready)return moveFile(path,directory,location,copy,entry,remote);});
   container=$("#move-folders");submit=$('#dialog-form [type="submit"]');await paint(directory);
 }
 
 // 교시: "브라우저에서 실행 시, 즉 \"원격으로 실행\" 옵션을 비활성화하면
 // 동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
 async function extractFileInBrowser(path,destination,location) {
-  if(fileTransfer)throw Error("진행 중인 파일 전송을 완료하거나 취소해 주세요.");
+  if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
   const work=new FileWork();let input,output;
-  const current=()=>{if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");};
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · 압축 풀기`);
+  const current=()=>{if(fileTransfer.cancelled)throw Error("File transfer cancelled.");};
+  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · Extract`);
   try {
     input=await command("download",{path});
     output=await command("upload",{path:destination,extract:true,source:path});
@@ -1160,14 +1165,14 @@ async function extractFileInBrowser(path,destination,location) {
     if(zipped) {
       for await(const data of work.unzip(input.size,async(offset,length)=>{
         current();const part=await command("read",{transfer:input.transfer,offset,length});
-        if(part.offset!==offset)throw Error("파일 전송 내용을 확인할 수 없습니다.");return part.data;
+        if(part.offset!==offset)throw Error("The file transfer content is invalid.");return part.data;
       })) {
         current();await command("write",{transfer:output.transfer,offset:written},data);written+=data.length;
         activity(`${input.name} · ${bytes(written)}`,false);
       }
     } else for(let offset=0;offset<input.size;) {
       current();const part=await command("read",{transfer:input.transfer,offset});
-      if(part.offset!==offset||part.data.length!==Math.min(input.partSize,input.size-offset))throw Error("파일 전송 내용을 확인할 수 없습니다.");
+      if(part.offset!==offset||part.data.length!==Math.min(input.partSize,input.size-offset))throw Error("The file transfer content is invalid.");
       for(let start=0;start<part.data.length;start+=FILE_WORK_CHUNK) {
         const bytes=part.data.subarray(start,start+FILE_WORK_CHUNK);
         for await(const data of tared?[await work.copy(bytes)]:work.decompress(bytes,format)) {
@@ -1187,11 +1192,11 @@ async function extractFileInBrowser(path,destination,location) {
 
 function extractFile(path) {
   const location=fileLocation,remote=fileRemoteExecution;
-  return fileDialog("압축 풀기","같은 위치에 새 폴더를 만듭니다.",`<label>폴더 이름<input name="name" required value="${escape(path.split("/").at(-1).replace(/\.(tar\.gz|tar\.bz2|tar\.xz|tgz|zip|tar|7z|gz|bz2|xz)$/i,""))}"></label>`,async(data,command)=>{
+  return fileDialog("Extract","Creates a new folder in the same location.",`<label>Folder name<input name="name" required value="${escape(path.split("/").at(-1).replace(/\.(tar\.gz|tar\.bz2|tar\.xz|tgz|zip|tar|7z|gz|bz2|xz)$/i,""))}"></label>`,async(data,command)=>{
     const destination=[...path.split("/").slice(0,-1),data.get("name")].join("/");
     if(!remote&&/\.(gz|tgz|zip|tar|bz2|xz)$/i.test(path))await extractFileInBrowser(path,destination,location);
     else await command("extract",{path,destination});
-    return "압축을 풀었습니다.";
+    return "Extracted.";
   });
 }
 function closeFileMenu() {
@@ -1217,7 +1222,7 @@ main.addEventListener('pointerover',warmFileTarget);
 main.addEventListener('focusin',warmFileTarget);
 function showFileMenu(path,x,y) {
   const entry=fileEntry(path);if(!entry)return;closeFileMenu();
-  const menu=document.createElement('div');menu.className='file-context-menu';menu.role='menu';menu.setAttribute('aria-label',`${entry.name} 작업`);menu.innerHTML=fileActions(entry,path,true);document.body.append(menu);
+  const menu=document.createElement('div');menu.className='file-context-menu';menu.role='menu';menu.setAttribute('aria-label',`${entry.name} actions`);menu.innerHTML=fileActions(entry,path,true);document.body.append(menu);
   menu.fileOrigin=[...fileTable.nodes.values()].find(row=>row.dataset.file===path);
   menu.style.left=Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))+"px";menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))+"px";
   menu.querySelector('button:not(:disabled)')?.focus();
@@ -1225,7 +1230,7 @@ function showFileMenu(path,x,y) {
 // 교시: "각 파일은 좌클릭 시 우측 탭이 열러 메타데이터 등을 자세히 보기를 할 수 있어야 하며"
 function inspectFileRoot(id) {
   const item=JSON.parse(id),location=catalogLocations(item.controller).find(location=>location.id===item.id);
-  openDrawer(location.name,`<div class="file-preview"><span class="file-hero-emoji" aria-hidden="true">📁</span></div><div class="detail-summary file-summary"><div><h3>${escape(location.name)}</h3><p>${escape(controllerName(location.controller))}</p></div>${status(online(location.controller)?"green":"red","")}</div><dl class="metadata-fields"><div class="metadata-field"><dt>종류</dt><dd>${escape(location.filesystem || "파일시스템")}</dd></div></dl>${capacity(location.totalBytes,location.availableBytes)}<div class="drawer-actions">${button("file-open","열기","primary",`data-id="${escape(id)}" ${controlAttributes(location.controller)}`)}${fileMountAction(location)}</div>`);
+  openDrawer(location.name,`<div class="file-preview"><span class="file-hero-emoji" aria-hidden="true">📁</span></div><div class="detail-summary file-summary"><div><h3>${escape(location.name)}</h3><p>${escape(controllerName(location.controller))}</p></div>${status(online(location.controller)?"green":"red","")}</div><dl class="metadata-fields"><div class="metadata-field"><dt>Type</dt><dd>${escape(location.filesystem || "Filesystems")}</dd></div></dl>${capacity(location.totalBytes,location.availableBytes)}<div class="drawer-actions">${button("file-open","Open","primary",`data-id="${escape(id)}" ${controlAttributes(location.controller)}`)}${fileMountAction(location)}</div>`);
   fileRootSelection=id;fileCatalog.paint(true);
 }
 main.addEventListener('click',event=>{const root=event.target.closest('[data-file-root]');if(root)return inspectFileRoot(root.dataset.fileRoot);const row=event.target.closest('[data-file]');if(row&&!event.target.closest('[data-action]'))inspectFile(row.dataset.file).catch(error=>notice(error.message,true));});
@@ -1306,9 +1311,9 @@ function releaseFileSessions() {
   for(const [key,session] of fileSessions)if(session.closed || session.idle){session.close();fileSessions.delete(key);}
 }
 async function fileCommand(operation,values={},data,location=fileLocation) {
-  if(!location)throw Error("파일시스템을 열어 주세요.");
+  if(!location)throw Error("Open a filesystem.");
   if(location.controller===localId && enrolling)await enrolling;
-  if(!online(location.controller))throw Error("기기를 연결하면 파일시스템을 사용할 수 있습니다.");
+  if(!online(location.controller))throw Error("Connect the device to use the filesystem.");
   const key=`${location.controller}/${location.id}`;
   let session=fileSessions.get(key);
   if(!session || session.closed){
@@ -1325,18 +1330,18 @@ async function fileCommand(operation,values={},data,location=fileLocation) {
 // 교시: "쓰레드의 수를 조정해 100GbE 이상의 고성능 환경에서의 벤치마킹과 대역폭 천장 도달이 가능해야 한다."
 function openFileBenchmark() {
   const location=fileRoot(fileLocation.controller,fileLocation),path=fileDirectory.path;
-  openDrawer("성능 측정",`<p class="detail-description">${escape(location.name)}${path?` · ${escape(path)}`:""}</p><form id="file-benchmark-form"><div class="benchmark-fields"><label>스레드<input name="threads" type="number" min="1" step="1" value="1" required></label><label>스레드당 MiB<input name="mib" type="number" min="1" step="1" value="64" required></label><label>블록 크기<select name="chunk"><option value="4096">4 KiB</option><option value="65536">64 KiB</option><option value="1048576" selected>1 MiB</option></select></label></div><div class="drawer-actions"><button class="button primary" type="submit">측정</button></div></form><div id="file-benchmark-result" aria-live="polite"></div>`);
+  openDrawer("Benchmark",`<p class="detail-description">${escape(location.name)}${path?` · ${escape(path)}`:""}</p><form id="file-benchmark-form"><div class="benchmark-fields"><label>Threads<input name="threads" type="number" min="1" step="1" value="1" required></label><label>MiB per thread<input name="mib" type="number" min="1" step="1" value="64" required></label><label>Block size<select name="chunk"><option value="4096">4 KiB</option><option value="65536">64 KiB</option><option value="1048576" selected>1 MiB</option></select></label></div><div class="drawer-actions"><button class="button primary" type="submit">Run</button></div></form><div id="file-benchmark-result" aria-live="polite"></div>`);
   const revision=fileInspector,form=$("#file-benchmark-form");
   form.onsubmit=async event=>{
     event.preventDefault();const values=new FormData(form),submit=form.querySelector('[type="submit"]');submit.disabled=true;busy=true;
     const threads=Number(values.get("threads")),count=Number(values.get("mib"))*1024*1024,chunk=Number(values.get("chunk"));
-    $("#file-benchmark-result").innerHTML=`<progress class="benchmark-progress" aria-label="성능 측정"></progress>`;
+    $("#file-benchmark-result").innerHTML=`<progress class="benchmark-progress" aria-label="Benchmark"></progress>`;
     try {
       const value=await fileCommand("benchmark",{path,threads,bytes:count,chunk},undefined,location);
       if(revision!==fileInspector || $("#detail-panel").hidden)return;
       const number=value=>Number(value).toLocaleString(undefined,{maximumFractionDigits:2});
-      const section=(label,result)=>`<section class="benchmark-results"><h3>${label}</h3><table><thead><tr><th>작업</th><th>MiB/s</th><th>평균 µs</th><th>최대 µs</th></tr></thead><tbody>${["read","write"].map(kind=>{const sample=result[kind],seconds=(sample.finishedNs-sample.startedNs)/1e9;return `<tr><th>${kind==="read"?"읽기":"쓰기"}</th><td>${number(sample.bytes/1048576/seconds)}</td><td>${number(sample.latencyNs/sample.operations/1000)}</td><td>${number(sample.maximumNs/1000)}</td></tr>`;}).join("")}</tbody></table></section>`;
-      $("#file-benchmark-result").innerHTML=`${value.baseline?section("원본",value.baseline):""}${section(value.mounted?"FS-over-WebSocket":"원본",value.measured)}<p class="support-note">${number(value.threads)}개 스레드 · ${bytes(value.bytesPerThread)} / 스레드 · ${bytes(value.chunk)} 블록<br>원본 OS 캐시 사용${value.mounted?" · 마운트 클라이언트 캐시 우회":""}<br>쓰기 대역폭에 마지막 동기화 시간 포함</p>`;
+      const section=(label,result)=>`<section class="benchmark-results"><h3>${label}</h3><table><thead><tr><th>Action</th><th>MiB/s</th><th>Mean µs</th><th>Max µs</th></tr></thead><tbody>${["read","write"].map(kind=>{const sample=result[kind],seconds=(sample.finishedNs-sample.startedNs)/1e9;return `<tr><th>${kind==="read"?"Read":"Write"}</th><td>${number(sample.bytes/1048576/seconds)}</td><td>${number(sample.latencyNs/sample.operations/1000)}</td><td>${number(sample.maximumNs/1000)}</td></tr>`;}).join("")}</tbody></table></section>`;
+      $("#file-benchmark-result").innerHTML=`${value.baseline?section("Source",value.baseline):""}${section(value.mounted?"FS-over-WebSocket":"Source",value.measured)}<p class="support-note">${number(value.threads)} threads · ${bytes(value.bytesPerThread)} per thread · ${bytes(value.chunk)} blocks<br>Source OS cache in use${value.mounted?" · Mount client cache bypassed":""}<br>Write bandwidth includes the final sync</p>`;
     } catch(error) {if(revision===fileInspector)$("#file-benchmark-result").replaceChildren();notice(error.message,true);}
     finally {submit.disabled=false;busy=pendingActions.size>0;}
   };
@@ -1344,7 +1349,7 @@ function openFileBenchmark() {
 
 async function openDirectory(path="",more=false,update=true,refresh=false,retainDrawer=false) {
   const sequence=++directoryRequest,location=fileLocation,order={...fileSort};
-  if(!location)throw Error("파일시스템을 열어 주세요.");
+  if(!location)throw Error("Open a filesystem.");
   closeFileMenu();
   if(update && !more) {
     ++routeRequest;fileRoute={controller:location.controller,id:location.id,path};fileRouteError="";
@@ -1393,11 +1398,11 @@ async function refreshFiles() {
   return fileSyncJob;
 }
 async function downloadFile(path,compress=false,location=fileLocation) {
-  if(fileTransfer)throw Error("진행 중인 파일 전송을 완료하거나 취소해 주세요.");
+  if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
   // 교시: "물론 감히 내 화면에 창 띄우지 마라고 했다."
   // Browser downloads consume the queue with bounded stream backpressure.
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · ${compress?"압축":"다운로드"}`);
+  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · ${compress?"Archive":"Download"}`);
   let writer,transfer,work,name;
   try {
     // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
@@ -1408,13 +1413,13 @@ async function downloadFile(path,compress=false,location=fileLocation) {
     writer=await DownloadStream.open(name,browser?undefined:transfer.size);
     const partSize=1024*1024;
     for(let offset=0;offset<transfer.size;) {
-      if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+      if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
       const offsets=Array.from({length:Math.min(4,Math.ceil((transfer.size-offset)/partSize))},(_,index)=>offset+index*partSize);
       const batch=await Promise.all(offsets.map(offset=>command("read",{transfer:transfer.transfer,offset})));
       for(const part of batch) {
         const data=part.data;
-        if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
-        if(part.offset!==offset || data.length!==Math.min(partSize,transfer.size-offset))throw Error("파일 전송 내용을 확인할 수 없습니다.");
+        if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
+        if(part.offset!==offset || data.length!==Math.min(partSize,transfer.size-offset))throw Error("The file transfer content is invalid.");
         if(work){
           for(let start=0;start<data.length;start+=FILE_WORK_CHUNK)await writer.write(await work.compress(data.subarray(start,start+FILE_WORK_CHUNK)));
         }else await writer.write(data);
@@ -1422,64 +1427,64 @@ async function downloadFile(path,compress=false,location=fileLocation) {
       }
     }
     await writer.close();
-    notice(`${name} 다운로드를 완료했습니다.`);
+    notice(`Downloaded ${name}.`);
   } catch(error){await writer?.abort(error).catch(()=>{});throw error;}
   finally {work?.close();if(transfer)await command("cancel",{transfer:transfer.transfer}).catch(()=>{});fileTransfer=undefined;busy=false;activity("");releaseFileSessions();}
 }
 async function uploadFiles(files,location=fileLocation,directory=fileDirectory.path,folders=[],announce=true) {
-  if(fileTransfer)throw Error("진행 중인 파일 전송을 완료하거나 취소해 주세요.");
+  if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
   if(!files.length&&!folders.length)return;
-  if(location?.readOnly)throw Error("읽기 전용 파일시스템입니다. 다른 저장 위치를 선택해 주세요.");
+  if(location?.readOnly)throw Error("This filesystem is read-only. Choose another location.");
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
-  busy=true;fileTransfer={cancelled:false};activity(`${files.length}개 파일 업로드를 시작합니다`);
+  busy=true;fileTransfer={cancelled:false};activity(`Uploading ${files.length} files`);
   try {
     for(const folder of folders)await command("mkdir",{path:directory?`${directory}/${folder}`:folder});
     for(const file of files) {
-      if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+      if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
       const name=file.webkitRelativePath || file.relativePath || file.name;
       const path=directory?`${directory}/${name}`:name;
       const transfer=await command("upload",{path,size:file.size,overwrite:false});
       try {
         for(let offset=0;offset<file.size;offset+=transfer.partSize) {
-          if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+          if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
           const part=new Uint8Array(await file.slice(offset,offset+transfer.partSize).arrayBuffer());
           await command("write",{transfer:transfer.transfer,offset},part);
           activity(`${file.name} · ${bytes(Math.min(file.size,offset+part.length))} / ${bytes(file.size)}`,false);
         }
-        if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+        if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
         await command("finish",{transfer:transfer.transfer});
-        if(fileTransfer.cancelled)throw Error("파일 전송을 취소했습니다.");
+        if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
       } catch(error){await command("cancel",{transfer:transfer.transfer}).catch(()=>{});throw error;}
     }
-    if(announce)notice(`${location.name}에 ${files.length?`${files.length}개 파일을`:"폴더를"} 업로드했습니다.`);
+    if(announce)notice(`Uploaded ${files.length?`${files.length} files`:"the folder"} to ${location.name}.`);
     if(view==="files"&&fileLocation===location)await openDirectory(fileDirectory.path);
 
   } finally {busy=false;fileTransfer=undefined;activity("");releaseFileSessions();}
 }
 function controllersView() {
   // 교시: "환영 페이지, 컨트롤러 설치 안내 페이지에도 정렬을 준수하라. 이미지로 확인하라."
-  return heading("기기","",button("controller-install",`${icon("download")}설치 안내`))+
-    `<div class="controller-grid">${devices().map(item=>`<section class="panel device-card"><div class="panel-head"><span class="device-symbol">${icon("monitor")}</span>${status(online(item.info.id)?"green":"red")}</div><div class="panel-body"><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)} · ${escape(item.info.arch)}</p><div class="device-facts"><span><strong>${Object.keys(item.snapshot?.resources || {}).length}</strong> 리소스</span><span><strong>${item.telemetry?.cpuCount || "—"}</strong> 코어</span><span><strong>${bytes(item.telemetry?.totalMemoryBytes)}</strong> 메모리</span></div><div class="actions">${desktopEnabled(item.info.id)?button("desktop-connect","화면 열기","primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`):""}${button("device-details","자세히 보기","",`data-id="${item.info.id}"`)}</div>${item.lastSeen?`<p class="device-updated">최근 확인 ${time(item.lastSeen)}</p>`:""}</div></section>`).join("")}</div>`+(devices().length?"":empty("연결된 기기가 없습니다","이 기기를 연결하면 파일과 자원을 함께 사용할 수 있습니다."));
+  return heading("Devices","",button("controller-install",`${icon("download")}Installation`))+
+    `<div class="controller-grid">${devices().map(item=>`<section class="panel device-card"><div class="panel-head"><span class="device-symbol">${icon("monitor")}</span>${status(online(item.info.id)?"green":"red")}</div><div class="panel-body"><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)} · ${escape(item.info.arch)}</p><div class="device-facts"><span><strong>${Object.keys(item.snapshot?.resources || {}).length}</strong> resources</span><span><strong>${item.telemetry?.cpuCount || "—"}</strong> cores</span><span><strong>${bytes(item.telemetry?.totalMemoryBytes)}</strong> memory</span></div><div class="actions">${desktopEnabled(item.info.id)?button("desktop-connect","Open screen","primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`):""}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div>${item.lastSeen?`<p class="device-updated">Last seen ${time(item.lastSeen)}</p>`:""}</div></section>`).join("")}</div>`+(devices().length?"":empty("No connected devices","Connect this device to share its files and resources."));
 }
 // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다니까?"
 function deviceDetails(id) {
   const item=deviceRecord(id);if(!item)return;
   const sample=item.telemetry;
-  openDrawer(controllerName(id),`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red")}</div></div>${presentation.properties([["시스템 이름",item.info.name],["운영체제",platformName(item.info.platform)],["아키텍처",item.info.arch],["프로세서",sample?`${sample.cpuCount} 코어`:undefined],["메모리",sample?bytes(sample.totalMemoryBytes):undefined],["등록 리소스",Object.keys(item.snapshot?.resources || {}).length],["최근 확인",item.lastSeen?time(item.lastSeen):undefined]])}<section class="detail-section"><h3>스토리지</h3>${presentation.volumes(sample?.disks).map(disk=>`<div class="detail-volume"><strong>${escape(presentation.volumeName(disk))}</strong>${capacity(disk.totalBytes,disk.availableBytes)}</div>`).join("") || status("amber")}</section><div class="drawer-actions">${desktopEnabled(id)?button("desktop-connect","원격 화면 열기","primary",`data-id="${id}"${online(id)?"":" disabled"}`):""}${subsystem("modec")?button("modec-device","채널","",`data-id="${id}"`):""}${button("view-controller","리소스 보기","",`data-id="${id}"`)}${button("controller-topology","연결 구조","",`data-id="${id}"`)}${record(id)?button("controller-history","변경 이력","",`data-id="${id}"`)+button("rename-controller","이름 변경","",`data-id="${id}"`):""}${button("stop-controller","기기 연결 종료","",`data-id="${id}"${online(id)?"":" disabled"}`)}</div>`);
+  openDrawer(controllerName(id),`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red")}</div></div>${presentation.properties([["System name",item.info.name],["Operating system",platformName(item.info.platform)],["Architecture",item.info.arch],["Processor",sample?`${sample.cpuCount} cores`:undefined],["Memory",sample?bytes(sample.totalMemoryBytes):undefined],["Registered resources",Object.keys(item.snapshot?.resources || {}).length],["Last seen",item.lastSeen?time(item.lastSeen):undefined]])}<section class="detail-section"><h3>Storage</h3>${presentation.volumes(sample?.disks).map(disk=>`<div class="detail-volume"><strong>${escape(presentation.volumeName(disk))}</strong>${capacity(disk.totalBytes,disk.availableBytes)}</div>`).join("") || status("amber")}</section><div class="drawer-actions">${desktopEnabled(id)?button("desktop-connect","Open remote screen","primary",`data-id="${id}"${online(id)?"":" disabled"}`):""}${subsystem("modec")?button("modec-device","Channels","",`data-id="${id}"`):""}${button("view-controller","View resources","",`data-id="${id}"`)}${button("controller-topology","Connections","",`data-id="${id}"`)}${record(id)?button("controller-history","Revisions","",`data-id="${id}"`)+button("rename-controller","Rename","",`data-id="${id}"`):""}${button("stop-controller","Disconnect device","",`data-id="${id}"${online(id)?"":" disabled"}`)}</div>`);
 }
 function desktopView() {
   if(!desktopTarget) {
     const items=devices().filter(item=>desktopEnabled(item.info.id)),ready=items.filter(item=>online(item.info.id)),sessions=items.reduce((sum,item)=>sum+(item.telemetry?.desktopSessions || 0),0);
-    return heading("원격 데스크톱","")+
-      `<div class="desktop-summary"><span>${status("green",`${ready.length}대 연결됨`)}</span><span>${icon("monitor")}${sessions}개 진행 중인 세션</span><span>${icon("shield-check")}내 계정에 연결된 기기</span></div><div class="desktop-grid">${items.map(item=>`<article class="panel remote-card"><div class="remote-card-head"><div><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)} · ${escape(item.info.arch)}</p></div>${status(online(item.info.id)?"green":"red","")}</div><div class="remote-card-screen"><span class="remote-display">${icon("monitor")}<span>${platformName(item.info.platform)}</span></span><div class="remote-capabilities"><span>${icon("keyboard")}키보드</span><span>${icon("mouse")}마우스</span><span>${icon("headphones")}오디오</span></div></div><div class="remote-card-foot"><p>${item.telemetry?.desktopSessions?`${item.telemetry.desktopSessions}개 세션 사용 중`:"화면 설정 후 바로 연결합니다"}</p><div class="actions">${button("desktop-connect",`${icon("play")}화면 열기`,"primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`)}${button("device-details","자세히 보기","",`data-id="${item.info.id}"`)}</div></div></article>`).join("")}</div>`+
-      (items.length?"":empty("연결된 기기가 없습니다","기기를 연결하면 여기에서 화면을 열 수 있습니다."));
+    return heading("Remote desktop","")+
+      `<div class="desktop-summary"><span>${status("green",`${ready.length} connected`)}</span><span>${icon("monitor")}${sessions} active sessions</span><span>${icon("shield-check")}Devices linked to my account</span></div><div class="desktop-grid">${items.map(item=>`<article class="panel remote-card"><div class="remote-card-head"><div><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)} · ${escape(item.info.arch)}</p></div>${status(online(item.info.id)?"green":"red","")}</div><div class="remote-card-screen"><span class="remote-display">${icon("monitor")}<span>${platformName(item.info.platform)}</span></span><div class="remote-capabilities"><span>${icon("keyboard")}Keyboard</span><span>${icon("mouse")}Mouse</span><span>${icon("headphones")}Audio</span></div></div><div class="remote-card-foot"><p>${item.telemetry?.desktopSessions?`${item.telemetry.desktopSessions} sessions in use`:"Connects right after screen settings"}</p><div class="actions">${button("desktop-connect",`${icon("play")}Open screen`,"primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`)}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div></div></article>`).join("")}</div>`+
+      (items.length?"":empty("No connected devices","Connect a device to open its screen here."));
   }
-  return heading(escape(controllerName(desktopTarget)),"화면을 클릭해 제어하세요. 파일이나 폴더를 끌어다 놓으면 바탕 화면에 업로드합니다.",button("desktop-settings",`${icon("settings-2")}화면 설정`)+button("desktop-disconnect",`${icon("square")}연결 종료`))+
-    `<section class="desktop-workspace"><div class="desktop-toolbar"><div id="desktop-state">${status("amber","")}</div><div class="actions">${button("desktop-audio",icon("volume-2"),"small",'aria-label="오디오 끄기" aria-pressed="true"')}${button("desktop-input",icon("mouse"),"small",'aria-label="키보드·마우스 제어 끄기" aria-pressed="true"')}${button("desktop-pointer-lock",`${icon("mouse")}마우스 고정`,"small",'aria-pressed="false" disabled title="게임처럼 커서 이동 범위를 제한하지 않고 조작합니다. Esc로 해제합니다."')}${button("desktop-fullscreen",icon("maximize"),"small",'aria-label="전체 화면"')}</div></div><div class="desktop-screen"><canvas id="desktop-canvas" aria-label="원격 기기 화면"></canvas><div id="desktop-connecting" class="desktop-overlay">${icon("monitor")}<span>${escape(controllerName(desktopTarget))}</span></div></div><div class="desktop-status"><span id="desktop-quality"></span><span id="desktop-performance"></span><span>Esc · 마우스 고정·전체 화면 해제</span></div></section>`;
+  return heading(escape(controllerName(desktopTarget)),"Click the screen to control it. Drop files or folders to upload them to the desktop.",button("desktop-settings",`${icon("settings-2")}Screen settings`)+button("desktop-disconnect",`${icon("square")}Disconnect`))+
+    `<section class="desktop-workspace"><div class="desktop-toolbar"><div id="desktop-state">${status("amber","")}</div><div class="actions">${button("desktop-audio",icon("volume-2"),"small",'aria-label="Mute audio" aria-pressed="true"')}${button("desktop-input",icon("mouse"),"small",'aria-label="Turn off keyboard and mouse control" aria-pressed="true"')}${button("desktop-pointer-lock",`${icon("mouse")}Lock mouse`,"small",'aria-pressed="false" disabled title="Controls without limiting the cursor range, as in games. Press Esc to release."')}${button("desktop-fullscreen",icon("maximize"),"small",'aria-label="Full screen"')}</div></div><div class="desktop-screen"><canvas id="desktop-canvas" aria-label="Remote device screen"></canvas><div id="desktop-connecting" class="desktop-overlay">${icon("monitor")}<span>${escape(controllerName(desktopTarget))}</span></div></div><div class="desktop-status"><span id="desktop-quality"></span><span id="desktop-performance"></span><span>Esc · Release mouse lock and full screen</span></div></section>`;
 }
 const encoderName = encoder => {
   const name=typeof encoder==="string"?encoder:encoder?.name || "";
-  return /^(nv|nvd3d11)/.test(name)?"NVIDIA GPU":/qsv/.test(name)?"Intel GPU":/amf/.test(name)?"AMD GPU":/vtenc_/.test(name)?"Apple GPU":/^va/.test(name)?"GPU 가속":name==="auto"?"자동 · GPU 우선":"CPU 인코딩";
+  return /^(nv|nvd3d11)/.test(name)?"NVIDIA GPU":/qsv/.test(name)?"Intel GPU":/amf/.test(name)?"AMD GPU":/vtenc_/.test(name)?"Apple GPU":/^va/.test(name)?"GPU acceleration":name==="auto"?"Auto · GPU first":"CPU encoding";
 };
 // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
 const desktopEnabled = id => subsystem("desktop") && desktopCapabilities.get(id)?.enabled!==false;
@@ -1503,11 +1508,11 @@ function desktopSettings(id) {
   // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다."
   const available=!capabilities || codecs.length>0 && monitors.length>0;
   if(!capabilities)codecs.push(previous.codec);
-  openDrawer("화면 연결",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>보여줄 모니터</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${previous.monitor==="all"?"checked":""}>${icon("monitor")}<span><strong>모든 모니터</strong><small>전체 작업 공간을 한 화면에</small></span></label>${monitors.map(monitor=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(monitor.id)}" ${previous.monitor===monitor.id?"checked":""}>${icon("monitor")}<span><strong>${escape(monitor.name)}${monitor.primary?' <em>주 화면</em>':""}</strong><small>${monitor.width} × ${monitor.height}</small></span></label>`).join("")}</div></section><section class="desktop-settings-section"><h3>영상 품질</h3><div class="form-grid"><label>해상도<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>프레임 속도<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>코덱<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>전송 품질<select name="bitrateKbps">${[[4000,"절약 · 4 Mbps"],[12000,"균형 · 12 Mbps"],[25000,"선명 · 25 Mbps"],[50000,"최고 · 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">인코딩<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>소리와 조작</h3><label>오디오 소스<select name="audioSource"><option value="">시스템 기본값</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"시스템 소리 · 스피커 음량과 독립","system-loopback":"스피커 출력","system-default":"시스템 기본값"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}오디오 재생</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}키보드·마우스 제어</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"설정 적용":"화면 연결"}</button></div></form>`);
+  openDrawer("Screen connection",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>Monitor to show</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${previous.monitor==="all"?"checked":""}>${icon("monitor")}<span><strong>All monitors</strong><small>The whole workspace on one screen</small></span></label>${monitors.map(monitor=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(monitor.id)}" ${previous.monitor===monitor.id?"checked":""}>${icon("monitor")}<span><strong>${escape(monitor.name)}${monitor.primary?' <em>Primary</em>':""}</strong><small>${monitor.width} × ${monitor.height}</small></span></label>`).join("")}</div></section><section class="desktop-settings-section"><h3>Video quality</h3><div class="form-grid"><label>Resolution<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>Frame rate<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>Codec<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>Transfer quality<select name="bitrateKbps">${[[4000,"Saver · 4 Mbps"],[12000,"Balanced · 12 Mbps"],[25000,"Sharp · 25 Mbps"],[50000,"Best · 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">Encoding<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>Sound and control</h3><label>Audio source<select name="audioSource"><option value="">System default</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"System sound · Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}Play audio</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}Keyboard and mouse control</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"Apply settings":"Screen connection"}</button></div></form>`);
   const sequence=fileInspector,form=$("#desktop-settings-form");
   let submitting=false;
   const encoders=()=>{
-    $("#desktop-encoder").innerHTML='<option value="auto">자동 · GPU 우선</option>'+(capabilities?.encoders || []).filter(encoder=>encoder.codec===$("#desktop-codec").value).map(encoder=>`<option value="${escape(encoder.name)}" ${previous.encoder===encoder.name?"selected":""}>${encoderName(encoder)}</option>`).join("");
+    $("#desktop-encoder").innerHTML='<option value="auto">Auto · GPU first</option>'+(capabilities?.encoders || []).filter(encoder=>encoder.codec===$("#desktop-codec").value).map(encoder=>`<option value="${escape(encoder.name)}" ${previous.encoder===encoder.name?"selected":""}>${encoderName(encoder)}</option>`).join("");
   };
   $("#desktop-codec").onchange=encoders;encoders();
   $("#desktop-settings-form").onsubmit=async event=>{
@@ -1524,12 +1529,12 @@ function desktopSettings(id) {
     const monitor=form.elements.monitor.value,codec=form.elements.codec.value,encoder=form.elements.encoder.value,audio=form.elements.audioSource.value;
     const sorted=[...(value.monitors || [])].sort((a,b)=>a.y-b.y || a.x-b.x),picker=form.querySelector('.monitor-picker');
     for(const child of [...picker.children].slice(1))child.remove();
-    picker.insertAdjacentHTML('beforeend',sorted.map(item=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(item.id)}" ${monitor===item.id?"checked":""}>${icon("monitor")}<span><strong>${escape(item.name)}${item.primary?' <em>주 화면</em>':""}</strong><small>${item.width} × ${item.height}</small></span></label>`).join(""));
+    picker.insertAdjacentHTML('beforeend',sorted.map(item=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(item.id)}" ${monitor===item.id?"checked":""}>${icon("monitor")}<span><strong>${escape(item.name)}${item.primary?' <em>Primary</em>':""}</strong><small>${item.width} × ${item.height}</small></span></label>`).join(""));
     if(!sorted.some(item=>item.id===monitor))form.querySelector('[name="monitor"][value="all"]').checked=true;
     const supported=[...new Set((value.encoders || []).map(item=>item.codec))];
     form.elements.codec.innerHTML=supported.map(item=>`<option value="${item}" ${item===codec?'selected':''}>${item.toUpperCase()}</option>`).join('');
     encoders();if([...form.elements.encoder.options].some(item=>item.value===encoder))form.elements.encoder.value=encoder;
-    form.elements.audioSource.innerHTML='<option value="">시스템 기본값</option>'+(value.audioSources || []).map(source=>`<option value="${escape(source)}" ${source===audio?'selected':''}>${escape(({"system-audio":"시스템 소리 · 스피커 음량과 독립","system-loopback":"스피커 출력","system-default":"시스템 기본값"})[source] || source)}</option>`).join('');
+    form.elements.audioSource.innerHTML='<option value="">System default</option>'+(value.audioSources || []).map(source=>`<option value="${escape(source)}" ${source===audio?'selected':''}>${escape(({"system-audio":"System sound · Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join('');
 
     form.querySelector('[type="submit"]').disabled=submitting || !supported.length || !sorted.length;
   }).catch(error=>{if(sequence===fileInspector && !$("#detail-panel").hidden)notice(error.message,true);});
@@ -1559,8 +1564,8 @@ async function startDesktop(id,options) {
     if(state.state==="clipboard-expiry"){if(remoteClipboard?.controller===id&&remoteClipboard.id===state.offer.id)remoteClipboard.expires=state.offer.expires;return;}
     if(state.state==="clipboard-text"){if(remoteClipboard?.controller===id)remoteClipboard=undefined;return;}
     desktopStats={...desktopStats,...state};
-    if(state.state==="pointer-lock"){const control=$('[data-action="desktop-pointer-lock"]');if(control){control.setAttribute("aria-pressed",String(state.locked));control.innerHTML=`${icon("mouse")}${state.locked?"마우스 고정 해제":"마우스 고정"}`;}return;}
-    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS · ${state.mbps} Mbps · 네트워크 왕복 ${state.latency} ms${state.processingMs===undefined?"":` · 브라우저 처리 ${state.processingMs} ms`}`;return;}
+    if(state.state==="pointer-lock"){const control=$('[data-action="desktop-pointer-lock"]');if(control){control.setAttribute("aria-pressed",String(state.locked));control.innerHTML=`${icon("mouse")}${state.locked?"Release mouse lock":"Lock mouse"}`;}return;}
+    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS · ${state.mbps} Mbps · Round trip ${state.latency} ms${state.processingMs===undefined?"":` · Browser processing ${state.processingMs} ms`}`;return;}
     if(state.state==="upload")return droppedFiles(state.entries || [],state.files).then(({files,folders})=>uploadDesktop(files,folders,id,state.clipboard));
     if($("#desktop-state"))$("#desktop-state").innerHTML=status(state.state==="connected"?"green":["ended","unavailable"].includes(state.state)?"red":"amber","");
     if($("#desktop-connecting")) {
@@ -1568,39 +1573,39 @@ async function startDesktop(id,options) {
     }
     const lock=$('[data-action="desktop-pointer-lock"]');if(lock)lock.disabled=state.state!=="connected"||!session.options.input||!state.capabilities?.relativePointer;
     // 교시: "원격 데스크톱 기능을 추가하라, KVM, 오디오 지원"
-    for(const [name,option,label] of [["desktop-audio","audio","오디오"],["desktop-input","input","키보드·마우스 제어"]]) {
-      const control=document.querySelector(`[data-action="${name}"]`);if(control){const enabled=session.options[option];control.disabled=state.state!=="connected";control.setAttribute("aria-pressed",String(enabled));control.setAttribute("aria-label",`${label} ${enabled?"끄기":"켜기"}`);}
+    for(const [name,option,label] of [["desktop-audio","audio","Audio"],["desktop-input","input","Keyboard and mouse control"]]) {
+      const control=document.querySelector(`[data-action="${name}"]`);if(control){const enabled=session.options[option];control.disabled=state.state!=="connected";control.setAttribute("aria-pressed",String(enabled));control.setAttribute("aria-label",`${label} ${enabled?"off":"on"}`);}
     }
     if(state.state==="connected" && $("#desktop-quality"))$("#desktop-quality").textContent=`${state.options.width} × ${state.options.height} · ${state.options.codec.toUpperCase()} · ${encoderName(state.encoder)}`;
   }});
   desktopSession=session;
   for(const [name,enabled] of [["desktop-audio",options.audio],["desktop-input",options.input]]) {
-    const control=document.querySelector(`[data-action="${name}"]`);control.setAttribute("aria-pressed",String(enabled));control.setAttribute("aria-label",`${name==="desktop-audio"?"오디오":"키보드·마우스 제어"} ${enabled?"끄기":"켜기"}`);control.disabled=true;
+    const control=document.querySelector(`[data-action="${name}"]`);control.setAttribute("aria-pressed",String(enabled));control.setAttribute("aria-label",`${name==="desktop-audio"?"Audio":"Keyboard and mouse control"} ${enabled?"off":"on"}`);control.disabled=true;
   }
   await session.connect(id,options,$("#desktop-canvas"));
 }
 async function uploadDesktop(files,folders=[],target=desktopTarget,clipboard=false) {
-  if(target!==desktopTarget||!desktopSession||desktopSession.closed||!desktopSession.ready)throw Error("화면 연결이 변경되었습니다. 파일을 보낼 화면에 다시 놓아 주세요.");
+  if(target!==desktopTarget||!desktopSession||desktopSession.closed||!desktopSession.ready)throw Error("The screen connection changed. Drop the files on the destination screen again.");
   if(!clipboard)desktopSession.releasePointer();
   if(clipboard){
     const session=desktopSession;
-    if(!session.ready.capabilities?.clipboardFiles)throw Error("파일 붙여넣기를 사용하려면 기기의 컨트롤러를 업데이트해 주세요.");
+    if(!session.ready.capabilities?.clipboardFiles)throw Error("Update the controller on the device to paste files.");
     const names=[...new Set([...folders,...files.map(file=>file.webkitRelativePath || file.relativePath || file.name)].map(path=>path.split('/')[0]))];
-    if(!names.length||names.length>256)throw Error("한 번에 256개 항목까지 붙여넣을 수 있습니다.");
+    if(!names.length||names.length>256)throw Error("Paste up to 256 items at a time.");
     const prepared=await request("/v1/files","POST",{operation:"clipboard-stage"},true,target),location={...prepared.location,controller:target};let committing=false;
     try{
       await uploadFiles(files,location,prepared.directory,folders,false);
-      if(session!==desktopSession||session.closed||!session.options.input||target!==desktopTarget)throw Error("화면 연결이 변경되었습니다. 파일을 다시 붙여넣어 주세요.");
+      if(session!==desktopSession||session.closed||!session.options.input||target!==desktopTarget)throw Error("The screen connection changed. Paste the files again.");
       committing=true;const copied=await fileCommand("clipboard",{paths:names.map(name=>`${prepared.directory}/${name}`)},undefined,location);
-      if(copied.version===null)throw Error("새로 복사한 내용을 유지했습니다. 파일을 보내려면 다시 복사해 주세요.");
-      notice("파일 전송을 완료했습니다.");
+      if(copied.version===null)throw Error("The newly copied content stays on the clipboard. Copy the files again to send them.");
+      notice("File transfer complete.");
       return copied;
     }finally{if(!committing)await fileCommand("delete",{path:prepared.directory},undefined,location).catch(()=>{});}
     return;
   }
   // 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
   // The desktop queue resolves the native directory when it opens.
-  await uploadFiles(files,{id:"desktop",name:"바탕 화면",controller:target},"",folders);
+  await uploadFiles(files,{id:"desktop",name:"Desktop",controller:target},"",folders);
 }
 
 // Clipboard contents use the same bounded filesystem queues as ordinary file
@@ -1612,7 +1617,7 @@ async function receiveDesktopFiles(target,offer) {
   return mirrorDesktopFiles(source,localId,()=>remoteClipboard===source);
 }
 async function sendDesktopFiles(target,offer) {
-  if(!controller||!localId||localId===target)throw Error("이 기기의 연결을 확인해 주세요.");
+  if(!controller||!localId||localId===target)throw Error("Check this device's connection.");
   return mirrorDesktopFiles({controller:localId,...offer},target);
 }
 async function mirrorDesktopFiles(source,target,unchanged=()=>true) {
@@ -1637,11 +1642,11 @@ async function mirrorDesktopFiles(source,target,unchanged=()=>true) {
   }
 }
 async function copyClipboardFiles(offer,destination,directory,valid=()=>true) {
-  if(fileTransfer)throw Error("진행 중인 파일 전송을 완료하거나 취소해 주세요.");
-  if(offer.expires<=Date.now()/1000)throw Error("복사할 파일을 원격 기기에서 다시 선택해 주세요.");
+  if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
+  if(offer.expires<=Date.now()/1000)throw Error("Select the files to copy on the remote device again.");
   const job={cancelled:false},source={controller:offer.controller,id:"clipboard-out"};
-  fileTransfer=job;busy=true;activity("클립보드 파일 전송");let prepared;
-  const check=()=>{if(job.cancelled||!valid())throw Error("파일 전송을 취소했습니다.");};
+  fileTransfer=job;busy=true;activity("Clipboard file transfer");let prepared;
+  const check=()=>{if(job.cancelled||!valid())throw Error("File transfer cancelled.");};
   try{
     prepared=await fileCommand("clipboard-export",{offer:offer.id},undefined,source);check();
     const pending=[{from:prepared.directory,to:directory}],files=[],names=[];
@@ -1667,9 +1672,9 @@ async function copyClipboardFiles(offer,destination,directory,valid=()=>true) {
           output=await fileCommand("upload",{path:file.to,size:input.size},undefined,destination);
           for(let offset=0;offset<input.size;){
             check();const part=await fileCommand("read",{transfer:input.transfer,offset},undefined,source);
-            if(!part.data?.length||part.offset!==offset||offset+part.data.length>input.size)throw Error("전송된 파일의 크기를 확인할 수 없습니다.");
+            if(!part.data?.length||part.offset!==offset||offset+part.data.length>input.size)throw Error("The transferred file size is invalid.");
             check();await fileCommand("write",{transfer:output.transfer,offset},part.data,destination);offset+=part.data.length;totalBytes+=part.data.length;
-            activity(`${completed}/${files.length}개 파일 · ${bytes(totalBytes)} 전송`);
+            activity(`${completed}/${files.length} files · ${bytes(totalBytes)} sent`);
           }
           check();await fileCommand("finish",{transfer:output.transfer},undefined,destination);check();completed++;
         }catch(error){job.cancelled=true;throw error;}
@@ -1687,8 +1692,8 @@ async function copyClipboardFiles(offer,destination,directory,valid=()=>true) {
 }
 
 function profileView() {
-  return heading("사용자 설정", "계정 정보와 화면 표시 방식을 변경합니다.") + `<section class="panel"><div class="panel-head"><h2>내 계정</h2><span class="badge blue">로그인됨</span></div><div class="panel-body"><div class="profile-form"><div class="info-row"><span>사용자 이름</span><span>${escape(user.username)}</span></div><div class="info-row"><span>이메일</span><span>${escape(user.email || "—")}</span></div><div class="info-row"><span>이름</span><span>${escape(user.name || "—")}</span></div><p class="support-note">이름, 이메일, 비밀번호를 변경할 수 있습니다.</p><a class="button" href="${escape(config.issuer + "/account")}" target="_blank" rel="noopener noreferrer">계정 설정 열기 ↗</a>
-    <form id="profile-form"><label>표시 이름<input name="displayName" maxlength="128" value="${escape(profile.displayName)}" placeholder="${escape(user.name || user.username)}"></label><label>리소스 기본 분류<select name="groupBy"><option value="category" ${!profile.groupBy || profile.groupBy === "category" ? "selected" : ""}>카테고리</option><option value="group" ${profile.groupBy === "group" ? "selected" : ""}>그룹</option><option value="machine" ${profile.groupBy === "machine" ? "selected" : ""}>기기</option></select></label><div class="actions"><button class="button primary" type="submit">설정 저장</button></div></form></div></div></section>`;
+  return heading("User settings", "Change your account details and display preferences.") + `<section class="panel"><div class="panel-head"><h2>My account</h2><span class="badge blue">Signed in</span></div><div class="panel-body"><div class="profile-form"><div class="info-row"><span>Username</span><span>${escape(user.username)}</span></div><div class="info-row"><span>Email</span><span>${escape(user.email || "—")}</span></div><div class="info-row"><span>Name</span><span>${escape(user.name || "—")}</span></div><p class="support-note">Change your name, email and password.</p><a class="button" href="${escape(config.issuer + "/account")}" target="_blank" rel="noopener noreferrer">Open account settings ↗</a>
+    <form id="profile-form"><label>Display name<input name="displayName" maxlength="128" value="${escape(profile.displayName)}" placeholder="${escape(user.name || user.username)}"></label><label>Default resource grouping<select name="groupBy"><option value="category" ${!profile.groupBy || profile.groupBy === "category" ? "selected" : ""}>Category</option><option value="group" ${profile.groupBy === "group" ? "selected" : ""}>Group</option><option value="machine" ${profile.groupBy === "machine" ? "selected" : ""}>Device</option></select></label><div class="actions"><button class="button primary" type="submit">Save settings</button></div></form></div></div></section>`;
 }
 
 function render() {
@@ -1753,12 +1758,12 @@ function renderPage() {
   if(startupFailed && (!user || !controller)) {
     if(main.className)main.className="";
     // 교시: "모든 리소스 상태는 신호등 트리아지로 표현한다."
-    main.innerHTML=`<section class="panel login-panel">${icon("data-pond")}${status("amber")}${startupLogin?button("login","로그인","primary"):""}</section>`;
+    main.innerHTML=`<section class="panel login-panel">${icon("data-pond")}${status("amber")}${startupLogin?button("login","Sign in","primary"):""}</section>`;
     graph();return;
   }
   if (!user) {
     if(main.className)main.className="";
-    main.innerHTML = `<section class="panel login-panel"><p class="eyebrow">CONNECTED DATA LAKE</p><h1>Connected Data Lake</h1><p>컴퓨팅, 스토리지, 네트워크를 한곳에서 관리하세요.</p>${button("login","로그인","primary")}</section>`;
+    main.innerHTML = `<section class="panel login-panel"><p class="eyebrow">CONNECTED DATA LAKE</p><h1>Connected Data Lake</h1><p>Manage compute, storage and network in one place.</p>${button("login","Sign in","primary")}</section>`;
     graph();
     return;
   }
@@ -1786,7 +1791,7 @@ function renderPage() {
   document.querySelectorAll("[data-percent]").forEach(element => element.style.width = `${Math.max(0,Math.min(100,Number(element.dataset.percent)))}%`);
   if(historical) {
     const context=document.createElement("div");context.className="history-context";
-    context.innerHTML=`<span class="status-dot amber"></span><span>${time(historical.snapshot.capturedAt)} 시점</span><button class="button small" data-action="latest-state">현재 상태</button>`;
+    context.innerHTML=`<span class="status-dot amber"></span><span>As of ${time(historical.snapshot.capturedAt)}</span><button class="button small" data-action="latest-state">Current state</button>`;
     main.prepend(context);
   }
   graph();
@@ -1813,15 +1818,15 @@ function dialog(title, text, fields, submit) {
 // 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다니까?"
 function showDetails(resource) {
   if(!resource)return;
-  const attached=mounted().find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===localId);
+  const target=mountController(),attached=target && mounted().find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===target);
   const color=stateOf(resource,!resource.controller || online(resource.controller));
   const storage=["cephfs","wasm-direct-fs","block-device","persistent-volume"].includes(resource.kind);
   const updated=snapshot(resource.controller)?.capturedAt;
   const settings=vpnSettings(resource);
   const content=presentation.details(resource,{host:controllerName(resource.controller),color,updated:updated?time(updated):undefined,mount:attached,capacity:storage?storageCapacity(resource):"",vpnOptions:!!settings});
   // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
-  const removable=!attached && resource.controller===localId && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
-  openDrawer(resource.name || "리소스 상세",content+settings+`<div class="drawer-actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"연결 해제":"마운트","primary",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(attached?.controller || mountController(resource))}`):""}${subsystem("desktop") && resource.kind==="node" && resource.controller?button("desktop-connect","원격 화면 열기","primary",`data-id="${escape(resource.controller)}" ${controlAttributes(resource.controller)}`):""}</div>`);
+  const removable=target && !attached && resource.controller===target && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
+  openDrawer(resource.name || "Resource details",content+settings+`<div class="drawer-actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"Detach":"Mount","primary",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(mountController())}`):""}${subsystem("desktop") && resource.kind==="node" && resource.controller?button("desktop-connect","Open remote screen","primary",`data-id="${escape(resource.controller)}" ${controlAttributes(resource.controller)}`):""}</div>`);
   const form=$("#vpn-settings-form");
   if(form)form.onsubmit=async event=>{
     event.preventDefault();
@@ -1836,7 +1841,7 @@ function showDetails(resource) {
       const applied=await request("/v1/vpn","POST",{operation:"configure",options},true,resource.controller);
       resource.details.vpn={...resource.details.vpn,...applied};
       if(form.isConnected)showDetails(resource);
-      notice("VPN 설정을 적용했습니다.");
+      notice("VPN settings applied.");
     } catch(error) {notice(error.message,true);} finally {submit.disabled=false;}
   };
 }
@@ -1848,9 +1853,9 @@ function vpnSettings(resource) {
   if(!vpn || !resource.controller || historical || !subsystem("vpn"))return "";
   const networks=(vpn.peers || []).filter(peer=>Array.isArray(peer.networks)).map(peer=>{
     const prefixes=vpnNetworks(peer);
-    return prefixes.length?`<section class="desktop-settings-section"><h3>${escape(controllerName(peer.controller))} · 네트워크</h3>${prefixes.map(prefix=>`<label class="setting-switch"><span>${icon("network")}${escape(prefix)}</span><input type="checkbox" data-vpn-network-peer="${escape(peer.controller)}" value="${escape(prefix)}" ${peer.networks.includes(prefix)?"checked":""}></label>`).join("")}</section>`:"";
+    return prefixes.length?`<section class="desktop-settings-section"><h3>${escape(controllerName(peer.controller))} · Network</h3>${prefixes.map(prefix=>`<label class="setting-switch"><span>${icon("network")}${escape(prefix)}</span><input type="checkbox" data-vpn-network-peer="${escape(peer.controller)}" value="${escape(prefix)}" ${peer.networks.includes(prefix)?"checked":""}></label>`).join("")}</section>`:"";
   }).join("");
-  return `<form id="vpn-settings-form"><section class="desktop-settings-section"><div class="form-grid"><label>MTU · 바이트<input name="mtu" type="number" min="576" max="9000" step="1" required value="${escape(vpn.mtu)}"></label><label>연결 유지 · 초<input name="keepalive" type="number" min="0" max="65535" step="1" required value="${escape(vpn.keepalive)}"><small>0이면 끕니다</small></label></div></section>${vpn.peers?.length?`<section class="desktop-settings-section"><h3>추가 공유키</h3>${vpn.peers.map(peer=>`<label class="setting-switch"><span>${icon("shield-check")}${escape(controllerName(peer.controller))}</span><input type="checkbox" data-vpn-peer="${escape(peer.controller)}" ${peer.presharedKey?"checked":""}></label>`).join("")}</section>`:""}${networks}<div class="drawer-form-actions"><button class="button primary wide" type="submit">${icon("check")}적용</button></div></form>`;
+  return `<form id="vpn-settings-form"><section class="desktop-settings-section"><div class="form-grid"><label>MTU · Bytes<input name="mtu" type="number" min="576" max="9000" step="1" required value="${escape(vpn.mtu)}"></label><label>Keepalive · Seconds<input name="keepalive" type="number" min="0" max="65535" step="1" required value="${escape(vpn.keepalive)}"><small>0 turns it off</small></label></div></section>${vpn.peers?.length?`<section class="desktop-settings-section"><h3>Extra preshared keys</h3>${vpn.peers.map(peer=>`<label class="setting-switch"><span>${icon("shield-check")}${escape(controllerName(peer.controller))}</span><input type="checkbox" data-vpn-peer="${escape(peer.controller)}" ${peer.presharedKey?"checked":""}></label>`).join("")}</section>`:""}${networks}<div class="drawer-form-actions"><button class="button primary wide" type="submit">${icon("check")}Apply</button></div></form>`;
 }
 
 // 교시: "한 컨트롤러가 다른 컨트롤러의 망을 사용할 수 있어야 한다."
@@ -1982,7 +1987,7 @@ async function updateAfterOperation(id,value) {
 }
 async function action(name,id) {
   if(name==="login") return login();
-  if(!user) throw new Error("로그인 후 사용할 수 있습니다.");
+  if(!user) throw new Error("Sign in to use this.");
   if(name.startsWith("dashboard-"))return dashboards.action(name,id);
   if(name.startsWith("modec-"))return modec.action(name,id);
   if(name==="resources") return navigate("resources","");
@@ -2001,8 +2006,8 @@ async function action(name,id) {
   if(name==="topology-expand"){topologyGraph?.expand(id);closeDrawer();return;}
   if(name==="topology-node"){const node=topologyGraph?.source.vertices.find(item=>item.id===id);if(node)openTopologyNode(node);return;}
   if(name==="graph-reset"){topologyGraph?.fit();return;}
-  if(name==="security-details")return openDrawer("계정과 접근",`<p class="detail-description">연결된 기기와 계정의 접근 권한입니다.</p>${presentation.properties([["로그인 계정",user.username],["인증", "Keycloak"],["연결된 기기",devices().filter(item=>!item.revoked).length],["접근이 해제된 기기",devices().filter(item=>item.revoked).length]])}`);
-  if(name==="attention-details")return openDrawer("확인할 사항",records().filter(item=>!online(item.info.id)).map(item=>`<button class="attention-item" data-action="device-details" data-id="${item.info.id}">${status("red")}<span>${escape(controllerName(item.info.id))}</span></button>`).join(""));
+  if(name==="security-details")return openDrawer("Account and access",`<p class="detail-description">Access of the account and its connected devices.</p>${presentation.properties([["Signed-in account",user.username],["Sign-in", "Keycloak"],["Connected devices",devices().filter(item=>!item.revoked).length],["Revoked devices",devices().filter(item=>item.revoked).length]])}`);
+  if(name==="attention-details")return openDrawer("Attention",records().filter(item=>!online(item.info.id)).map(item=>`<button class="attention-item" data-action="device-details" data-id="${item.info.id}">${status("red")}<span>${escape(controllerName(item.info.id))}</span></button>`).join(""));
   if(name==="desktop-connect")return desktopSettings(id);
   if(name==="desktop-settings")return desktopSettings(desktopTarget);
   if(name==="desktop-disconnect"){stopDesktop();desktopTarget="";render();const sequence=routeRequest;await loadWorkspace();if(sequence===routeRequest)render();return;}
@@ -2014,18 +2019,18 @@ async function action(name,id) {
     if(desktopOptions)desktopOptions[name==="desktop-audio"?"audio":"input"]=enabled;
     if(name==="desktop-audio")await desktopSession?.setAudio(enabled);else await desktopSession?.setInput(enabled);
     if(name==="desktop-input"){const lock=$('[data-action="desktop-pointer-lock"]');if(lock)lock.disabled=!enabled||!desktopSession?.ready?.capabilities?.relativePointer;}
-    control.setAttribute("aria-pressed",String(enabled));control.setAttribute("aria-label",`${name==="desktop-audio"?"오디오":"키보드·마우스 제어"} ${enabled?"끄기":"켜기"}`);return;
+    control.setAttribute("aria-pressed",String(enabled));control.setAttribute("aria-label",`${name==="desktop-audio"?"Audio":"Keyboard and mouse control"} ${enabled?"off":"on"}`);return;
   }
   if(name==="toggle-topology") {topologyExpanded=!topologyExpanded;render();return;}
   if(name==="controllers") return navigate("controllers","");
   if(name==="view-controller") return navigate("resources",id);
   if(name==="controller-topology") return navigate("topology",id);
   if(name==="details") return showDetails(resourceById(id));
-  if(name==="rename-controller") return dialog("기기 이름","이 워크스페이스에서 표시할 이름을 설정합니다.",`<label>이름<input name="label" maxlength="256" required value="${escape(controllerName(id))}"></label>`,async data=>{await request(`/api/controllers/${id}`,"PUT",Object.fromEntries(data));await loadWorkspace();});
-  if(name==="stop-controller") return dialog("기기 연결 종료",`${escape(controllerName(id))}의 원격 연결을 종료합니다. 다시 연결하려면 해당 기기에서 컨트롤러를 실행하세요.`,"",async()=>{await request("/v1/shutdown","POST",{},true,id);if(id===localId)controller=false;else if(record(id))record(id).stopped=true;closeDrawer();render();});
+  if(name==="rename-controller") return dialog("Device name","Sets the name shown in this workspace.",`<label>Name<input name="label" maxlength="256" required value="${escape(controllerName(id))}"></label>`,async data=>{await request(`/api/controllers/${id}`,"PUT",Object.fromEntries(data));await loadWorkspace();});
+  if(name==="stop-controller") return dialog("Disconnect device",`This ends the remote connection of ${escape(controllerName(id))}. Run the controller on that device to connect again.`,"",async()=>{await request("/v1/shutdown","POST",{},true,id);if(id===localId)controller=false;else if(record(id))record(id).stopped=true;closeDrawer();render();});
   if(name==="controller-history") {
     const list=await request(`/api/controllers/${id}/history`);
-    return openDrawer("변경 이력",`<p class="detail-description">${escape(controllerName(id))}에서 확인한 리소스와 연결 구조를 시간별로 살펴보세요.</p><div class="history-list">${[...list].reverse().map(item=>`<button class="history-item" data-action="history-open" data-id="${escape(JSON.stringify({controller:id,revision:item.revision}))}">${icon("network")}<span>${time(item.capturedAt)}<small>이 시점의 연결 구조 보기</small></span></button>`).join("") || empty("확인된 이력이 없습니다","기기가 리소스를 조사하면 이력이 나타납니다.")}</div>`);
+    return openDrawer("Revisions",`<p class="detail-description">Review the resources and connections ${escape(controllerName(id))} observed over time.</p><div class="history-list">${[...list].reverse().map(item=>`<button class="history-item" data-action="history-open" data-id="${escape(JSON.stringify({controller:id,revision:item.revision}))}">${icon("network")}<span>${time(item.capturedAt)}<small>View connections at this point</small></span></button>`).join("") || empty("No revisions","Revisions appear once the device surveys its resources.")}</div>`);
   }
   if(name==="history-open") {const item=JSON.parse(id);writeRoute(routeURL("topology",item.controller,null,String(item.revision)));return restoreRoute();}
   if(name==="latest-state")return navigate(view,selected);
@@ -2037,10 +2042,10 @@ async function action(name,id) {
   if(name==="file-download")return downloadFile(id);
   if(name==="file-compress")return downloadFile(id,true);
   // 교시: "내가 명시하지 않은 모든 기능, 분기와 예외 처리는 항상 제거해야 한다."
-  if(name==="file-mkdir")return fileDialog("새 폴더","폴더 이름을 입력하세요.",'<label>이름<input name="name" required maxlength="255"></label>',async(data,command,directory)=>{await command("mkdir",{path:[directory,data.get("name")].filter(Boolean).join("/")});});
-  if(name==="file-rename")return fileDialog("이름 변경","파일 또는 폴더의 이름을 변경합니다.",`<label>이름<input name="name" required value="${escape(id.split("/").at(-1))}"></label>`,async(data,command)=>{await command("rename",{path:id,destination:[...id.split("/").slice(0,-1),data.get("name")].join("/")});return "이름을 변경했습니다.";});
+  if(name==="file-mkdir")return fileDialog("New folder","Enter a folder name.",'<label>Name<input name="name" required maxlength="255"></label>',async(data,command,directory)=>{await command("mkdir",{path:[directory,data.get("name")].filter(Boolean).join("/")});});
+  if(name==="file-rename")return fileDialog("Rename","Renames the file or folder.",`<label>Name<input name="name" required value="${escape(id.split("/").at(-1))}"></label>`,async(data,command)=>{await command("rename",{path:id,destination:[...id.split("/").slice(0,-1),data.get("name")].join("/")});return "Renamed.";});
   // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
-  if(name==="file-delete")return fileDialog("파일 삭제",`${escape(id.split("/").at(-1))}을 삭제합니다.`,"",async(data,command)=>{await command("delete",{path:id});return "파일을 삭제했습니다.";});
+  if(name==="file-delete")return fileDialog("Delete file",`This deletes ${escape(id.split("/").at(-1))}.`,"",async(data,command)=>{await command("delete",{path:id});return "File deleted.";});
   if(name==="file-inspect")return inspectFile(id);
   if(name==="file-sort"){if(!fileLocation){fileRootSort={key:id,direction:fileRootSort.key===id?-fileRootSort.direction:1};render();return;}const order=fileSort={key:id,direction:fileSort.key===id?-fileSort.direction:1};openDirectory(fileDirectory.path,false,false,false,true).catch(error=>{if(fileSort===order)notice(error.message,true);});return;}
   if(name==="file-move")return movePicker(id);
@@ -2051,40 +2056,33 @@ async function action(name,id) {
   // 교시: "컨트롤러는 무제한의 권한을 가지고 있어야 하므로"
   if(name==="mount" || name==="file-mount") {
     const item=name==="file-mount"?JSON.parse(id):null,path=item?.path || "";
-    const resource=resourceById(item?`${item.controller}:${item.id}`:id),destination=mountController(resource);
-    if(!destination || !online(destination) || historical)throw Error("기기를 연결하면 마운트할 수 있습니다.");
-    const target=targetController(destination),device=deviceRecord(target),windows=device?.info.platform==="windows";
-    // 교시: "Windows 에서는 D: 와 같이 드라이브로, Linux 에서는 gvfs 를 우선 사용하되 없으면 /run (root) 혹은 /run/user/<uid> (user) 등에서 적절한 하위 디렉토리 구성을 하여 마운트하라."
-    // 교시: "이 UUID 는 마운트 시의 디렉토리명 등 충돌이 발생하지 않아야 하는 모든 곳에 사용하되, 별칭이나 human-readable UI/UX 등 표현법과는 구분하라."
-    const folder=resource.uuid;
-    const locations=device?.telemetry?.mountLocations || [];
-    const destinationField=windows?`<select name="target" data-mount-controller="${escape(target)}">${locations.map(path=>`<option value="${escape(path)}">${escape(path)}</option>`).join("")}</select>`:`<input name="target" value="${escape(locations[0]?`${locations[0]}/${folder}`:"")}">`;
-    dialog("파일시스템 마운트",`${escape(path || resource.name)} → ${escape(controllerName(target))}`,`<label>마운트 위치${destinationField}</label>`,async data=>{
-      if(!online(target) || historical)throw Error("기기를 연결하면 마운트할 수 있습니다.");
-      const input={resource:resource.sourceId,path,target:data.get("target") || ""};
-      // 교시: "애초에 모든 리소스는 로컬/원격을 구분할 필요조차 없다."
-      if(resource.controller!==target) {
-        input.source=rawResource(resource);
-        input.source.details={...input.source.details,sourceController:resource.controller};
-      }
-      rememberMount(target,await request("/v1/mount","POST",input,true,target));
-      // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
-      render();if(item)fileRootSelection?inspectFileRoot(fileRootSelection):fileSelection&&inspectFile(fileSelection.path);notice("파일시스템이 마운트되었습니다.");
-    });
-    await samplingLocal;await readLocalTelemetry();
+    const resource=resourceById(item?`${item.controller}:${item.id}`:id),target=mountController();
+    if(!target || !online(target) || historical)throw Error("Connect the device to mount.");
+    // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
+    // 교시: "모든 기능이 바로 수행되고"
+    // The local mount owner selects the available drive or UUID-based path.
+    const input={resource:resource.sourceId,path,target:""};
+    // 교시: "애초에 모든 리소스는 로컬/원격을 구분할 필요조차 없다."
+    if(resource.controller!==target) {
+      input.source=rawResource(resource);
+      input.source.details={...input.source.details,sourceController:resource.controller};
+    }
+    rememberMount(target,await request("/v1/mount","POST",input,true,target));
+    render();if(item)fileRootSelection?inspectFileRoot(fileRootSelection):fileSelection&&inspectFile(fileSelection.path);notice("Filesystem mounted.");
     return;
   }
   // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
   if(name==="unmount-volume") {
     const resource=resources().find(resource=>resource.id===id);
-    await request("/v1/umount","POST",{id:resource.sourceId},true,targetController(resource.controller));
+    const target=mountController();if(!target)return;
+    await request("/v1/umount","POST",{id:resource.sourceId},true,target);
     await loadWorkspace();await readLocalTelemetry();render();
-    return notice("마운트를 해제했습니다.");
+    return notice("Unmounted.");
   }
   if(name==="umount") {
-    const mount=allMounts().find(mount=>mount.id===id),target=targetController(mount?.controller);
+    const mount=allMounts().find(mount=>mount.id===id),target=mountController();if(!target)return;
     rememberMount(target,await request("/v1/umount","POST",{id:mount.sourceId},true,target));
-    render();fileRootSelection?inspectFileRoot(fileRootSelection):fileSelection&&inspectFile(fileSelection.path);return notice("마운트를 해제했습니다.");
+    render();fileRootSelection?inspectFileRoot(fileRootSelection):fileSelection&&inspectFile(fileSelection.path);return notice("Unmounted.");
   }
 }
 
@@ -2110,7 +2108,7 @@ document.addEventListener("paste",event=>{
   const direct=[...(event.clipboardData?.files||[])],entries=[...(event.clipboardData?.items||[])].map(item=>item.webkitGetAsEntry?.()).filter(Boolean);
   const destination=fileLocation,directory=fileDirectory.path;
   if(entries.length||direct.length){event.preventDefault();droppedFiles(entries,direct).then(({files,folders})=>uploadFiles(files,destination,directory,folders)).catch(error=>notice(error.message,true));}
-  else if(remoteClipboard){event.preventDefault();copyClipboardFiles(remoteClipboard,destination,directory).then(async()=>{if(view==="files"&&fileLocation===destination)await openDirectory(directory);notice("파일을 붙여넣었습니다.");}).catch(error=>notice(error.message,true));}
+  else if(remoteClipboard){event.preventDefault();copyClipboardFiles(remoteClipboard,destination,directory).then(async()=>{if(view==="files"&&fileLocation===destination)await openDirectory(directory);notice("Files pasted.");}).catch(error=>notice(error.message,true));}
 });
 document.addEventListener("change",event=>{if(event.target.id==="file-remote-execution")fileRemoteExecution=event.target.checked;if(["file-upload","directory-upload"].includes(event.target.id))uploadFiles([...event.target.files]).catch(error=>notice(error.message,true));});
 $("#cancel").onclick=() => $("#dialog").close();
@@ -2128,7 +2126,7 @@ document.addEventListener("submit",async event => {
     const saved=await request("/api/profile","PUT",Object.fromEntries(new FormData(event.target)));
     // Profile writes return the persisted index. Retain the hydrated
     // controller reports that are already displayed.
-    profile=saved.profile;doc.profile=profile;groupBy=profile.groupBy;render();notice("설정을 저장했습니다.");
+    profile=saved.profile;doc.profile=profile;groupBy=profile.groupBy;render();notice("Settings saved.");
   }
   catch(error){notice(error.message,true);}finally{submit.disabled=false;}
 });
@@ -2162,11 +2160,11 @@ main.addEventListener('dragend',event=>{
   if(!Number.isFinite(x)||!Number.isFinite(y)||(x===0&&y===0)||
       x>=window.screenX&&x<window.screenX+window.outerWidth&&y>=window.screenY&&y<window.screenY+window.outerHeight)return;
   request("/v1/files/drag","POST",{controller:drag.location.controller,location:drag.location.id,paths:[drag.path],x:Math.round(x),y:Math.round(y)},true,localId)
-    .catch(()=>notice("파일을 전달하지 못했습니다. 파일 관리자에서 받을 폴더를 열고 다시 끌어 놓으세요.",true));
+    .catch(()=>notice("The file transfer failed. Open the destination folder in the file manager and drop the file again.",true));
 });
 main.addEventListener('dragover',event=>{
   const target=fileDropTarget(event),desktop=filePayload(event)&&desktopDrop(event);clearFileDrop();
-  if(target){event.preventDefault();const internal=event.dataTransfer.types?.includes('application/x-wasm-direct-file');event.dataTransfer.dropEffect=internal?'move':'copy';target.classList.add('drop-target');const hint=$('.file-drop-hint');if(hint){hint.hidden=false;hint.textContent=`${target.dataset.folder.split('/').at(-1) || fileLocation.name}에 ${internal?'이동':'업로드'}`;}}
+  if(target){event.preventDefault();const internal=event.dataTransfer.types?.includes('application/x-wasm-direct-file');event.dataTransfer.dropEffect=internal?'move':'copy';target.classList.add('drop-target');const hint=$('.file-drop-hint');if(hint){hint.hidden=false;hint.textContent=`${internal?'Move':'Upload'} to ${target.dataset.folder.split('/').at(-1) || fileLocation.name}`;}}
   else if(desktop){event.preventDefault();event.dataTransfer.dropEffect='copy';$('.desktop-screen')?.classList.add('dragging');}
 });
 document.addEventListener('dragover',event=>{if(filePayload(event)&&!event.defaultPrevented){event.preventDefault();event.dataTransfer.dropEffect='none';clearFileDrop();}});
@@ -2202,7 +2200,7 @@ async function start() {
   if(seed?.tokens) {user=seed.user;remember(seed.tokens);}
   if(!config) {
     const response=await fetch("/api/config");
-    if(!response.ok) throw new Error("워크스페이스 설정을 불러올 수 없습니다.");
+    if(!response.ok) throw new Error("The workspace settings failed to load.");
     config=await response.json();
   }
   config.releaseManifest ??= new URL("manifest.json",config.downloads?.["windows-submission"] || config.downloads?.windows || "https://get.mobilex.kr/downloads/").href;
@@ -2212,7 +2210,7 @@ async function start() {
   if (!tokens && config.authProxyLogin) {
     const session=await fetch("/api/auth/session");
     if(session.ok)remember(await session.json());
-    else if(session.status!==401)throw new Error("로그인 서버에 연결하지 못했습니다. 다시 연결해 주세요.");
+    else if(session.status!==401)throw new Error("The sign-in server connection failed. Connect again.");
   }
   const detection=tokens?detect():Promise.resolve();
   const destination=fileRoute;

@@ -1,0 +1,338 @@
+//! Immediates: the 64-bit immediate load (`BPF_LD | BPF_IMM | BPF_DW`) and
+//! the encoding rules of its two halves, the values it carries into a
+//! register, the long runs of loads the kernel walks up to its instruction
+//! limit, and the call whose 32-bit immediate spans a long distance.
+//!
+//! The family gathers, below `tools/testing/selftests/bpf`:
+//!
+//! - `verifier/ld_imm64.c`: "test1 ld_imm64" to "test4 ld_imm64", "test6
+//!   ld_imm64" to "test13 ld_imm64", "test14 ld_imm64: reject 2nd imm != 0".
+//! - `verifier/ld_dw.c`: "ld_dw: xor semi-random 64 bit imms, test 1" to
+//!   "ld_dw: xor semi-random 64 bit imms, test 5".
+//! - `verifier/jit.c`: "jit: mov32 for ldimm64, 1", "jit: mov32 for
+//!   ldimm64, 2".
+//! - `progs/verifier_call_large_imm.c`: `call_large_imm_test` with its local
+//!   functions `padding_subprog` and `target_subprog`.
+
+use super::*;
+
+/// `verifier/ld_imm64.c:1` and `:16`, "test1 ld_imm64" and "test2
+/// ld_imm64": `if r1 == 0 goto +1` lands on the second half of the first
+/// `r0 = 0 ll`. `.errstr = "jump into the middle of ldimm64 insn 1"`,
+/// `.errstr_unpriv` the same, `.result = REJECT`: the kernel ends the load
+/// for both loaders in `check_cfg`, before it walks a single path.
+const _: () = {
+    #[inline(never)]
+    fn test1_ld_imm64() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn test2_ld_imm64() -> u64 {
+        ended()
+    }
+
+    breaks!(test1_ld_imm64, test2_ld_imm64 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/ld_imm64.c:30` to `:52`, "test3 ld_imm64" and "test4 ld_imm64":
+/// a raw `BPF_LD | BPF_IMM | BPF_DW` whose second half is the first half of
+/// the next `ld_imm64` (test3) or the final `exit` (test4) leaves the load
+/// without its zero-opcode second half. `.errstr = "invalid bpf_ld_imm64
+/// insn"`, `.result = REJECT`: the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn test3_ld_imm64() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn test4_ld_imm64() -> u64 {
+        ended()
+    }
+
+    breaks!(test3_ld_imm64, test4_ld_imm64 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/ld_imm64.c:53` and `:62`, "test6 ld_imm64" and "test7
+/// ld_imm64": a raw `ld_imm64` into `r0` whose halves carry the immediates
+/// 0 and 0 (test6), or 1 and 1 (test7, `r0 = 0x100000001`, whose low 32
+/// bits return 1). `.result = ACCEPT` and `.retval = 1` for test7: the
+/// kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn test6_ld_imm64() -> u64 {
+        let r0: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn test7_ld_imm64() -> u64 {
+        let r0: u64 = 0x1_0000_0001;
+        r0
+    }
+
+    holds!(test6_ld_imm64, test7_ld_imm64 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/ld_imm64.c:72`, "test8 ld_imm64": the first half carries
+/// `off = 1`. `.errstr = "uses reserved fields"` (`BPF_LD_IMM64 uses
+/// reserved fields`), `.result = REJECT`: the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn test8_ld_imm64() -> u64 {
+        ended()
+    }
+
+    breaks!(test8_ld_imm64 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/ld_imm64.c:82` to `:111`, "test9 ld_imm64", "test10 ld_imm64"
+/// and "test11 ld_imm64": the second half carries `off = 1`, `dst_reg = 1`
+/// or `src_reg = 1`, where the kernel takes a zero code, registers and
+/// offset. `.errstr = "invalid bpf_ld_imm64 insn"`, `.result = REJECT`: the
+/// kernel ends each load.
+const _: () = {
+    #[inline(never)]
+    fn test9_ld_imm64() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn test10_ld_imm64() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn test11_ld_imm64() -> u64 {
+        ended()
+    }
+
+    breaks!(
+        test9_ld_imm64,
+        test10_ld_imm64,
+        test11_ld_imm64,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `verifier/ld_imm64.c:112`, "test12 ld_imm64": `r1 = 0`, then an
+/// `ld_imm64` with `src_reg = 1` (`BPF_PSEUDO_MAP_FD`) and file descriptor
+/// 0, which names no map. `.errstr = "not pointing to valid bpf_map"` (`fd
+/// 0 is not pointing to valid bpf_map`), `.result = REJECT`: the kernel ends
+/// the load.
+const _: () = {
+    #[inline(never)]
+    fn test12_ld_imm64() -> u64 {
+        let _r1: u64 = 0;
+        ended()
+    }
+
+    breaks!(test12_ld_imm64 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/ld_imm64.c:123`, "test13 ld_imm64": `r1 = 0`, then an
+/// `ld_imm64` with `src_reg = 1` whose second half carries `src_reg = 1`.
+/// `.errstr = "invalid bpf_ld_imm64 insn"`, `.result = REJECT`: the kernel
+/// ends the load.
+const _: () = {
+    #[inline(never)]
+    fn test13_ld_imm64() -> u64 {
+        let _r1: u64 = 0;
+        ended()
+    }
+
+    breaks!(test13_ld_imm64 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/ld_imm64.c:134`, "test14 ld_imm64: reject 2nd imm != 0": `r0 =
+/// 0`, then `r1 = map ll` (`BPF_PSEUDO_MAP_FD`, the 48-byte hash map of
+/// `.fixup_map_hash_48b`) whose second half carries the immediate
+/// `0xfefefe`, the offset of a `BPF_PSEUDO_MAP_VALUE` load that a
+/// `BPF_PSEUDO_MAP_FD` load leaves at zero. `.errstr = "unrecognized
+/// bpf_ld_imm64 insn"`, `.result = REJECT`: the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn test14_ld_imm64_reject_2nd_imm_0() -> u64 {
+        let _r0: u64 = 0;
+        ended()
+    }
+
+    breaks!(test14_ld_imm64_reject_2nd_imm_0 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/ld_dw.c:1` to `:45`, "ld_dw: xor semi-random 64 bit imms, test
+/// 1" to "test 5": `bpf_fill_rand_ld_dw` writes `w0 = 0`, then one `r1 =
+/// imm ll` and one `r0 ^= r1` per 3 instructions until the program reaches
+/// the length the `.retval` field states (4090, 2047, 511, 5 and `1000000 -
+/// 6`, so 1363, 682, 170, 2 and 333331 copies), then `r1 = r0`, `r1 >>= 32`,
+/// `r0 ^= r1` and `exit`. The fifth program walks 999998 instructions, two
+/// short of the 1000000 the kernel walks at most
+/// (`BPF_COMPLEXITY_LIMIT_INSNS`). `.prog_type = BPF_PROG_TYPE_SCHED_CLS`,
+/// `.result = ACCEPT`: the kernel loads each program.
+///
+/// Each immediate reads as `0x000000ff00000000`, the first pattern of
+/// `bpf_semi_rand_get` with its random byte at zero.
+#[cfg(any())]
+const _: () = {
+    #[inline(never)]
+    fn ld_dw_xor_semi_random_64_bit_imms_test_1() -> u64 {
+        let mut r0 = u64::from(0_u32);
+        let mut r1: u64;
+        rept!([1 1 0 0 1 0 1 0 1 0 1]
+            r1 = 0x000000ff00000000;
+            r0 ^= r1;
+        );
+        r1 = r0;
+        r1 >>= 32;
+        r0 ^= r1;
+        r0
+    }
+
+    #[inline(never)]
+    fn ld_dw_xor_semi_random_64_bit_imms_test_2() -> u64 {
+        let mut r0 = u64::from(0_u32);
+        let mut r1: u64;
+        rept!([0 1 0 1 0 1 0 1 0 1]
+            r1 = 0x000000ff00000000;
+            r0 ^= r1;
+        );
+        r1 = r0;
+        r1 >>= 32;
+        r0 ^= r1;
+        r0
+    }
+
+    #[inline(never)]
+    fn ld_dw_xor_semi_random_64_bit_imms_test_3() -> u64 {
+        let mut r0 = u64::from(0_u32);
+        let mut r1: u64;
+        rept!([0 1 0 1 0 1 0 1]
+            r1 = 0x000000ff00000000;
+            r0 ^= r1;
+        );
+        r1 = r0;
+        r1 >>= 32;
+        r0 ^= r1;
+        r0
+    }
+
+    #[inline(never)]
+    fn ld_dw_xor_semi_random_64_bit_imms_test_4() -> u64 {
+        let mut r0 = u64::from(0_u32);
+        let mut r1: u64;
+        rept!([0 1]
+            r1 = 0x000000ff00000000;
+            r0 ^= r1;
+        );
+        r1 = r0;
+        r1 >>= 32;
+        r0 ^= r1;
+        r0
+    }
+
+    #[inline(never)]
+    fn ld_dw_xor_semi_random_64_bit_imms_test_5() -> u64 {
+        let mut r0 = u64::from(0_u32);
+        let mut r1: u64;
+        rept!([1 1 0 0 1 0 0 0 0 1 1 0 1 0 0 0 1 0 1]
+            r1 = 0x000000ff00000000;
+            r0 ^= r1;
+        );
+        r1 = r0;
+        r1 >>= 32;
+        r0 ^= r1;
+        r0
+    }
+
+    holds!(
+        ld_dw_xor_semi_random_64_bit_imms_test_1,
+        ld_dw_xor_semi_random_64_bit_imms_test_2,
+        ld_dw_xor_semi_random_64_bit_imms_test_3,
+        ld_dw_xor_semi_random_64_bit_imms_test_4,
+        ld_dw_xor_semi_random_64_bit_imms_test_5,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `verifier/jit.c:47`, "jit: mov32 for ldimm64, 1": `r1 =
+/// 0xfeffffffffffffff ll`, `r1 >>= 32` and `r2 = 0xfeffffff ll` compare
+/// equal, so the program skips `r0 = 1` and returns 2. `.result = ACCEPT`,
+/// `.retval = 2`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn jit_mov32_for_ldimm64_1() -> u64 {
+        let mut r0: u64 = 2;
+        let mut r1: u64 = 0xfeffffffffffffff;
+        r1 >>= 32;
+        let r2: u64 = 0xfeffffff;
+        if r1 != r2 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    holds!(jit_mov32_for_ldimm64_1 => [LinuxSafe, XDP]);
+};
+
+/// `verifier/jit.c:61`, "jit: mov32 for ldimm64, 2": `r1 = 0x1ffffffff ll`
+/// and `r2 = 0xffffffff ll` differ in bit 32, so the program reaches `r0 =
+/// 2`. `.result = ACCEPT`, `.retval = 2`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn jit_mov32_for_ldimm64_2() -> u64 {
+        let mut r0: u64 = 1;
+        let r1: u64 = 0x1ffffffff;
+        let r2: u64 = 0xffffffff;
+        if r1 != r2 {
+            r0 = 2;
+        }
+        r0
+    }
+
+    holds!(jit_mov32_for_ldimm64_2 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_call_large_imm.c:34`, `call_large_imm_test`: 32768 `r0
+/// += 0` (`.rept 32768`) stand before the call of `padding_subprog`, whose
+/// 32765 `r0 += 0` (`.rept 32765`) push `target_subprog` past 32767
+/// instructions from the call that reaches it, the distance a 16-bit
+/// offset holds and the 32-bit call immediate spans. The global
+/// `call_happened` turns a call that lands on the first instructions into
+/// the return value `-1`. `SEC("syscall") __success __retval(3)`: the kernel
+/// loads the program.
+#[cfg(any())]
+const _: () = {
+    #[inline(never)]
+    fn padding_subprog() {
+        let mut r0: u64 = 0;
+        rept!([1 0 1 1 1 1 1 1 1 1 1 1 1 1 1]
+            r0 = r0.wrapping_add(0);
+        );
+        let _ = r0;
+    }
+
+    #[inline(never)]
+    fn target_subprog() -> i32 {
+        let magic_ret: i32 = 3;
+        magic_ret
+    }
+
+    #[inline(never)]
+    fn call_large_imm_test(call_happened: &mut i32) -> u64 {
+        let mut r0: u64 = 0;
+        rept!([0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1]
+            r0 = r0.wrapping_add(0);
+        );
+        let _ = r0;
+        if *call_happened == 1 {
+            let flag: i32 = -1;
+            return i64::from(flag).cast_unsigned();
+        }
+        *call_happened = 1;
+        padding_subprog();
+        i64::from(target_subprog()).cast_unsigned()
+    }
+
+    holds!(call_large_imm_test => [LinuxSafe, XDP]);
+};

@@ -1,0 +1,246 @@
+//! Byte swaps: the values `bswap16`, `bswap32`, `bswap64` and the `be` and
+//! `le` conversions answer, the ranges the kernel tracks through them, and
+//! the encodings outside the instruction set.
+//!
+//! The family gathers, below `tools/testing/selftests/bpf`:
+//!
+//! - `progs/verifier_bswap.c`: `bswap_16`, `bswap_32`, `bswap_64`, the nine
+//!   `BSWAP_RANGE_TEST` programs (`bswap16_range`, `bswap32_range`,
+//!   `bswap64_range`, `be16_range`, `be32_range`, `be64_range`, `le16_range`,
+//!   `le32_range`, `le64_range`), `bswap_reset_reg_id` and the `dummy_test` of
+//!   compilers without the cpuv4 instructions.
+//! - `verifier/basic_instr.c`: "invalid 64-bit BPF_END with BPF_TO_BE".
+
+use super::*;
+
+/// `progs/verifier_bswap.c:13`, `bswap_16` ("BSWAP, 16"): `bswap16` of
+/// `0xff23` answers `0x23ff`. `__success __success_unpriv __retval(0x23ff)`:
+/// the kernel loads the program for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn bswap_16() -> u64 {
+        let mut r0: u64 = 0xff23;
+        r0 = u64::from(low16(r0).swap_bytes());
+        r0
+    }
+
+    holds!(bswap_16 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_bswap.c:25`, `bswap_32` ("BSWAP, 32"): `bswap32` of
+/// `0xff23` answers `0x23ff0000`. `__success __success_unpriv
+/// __retval(0x23ff0000)`: the kernel loads the program for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn bswap_32() -> u64 {
+        let mut r0: u64 = 0xff23;
+        r0 = u64::from(low32(r0).swap_bytes());
+        r0
+    }
+
+    holds!(bswap_32 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_bswap.c:37`, `bswap_64` ("BSWAP, 64"): `bswap64` of
+/// `0xff12ff34ff56ff78` answers `0x78ff56ff34ff12ff`, whose low 32 bits are
+/// the return value. `__success __success_unpriv __retval(0x34ff12ff)`: the
+/// kernel loads the program for both loaders.
+const _: () = {
+    #[inline(never)]
+    fn bswap_64() -> u64 {
+        let mut r0: u64 = 0xff12ff34ff56ff78;
+        r0 = r0.swap_bytes();
+        r0
+    }
+
+    holds!(bswap_64 => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_bswap.c:83` to `:96`, the nine `BSWAP_RANGE_TEST`
+/// programs: a random number masked with `0x3f00` passes one byte swap, and
+/// the kernel tracks the swapped bits (`__msg("r0 = bswap16 r0 {{.*}};
+/// R0=scalar({{.*}},var_off=(0x0; 0x3f))")` and its eight siblings), so the
+/// comparison with the swapped mask walks the read through the scalar
+/// `r1 = 42` as dead. `__success __log_level(2)`: the kernel loads each
+/// program.
+///
+/// On the little-endian kernel `be16`, `be32` and `be64` swap like
+/// `bswap16`, `bswap32` and `bswap64`, and `le16`, `le32` and `le64` keep
+/// the mask `0x3f00`.
+const _: () = {
+    #[inline(never)]
+    fn bswap16_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = u64::from(low16(r0).swap_bytes());
+        let r2: u64 = 0x3f;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn bswap32_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = u64::from(low32(r0).swap_bytes());
+        let r2: u64 = 0x3f0000;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn bswap64_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = r0.swap_bytes();
+        let r2: u64 = 0x3f000000000000;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn be16_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = u64::from(low16(r0).swap_bytes());
+        let r2: u64 = 0x3f;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn be32_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = u64::from(low32(r0).swap_bytes());
+        let r2: u64 = 0x3f0000;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn be64_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = r0.swap_bytes();
+        let r2: u64 = 0x3f000000000000;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn le16_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = u64::from(low16(r0));
+        let r2: u64 = 0x3f00;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn le32_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        r0 = u64::from(low32(r0));
+        let r2: u64 = 0x3f00;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn le64_range(random: u32) -> u64 {
+        let mut r0 = u64::from(random);
+        r0 &= 0x3f00;
+        let r2: u64 = 0x3f00;
+        if r0 > r2 {
+            return ended();
+        }
+        0
+    }
+
+    holds!(
+        bswap16_range,
+        bswap32_range,
+        bswap64_range,
+        be16_range,
+        be32_range,
+        be64_range,
+        le16_range,
+        le32_range,
+        le64_range,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/verifier_bswap.c:97`, `bswap_reset_reg_id` ("BSWAP, reset reg
+/// id"): `be16` gives `r0` a value of its own, so the comparison of `r0`
+/// with 1 leaves the copy in `r1` unbounded, and the frame access at
+/// `r10 - 512 + r1` stays outside every range. `__failure __msg("math
+/// between fp pointer and register with unbounded min value is not
+/// allowed")`: the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn bswap_reset_reg_id(time: u64) -> u64 {
+        let mut bytes = [0_u8; 512];
+        let frame = &mut bytes;
+        let r10: u64 = 512;
+        let mut r0 = time;
+        let r1 = r0;
+        r0 = u64::from(low16(r0).swap_bytes());
+        if r0 == 1 {
+            let mut r2 = r10;
+            r2 = r2.wrapping_add_signed(-512);
+            r2 = r2.wrapping_add(r1);
+            frame[offset(r2)] = 0;
+        }
+        r0 = 0;
+        r0
+    }
+
+    breaks!(bswap_reset_reg_id => [LinuxSafe, XDP]);
+};
+
+/// `progs/verifier_bswap.c:126`, `dummy_test` ("cpuv4 is not supported by
+/// compiler or jit, use a dummy test"): the program a compiler without the
+/// cpuv4 instructions builds in place of the file, returning 0.
+/// `__success`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn dummy_test() -> u64 {
+        0
+    }
+
+    holds!(dummy_test => [LinuxSafe, XDP]);
+};
+
+/// `verifier/basic_instr.c:179`, "invalid 64-bit BPF_END with BPF_TO_BE":
+/// `BPF_ALU64 | BPF_END | BPF_TO_BE` with `imm = 32` names an encoding
+/// outside the instruction set, the 64-bit swap taking `BPF_TO_LE` alone.
+/// `.errstr = "unknown opcode df"`, `.result = REJECT`: the kernel ends the
+/// load.
+const _: () = {
+    #[inline(never)]
+    fn invalid_64_bit_bpf_end_with_bpf_to_be() -> u64 {
+        let _w0: u32 = 0;
+        ended()
+    }
+
+    breaks!(invalid_64_bit_bpf_end_with_bpf_to_be => [LinuxSafe, XDP]);
+};

@@ -12,11 +12,10 @@ use windows_sys::Win32::{
     },
     System::{
         IO::DeviceIoControl,
-        LibraryLoader::GetModuleFileNameW,
         Registry::{
-            HKEY_LOCAL_MACHINE, KEY_SET_VALUE, KEY_WOW64_64KEY,
-            REG_OPTION_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
-            RegDeleteKeyExW, RegSetValueExW,
+            HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WOW64_64KEY,
+            REG_EXPAND_SZ, REG_OPTION_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+            RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegSetValueExW,
         },
     },
     UI::Shell::{
@@ -66,14 +65,19 @@ pub fn unmount(target: &str) -> Result<()> {
     Ok(())
 }
 
-fn write(key: &[u16], name: &str, value: &str) -> Result<()> {
+fn write(
+    key: &[u16],
+    name: &str,
+    kind: REG_VALUE_TYPE,
+    value: &str,
+) -> Result<()> {
     let mut handle = null_mut();
     let name = wide(name);
     let value = wide(value);
     // SAFETY: all buffers are terminated and this scope owns the key handle.
     unsafe {
         let status = RegCreateKeyExW(
-            HKEY_LOCAL_MACHINE,
+            HKEY_CURRENT_USER,
             key.as_ptr(),
             0,
             null(),
@@ -90,7 +94,7 @@ fn write(key: &[u16], name: &str, value: &str) -> Result<()> {
             handle,
             name.as_ptr(),
             0,
-            REG_SZ,
+            kind,
             value.as_ptr().cast(),
             (value.len() * size_of::<u16>()) as u32,
         );
@@ -117,29 +121,23 @@ impl Registration {
             key: wide(&name),
             command: wide(&format!("{name}\\command")),
         };
-        let mut executable = vec![0u16; REGISTRY_PATH_UNITS];
-        let count = unsafe {
-            GetModuleFileNameW(
-                null_mut(),
-                executable.as_mut_ptr(),
-                executable.len() as u32,
-            )
-        };
-        if count == 0 {
-            return Err(Error::last_os_error());
-        }
-        let executable =
-            String::from_utf16_lossy(&executable[..count as usize]);
-        write(&registration.key, "", EJECT_LABEL)?;
+        write(&registration.key, "", REG_SZ, EJECT_LABEL)?;
         write(
             &registration.key,
             "AppliesTo",
+            REG_SZ,
             &format!("System.ItemPathDisplay:=\"{mount}\\\""),
         )?;
+        // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
+        // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
+        // 언마운트가능한 상태로 하라."
+        // Package files grant execution only to the package identity. The
+        // execution alias gives File Explorer's process that identity.
         write(
             &registration.command,
             "",
-            &format!("\"{executable}\" --unmount {mount}"),
+            REG_EXPAND_SZ,
+            &format!("{EJECT_COMMAND} {mount}"),
         )?;
         registration.notify();
         Ok(Some(registration))
@@ -164,7 +162,7 @@ impl Drop for Registration {
         unsafe {
             for key in [&self.command, &self.key] {
                 RegDeleteKeyExW(
-                    HKEY_LOCAL_MACHINE,
+                    HKEY_CURRENT_USER,
                     key.as_ptr(),
                     KEY_WOW64_64KEY,
                     0,

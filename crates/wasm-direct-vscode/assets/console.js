@@ -1,7 +1,12 @@
 // 교시: "여기서 대시보드는 콘솔의 것과 그대로 연동"
 const vscode = acquireVsCodeApi();
 const content = document.querySelector("#content"), title = document.querySelector("#title"), actions = document.querySelector("#actions");
-let state, draft;
+let state, draft, pressing = false, actionsMarkup = "";
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+function setActions(markup) {
+  if (actionsMarkup === markup) return;
+  actionsMarkup = markup; actions.innerHTML = markup;
+}
 const send = message => vscode.postMessage(message);
 const escape = value => String(value ?? "").replace(/[&<>"']/g, value => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[value]));
 const bytes = value => { const scale = Math.max(0, Math.min(4, Math.floor(Math.log2(Math.max(1, value)) / 10))); return `${(value / 1024 ** scale).toLocaleString("en", {maximumFractionDigits: 1})} ${["B","KiB","MiB","GiB","TiB"][scale]}`; };
@@ -13,7 +18,7 @@ const deviceName = value => value.label || value.info.name;
 function render() {
   if (!state) return;
   const {snapshot, page, signedIn} = state;
-  actions.innerHTML = "";
+  if (page.view !== "dashboard" || !signedIn || !snapshot) setActions("");
   if (!signedIn) {
     title.textContent = "Your workspace in VS Code";
     content.innerHTML = `<section class="empty"><p>Connect your account to access Data Pond.</p>${button("Sign In", "signIn", "", false)}</section>`;
@@ -46,15 +51,16 @@ function render() {
   if (page.view === "dashboard") {
     const selected = snapshot.dashboards.pages.find(value => value.id === (page.id || snapshot.dashboards.default));
     if (!selected) {
+      setActions("");
       title.textContent = "Dashboards";
       content.innerHTML = `<div class="gallery">${snapshot.dashboards.pages.map(value => button(escape(value.name), "dashboard", value.id)).join("")}</div>`;
       return;
     }
     const dashboard = draft?.id === selected.id ? draft : selected;
     title.textContent = selected.name;
-    actions.innerHTML = draft ? button("Save layout", "save", selected.id, false) + button("Cancel", "cancel") :
-      button("Edit layout", "edit", selected.id) + button(snapshot.dashboards.default === selected.id ? "Default dashboard" : "Set as default", "dashboard-default", selected.id) + button(snapshot.dashboards.menu.includes(selected.id) ? "Unpin" : "Pin", "dashboard-pin", selected.id);
-    content.innerHTML = `<div class="grid">${dashboard.widgets.map(value => `<section class="card" data-widget="${escape(value.id)}">${draft ? `<div class="layout-tools">${["x","y","w","h"].map(key => `<label>${key.toUpperCase()} <input type="number" data-field="${key}" min="${key === "w" || key === "h" ? 1 : 0}" max="${({x: state.grid.columns - value.w, y: state.grid.rows - value.h, w: state.grid.columns - value.x, h: state.grid.rows - value.y})[key]}" value="${value[key]}"></label>`).join("")}</div>` : ""}${widget(value)}</section>`).join("")}</div>`;
+    setActions(draft ? button("Save layout", "save", selected.id, false) + button("Cancel", "cancel") :
+      button("Edit layout", "edit", selected.id) + button(snapshot.dashboards.default === selected.id ? "Default dashboard" : "Set as default", "dashboard-default", selected.id) + button(snapshot.dashboards.menu.includes(selected.id) ? "Unpin" : "Pin", "dashboard-pin", selected.id));
+    content.innerHTML = `<div class="grid">${dashboard.widgets.map(value => `<section class="card" data-kind="${escape(value.kind)}" data-widget="${escape(value.id)}">${draft ? `<div class="layout-tools">${["x","y","w","h"].map(key => `<label>${key.toUpperCase()} <input type="number" data-field="${key}" min="${key === "w" || key === "h" ? 1 : 0}" max="${({x: state.grid.columns - value.w, y: state.grid.rows - value.h, w: state.grid.columns - value.x, h: state.grid.rows - value.y})[key]}" value="${value[key]}"></label>`).join("")}</div>` : ""}${widget(value)}</section>`).join("")}</div>`;
     for (const element of content.querySelectorAll("[data-widget]")) {
       const item = dashboard.widgets.find(value => value.id === element.dataset.widget);
       element.style.gridColumn = `${item.x + 1} / span ${item.w}`;
@@ -90,15 +96,32 @@ function render() {
 }
 window.addEventListener("message", event => {
   const message = event.data;
-  if (message.type === "state") { state = message; if (!draft) render(); }
+  // 교시: "여기서 대시보드는 콘솔의 것과 그대로 연동"
+  if (message.type === "state") {
+    const changed = state && (state.page.view !== message.page.view || state.page.id !== message.page.id);
+    state = message;
+    // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+    vscode.setState({page: message.page});
+    if (changed) draft = undefined;
+    if (!draft && !pressing) render();
+  }
+  if (message.type === "dashboard-saved" && draft?.id === message.id && JSON.stringify(draft.widgets) === JSON.stringify(message.widgets)) { draft = undefined; render(); }
 });
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// Complete the click before applying the latest controller snapshot.
+document.addEventListener("pointerdown", () => { pressing = true; });
+document.addEventListener("pointerup", () => {
+  pressing = false;
+  setTimeout(() => { if (!draft) render(); }, 0);
+});
+document.addEventListener("pointercancel", () => { pressing = false; if (!draft) render(); });
 document.addEventListener("click", event => {
   const target = event.target.closest("[data-action]");
   if (!target) return;
   const action = target.dataset.action, id = target.dataset.id;
   if (action === "edit") { draft = structuredClone(state.snapshot.dashboards.pages.find(value => value.id === id)); render(); }
   else if (action === "cancel") { draft = undefined; render(); }
-  else if (action === "save") { send({type: "dashboard-layout", id, widgets: draft.widgets}); draft = undefined; }
+  else if (action === "save") send({type: "dashboard-layout", id, widgets: draft.widgets});
   else if (action === "dashboard") send({type: "navigate", page: {view: "dashboard", id}});
   else send({type: action, id});
 });

@@ -441,6 +441,56 @@ Open. & The analysis settles zero outcomes for the property on the architecture.
 \end{spectable}
 
 A pair of property and architecture outside Figure~\ref{fig:hs-admission} answers the Breaks outcome.
+
+The analysis of a hardware property reads the admission guards of the target of that property.
+The eBPF property reads the admission guard of the user space eBPF Machine.
+The Kernel Safe property and the Express Data Path property read the admission guard of the Linux kernel.
+Figure~\ref{fig:hs-ebpf-guards} lists the guards of both.
+The Verilog property reads the admission guards of the synthesis of a gate array and of the Verilog Machine.
+Figure~\ref{fig:hs-verilog-guards} lists those guards.
+Thus, a hardware property holds for a body the target admits.
+A hardware property breaks at an operation the target ends with an error.
+
+\begin{spectable}{Admission Guards of the eBPF Properties}{|L{100bp}|D{167.84bp}|D{167.84bp}|}{\spechd{Guard} & \spechd{eBPF} & \spechd{Kernel Safe and Express Data Path}}\label{fig:hs-ebpf-guards}
+Instructions. & Up to 65535 instructions in the program. & Up to 1000000 instructions on the walk of every path, with a count for each loop trip.
+\tabularnewline\cline{1-3}
+Call Chain. & Up to 8 frames. & Up to 16 frames.
+\tabularnewline\cline{1-3}
+Stack. & Up to 512 bytes for the frame of the entry, and up to 256 bytes for each other frame. & Up to 512 bytes for the frames of a call chain.
+\tabularnewline\cline{1-3}
+Arguments. & Up to 5 argument registers. & Up to 5 argument registers.
+\tabularnewline\cline{1-3}
+Loops. & A loop whose counter climbs to a fixed bound. & A loop whose counter climbs to a fixed bound.
+\tabularnewline\cline{1-3}
+Calls. & A direct call of a body in the program, outside the chain of the callers. & A direct call of a body in the program, outside the chain of the callers.
+\tabularnewline\cline{1-3}
+Values. & Integers of up to 64 bits. & Integers of up to 64 bits.
+\tabularnewline\cline{1-3}
+Division. & The quotient and the modulus of natural numbers. & The quotient and the modulus of natural numbers.
+\tabularnewline\cline{1-3}
+Atomic Operations. & The six atomic operations of the eBPF instruction set on 4 bytes and on 8 bytes. & The same six operations on a slot of a frame.
+\tabularnewline\cline{1-3}
+Pointers. & Each pointer as a plain value. & Each pointer kept as a pointer, and each returned pointer outside the frame of the body.
+\tabularnewline\cline{1-3}
+Memory. & Each access behind a bounds guard of the body. & Each access behind a bounds guard of the body.
+\tabularnewline\cline{1-3}
+\end{spectable}
+
+\begin{spectable}{Admission Guards of the Verilog Property}{|L{100bp}|D{346.48bp}|}{\spechd{Guard} & \spechd{Admitted Body}}\label{fig:hs-verilog-guards}
+Values. & Integers. Both the synthesis and the Verilog Machine end a real value.
+\tabularnewline\cline{1-2}
+Products. & A product within a single 64-bit word.
+\tabularnewline\cline{1-2}
+Loops. & Every loop, as a program counter register that advances at each clock.
+\tabularnewline\cline{1-2}
+Calls. & A direct call of a body in the image, outside the chain of the callers.
+\tabularnewline\cline{1-2}
+Call Chain. & Up to 64 frames, the depth of the return stack of the Verilog Machine.
+\tabularnewline\cline{1-2}
+Memory. & Each access within a fixed extent, a local array or an array of fixed length from the caller.
+\tabularnewline\cline{1-2}
+\end{spectable}
+
 The call of a condition hint adds zero work to the run of the guest.
 The compiler removes each such call from the record.
 The record carries zero instructions for the hint.

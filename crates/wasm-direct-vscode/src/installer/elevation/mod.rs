@@ -137,21 +137,21 @@ impl Elevation for Driver {
 
 pub(super) async fn install(
     executable: &str,
-    package: &str,
-    defer: bool,
+    arguments: &str,
 ) -> Result<()> {
     runtime::spawn_local_module(Driver::default())?;
-    let executable: Vec<u16> =
-        executable.encode_utf16().chain(Some(0)).collect();
-    let deferred = if defer { consts::DEFER } else { "" };
-    let arguments = format!("{} \"{package}\"{deferred}", consts::PACKAGE);
+    let executable: Vec<u16> = executable
+        .replace('/', "\\")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let arguments: Vec<u16> = arguments.encode_utf16().chain(Some(0)).collect();
     let exit =
         unsafe { deploy(executable.as_ptr(), arguments.as_ptr()) }.await?;
-    if exit != 0 {
+    if exit != 0 && exit != consts::REBOOT_REQUIRED {
         bail!(
             InvalidData,
-            "Windows package deployment exited with code {exit}"
+            "Windows installer exited with code {exit}"
         );
     }
     Ok(())

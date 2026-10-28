@@ -15,7 +15,7 @@ use wasm_direct_core::{
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
     System::Registry::{
-        HKEY_LOCAL_MACHINE, KEY_SET_VALUE, KEY_WOW64_64KEY,
+        HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WOW64_64KEY,
         REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
         RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW,
         RegGetValueW, RegSetValueExW,
@@ -61,7 +61,7 @@ impl Registration {
         // SAFETY: terminated registry path and byte-counted writable value.
         let status = unsafe {
             RegGetValueW(
-                HKEY_LOCAL_MACHINE,
+                HKEY_CURRENT_USER,
                 key.as_ptr(),
                 null(),
                 RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
@@ -83,7 +83,7 @@ impl Registration {
         // SAFETY: the opened key and terminated value remain owned here.
         let status = unsafe {
             RegCreateKeyExW(
-                HKEY_LOCAL_MACHINE,
+                HKEY_CURRENT_USER,
                 key.as_ptr(),
                 0,
                 null(),
@@ -148,7 +148,7 @@ impl Drop for Registration {
         // SAFETY: this mount owns the key's default value until restoration.
         unsafe {
             if RegCreateKeyExW(
-                HKEY_LOCAL_MACHINE,
+                HKEY_CURRENT_USER,
                 self.key.as_ptr(),
                 0,
                 null(),
@@ -174,7 +174,7 @@ impl Drop for Registration {
                 RegCloseKey(handle);
                 if self.previous.is_none() {
                     RegDeleteKeyExW(
-                        HKEY_LOCAL_MACHINE,
+                        HKEY_CURRENT_USER,
                         self.key.as_ptr(),
                         KEY_WOW64_64KEY,
                         0,

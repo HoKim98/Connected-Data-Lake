@@ -9,7 +9,6 @@ umask 077
 CDL_BOOTSTRAP=
 CDL_PACKAGE=
 CDL_RELEASE=
-CDL_VERSION=
 CDL_OUTPUT=
 CDL_PUBLISHER=
 CDL_ORIGIN=https://get.mobilex.kr
@@ -20,7 +19,6 @@ while [ "$#" -gt 0 ]; do
         --bootstrap) CDL_BOOTSTRAP=$2 ;;
         --package) CDL_PACKAGE=$2 ;;
         --release) CDL_RELEASE=$2 ;;
-        --version) CDL_VERSION=$2 ;;
         --output) CDL_OUTPUT=$2 ;;
         --publisher) CDL_PUBLISHER=$2 ;;
         --origin) CDL_ORIGIN=$2 ;;
@@ -30,12 +28,15 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -s "$CDL_BOOTSTRAP" ] && [ -s "$CDL_PACKAGE" ] && [ -s "$CDL_RELEASE" ] \
-    && [ -n "$CDL_VERSION" ] && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_PUBLISHER" ] \
-    || { printf 'Required: --bootstrap --package --release --version --output --publisher\n' >&2; exit 2; }
+    && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_PUBLISHER" ] \
+    || { printf 'Required: --bootstrap --package --release --output --publisher\n' >&2; exit 2; }
 [ "$(basename -- "$CDL_OUTPUT")" = wasm-direct-installer-windows-11-x86_64.exe ] \
     || { printf 'Use the canonical Windows EXE file name.\n' >&2; exit 2; }
 
 CDL_FULL_NAME=$(jq -er '.fullName' "$CDL_RELEASE")
+# The WinGet catalog and installed package use the same release identity.
+CDL_VERSION=${CDL_FULL_NAME#*_}
+CDL_VERSION=${CDL_VERSION%%_*}
 CDL_FAMILY=${CDL_FULL_NAME%%_*}_${CDL_FULL_NAME##*_}
 CDL_BYTES=$(wc -c < "$CDL_PACKAGE" | tr -d ' ')
 CDL_METADATA=$(jq -cn --argjson bytes "$CDL_BYTES" --arg fullName "$CDL_FULL_NAME" \

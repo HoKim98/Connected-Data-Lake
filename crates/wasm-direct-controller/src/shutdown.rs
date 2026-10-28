@@ -14,7 +14,11 @@ use wasm_direct_core::{
     result::Result,
 };
 #[cfg(windows)]
-use wasm_direct_core::{fd::AsRawFd, pipe::TypedRx};
+use wasm_direct_core::{
+    fd::AsRawFd,
+    futures::{self, FutureExt},
+    pipe::TypedRx,
+};
 
 #[derive(Clone, Default)]
 pub struct Signal {
@@ -169,6 +173,82 @@ impl Signal {
                 windows_sys::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED,
             )?,
         )
+    }
+}
+
+// 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
+// 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+// 순서대로 두어야 한다."
+// 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+// 제거되도록 하라."
+// A requested stop ends every owner, release and engine generation within
+// its deadline. Every mount driver observes its owner's exit and removes its
+// volume.
+#[cfg(windows)]
+pub(crate) struct Deadline {
+    finished: TypedTx<()>,
+    work: LocalJoinHandle<Result<()>>,
+}
+
+#[cfg(windows)]
+impl Deadline {
+    pub(crate) async fn open(
+        signal: &Signal,
+        diagnostics: crate::platform::Diagnostics,
+    ) -> Result<Self> {
+        let watch = signal.watch().await?;
+        let finished = builtins::pipe::pipe2(consts::REPLIES).await?;
+        let done = finished.rx;
+        let work = spawn_local(async move {
+            let expired = {
+                let expired = async {
+                    watch.wait().await?;
+                    builtins::time::sleep(core::time::Duration::from_secs(
+                        crate::consts::STOP_SECONDS,
+                    ))
+                    .await
+                }
+                .fuse();
+                let finished = done.next().fuse();
+                futures::pin_mut!(expired, finished);
+                futures::select! {
+                    result = expired => result.is_ok(),
+                    _ = finished => false,
+                }
+            };
+            if expired {
+                let _ = diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format_args!(
+                            "Data Pond controller stop exceeded {} seconds",
+                            crate::consts::STOP_SECONDS
+                        ),
+                    )
+                    .await;
+                // SAFETY: the requested stop releases every native owner
+                // with this process.
+                unsafe {
+                    windows_sys::Win32::System::Threading::ExitProcess(
+                        crate::consts::STOP_EXIT_CODE,
+                    )
+                }
+            }
+            let closed = watch.close().await;
+            let read = done.close().await;
+            closed.and(read)
+        });
+        Ok(Self {
+            finished: finished.tx,
+            work,
+        })
+    }
+
+    pub(crate) async fn close(self) -> Result<()> {
+        let sent = self.finished.send(()).await;
+        let closed = self.finished.close().await;
+        let joined = self.work.await;
+        sent.and(closed).and(joined)
     }
 }
 

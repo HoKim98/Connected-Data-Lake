@@ -15,17 +15,18 @@ sh hack/controller/package-windows.sh \
   --source "target/controller-build/downloads" \
   --runtime "target/controller-build/gstreamer-runtime" \
   --crt "target/controller-build/Microsoft.VC143.CRT" \
+  --bootstrap "target/x86_64-pc-windows-msvc/release/wasm-direct-installer.exe" \
   --staging "target/controller-build/msix-content" \
   --output "target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.msix" \
   --makeappx "/mnt/c/Program Files (x86)/Windows Kits/10/bin/10.0.26100.0/x64/makeappx.exe" \
   --version "<빌드의 증가하는 4자리 버전>"
 ```
 
-The script uses `jq`, `sha256sum`, `wslpath` and Windows SDK MakeAppx. It builds `wasm-direct-installer-windows-11-x86_64.msix` and its `installers.tsv` entry. `--runtime` and `--crt` supply the complete local runtime. `--log` selects MakeAppx's build log.
+The script uses `jq`, `sha256sum`, `iconv`, `openssl`, `base32`, `wslpath` and Windows SDK MakeAppx. It builds `wasm-direct-installer-windows-11-x86_64.msix`, its `installers.tsv` entry and `controller-windows.json` containing the package identity, download URL and checksum. With `--bootstrap`, it also produces the matching WinGet EXE, manifest and REST metadata from that MSIX and release identity. `--runtime` and `--crt` supply the complete local runtime. `--log` selects MakeAppx's build log.
 
 Unsigned packaging appends Microsoft's unsigned publisher OID to the supplied publisher when needed. Package updates retain the installed application's name and publisher identity.
 
-[WinGet packaging](../../../hack/controller/package-winget.sh) appends the MSIX payload to the Rust installer and emits its `.winget` manifest. The manifest declares `InstallerType: exe`, administrator elevation and silent switches. `--origin` selects the download origin. The installer extracts its package into a temporary directory and removes that directory after deployment.
+[WinGet packaging](../../../hack/controller/package-winget.sh) appends the MSIX payload to the Rust installer and emits its `.winget` manifest. The package version and family come from the release metadata's `fullName`, so the WinGet catalog follows the package identity published by `get.mobilex.kr`. The manifest declares `InstallerType: exe`, administrator elevation and silent switches. `--origin` selects the download origin. The installer extracts its package into a temporary directory and removes that directory after deployment.
 
 ```sh
 cargo build --release --target x86_64-pc-windows-msvc -p wasm-direct-installer
@@ -33,7 +34,6 @@ sh hack/controller/package-winget.sh \
   --bootstrap target/x86_64-pc-windows-msvc/release/wasm-direct-installer.exe \
   --package target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.msix \
   --release target/controller-build/downloads/controller-windows.json \
-  --version '<package version>' \
   --output target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.exe \
   --publisher 'Ho Kim'
 ```
@@ -63,7 +63,9 @@ sh hack/controller/package-winget.sh \
 
 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이 파일들은 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
 
-[Publication](../../../hack/controller/publish.sh) reads the EXE from `installers/windows/windows/11/x86_64/exe/`, the MSIX from `installers/windows/windows/11/x86_64/msix/` and the matching manifest from `installers/windows/windows/11/x86_64/winget/`. `--releases` supplies the package metadata, controller and drivers. `--importer` selects the build host's native controller. The [SCRATCH image](../../Containerfile.controller-releases) copies `public/` and is mounted as an image volume.
+[Publication](../../../hack/controller/publish.sh) reads the EXE and the matching manifest generated beside it from `installers/windows/windows/11/x86_64/exe/`, and the MSIX from `installers/windows/windows/11/x86_64/msix/`. A separate `installers/windows/windows/11/x86_64/winget/` directory can supply the manifest instead. `--releases` supplies the package metadata, controller and drivers. `--importer` selects the build host's native controller. The [SCRATCH image](../../Containerfile.controller-releases) copies `public/` and is mounted as an image volume.
+
+The publication origin defaults to `https://get.mobilex.kr`. Set `WASM_DIRECT_RELEASE_ORIGIN` or pass `--origin` to select a different HTTPS origin.
 
 교시: "HTTP 307 로 https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob 를 실제로 다운로드하게 하고, 사용자 입장에서의 파일명은 wasm-direct-installer-windows-11-x86_64.winget 처럼 downloads/ 뒤의 파일명을 그대로 사용하게 한다."
 

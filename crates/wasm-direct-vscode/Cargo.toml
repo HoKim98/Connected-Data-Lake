@@ -20,11 +20,6 @@ workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[[bin]]
-name = "data-pond-install"
-path = "src/installer/main.rs"
-required-features = ["installer-helper"]
-
 [features]
 default = ["console", "filesystem", "installer"]
 console = [
@@ -36,6 +31,7 @@ console = [
     "dep:wasm-direct-core",
     "dep:wasm-direct-http",
     "dep:wasm-direct-tls",
+    "dep:windows-sys",
 ]
 filesystem = [
     "console",
@@ -43,21 +39,16 @@ filesystem = [
     "dep:wasm-direct-fs-websocket",
 ]
 installer = [
-    "dep:clap",
     "dep:serde",
     "dep:serde-json",
     "dep:serde-yaml",
-    "dep:wasm-direct-controller-engine",
     "dep:wasm-direct-core",
-    "dep:wasm-direct-http",
     "dep:wasm-direct-tls",
     "dep:windows-sys",
 ]
-installer-helper = ["installer"]
 
 [dependencies]
 base64 = { workspace = true, optional = true, features = ["std"] }
-clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
 napi = { version = "3.15", default-features = false, features = ["dyn-symbols", "napi4"] }
 napi-derive = { version = "3.5", default-features = false }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
@@ -65,7 +56,6 @@ serde-json = { workspace = true, optional = true, features = ["std"] }
 serde-urlencoded = { workspace = true, optional = true }
 serde-yaml = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", optional = true, features = ["lifecycle"] }
 wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "builtins-process", "edma-windows", "macros", "std"] }
 wasm-direct-fs-driver = { path = "../wasm-direct-fs-driver", default-features = false, optional = true }
 wasm-direct-fs-websocket = { workspace = true, optional = true, features = ["host"] }
@@ -73,4 +63,4 @@ wasm-direct-http = { workspace = true, optional = true, features = ["runtime", "
 wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Com", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, optional = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

@@ -8,11 +8,11 @@ pub const LABEL: &str = "Open Console";
 pub const TOOLTIP: &str = "Data Pond Console";
 pub const INSTALL_QUESTION: &str = "Would you like to install the Data Pond controller on this PC to access files and remote desktops?";
 pub const INSTALL_ACCEPT: &str = "Install";
+pub const INSTALL_REJECT: &str = "No, thanks";
 pub const INSTALL_PROGRESS: &str = "Installing Data Pond Controller";
 pub const INSTALL_COMMAND: &str = "dataPond.installController";
 pub const INSTALL_DECLINED: &str = "dataPond.installDeclined";
 pub const INSTALL_NOTICE: &str = "You can install or reinstall the controller with \"Data Pond: Install or Reinstall Controller\" in the Command Palette.";
-pub const INSTALLER: &str = "data-pond-install.exe";
 
 // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트 수 등
 // 수량을 아주 간단히 보여주고"
@@ -28,6 +28,7 @@ pub const CONSOLE_OPTIONS: &str = r#"{
   "panelType": "dataPond.dashboard",
   "desktopType": "dataPond.desktop",
   "fileScheme": "data-pond",
+  "loginPath": "/v1/login",
   "navigate": "dataPond.navigate",
   "signIn": "dataPond.signIn",
   "files": "dataPond.openFiles",

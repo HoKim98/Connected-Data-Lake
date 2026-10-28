@@ -393,14 +393,21 @@ async fn handle(
             .ok_or(ErrorKind::PermissionDenied)?;
         let owner = subject(auth::bearer(Some(authorization))?)?;
         let mut controllers = Vec::new();
+        let mut failed = false;
         let mut pending = FuturesUnordered::new();
         for live in registry.find(owner, None).await? {
             pending.push(async move { identify(&live, authorization).await });
         }
         while let Some(result) = pending.next().await {
-            if let Ok(info) = result {
-                controllers.push(info);
+            match result {
+                Ok(info) => controllers.push(info),
+                Err(_) => failed = true,
             }
+        }
+        // 교시: "하나도 없으면 설치 안내 페이지로 리디렉션한다."
+        // A failed identity request does not establish an empty session list.
+        if controllers.is_empty() && failed {
+            return Err(ErrorKind::WouldBlock.into());
         }
         controllers.sort_by(|left, right| left.machine.cmp(&right.machine));
         *started = true;

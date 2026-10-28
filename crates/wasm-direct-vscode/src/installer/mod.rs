@@ -13,16 +13,8 @@ use wasm_direct_core::{
     path::PathBuf,
     result::Result,
 };
-use wasm_direct_http::HttpClient;
 use wasm_direct_tls::{Credentials, Request};
-use windows_sys::Win32::{
-    Foundation::ERROR_SUCCESS,
-    Storage::{
-        FileSystem::GetTempPath2W,
-        Packaging::Appx::PackageFamilyNameFromFullName,
-    },
-    System::SystemInformation::GetWindowsDirectoryW,
-};
+use windows_sys::Win32::Storage::FileSystem::GetTempPath2W;
 
 pub struct Presence;
 
@@ -47,60 +39,89 @@ pub fn controller_present() -> AsyncTask<Presence> {
 }
 
 async fn present() -> Result<bool> {
-    for address in consts::ADDRESSES {
-        if resident(address).await? {
-            return Ok(true);
+    // 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를 묻는
+    // 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
+    // Probe the same published origins that the extension uses to connect.
+    let response = wasm_direct_tls::request(Request {
+        method: consts::GET,
+        url: consts::CONFIGURATION,
+        headers: &[],
+        body: &[],
+    })
+    .await?;
+    if response.status != consts::OK {
+        bail!(
+            ConnectionAborted,
+            "console configuration returned HTTP {}",
+            response.status
+        );
+    }
+    let config: serde_json::Value = serde_json::from_slice(&response.body)?;
+    let origins = config[consts::CONTROLLER_ORIGINS]
+        .as_array()
+        .ok_or(ErrorKind::InvalidData)?;
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+    // 예외는 없다."
+    // The eDMA task retains each probe until its socket completes.
+    let mut failure = None;
+    for origin in origins {
+        let address = origin.as_str().ok_or(ErrorKind::InvalidData)?;
+        let result = resident(address).await;
+        // 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를 묻는
+        // 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
+        // A failed probe must not hide a controller at the next address or
+        // turn an uncertain result into an installation prompt.
+        match result {
+            Ok(true) => return Ok(true),
+            Ok(false) => {},
+            Err(error) if failure.is_none() => failure = Some(error),
+            Err(_) => {},
         }
+    }
+    if let Some(error) = failure {
+        return Err(error);
     }
     Ok(false)
 }
 
-async fn resident(address: core::net::SocketAddr) -> Result<bool> {
-    let mut client = match HttpClient::connect(address).await {
-        Ok(client) => client,
+async fn resident(address: &str) -> Result<bool> {
+    let url = format!("{address}{}", consts::INFO);
+    let response = match wasm_direct_tls::request(Request {
+        method: consts::GET,
+        url: &url,
+        headers: &[],
+        body: &[],
+    })
+    .await
+    {
+        Ok(response) => response,
         Err(error) if *error.kind() == ErrorKind::ConnectionRefused => {
             return Ok(false);
         }
         Err(error) => return Err(error),
     };
-    let answer: Result<bool> = async {
-        let host = address.to_string();
-        let mut request = client.get(consts::INFO);
-        request.header(consts::HOST, &host)?;
-        let response = request.send().await?.response().await?;
-        if response.status() != consts::OK {
-            bail!(
-                InvalidData,
-                "controller returned HTTP {}",
-                response.status()
-            );
-        }
-        #[derive(Deserialize)]
-        struct Resident {
-            controller: bool,
-        }
-        let resident: Resident =
-            serde_json::from_slice(&response.body().await?)?;
-        Ok(resident.controller)
+    // 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를
+    // 묻는 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
+    if response.status != consts::OK {
+        return Ok(false);
     }
-    .await;
-    let closed = client.close().await;
-    let present = answer?;
-    closed?;
-    Ok(present)
+    #[derive(Deserialize)]
+    struct Resident {
+        #[serde(default)]
+        controller: bool,
+    }
+    Ok(serde_json::from_slice::<Resident>(&response.body)
+        .is_ok_and(|resident| resident.controller))
 }
 
-pub struct Installation {
-    executable: String,
-}
+pub struct Installation;
 
 impl Task for Installation {
     type JsValue = ();
     type Output = ();
 
     fn compute(&mut self) -> napi::Result<()> {
-        wasm_direct_core::try_block_on(install(&self.executable))
-            .map_err(js_error)
+        wasm_direct_core::try_block_on(install()).map_err(js_error)
     }
 
     fn resolve(&mut self, _: Env, _: ()) -> napi::Result<()> {
@@ -111,14 +132,8 @@ impl Task for Installation {
 // 교시: "의사를 확인한 경우에 강제 설치하며 이 경우 사용자가 의사를
 // 확인하였기 때문에 서명검사 등 일체를 무시하고 강제 설치한다."
 #[napi]
-pub fn install_controller(executable: String) -> AsyncTask<Installation> {
-    AsyncTask::new(Installation { executable })
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Release {
-    full_name: String,
+pub fn install_controller() -> AsyncTask<Installation> {
+    AsyncTask::new(Installation)
 }
 
 // 교시: "winget 패키지는 vscode extension 등에서 자동 설치할 때 사용한다."
@@ -126,7 +141,14 @@ struct Release {
 #[serde(rename_all = "PascalCase")]
 struct Manifest {
     installer_type: String,
+    installer_switches: InstallerSwitches,
     installers: Vec<Installer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct InstallerSwitches {
+    silent: String,
 }
 
 #[derive(Deserialize)]
@@ -136,23 +158,7 @@ struct Installer {
     installer_url: String,
 }
 
-async fn install(executable: &str) -> Result<()> {
-    let resident = present().await?;
-    let response = wasm_direct_tls::request(Request {
-        method: consts::GET,
-        url: consts::RELEASE,
-        headers: &[],
-        body: &[],
-    })
-    .await?;
-    if response.status != consts::OK {
-        bail!(
-            ConnectionAborted,
-            "package manifest returned HTTP {}",
-            response.status
-        );
-    }
-    let release: Release = serde_json::from_slice(&response.body)?;
+async fn install() -> Result<()> {
     let response = wasm_direct_tls::request(Request {
         method: consts::GET,
         url: consts::WINGET,
@@ -172,6 +178,7 @@ async fn install(executable: &str) -> Result<()> {
     if manifest.installer_type != consts::INSTALLER_TYPE {
         return Err(ErrorKind::InvalidData.into());
     }
+    let arguments = manifest.installer_switches.silent;
     let installer = manifest
         .installers
         .into_iter()
@@ -208,10 +215,10 @@ async fn install(executable: &str) -> Result<()> {
         let closed = file.close().await;
         let installed = match written.and(closed) {
             Ok(()) => {
-                // Download preparation has finished; Windows deploys local
-                // bytes.
-                elevation::install(executable, &path.to_string(), resident)
-                    .await
+                // 교시: "Windows 에서 무서명 MSIX 을 Winget 으로
+                // 설치하는 것이 원천 불가능하면, msix 대신 exe 설치
+                // 파일로 구성한다."
+                elevation::install(&path.to_string(), &arguments).await
             }
             Err(error) => Err(error),
         };
@@ -221,12 +228,7 @@ async fn install(executable: &str) -> Result<()> {
     .await;
     let removed = builtins::fs::rmdir(&directory).await;
     installed?;
-    removed?;
-    if resident {
-        Ok(())
-    } else {
-        activate(&release.full_name).await
-    }
+    removed
 }
 
 async fn temporary_directory() -> Result<PathBuf> {
@@ -248,59 +250,6 @@ async fn temporary_directory() -> Result<PathBuf> {
     let directory = base.join(&name);
     builtins::fs::mkdir(&directory, consts::DIRECTORY_MODE, false).await?;
     Ok(directory)
-}
-
-// 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-// 예외는 없다."
-async fn activate(full_name: &str) -> Result<()> {
-    let name: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
-    let mut family = vec![0; consts::PATH_UNITS];
-    let mut length =
-        u32::try_from(family.len()).map_err(|_| ErrorKind::InvalidInput)?;
-    let code = unsafe {
-        PackageFamilyNameFromFullName(
-            name.as_ptr(),
-            &mut length,
-            family.as_mut_ptr(),
-        )
-    };
-    if code != ERROR_SUCCESS {
-        return Err(Error::from_raw_os_error(code as i32));
-    }
-    let family = wide(&family)?;
-    let mut windows = vec![0; consts::PATH_UNITS];
-    let length = unsafe {
-        GetWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32)
-    };
-    if length == 0 {
-        return Err(Error::last_os_error());
-    }
-    let windows = wide(&windows)?.replace('\\', "/");
-    let program = format!("{windows}/{}", consts::EXPLORER);
-    let application = format!("{}\\{family}!{}", consts::SHELL, consts::APP);
-    let process = builtins::process::spawn(
-        &program,
-        &[&application],
-        &windows,
-        consts::NULL_OUTPUT,
-        consts::NULL_OUTPUT,
-    )
-    .await?;
-    let status = loop {
-        let status = builtins::process::status(process).await?;
-        if status != consts::PROCESS_RUNNING {
-            break status;
-        }
-        builtins::time::sleep(consts::PROCESS_POLL).await?;
-    };
-    builtins::process::release(process).await?;
-    if status != 0 {
-        bail!(
-            InvalidData,
-            "application activation exited with code {status}"
-        );
-    }
-    Ok(())
 }
 
 fn wide(value: &[u16]) -> Result<String> {

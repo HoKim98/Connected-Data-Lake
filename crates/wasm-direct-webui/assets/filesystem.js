@@ -2,7 +2,8 @@
 const SUBMISSION=64, COMPLETION=16, MAX_METADATA=512*1024, MAX_DATA=1024*1024;
 const MAX_MESSAGE=SUBMISSION+MAX_METADATA+MAX_DATA;
 const encode=new TextEncoder(), decode=new TextDecoder('utf-8',{fatal:true});
-const reasons=new Map([[0x004,'파일 작업의 경로나 입력을 확인해 주세요.'],[0x10c,'파일을 열 수 없습니다.'],[0xe02,'파일 또는 폴더를 찾을 수 없습니다.'],[0xe04,'같은 이름의 항목이 이미 있습니다.'],[0xe06,'다른 파일 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.'],[0xe08,'파일 작업의 연결 시간이 만료되었습니다.']]);
+// 교시: "영어 사용을 원칙으로 한다."
+const reasons=new Map([[0x004,'Check the file action path and input.'],[0x10c,'The file failed to open.'],[0xe02,'File or folder missing.'],[0xe04,'An item with the same name exists.'],[0xe06,'Another file action is running. Run this one again shortly.'],[0xe08,'The file action connection expired.']]);
 
 // 교시: "물론 감히 내 화면에 창 띄우지 마라고 했다."
 // A download response accepts file queue chunks without a native picker or
@@ -15,7 +16,7 @@ export class DownloadStream {
       const changed=()=>{
         if(worker.state==='activated' || worker.state==='redundant'){
           worker.removeEventListener('statechange',changed);
-          worker.state==='activated'?resolve():reject(Error('파일 저장 연결을 열지 못했습니다.'));
+          worker.state==='activated'?resolve():reject(Error('The file save connection failed to open.'));
         }
       };
       worker.addEventListener('statechange',changed);changed();
@@ -229,45 +230,45 @@ class Queue {
     const ws=this.socket=new WebSocket(session.url);ws.binaryType='arraybuffer';
     this.ready=new Promise((resolve,reject)=>{
       this.rejectReady=reject;
-      this.timer=setTimeout(()=>this.fail(Error('기기의 파일 연결을 기다리는 시간이 초과되었습니다.')),45000);
+      this.timer=setTimeout(()=>this.fail(Error('The device file connection timed out.')),45000);
       ws.onopen=()=>ws.send(JSON.stringify({role:'viewer',session:session.session,queue:id,token:token()}));
       ws.onmessage=event=>{
         try {
           if(typeof event.data==='string') {
             const value=JSON.parse(event.data);
-            if(this.connected || value.type!=='connected' || value.queue!==id || value.protocol!=='fs-over-websocket')throw Error('파일 연결을 확인할 수 없습니다.');
+            if(this.connected || value.type!=='connected' || value.queue!==id || value.protocol!=='fs-over-websocket')throw Error('The file connection is invalid.');
             this.connected=true;clearTimeout(this.timer);resolve();return;
           }
-          if(!this.connected)throw Error('파일 연결이 준비되지 않았습니다.');
+          if(!this.connected)throw Error('The file connection is still starting.');
           const bytes=new Uint8Array(event.data);
-          if(bytes.length<COMPLETION || bytes.length>MAX_MESSAGE)throw Error('파일 응답의 크기를 확인할 수 없습니다.');
+          if(bytes.length<COMPLETION || bytes.length>MAX_MESSAGE)throw Error('The file response size is invalid.');
           const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),length=view.getUint32(0,true),head=view.getUint16(8,true),queue=view.getUint16(10,true),cid=view.getUint16(12,true),status=view.getUint16(14,true);
           const phase=1-(Math.floor(this.completed/this.depth)%2),entry=this.pending.get(cid);
-          if(view.getUint32(4,true)!==0 || queue!==id || head>=this.depth || (status&1)!==phase || !entry || length>MAX_METADATA || COMPLETION+length>bytes.length || bytes.length-COMPLETION-length>MAX_DATA)throw Error('파일 응답의 순서를 확인할 수 없습니다.');
+          if(view.getUint32(4,true)!==0 || queue!==id || head>=this.depth || (status&1)!==phase || !entry || length>MAX_METADATA || COMPLETION+length>bytes.length || bytes.length-COMPLETION-length>MAX_DATA)throw Error('The file response order is invalid.');
           const metadata=JSON.parse(decode.decode(bytes.subarray(COMPLETION,COMPLETION+length)));
           this.completed++;this.pending.delete(cid);clearTimeout(entry.timer);
-          if(status&~1)entry.reject(Object.assign(Error(reasons.get(status&~1)||'기기에서 파일 작업을 완료하지 못했습니다.'),{status:status&~1}));
+          if(status&~1)entry.reject(Object.assign(Error(reasons.get(status&~1)||'The device failed to complete the file action.'),{status:status&~1}));
           else entry.resolve({...metadata,data:bytes.subarray(COMPLETION+length)});
         }catch(error){this.fail(error);}
       };
-      ws.onerror=()=>this.fail(Error('기기의 파일 연결을 확인해 주세요.'));
-      ws.onclose=()=>this.fail(Error('기기와의 파일 연결이 종료되었습니다.'));
+      ws.onerror=()=>this.fail(Error('Check the device file connection.'));
+      ws.onclose=()=>this.fail(Error('The device file connection closed.'));
     });
   }
   async submit(metadata,data=new Uint8Array()) {
     await this.ready;
     while(!this.closed && (this.pending.size>=this.limit || this.socket.bufferedAmount>MAX_MESSAGE*2))await new Promise(resolve=>setTimeout(resolve,5));
-    if(this.closed)throw Error('파일 연결이 종료되었습니다. 파일시스템을 다시 열어 주세요.');
+    if(this.closed)throw Error('The file connection closed. Open the filesystem again.');
     if(!(data instanceof Uint8Array))data=new Uint8Array(data);
     const header=encode.encode(JSON.stringify(metadata));
-    if(header.length>MAX_METADATA || data.length>MAX_DATA)throw Error('파일 전송 조각이 허용된 크기를 초과했습니다.');
+    if(header.length>MAX_METADATA || data.length>MAX_DATA)throw Error('A file transfer part exceeds the allowed size.');
     while(this.pending.has(this.next))this.next=(this.next+1)&0xffff;
     const cid=this.next;this.next=(cid+1)&0xffff;
     const frame=new Uint8Array(SUBMISSION+header.length+data.length),view=new DataView(frame.buffer);
     frame[0]=0xc1;view.setUint16(2,cid,true);view.setUint32(4,1,true);view.setUint32(40,header.length,true);view.setUint32(44,data.length,true);frame.set(header,SUBMISSION);frame.set(data,SUBMISSION+header.length);
     return new Promise((resolve,reject)=>{
       // 교시: "단일/다중 블록/파일시스템 스토리지 벤치마킹이 NVMe-over-WebSocket 및 FS-over-WebSocket 프로토콜로 지원되어야 한다."
-      const timer=setTimeout(()=>this.fail(Error('파일 작업의 응답을 기다리는 시간이 초과되었습니다.')),['compress','benchmark'].includes(metadata.operation)?1800000:120000);
+      const timer=setTimeout(()=>this.fail(Error('The file action response timed out.')),['compress','benchmark'].includes(metadata.operation)?1800000:120000);
       this.pending.set(cid,{resolve,reject,timer});
       try{this.socket.send(frame);}catch(error){this.fail(error);}
     });
@@ -295,8 +296,8 @@ export class FilesystemSession {
   async open() {
     // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
     const session=await this.request('/v1/files/sessions','POST',{controller:this.controller,location:this.location,queues:4,depth:16,bytes:8*1024*1024});
-    if(session.protocol!=='fs-over-websocket' || !Number.isInteger(session.queues) || session.queues<1 || session.queues>64 || !Number.isInteger(session.depth) || session.depth<1 || session.depth>1024 || !Number.isInteger(session.bytes) || session.bytes<MAX_MESSAGE || session.bytes>64*1024*1024 || session.maxData!==MAX_DATA)throw Error('파일 연결 설정을 확인할 수 없습니다.');
-    if(this.closed)throw Error('파일 연결이 취소되었습니다.');
+    if(session.protocol!=='fs-over-websocket' || !Number.isInteger(session.queues) || session.queues<1 || session.queues>64 || !Number.isInteger(session.depth) || session.depth<1 || session.depth>1024 || !Number.isInteger(session.bytes) || session.bytes<MAX_MESSAGE || session.bytes>64*1024*1024 || session.maxData!==MAX_DATA)throw Error('The file connection settings are invalid.');
+    if(this.closed)throw Error('The file connection was cancelled.');
     this.session=session;
     this.queue();
     try{
@@ -316,7 +317,7 @@ export class FilesystemSession {
       if(operation==='cancel' && download){this.downloads.delete(values.transfer);return {cancelled:true};}
       if(!this.opening)this.opening=this.open().catch(error=>{this.close(error);throw error;});
       await this.opening;
-      if(this.closed)throw Error('파일 연결이 종료되었습니다. 파일시스템을 다시 열어 주세요.');
+      if(this.closed)throw Error('The file connection closed. Open the filesystem again.');
       const connected=this.queues.filter(queue=>queue.connected && !queue.closed);
       let queue=connected[this.next++%connected.length];
       for(const candidate of connected)if(candidate.inflight<queue.inflight)queue=candidate;
@@ -326,7 +327,7 @@ export class FilesystemSession {
         let result;
         if(operation==='download') {
           const metadata=await queue.submit({command:'stat',path:values.path});
-          if(metadata.directory)throw Error('다운로드할 파일을 선택해 주세요.');
+          if(metadata.directory)throw Error('Select a file to download.');
           const transfer=crypto.randomUUID();
           this.downloads.set(transfer,{path:values.path,size:metadata.size});
           result={transfer,size:metadata.size,partSize:MAX_DATA,name:values.path.split('/').at(-1)};
@@ -335,7 +336,7 @@ export class FilesystemSession {
           const part=await queue.submit({command:'read',path:download.path,offset:values.offset,length});
           result={...part,offset:values.offset,end:values.offset+part.data.length===download.size};
         } else if(operation==='delete') {
-          if(!values.path)throw Error('삭제할 파일이나 폴더를 선택해 주세요.');
+          if(!values.path)throw Error('Select a file or folder to delete.');
           await this.remove(queue,values.path);
           result={ok:true};
         } else result=await queue.submit({operation,location:this.location,...values},data);
@@ -357,5 +358,5 @@ export class FilesystemSession {
     }
     await queue.submit({command:'remove',path,directory:metadata.directory});
   }
-  close(error=Error('파일 연결을 종료했습니다.')) {if(this.closed)return;this.closed=true;this.downloads.clear();this.transfers.clear();for(const queue of this.queues)queue.fail(error);}
+  close(error=Error('File connection closed.')) {if(this.closed)return;this.closed=true;this.downloads.clear();this.transfers.clear();for(const queue of this.queues)queue.fail(error);}
 }

@@ -28,3 +28,17 @@ pub(crate) const REQUESTS: windows_sys::core::PCWSTR =
     windows_sys::core::w!("DataPond.Tray.Requests");
 pub(crate) const MENU_ERROR: windows_sys::core::PCWSTR =
     windows_sys::core::w!("DataPond.Tray.MenuError");
+
+// 교시: "Windows 에서 Data Pond (즉 컨트롤러) 는 항상 패널 아이콘이
+// 있어야 한다."
+pub(super) const PROMOTED: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("DataPond.Tray.Promoted");
+pub(super) const SETTINGS: windows_sys::core::PCWSTR =
+    windows_sys::core::w!(r"Control Panel\NotifyIconSettings");
+pub(super) const SETTINGS_PATH: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("ExecutablePath");
+pub(super) const SETTINGS_PROMOTED: windows_sys::core::PCWSTR =
+    windows_sys::core::w!("IsPromoted");
+pub(super) const SETTINGS_NAME_UNITS: usize = 256;
+pub(super) const SETTINGS_PATH_UNITS: usize = 1024;
+pub(super) const SETTINGS_COMPONENTS: usize = 2;

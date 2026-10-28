@@ -18,6 +18,8 @@ export class DataPondDesktop {
     };
     canvas.addEventListener("pointermove", point, options);
     canvas.addEventListener("pointerdown", event => {
+      // 교시: "vscode 에 최적화된 콘솔 재구현을 사용하는 것을 원칙으로 하고"
+      this.listen();
       event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId); point(event);
       this.buttons.add(event.button); send({type: "button", button: event.button, down: true});
     }, options);
@@ -37,6 +39,7 @@ export class DataPondDesktop {
     for (const type of ["keydown", "keyup"]) canvas.addEventListener(type, event => {
       if (event.isComposing) return;
       event.preventDefault(); const down = type === "keydown";
+      if (down) this.listen();
       if (down) this.keys.add(event.code); else this.keys.delete(event.code);
       send({type: "key", code: event.code, down});
     }, options);
@@ -58,12 +61,10 @@ export class DataPondDesktop {
           } finally { frame.close(); }
         }, error: error => { this.canvas.ariaLabel = error.message; }});
         if (control.audio) {
-          this.audioContext = new AudioContext({latencyHint: "interactive"});
           this.audio = new AudioDecoder({output: data => this.play(data), error: error => { this.canvas.ariaLabel = error.message; }});
           const header = new Uint8Array(19); header.set(new TextEncoder().encode("OpusHead")); header[8] = 1; header[9] = 2;
           new DataView(header.buffer).setUint32(12, 48000, true);
           this.audio.configure({codec: "opus", sampleRate: 48000, numberOfChannels: 2, description: header});
-          void this.audioContext.resume();
         }
       }
       return;
@@ -86,9 +87,17 @@ export class DataPondDesktop {
         data: key && this.options.codec === "h264" ? lowLatencyAvc(data) : data}));
     } else if (bytes[0] === 2 && this.audio) this.audio.decode(new EncodedAudioChunk({type: "key", timestamp, data}));
   }
+  // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+  listen() {
+    if (this.audio) {
+      this.audioContext ??= new AudioContext({latencyHint: "interactive"});
+      void this.audioContext.resume();
+    }
+  }
   play(data) {
     const context = this.audioContext;
     try {
+      if (context?.state !== "running") return;
       const buffer = context.createBuffer(data.numberOfChannels, data.numberOfFrames, data.sampleRate);
       for (let channel = 0; channel < data.numberOfChannels; channel++) data.copyTo(buffer.getChannelData(channel), {planeIndex: channel, format: "f32-planar"});
       const source = context.createBufferSource(); source.buffer = buffer; source.connect(context.destination);

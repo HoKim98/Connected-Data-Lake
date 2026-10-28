@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use napi::{
     Env, Status, Task,
     bindgen_prelude::{AsyncTask, Buffer},
-    threadsafe_function::ThreadsafeFunction,
+    threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
 use serde::Deserialize;
@@ -68,6 +68,7 @@ pub struct FileResult {
 }
 
 pub struct FileTask {
+    runtime: RuntimeBuilder,
     requests: TypedTx<Option<Request>, RawFd>,
     base: String,
     token: String,
@@ -92,30 +93,34 @@ impl Task for FileTask {
     type Output = (String, Vec<u8>);
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        wasm_direct_core::try_block_on(async {
-            let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-            let sent = self
-                .requests
-                .send(Some(Request {
-                    base: self.base.clone(),
-                    token: self.token.clone(),
-                    controller: self.controller.clone(),
-                    location: self.location.clone(),
-                    operation: serde_json::from_str(&self.operation)?,
-                    contents: core::mem::take(&mut self.contents),
-                    reply: reply.tx,
-                }))
-                .await;
-            let result = match sent {
-                Ok(()) => reply.rx.next().await?,
-                Err(error) => Err(error),
-            };
-            let closed = reply.rx.close().await;
-            let value = result?;
-            closed?;
-            Ok(value)
-        })
-        .map_err(js_error)
+        // 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+        self.runtime
+            .clone()
+            .try_block_on(async {
+                let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+                let sent = self
+                    .requests
+                    .send(Some(Request {
+                        base: self.base.clone(),
+                        token: self.token.clone(),
+                        controller: self.controller.clone(),
+                        location: self.location.clone(),
+                        operation: serde_json::from_str(&self.operation)?,
+                        contents: core::mem::take(&mut self.contents),
+                        reply: reply.tx,
+                    }))
+                    .await;
+                let result = match sent {
+                    Ok(()) => reply.rx.next().await?,
+                    Err(error) => Err(error),
+                };
+                let closed = reply.rx.close().await;
+                let value = result?;
+                closed?;
+                Ok(value)
+            })
+            .map_err(js_error)
     }
 
     fn resolve(
@@ -132,6 +137,7 @@ impl Task for FileTask {
 
 #[napi]
 pub struct FileService {
+    runtime: RuntimeBuilder,
     requests: TypedTx<Option<Request>, RawFd>,
 }
 
@@ -148,6 +154,7 @@ impl FileService {
         contents: Buffer,
     ) -> AsyncTask<FileTask> {
         AsyncTask::new(FileTask {
+            runtime: self.runtime.clone(),
             requests: self.requests.detach(),
             base,
             token,
@@ -161,12 +168,14 @@ impl FileService {
     #[napi]
     pub fn close(&self) -> AsyncTask<Close> {
         AsyncTask::new(Close {
+            runtime: self.runtime.clone(),
             requests: self.requests.detach(),
         })
     }
 }
 
 pub struct Close {
+    runtime: RuntimeBuilder,
     requests: TypedTx<Option<Request>, RawFd>,
 }
 
@@ -175,7 +184,9 @@ impl Task for Close {
     type Output = ();
 
     fn compute(&mut self) -> napi::Result<()> {
-        wasm_direct_core::try_block_on(self.requests.send(None))
+        self.runtime
+            .clone()
+            .try_block_on(self.requests.send(None))
             .map_err(js_error)
     }
 
@@ -200,12 +211,20 @@ impl Task for Owner {
         runtime
             .try_block_on(async {
                 let requests = builtins::pipe::pipe2(consts::REQUESTS).await?;
-                self.ready
-                    .call_async_catch(FileService {
+                // 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을
+                // 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+                // JavaScript receives the service without waking a runtime
+                // future from its own thread. Commands use the eDMA pipe.
+                let status = self.ready.call(
+                    FileService {
+                        runtime: worker.clone(),
                         requests: requests.tx.detach(),
-                    })
-                    .await
-                    .map_err(|_| ErrorKind::ConnectionAborted)?;
+                    },
+                    ThreadsafeFunctionCallMode::NonBlocking,
+                );
+                if status != Status::Ok {
+                    return Err(ErrorKind::ConnectionAborted.into());
+                }
                 let result = spawn_local(run(worker, requests.rx)).await;
                 let closed = requests.tx.close().await;
                 result.and(closed)

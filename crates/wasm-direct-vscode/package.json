@@ -2,7 +2,7 @@
   "name": "data-pond",
   "displayName": "Data Pond",
   "description": "Control Data Pond through native views, shared dashboards, and files in VS Code.",
-  "version": "0.2.0",
+  "version": "0.2.13",
   "publisher": "ulagbulag",
   "license": "GPL-3.0-or-later WITH Classpath-exception-2.0",
   "repository": {"type": "git", "url": "https://github.com/SmartX-Team/Connected-Data-Lake"},
@@ -11,9 +11,10 @@
   "icon": "assets/data-pond.png",
   "main": "./extension.js",
   "extensionKind": ["ui"],
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": ["onStartupFinished", "onWebviewPanel:dataPond.dashboard", "onFileSystem:data-pond"],
   "capabilities": {"virtualWorkspaces": true, "untrustedWorkspaces": {"supported": true}},
   "contributes": {
+    "resourceLabelFormatters": [{"scheme": "data-pond", "formatting": {"label": "${path}", "separator": "/"}}],
     "commands": [
       {"command": "dataPond.openConsole", "title": "Open Console", "category": "Data Pond", "icon": {"light": "assets/data-pond.png", "dark": "assets/data-pond.png"}},
       {"command": "dataPond.showPanel", "title": "Show Panel", "category": "Data Pond"},

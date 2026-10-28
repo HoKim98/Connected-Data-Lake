@@ -1,8 +1,9 @@
 import {names, symbols, platformName, stateName} from "./presentation.js";
 
 const namespace = "http://www.w3.org/2000/svg";
-const categories = {machine:"노드",node:"노드",cluster:"클러스터",net_interface:"네트워크",network:"네트워크",class_device:"주변 장치",ib_port:"고속 네트워크",iommu_group:"장치 그룹",memory:"메모리",module:"드라이버",numa:"프로세서",pci_function:"확장 장치",pci_port:"확장 포트",root_complex:"확장 버스",router:"라우터"};
-const title = node => node.name || node.hostname || names[node.kind] || categories[node.kind] || "연결 리소스";
+// 교시: "영어 사용을 원칙으로 한다."
+const categories = {machine:"Node",node:"Node",cluster:"Cluster",net_interface:"Network",network:"Network",class_device:"Peripheral",ib_port:"High-speed network",iommu_group:"Device group",memory:"Memory",module:"Driver",numa:"Processor",pci_function:"Expansion device",pci_port:"Expansion port",root_complex:"Expansion bus",router:"Router"};
+const title = node => node.name || node.hostname || names[node.kind] || categories[node.kind] || "Linked resource";
 // 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다."
 const symbol = node => node.kind === "workspace" ? "data-pond" : node.kind === "machine" ? "server" : node.kind === "group" ? node.symbol : symbols[node.kind] || "network";
 // 교시: "토폴로지에 PC 와 DESKTOP-G1FCDN8 가 따로 있는게 정상으로 보이냐?"
@@ -31,7 +32,7 @@ export function fold(data,expanded) {
   for(const [id,members] of groups) {
     if(members.length<4 || expanded.has(id)){vertices.push(...members);continue;}
     const kind=members[0].kind;
-    vertices.push({id,kind:"group",name:names[kind] || categories[kind] || "연결 장치",controller:members[0].controller,host:owner(members[0]),members,symbol:symbols[kind] || (kind==="memory"?"memory-stick":kind==="numa"?"cpu":"network"),color:members.some(node=>node.color==="red")?"red":members.some(node=>node.color==="amber")?"amber":"green"});
+    vertices.push({id,kind:"group",name:names[kind] || categories[kind] || "Linked device",controller:members[0].controller,host:owner(members[0]),members,symbol:symbols[kind] || (kind==="memory"?"memory-stick":kind==="numa"?"cpu":"network"),color:members.some(node=>node.color==="red")?"red":members.some(node=>node.color==="amber")?"amber":"green"});
     for(const member of members)aliases.set(member.id,id);
   }
   const edges=new Map();
@@ -146,7 +147,7 @@ export class Topology {
       const available=p.width-(this.compact?48:108),content=title(vertex);
       label.textContent=content;
       this.labels.push({label,available,content});
-      const caption=vertex.members?`${vertex.members.length}개`:vertex.kind==="workspace"?`${this.data.vertices.filter(node=>node.id.startsWith("view:host:")).length}개 노드`:vertex.kind==="machine"?`${platformName(vertex.platform)} · ${p.count ?? 0}개`:names[vertex.kind] || categories[vertex.kind] || "연결 리소스";
+      const caption=vertex.members?`${vertex.members.length}`:vertex.kind==="workspace"?`${this.data.vertices.filter(node=>node.id.startsWith("view:host:")).length} nodes`:vertex.kind==="machine"?`${platformName(vertex.platform)} · ${p.count ?? 0}`:names[vertex.kind] || categories[vertex.kind] || "Linked resource";
       this.element("text",{class:"graph-caption",x:0,y:major?16:14,"text-anchor":"middle"},node).textContent=caption;
       this.element("title",{},node).textContent=`${content} · ${caption} · ${stateName(color)}`;
       const select=()=>{this.highlight(vertex.id);this.open(vertex);};
@@ -222,7 +223,7 @@ export class Topology {
     if(focus)this.highlight();
     for(const [id,node] of this.nodes)node.classList.toggle("search-match",matches.includes(id));
     const feedback=this.svg.closest(".topology-panel")?.querySelector("[data-graph-results]");
-    if(feedback)feedback.textContent=words?`${matches.length}개 일치`:"";
+    if(feedback)feedback.textContent=words?`${matches.length} matches`:"";
     if(focus){if(matches.length)this.fit(matches);else if(!words)this.fit();}
   }
   expand(id) {

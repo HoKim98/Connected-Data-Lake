@@ -1,6 +1,7 @@
+// 교시: "영어 사용을 원칙으로 한다."
 function result(status, value) {
   if (status < 200 || status >= 300) {
-    const error = new Error(value.error || `요청이 완료되지 않았습니다 (${status}).`);
+    const error = new Error(value.error || `The request failed (${status}).`);
     error.status = status;
     throw error;
   }

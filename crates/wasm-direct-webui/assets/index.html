@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <!-- 교시: "색상, 테마 등은 반드시 Monokai 블랙/화이트를 따른다" -->
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="컴퓨팅, 스토리지, 네트워크를 관리하는 Connected Data Lake">
+  <!-- 교시: "영어 사용을 원칙으로 한다." -->
+  <meta name="description" content="Connected Data Lake manages compute, storage and network">
   <title>Connected Data Lake · Console</title>
   <!-- 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다." -->
   <!-- 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다." -->
@@ -24,41 +25,41 @@
 <body>
   <!--ICONS-->
   <aside class="sidebar">
-    <a class="brand" href="/" aria-label="Connected Data Lake 홈"><span class="mark"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-data-pond"></use></svg></span><span>Connected<span class="brand-sub">DATA LAKE</span></span></a>
+    <a class="brand" href="/" aria-label="Connected Data Lake home"><span class="mark"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-data-pond"></use></svg></span><span>Connected<span class="brand-sub">DATA LAKE</span></span></a>
     <div class="sidebar-navigation">
-    <div class="workspace-label">내 워크스페이스</div>
-    <nav aria-label="주 메뉴">
-      <button data-view="overview" class="nav active"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-layout-dashboard"></use></svg> 개요</button>
-      <button data-view="dashboards" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-layout-dashboard"></use></svg> 대시보드</button>
-      <button data-view="resources" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-server"></use></svg> 리소스 <span id="resource-count" class="nav-count">0</span></button>
-      <button data-view="topology" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-network"></use></svg> 토폴로지</button>
-      <button data-view="controllers" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-monitor"></use></svg> 기기</button>
+    <div class="workspace-label">My workspace</div>
+    <nav aria-label="Main menu">
+      <button data-view="overview" class="nav active"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-layout-dashboard"></use></svg> Overview</button>
+      <button data-view="dashboards" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-layout-dashboard"></use></svg> Dashboards</button>
+      <button data-view="resources" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-server"></use></svg> Resources <span id="resource-count" class="nav-count">0</span></button>
+      <button data-view="topology" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-network"></use></svg> Topology</button>
+      <button data-view="controllers" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-monitor"></use></svg> Devices</button>
       <!-- 교시: "스토리지 탭을 없애라. 파일시스템 탭이 이미 이 역할을 하고 있다." -->
-      <button data-view="files" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-folder"></use></svg> 파일시스템</button>
-      <button data-view="desktop" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-monitor"></use></svg> 원격 데스크톱</button>
-      <button data-view="channels" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-messages-square"></use></svg> 채널</button>
-      <button data-view="responses" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-workflow"></use></svg> 응답체계</button>
-      <button data-view="profile" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-user"></use></svg> 사용자 설정</button>
+      <button data-view="files" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-folder"></use></svg> Filesystems</button>
+      <button data-view="desktop" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-monitor"></use></svg> Remote desktop</button>
+      <button data-view="channels" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-messages-square"></use></svg> Channels</button>
+      <button data-view="responses" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-workflow"></use></svg> Responses</button>
+      <button data-view="profile" class="nav"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-user"></use></svg> User settings</button>
       <!-- 교시: "처리방침 버튼 좌측 탭으로 옮기지? 대시보드 스크롤바 없어야 한다는 원칙 위반이네?" -->
-      <a class="nav" href="/assets/privacy.html" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-shield-check"></use></svg> 개인정보 처리방침</a>
+      <a class="nav" href="/assets/privacy.html" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-shield-check"></use></svg> Privacy policy</a>
     </nav>
-    <section class="dashboard-menu-section" hidden><div class="workspace-label">내 대시보드</div><nav id="dashboard-menu" aria-label="내 대시보드"></nav></section>
+    <section class="dashboard-menu-section" hidden><div class="workspace-label">My dashboards</div><nav id="dashboard-menu" aria-label="My dashboards"></nav></section>
     </div>
     <!-- 교시: "내가 명시하지 않은 디자인 행위를 금지한다. KISS 철학으로 구현하라고 했다." -->
     <div class="sidebar-bottom">
-      <div id="controller-indicator" class="connection"><span class="dot"></span><span>이 기기</span></div>
+      <div id="controller-indicator" class="connection"><span class="dot"></span><span>This device</span></div>
     </div>
   </aside>
   <div class="app">
     <!-- 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다니까?" -->
     <header class="topbar">
-      <span class="breadcrumb">워크스페이스 <span>/</span> <strong id="breadcrumb">개요</strong></span>
-      <div class="account"><button class="button icon-button" data-action="notifications" aria-label="알림" title="알림"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-bell"></use></svg><span class="notification-label">알림</span><span id="notification-count" class="notification-count hidden"></span></button><span id="user-name"></span><button id="login" class="button primary">로그인</button><button id="logout" class="button small hidden">로그아웃</button></div>
+      <span class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumb">Overview</strong></span>
+      <div class="account"><button class="button icon-button" data-action="notifications" aria-label="Notifications" title="Notifications"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-bell"></use></svg><span class="notification-label">Notifications</span><span id="notification-count" class="notification-count hidden"></span></button><span id="user-name"></span><button id="login" class="button primary">Sign in</button><button id="logout" class="button small hidden">Sign out</button></div>
     </header>
     <main id="main" aria-live="polite"></main>
   </div>
   <div class="notification-stack"><div id="activity" class="activity" role="status" aria-live="polite"></div><div id="notice" class="toast-stack" aria-live="polite"></div></div>
-  <aside id="detail-panel" class="detail-panel" aria-label="상세 정보" hidden><div class="detail-head"><svg class="icon panel-mark" aria-hidden="true"><use href="#cdl-icon-data-pond"></use></svg><h2 id="detail-title"></h2><button id="detail-close" class="button icon-button" aria-label="상세 정보 닫기"><svg class="icon"><use href="#cdl-icon-x"></use></svg></button></div><div id="detail-body" class="detail-body"></div></aside>
-  <dialog id="dialog"><form id="dialog-form"><div id="dialog-body"></div><div class="dialog-actions"><button type="button" id="cancel" class="button">취소</button><button type="submit" class="button primary">확인</button></div></form></dialog>
+  <aside id="detail-panel" class="detail-panel" aria-label="Details" hidden><div class="detail-head"><svg class="icon panel-mark" aria-hidden="true"><use href="#cdl-icon-data-pond"></use></svg><h2 id="detail-title"></h2><button id="detail-close" class="button icon-button" aria-label="Close details"><svg class="icon"><use href="#cdl-icon-x"></use></svg></button></div><div id="detail-body" class="detail-body"></div></aside>
+  <dialog id="dialog"><form id="dialog-form"><div id="dialog-body"></div><div class="dialog-actions"><button type="button" id="cancel" class="button">Cancel</button><button type="submit" class="button primary">OK</button></div></form></dialog>
 </body>
 </html>

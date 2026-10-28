@@ -66,12 +66,6 @@ macro_rules! admits {
     ($plan:ident, $action:ident, $condition:expr) => {{ $condition }};
 }
 
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-struct Login {
-    background: bool,
-}
-
 struct State {
     settings: Settings,
     peer: Option<crate::peer::Listener>,
@@ -284,7 +278,6 @@ impl State {
             return self.enrollments.read(user.sub.clone()).await;
         }
         if method == "POST" && path == "/v1/login" {
-            let request: Login = serde_json::from_slice(body)?;
             let owner = user.clone();
             let discover = self
                 .ledger
@@ -294,21 +287,17 @@ impl State {
                     Ok((discover, activated))
                 })
                 .await?;
-            #[cfg(feature = "inventory")]
-            if discover && self.settings.subsystems.inventory() {
-                self.discover(&user).await?;
-            }
-            self.wake.notify().await?;
+            // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+            // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
             #[cfg(feature = "relay")]
             if let Some(tunnels) = &self.tunnels {
                 tunnels.bind(user.clone(), token.into()).await?;
             }
+            self.wake.notify().await?;
             self.enrollments
-                .begin(user.clone(), token.to_string())
+                .begin(user.clone(), token.to_string(), discover)
                 .await?;
-            if !request.background {
-                return self.enrollments.read(user.sub.clone()).await;
-            }
+            // 교시: "모두 즉각 반응하고, 모든 창이 즉시 띄워지고"
             let owner = user.clone();
             let (document, linked) = self
                 .ledger
@@ -1955,11 +1944,9 @@ async fn serve_owned(
     )
     .await?;
     #[cfg(not(windows))]
-    let mut server: HttpServer<StaticHttpRouter> = HttpServer::bind(
-        state.settings.listen,
-        crate::consts::LISTEN_BACKLOG,
-    )
-    .await?;
+    let mut server: HttpServer<StaticHttpRouter> =
+        HttpServer::bind(state.settings.listen, crate::consts::LISTEN_BACKLOG)
+            .await?;
     let handlers = state.clone();
     server.register(
         0,
@@ -2061,6 +2048,17 @@ async fn serve_owned(
             (answer, closed, peer_closed, stopped)
         };
         let mut owners_closed = Ok(());
+        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+        // 제거되도록 하라."
+        // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
+        // Mount drivers finish their queues while every accepted connection
+        // and owner remains open, before any other owner can delay the stop.
+        phase!("mounts");
+        #[cfg(feature = "filesystem")]
+        if let (Some(mounts), Some(work)) = (&state.mounts, mount_work) {
+            owners_closed = owners_closed.and(mounts.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
         phase!("registrations");
         #[cfg(feature = "relay")]
         if let (Some(tunnels), Some(work)) = (state.tunnels, tunnels_work) {
@@ -2128,12 +2126,6 @@ async fn serve_owned(
             if let Some(work) = desktop_work {
                 owners_closed = owners_closed.and(work.await);
             }
-        }
-        phase!("mounts");
-        #[cfg(feature = "filesystem")]
-        if let (Some(mounts), Some(work)) = (&state.mounts, mount_work) {
-            owners_closed = owners_closed.and(mounts.close().await);
-            owners_closed = owners_closed.and(work.await);
         }
         phase!("file sessions");
         #[cfg(feature = "filesystem")]

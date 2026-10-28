@@ -228,8 +228,16 @@ pub async fn serve(
             #[cfg(not(all(windows, feature = "lifecycle")))]
             let result = task.await;
             result
-        }
-        .await;
+        };
+        // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
+        // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+        // 순서대로 두어야 한다."
+        // The deadline covers the resident tasks, release owner and engine
+        // generations that end after a requested stop.
+        #[cfg(windows)]
+        let deadline =
+            shutdown::Deadline::open(&shutdown, diagnostics.clone()).await?;
+        let answer = answer.await;
         #[cfg(feature = "lifecycle")]
         let answer = match (updates, updates_work) {
             (Some(updates), Some(work)) => {
@@ -248,6 +256,8 @@ pub async fn serve(
             }
             None => answer,
         };
+        #[cfg(windows)]
+        let answer = answer.and(deadline.close().await);
         let closed = shutdown.close().await;
         let joined = shutdown_work.await;
         let result = answer.and(closed).and(joined);
