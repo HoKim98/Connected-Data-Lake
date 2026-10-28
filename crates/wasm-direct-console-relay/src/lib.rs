@@ -24,6 +24,11 @@ pub struct Registration {
     pub subject: String,
     pub ticket: String,
     pub token: String,
+    // 교시: "VINE Keycloak 은 우리 측 써드파티 계정 관리 시스템의
+    // 일종일 뿐인 것이 된다."
+    #[cfg(feature = "accounts")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<wasm_direct_console::oidc::Provider>,
 }
 
 #[derive(Serialize, Deserialize)]

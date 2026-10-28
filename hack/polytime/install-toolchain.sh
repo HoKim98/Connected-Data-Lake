@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
@@ -12,7 +12,7 @@
 # stops keeps its previous installation, the other lanes still install, and
 # the run exits with the stopped lanes named.
 
-set -euxo pipefail
+set -eu
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
 RUST_ROOT="$REPO_ROOT/3rd/rust"
@@ -20,7 +20,7 @@ HOST='x86_64-unknown-linux-gnu'
 # Bootstrap writes its artifacts under the compiler source tree.
 BUILD_ROOT="$RUST_ROOT/build/$HOST"
 STAGE_ROOT="$BUILD_ROOT/stage1"
-# The parallel jobs every x.py build below runs with.
+# The parallel jobs every bootstrap build below runs with.
 JOBS="${POLYASM_JOBS:-8}"
 # The lanes this run installs, in order.
 LANES="${POLYASM_LANES:-llvm cranelift}"
@@ -40,11 +40,6 @@ TOOL_BINARIES='cargo cargo-clippy clippy-driver rustfmt cargo-fmt'
 # A compiler whose sources need a fix the beta stage0 lacks builds from a
 # stage0 that carries the fix: POLYASM_STAGE0_RUSTC names that compiler, a
 # local rebuild of the same version.
-STAGE0_SET=()
-if [ -n "${POLYASM_STAGE0_RUSTC:-}" ]; then
-    STAGE0_SET=(--set "build.rustc=$POLYASM_STAGE0_RUSTC" --set build.local-rebuild=true
-        --set "build.cargo=${POLYASM_STAGE0_CARGO:-$BUILD_ROOT/stage0/bin/cargo}")
-fi
 # The codegen backends each lane's stage carries, LLVM first: the compiler
 # links the LLVM backend for every lane, and LLVM as the first entry keeps the
 # compiler itself identical across lanes, so a lane switch rebuilds zero
@@ -56,11 +51,11 @@ TOOLCHAIN_llvm='polyasm-stage1-llvm'
 TOOLCHAIN_cranelift='polyasm-stage1-cranelift'
 RUSTUP_TOOLCHAINS="${RUSTUP_HOME:-$HOME/.rustup}/toolchains"
 
-# One install runs at a time: a lane takes the stage sysroot its own library
-# build left, and a second run's library build in between would hand it the
-# other lane's libraries.
-exec 9>"$RUST_ROOT/build/polyasm-install.lock"
-flock 9
+BOOTSTRAP="${POLYASM_BOOTSTRAP:-$RUST_ROOT/build/bootstrap/debug/bootstrap}"
+if [ ! -x "$BOOTSTRAP" ]; then
+    printf 'A compiled Rust bootstrap executable is required: %s\n' "$BOOTSTRAP" >&2
+    exit 1
+fi
 
 # Every target goes in one invocation: each sysroot-building step recreates
 # the stage's sysroot before it installs into it, so a second invocation would
@@ -80,7 +75,7 @@ if [ -z "${POLYASM_WASI_ROOT:-}" ]; then
     done
 fi
 
-# x.py runs from its source root, so its build tree lands in `$RUST_ROOT/build`.
+# Bootstrap runs from its source root and writes into `$RUST_ROOT/build`.
 cd "$RUST_ROOT"
 
 # The compiler workspace and the Cranelift backend workspace link crates of
@@ -103,20 +98,28 @@ for LANE in $LANES; do
     # Bootstrap appends the environment's rustflags after its own, so a
     # target-scoped variable picks the backend that compiles that target's
     # libraries, and the host libraries stay as they are for every lane.
-    LANE_ENV=()
+    set --
     for TARGET in $POLYASM_TARGETS; do
-        LANE_ENV+=("CARGO_TARGET_$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-Zcodegen-backend=$LANE")
+        set -- "$@" "CARGO_TARGET_$(printf '%s' "$TARGET" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-Zcodegen-backend=$LANE"
     done
     # The compiler captures the lane as the backend its PolyASM targets compile
     # with when a build names none.
-    LANE_ENV+=("CFG_POLYASM_CODEGEN_BACKEND=$LANE")
+    set -- "$@" "CFG_POLYASM_CODEGEN_BACKEND=$LANE" "$BOOTSTRAP" build \
+        --src "$RUST_ROOT" --stage 1 --target "$BUILD_TARGETS" library $TOOLS -j "$JOBS" \
+        --set "$LANE_BACKENDS" --set "build.description=$LANE_TOOLCHAIN" \
+        --set build.submodules=false --set rust.omit-git-hash=true \
+        --set build.python=/usr/bin/false \
+        --set "target.wasm32-wasip1.wasi-root=$WASI_ROOT" \
+        --set "target.wasm32-wasip2.wasi-root=$WASI_ROOT"
+    if [ -n "${POLYASM_STAGE0_RUSTC:-}" ]; then
+        set -- "$@" --set "build.rustc=$POLYASM_STAGE0_RUSTC" --set build.local-rebuild=true \
+            --set "build.cargo=${POLYASM_STAGE0_CARGO:-$BUILD_ROOT/stage0/bin/cargo}"
+    fi
     # The tools build for the host alone, in the same invocation as the
     # libraries, so the sysroot it recreates keeps every target.
     # The lane name in the version description keeps the build caches of the
     # two lanes apart.
-    if ! env "${LANE_ENV[@]}" python3 "$RUST_ROOT/x.py" build --stage 1 --target "$BUILD_TARGETS" library $TOOLS -j "$JOBS" --set "$LANE_BACKENDS" \
-        --set "build.description=$LANE_TOOLCHAIN" \
-        --set "target.wasm32-wasip1.wasi-root=$WASI_ROOT" --set "target.wasm32-wasip2.wasi-root=$WASI_ROOT" "${STAGE0_SET[@]}"; then
+    if ! env "$@"; then
         STOPPED="$STOPPED $LANE"
         continue
     fi

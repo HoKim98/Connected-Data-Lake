@@ -17,7 +17,12 @@ use wasm_direct_core::{
 use windows_sys::Win32::{
     Foundation::ERROR_SUCCESS,
     Storage::Packaging::Appx::GetStagedPackagePathByFullName,
-    System::LibraryLoader::GetModuleFileNameW,
+    System::{
+        ApplicationInstallationAndServicing::{
+            INSTALLUILEVEL_NONE, MsiInstallProductW, MsiSetInternalUI,
+        },
+        LibraryLoader::GetModuleFileNameW,
+    },
     UI::WindowsAndMessaging::FindWindowW,
 };
 
@@ -71,8 +76,6 @@ struct Options {
     runtime: RuntimeBuilder,
     #[arg(long, env = consts::TEMP_ENV, hide = true)]
     temporary: String,
-    #[arg(long, env = consts::SYSTEM_ROOT_ENV, hide = true)]
-    system_root: String,
     #[arg(long)]
     silent: bool,
     #[arg(long)]
@@ -158,45 +161,33 @@ async fn extract(path: &PathBuf) -> Result<Package> {
 // 하라." Bundled dependencies share the installer's elevated lifetime.
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치
 // 과정이 일절 없어야 한다."
-async fn drivers(options: &Options, directory: &PathBuf) -> Result<u32> {
-    let program = PathBuf::try_from(options.system_root.replace('\\', "/"))?
-        .join(consts::MSI_EXECUTABLE)
-        .to_string();
+// 교시: "그 어떤 경우에도 내 화면에 터미널 창 따위를 띄우는 일이 없어야
+// 한다." Windows Installer takes the package path and properties directly.
+fn drivers(directory: &PathBuf) -> u32 {
+    unsafe { MsiSetInternalUI(INSTALLUILEVEL_NONE, core::ptr::null_mut()) };
+    let properties: Vec<u16> = consts::MSI_PROPERTIES
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let mut result = 0;
     for name in consts::DRIVERS {
-        let package = directory.join(name).to_string();
-        let process = builtins::process::spawn(
-            &program,
-            &[
-                consts::MSI_INSTALL,
-                &package,
-                consts::MSI_QUIET,
-                consts::MSI_NO_RESTART,
-                consts::MSI_FEATURES,
-            ],
-            &directory.to_string(),
-            "",
-            "",
-        )
-        .await?;
-        let status = loop {
-            match builtins::process::wait(process, consts::PROCESS_WAIT_MS)
-                .await
-            {
-                Err(error) if *error.kind() == ErrorKind::TimedOut => {},
-                status => break status,
-            }
+        let package: Vec<u16> = directory
+            .join(name)
+            .to_string()
+            .replace('/', "\\")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let status = unsafe {
+            MsiInstallProductW(package.as_ptr(), properties.as_ptr())
         };
-        let released = builtins::process::release(process).await;
-        let status = status?;
-        released?;
         match status {
             0 => {},
-            consts::REBOOT_REQUIRED => result = status as u32,
-            _ => return Ok(status as u32),
+            consts::REBOOT_REQUIRED => result = status,
+            _ => return status,
         }
     }
-    Ok(result)
+    result
 }
 
 // 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고, 다운로드가
@@ -244,10 +235,10 @@ async fn install(options: &Options) -> Result<u32> {
         let mut result = 0;
         if !running {
             let installed = staged(&package.full_name)?;
-            result = drivers(options, &installed).await?;
-            if result != 0 && result != consts::REBOOT_REQUIRED as u32 {
-                return Ok(result);
-            }
+            result = drivers(&installed);
+            // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
+            // 제어가 즉각 가능하게 한다." The resident starts with every
+            // driver result, and WinGet receives that result.
             // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
             // 예외는 없다."
             // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"

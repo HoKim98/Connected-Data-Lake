@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum Subsystem {
+    #[cfg(feature = "accounts")]
+    Accounts,
     #[cfg(feature = "lifecycle")]
     Lifecycle,
     #[cfg(feature = "inventory")]
@@ -50,6 +52,8 @@ macro_rules! selected {
 }
 
 impl Subsystems {
+    selected!(accounts, "accounts", Accounts);
+
     selected!(lifecycle, "lifecycle", Lifecycle);
 
     selected!(inventory, "inventory", Inventory);
@@ -75,6 +79,7 @@ impl Subsystems {
     // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
     pub fn capabilities(&self) -> Vec<&'static str> {
         [
+            (self.accounts(), consts::ACCOUNTS),
             (self.lifecycle(), consts::LIFECYCLE),
             (self.inventory(), consts::INVENTORY),
             (self.filesystem(), consts::FILESYSTEM),

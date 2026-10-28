@@ -1,0 +1,17 @@
+[package]
+name = "wasm-direct-service-device-replica"
+authors = { workspace = true }
+description = "Replica snapshot movement through retained device queues"
+edition = { workspace = true }
+license = { workspace = true }
+version = { workspace = true }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+wasm-direct-service-device-smartssd = { path = "../smartssd", features = ["rdma", "kernel"] }

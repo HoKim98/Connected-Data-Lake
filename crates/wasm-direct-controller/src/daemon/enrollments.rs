@@ -203,6 +203,12 @@ pub(super) async fn run(
                     }
                     #[cfg(not(feature = "inventory"))]
                     let _ = discover;
+                    // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며,
+                    // 콘솔은 stateless frontend 일 뿐이다."
+                    if state.settings.subsystems.accounts() {
+                        answer(reply, Ok(true)).await;
+                        continue;
+                    }
                     if entries
                         .get(&user.sub)
                         .is_some_and(|entry| {

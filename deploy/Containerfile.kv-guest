@@ -1,0 +1,3 @@
+# 교시: "polyasm guest 로 컴파일해 volume image mount 해 배포한다."
+FROM scratch
+COPY modules/wasm_direct_kv.poly /wasm_direct_kv.poly

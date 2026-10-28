@@ -68,8 +68,8 @@ esac
     && [ -n "$CDL_MAKEAPPX" ] && [ -n "$CDL_RUNTIME" ] \
     && [ -n "$CDL_CRT" ] && [ -n "$CDL_IDENTITY" ] \
     && [ -n "$CDL_PUBLISHER" ] && [ -n "$CDL_PUBLISHER_NAME" ] \
-    && [ -n "$CDL_VERSION" ] \
-    || fail 'Required: --source --runtime --crt --staging --output --makeappx --version and WASM_DIRECT_MSIX_IDENTITY, WASM_DIRECT_MSIX_PUBLISHER, WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME in the environment or .env'
+    && [ -n "$CDL_VERSION" ] && [ -s "$CDL_BOOTSTRAP" ] \
+    || fail 'Required: --source --runtime --crt --staging --output --makeappx --version --bootstrap and WASM_DIRECT_MSIX_IDENTITY, WASM_DIRECT_MSIX_PUBLISHER, WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME in the environment or .env'
 case "$CDL_ARCH" in
     x86_64) CDL_PACKAGE_ARCH=x64 ;;
     *) fail "Invalid Windows architecture: $CDL_ARCH" ;;
@@ -226,26 +226,39 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
         --arg sha256 "$CDL_PACKAGE_SHA" \
         '{fullName:$fullName,url:$url,sha256:$sha256,allowUnsigned:true}' \
         > "$CDL_METADATA"
-    if [ -n "$CDL_BOOTSTRAP" ]; then
-        sh "$CDL_DIRECTORY/package-winget.sh" \
-            --bootstrap "$CDL_BOOTSTRAP" \
-            --package "$CDL_OUTPUT" \
-            --release "$CDL_METADATA" \
-            --output "${CDL_OUTPUT%.msix}.exe" \
-            --publisher "$CDL_PUBLISHER_NAME" \
-            --origin "$CDL_ORIGIN"
-    fi
+    # 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
+    # 교시: "설치 패키지는 나도 친히 설치할 것이다."
+    # Every Windows release carries its WinGet installer and manifest.
+    CDL_INSTALLER=${CDL_OUTPUT%.msix}.exe
+    sh "$CDL_DIRECTORY/package-winget.sh" \
+        --bootstrap "$CDL_BOOTSTRAP" \
+        --package "$CDL_OUTPUT" \
+        --release "$CDL_METADATA" \
+        --output "$CDL_INSTALLER" \
+        --publisher "$CDL_PUBLISHER_NAME" \
+        --origin "$CDL_ORIGIN"
+    CDL_INSTALLER_SHA=$(sha256sum "$CDL_INSTALLER")
+    CDL_INSTALLER_SHA=${CDL_INSTALLER_SHA%% *}
+    CDL_WINGET_SHA=$(sha256sum "${CDL_INSTALLER%.exe}.winget")
+    CDL_WINGET_SHA=${CDL_WINGET_SHA%% *}
     CDL_CATALOG=$(dirname -- "$CDL_OUTPUT")/installers.tsv
     # Keep the catalog entries for the other published packages.
     CDL_CATALOG_TEMP=$(mktemp "${CDL_CATALOG}.XXXXXX")
     trap 'rm -f "$CDL_CATALOG_TEMP"' 0
     if [ -f "$CDL_CATALOG" ]; then
         awk -F '\t' -v arch="$CDL_ARCH" \
-            '$1 != "windows" || $2 != "windows" || $3 != "11" || $4 != arch || $5 != "msix"' \
+            '$1 != "windows" || $2 != "windows" || $3 != "11" || $4 != arch || ($5 != "msix" && $5 != "exe" && $5 != "winget")' \
             "$CDL_CATALOG" > "$CDL_CATALOG_TEMP"
     fi
     printf 'windows\twindows\t11\t%s\tmsix\t%s\t%s\n' \
         "$CDL_ARCH" "$CDL_PACKAGE_SHA" "$(basename -- "$CDL_OUTPUT")" \
+        >> "$CDL_CATALOG_TEMP"
+    printf 'windows\twindows\t11\t%s\texe\t%s\t%s\n' \
+        "$CDL_ARCH" "$CDL_INSTALLER_SHA" "$(basename -- "$CDL_INSTALLER")" \
+        >> "$CDL_CATALOG_TEMP"
+    printf 'windows\twindows\t11\t%s\twinget\t%s\t%s\n' \
+        "$CDL_ARCH" "$CDL_WINGET_SHA" \
+        "$(basename -- "${CDL_INSTALLER%.exe}.winget")" \
         >> "$CDL_CATALOG_TEMP"
     mv -f "$CDL_CATALOG_TEMP" "$CDL_CATALOG"
     trap - 0

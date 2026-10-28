@@ -21,6 +21,7 @@ workspace = true
 
 [features]
 default = []
+skip-verify = []
 # `std` gates zero items of this crate's own: every module reads `core` and
 # `alloc` only. It is forwarded to `polyasm-format` so that a consumer turning
 # `std` on gets one `std` across the tree.

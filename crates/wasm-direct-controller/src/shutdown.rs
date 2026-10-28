@@ -116,6 +116,16 @@ impl Signal {
         self.submit(Command::Read).await
     }
 
+    // 교시: "트레이 `Stop`과 `POST /v1/lifecycle` 종료는 마운트를 먼저
+    // 해제하고 상주 컨트롤러와 드라이버를 종료한다."
+    // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+    // 제거되도록 하라."
+    // The tray Stop and the POST /v1/lifecycle and /v1/shutdown routes flip
+    // this stop state. The resident close path releases every active mount
+    // first through the mount owner: mount::stop signals each driver to
+    // unmount and exit and mount::release frees its process handle over core
+    // eDMA, and the released volume lands in the ledger, before the resident
+    // tasks, HTTP owners and the ledger close.
     pub async fn request(&self) -> Result<bool> {
         #[cfg(unix)]
         self.legacy

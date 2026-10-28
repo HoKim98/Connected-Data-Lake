@@ -1,0 +1,31 @@
+// 교시: "서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
+pub const CONFIG: &str = "/etc/wasm-direct-kv/config.json";
+pub const OWNER: &str = "127.0.0.1:17942";
+pub const RPC_ROUTE: &str = "/internal/raft";
+pub const CLIENT_ROUTE: &str = "/internal/client";
+pub const LINKS_ROUTE: &str = "/v1/links";
+pub const QUEUE: i32 = 128;
+pub const REPLIES: i32 = 1;
+pub const KEY_BYTES: usize = 12;
+pub const PREFIXES: &[u8] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
+pub const FRAME_BYTES: usize = 16 << 20;
+pub const BODY_BYTES: usize = 16 << 10;
+pub const PREFIX_BYTES: usize = 4;
+pub const LOG_BATCH: usize = 64;
+pub const SNAPSHOT_ENTRIES: u64 = 256;
+pub const HEADER_JSON: &str = "application/json";
+pub const CONTENT_TYPE: &str = "Content-Type";
+pub const CACHE_CONTROL: &str = "Cache-Control";
+pub const NO_STORE: &str = "no-store";
+pub const JSON_HEADERS: &[(&str, &str)] = &[(CONTENT_TYPE, HEADER_JSON)];
+pub const KEY_LENGTH: usize = 17;
+pub const LINK_PREFIX: &str = "/v1/links/";
+pub const GET: &str = "GET";
+pub const POST: &str = "POST";
+pub const OPTIONS: &str = "OPTIONS";
+pub const LOCATION: &str = "Location";
+pub const ALLOW_ORIGIN: &str = "Access-Control-Allow-Origin";
+pub const ALLOW_METHODS: &str = "Access-Control-Allow-Methods";
+pub const ALLOW_HEADERS: &str = "Access-Control-Allow-Headers";
+pub const METHODS: &str = "GET, POST, OPTIONS";

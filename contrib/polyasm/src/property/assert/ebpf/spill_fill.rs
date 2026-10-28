@@ -22,7 +22,8 @@
 //!   `stack_load_preserves_const_precision_subreg`, `spill_32bit_range_track`,
 //!   `spill_64bit_of_64bit_ok`, `spill_32bit_of_32bit_ok`,
 //!   `spill_16bit_of_16bit_ok`, `spill_8bit_of_8bit_ok`, `spill_unbounded`,
-//!   `fill_32bit_after_spill_64bit`, `fill_32bit_after_spill_64bit_preserve_id`,
+//!   `fill_32bit_after_spill_64bit`,
+//!   `fill_32bit_after_spill_64bit_preserve_id`,
 //!   `fill_32bit_after_spill_64bit_clear_id`,
 //!   `old_imprecise_scalar_vs_cur_stack_misc`,
 //!   `old_precise_scalar_vs_cur_stack_misc`, `old_stack_misc_vs_cur_scalar`,
@@ -34,12 +35,12 @@
 //!   `imprecise_scalar_spill_half_dead`, `spill_fill_ptr_to_tp_buffer`,
 //!   `spill_fill_const_ptr_to_dynptr` with its local function
 //!   `spill_fill_dynptr_subprog`.
-//! - `progs/verifier_value_adj_spill.c`: `is_preserved_across_register_spilling`,
-//!   `is_marked_on_register_spilling`.
+//! - `progs/verifier_value_adj_spill.c`:
+//!   `is_preserved_across_register_spilling`, `is_marked_on_register_spilling`.
 //! - `progs/verifier_unpriv_perf.c`: `fill_of_different_pointers_ldx`.
 //! - `verifier/bpf_st_mem.c`: "BPF_ST_MEM stack imm non-zero", "BPF_ST_MEM
-//!   stack imm zero", "BPF_ST_MEM stack imm zero, variable offset",
-//!   "BPF_ST_MEM stack imm sign".
+//!   stack imm zero", "BPF_ST_MEM stack imm zero, variable offset", "BPF_ST_MEM
+//!   stack imm sign".
 //! - `verifier/basic_stx_ldx.c`: "invalid src register in STX", "invalid dst
 //!   register in STX", "invalid dst register in ST", "invalid src register in
 //!   LDX", "invalid dst register in LDX".
@@ -772,17 +773,17 @@ const _: () = {
 /// `progs/verifier_spill_fill.c:1124` to `:1317`, the slot comparisons of
 /// state pruning (`old_imprecise_scalar_vs_cur_stack_misc`,
 /// `old_precise_scalar_vs_cur_stack_misc`, `old_stack_misc_vs_cur_scalar`,
-/// `old_stack_misc_vs_cur_ctx_ptr`, `old_imprecise_scalar32_vs_cur_stack_misc`):
-/// one path spills `r0 = 42` (8 or 4 bytes) or the context pointer into
-/// `r10 - 8`, the other writes random bytes at 2 or 4 bytes of the slot, and
-/// both reach the 8-byte fill at `r10 - 8` (`__msg("8: safe")`, `__msg("if
-/// r1 == 0x2a goto pc+0")`, `__msg("processed 11 insns")`, `__msg("processed
-/// 15 insns")`). Where the narrow writes leave bytes of the slot unwritten,
-/// the unprivileged loader reads them (`__msg_unpriv("invalid read from
-/// stack off -8+2 size 8")`). `SEC("socket") __success __log_level(2)
-/// __flag(BPF_F_TEST_STATE_FREQ)`, with `__failure_unpriv` for the first:
-/// the kernel loads the other four programs and ends the load of the first
-/// for the unprivileged loader.
+/// `old_stack_misc_vs_cur_ctx_ptr`,
+/// `old_imprecise_scalar32_vs_cur_stack_misc`): one path spills `r0 = 42` (8 or
+/// 4 bytes) or the context pointer into `r10 - 8`, the other writes random
+/// bytes at 2 or 4 bytes of the slot, and both reach the 8-byte fill at `r10 -
+/// 8` (`__msg("8: safe")`, `__msg("if r1 == 0x2a goto pc+0")`,
+/// `__msg("processed 11 insns")`, `__msg("processed 15 insns")`). Where the
+/// narrow writes leave bytes of the slot unwritten, the unprivileged loader
+/// reads them (`__msg_unpriv("invalid read from stack off -8+2 size 8")`).
+/// `SEC("socket") __success __log_level(2) __flag(BPF_F_TEST_STATE_FREQ)`, with
+/// `__failure_unpriv` for the first: the kernel loads the other four programs
+/// and ends the load of the first for the unprivileged loader.
 const _: () = {
     #[inline(never)]
     fn old_imprecise_scalar_vs_cur_stack_misc(time_1: u64, time_2: u64) -> u64 {
@@ -953,12 +954,12 @@ const _: () = {
     holds!(var_off_write_over_scalar_spill => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_spill_fill.c:1388`, `partial_fill_from_cleaned_pointer_spill`
-/// ("partial fill from cleaned pointer spill"): the context pointer spilled
-/// at `r10 - 8`, a checkpoint (`goto +0`), then the 4-byte fill at `r10 - 4`
-/// of the high half of the pointer. `SEC("socket") __failure __log_level(2)
-/// __msg("invalid size of register fill")
-/// __flag(BPF_F_TEST_STATE_FREQ)`: the kernel ends the load.
+/// `progs/verifier_spill_fill.c:1388`,
+/// `partial_fill_from_cleaned_pointer_spill` ("partial fill from cleaned
+/// pointer spill"): the context pointer spilled at `r10 - 8`, a checkpoint
+/// (`goto +0`), then the 4-byte fill at `r10 - 4` of the high half of the
+/// pointer. `SEC("socket") __failure __log_level(2) __msg("invalid size of
+/// register fill") __flag(BPF_F_TEST_STATE_FREQ)`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
     fn partial_fill_from_cleaned_pointer_spill(context: *const u8) -> u64 {
@@ -1051,11 +1052,11 @@ const _: () = {
 /// `is_preserved_across_register_spilling` ("map element value is preserved
 /// across register spilling") and `is_marked_on_register_spilling` ("map
 /// element value or null is marked on register spilling"): the value of
-/// the 48-byte hash map spilled at `r10 - 184` (past its null check) or at
-/// `r10 - 152` (before it) fills back into `r3` as the same value pointer,
-/// which takes an 8-byte store of 42, and `exit` returns the value pointer.
-/// `__success __failure_unpriv __msg_unpriv("R0 leaks addr") __retval(0)`:
-/// the kernel ends both loads for the unprivileged loader.
+/// the 48-byte map `map_hash_48b` spilled at `r10 - 184` (past its null check)
+/// or at `r10 - 152` (before it) fills back into `r3` as the same value
+/// pointer, which takes an 8-byte store of 42, and `exit` returns the value
+/// pointer. `__success __failure_unpriv __msg_unpriv("R0 leaks addr")
+/// __retval(0)`: the kernel ends both loads for the unprivileged loader.
 const _: () = {
     #[inline(never)]
     fn is_preserved_across_register_spilling(
@@ -1078,7 +1079,8 @@ const _: () = {
     #[inline(never)]
     fn is_marked_on_register_spilling(value: Option<&mut [u8; 48]>) -> u64 {
         let _key: u64 = 0;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let slot = r0;
         if r0.is_null() {
             return 0;

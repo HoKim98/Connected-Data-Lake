@@ -1,7 +1,7 @@
 //! Compiler properties a guest requires of its code, and the requests that
 //! carry them into a `.poly` image.
 
-#[cfg(target_abi = "polyasm")]
+#[cfg(all(not(feature = "skip-verify"), target_abi = "polyasm"))]
 mod assert;
 mod callable;
 mod function;

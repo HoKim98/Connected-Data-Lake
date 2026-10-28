@@ -1,5 +1,5 @@
-// 교시: "vscode 에 최적화된 콘솔 재구현을 사용하는 것을 원칙으로 하고"
-// VS Code owns presentation. Rust submits controller I/O through eDMA.
+// 교시: "extension 형태의 콘솔 제어는 console.mobilex.kr 화면을 webview 형태로 띄우는 것을 기본으로 하고"
+// Rust owns the account and submits controller I/O through eDMA.
 const vscode = require("vscode");
 const native = require("./data-pond.node");
 
@@ -24,7 +24,7 @@ function activate(context) {
     const counts = snapshot?.counts;
     status.text = counts ? `$(globe) ${counts.vpn}  $(remote) ${counts.desktops}  $(database) ${counts.mounts}` : app.title;
     status.tooltip = counts ? `Data Pond\nVPN connections: ${counts.vpn}\nRemote desktop sessions: ${counts.desktops}\nFilesystem mounts: ${counts.mounts}` : app.tooltip;
-    void panel?.webview.postMessage({type: "state", page, snapshot, signedIn: !!session, grid: {columns: ui.columns, rows: ui.rows}});
+    void panel?.webview.postMessage({type: "state", page, accessToken: session?.expiresAt > Date.now() ? session.access_token : ""});
   };
 
   // 교시: "설치와 재설치는 별개가 아닌 하나의 명령이다"
@@ -308,13 +308,18 @@ function activate(context) {
     const template = await native.consoleAsset(asset("console.html").fsPath);
     if (panel !== current) return;
     current.webview.html = template.replaceAll("{{source}}", current.webview.cspSource)
-      .replaceAll("{{style}}", current.webview.asWebviewUri(asset("console.css")).toString())
+      .replaceAll("{{console}}", ui.consoleOrigin)
+      .replaceAll("{{style}}", current.webview.asWebviewUri(asset("webview.css")).toString())
       .replaceAll("{{script}}", current.webview.asWebviewUri(asset("console.js")).toString());
   }
   async function action(message) {
-    if (message.type === "ready") { publish(); return; }
+    if (message.type === "ready" || message.type === "access") { await access(); publish(); return; }
     if (message.type === "navigate") return open(message.page);
     if (message.type === "signIn") return signIn();
+    if (message.type === "signOut") {
+      session = undefined; snapshot = undefined; registration = undefined;
+      await context.secrets.delete(ui.sessionKey); publish(); return;
+    }
     if (message.type === "desktop-open") return desktop(message.id);
     if (message.type === "dashboard-default" || message.type === "dashboard-pin" || message.type === "dashboard-layout") {
       const operation = message.type.slice("dashboard-".length);

@@ -145,6 +145,37 @@ async fn connect(
     .await?;
     let answer = async {
         let info = identity.info().await;
+        #[cfg(feature = "accounts")]
+        let provider = if settings.subsystems.accounts() {
+            let subject = user.sub.clone();
+            let claims = if token.is_empty() {
+                None
+            } else {
+                Some(wasm_direct_console::oidc::claims(token)?)
+            };
+            settings
+                .preferences
+                .as_ref()
+                .ok_or(ErrorKind::NotConnected)?
+                .read(move |state| {
+                    Ok(state
+                        .federation
+                        .providers
+                        .iter()
+                        .find(|provider| {
+                            state.federation.links.iter().any(|link| {
+                                link.provider_id == provider.provider_id
+                                    && link.user.sub == subject
+                            }) && claims
+                                .as_ref()
+                                .is_none_or(|claims| provider.accepts(claims))
+                        })
+                        .cloned())
+                })
+                .await?
+        } else {
+            None
+        };
         let registration = Registration {
             info,
             subject: user.sub.clone(),
@@ -152,6 +183,8 @@ async fn connect(
             // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
             token: token.into(),
             ticket,
+            #[cfg(feature = "accounts")]
+            provider,
         };
         let (mut receiver, sender) = client.split();
         sender

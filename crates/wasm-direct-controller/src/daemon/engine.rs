@@ -91,9 +91,10 @@ impl State {
             Call::Document => Ok(serde_json::to_value(self.ledger.document(user).await?)?),
             Call::Activity => {
                 let subject = user.sub.clone();
+                let accounts = self.settings.subsystems.accounts();
                 self.ledger.read(move |ledger| {
                     Ok(json!({
-                        "cloudLinked": ledger.cloud_links.contains_key(&subject),
+                        "cloudLinked": if accounts { ledger.relay_bindings.contains_key(&subject) } else { ledger.cloud_links.contains_key(&subject) },
                         "localActive": ledger.active.as_ref().is_some_and(|user| user.sub == subject),
                     }))
                 }).await

@@ -130,15 +130,14 @@ fn path(subject: &str) -> String {
 
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 async fn collect(state: &State, user: User, token: &str) -> Result<Value> {
-    let mut workspace = crate::peer::request(
-        &state.settings,
-        token,
-        &format!("{}/api/workspace", state.settings.config.console_origin),
-        "GET",
-        &[],
-    )
-    .await?;
-    let document = workspace["document"].take();
+    #[cfg(feature = "accounts")]
+    let document = if state.settings.subsystems.accounts() {
+        collect_accounts(state, &user, token).await?
+    } else {
+        collect_console(state, token).await?
+    };
+    #[cfg(not(feature = "accounts"))]
+    let document = collect_console(state, token).await?;
     document.as_object().ok_or(ErrorKind::InvalidData)?;
     #[cfg(feature = "inventory")]
     if state.settings.subsystems.inventory() {
@@ -163,6 +162,79 @@ async fn collect(state: &State, user: User, token: &str) -> Result<Value> {
         .await?;
     state.settings.filesystem.flush().await?;
     Ok(document)
+}
+
+async fn collect_console(state: &State, token: &str) -> Result<Value> {
+    let mut workspace = crate::peer::request(
+        &state.settings,
+        token,
+        &format!("{}/api/workspace", state.settings.config.console_origin),
+        "GET",
+        &[],
+    )
+    .await?;
+    Ok(workspace["document"].take())
+}
+
+// 교시: "콘솔은 리소스 취합과 컨트롤러 중계, 그리고 관련된 필수 시설과
+// UI/UX 외엔 아무 기능도 없어야 한다."
+#[cfg(feature = "accounts")]
+async fn collect_accounts(
+    state: &State,
+    user: &User,
+    token: &str,
+) -> Result<Value> {
+    use wasm_direct_console::control::ControllerInfo;
+    use wasm_direct_core::futures::{StreamExt, stream::FuturesUnordered};
+
+    let mut document = Document {
+        owner: user.sub.clone(),
+        ..Document::default()
+    };
+    let catalog = crate::peer::request(
+        &state.settings,
+        token,
+        &format!("{}{}", state.settings.config.console_origin, consts::RELAY),
+        "GET",
+        &[],
+    )
+    .await?;
+    let controllers: Vec<ControllerInfo> = serde_json::from_value(catalog)?;
+    let now = builtins::clock::wall_clock_now().await?.as_second();
+    let mut pending = FuturesUnordered::new();
+    for info in controllers
+        .into_iter()
+        .filter(|info| info.id != state.identity.id)
+    {
+        pending.push(async move {
+            let url = format!(
+                "{}{}/{}/v1/local",
+                state.settings.config.console_origin,
+                consts::RELAY,
+                info.machine
+            );
+            let value =
+                crate::peer::request(&state.settings, token, &url, "GET", &[])
+                    .await?;
+            let local: Document = serde_json::from_value(value)?;
+            if local.owner != user.sub {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            Ok::<_, wasm_direct_core::error::Error>(Controller {
+                info,
+                last_seen: now,
+                snapshot: Snapshot::from_document(&local, now),
+                ..Controller::default()
+            })
+        });
+    }
+    while let Some(controller) = pending.next().await {
+        let controller = controller?;
+        document
+            .controllers
+            .insert(controller.info.id.clone(), controller);
+    }
+    Ok(serde_json::to_value(document)?)
 }
 
 async fn answer<T: Send + Unpin>(reply: TypedTx<T>, value: T) {
@@ -209,7 +281,11 @@ pub(super) async fn run(
                 Command::Read(user, token, reply) => {
                     let entry = entries.entry(user.sub.clone()).or_default();
                     answer(reply, entry.document.clone()).await;
-                    if entry.work.is_none() && closing.is_none() {
+                    // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+                    if !token.is_empty()
+                        && entry.work.is_none()
+                        && closing.is_none()
+                    {
                         let resident = state.clone();
                         let published = commands.tx.detach();
                         let subject = user.sub.clone();

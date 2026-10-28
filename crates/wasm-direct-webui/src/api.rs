@@ -163,7 +163,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         let template =
             super::assets::text(config, &config.assets.document).await?;
         let mut page = None;
-        if page_route {
+        if page_route && !cfg!(feature = "accounts") {
             if let Ok(Some(token)) = page_token(config, &handle).await {
                 if let Ok(user) = auth::authenticate(config, &token).await {
                     // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며,
@@ -228,7 +228,10 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며"
         let releases = config.release_manifest.split('/').take(3)
             .collect::<Vec<_>>().join("/");
-        response.append_header("Content-Security-Policy", &format!("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' {controllers} {releases}; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+        // 교시: "extension 형태의 콘솔 제어는 console.mobilex.kr 화면을
+        // webview 형태로 띄우는 것을 기본으로 하고"
+        let editors = super::consts::EDITOR_ANCESTORS;
+        response.append_header("Content-Security-Policy", &format!("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' {controllers} {releases}; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors {editors}; base-uri 'none'; form-action 'self'"));
         return response.body(bytes).await;
     }
     // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이
@@ -244,7 +247,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         if handle.get_header_first("Origin").is_some_and(|origin| origin != config.console_origin) {
             bail!(PermissionDenied, "request origin differs from the configured console");
         }
-        if method == "GET" && path == "/api/auth/session" && config.auth_proxy_login.is_some() {
+        if method == "GET" && path == "/api/auth/session" && config.auth_proxy_login.is_some() && !cfg!(feature = "accounts") {
             let token = handle.get_header_first("X-Auth-Request-Access-Token").ok_or(ErrorKind::PermissionDenied)?;
             auth::authenticate(config,token).await?;
             // Only the authenticated exact-path ingress supplies this header.
@@ -252,6 +255,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
             let identity = handle.get_header_first("Authorization").and_then(|value| value.strip_prefix("Bearer "));
             return Ok(serde_json::to_vec(&json!({"access_token":token,"id_token":identity}))?);
         }
+        #[cfg(not(feature = "accounts"))]
         let bearer = handle.get_header_first("Authorization").unwrap_or_default().to_string();
         let limit = if path.starts_with("/api/agents/") {32 << 20} else {8 << 20};
         if handle.get_header_first("Content-Length").and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n > limit) {
@@ -259,15 +263,45 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         }
         let body = handle.body().await?;
         if body.len() as u64 > limit { bail!(InvalidInput, "request exceeds 8 MiB"); }
-        if method == "POST" && path.starts_with("/api/agents/") {
-            return Ok(serde_json::to_vec(&super::controllers::agent(config, &path, &bearer, &body).await?)?);
+        #[cfg(feature = "accounts")]
+        {
+            if let Some(answer) =
+                super::accounts::dispatch(config, &path, &method, &body)
+                    .await?
+            {
+                return Ok(answer);
+            }
+            // 교시: "콘솔은 stateless frontend 일 뿐이다."
+            if method == "GET" && path == "/api/drivers" {
+                return Ok(serde_json::to_vec(&config.drivers)?);
+            }
+            Err(ErrorKind::NotFound.into())
         }
-        if method == "GET" && path.starts_with("/api/controllers/") && path.ends_with("/result") {
-            let user = auth::authenticate(config, auth::bearer(Some(&bearer))?).await?;
-            return super::controllers::completion(config, &user, &path).await;
+        #[cfg(not(feature = "accounts"))]
+        {
+            if method == "POST" && path.starts_with("/api/agents/") {
+                return Ok(serde_json::to_vec(
+                    &super::controllers::agent(config, &path, &bearer, &body)
+                        .await?,
+                )?);
+            }
+            if method == "GET"
+                && path.starts_with("/api/controllers/")
+                && path.ends_with("/result")
+            {
+                let user =
+                    auth::authenticate(config, auth::bearer(Some(&bearer))?)
+                        .await?;
+                return super::controllers::completion(config, &user, &path)
+                    .await;
+            }
+            if method == "POST" && path == "/api/auth/token" {
+                return Ok(serde_json::to_vec(&token(config, &body).await?)?);
+            }
+            dispatch(
+                config, &path, &method, auth::bearer(Some(&bearer))?, &body,
+            ).await
         }
-        if method == "POST" && path == "/api/auth/token" { return Ok(serde_json::to_vec(&token(config, &body).await?)?); }
-        dispatch(config, &path, &method, auth::bearer(Some(&bearer))?, &body).await
     }.await;
     let (status, value) = match answer {
         Ok(value) => (200, value),
@@ -300,10 +334,17 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
 }
 
 fn public_config(config: &Config) -> Value {
-    json!({"issuer":config.issuer,"clientId":config.client_id,"controllerUrl":config.controller_url,
+    let result = json!({"issuer":config.issuer,"clientId":config.client_id,"controllerUrl":config.controller_url,
         "controllerOrigins":controller_origins(config),
         "subsystems":config.controller_installation.as_ref().map(|installation| &installation.subsystems),
-        "dashboardTemplates":config.assets.dashboard_templates,"vpn":config.vpn,"downloads":config.downloads,"releaseManifest":config.release_manifest,"authProxyLogin":config.auth_proxy_login,"authProxyLogout":config.auth_proxy_logout})
+        "dashboardTemplates":config.assets.dashboard_templates,"vpn":config.vpn,"downloads":config.downloads,"releaseManifest":config.release_manifest,"authProxyLogin":config.auth_proxy_login,"authProxyLogout":config.auth_proxy_logout});
+    #[cfg(feature = "accounts")]
+    let result = {
+        let mut result = result;
+        super::accounts::public(config, &mut result);
+        result
+    };
+    result
 }
 
 // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."

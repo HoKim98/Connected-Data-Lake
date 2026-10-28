@@ -73,12 +73,22 @@ impl Sessions {
             .await
     }
 
-    pub async fn local_stream(
+    pub(crate) async fn local_stream(
         &self,
         id: &str,
         handle: wasm_direct_http::HttpHandle,
+        #[cfg(feature = "accounts")] authentication: Option<
+            crate::accounts::Authentication,
+        >,
     ) -> Result<wasm_direct_http::HttpResponse> {
-        self.local.stream(id, handle).await
+        self.local
+            .stream(
+                id,
+                handle,
+                #[cfg(feature = "accounts")]
+                authentication,
+            )
+            .await
     }
 
     pub(crate) async fn is_empty(&self) -> Result<bool> {

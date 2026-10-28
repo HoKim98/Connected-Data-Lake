@@ -74,8 +74,8 @@ const _: () = {
 /// pointer spilled at `r10 - 128` sets the frame at 128 bytes, then loads
 /// of 1, 2, 4 and 8 unwritten bytes at `r10 - 8`, `- 11`, `- 13`, `- 15`,
 /// `- 16`, `- 32` and `- 64`, and an 8-byte load over a 4-byte spill at
-/// `r10 - 72`. `SEC("socket")`, no verdict annotation: the kernel loads the
-/// program for the privileged loader the file runs under.
+/// `r10 - 72`. `SEC("socket")` under the success the loader takes by default:
+/// the kernel loads the program for the privileged loader the file runs under.
 const _: () = {
     #[inline(never)]
     fn read_uninit_stack_fixed_off(context: *const u8) -> u64 {
@@ -103,8 +103,8 @@ const _: () = {
 /// `progs/uninit_stack.c:35`, `read_uninit_stack_var_off`: a random `r0`
 /// spilled at `r10 - 64`, negated and bounded to `[-31, -1]` by two signed
 /// comparisons, moves `r10` for a 1-byte load of unwritten frame bytes.
-/// `SEC("socket")`, no verdict annotation: the kernel loads the program for
-/// the privileged loader.
+/// `SEC("socket")` under the success the loader takes by default: the kernel
+/// loads the program for the privileged loader.
 const _: () = {
     #[inline(never)]
     fn read_uninit_stack_var_off(random: u32) -> u64 {

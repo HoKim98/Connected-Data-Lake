@@ -1,5 +1,5 @@
 {
-  "_instruction": "교시: Windows 설치의 경우, Winget 으로 패키징하라.",
+  "_instruction": "교시: Windows 설치의 경우, Winget 으로 패키징하라. 교시: 설치 패키지는 나도 친히 설치할 것이다. 다른 노드에 설치할 수도 있고, 로컬에 재설치할 수 있다.",
   "Information": {
     "SourceIdentifier": "fd04b86b-8c25-52b7-83e4-213e8bdda03f",
     "ServerSupportedVersions": ["1.10.0"]
@@ -24,6 +24,11 @@
         "Scope": "user",
         "MinimumOSVersion": "10.0.22000.0",
         "PackageFamilyName": @FAMILY@,
+        "AppsAndFeaturesEntries": [{
+          "DisplayName": "Data Pond",
+          "Publisher": @PUBLISHER@,
+          "InstallerType": "msix"
+        }],
         "ElevationRequirement": "elevationRequired",
         "InstallModes": ["silent"],
         "InstallerSwitches": {

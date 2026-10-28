@@ -20,6 +20,7 @@ workspace = true
 
 [features]
 default = []
+accounts = ["wasm-direct-console/oidc"]
 server = [
     "dep:clap",
     "dep:hmac",

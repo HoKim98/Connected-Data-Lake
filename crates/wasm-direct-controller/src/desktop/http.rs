@@ -223,11 +223,14 @@ impl Sessions {
 
     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와
     // HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
-    pub async fn stream(
+    pub(crate) async fn stream(
         &self,
         settings: &crate::Settings,
         id: &str,
         handle: HttpHandle,
+        #[cfg(feature = "accounts")] authentication: Option<
+            crate::accounts::Authentication,
+        >,
     ) -> Result<HttpResponse> {
         let fd = handle.as_raw_fd();
         let access = self
@@ -240,7 +243,16 @@ impl Sessions {
                 return Err(error);
             }
         };
-        let result = self.exchange(settings, id, fd, access).await;
+        let result = self
+            .exchange(
+                settings,
+                id,
+                fd,
+                access,
+                #[cfg(feature = "accounts")]
+                authentication.as_ref(),
+            )
+            .await;
         let ended = self.end(id, Some(fd)).await;
         if let Err(error) = result {
             crate::relay::trace(format_args!("desktop HTTP stream: {error}"));
@@ -256,6 +268,9 @@ impl Sessions {
         id: &str,
         fd: RawFd,
         access: Access,
+        #[cfg(feature = "accounts")] authentication: Option<
+            &crate::accounts::Authentication,
+        >,
     ) -> Result<()> {
         let mut connection = Client::accepted(fd);
         let (mut receiver, sender) = connection.split();
@@ -272,11 +287,16 @@ impl Sessions {
         }
         let viewer = value["role"] == "viewer";
         if viewer && value["secret"].is_null() {
-            let user = auth::authenticate(
-                &settings.config,
-                value["token"].as_str().ok_or(ErrorKind::PermissionDenied)?,
-            )
-            .await?;
+            let token = value["token"].as_str().unwrap_or_default();
+            // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며"
+            #[cfg(feature = "accounts")]
+            let user = if let Some(authentication) = authentication {
+                authentication.authenticate(token).await?
+            } else {
+                auth::authenticate(&settings.config, token).await?
+            };
+            #[cfg(not(feature = "accounts"))]
+            let user = auth::authenticate(&settings.config, token).await?;
             if user.sub != access.owner {
                 bail!(PermissionDenied, "desktop owner mismatch")
             }

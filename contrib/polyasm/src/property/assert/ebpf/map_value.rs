@@ -3,7 +3,7 @@
 //! the kernel bounds inside `value_size`, the read-only and write-only
 //! maps, the pointer arithmetic it admits on a value pointer, the global
 //! variables a program addresses as map values, and the array lookups it
-//! holds non-null without a check.
+//! holds non-null before any check.
 //!
 //! The family gathers, below `tools/testing/selftests/bpf`:
 //!
@@ -13,10 +13,10 @@
 //!   `an_array_with_a_register_2`, `an_array_with_a_variable_2`,
 //!   `array_with_no_floor_check`, `with_a_invalid_max_check_1`,
 //!   `with_a_invalid_max_check_2`, `a_read_only_array_1_1`,
-//!   `a_read_only_array_2_1`, `a_read_only_array_1_2`,
-//!   `a_read_only_array_2_2`, `a_write_only_array_1_1`,
-//!   `a_write_only_array_2_1`, `a_write_only_array_1_2`,
-//!   `a_write_only_array_2_2`, `an_array_with_a_constant_no_nullness`,
+//!   `a_read_only_array_2_1`, `a_read_only_array_1_2`, `a_read_only_array_2_2`,
+//!   `a_write_only_array_1_1`, `a_write_only_array_2_1`,
+//!   `a_write_only_array_1_2`, `a_write_only_array_2_2`,
+//!   `an_array_with_a_constant_no_nullness`,
 //!   `multiple_array_with_a_constant_no_nullness`,
 //!   `an_array_with_a_32bit_constant_0_no_nullness`,
 //!   `a_pcpu_array_with_a_constant_no_nullness`,
@@ -63,15 +63,18 @@
 //!   `access_memory_with_incorrect_alignment_1`,
 //!   `access_memory_with_incorrect_alignment_2`.
 //! - `progs/verifier_map_lookup_refine.c`: `mapofmaps_value_as_kfunc_mem_buf`,
-//!   `mapofmaps_value_as_helper_mem_buf`, `mapofmaps_value_as_helper_fixed_mem`.
+//!   `mapofmaps_value_as_helper_mem_buf`,
+//!   `mapofmaps_value_as_helper_fixed_mem`.
 //! - `progs/verifier_const.c`: `tcx1` to `tcx7`, `bprm`.
 //! - `progs/test_global_percpu_data.c`: the auxiliary programs
 //!   `update_percpu_data` and `dump_percpu_data`; `verifier_strncmp`,
 //!   `verifier_snprintf`.
 //! - `verifier/direct_value_access.c`: "direct map access, write test 1" to
-//!   "write test 20", "direct map access, invalid insn test 1" to "invalid
-//!   insn test 9".
+//!   "write test 20", "direct map access, invalid insn test 1" to "invalid insn
+//!   test 9".
 //! - `verifier/scale.c`: "scale: scale test 1", "scale: scale test 2".
+//! - `prog_tests/global_data_init.c`: `global_percpu_data/rdonly_direct_read`,
+//!   `global_percpu_data/rdonly_direct_write`.
 
 use core::{
     mem::MaybeUninit,
@@ -81,7 +84,7 @@ use core::{
 use super::*;
 
 /// `progs/verifier_array_access.c:52` to `:132`, the valid accesses into the
-/// 48-byte value of the hash map (`struct test_val`: `index` and 11 `int`
+/// 48-byte value of `map_hash_48b` (`struct test_val`: `index` and 11 `int`
 /// of `foo`) "with a constant", "with a register", "with a variable" and
 /// "with a signed variable": an 8-byte store of `offsetof(struct test_val,
 /// foo)` (4) at offset 0, at `4 << 2`, at `index << 2` past `index < 11`,
@@ -271,7 +274,7 @@ const _: () = {
 
 /// `progs/verifier_array_access.c:312`, `with_a_invalid_max_check_2`
 /// ("invalid map access into an array with a invalid max check"): two
-/// lookups of the 48-byte hash map, and `r0 += r8` adds the first value
+/// lookups of the 48-byte `map_hash_48b`, and `r0 += r8` adds the first value
 /// pointer to the second before a 4-byte load at `foo`. `__failure
 /// __msg("R0 pointer += pointer") __failure_unpriv`: the kernel ends the
 /// load for both loaders.
@@ -384,7 +387,9 @@ const _: () = {
 /// ends the load of the two reads.
 const _: () = {
     #[inline(never)]
-    fn a_write_only_array_1_1(value: Option<&mut MaybeUninit<[u8; 48]>>) -> u64 {
+    fn a_write_only_array_1_1(
+        value: Option<&mut MaybeUninit<[u8; 48]>>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let r0 = value.as_mut_ptr().cast::<u8>();
@@ -413,7 +418,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn a_write_only_array_1_2(value: Option<&mut MaybeUninit<[u8; 48]>>) -> u64 {
+    fn a_write_only_array_1_2(
+        value: Option<&mut MaybeUninit<[u8; 48]>>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -423,7 +430,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn a_write_only_array_2_2(value: Option<&mut MaybeUninit<[u8; 48]>>) -> u64 {
+    fn a_write_only_array_2_2(
+        value: Option<&mut MaybeUninit<[u8; 48]>>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -448,7 +457,7 @@ const _: () = {
 };
 
 /// `progs/verifier_array_access.c:542` to `:611`, the array lookups at a
-/// constant key without a null check ("valid map access into an array
+/// constant key before any null check ("valid map access into an array
 /// using constant without nullness", "valid multiple map access ...",
 /// "... natural aligned 32-bit constant 0 ...", "... into a pcpu array
 /// ..."): the key 1 (or 1 and 0) of the 2-entry array or per-CPU array
@@ -477,7 +486,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn an_array_with_a_32bit_constant_0_no_nullness(map_array: *const u8) -> u64 {
+    fn an_array_with_a_32bit_constant_0_no_nullness(
+        map_array: *const u8,
+    ) -> u64 {
         let key: u32 = 0;
         let val = bpf_map_lookup_elem(map_array, (&raw const key).cast());
         store32(val, 0, 4);
@@ -485,7 +496,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn a_pcpu_array_with_a_constant_no_nullness(map_array_pcpu: *const u8) -> u64 {
+    fn a_pcpu_array_with_a_constant_no_nullness(
+        map_array_pcpu: *const u8,
+    ) -> u64 {
         let key: u32 = 1;
         let val = bpf_map_lookup_elem(map_array_pcpu, (&raw const key).cast());
         store32(val, 0, 4);
@@ -509,7 +522,7 @@ const _: () = {
 /// using non-stack key"): the key 3 past the 2 entries, a key whose low
 /// byte alone the program writes over data, an 8-byte key of 1, a random
 /// key, a key at `r10 + 4096`, and a key in the global `global_key`; each
-/// program accesses the answer without a null check. `__failure __msg("R0
+/// program accesses the answer before any null check. `__failure __msg("R0
 /// invalid mem access 'map_value_or_null'")`, and `__msg("invalid read from
 /// stack R2 off=4096 size=4")` for the fifth: the kernel ends each load.
 const _: () = {
@@ -565,7 +578,8 @@ const _: () = {
     #[inline(never)]
     fn non_stack_key_lookup(map_array: *const u8, global_key: &mut u32) -> u64 {
         *global_key = 1;
-        let val = bpf_map_lookup_elem(map_array, (&raw const *global_key).cast());
+        let val =
+            bpf_map_lookup_elem(map_array, (&raw const *global_key).cast());
         store32(val, 0, 4);
         load32(val, 0)
     }
@@ -583,7 +597,7 @@ const _: () = {
 
 /// `progs/verifier_array_access.c:716`, `doesnt_reject_irrelevant_maps`
 /// ("doesn't reject UINT64_MAX as s64 for irrelevant maps"): the 8-byte key
-/// `0xFFFFFFFFFFFFFFFF` of the hash map, then `index` past the null check
+/// `0xFFFFFFFFFFFFFFFF` of `map_hash_48b`, then `index` past the null check
 /// or 42. `__success __retval(42)`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
@@ -678,7 +692,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn is_preserved_across_register_spilling(value: Option<&mut [u8; 48]>) -> u64 {
+    fn is_preserved_across_register_spilling(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -713,7 +729,8 @@ const _: () = {
     #[inline(never)]
     fn share_map_lookup_elem_result(value: Option<&mut [u8; 8]>) -> u64 {
         let _key: u64 = 10;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let r4 = r0;
         if !r0.is_null() {
             store64(r4, 0, 0);
@@ -724,7 +741,8 @@ const _: () = {
     #[inline(never)]
     fn map_value_or_null_1(value: Option<&mut [u8; 8]>) -> u64 {
         let _key: u64 = 10;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let mut r4 = r0;
         r4 = r4.wrapping_offset(-2);
         r4 = r4.wrapping_add(2);
@@ -737,7 +755,8 @@ const _: () = {
     #[inline(never)]
     fn map_value_or_null_2(value: Option<&mut [u8; 8]>) -> u64 {
         let _key: u64 = 10;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let r4: *mut u8 = core::ptr::with_exposed_provenance_mut(offset(
             address(r0) & i64::from(-1_i32).cast_unsigned(),
         ));
@@ -750,7 +769,8 @@ const _: () = {
     #[inline(never)]
     fn map_value_or_null_3(value: Option<&mut [u8; 8]>) -> u64 {
         let _key: u64 = 10;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let r4: *mut u8 =
             core::ptr::with_exposed_provenance_mut(offset(address(r0) << 1));
         if !r0.is_null() {
@@ -785,9 +805,11 @@ const _: () = {
         value_2: Option<&mut [u8; 8]>,
     ) -> u64 {
         let _key: u64 = 10;
-        let r0 = value_1.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value_1.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let _r4 = r0;
-        let r0 = value_2.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value_2.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         if !r0.is_null() {
             return ended();
         }
@@ -800,10 +822,12 @@ const _: () = {
         value_2: Option<&mut [u8; 8]>,
     ) -> u64 {
         let _key: u64 = 10;
-        let mut r0 = value_1.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let mut r0 =
+            value_1.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let r2: u64 = 10;
         if r2 == 0 {
-            r0 = value_2.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+            r0 = value_2
+                .map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         }
         let r4 = r0;
         if !r0.is_null() {
@@ -852,7 +876,8 @@ const _: () = {
     #[inline(never)]
     fn lookup_and_null_branch_prediction(value: Option<&mut [u8; 8]>) -> u64 {
         let _key: u64 = 10;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let r6 = r0;
         if r6.is_null() {
             return address(r0);
@@ -882,8 +907,10 @@ const _: () = {
         time_2: u64,
     ) -> u64 {
         let _key: u64 = 0;
-        let mut r9 = value_1.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
-        let r8 = value_2.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let mut r9 =
+            value_1.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r8 =
+            value_2.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let r7 = time_1;
         let r6 = time_2;
         if r6 <= r7 {
@@ -1345,7 +1372,7 @@ const _: () = {
 /// r0` and `r0 += 16; r0 += 12` (`foo[6]`, "value_ptr += known scalar, 5"
 /// and "6"); `0x12345678` stored at 0 and read back past `r0 += 2; r0 -= 2`
 /// ("value_ptr += N, value_ptr -= N known scalar"); `(word & 31) + r0`
-/// after no move, after `r0 += -1; r0 += 1`, and after `r0 += 19`
+/// unmoved, after `r0 += -1; r0 += 1`, and after `r0 += 19`
 /// ("unknown scalar += value_ptr, 2" to "4"); `r0 += word & 31` ("value_ptr
 /// += unknown scalar, 2"); and the comparison of the second word with `(third
 /// & 1) | 1` before `r0 += r3` ("value_ptr += unknown scalar, 3").
@@ -1709,7 +1736,7 @@ const _: () = {
 /// incorrect alignment" and "sometimes access memory with incorrect
 /// alignment": `r1 = map ll` with file descriptor 0 before
 /// `bpf_map_delete_elem`; an 8-byte store through the answer of
-/// `bpf_map_lookup_elem` on the 8-byte hash map before its null check; an
+/// `bpf_map_lookup_elem` on the 8-byte `map_hash_8b` before its null check; an
 /// 8-byte store at offset 4 of the value under `BPF_F_STRICT_ALIGNMENT`;
 /// and a store through `r0` on the side of the null check where `r0` holds
 /// null. `__failure` with `__msg("fd 0 is not pointing to valid bpf_map")`,
@@ -1729,7 +1756,8 @@ const _: () = {
     #[inline(never)]
     fn check_return_value_before_access(value: Option<&mut [u8; 8]>) -> u64 {
         let _key: u64 = 0;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         let r1: u64 = 0;
         store64(r0, 0, r1);
         address(r0)
@@ -1752,7 +1780,8 @@ const _: () = {
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
         let _key: u64 = 0;
-        let r0 = value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
         if !r0.is_null() {
             let r1: u64 = 0;
             store64(r0, 0, r1);
@@ -1782,7 +1811,10 @@ const _: () = {
 /// __msg("type=map_ptr_or_null expected=fp")`: the kernel ends each load.
 const _: () = {
     #[inline(never)]
-    fn mapofmaps_value_as_kfunc_mem_buf(skb: *const u8, outer_map: *const u8) -> u64 {
+    fn mapofmaps_value_as_kfunc_mem_buf(
+        skb: *const u8,
+        outer_map: *const u8,
+    ) -> u64 {
         let mut dptr = MaybeUninit::<[u8; 16]>::uninit();
         let dptr = dptr.as_mut_ptr().cast::<u8>();
         let key: u32 = 0;
@@ -2152,13 +2184,12 @@ const _: () = {
         *run_iter = true;
         let mut i: i32 = 0;
         while i.cast_unsigned() < *num_cpus {
-            let word = load32(
-                pptr,
-                isize::try_from(*num_off).unwrap_or(isize::MIN),
-            );
+            let word =
+                load32(pptr, isize::try_from(*num_off).unwrap_or(isize::MIN));
             *sum = sum.wrapping_add(low32(word));
-            pptr = pptr
-                .wrapping_offset(isize::try_from(*elem_sz).unwrap_or(isize::MIN));
+            pptr = pptr.wrapping_offset(
+                isize::try_from(*elem_sz).unwrap_or(isize::MIN),
+            );
             i = i.wrapping_add(1);
         }
         0
@@ -2185,7 +2216,8 @@ const _: () = {
     fn verifier_snprintf(fmt: &[u8; 8], data: &i32) -> u64 {
         let args = [i64::from(*data).cast_unsigned()];
         let mut buf = [0_u8; 128];
-        let len = bpf_snprintf(buf.as_mut_ptr(), 128, fmt.as_ptr(), args.as_ptr(), 8);
+        let len =
+            bpf_snprintf(buf.as_mut_ptr(), 128, fmt.as_ptr(), args.as_ptr(), 8);
         if len > 0 {
             let printk = *b"snprintf: %s\n\0";
             bpf_trace_printk(printk.as_ptr(), 14);
@@ -2205,7 +2237,6 @@ const _: () = {
 /// = 42` until the program reaches `1000000 - 4 * 8192` instructions (934463
 /// and 934449 copies), then `exit`. `.prog_type = BPF_PROG_TYPE_SCHED_CLS`,
 /// `.result = ACCEPT`, `.retval = 42`: the kernel loads both programs.
-#[cfg(any())]
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro jumps($r0:ident, $r10:ident, $r6:ident; $($off:literal),+ $(,)?) {
@@ -2288,4 +2319,33 @@ const _: () = {
     }
 
     holds!(scale_scale_test_1, scale_scale_test_2 => [LinuxSafe, XDP]);
+};
+
+/// `prog_tests/global_data_init.c:267` and `:294`,
+/// `global_percpu_data/rdonly_direct_read` and
+/// `global_percpu_data/rdonly_direct_write`: a `socket_filter` program loads
+/// the value address (`BPF_LD_MAP_VALUE`) of a frozen
+/// `BPF_MAP_TYPE_PERCPU_ARRAY` of one 8-byte value the program may only read
+/// (`BPF_F_RDONLY_PROG`) and reads its 8 bytes; the second program then
+/// stores 0 into them (`BPF_ST_MEM(BPF_DW, BPF_REG_1, 0, 0)`).
+/// `ASSERT_GE(prog_fd, 0)` and `ASSERT_LT(prog_fd, 0)` with the log line
+/// "write into map forbidden": the kernel loads the read and ends the load of
+/// the write.
+const _: () = {
+    #[inline(never)]
+    fn global_percpu_data_rdonly_direct_read(value: &[u8; 8]) -> u64 {
+        let r1 = value.as_ptr();
+        load64(r1, 0)
+    }
+
+    #[inline(never)]
+    fn global_percpu_data_rdonly_direct_write(value: &[u8; 8]) -> u64 {
+        let r1 = value.as_ptr().cast_mut();
+        let r0 = load64(r1, 0);
+        store64(r1, 0, 0);
+        r0
+    }
+
+    holds!(global_percpu_data_rdonly_direct_read => [LinuxSafe, XDP]);
+    breaks!(global_percpu_data_rdonly_direct_write => [LinuxSafe, XDP]);
 };

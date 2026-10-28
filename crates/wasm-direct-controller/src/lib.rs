@@ -8,6 +8,9 @@ compile_error!("wasm-direct-controller is a host service");
 
 #[cfg(feature = "desktop")]
 pub mod clipboard;
+// 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
+#[cfg(feature = "accounts")]
+mod accounts;
 pub mod configuration;
 pub mod consts;
 pub mod daemon;

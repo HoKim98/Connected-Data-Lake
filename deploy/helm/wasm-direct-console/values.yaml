@@ -1,5 +1,38 @@
 # Supply deployment addresses and release URLs with a private --values file.
 replicaCount: 1
+# 교시: "익명링크 서비스는 독립적인 Deployment 로 동작해야 하고"
+# 교시: "helm chart 배포 시 기본 배포 (비활성화 가능) 한다. TTL 값 등도 helm values 로 수정할 수 있게 한다."
+anonymousLinks:
+  enabled: true
+  name: wasm-direct-kv
+  host: go.mobilex.kr
+  consoleOrigin: https://console.mobilex.kr
+  shards: 2
+  members: 3
+  ttlSeconds: 900
+  maximumTtlSeconds: 86400
+  capacity: 16384
+  memoryBytes: 4194304
+  heartbeatMilliseconds: 100
+  electionMilliseconds: 1200
+  requestMilliseconds: 6000
+  image: harbor.mobilex.kr/library/wasm-direct-kv:anonymous-links-1
+  guestImage: harbor.mobilex.kr/library/wasm-direct-kv-guest:anonymous-links-1
+  imagePullPolicy: IfNotPresent
+  workers: 4
+  gatewayClassName: cilium
+  ingress:
+    enabled: true
+    className: mobilex.kr
+    clusterIssuer: mobilex.kr
+    tlsSecretName: wasm-direct-go-tls
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
 # 교시: "물론 콘솔과 릴레이는 서로 다른 Deployment 로, Ingress 에서 만난다."
 relay:
   enabled: false

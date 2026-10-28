@@ -4,6 +4,7 @@
 use core::{
     alloc::Layout,
     ffi::c_void,
+    marker::PhantomData,
     mem,
     ptr::{self, NonNull},
 };
@@ -398,16 +399,19 @@ unsafe extern "C" fn unregister(data: *mut c_void, _: *mut bindings::bpf_link) {
         let _ = slot.cmpxchg(data.expose_provenance(), 0, Full);
     }
     // SAFETY: This callback runs in process context outside an RCU read-side
-    // critical section. The grace period completes all invocations of data.
+    // critical section. The grace period drains channel acquisitions; retained
+    // commands own a separate map reference through their final output store.
     unsafe { bindings::synchronize_rcu() };
 }
 
-struct Invocation {
+struct Invocation<'a> {
     step: Step,
+    operations: NonNull<sigbpf_ops>,
     _guard: rcu::Guard,
+    _retained: PhantomData<&'a RetainedInvocation>,
 }
 
-impl Invocation {
+impl Invocation<'_> {
     fn new(channel: u32, member: u32) -> Result<Self> {
         let offset = match member {
             0 => 0,
@@ -434,7 +438,22 @@ impl Invocation {
         .ok_or(ENODEV)?;
         Ok(Self {
             step,
+            operations: NonNull::new(operations).ok_or(ENODEV)?,
             _guard: guard,
+            _retained: PhantomData,
+        })
+    }
+
+    fn retain(self) -> Result<RetainedInvocation> {
+        // SAFETY: The RCU guard protects the registered struct_ops data while
+        // get acquires its map reference. That reference owns the immutable
+        // members, trampolines and programs across a command's scheduling gaps.
+        if !unsafe { bindings::bpf_struct_ops_get(self.operations.as_ptr().cast()) } {
+            return Err(ENODEV);
+        }
+        Ok(RetainedInvocation {
+            operations: self.operations,
+            step: self.step,
         })
     }
 
@@ -450,6 +469,30 @@ impl Invocation {
                 arguments[4],
             )
         }
+    }
+}
+
+struct RetainedInvocation {
+    operations: NonNull<sigbpf_ops>,
+    step: Step,
+}
+
+impl RetainedInvocation {
+    fn scope(&self) -> Invocation<'_> {
+        Invocation {
+            step: self.step,
+            operations: self.operations,
+            _guard: rcu::read_lock(),
+            _retained: PhantomData,
+        }
+    }
+}
+
+impl Drop for RetainedInvocation {
+    fn drop(&mut self) {
+        // SAFETY: retain acquired exactly one map reference. Every scoped
+        // invocation borrows this owner and finishes before its release.
+        unsafe { bindings::bpf_struct_ops_put(self.operations.as_ptr().cast()) };
     }
 }
 

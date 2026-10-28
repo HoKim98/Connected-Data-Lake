@@ -38,6 +38,10 @@ pub(crate) struct Account {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Resident {
+    // 교시: "등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
+    #[cfg(feature = "accounts")]
+    #[serde(skip_serializing_if = "accounts_empty")]
+    pub federation: wasm_direct_console::oidc::Accounts,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::relay::Identity>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +63,11 @@ struct Document {
 
 fn disabled(value: &bool) -> bool {
     !value
+}
+
+#[cfg(feature = "accounts")]
+fn accounts_empty(value: &wasm_direct_console::oidc::Accounts) -> bool {
+    value.providers.is_empty() && value.links.is_empty()
 }
 
 pub async fn load(path: &Path) -> Result<Loaded> {
@@ -192,30 +201,26 @@ pub(crate) async fn change<T>(
     Ok(result)
 }
 
+// 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가
+// 즉각 가능하게 한다." The console registers 64-digit controller channel
+// ids; the machine UUID travels in the controller information.
 pub(crate) async fn identity(path: &Path) -> Result<crate::relay::Identity> {
-    if let Some(identity) = state(path).await?.identity {
+    if let Some(identity) = state(path).await?.identity
+        && wasm_direct_console::control::valid_id(&identity.id)
+    {
         return Ok(identity);
     }
-    let mut random = [0u8; 48];
+    let mut random = [0u8; 64];
     builtins::clock::fill_random(&mut random).await?;
-    let machine = crate::platform::machine_id().await;
-    let id = match wasm_direct_console::identity::native(&machine) {
-        Some(id) => id,
-        None => {
-            random[6] = (random[6] & 0x0f) | 0x40;
-            random[8] = (random[8] & 0x3f) | 0x80;
-            wasm_direct_console::identity::native(&wasm_direct_fs::hex(
-                &random[..16],
-            ))
-            .ok_or(ErrorKind::InvalidData)?
-        }
-    };
     let identity = crate::relay::Identity {
-        id,
-        secret: wasm_direct_fs::hex(&random[16..]),
+        id: wasm_direct_fs::hex(&random[..32]),
+        secret: wasm_direct_fs::hex(&random[32..]),
     };
     change(path, move |state| {
-        Ok(state.identity.get_or_insert(identity).clone())
+        let stored = state.identity.take().filter(|stored| {
+            wasm_direct_console::control::valid_id(&stored.id)
+        });
+        Ok(state.identity.insert(stored.unwrap_or(identity)).clone())
     })
     .await
 }

@@ -134,10 +134,12 @@ export class Topology {
       this.element("title",{},path).textContent=edge.label;
       this.edges.push({edge,path});
     }
+    // 교시: "영어 사용을 원칙으로 한다."
+    const nodeCount=this.data.vertices.filter(vertex=>vertex.id.startsWith("view:host:")).length;
     for (const vertex of this.data.vertices) {
       const p=positions.get(vertex.id);if(!p)continue;
       const major=vertex.kind==="machine" || vertex.kind==="workspace",color=vertex.color || "amber";
-      const node=this.element("g",{class:`graph-node ${major?"major ":""}${color}`,transform:`translate(${p.x} ${p.y})`,tabindex:0,role:"button","aria-label":`${title(vertex)} · ${stateName(color)}`,"data-node":vertex.id},this.layer);
+      const node=this.element("g",{class:`graph-node ${major?"major ":""}${color}`,transform:`translate(${p.x} ${p.y})`,tabindex:0,role:"button","aria-label":`${title(vertex)}, ${stateName(color)}`,"data-node":vertex.id},this.layer);
       this.element("rect",{class:"graph-node-body",x:-p.width/2,y:-p.height/2,width:p.width,height:p.height,rx:major?12:9},node);
       if(!this.compact)this.element("rect",{class:"graph-node-symbol",x:-p.width/2+12,y:-16,width:32,height:32,rx:8},node);
       const glyph=this.element("svg",{x:-p.width/2+(this.compact?8:19),y:this.compact?-6:-9,width:this.compact?12:18,height:this.compact?12:18,class:"icon","aria-hidden":true},node);
@@ -147,9 +149,9 @@ export class Topology {
       const available=p.width-(this.compact?48:108),content=title(vertex);
       label.textContent=content;
       this.labels.push({label,available,content});
-      const caption=vertex.members?`${vertex.members.length}`:vertex.kind==="workspace"?`${this.data.vertices.filter(node=>node.id.startsWith("view:host:")).length} nodes`:vertex.kind==="machine"?`${platformName(vertex.platform)} · ${p.count ?? 0}`:names[vertex.kind] || categories[vertex.kind] || "Linked resource";
+      const caption=vertex.members?`${vertex.members.length}`:vertex.kind==="workspace"?`${nodeCount} node${nodeCount===1?"":"s"}`:vertex.kind==="machine"?`${platformName(vertex.platform)}, ${p.count ?? 0}`:names[vertex.kind] || categories[vertex.kind] || "Linked resource";
       this.element("text",{class:"graph-caption",x:0,y:major?16:14,"text-anchor":"middle"},node).textContent=caption;
-      this.element("title",{},node).textContent=`${content} · ${caption} · ${stateName(color)}`;
+      this.element("title",{},node).textContent=`${content}, ${caption}, ${stateName(color)}`;
       const select=()=>{this.highlight(vertex.id);this.open(vertex);};
       node.addEventListener("click",select);
       node.addEventListener("keydown",event=>{

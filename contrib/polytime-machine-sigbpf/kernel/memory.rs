@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Synchronous signal rows over writable, short-term pinned user pages.
 
-use crate::types::{memory_span, MemoryRequest};
+use crate::types::{MemoryRequest, RowCursor};
 use core::{alloc::Layout, ffi::c_void, ptr::NonNull};
 use kernel::{
     alloc::{
@@ -157,25 +157,22 @@ struct LocalRows {
 }
 
 impl LocalRows {
-    fn arguments(&self, row: usize) -> [u64; 5] {
-        assert!(row < self.count);
-        core::array::from_fn(|index| {
-            // SAFETY: The scoped mapping holds all six aligned words. Each
-            // atomic load independently observes a concurrently writable word.
-            u64::from_le(
-                unsafe {
-                    Atomic::from_ptr(self.words.add(row * self.stride + index))
-                }
+    fn read(&self, offset: usize) -> u64 {
+        assert!(offset & 7 == 0);
+        assert!(offset / 8 <= (self.count - 1) * self.stride + 5);
+        // SAFETY: The scoped mapping retains this aligned word. Each load
+        // observes one scalar while the command owner retains the inputs.
+        u64::from_le(
+            unsafe { Atomic::from_ptr(self.words.add(offset / 8)) }
                 .load(Relaxed),
-            )
-        })
+        )
     }
 
-    fn write(&self, row: usize, output: u64) {
-        assert!(row < self.count);
-        // SAFETY: Word five lies within the writable pinned page. Atomic
-        // storage preserves the scalar semantics of the split-page path.
-        unsafe { Atomic::from_ptr(self.words.add(row * self.stride + 5)) }
+    fn write(&self, offset: usize, output: u64) {
+        assert!(offset & 7 == 0);
+        assert!(offset / 8 <= (self.count - 1) * self.stride + 5);
+        // SAFETY: The cursor selects the sixth word of a retained row.
+        unsafe { Atomic::from_ptr(self.words.add(offset / 8)) }
             .store(output.to_le(), Relaxed);
     }
 }
@@ -190,7 +187,7 @@ impl Drop for LocalRows {
 pub(crate) fn execute(request: &mut MemoryRequest) -> Result {
     request.completed = 0;
     request.output = 0;
-    let length = memory_span(request.count, request.stride).ok_or(EINVAL)?;
+    let mut cursor = RowCursor::new(request.count, request.stride).ok_or(EINVAL)?;
     let address = usize::try_from(request.address).map_err(|_| EINVAL)?;
     if address == 0
         || address & 7 != 0
@@ -200,49 +197,49 @@ pub(crate) fn execute(request: &mut MemoryRequest) -> Result {
     {
         return Err(EINVAL);
     }
-    let mut pages = Pages::pin(address, length)?;
-    let mut row = 0;
-    while row < request.count {
-        let end = row + (request.count - row).min(64);
+    let mut pages = Pages::pin(address, cursor.length())?;
+    let operation = super::Invocation::new(request.channel, request.member)?.retain()?;
+    while cursor.pending() {
+        let end = cursor.completed() + (cursor.count() - cursor.completed()).min(64);
         {
-            let invocation =
-                super::Invocation::new(request.channel, request.member)?;
-            while row < end {
+            let invocation = operation.scope();
+            while cursor.completed() < end {
                 if kernel::current!().signal_pending() {
                     return Err(EINTR);
                 }
-                let offset = row as usize * request.stride as usize;
+                let offset = cursor.offset();
                 if let Some(rows) = pages.rows(
                     offset,
-                    request.stride as usize,
-                    (end - row) as usize,
+                    cursor.stride(),
+                    (end - cursor.completed()) as usize,
                 ) {
-                    for index in 0..rows.count {
+                    for _ in 0..rows.count {
                         if kernel::current!().signal_pending() {
                             return Err(EINTR);
                         }
-                        let output = invocation.call(rows.arguments(index));
-                        rows.write(index, output);
+                        cursor.apply(
+                            |at| rows.read(at - offset),
+                            |at, output| rows.write(at - offset, output),
+                            |arguments| invocation.call(arguments),
+                        );
                         pages.dirty = true;
-                        request.output = output;
-                        request.completed += 1;
-                        row += 1;
+                        request.output = cursor.output();
+                        request.completed = cursor.completed();
                     }
                 } else {
-                    let mut arguments = [0; 5];
-                    for (index, argument) in arguments.iter_mut().enumerate() {
-                        *argument = pages.word(offset + index * 8).read();
-                    }
-                    let output = invocation.call(arguments);
-                    pages.word(offset + 40).write(output);
+                    cursor.apply(
+                        |at| pages.word(at).read(),
+                        |at, output| pages.word(at).write(output),
+                        |arguments| invocation.call(arguments),
+                    );
                     pages.dirty = true;
-                    request.output = output;
-                    request.completed += 1;
-                    row += 1;
+                    request.output = cursor.output();
+                    request.completed = cursor.completed();
                 }
             }
         }
-        // SAFETY: Both local mappings and the bounded RCU owner are released.
+        // SAFETY: Local mappings and the bounded RCU guard are released. The
+        // owned map reference keeps the selected operation live across yield.
         unsafe { bindings::__cond_resched() };
     }
     Ok(())

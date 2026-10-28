@@ -8,6 +8,9 @@ extern crate alloc;
 compile_error!("wasm-direct-webui requires the polyasm32 guest target");
 
 mod api;
+// 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
+#[cfg(feature = "accounts")]
+mod accounts;
 mod assets;
 mod config;
 mod consts;

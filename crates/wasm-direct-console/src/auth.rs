@@ -14,6 +14,7 @@ use wasm_direct_core::{
     result::Result,
 };
 use wasm_direct_tls::Request;
+pub use crate::consts::RELAY_HEADER;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Key {
@@ -63,6 +64,41 @@ pub fn verify(
     keys: &[Key],
     now: i64,
 ) -> Result<User> {
+    let claims = signed_claims(token, keys)?;
+    let sub = claims["sub"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 1024)
+        .ok_or(ErrorKind::PermissionDenied)?;
+    let audience = claims["aud"].as_str() == Some(config.client_id.as_str())
+        || claims["aud"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|v| v.as_str() == Some(config.client_id.as_str()))
+        })
+        || claims["azp"].as_str() == Some(config.client_id.as_str());
+    if claims["iss"].as_str() != Some(&config.issuer)
+        || !audience
+        || claims["exp"].as_i64().is_none_or(|expiry| expiry <= now)
+        || claims["nbf"].as_i64().is_some_and(|start| start > now + 30)
+        || claims["typ"].as_str().is_some_and(|kind| kind != "Bearer")
+    {
+        bail!(
+            PermissionDenied,
+            "access token issuer, client or validity differs"
+        );
+    }
+    let text = |key: &str| claims[key].as_str().unwrap_or_default().to_string();
+    Ok(User {
+        sub: sub.to_string(),
+        username: text("preferred_username"),
+        name: text("name"),
+        email: text("email"),
+    })
+}
+
+// 교시: "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
+// Access tokens and ID tokens share signature processing and retain their
+// distinct issuer, audience, expiry and nonce checks at their call sites.
+pub fn signed_claims(token: &str, keys: &[Key]) -> Result<Value> {
     if token.len() > 16_384 {
         bail!(PermissionDenied, "access token exceeds capacity");
     }
@@ -125,34 +161,7 @@ pub fn verify(
             )
             .map_err(|_| ErrorKind::PermissionDenied)?;
     }
-    let sub = claims["sub"]
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 1024)
-        .ok_or(ErrorKind::PermissionDenied)?;
-    let audience = claims["aud"].as_str() == Some(config.client_id.as_str())
-        || claims["aud"].as_array().is_some_and(|a| {
-            a.iter()
-                .any(|v| v.as_str() == Some(config.client_id.as_str()))
-        })
-        || claims["azp"].as_str() == Some(config.client_id.as_str());
-    if claims["iss"].as_str() != Some(&config.issuer)
-        || !audience
-        || claims["exp"].as_i64().is_none_or(|expiry| expiry <= now)
-        || claims["nbf"].as_i64().is_some_and(|start| start > now + 30)
-        || claims["typ"].as_str().is_some_and(|kind| kind != "Bearer")
-    {
-        bail!(
-            PermissionDenied,
-            "access token issuer, client or validity differs"
-        );
-    }
-    let text = |key: &str| claims[key].as_str().unwrap_or_default().to_string();
-    Ok(User {
-        sub: sub.to_string(),
-        username: text("preferred_username"),
-        name: text("name"),
-        email: text("email"),
-    })
+    Ok(claims)
 }
 
 pub async fn authenticate(config: &Config, token: &str) -> Result<User> {

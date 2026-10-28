@@ -3,6 +3,11 @@ pub(crate) const EVENT_WAIT: u64 = 20;
 pub(crate) const EVENT_BACKLOG: i32 = 128;
 pub(crate) const STREAM_AUTH_MAXIMUM: usize = 4096;
 
+// 교시: "extension 형태의 콘솔 제어는 console.mobilex.kr 화면을
+// webview 형태로 띄우는 것을 기본으로 하고"
+pub(crate) const EDITOR_ANCESTORS: &str =
+    "vscode-webview: vscode-file://vscode-app";
+
 // 교시: "HTTP 307 로 https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob
 // 를 실제로 다운로드하게 하고"
 pub(crate) const DOWNLOAD_PREFIX: &str = "/downloads/";

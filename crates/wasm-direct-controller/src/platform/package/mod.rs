@@ -14,6 +14,7 @@ use alloc::{string::String, vec, vec::Vec};
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
+    futures::TryStreamExt,
     path::PathBuf,
     result::Result,
 };
@@ -104,6 +105,41 @@ impl Package {
             return Err(ErrorKind::NotADirectory.into());
         }
         Ok(())
+    }
+
+    // 교시: "초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할 수
+    // 있어야 하고"
+    // A reset clears the Data Pond JSON configuration and the lifecycle logs
+    // from the package user's application data store while the package stays
+    // registered. Windows Settings counts that store toward the app's data
+    // usage, so clearing it releases that usage.
+    pub async fn reset(&self) -> Result<()> {
+        let config = self.state.join(crate::consts::CONFIG);
+        match builtins::fs::unlink(&config).await {
+            Ok(()) => {}
+            Err(error) if *error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let logs = self.state.join(consts::LOGS);
+        let mut listing = match builtins::fs_stream::listdir(&logs).await {
+            Ok(listing) => listing,
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        while let Some(entry) = listing.try_next().await? {
+            if !entry.is_file() {
+                continue;
+            }
+            let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
+            let name = name.to_str().map_err(|_| ErrorKind::InvalidData)?;
+            builtins::fs::unlink(&logs.join(name)).await?;
+        }
+        match builtins::fs::rmdir(&logs).await {
+            Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     }
 
     pub fn template(&self) -> PathBuf {

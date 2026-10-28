@@ -10,11 +10,10 @@
 //!   `read_beyond_sha_field_rejected`, `ptr_read_ops_field_accepted`,
 //!   `map_ptr_map_ptr_r`, `_0_r_r_map_ptr`.
 //! - `progs/verifier_map_ptr_mixing.c`: the auxiliary tail call targets
-//!   `dummy_prog_42_socket`, `dummy_prog_24_socket`,
-//!   `dummy_prog_loop1_socket`, `dummy_prog_loop2_socket`;
-//!   `pointers_for_lookup_hash_array`, `lookup_hash_map_in_map` with their
-//!   local functions; `pointers_for_lookup_tail_tail_1`,
-//!   `pointers_for_lookup_tail_tail_2`.
+//!   `dummy_prog_42_socket`, `dummy_prog_24_socket`, `dummy_prog_loop1_socket`,
+//!   `dummy_prog_loop2_socket`; `pointers_for_lookup_hash_array`,
+//!   `lookup_hash_map_in_map` with their local functions;
+//!   `pointers_for_lookup_tail_tail_1`, `pointers_for_lookup_tail_tail_2`.
 //! - `progs/verifier_map_in_map.c`: `map_in_map_access`,
 //!   `map_in_map_dynamic_inner_array_lookup_is_nullable`,
 //!   `map_in_map_state_pruning`, `invalid_inner_map_pointer`,
@@ -24,6 +23,10 @@
 //!   `__rb_event_submit`.
 //! - `progs/verifier_prevent_map_lookup.c`: `map_lookup_in_stack_trace`,
 //!   `map_lookup_in_prog_array`.
+//! - `prog_tests/fd_array.c`: the `fd_array_cnt` paths `no-fd-array`,
+//!   `fd-array-ok`, `fd-array-dup-input`, `fd-array-ref-maps-in-array`,
+//!   `fd-array-ref-btfs`, `fd-array-trash-input` (its three loads) and
+//!   `fd-array-2big`.
 
 use super::*;
 
@@ -98,7 +101,7 @@ const _: () = {
 
 /// `progs/verifier_map_ptr.c:143` and `:167`, "bpf_map_ptr: r = 0, map_ptr =
 /// map_ptr + r" and "bpf_map_ptr: r = 0, r = r + map_ptr": the map pointer
-/// of the 16-byte hash map plus the scalar 0, in either operand order,
+/// of the 16-byte `map_hash_16b` plus the scalar 0, in either operand order,
 /// reaches `bpf_map_lookup_elem`. `__success __failure_unpriv
 /// __msg_unpriv("R1 has pointer with unsupported alu operation")` (`"R0
 /// ..."` for the second) `__retval(0)`: the kernel ends both loads for the
@@ -152,14 +155,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dummy_prog_loop1_socket(context: *const u8, map_prog1_socket: *const u8) -> u64 {
+    fn dummy_prog_loop1_socket(
+        context: *const u8,
+        map_prog1_socket: *const u8,
+    ) -> u64 {
         let r3: u64 = 1;
         bpf_tail_call(context, map_prog1_socket, low32(r3));
         41
     }
 
     #[inline(never)]
-    fn dummy_prog_loop2_socket(context: *const u8, map_prog2_socket: *const u8) -> u64 {
+    fn dummy_prog_loop2_socket(
+        context: *const u8,
+        map_prog2_socket: *const u8,
+    ) -> u64 {
         let r3: u64 = 1;
         bpf_tail_call(context, map_prog2_socket, low32(r3));
         41
@@ -177,7 +186,7 @@ const _: () = {
 /// `progs/verifier_map_ptr_mixing.c:119` and `:169`, "calls: two calls
 /// returning different map pointers for lookup (hash, array)" and "(hash,
 /// map in map)": by the context pointer `r1`, one of two local functions
-/// answers the map pointer of the 48-byte hash map or array (the array or
+/// answers the map pointer of the 48-byte `map_hash_48b` or array (the array or
 /// the array of maps for the second program), which `bpf_map_lookup_elem`
 /// takes; the program stores `offsetof(struct test_val, foo)` (4) into the
 /// answer past its null check. `SEC("tc") __success __retval(1)` and
@@ -190,7 +199,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn pointers_for_lookup_hash_array__2(map_array_48b: *const u8) -> *const u8 {
+    fn pointers_for_lookup_hash_array__2(
+        map_array_48b: *const u8,
+    ) -> *const u8 {
         map_array_48b
     }
 
@@ -487,8 +498,8 @@ const _: () = {
 /// 256-byte `bpf_ringbuf_reserve_dynptr` into `rb_ctx.dptr` past its null
 /// check, and the local function `__rb_event_submit` submits the dynptr
 /// where `rb_ctx.rb` stands non-null, which the kernel carries through the
-/// call, so no path leaves the reference behind. `SEC("socket")`, no
-/// verdict annotation: the kernel loads the program.
+/// call, so every path releases the reference. `SEC("socket")` under the
+/// success the loader takes by default: the kernel loads the program.
 const _: () = {
     #[inline(never)]
     fn __rb_event_submit(ctx: *mut u8) {
@@ -544,4 +555,89 @@ const _: () = {
     }
 
     breaks!(map_lookup_in_stack_trace, map_lookup_in_prog_array => [LinuxSafe, XDP]);
+};
+
+/// `prog_tests/fd_array.c:98`, `__load_test_prog`, the `xdp` program of
+/// `fd_array_cnt`: `r1` takes the map (`BPF_LD_MAP_FD`), the 8 frame bytes
+/// at `r10 - 8` take the key 0, `bpf_map_lookup_elem(r1, r10 - 8)` runs, and
+/// the program returns 0. The paths `no-fd-array`, `fd-array-ok`,
+/// `fd-array-dup-input`, `fd-array-ref-maps-in-array` and
+/// `fd-array-ref-btfs` pass it a null `fd_array` or one of maps and BTF
+/// objects the kernel binds to the program, each `ASSERT_GE(prog_fd, 0)`: the
+/// kernel loads the program.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro lookup_program($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(map: *const u8) -> u64 {
+                let mut frame = [0_u8; 8];
+                let r10 = frame.len();
+                let r1 = map;
+                frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
+                let r2 = frame.as_ptr().wrapping_add(r10 - 8);
+                let _r0 = bpf_map_lookup_elem(r1, r2);
+                0
+            }
+        )+
+
+        holds!($($name),+ => [LinuxSafe, XDP]);
+    }
+
+    lookup_program!(
+        fd_array_cnt_no_fd_array,
+        fd_array_cnt_fd_array_ok,
+        fd_array_cnt_fd_array_dup_input,
+        fd_array_cnt_fd_array_ref_maps_in_array,
+        fd_array_cnt_fd_array_ref_btfs,
+    );
+};
+
+/// `prog_tests/fd_array.c:352` to `:413`, the paths `fd-array-trash-input` and
+/// `fd-array-2big` of `fd_array_cnt`: the `xdp` program of `__load_test_prog`
+/// above, loaded with `fd_array_cnt` 3 over a map, a BTF object and `0xbeef`,
+/// which names no open file (`trash_1`), then over a map, a BTF object and a
+/// socket, which names neither a map nor a BTF object (`trash_2`), then over a
+/// map and two BTF objects (`trash_removed`); and loaded with `fd_array_cnt`
+/// 65 over 65 maps (`fd-array-2big`). The kernel resolves the whole array in
+/// `process_fd_array` before it walks the program: `fd 48879 is not pointing
+/// to valid bpf_map or btf` for the first two, and `The total number of maps
+/// per program has reached the limit of 64` (`MAX_USED_MAPS`) at the 65th map.
+/// `ASSERT_EQ(prog_fd, -EBADF)`, `ASSERT_EQ(prog_fd, -EINVAL)`,
+/// `ASSERT_GE(prog_fd, 0)` and `ASSERT_EQ(prog_fd, -E2BIG)`: the kernel loads
+/// the third program and ends the load of the other three.
+const _: () = {
+    #[inline(never)]
+    fn fd_array_cnt_fd_array_trash_input_trash_1() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn fd_array_cnt_fd_array_trash_input_trash_2() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn fd_array_cnt_fd_array_trash_input_trash_removed(map: *const u8) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.len();
+        let r1 = map;
+        frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
+        let r2 = frame.as_ptr().wrapping_add(r10 - 8);
+        let _r0 = bpf_map_lookup_elem(r1, r2);
+        0
+    }
+
+    #[inline(never)]
+    fn fd_array_cnt_fd_array_2big() -> u64 {
+        ended()
+    }
+
+    holds!(fd_array_cnt_fd_array_trash_input_trash_removed => [LinuxSafe, XDP]);
+    breaks!(
+        fd_array_cnt_fd_array_trash_input_trash_1,
+        fd_array_cnt_fd_array_trash_input_trash_2,
+        fd_array_cnt_fd_array_2big,
+        => [LinuxSafe, XDP]
+    );
 };

@@ -151,12 +151,42 @@ fn claim(key: &[u8], ticket: &str) -> Result<Claim> {
 
 fn subject(token: &str) -> Result<String> {
     // This is only a routing hint. The selected controller verifies the token.
-    let encoded = token.split('.').nth(1).ok_or(ErrorKind::InvalidInput)?;
-    let bytes = URL_SAFE_NO_PAD
-        .decode(encoded)
-        .map_err(|_| ErrorKind::InvalidInput)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    Ok(value["sub"].as_str().ok_or(ErrorKind::InvalidInput)?.into())
+    #[cfg(feature = "accounts")]
+    {
+        wasm_direct_console::oidc::account_hint(token)
+    }
+    #[cfg(not(feature = "accounts"))]
+    {
+        let encoded = token.split('.').nth(1).ok_or(ErrorKind::InvalidInput)?;
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| ErrorKind::InvalidInput)?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        Ok(value["sub"].as_str().ok_or(ErrorKind::InvalidInput)?.into())
+    }
+}
+
+// 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+// Registration proves issuer ownership before routing to that controller.
+async fn authenticate(
+    config: &Config,
+    registration: &Registration,
+) -> Result<wasm_direct_console::User> {
+    #[cfg(feature = "accounts")]
+    {
+        let _ = config;
+        let provider = registration
+            .provider
+            .as_ref()
+            .ok_or(ErrorKind::PermissionDenied)?;
+        let keys = provider.keys().await?;
+        let now = builtins::clock::wall_clock_now().await?.as_second();
+        provider.authenticate(&registration.token, &keys, now)
+    }
+    #[cfg(not(feature = "accounts"))]
+    {
+        auth::authenticate(config, &registration.token).await
+    }
 }
 
 async fn session(
@@ -234,7 +264,7 @@ async fn session(
                 return Err(error);
             }
             let user = match crate::session::deadline(
-                auth::authenticate(config, &registration.token),
+                authenticate(config, &registration),
                 consts::REGISTER_SECONDS,
             )
             .await

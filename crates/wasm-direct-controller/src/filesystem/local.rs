@@ -356,6 +356,9 @@ impl Sessions {
         &self,
         id: &str,
         handle: HttpHandle,
+        #[cfg(feature = "accounts")] authentication: Option<
+            crate::accounts::Authentication,
+        >,
     ) -> Result<HttpResponse> {
         let fd = handle.as_raw_fd();
         let access = self
@@ -364,7 +367,14 @@ impl Sessions {
             .await?;
         let result = async {
             let websocket = handle.upgrade_ws().await?;
-            let result = access.exchange(fd, &self.catalog).await;
+            let result = access
+                .exchange(
+                    fd,
+                    &self.catalog,
+                    #[cfg(feature = "accounts")]
+                    authentication.as_ref(),
+                )
+                .await;
             // The stream keeps the native descriptor through the owner's End.
             let ended = self
                 .catalog
@@ -393,7 +403,14 @@ impl Sessions {
 }
 
 impl Access {
-    async fn exchange(&self, fd: RawFd, catalog: &Catalog) -> Result<()> {
+    async fn exchange(
+        &self,
+        fd: RawFd,
+        catalog: &Catalog,
+        #[cfg(feature = "accounts")] authentication: Option<
+            &crate::accounts::Authentication,
+        >,
+    ) -> Result<()> {
         let mut connection = Client::accepted(fd);
         let (mut receiver, sender) = connection.split();
         let first = match select(
@@ -412,7 +429,12 @@ impl Access {
                 return Err(ErrorKind::TimedOut.into());
             }
         };
-        self.authenticate(&first).await?;
+        self.authenticate(
+            &first,
+            #[cfg(feature = "accounts")]
+            authentication,
+        )
+        .await?;
         let value: Value = serde_json::from_slice(&first.bytes)?;
         let queue = u16::try_from(
             value["queue"].as_u64().ok_or(ErrorKind::InvalidInput)?,
@@ -458,7 +480,13 @@ impl Access {
         }
     }
 
-    async fn authenticate(&self, first: &Message) -> Result<()> {
+    async fn authenticate(
+        &self,
+        first: &Message,
+        #[cfg(feature = "accounts")] authentication: Option<
+            &crate::accounts::Authentication,
+        >,
+    ) -> Result<()> {
         if !first.text {
             return Err(ErrorKind::InvalidData.into());
         }
@@ -471,11 +499,16 @@ impl Access {
                 return Err(ErrorKind::PermissionDenied.into());
             }
         } else {
-            let user = auth::authenticate(
-                &self.settings.config,
-                value["token"].as_str().ok_or(ErrorKind::PermissionDenied)?,
-            )
-            .await?;
+            let token = value["token"].as_str().unwrap_or_default();
+            // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
+            #[cfg(feature = "accounts")]
+            let user = if let Some(authentication) = authentication {
+                authentication.authenticate(token).await?
+            } else {
+                auth::authenticate(&self.settings.config, token).await?
+            };
+            #[cfg(not(feature = "accounts"))]
+            let user = auth::authenticate(&self.settings.config, token).await?;
             if value["role"] != "viewer" || user.sub != self.user.sub {
                 return Err(ErrorKind::PermissionDenied.into());
             }

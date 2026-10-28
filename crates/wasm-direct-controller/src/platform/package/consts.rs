@@ -4,6 +4,11 @@ use windows_sys::core::GUID;
 
 pub(super) const PATH_UNITS: usize = 32768;
 pub(super) const TEMPLATE: &str = "configuration.json";
+// 교시: "로그 정보, JSON 설정 파일도 Microsoft 가 정의한 데이터
+// 디렉토리에서 관리해야 하고"
+// The lifecycle logs live in this subdirectory of the package user's
+// application data store, matching the diagnostics writer's directory.
+pub(super) const LOGS: &str = "logs";
 pub(super) const MULTITHREADED: u32 = 1;
 pub(super) const INSPECTABLE_METHODS: usize = 3;
 pub(super) const STORAGE_ITEM_METHODS_BEFORE_PATH: usize = 6;

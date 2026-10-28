@@ -8,11 +8,11 @@ export const bytes = value => {
   if (!Number.isFinite(Number(value))) return "—";
   const number = Math.max(0, Number(value));
   const exponent = number < 1024 ? 0 : Math.min(5, Math.floor(Math.log2(number) / 10));
-  return `${(number / 1024 ** exponent).toLocaleString("ko-KR", {maximumFractionDigits: exponent > 1 ? 1 : 0})} ${["B","KiB","MiB","GiB","TiB","PiB"][exponent]}`;
+  return `${(number / 1024 ** exponent).toLocaleString("en-US", {maximumFractionDigits: exponent > 1 ? 1 : 0})} ${["B","KiB","MiB","GiB","TiB","PiB"][exponent]}`;
 };
 export const percent = (used, total) => total > 0 ? Math.max(0, Math.min(100, used / total * 100)) : null;
 export const platformName = value => ({windows:"Windows",linux:"Linux",macos:"macOS"})[value] || value || "Device";
-export const deviceName = record => record.label || (/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(record.info.name) ? `${platformName(record.info.platform)} · ${record.info.name.slice(-8)}` : record.info.name);
+export const deviceName = record => record.label || (/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/i.test(record.info.name) ? `${platformName(record.info.platform)}, ${record.info.name.slice(-8)}` : record.info.name);
 const deviceNode=record=>Object.values(record?.snapshot?.resources || {}).find(resource=>resource.kind==="node" && resource.machine===record.info.machine && resource.details?.platform===record.info.platform);
 // 교시: "토폴로지에 PC 와 DESKTOP-G1FCDN8 가 따로 있는게 정상으로 보이냐?"
 export function deviceHost(record, records) {
@@ -109,7 +109,7 @@ export function capacity(total, available, label = "Available") {
   const free = known ? Math.max(0, Math.min(total, available)) : null;
   if (!known) return `<div class="capacity-status">${status("amber")}</div>`;
   const used = known ? percent(total - free, total) : null;
-  return `<div class="capacity ${known ? "" : "unknown"}"><div class="capacity-label"><span>${escape(label)}</span><strong>${known ? bytes(free) : ""}</strong></div><meter min="0" max="100" value="${used ?? 0}" low="75" high="90" optimum="0" aria-label="${known ? `${bytes(total)} total, ${bytes(free)} available` : ""}"></meter><div class="capacity-total">${known ? `${bytes(total)} total · ${Math.round(used)}% used` : ""}</div></div>`;
+  return `<div class="capacity ${known ? "" : "unknown"}"><div class="capacity-label"><span>${escape(label)}</span><strong>${known ? bytes(free) : ""}</strong></div><meter min="0" max="100" value="${used ?? 0}" low="75" high="90" optimum="0" aria-label="${known ? `${bytes(total)} total, ${bytes(free)} available` : ""}"></meter><div class="capacity-total">${known ? `${bytes(total)} total, ${Math.round(used)}% used` : ""}</div></div>`;
 }
 
 // One physical or shared volume can have many bind mount observations.
@@ -132,11 +132,12 @@ export function volumeName(disk) {
     const drive=mount.slice(0,2),suffix=`(${drive})`;
     let label=(disk.name || "").trim();
     if(label.endsWith(suffix))label=label.slice(0,-suffix.length).trim();
-    return `${label && !/^PhysicalDrive\d+$/i.test(label)?label:"Local disk"} (${drive})`;
+    // 교시: "영어 사용을 원칙으로 한다."
+    return `${label && !/^(?:PhysicalDrive\d+|로컬 디스크)$/i.test(label)?label:"Local disk"} (${drive})`;
   }
   if (/\/(?:kubelet|containerd|docker)\//.test(mount)) {
     const kind = ({ceph:"CephFS",nfs:"NFS",nfs4:"NFS",cifs:"SMB"})[disk.filesystem];
-    return kind ? `${kind} volume` : `Storage volume · ${(disk.name || "").split("/").at(-1)}`;
+    return kind ? `${kind} volume` : `Storage volume, ${(disk.name || "").split("/").at(-1)}`;
   }
   return mount.split(/[\\/]/).filter(Boolean).at(-1) || disk.name || "Filesystem";
 }
@@ -149,7 +150,7 @@ export function resourceName(resource) {
     // 교시: "별칭이나 human-readable UI/UX 등 표현법과는 구분하라."
     if(Number.isInteger(data.Number) || /^PhysicalDrive\d+$/i.test(resource.name || "") || /^\/dev\//.test(resource.name || "")) {
       const size=data.Size ?? data.size ?? data.totalBytes;
-      return `Storage device${size>0?` · ${bytes(size)}`:""}`;
+      return `Storage device${size>0?`, ${bytes(size)}`:""}`;
     }
   }
   return resource.name || names[resource.kind] || "Resource";
@@ -291,7 +292,7 @@ export function details(resource, context) {
     ["Filesystem",data.filesystem], ["Mount point",data.mountPoint || context.mount?.target], ["Storage path",data.root],
     // 교시: "최소한의 깔끔하고 우아하고 정렬된 디자인으로 구현한다."
     ["Endpoint",data.source], ["Hardware address",data.mac === "00:00:00:00:00:00" ? undefined : data.mac],
-    ["Address",Array.isArray(data.addresses) ? data.addresses.join(" · ") : undefined],
+    ["Address",Array.isArray(data.addresses) ? data.addresses.join(", ") : undefined],
     // 교시: "이렇게 생성한 인터페이스는 Windows/Linux/맥에서 네트워크 인터페이스로 인식될 수 있어야 하며"
     // 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다."
     ["VPN",data.vpn?.protocol], ["MTU",context.vpnOptions ? undefined : data.vpn?.mtu],
@@ -299,7 +300,7 @@ export function details(resource, context) {
     ["VPN devices",data.vpn ? `${data.vpn.peers.length}` : undefined],
     ["Storage provisioner",data.provisioner || data.spec?.csi?.driver], ["Storage class",data.spec?.storageClassName],
     ["Capacity",data.spec?.capacity?.storage], ["Volume",data.spec?.volumeName],
-    ["Access mode",data.spec?.accessModes?.map(mode => ({ReadWriteOnce:"Read and write from one node",ReadWriteMany:"Read and write from many nodes",ReadOnlyMany:"Read from many nodes",ReadWriteOncePod:"Read and write from one workload"})[mode] || mode).join(" · ")],
+    ["Access mode",data.spec?.accessModes?.map(mode => ({ReadWriteOnce:"Read and write from one node",ReadWriteMany:"Read and write from many nodes",ReadOnlyMany:"Read from many nodes",ReadWriteOncePod:"Read and write from one workload"})[mode] || mode).join(", ")],
     ["Cluster",data.context], ["Last seen",context.updated],
   ];
   const description = ({node:"Compute resources and connection state of this device.",network:"A network that links the device with other resources.",kubernetes:"A cluster that manages nodes, workloads and storage together.","block-device":"A disk that stores files and application data.","wasm-direct-fs":"A filesystem that keeps workspace files and connects from many devices.",cephfs:"A distributed filesystem shared by many devices.","storage-class":"The provisioner and policy applied to new storage.","persistent-volume":"Persistent storage provided by the cluster.","persistent-volume-claim":"A persistent storage claim for workloads."})[resource.kind] || "A resource linked inside the workspace. The topology shows its links.";

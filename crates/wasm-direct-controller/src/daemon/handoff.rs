@@ -61,6 +61,7 @@ pub(super) async fn execute(
     state: &Rc<State>,
     token: &str,
     request: Request,
+    local: bool,
 ) -> Reply {
     let result = async {
         let body = match &request.body {
@@ -68,7 +69,7 @@ pub(super) async fn execute(
             None => Vec::new(),
         };
         let result = state
-            .dispatch(&request.path, &request.method, token, &body)
+            .dispatch(&request.path, &request.method, token, &body, local)
             .await;
         let (status, value) = super::response(
             result,

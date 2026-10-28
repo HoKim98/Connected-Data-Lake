@@ -1,0 +1,269 @@
+{{- if .Values.anonymousLinks.enabled }}
+{{- $root := . }}
+{{- $kv := .Values.anonymousLinks }}
+{{- $name := $kv.name }}
+{{- $shards := int $kv.shards }}
+{{- $members := int $kv.members }}
+{{- $alphabet := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_" }}
+{{- if or (lt $shards 1) (gt $shards 64) }}
+{{- fail "anonymousLinks.shards must be between 1 and 64" }}
+{{- end }}
+{{- if or (lt $members 3) (eq (mod $members 2) 0) }}
+{{- fail "anonymousLinks.members must be odd and at least 3" }}
+{{- end }}
+# 교시: "샤딩의 경우, Cilium 의 Gateway API (+Cilium Envoy) 기능을 활용해 구현한다."
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $name }}
+spec:
+  gatewayClassName: {{ $kv.gatewayClassName }}
+  listeners:
+    - name: links
+      hostname: {{ $kv.host | quote }}
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+spec:
+  parentRefs:
+    - name: {{ $name }}
+      sectionName: links
+  hostnames: [{{ $kv.host | quote }}]
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /v1/links
+      backendRefs:
+        {{- range $shard := until $shards }}
+        - name: {{ $name }}-{{ $shard }}
+          port: 80
+          weight: 1
+        {{- end }}
+      timeouts:
+        request: 15s
+    {{- range $shard := until $shards }}
+    - matches:
+        - path:
+            type: RegularExpression
+            value: {{ printf "^/(v1/links/)?[%s][A-Za-z0-9_-]{16}$" (substr $shard (int (add $shard 1)) $alphabet) | quote }}
+      backendRefs:
+        - name: {{ $name }}-{{ $shard }}
+          port: 80
+      timeouts:
+        request: 15s
+    {{- end }}
+{{- if $kv.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ $kv.ingress.clusterIssuer | quote }}
+spec:
+  ingressClassName: {{ $kv.ingress.className }}
+  tls:
+    - hosts: [{{ $kv.host | quote }}]
+      secretName: {{ $kv.ingress.tlsSecretName }}
+  rules:
+    - host: {{ $kv.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cilium-gateway-{{ $name }}
+                port:
+                  number: 80
+{{- end }}
+{{- range $shard := until $shards }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-{{ $shard }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+    wasm-direct.io/shard: {{ $shard | quote }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: 9000
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}-{{ $shard }}
+spec:
+  minAvailable: {{ add (div $members 2) 1 }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      wasm-direct.io/shard: {{ $shard | quote }}
+{{- range $member := until $members }}
+{{- $memberName := printf "%s-%d-%d" $name $shard $member }}
+{{- $peers := list }}
+{{- range $peer := until $members }}
+{{- $peers = append $peers (printf "http://%s-%d-%d.%s.svc.cluster.local" $name $shard $peer $root.Release.Namespace) }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $memberName }}
+data:
+  config.json: {{ dict "publicOrigin" (printf "https://%s" $kv.host) "consoleOrigin" $kv.consoleOrigin "shard" $shard "member" $member "peers" $peers "ttlSeconds" $kv.ttlSeconds "maximumTtlSeconds" $kv.maximumTtlSeconds "capacity" $kv.capacity "memoryBytes" $kv.memoryBytes "heartbeatMs" $kv.heartbeatMilliseconds "electionMs" $kv.electionMilliseconds "requestMs" $kv.requestMilliseconds | toJson | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $memberName }}
+spec:
+  # Recovering members exchange Raft state before joining public endpoints.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+    wasm-direct.io/shard: {{ $shard | quote }}
+    wasm-direct.io/member: {{ $member | quote }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: 9000
+---
+# 교시: "익명링크 서비스는 독립적인 Deployment 로 동작해야 하고"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $memberName }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      wasm-direct.io/shard: {{ $shard | quote }}
+      wasm-direct.io/member: {{ $member | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        wasm-direct.io/shard: {{ $shard | quote }}
+        wasm-direct.io/member: {{ $member | quote }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $name }}
+              wasm-direct.io/shard: {{ $shard | quote }}
+      containers:
+        - name: gateway
+          image: {{ $kv.image | quote }}
+          imagePullPolicy: {{ $kv.imagePullPolicy }}
+          command: [/opt/wasm-direct/bin/wasm-direct]
+          args:
+            - gateway
+            - --edma-kind
+            - io-uring
+            - --polytime-mode
+            - aot
+            - --polytime-linker
+            - /opt/wasm-direct/bin/polytime-link
+            - --addr
+            - 0.0.0.0:9000
+            - --watcher-dir
+            - /opt/wasm-direct/modules
+            - --max-local-threads
+            - {{ $kv.workers | quote }}
+            - --fs-root
+            - /var/lib/wasm-direct-kv
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /opt/wasm-direct/lib
+          ports:
+            - name: http
+              containerPort: 9000
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $kv.resources | nindent 12 }}
+          securityContext:
+            seccompProfile:
+              type: Unconfined
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: guest
+              mountPath: /opt/wasm-direct/modules
+              readOnly: true
+            - name: config
+              mountPath: /etc/wasm-direct-kv
+              readOnly: true
+            - name: temporary
+              mountPath: /tmp
+            - name: memory
+              mountPath: /var/lib/wasm-direct-kv
+        - name: guest-owner
+          image: {{ $kv.image | quote }}
+          imagePullPolicy: {{ $kv.imagePullPolicy }}
+          command: [/opt/wasm-direct/bin/wasm-direct-kv-keeper]
+          args: [--edma-kind, io-uring, --max-local-threads, "1"]
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /opt/wasm-direct/lib
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            seccompProfile:
+              type: Unconfined
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+      volumes:
+        # 교시: "polyasm guest 로 컴파일해 volume image mount 해 배포한다."
+        - name: guest
+          image:
+            reference: {{ $kv.guestImage | quote }}
+            pullPolicy: {{ $kv.imagePullPolicy }}
+        - name: config
+          configMap:
+            name: {{ $memberName }}
+        - name: temporary
+          emptyDir:
+            medium: Memory
+        - name: memory
+          emptyDir:
+            medium: Memory
+{{- end }}
+{{- end }}
+{{- end }}

@@ -7,10 +7,14 @@ extern crate std;
 
 pub mod auth;
 pub mod config;
+mod consts;
 pub mod control;
 pub mod io;
 pub mod identity;
 pub mod model;
+// 교시: "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
+#[cfg(feature = "oidc")]
+pub mod oidc;
 pub mod storage;
 
 pub use config::Config;

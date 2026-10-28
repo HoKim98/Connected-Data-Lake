@@ -17,8 +17,218 @@
 //! one arm a clock, so a loop of the body reaches Yosys as a state register
 //! and never as a procedural loop. The return stack takes 64 frames for one
 //! call chain, each frame one record of the machine.
+//!
+//! The blocks of this module state the units of the machine, and
+//! [`machine`] holds each limit and each edge of the machine one step on
+//! either side. Every other submodule carries one family of checks, gathered
+//! from every file of the Yosys suite (`tests`) that checks it: the
+//! designs of `simple`, which `autotest.sh` reads with `read_verilog
+//! -noblackbox`, runs through `hierarchy; proc; opt -nodffe -nosdff; fsm;
+//! opt; memory; opt -full -fine` and through `hierarchy; synth -run coarse;
+//! techmap; opt; abc -dff`, and simulates against the source with Icarus
+//! Verilog, and the `.ys` scripts of `verilog`, `various`, `proc` and the
+//! other directories, each with the `sat`, `equiv`, `select` and `logger`
+//! checks it runs. Each design stands rewritten as the Rust body the machine
+//! turns into the same design, under the name the source gives it, and takes
+//! the verdict Yosys and the machine give it: the holding sense for a design
+//! Yosys synthesizes through every check its script runs and the machine
+//! admits, and the contrary sense for a design either one ends with an error.
+//! The crate compiles exactly where every verdict of the analysis agrees with
+//! the two checkers, so a compiled crate states that the Always condition of
+//! the Verilog lane decides each of these designs the way Yosys and the
+//! machine decide it.
+//!
+//! A design reads as Rust in one fixed way:
+//!
+//! - A module reads as one Rust function under the name of the module, a
+//!   name in camel case read in snake case (`PassThrough` reads
+//!   `pass_through`, `ref` reads `r#ref`). Its input ports read as the
+//!   parameters, in the order the module lists them, and its output ports as
+//!   the answer, a tuple in that order where the module has more than one, or
+//!   an array where a run of them shares one width; `clk` stands as the call
+//!   itself.
+//! - A value of `N` bits reads as the narrowest unsigned integer of `N` bits
+//!   or more (`bool` for a port of one bit, `u8`, `u16`, `u32`, `u64`, `u128`)
+//!   holding the low `N` bits: the body masks each input at entry (`& 0xf` for
+//!   four bits) and each answer whose operation carries past bit `N - 1`. A
+//!   value of more than 128 bits reads as an array of `u64` words, the lowest
+//!   word first.
+//! - A `signed` value of `N` bits reads its low `N` bits as two's complement:
+//!   the body moves them to the top of the integer and back through an
+//!   arithmetic shift (`((s1 << 4).cast_signed() >> 4)` for four bits held in
+//!   a `u8`), and a signed answer returns through `cast_unsigned`, masked to
+//!   its `N` bits.
+//! - An operator reads at the width and the signedness IEEE 1364-2005 (5.4,
+//!   5.5) gives its expression: the widest operand and the target set the
+//!   width of every context-determined operand, which extends with its sign
+//!   where every operand of the expression is signed and with zeros where any
+//!   operand is unsigned; a shift amount, an exponent, a concatenation member,
+//!   a replication, a reduction, a logical operand and the two operands of a
+//!   comparison, taken together, stand at their own width.
+//! - Every operation wraps at its width (`wrapping_add`, `wrapping_sub`,
+//!   `wrapping_mul`, `wrapping_neg`). A shift reads its amount unsigned, and a
+//!   shift by the width or more answers zero, and the sign fill for `>>>` of a
+//!   signed value (`checked_shl(..).unwrap_or(0)`). A power `a ** b` answers
+//!   the product of `b` factors `a` at the width of `a`, 1 for `b == 0`, and
+//!   for a negative signed `b` the value IEEE 1364-2005 Table 5-6 gives: 1 for
+//!   `a == 1`, `±1` for `a == -1` by the parity of `b`, and 0 for every other
+//!   `a`.
+//! - A division or a remainder by zero answers `x`. Every `x` and `z` bit
+//!   reads as zero, the value `setundef -zero` gives it
+//!   (`checked_div(..).unwrap_or(0)`), and a value whose states a design
+//!   compares (`===`, `!==`, `$countbits`, `$isunknown`, an equivalence under
+//!   `-enable_undef`) reads as its ones, its `x` bits and its `z` bits, so
+//!   `x === x` holds and `0 === x` fails.
+//! - A continuous assignment, an `always @*` or `always_comb` process and a
+//!   function read as straight Rust: a blocking assignment as a `let` or an
+//!   assignment to a local, `if` as `if`, `case` as `match` (or as a chain of
+//!   `if` where an item names a variable or a wider value), the first item
+//!   that matches taking the branch, and `?:` as `if`.
+//! - A clocked process (`always @(posedge clk)`) reads as one clock edge: the
+//!   body takes, after the inputs, the values before the edge of the
+//!   registers the process reads, and answers the values after the edge of
+//!   the registers it writes, followed by the outputs; a nonblocking
+//!   assignment reads the values before the edge and a blocking assignment the
+//!   values it writes. A register the process writes on some paths alone
+//!   keeps its value on the others, so the body takes it too.
+//! - An `initial` block, the initial value of a declaration and a module
+//!   without inputs read as constants of the body.
+//! - A `for` loop or a `generate` loop whose bounds Yosys settles at
+//!   elaboration reads as a `while` loop over the same index and bounds.
+//! - An instance of a module reads as a call of the Rust function of that
+//!   module, its parameters, `parameter` and `localparam`, as `const` items
+//!   of the block under their own names.
+//! - An immediate assertion a script proves (`assert` under `sat
+//!   -prove-asserts`, the `chformal -lower` of it) reads as [`asserted`] on
+//!   its condition: a call of [`ended`], the foreign function every Verilog
+//!   checker ends, on the path where the condition fails, so the body holds
+//!   exactly where the analysis rules that path out. The equivalence of two
+//!   modules (`equiv_make gold gate`, `equiv_simple`, `equiv_status -assert`)
+//!   reads as [`asserted`] on the equality of every output the two answer for
+//!   the same inputs, and a `sat -prove` of an output as [`asserted`] on its
+//!   value.
+//! - A design a script reads keeps the name of its script (`size_cast.ys`
+//!   reads `size_cast`), its modules standing as Rust functions of the block
+//!   under their own names; a design of `simple` keeps the name of its module.
+//! - A design Yosys ends with an error at elaboration (`logger -expect error`)
+//!   reads as the body that spells the same construct, the error standing in
+//!   its doc, under the contrary sense.
+//!
+//! The families, each with the directories, files and designs of `tests` it
+//! gathers; a family whose name links to a submodule carries its designs
+//! here:
+//!
+//! - [`machine`]: the limits and the edges of `polytime-machine-verilog`
+//!   (`consts.rs`, `decode.rs`, `emit.rs`, `machine.rs`): `CALL_DEPTH`,
+//!   `REGISTER_BITS`, `ADDRESS_BITS`, `DRIVEN_ADDRESS_BYTES`, the word widths,
+//!   the units of the arithmetic rows, the shifts by the width and beyond, the
+//!   division and the signed edges.
+//! - [`combinational`]: the operators, widths, signedness, casts,
+//!   concatenations, part selects and constants of `simple/operators.v`,
+//!   `simple/values.v`, `simple/signedexpr.v`, `simple/wreduce.v`,
+//!   `simple/lesser_size_cast.sv`, `simple/asgn_binop.sv`,
+//!   `simple/carryadd.v`, `simple/constpower.v`, `simple/constmuldivmod.v`,
+//!   `simple/partsel.v`, `simple/rotate.v`, `simple/dynslice.v`,
+//!   `simple/signed_full_slice.v`, `simple/sign_part_assign.v`,
+//!   `simple/undef_eqx_nex.v`, `simple/graphtest.v`, `simple/wandwor.v`,
+//!   `simple/verilog_primitives.v`, `simple/vloghammer.v`; `verilog/size_cast`,
+//!   `verilog/unbased_unsized`, `verilog/unbased_unsized_tern`,
+//!   `verilog/unbased_unsized_shift`, `verilog/unbased_unsized_whitebox`,
+//!   `verilog/atom_type_signedness`, `verilog/int_types`,
+//!   `verilog/port_int_types`, `verilog/param_int_types`, `verilog/incdec`,
+//!   `verilog/asgn_expr`, `verilog/sbvector`, `verilog/absurd_width`,
+//!   `verilog/absurd_width_const`; `various/signext`,
+//!   `various/port_sign_extend`, `various/countbits`,
+//!   `various/constmsk_test`.
+//! - [`mux`]: the multiplexers and the `case` and `if` selections of
+//!   `simple/muxtree.v`, `simple/case_expr_const.v`,
+//!   `simple/case_expr_non_const.v`, `simple/case_expr_query.sv`,
+//!   `simple/case_expr_extend.sv`, `simple/module_scope_case.v`,
+//!   `simple/case_large.v`; `verilog/unique_if`, `verilog/unique_if_else`,
+//!   `verilog/unique_if_else_begin`, `verilog/unique_if_enc`,
+//!   `verilog/unique0_if_enc`, `verilog/priority_if_enc`,
+//!   `verilog/unique_priority_case`, `verilog/unique_priority_if`,
+//!   `verilog/unreachable_case_sign`; `various/muxpack`,
+//!   `various/pmux2shiftx`; `proc/case_attr`, `proc/clean_undef_case`,
+//!   `proc/rmdead`, `proc/rmdead_case_x`, `proc/proc_rom`.
+//! - [`register`]: the flip-flops, resets, enables, initial values and
+//!   latches of `simple/always01.v`, `simple/always02.v`,
+//!   `simple/always03.v`, `simple/dff_different_styles.v`,
+//!   `simple/dff_init.v`, `simple/process.v`, `simple/retime.v`;
+//!   `verilog/const_arst`, `verilog/const_sr`, `verilog/always_comb_latch_*`,
+//!   `verilog/always_comb_nolatch_*`; `proc/proc_dff`, `proc/proc_dlatch`,
+//!   `proc/proc_latches`, `proc/yosys_latch`.
+//! - `state_machine`: the state machines of `simple/fsm.v`,
+//!   `simple/usb_phy_tests.v`, the `uut_*` designs `fsm/generate_mk.py`
+//!   writes; `various/fsm-arst`, `various/fsm-undef-next`,
+//!   `verilog/reset_auto_counter`.
+//! - `generate`: the elaboration loops and generate blocks of
+//!   `simple/forgen01.v`, `simple/forgen02.v`, `simple/forloops.v`,
+//!   `simple/generate.v`, `simple/genblk_*.v`, `simple/named_genblk.v`,
+//!   `simple/nested_genblk_resolve.v`, `simple/loops.v`,
+//!   `simple/local_loop_var.sv`, `simple/loop_prefix_case.v`,
+//!   `simple/loop_var_shadow.v`, `simple/repwhile.v`; `verilog/genvar_loop_decl_*`,
+//!   `verilog/genblk_*`, `verilog/unnamed_genblk`, `verilog/for_*`,
+//!   `verilog/genfor_*`; `various/gen_if_null`.
+//! - `function`: the functions and tasks of `simple/func_*.v`,
+//!   `simple/const_fold_func.v`, `simple/const_func_shadow.v`,
+//!   `simple/task_func.v`, `simple/module_scope_func.v`; `verilog/fcall_smoke`,
+//!   `verilog/func_*`, `verilog/void_func`, `verilog/automatic_lifetime`,
+//!   `verilog/task_attr`, `verilog/package_task_func`; `various/const_func*`,
+//!   `various/const_arg_loop`, `various/func_port_implied_dir`.
+//! - `hierarchy`: the instances, parameters and scopes of
+//!   `simple/hierarchy.v`, `simple/hierdefparam.v`, `simple/paramods.v`,
+//!   `simple/scopes.v`, `simple/module_scope.v`, `simple/implicit_ports.sv`,
+//!   `simple/defvalue.sv`; `verilog/param_*`, `verilog/localparam_*`,
+//!   `verilog/global_parameter`, `verilog/package_*`, `verilog/typedef_*`,
+//!   `verilog/struct_access`; `various/hierarchy*`, `various/chparam`;
+//!   `svtypes`, `svinterfaces`.
+//! - `memory`: the memories of `simple/memory.v`, `simple/mem2reg.v`,
+//!   `simple/mem2reg_bounds_tern.v`, `simple/mem_arst.v`, `simple/arrays*`,
+//!   `simple/arraycells.v`, `simple/memwr_port_connection.sv`;
+//!   `memories`, `memlib`, `memfile`, `bram`, `check_mem`;
+//!   `verilog/mem_bounds`; `various/memory_word_as_index`, `various/mem2reg`.
+//! - `arithmetic`: the adders, multipliers and trees of `arith_tree`,
+//!   `alumacc`, `peepopt`, `simple/multiplier.v`, `simple/fiedler-cooley.v`.
+//! - `sharing`: the resource sharing of `share`, `opt_share` and
+//!   `various/share_keep`.
+//! - `optimization`: the netlist rewrites of `opt` and `various/wreduce*`.
+//! - `formal`: the properties of `sat`, `sva` and `smv`.
+//! - `simulation`: the simulations of `sim` and `xprop`.
+//! - `error`: the designs Yosys ends with an error, in `errors` and the
+//!   `logger -expect error` scripts of `verilog` and `various`.
+//! - `real`: the real numbers of `realmath`, `simple/realexpr.v` and
+//!   `simple/real_cond.v`.
+//! - `technology`: the cell libraries and technology mappings of `techmap`,
+//!   `lut`, `arch`, `liberty`, `abc_new` and `simple_abc9`.
+
+mod combinational;
+mod machine;
+mod mux;
+mod register;
 
 use super::*;
+
+unsafe extern "C" {
+    /// A construct every checker of the Verilog lane ends wherever it stands:
+    /// an assertion a design fails, and a design Yosys ends with an error.
+    safe fn polyasm_assert_verilog_ended() -> u64;
+}
+
+/// The construct every checker of the Verilog lane ends wherever it stands.
+#[inline(always)]
+fn ended() -> u64 {
+    polyasm_assert_verilog_ended()
+}
+
+/// An immediate assertion a script proves: [`ended`] on the path where
+/// `condition` fails.
+#[inline(always)]
+fn asserted(condition: bool) {
+    if !condition {
+        ended();
+    }
+}
 
 /// The operators of the register transfer level. Yosys synthesizes the
 /// arithmetic, bitwise, shift, comparison and conditional operators, the

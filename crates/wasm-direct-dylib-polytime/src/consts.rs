@@ -32,6 +32,8 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::PipeGetPipeSize,
     Id::PipeReadRaw,
     Id::PipeWriteRaw,
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는 없다."
+    Id::Pipe2Raw,
     Id::SocketRecvRaw,
     Id::SocketSendRaw,
     Id::SocketAcceptMultishotRaw,

@@ -248,6 +248,7 @@ async fn local(channel: Channel, target: Target, head: Vec<u8>) {
                 if index == 0
                     || !line.split_once(':').is_some_and(|(name, _)| {
                         name.eq_ignore_ascii_case("Host")
+                            || name.eq_ignore_ascii_case(wasm_direct_console::auth::RELAY_HEADER)
                     })
                 {
                     request.push_str(line);
@@ -265,6 +266,9 @@ async fn local(channel: Channel, target: Target, head: Vec<u8>) {
             ) {
                 request.push_str(&format!("Origin: {}\r\n", target.origin));
             }
+            // 교시: "릴레이 서버는 오직 사용자 본인만을 위한 링크여야 한다."
+            // The transport always identifies itself before local routing.
+            request.push_str(&format!("{}: 1\r\n", wasm_direct_console::auth::RELAY_HEADER));
             request.push_str(&format!("Host: {}\r\n\r\n", target.address));
             builtins::socket::send_exact(
                 request.as_bytes(),

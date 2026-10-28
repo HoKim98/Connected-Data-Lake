@@ -224,3 +224,80 @@ pub fn memory_span(count: u32, stride: u32) -> Option<usize> {
         .checked_add(MEMORY_ROW_BYTES)?;
     (length <= 1024 * 1024).then_some(length)
 }
+
+/// Progress of one borrowed-memory command. Only a completed output store
+/// advances the prefix exposed through the command completion record.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowCursor {
+    count: u32,
+    stride: usize,
+    length: usize,
+    completed: u32,
+    output: u64,
+}
+
+impl RowCursor {
+    pub(crate) fn new(count: u32, stride: u32) -> Option<Self> {
+        Some(Self {
+            count,
+            stride: stride as usize,
+            length: memory_span(count, stride)?,
+            completed: 0,
+            output: 0,
+        })
+    }
+
+    pub(crate) fn length(&self) -> usize {
+        self.length
+    }
+
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    pub(crate) fn stride(&self) -> usize {
+        self.stride
+    }
+
+    pub(crate) fn completed(&self) -> u32 {
+        self.completed
+    }
+
+    pub(crate) fn output(&self) -> u64 {
+        self.output
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.completed < self.count
+    }
+
+    pub(crate) fn offset(&self) -> usize {
+        self.completed as usize * self.stride
+    }
+
+    #[inline]
+    fn complete(&mut self, output: u64) {
+        self.output = output;
+        self.completed += 1;
+    }
+
+    /// Read five words, call the retained operation, then publish one word.
+    /// The memory owner supplies allocation-relative aligned word access.
+    #[inline]
+    pub(crate) fn apply(
+        &mut self,
+        mut read: impl FnMut(usize) -> u64,
+        mut write: impl FnMut(usize, u64),
+        mut operation: impl FnMut([u64; 5]) -> u64,
+    ) -> bool {
+        if !self.pending() {
+            return false;
+        }
+        let offset = self.offset();
+        let arguments = core::array::from_fn(|word| read(offset + word * 8));
+        let output = operation(arguments);
+        write(offset + 40, output);
+        self.complete(output);
+        true
+    }
+}

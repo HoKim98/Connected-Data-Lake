@@ -1,3 +1,4 @@
+import { AccountWorkspace } from "/assets/accounts.js";
 import { Topology } from "/assets/topology.js";
 import { DesktopSession } from "/assets/desktop.js";
 import { FilesystemSession, DirectoryCatalog, PreviewCatalog, FileTable, ResourceTable, DownloadStream } from "/assets/filesystem.js";
@@ -6,6 +7,7 @@ import { ModecWorkspace } from "/assets/modec.js";
 import * as presentation from "/assets/presentation.js";
 import { residentRequest } from "/assets/requests.js";
 import { FileWork, FILE_WORK_CHUNK } from "/assets/file-work.js";
+import { editor } from "/assets/editor.js";
 const {icon, status, stateOf, capacity, aggregate, gauge, platformName} = presentation;
 const $ = (selector) => document.querySelector(selector);
 const text = (element,value) => {value=String(value ?? "");if(element.textContent!==value)element.textContent=value;};
@@ -18,6 +20,8 @@ const symbols = {node:"▧",network:"⌘",kubernetes:"◈",cephfs:"▤","wasm-di
 let config, user, profile = {}, tokens, doc = {resources:{},mounts:{},graph:{vertices:[],edges:[]}}, local;
 let view = "overview", controller = false, search = "", groupBy = "category", busy = false;
 let renewal, localInfo, localId = "", selected = "", historical, loadingWorkspace, detecting, connecting, enrolling;
+// 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
+const accounts = new AccountWorkspace({escape, icon});
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
 let backendBase = "", relayMachine = "";
 let relayAccount = "", installRedirected = false;
@@ -58,6 +62,7 @@ function routeURL(next=view,target=next==="dashboards"?dashboardId:selected,dire
     if(next==="topology" && revision)parts.push("history",revision);
   }
   const params=new URLSearchParams();
+  if(editor.active)params.set("vscode","1");
   if(search)params.set("search",search);
   if(groupBy!==(profile.groupBy || "category"))params.set("group",groupBy);
   return "/"+parts.map(encodeURIComponent).join("/")+(params.size?`?${params}`:"");
@@ -129,6 +134,10 @@ async function restoreRoute() {
       await enrolling;if(sequence!==routeRequest)return;
       redraw=true;
     }
+    if(config.accounts && view==="profile" && controller) {
+      await accounts.read(backendBase,relayMachine?await access():"");
+      redraw=true;
+    }
     if(subsystem("modec") && (view==="channels" || view==="responses")) {
       await modec.enter(view);
       redraw=true;
@@ -177,7 +186,7 @@ let fileLocation, fileDirectoryLocation, fileDirectory={path:"",entries:[]}, fil
 let fileRemoteExecution=true;
 let fileTransfer, remoteClipboard, fileSyncJob, fileSyncTimer, fileCatalogAt=0;
 let fileSort={key:"name",direction:1}, fileSelection, fileDrag, filePreview, fileInspector=0;
-const fileCollator=new Intl.Collator("ko",{numeric:true,sensitivity:"base"});
+const fileCollator=new Intl.Collator("en",{numeric:true,sensitivity:"base"});
 const fileDate=new Intl.DateTimeFormat("en-US",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
 let fileCatalogItems=[],fileRows=[],fileMarkup="",fileMarkupLocation="";
 // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
@@ -216,7 +225,7 @@ const fileKind = entry => {
     ["pdf","📕","PDF document"],["doc docx odt txt md rtf","📝","Document"],
     ["xls xlsx ods csv parquet","📊","Data"],["ppt pptx odp","📽️","Presentation"],
     ["js ts jsx tsx rs py c h cpp go java sh yaml yml json html css toml","💻","Source code"],
-    ["poly wasm safetensors onnx pt gguf","🧩","Model · Program"]
+    ["poly wasm safetensors onnx pt gguf","🧩","Model, Program"]
   ])if(extensions.split(" ").includes(extension))return {emoji,label,mime:mime?mime+({jpg:"jpeg",svg:"svg+xml",mp3:"mpeg",m4a:"mp4",mov:"quicktime"}[extension] || extension):undefined};
   return {emoji:"📄",label:extension?`${extension.toUpperCase()} file`:"File"};
 };
@@ -482,12 +491,24 @@ function claims(token) {
 
 function remember(value) {
   tokens = value;
-  sessionStorage.setItem("cdl-session", JSON.stringify(value));
+  if(!editor.active)sessionStorage.setItem(config?.accounts?"cdl-accounts":"cdl-session", JSON.stringify(value));
 }
 
 async function access(minimumLifetime=30000) {
+  // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+  if(config.accounts && !tokens)return "";
   if (!tokens) throw new Error("Sign-in required.");
   if (claims(tokens.access_token).exp * 1000 < Date.now() + minimumLifetime) {
+    // 교시: "여기서 대시보드는 콘솔의 것과 그대로 연동"
+    if(editor.active) {
+      renewal ??= editor.access().then(access_token=>remember({access_token})).finally(()=>renewal=undefined);
+      await renewal;return tokens.access_token;
+    }
+    if(config.accounts) {
+      renewal ??= accounts.renew(tokens,controller&&!relayMachine?backendBase:"")
+        .then(next=>remember({...tokens,...next})).finally(()=>renewal=undefined);
+      await renewal;return tokens.access_token;
+    }
     const proxySession = !tokens.refresh_token && config.authProxyLogin;
     renewal ??= fetch(proxySession ? "/api/auth/session" : "/api/auth/token", proxySession ? {} : {method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({grant_type:"refresh_token",refresh_token:tokens.refresh_token})})
@@ -535,7 +556,7 @@ function backendResult(value,route) {
 }
 
 function backendContext() {
-  return {base:backendBase,machine:relayMachine,owner:claims(tokens.access_token).sub,
+  return {base:backendBase,machine:relayMachine,owner:config.accounts?tokens?.user?.sub || user?.sub || "":claims(tokens.access_token).sub,
     handoff:localInfo?.capabilities?.includes("request-handoff")?localInfo.requestHandoff:null};
 }
 
@@ -554,7 +575,7 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
   }
   const authorization=await access();
   const response=await fetch(url,{
-    method,headers:{Authorization:`Bearer ${authorization}`,"Content-Type":"application/json"},
+    method,headers:{...(authorization?{Authorization:`Bearer ${authorization}`}:{ }),"Content-Type":"application/json"},
     ...(body===undefined?{}:{body:JSON.stringify(body)}),
     signal:deadline,
   }).catch(cause=>{throw new Error("The server connection failed. Check the connection and run the action again.",{cause});});
@@ -564,7 +585,10 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
 }
 
 async function login() {
+  if(editor.active)return editor.send("data-pond-sign-in");
   const returnTo=location.pathname+location.search;
+  // 교시: "오직 로컬 컨트롤러 제어만 가능하다." "익명링크 기능을 사용한다."
+  if(config.accounts)return accounts.invitation?accounts.login(returnTo):undefined;
   if(config.authProxyLogin) {
     const url=new URL(config.authProxyLogin,location.origin);
     // The SSO callback may live on a different host. Keep the console origin
@@ -610,6 +634,10 @@ async function callback() {
   routeState();
   if(query.get("error"))throw rejected("The sign-in was cancelled.");
   if(!query.get("code"))throw rejected("The sign-in request is invalid. Sign in again.");
+  if(config.accounts) {
+    remember(await accounts.exchange(query,saved));
+    return;
+  }
   const response=await fetch("/api/auth/token",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({grant_type:"authorization_code",code:query.get("code"),code_verifier:saved.verifier})})
     .catch(cause=>{const error=new Error("The sign-in server connection failed. Sign in again.",{cause});error.reauthenticate=true;throw error;});
@@ -634,9 +662,13 @@ async function logout() {releaseFilePreview();modec.clearFiles();
   fileSessions.clear();
   if (controller) await request("/v1/logout", "POST", {}, true).catch(() => {});
   const id = tokens?.id_token;
+  const accountMode=config.accounts;
   tokens = undefined;
-  sessionStorage.removeItem("cdl-session");
+  sessionStorage.removeItem(accountMode?"cdl-accounts":"cdl-session");
   sessionStorage.removeItem("cdl-login");
+  // 교시: "console.mobilex.kr 링크로 접속해서는 로그인할 수 없고, 로그인 기능 자체가 없어야 한다."
+  if(accountMode)return location.assign("/");
+  if(editor.active)return editor.send("data-pond-sign-out");
   const url = new URL(`${config.issuer}/protocol/openid-connect/logout`);
   url.search = new URLSearchParams({client_id:config.clientId,post_logout_redirect_uri:location.origin + "/",...(id ? {id_token_hint:id} : {})});
   if(config.authProxyLogout) {
@@ -656,13 +688,15 @@ async function detect() {
     let base=config.controllerUrl,machine="";
     try {
       // 교시: "로컬 컨트롤러가 있으면 이를 항상 우선한다."
-      const found=await Promise.any(config.controllerOrigins.map(async origin=>{
+      const probe=async origin=>{
         const response=await fetch(origin+"/v1/info",{signal:AbortSignal.timeout(3500)});
         if(!response.ok)throw response.status;
         const info=await response.json();
         if(info.controller!==true)throw new Error("Checking the controller connection.");
         return {origin,info};
-      }));
+      };
+      const current=controller && !relayMachine?backendBase:"";
+      const found=current?await probe(current).catch(()=>Promise.any(config.controllerOrigins.filter(origin=>origin!==current).map(probe))):await Promise.any(config.controllerOrigins.map(probe));
       base=found.origin;localInfo=found.info;localId=localInfo.controllerId;available=true;
     } catch { /* Automatic discovery retains the last inventory. */ }
     // 교시: "GET 으로 현재 사용자의 살아있는 컨트롤러를 조회한 다음, 그 중 하나를 활용하고, 하나도 없으면 설치 안내 페이지로 리디렉션한다."
@@ -784,20 +818,20 @@ function overview() {
   const attention=[];
   for(const item of hosts)if(!online(item.info.id))attention.push({color:"red",title:controllerName(item.info.id),text:"Check the device connection",action:"device-details",id:item.info.id});
   for(const resource of list)if(resource.details?.discoveryError)attention.push({color:"amber",title:resource.name,text:"Check the resource survey",action:"details",id:resource.id});
-  for(const disk of disks)if(disk.availableBytes/disk.totalBytes<.1)attention.push({color:"amber",title:disk.host,text:`${presentation.volumeName(disk)} · ${bytes(disk.availableBytes)} available`,action:"device-details",id:disk.controller});
-  const counts=[["server","Nodes",inventory.nodes,"resources"],["hard-drive","Filesystems",inventory.filesystems,"files"],["network","Network",inventory.networks,"topology"],["server","Cluster",inventory.clusters,"resources"],["shield-check","Security",hosts.filter(item=>item.revoked).length?`${hosts.filter(item=>item.revoked).length} revoked`:"Account verified","security-details"],["graduation-cap","Classes · Remote labs",`${metric.sessions} sessions`,"desktop"]];
+  for(const disk of disks)if(disk.availableBytes/disk.totalBytes<.1)attention.push({color:"amber",title:disk.host,text:`${presentation.volumeName(disk)}, ${bytes(disk.availableBytes)} available`,action:"device-details",id:disk.controller});
+  const counts=[["server","Nodes",inventory.nodes,"resources"],["hard-drive","Filesystems",inventory.filesystems,"files"],["network","Network",inventory.networks,"topology"],["server","Cluster",inventory.clusters,"resources"],["shield-check","Security",hosts.filter(item=>item.revoked).length?`${hosts.filter(item=>item.revoked).length} revoked`:"Account verified","security-details"],["graduation-cap","Classes, Remote labs",`${metric.sessions} sessions`,"desktop"]];
   const widget=item=>{
     const title=fallback=>escape(item.title || fallback);
     if(item.kind==="cpu")return gauge(item.title || "Compute",metric.cores?`${metric.busyCores.toFixed(1)} / ${metric.cores} cores`:"—","All connected devices",metric.cpuPercent,"blue","cpu");
     if(item.kind==="memory")return gauge(item.title || "Memory",metric.memory?bytes(metric.memory-metric.freeMemory):"—",metric.memory?`${bytes(metric.memory)} total`:"",metric.memoryPercent,"violet","memory-stick");
     if(item.kind==="storage")return gauge(item.title || "Storage",metric.storage?bytes(metric.storage-metric.freeStorage):"—",metric.storage?`${bytes(metric.freeStorage)} available`:"",metric.storagePercent,"teal","hard-drive");
-    if(item.kind==="traffic")return gauge(item.title || "Traffic",metric.interfaces?`${((metric.received+metric.transmitted)*8/1e6).toFixed(1)} Mbps`:"—",metric.interfaces?`In ${bytes(metric.received)}/s · Out ${bytes(metric.transmitted)}/s`:"",metric.trafficPercent,"orange","network");
+    if(item.kind==="traffic")return gauge(item.title || "Traffic",metric.interfaces?`${((metric.received+metric.transmitted)*8/1e6).toFixed(1)} Mbps`:"—",metric.interfaces?`In ${bytes(metric.received)}/s, Out ${bytes(metric.transmitted)}/s`:"",metric.trafficPercent,"orange","network");
     if(item.kind==="resources")return `<div class="widget-resource-summary">${item.title?`<h2>${title("")}</h2>`:""}<div class="overview-categories">${counts.map(([symbol,label,count,action])=>`<button class="overview-category" data-action="${action}">${icon(symbol)}<span>${label}<strong>${escape(count)}</strong></span></button>`).join("")}</div></div>`;
     // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
     if(item.kind==="topology")return `<section class="panel widget-network"><div class="panel-head"><h2>${title("Connection map")}</h2>${button("topology","View all","small")}</div><div class="network-preview"><svg data-dashboard-graph class="topology" role="group" tabindex="0" aria-label="Resource graph"></svg></div><div class="graph-legend"><span><i class="legend-line management"></i>Workspace management link</span>${list.some(resource=>resource.details?.vpn?.peers?.some(peer=>peer.connected))?'<span><i class="legend-line vpn"></i>VPN</span>':""}</div></section>`;
     if(item.kind==="attention")return `<section class="panel"><div class="panel-head"><h2>${title("Attention")}</h2>${status(attention.some(item=>item.color==="red")?"red":attention.length?"amber":"green",`${attention.length}`)}</div><div class="attention-list">${attention.map(item=>`<button class="attention-item" data-action="${item.action}" data-id="${escape(item.id)}"><span class="status-dot ${item.color}"></span><span><strong>${escape(item.title)}</strong><small>${escape(item.text)}</small></span>${icon("chevron-right")}</button>`).join("") || `<div class="all-clear">${status("green")}<strong>Nothing needs attention</strong></div>`}</div></section>`;
     if(item.kind==="volumes")return `<section class="panel"><div class="panel-head"><h2>${title("Free storage")}</h2>${button("files","View all","small")}</div><div class="storage-summary">${disks.map(disk=>`<button class="storage-summary-row" data-action="device-details" data-id="${escape(disk.controller)}"><span>${escape(disk.host)} <small>${escape(presentation.volumeName(disk))}</small></span>${capacity(disk.totalBytes,disk.availableBytes)}</button>`).join("") || `<p class="widget-empty">No connected filesystems.</p>`}</div></section>`;
-    if(item.kind==="desktops")return `<section class="panel"><div class="panel-head"><h2>${title("Remote labs")}</h2>${button("desktop","View all","small")}</div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(online(device.info.id)?"green":"red")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${platformName(device.info.platform)} · ${Number(device.telemetry?.desktopSessions || 0)} sessions</small></span></button>${button("desktop-connect","Open screen","small",`data-id="${escape(device.info.id)}" ${controlAttributes(device.info.id)}`)}</div>`).join("") || `<p class="widget-empty">No connected devices.</p>`}</div></section>`;
+    if(item.kind==="desktops")return `<section class="panel"><div class="panel-head"><h2>${title("Remote labs")}</h2>${button("desktop","View all","small")}</div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(online(device.info.id)?"green":"red")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${platformName(device.info.platform)}, ${Number(device.telemetry?.desktopSessions || 0)} sessions</small></span></button>${button("desktop-connect","Open screen","small",`data-id="${escape(device.info.id)}" ${controlAttributes(device.info.id)}`)}</div>`).join("") || `<p class="widget-empty">No connected devices.</p>`}</div></section>`;
     if(item.kind==="security")return `<section class="panel"><div class="panel-head"><h2>${title("Access")}</h2>${button("security-details","View account","small")}</div><div class="widget-security-summary">${icon("shield-check")}<div><strong>${escape(user.username)}</strong><span>Keycloak sign-in</span></div></div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(device.revoked?"red":online(device.info.id)?"green":"amber")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${device.revoked?"Revoked":"Allowed"}</small></span></button></div>`).join("")}</div></section>`;
     return "";
   };
@@ -821,13 +855,13 @@ function resourceTableRow(resource) {
     // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
     const removable=target && !attached && resource.controller===target && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
     const unavailable=!!historical || !!resource.controller && !online(resource.controller), storage=["cephfs","wasm-direct-fs","block-device","persistent-volume"].includes(resource.kind);
-    return `<td><div class="resource-icon"><span>${icon(presentation.symbols[resource.kind] || "server")}</span><div><button class="text-button resource-name" title="${escape(resource.name)}" data-action="details" data-id="${escape(resource.id)}">${escape(resource.name)}</button><div class="resource-meta">${presentation.names[resource.kind] || escape(resource.kind)}</div></div></div>${storage?storageCapacity(resource,inventoryAllMounts.find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===localId) || null):""}</td><td><div class="resource-host" title="${escape(controllerName(resource.controller))}">${escape(controllerName(resource.controller))}</div><div class="resource-meta">${escape(resource.group || "Shared")} · ${escape(resource.namespace || "default")}</div></td><td>${status(stateOf(resource,!unavailable),attached&&!unavailable?"Mounted":undefined)}</td><td><div class="actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"Detach":"Mount","small",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(mountController())}`):""}${button("details","Details","small",`data-id="${escape(resource.id)}"`)}</div></td>`;
+    return `<td><div class="resource-icon"><span>${icon(presentation.symbols[resource.kind] || "server")}</span><div><button class="text-button resource-name" title="${escape(resource.name)}" data-action="details" data-id="${escape(resource.id)}">${escape(resource.name)}</button><div class="resource-meta">${presentation.names[resource.kind] || escape(resource.kind)}</div></div></div>${storage?storageCapacity(resource,inventoryAllMounts.find(mount=>mount.resource===resource.sourceId && !mount.path && mount.controller===localId) || null):""}</td><td><div class="resource-host" title="${escape(controllerName(resource.controller))}">${escape(controllerName(resource.controller))}</div><div class="resource-meta">${escape(resource.group || "Shared")}, ${escape(resource.namespace || "default")}</div></td><td>${status(stateOf(resource,!unavailable),attached&&!unavailable?"Mounted":undefined)}</td><td><div class="actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"Detach":"Mount","small",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(mountController())}`):""}${button("details","Details","small",`data-id="${escape(resource.id)}"`)}</div></td>`;
 }
 function table(list,groups) {
   if(!list.length)return empty("No resources","");
   inventoryAllMounts=allMounts();inventoryMounts=inventoryAllMounts.filter(mount=>mount.state==="mounted");
   inventoryRows=groups?[...groups].flatMap(([name,rows])=>[{groupTitle:name,count:rows.length},...rows]):list;
-  return `<div class="table-wrap"><table id="inventory-table" class="inventory-table" aria-rowcount="${inventoryRows.length+1}"><colgroup>${[34,28,15,23].map(width=>`<col data-inventory-width="${width}">`).join("")}</colgroup><thead><tr aria-rowindex="1"><th>Name</th><th>Device · Group</th><th>Status</th><th>Manage</th></tr></thead><tbody id="inventory-rows"></tbody></table></div>`;
+  return `<div class="table-wrap"><table id="inventory-table" class="inventory-table" aria-rowcount="${inventoryRows.length+1}"><colgroup>${[34,28,15,23].map(width=>`<col data-inventory-width="${width}">`).join("")}</colgroup><thead><tr aria-rowindex="1"><th>Name</th><th>Device, Group</th><th>Status</th><th>Manage</th></tr></thead><tbody id="inventory-rows"></tbody></table></div>`;
 }
 
 // 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다니까?"
@@ -843,7 +877,7 @@ function topologyView() {
   const data=graphData(),counts={green:0,amber:0,red:0};
   for(const node of data.vertices)if(node.kind!=="workspace")counts[node.color || "amber"]++;
   return heading("Topology","")+
-    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>All links</strong><span>${data.vertices.length-1} resources · ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${data.edges.some(edge=>edge.kind==="vpn")?'<span><i class="legend-line vpn"></i>VPN</span>':""}<span class="graph-help">Select nodes · Wheel to zoom · Drag to move</span></div></section>`;
+    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>All links</strong><span>${data.vertices.length-1} resources, ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${data.edges.some(edge=>edge.kind==="vpn")?'<span><i class="legend-line vpn"></i>VPN</span>':""}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
 }
 function graph() {
   for(const graph of topologyGraphs)graph.dispose();topologyGraphs=[];topologyGraph=undefined;
@@ -925,7 +959,7 @@ async function inspectAttachment(row,index) {
 async function saveAttachment(row,index) {
   const file=row.files[index];let destination,directory="",sequence=0,entries=[],offset,container,submit;
   const available=()=>destination&&online(destination.controller)&&!destination.readOnly;
-  const roots=()=>presentation.filesystemRoots([...fileLocations.keys()].flatMap(catalogLocations),records(),localId).sort((a,b)=>Number(b.controller===localId)-Number(a.controller===localId)||controllerName(a.controller).localeCompare(controllerName(b.controller),"ko",{numeric:true})||a.name.localeCompare(b.name,"ko",{numeric:true}));
+  const roots=()=>presentation.filesystemRoots([...fileLocations.keys()].flatMap(catalogLocations),records(),localId).sort((a,b)=>Number(b.controller===localId)-Number(a.controller===localId)||controllerName(a.controller).localeCompare(controllerName(b.controller),"en",{numeric:true})||a.name.localeCompare(b.name,"en",{numeric:true}));
   const draw=(confirmed=false)=>{
     const parts=directory.split("/").filter(Boolean);
     submit.disabled=!available();
@@ -949,7 +983,7 @@ async function saveAttachment(row,index) {
     if(!available())throw Error("Choose a destination folder.");
     const location=destination,path=directory,name=file.name;
     if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
-    fileTransfer={cancelled:false};busy=true;activity(`${name} · Save`);let transfer;
+    fileTransfer={cancelled:false};busy=true;activity(`${name}, Save`);let transfer;
     try {
       transfer=await fileCommand("upload",{path:[path,name].filter(Boolean).join("/"),size:file.bytes,overwrite:false},undefined,location);
       const partSize=Math.min(transfer.partSize,1024*1024);
@@ -959,7 +993,7 @@ async function saveAttachment(row,index) {
         const data=await modec.fileRange(row,index,offset,Math.min(partSize,file.bytes-offset));
         if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
         await fileCommand("write",{transfer:transfer.transfer,offset},data,location);
-        activity(`${name} · ${bytes(offset+data.length)} / ${bytes(file.bytes)}`,false);
+        activity(`${name}, ${bytes(offset+data.length)} / ${bytes(file.bytes)}`,false);
       }
       if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
       await fileCommand("finish",{transfer:transfer.transfer},undefined,location);transfer=undefined;
@@ -1081,7 +1115,7 @@ async function copyFileInBrowser(path,destination,directory,location) {
     do {const page=await command("list",{path,offset});yield* page.entries;offset=page.next;}while(offset!==null&&offset!==undefined);
   };
   const current=()=>{if(fileTransfer.cancelled)throw Error("File transfer cancelled.");};
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · Copy`);
+  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)}, Copy`);
   try {
     for await(const entry of entries(destination.split('/').slice(0,-1).join('/')))if(entry.name===destination.split('/').at(-1))throw Error("A file or folder with the same name exists.");
     while(pending.length) {
@@ -1101,7 +1135,7 @@ async function copyFileInBrowser(path,destination,directory,location) {
               current();const data=await work.copy(part.data.subarray(start,start+FILE_WORK_CHUNK));
               await command("write",{transfer:output.transfer,offset:offset+start},data);
             }
-            offset+=part.data.length;activity(`${item.path.split('/').at(-1)} · ${bytes(offset)} / ${bytes(input.size)}`,false);
+            offset+=part.data.length;activity(`${item.path.split('/').at(-1)}, ${bytes(offset)} / ${bytes(input.size)}`,false);
           }
           current();await command("finish",{transfer:output.transfer});output=undefined;
         } finally {
@@ -1156,7 +1190,7 @@ async function extractFileInBrowser(path,destination,location) {
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
   const work=new FileWork();let input,output;
   const current=()=>{if(fileTransfer.cancelled)throw Error("File transfer cancelled.");};
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · Extract`);
+  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)}, Extract`);
   try {
     input=await command("download",{path});
     output=await command("upload",{path:destination,extract:true,source:path});
@@ -1168,7 +1202,7 @@ async function extractFileInBrowser(path,destination,location) {
         if(part.offset!==offset)throw Error("The file transfer content is invalid.");return part.data;
       })) {
         current();await command("write",{transfer:output.transfer,offset:written},data);written+=data.length;
-        activity(`${input.name} · ${bytes(written)}`,false);
+        activity(`${input.name}, ${bytes(written)}`,false);
       }
     } else for(let offset=0;offset<input.size;) {
       current();const part=await command("read",{transfer:input.transfer,offset});
@@ -1179,7 +1213,7 @@ async function extractFileInBrowser(path,destination,location) {
           current();await command("write",{transfer:output.transfer,offset:written},data);written+=data.length;
         }
       }
-      offset+=part.data.length;activity(`${input.name} · ${bytes(offset)} / ${bytes(input.size)}`,false);
+      offset+=part.data.length;activity(`${input.name}, ${bytes(offset)} / ${bytes(input.size)}`,false);
     }
     if(!zipped&&!tared)await work.finishDecompression();current();
     await command("finish",{transfer:output.transfer});
@@ -1297,7 +1331,7 @@ async function loadFileLocations(refresh=false) {
   fileCatalogJob=Promise.all(Array.from({length:Math.min(4,pending.length)},async()=>{
     while(pending.length) {
       const id=pending.shift();
-      try {await fileRoots(id,refresh);}catch(error){notice(`${controllerName(id)} · ${error.message}`,true);}
+      try {await fileRoots(id,refresh);}catch(error){notice(`${controllerName(id)}, ${error.message}`,true);}
       if(view==="files"&&!fileLocation)render();
     }
   })).finally(()=>{fileCatalogJob=undefined;if(view==="files"&&!fileLocation)render();});
@@ -1330,7 +1364,7 @@ async function fileCommand(operation,values={},data,location=fileLocation) {
 // 교시: "쓰레드의 수를 조정해 100GbE 이상의 고성능 환경에서의 벤치마킹과 대역폭 천장 도달이 가능해야 한다."
 function openFileBenchmark() {
   const location=fileRoot(fileLocation.controller,fileLocation),path=fileDirectory.path;
-  openDrawer("Benchmark",`<p class="detail-description">${escape(location.name)}${path?` · ${escape(path)}`:""}</p><form id="file-benchmark-form"><div class="benchmark-fields"><label>Threads<input name="threads" type="number" min="1" step="1" value="1" required></label><label>MiB per thread<input name="mib" type="number" min="1" step="1" value="64" required></label><label>Block size<select name="chunk"><option value="4096">4 KiB</option><option value="65536">64 KiB</option><option value="1048576" selected>1 MiB</option></select></label></div><div class="drawer-actions"><button class="button primary" type="submit">Run</button></div></form><div id="file-benchmark-result" aria-live="polite"></div>`);
+  openDrawer("Benchmark",`<p class="detail-description">${escape(location.name)}${path?`, ${escape(path)}`:""}</p><form id="file-benchmark-form"><div class="benchmark-fields"><label>Threads<input name="threads" type="number" min="1" step="1" value="1" required></label><label>MiB per thread<input name="mib" type="number" min="1" step="1" value="64" required></label><label>Block size<select name="chunk"><option value="4096">4 KiB</option><option value="65536">64 KiB</option><option value="1048576" selected>1 MiB</option></select></label></div><div class="drawer-actions"><button class="button primary" type="submit">Run</button></div></form><div id="file-benchmark-result" aria-live="polite"></div>`);
   const revision=fileInspector,form=$("#file-benchmark-form");
   form.onsubmit=async event=>{
     event.preventDefault();const values=new FormData(form),submit=form.querySelector('[type="submit"]');submit.disabled=true;busy=true;
@@ -1341,7 +1375,7 @@ function openFileBenchmark() {
       if(revision!==fileInspector || $("#detail-panel").hidden)return;
       const number=value=>Number(value).toLocaleString(undefined,{maximumFractionDigits:2});
       const section=(label,result)=>`<section class="benchmark-results"><h3>${label}</h3><table><thead><tr><th>Action</th><th>MiB/s</th><th>Mean µs</th><th>Max µs</th></tr></thead><tbody>${["read","write"].map(kind=>{const sample=result[kind],seconds=(sample.finishedNs-sample.startedNs)/1e9;return `<tr><th>${kind==="read"?"Read":"Write"}</th><td>${number(sample.bytes/1048576/seconds)}</td><td>${number(sample.latencyNs/sample.operations/1000)}</td><td>${number(sample.maximumNs/1000)}</td></tr>`;}).join("")}</tbody></table></section>`;
-      $("#file-benchmark-result").innerHTML=`${value.baseline?section("Source",value.baseline):""}${section(value.mounted?"FS-over-WebSocket":"Source",value.measured)}<p class="support-note">${number(value.threads)} threads · ${bytes(value.bytesPerThread)} per thread · ${bytes(value.chunk)} blocks<br>Source OS cache in use${value.mounted?" · Mount client cache bypassed":""}<br>Write bandwidth includes the final sync</p>`;
+      $("#file-benchmark-result").innerHTML=`${value.baseline?section("Source",value.baseline):""}${section(value.mounted?"FS-over-WebSocket":"Source",value.measured)}<p class="support-note">${number(value.threads)} threads, ${bytes(value.bytesPerThread)} per thread, ${bytes(value.chunk)} blocks<br>Source OS cache in use${value.mounted?", Mount client cache bypassed":""}<br>Write bandwidth includes the final sync</p>`;
     } catch(error) {if(revision===fileInspector)$("#file-benchmark-result").replaceChildren();notice(error.message,true);}
     finally {submit.disabled=false;busy=pendingActions.size>0;}
   };
@@ -1402,7 +1436,7 @@ async function downloadFile(path,compress=false,location=fileLocation) {
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
   // 교시: "물론 감히 내 화면에 창 띄우지 마라고 했다."
   // Browser downloads consume the queue with bounded stream backpressure.
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)} · ${compress?"Archive":"Download"}`);
+  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)}, ${compress?"Archive":"Download"}`);
   let writer,transfer,work,name;
   try {
     // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
@@ -1423,7 +1457,7 @@ async function downloadFile(path,compress=false,location=fileLocation) {
         if(work){
           for(let start=0;start<data.length;start+=FILE_WORK_CHUNK)await writer.write(await work.compress(data.subarray(start,start+FILE_WORK_CHUNK)));
         }else await writer.write(data);
-        offset+=data.length;activity(`${transfer.name} · ${bytes(offset)} / ${bytes(transfer.size)}`,false);
+        offset+=data.length;activity(`${transfer.name}, ${bytes(offset)} / ${bytes(transfer.size)}`,false);
       }
     }
     await writer.close();
@@ -1449,7 +1483,7 @@ async function uploadFiles(files,location=fileLocation,directory=fileDirectory.p
           if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
           const part=new Uint8Array(await file.slice(offset,offset+transfer.partSize).arrayBuffer());
           await command("write",{transfer:transfer.transfer,offset},part);
-          activity(`${file.name} · ${bytes(Math.min(file.size,offset+part.length))} / ${bytes(file.size)}`,false);
+          activity(`${file.name}, ${bytes(Math.min(file.size,offset+part.length))} / ${bytes(file.size)}`,false);
         }
         if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
         await command("finish",{transfer:transfer.transfer});
@@ -1464,7 +1498,7 @@ async function uploadFiles(files,location=fileLocation,directory=fileDirectory.p
 function controllersView() {
   // 교시: "환영 페이지, 컨트롤러 설치 안내 페이지에도 정렬을 준수하라. 이미지로 확인하라."
   return heading("Devices","",button("controller-install",`${icon("download")}Installation`))+
-    `<div class="controller-grid">${devices().map(item=>`<section class="panel device-card"><div class="panel-head"><span class="device-symbol">${icon("monitor")}</span>${status(online(item.info.id)?"green":"red")}</div><div class="panel-body"><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)} · ${escape(item.info.arch)}</p><div class="device-facts"><span><strong>${Object.keys(item.snapshot?.resources || {}).length}</strong> resources</span><span><strong>${item.telemetry?.cpuCount || "—"}</strong> cores</span><span><strong>${bytes(item.telemetry?.totalMemoryBytes)}</strong> memory</span></div><div class="actions">${desktopEnabled(item.info.id)?button("desktop-connect","Open screen","primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`):""}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div>${item.lastSeen?`<p class="device-updated">Last seen ${time(item.lastSeen)}</p>`:""}</div></section>`).join("")}</div>`+(devices().length?"":empty("No connected devices","Connect this device to share its files and resources."));
+    `<div class="controller-grid">${devices().map(item=>`<section class="panel device-card"><div class="panel-head"><span class="device-symbol">${icon("monitor")}</span>${status(online(item.info.id)?"green":"red")}</div><div class="panel-body"><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)}, ${escape(item.info.arch)}</p><div class="device-facts"><span><strong>${Object.keys(item.snapshot?.resources || {}).length}</strong> resources</span><span><strong>${item.telemetry?.cpuCount || "—"}</strong> cores</span><span><strong>${bytes(item.telemetry?.totalMemoryBytes)}</strong> memory</span></div><div class="actions">${desktopEnabled(item.info.id)?button("desktop-connect","Open screen","primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`):""}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div>${item.lastSeen?`<p class="device-updated">Last seen ${time(item.lastSeen)}</p>`:""}</div></section>`).join("")}</div>`+(devices().length?"":empty("No connected devices","Connect this device to share its files and resources."));
 }
 // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다니까?"
 function deviceDetails(id) {
@@ -1476,15 +1510,17 @@ function desktopView() {
   if(!desktopTarget) {
     const items=devices().filter(item=>desktopEnabled(item.info.id)),ready=items.filter(item=>online(item.info.id)),sessions=items.reduce((sum,item)=>sum+(item.telemetry?.desktopSessions || 0),0);
     return heading("Remote desktop","")+
-      `<div class="desktop-summary"><span>${status("green",`${ready.length} connected`)}</span><span>${icon("monitor")}${sessions} active sessions</span><span>${icon("shield-check")}Devices linked to my account</span></div><div class="desktop-grid">${items.map(item=>`<article class="panel remote-card"><div class="remote-card-head"><div><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)} · ${escape(item.info.arch)}</p></div>${status(online(item.info.id)?"green":"red","")}</div><div class="remote-card-screen"><span class="remote-display">${icon("monitor")}<span>${platformName(item.info.platform)}</span></span><div class="remote-capabilities"><span>${icon("keyboard")}Keyboard</span><span>${icon("mouse")}Mouse</span><span>${icon("headphones")}Audio</span></div></div><div class="remote-card-foot"><p>${item.telemetry?.desktopSessions?`${item.telemetry.desktopSessions} sessions in use`:"Connects right after screen settings"}</p><div class="actions">${button("desktop-connect",`${icon("play")}Open screen`,"primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`)}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div></div></article>`).join("")}</div>`+
+      `<div class="desktop-summary"><span>${status("green",`${ready.length} connected`)}</span><span>${icon("monitor")}${sessions} active sessions</span><span>${icon("shield-check")}Devices linked to my account</span></div><div class="desktop-grid">${items.map(item=>`<article class="panel remote-card"><div class="remote-card-head"><div><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)}, ${escape(item.info.arch)}</p></div>${status(online(item.info.id)?"green":"red","")}</div><div class="remote-card-screen"><span class="remote-display">${icon("monitor")}<span>${platformName(item.info.platform)}</span></span><div class="remote-capabilities"><span>${icon("keyboard")}Keyboard</span><span>${icon("mouse")}Mouse</span><span>${icon("headphones")}Audio</span></div></div><div class="remote-card-foot"><p>${item.telemetry?.desktopSessions?`${item.telemetry.desktopSessions} sessions in use`:"Connects right after screen settings"}</p><div class="actions">${button("desktop-connect",`${icon("play")}Open screen`,"primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`)}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div></div></article>`).join("")}</div>`+
       (items.length?"":empty("No connected devices","Connect a device to open its screen here."));
   }
   return heading(escape(controllerName(desktopTarget)),"Click the screen to control it. Drop files or folders to upload them to the desktop.",button("desktop-settings",`${icon("settings-2")}Screen settings`)+button("desktop-disconnect",`${icon("square")}Disconnect`))+
-    `<section class="desktop-workspace"><div class="desktop-toolbar"><div id="desktop-state">${status("amber","")}</div><div class="actions">${button("desktop-audio",icon("volume-2"),"small",'aria-label="Mute audio" aria-pressed="true"')}${button("desktop-input",icon("mouse"),"small",'aria-label="Turn off keyboard and mouse control" aria-pressed="true"')}${button("desktop-pointer-lock",`${icon("mouse")}Lock mouse`,"small",'aria-pressed="false" disabled title="Controls without limiting the cursor range, as in games. Press Esc to release."')}${button("desktop-fullscreen",icon("maximize"),"small",'aria-label="Full screen"')}</div></div><div class="desktop-screen"><canvas id="desktop-canvas" aria-label="Remote device screen"></canvas><div id="desktop-connecting" class="desktop-overlay">${icon("monitor")}<span>${escape(controllerName(desktopTarget))}</span></div></div><div class="desktop-status"><span id="desktop-quality"></span><span id="desktop-performance"></span><span>Esc · Release mouse lock and full screen</span></div></section>`;
+    `<section class="desktop-workspace"><div class="desktop-toolbar"><div id="desktop-state">${status("amber","")}</div><div class="actions">${button("desktop-audio",icon("volume-2"),"small",'aria-label="Mute audio" aria-pressed="true"')}${button("desktop-input",icon("mouse"),"small",'aria-label="Turn off keyboard and mouse control" aria-pressed="true"')}${button("desktop-pointer-lock",`${icon("mouse")}Lock mouse`,"small",'aria-pressed="false" disabled title="Controls without limiting the cursor range, as in games. Press Esc to release."')}${button("desktop-fullscreen",icon("maximize"),"small",'aria-label="Full screen"')}</div></div><div class="desktop-screen"><canvas id="desktop-canvas" aria-label="Remote device screen"></canvas><div id="desktop-connecting" class="desktop-overlay">${icon("monitor")}<span>${escape(controllerName(desktopTarget))}</span></div></div><div class="desktop-status"><span id="desktop-quality"></span><span id="desktop-performance"></span><span>Esc, Release mouse lock and full screen</span></div></section>`;
 }
+// 교시: "영어 사용을 원칙으로 한다."
+const monitorName = monitor => monitor.name.replace(/^디스플레이 (\d+)$/, "Display $1");
 const encoderName = encoder => {
   const name=typeof encoder==="string"?encoder:encoder?.name || "";
-  return /^(nv|nvd3d11)/.test(name)?"NVIDIA GPU":/qsv/.test(name)?"Intel GPU":/amf/.test(name)?"AMD GPU":/vtenc_/.test(name)?"Apple GPU":/^va/.test(name)?"GPU acceleration":name==="auto"?"Auto · GPU first":"CPU encoding";
+  return /^(nv|nvd3d11)/.test(name)?"NVIDIA GPU":/qsv/.test(name)?"Intel GPU":/amf/.test(name)?"AMD GPU":/vtenc_/.test(name)?"Apple GPU":/^va/.test(name)?"GPU acceleration":name==="auto"?"Auto, GPU first":"CPU encoding";
 };
 // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
 const desktopEnabled = id => subsystem("desktop") && desktopCapabilities.get(id)?.enabled!==false;
@@ -1508,11 +1544,11 @@ function desktopSettings(id) {
   // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다."
   const available=!capabilities || codecs.length>0 && monitors.length>0;
   if(!capabilities)codecs.push(previous.codec);
-  openDrawer("Screen connection",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>Monitor to show</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${previous.monitor==="all"?"checked":""}>${icon("monitor")}<span><strong>All monitors</strong><small>The whole workspace on one screen</small></span></label>${monitors.map(monitor=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(monitor.id)}" ${previous.monitor===monitor.id?"checked":""}>${icon("monitor")}<span><strong>${escape(monitor.name)}${monitor.primary?' <em>Primary</em>':""}</strong><small>${monitor.width} × ${monitor.height}</small></span></label>`).join("")}</div></section><section class="desktop-settings-section"><h3>Video quality</h3><div class="form-grid"><label>Resolution<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>Frame rate<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>Codec<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>Transfer quality<select name="bitrateKbps">${[[4000,"Saver · 4 Mbps"],[12000,"Balanced · 12 Mbps"],[25000,"Sharp · 25 Mbps"],[50000,"Best · 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">Encoding<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>Sound and control</h3><label>Audio source<select name="audioSource"><option value="">System default</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"System sound · Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}Play audio</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}Keyboard and mouse control</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"Apply settings":"Screen connection"}</button></div></form>`);
+  openDrawer("Screen connection",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>Monitor to show</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${previous.monitor==="all"?"checked":""}>${icon("monitor")}<span><strong>All monitors</strong><small>The whole workspace on one screen</small></span></label>${monitors.map(monitor=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(monitor.id)}" ${previous.monitor===monitor.id?"checked":""}>${icon("monitor")}<span><strong>${escape(monitorName(monitor))}${monitor.primary?' <em>Primary</em>':""}</strong><small>${monitor.width} × ${monitor.height}</small></span></label>`).join("")}</div></section><section class="desktop-settings-section"><h3>Video quality</h3><div class="form-grid"><label>Resolution<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>Frame rate<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>Codec<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>Transfer quality<select name="bitrateKbps">${[[4000,"Saver, 4 Mbps"],[12000,"Balanced, 12 Mbps"],[25000,"Sharp, 25 Mbps"],[50000,"Best, 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">Encoding<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>Sound and control</h3><label>Audio source<select name="audioSource"><option value="">System default</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"System sound, Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}Play audio</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}Keyboard and mouse control</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"Apply settings":"Screen connection"}</button></div></form>`);
   const sequence=fileInspector,form=$("#desktop-settings-form");
   let submitting=false;
   const encoders=()=>{
-    $("#desktop-encoder").innerHTML='<option value="auto">Auto · GPU first</option>'+(capabilities?.encoders || []).filter(encoder=>encoder.codec===$("#desktop-codec").value).map(encoder=>`<option value="${escape(encoder.name)}" ${previous.encoder===encoder.name?"selected":""}>${encoderName(encoder)}</option>`).join("");
+    $("#desktop-encoder").innerHTML='<option value="auto">Auto, GPU first</option>'+(capabilities?.encoders || []).filter(encoder=>encoder.codec===$("#desktop-codec").value).map(encoder=>`<option value="${escape(encoder.name)}" ${previous.encoder===encoder.name?"selected":""}>${encoderName(encoder)}</option>`).join("");
   };
   $("#desktop-codec").onchange=encoders;encoders();
   $("#desktop-settings-form").onsubmit=async event=>{
@@ -1529,12 +1565,12 @@ function desktopSettings(id) {
     const monitor=form.elements.monitor.value,codec=form.elements.codec.value,encoder=form.elements.encoder.value,audio=form.elements.audioSource.value;
     const sorted=[...(value.monitors || [])].sort((a,b)=>a.y-b.y || a.x-b.x),picker=form.querySelector('.monitor-picker');
     for(const child of [...picker.children].slice(1))child.remove();
-    picker.insertAdjacentHTML('beforeend',sorted.map(item=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(item.id)}" ${monitor===item.id?"checked":""}>${icon("monitor")}<span><strong>${escape(item.name)}${item.primary?' <em>Primary</em>':""}</strong><small>${item.width} × ${item.height}</small></span></label>`).join(""));
+    picker.insertAdjacentHTML('beforeend',sorted.map(item=>`<label class="monitor-option"><input type="radio" name="monitor" value="${escape(item.id)}" ${monitor===item.id?"checked":""}>${icon("monitor")}<span><strong>${escape(monitorName(item))}${item.primary?' <em>Primary</em>':""}</strong><small>${item.width} × ${item.height}</small></span></label>`).join(""));
     if(!sorted.some(item=>item.id===monitor))form.querySelector('[name="monitor"][value="all"]').checked=true;
     const supported=[...new Set((value.encoders || []).map(item=>item.codec))];
     form.elements.codec.innerHTML=supported.map(item=>`<option value="${item}" ${item===codec?'selected':''}>${item.toUpperCase()}</option>`).join('');
     encoders();if([...form.elements.encoder.options].some(item=>item.value===encoder))form.elements.encoder.value=encoder;
-    form.elements.audioSource.innerHTML='<option value="">System default</option>'+(value.audioSources || []).map(source=>`<option value="${escape(source)}" ${source===audio?'selected':''}>${escape(({"system-audio":"System sound · Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join('');
+    form.elements.audioSource.innerHTML='<option value="">System default</option>'+(value.audioSources || []).map(source=>`<option value="${escape(source)}" ${source===audio?'selected':''}>${escape(({"system-audio":"System sound, Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join('');
 
     form.querySelector('[type="submit"]').disabled=submitting || !supported.length || !sorted.length;
   }).catch(error=>{if(sequence===fileInspector && !$("#detail-panel").hidden)notice(error.message,true);});
@@ -1565,7 +1601,7 @@ async function startDesktop(id,options) {
     if(state.state==="clipboard-text"){if(remoteClipboard?.controller===id)remoteClipboard=undefined;return;}
     desktopStats={...desktopStats,...state};
     if(state.state==="pointer-lock"){const control=$('[data-action="desktop-pointer-lock"]');if(control){control.setAttribute("aria-pressed",String(state.locked));control.innerHTML=`${icon("mouse")}${state.locked?"Release mouse lock":"Lock mouse"}`;}return;}
-    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS · ${state.mbps} Mbps · Round trip ${state.latency} ms${state.processingMs===undefined?"":` · Browser processing ${state.processingMs} ms`}`;return;}
+    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS, ${state.mbps} Mbps, Round trip ${state.latency} ms${state.processingMs===undefined?"":`, Browser processing ${state.processingMs} ms`}`;return;}
     if(state.state==="upload")return droppedFiles(state.entries || [],state.files).then(({files,folders})=>uploadDesktop(files,folders,id,state.clipboard));
     if($("#desktop-state"))$("#desktop-state").innerHTML=status(state.state==="connected"?"green":["ended","unavailable"].includes(state.state)?"red":"amber","");
     if($("#desktop-connecting")) {
@@ -1576,7 +1612,7 @@ async function startDesktop(id,options) {
     for(const [name,option,label] of [["desktop-audio","audio","Audio"],["desktop-input","input","Keyboard and mouse control"]]) {
       const control=document.querySelector(`[data-action="${name}"]`);if(control){const enabled=session.options[option];control.disabled=state.state!=="connected";control.setAttribute("aria-pressed",String(enabled));control.setAttribute("aria-label",`${label} ${enabled?"off":"on"}`);}
     }
-    if(state.state==="connected" && $("#desktop-quality"))$("#desktop-quality").textContent=`${state.options.width} × ${state.options.height} · ${state.options.codec.toUpperCase()} · ${encoderName(state.encoder)}`;
+    if(state.state==="connected" && $("#desktop-quality"))$("#desktop-quality").textContent=`${state.options.width} × ${state.options.height}, ${state.options.codec.toUpperCase()}, ${encoderName(state.encoder)}`;
   }});
   desktopSession=session;
   for(const [name,enabled] of [["desktop-audio",options.audio],["desktop-input",options.input]]) {
@@ -1674,7 +1710,7 @@ async function copyClipboardFiles(offer,destination,directory,valid=()=>true) {
             check();const part=await fileCommand("read",{transfer:input.transfer,offset},undefined,source);
             if(!part.data?.length||part.offset!==offset||offset+part.data.length>input.size)throw Error("The transferred file size is invalid.");
             check();await fileCommand("write",{transfer:output.transfer,offset},part.data,destination);offset+=part.data.length;totalBytes+=part.data.length;
-            activity(`${completed}/${files.length} files · ${bytes(totalBytes)} sent`);
+            activity(`${completed}/${files.length} files, ${bytes(totalBytes)} sent`);
           }
           check();await fileCommand("finish",{transfer:output.transfer},undefined,destination);check();completed++;
         }catch(error){job.cancelled=true;throw error;}
@@ -1692,6 +1728,7 @@ async function copyClipboardFiles(offer,destination,directory,valid=()=>true) {
 }
 
 function profileView() {
+  if(config.accounts)return heading("User settings","")+accounts.view(controller&&!relayMachine,tokens);
   return heading("User settings", "Change your account details and display preferences.") + `<section class="panel"><div class="panel-head"><h2>My account</h2><span class="badge blue">Signed in</span></div><div class="panel-body"><div class="profile-form"><div class="info-row"><span>Username</span><span>${escape(user.username)}</span></div><div class="info-row"><span>Email</span><span>${escape(user.email || "—")}</span></div><div class="info-row"><span>Name</span><span>${escape(user.name || "—")}</span></div><p class="support-note">Change your name, email and password.</p><a class="button" href="${escape(config.issuer + "/account")}" target="_blank" rel="noopener noreferrer">Open account settings ↗</a>
     <form id="profile-form"><label>Display name<input name="displayName" maxlength="128" value="${escape(profile.displayName)}" placeholder="${escape(user.name || user.username)}"></label><label>Default resource grouping<select name="groupBy"><option value="category" ${!profile.groupBy || profile.groupBy === "category" ? "selected" : ""}>Category</option><option value="group" ${profile.groupBy === "group" ? "selected" : ""}>Group</option><option value="machine" ${profile.groupBy === "machine" ? "selected" : ""}>Device</option></select></label><div class="actions"><button class="button primary" type="submit">Save settings</button></div></form></div></div></section>`;
 }
@@ -1751,18 +1788,24 @@ function renderPage() {
   text($("#breadcrumb"),views[view]+(selected?` / ${controllerName(selected)}`:dashboardId?` / ${dashboards.page(dashboardId)?.name || ""}`:""));
   document.querySelectorAll("[data-view]").forEach(button => {button.hidden=!enabledView(button.dataset.view);button.classList.toggle("active", button.dataset.view === view && !(view==="dashboards" && dashboardId));});
   dashboards.sidebar(view==="dashboards"?dashboardId:"");
-  $("#login").classList.toggle("hidden",!!user);
+  const invitationLogin=config?.accounts && accounts.invitation && !accounts.signedIn(tokens);
+  $("#login").classList.toggle("hidden",config?.accounts?!invitationLogin:!!user);
   $("#login").disabled=!config;
-  $("#logout").classList.toggle("hidden",!user);
+  $("#logout").classList.toggle("hidden",config?.accounts?!tokens:!user);
   text($("#user-name"),user ? profile.displayName || user.name || user.username : "");
+  if(invitationLogin) {
+    if(main.className)main.className="";
+    main.innerHTML=accounts.invitationView();graph();return;
+  }
   if(startupFailed && (!user || !controller)) {
     if(main.className)main.className="";
     // 교시: "모든 리소스 상태는 신호등 트리아지로 표현한다."
-    main.innerHTML=`<section class="panel login-panel">${icon("data-pond")}${status("amber")}${startupLogin?button("login","Sign in","primary"):""}</section>`;
+    main.innerHTML=`<section class="panel login-panel">${icon("data-pond")}${status("amber")}${startupLogin&&!config?.accounts?button("login","Sign in","primary"):""}</section>`;
     graph();return;
   }
   if (!user) {
     if(main.className)main.className="";
+    if(config?.accounts){main.innerHTML=introduction();graph();return;}
     main.innerHTML = `<section class="panel login-panel"><p class="eyebrow">CONNECTED DATA LAKE</p><h1>Connected Data Lake</h1><p>Manage compute, storage and network in one place.</p>${button("login","Sign in","primary")}</section>`;
     graph();
     return;
@@ -1853,9 +1896,9 @@ function vpnSettings(resource) {
   if(!vpn || !resource.controller || historical || !subsystem("vpn"))return "";
   const networks=(vpn.peers || []).filter(peer=>Array.isArray(peer.networks)).map(peer=>{
     const prefixes=vpnNetworks(peer);
-    return prefixes.length?`<section class="desktop-settings-section"><h3>${escape(controllerName(peer.controller))} · Network</h3>${prefixes.map(prefix=>`<label class="setting-switch"><span>${icon("network")}${escape(prefix)}</span><input type="checkbox" data-vpn-network-peer="${escape(peer.controller)}" value="${escape(prefix)}" ${peer.networks.includes(prefix)?"checked":""}></label>`).join("")}</section>`:"";
+    return prefixes.length?`<section class="desktop-settings-section"><h3>${escape(controllerName(peer.controller))}, Network</h3>${prefixes.map(prefix=>`<label class="setting-switch"><span>${icon("network")}${escape(prefix)}</span><input type="checkbox" data-vpn-network-peer="${escape(peer.controller)}" value="${escape(prefix)}" ${peer.networks.includes(prefix)?"checked":""}></label>`).join("")}</section>`:"";
   }).join("");
-  return `<form id="vpn-settings-form"><section class="desktop-settings-section"><div class="form-grid"><label>MTU · Bytes<input name="mtu" type="number" min="576" max="9000" step="1" required value="${escape(vpn.mtu)}"></label><label>Keepalive · Seconds<input name="keepalive" type="number" min="0" max="65535" step="1" required value="${escape(vpn.keepalive)}"><small>0 turns it off</small></label></div></section>${vpn.peers?.length?`<section class="desktop-settings-section"><h3>Extra preshared keys</h3>${vpn.peers.map(peer=>`<label class="setting-switch"><span>${icon("shield-check")}${escape(controllerName(peer.controller))}</span><input type="checkbox" data-vpn-peer="${escape(peer.controller)}" ${peer.presharedKey?"checked":""}></label>`).join("")}</section>`:""}${networks}<div class="drawer-form-actions"><button class="button primary wide" type="submit">${icon("check")}Apply</button></div></form>`;
+  return `<form id="vpn-settings-form"><section class="desktop-settings-section"><div class="form-grid"><label>MTU, Bytes<input name="mtu" type="number" min="576" max="9000" step="1" required value="${escape(vpn.mtu)}"></label><label>Keepalive, Seconds<input name="keepalive" type="number" min="0" max="65535" step="1" required value="${escape(vpn.keepalive)}"><small>0 turns it off</small></label></div></section>${vpn.peers?.length?`<section class="desktop-settings-section"><h3>Extra preshared keys</h3>${vpn.peers.map(peer=>`<label class="setting-switch"><span>${icon("shield-check")}${escape(controllerName(peer.controller))}</span><input type="checkbox" data-vpn-peer="${escape(peer.controller)}" ${peer.presharedKey?"checked":""}></label>`).join("")}</section>`:""}${networks}<div class="drawer-form-actions"><button class="button primary wide" type="submit">${icon("check")}Apply</button></div></form>`;
 }
 
 // 교시: "한 컨트롤러가 다른 컨트롤러의 망을 사용할 수 있어야 한다."
@@ -1882,7 +1925,7 @@ function connect({detection,status,opened}={}) {
     await (detection || detect());
     if(!controller)return;
     if(user) {
-      if(!relayMachine && localInfo?.subsystems?.includes("relay") && relayAccount!==`${localId}/${user.sub}`) {
+      if((!config.accounts || tokens) && !relayMachine && localInfo?.subsystems?.includes("relay") && relayAccount!==`${localId}/${user.sub}`) {
         await request("/v1/login","POST",{background:true},true,localId);
         relayAccount=`${localId}/${user.sub}`;
       }
@@ -1904,7 +1947,7 @@ function connect({detection,status,opened}={}) {
       const document=await result.inventory;
       if(user?.sub!==account)return;
       receiveLocal(document);
-      if(!result.cloudLinked || subsystem("inventory") && !Object.keys(document.resources || {}).length) {
+      if((!config.accounts || tokens) && !result.cloudLinked || subsystem("inventory") && !Object.keys(document.resources || {}).length) {
         // The active account can open its local queues before retrying a
         // console registration alongside that first directory request.
         if(opened && Object.keys(document.resources || {}).length)await opened;
@@ -1986,6 +2029,14 @@ async function updateAfterOperation(id,value) {
   await loadWorkspace();render();
 }
 async function action(name,id) {
+  // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
+  if(name==="account-share") {
+    await accounts.share(backendBase,id);render();return;
+  }
+  if(name==="account-copy") {
+    await navigator.clipboard.writeText(accounts.shares.get(id).url);
+    notice("Invitation copied.");return;
+  }
   if(name==="login") return login();
   if(!user) throw new Error("Sign in to use this.");
   if(name.startsWith("dashboard-"))return dashboards.action(name,id);
@@ -2120,6 +2171,13 @@ document.addEventListener("input",event => {
 });
 document.addEventListener("change",event => {if(event.target.id === "group-by"){groupBy=event.target.value;writeRoute(routeURL(),true);render();}});
 document.addEventListener("submit",async event => {
+  // 교시: "Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을 등록한다."
+  if(event.target.id==="account-provider-form") {
+    event.preventDefault();const submit=event.target.querySelector('[type="submit"]');submit.disabled=true;
+    try {await accounts.register(backendBase,new FormData(event.target));event.target.reset();render();notice("Account provider added.");}
+    catch(error){notice(error.message,true);}finally{submit.disabled=false;}
+    return;
+  }
   if(event.target.id!=="profile-form")return;
   event.preventDefault();const submit=event.target.querySelector('[type="submit"]');submit.disabled=true;
   try {
@@ -2194,10 +2252,12 @@ main.addEventListener('drop',async event=>{
 
 async function start() {
   startupFailed=false;startupLogin=false;
+  await editor.ready;
   routeState();
   const seed=$("#workspace-data") ? JSON.parse($("#workspace-data").textContent) : null;
   config=seed?.config;
-  if(seed?.tokens) {user=seed.user;remember(seed.tokens);}
+  if(editor.active) {if(editor.token)remember({access_token:editor.token});}
+  else if(seed?.tokens) {user=seed.user;remember(seed.tokens);}
   if(!config) {
     const response=await fetch("/api/config");
     if(!response.ok) throw new Error("The workspace settings failed to load.");
@@ -2206,18 +2266,25 @@ async function start() {
   config.releaseManifest ??= new URL("manifest.json",config.downloads?.["windows-submission"] || config.downloads?.windows || "https://get.mobilex.kr/downloads/").href;
   readInstallationPackages().catch(()=>{installationCatalog="failed";if(user && view==="installation")render();});
   await callback();
-  tokens ??= JSON.parse(sessionStorage.getItem("cdl-session") || "null");
-  if (!tokens && config.authProxyLogin) {
+  if(!editor.active)tokens ??= JSON.parse(sessionStorage.getItem(config.accounts?"cdl-accounts":"cdl-session") || "null");
+  // 교시: "오직 로컬 컨트롤러 제어만 가능하다." "익명링크로 접속한다."
+  if(config.accounts) {
+    const invitation=new URLSearchParams(location.search).get("invite");
+    if(invitation)await accounts.open(invitation);
+    if(accounts.invitation && !accounts.signedIn(tokens)){render();return;}
+  }
+  if (!editor.active && !tokens && config.authProxyLogin) {
     const session=await fetch("/api/auth/session");
     if(session.ok)remember(await session.json());
     else if(session.status!==401)throw new Error("The sign-in server connection failed. Connect again.");
   }
-  const detection=tokens?detect():Promise.resolve();
+  const active=config.accounts || tokens;
+  const detection=active?detect():Promise.resolve();
   const destination=fileRoute;
   // Both reads address this PC. Only a matching controller identity can use
   // the authenticated status to prepare the directory from the URL.
-  const statusProbe=tokens && destination?detection.then(()=>controller?fetchRequest(backendBase+"/v1/status","GET",undefined,3500):undefined).catch(()=>undefined):undefined;
-  const localStatus=tokens && destination?detection.then(()=>{
+  const statusProbe=active && destination?detection.then(()=>controller?fetchRequest(backendBase+"/v1/status","GET",undefined,3500):undefined).catch(()=>undefined):undefined;
+  const localStatus=active && destination?detection.then(()=>{
     if(controller && destination.controller===localId)return statusProbe;
   }):undefined;
   // The requested local directory authenticates with its own controller.
@@ -2228,14 +2295,19 @@ async function start() {
     if(destination.controller!==fileRoute?.controller || destination.id!==fileRoute?.id || destination.path!==fileRoute?.path)return;
     return directoryCatalog.read({controller:destination.controller,id:destination.id},destination.path,false,fileSort);
   }).catch(()=>{ /* Route restoration handles enrollment and read errors. */ });
-  if(tokens) {
+  if(active) {
     await detection;
     if(!controller) {
-      const identity=claims(tokens.access_token);
-      user={sub:identity.sub,username:identity.preferred_username,name:identity.name,email:identity.email};
+      if(config.accounts)user=tokens?.user;
+      else {
+        const identity=claims(tokens.access_token);
+        user={sub:identity.sub,username:identity.preferred_username,name:identity.name,email:identity.email};
+      }
       installRedirected=true;view="installation";writeRoute(routeURL(view,""),true);render();
       startupTimer=setTimeout(initialize,5000);return;
     }
+    // 교시: "로컬 컨트롤러가 있으면 상식대로 동작할 것이다."
+    if(config.accounts && tokens && !relayMachine)await accounts.link(backendBase,tokens);
     await loadWorkspace();
   }
   if(user && subsystem("inventory") && !dashboards.loaded) {
@@ -2281,7 +2353,7 @@ function initialize() {
   starting ??= start().catch(error=>{
     startupFailed=error.status!==401;
     startupLogin=!!error.reauthenticate;
-    if(!startupFailed && !error.preserveSession) {tokens=undefined;sessionStorage.removeItem("cdl-session");}
+    if(!startupFailed && !error.preserveSession) {tokens=undefined;sessionStorage.removeItem(config?.accounts?"cdl-accounts":"cdl-session");}
     if(startupLogin || !startupFailed)notice(error.message,true);
     else console.warn("Workspace connection",error);
     render();
@@ -2292,6 +2364,15 @@ function initialize() {
   });
   return starting;
 }
+// 교시: "vscode command, 하단 바, 좌측 패널, 상단 아이콘 버튼 등 각종 편의시설을 구축한다."
+editor.session=access_token=>{if(access_token)remember({access_token});};
+editor.navigate=page=>{
+  const next={dashboard:page.id?"dashboards":"overview",files:"files",directory:"files",desktops:"desktop",resources:"resources",topology:"topology",devices:"controllers",account:"profile"}[page.view];
+  if(!next)return;
+  const directory=page.view==="directory"?{controller:page.controller,id:page.location,path:page.path || ""}:null;
+  writeRoute(routeURL(next,page.id || "",directory,""),true);
+  if(user)restoreRoute().catch(error=>notice(error.message,true));
+};
 initialize();
 
 window.addEventListener("pagehide",()=>{for(const session of fileSessions.values())session.close();});

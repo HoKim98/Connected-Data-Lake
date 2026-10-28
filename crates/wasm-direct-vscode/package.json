@@ -1,8 +1,8 @@
 {
   "name": "data-pond",
   "displayName": "Data Pond",
-  "description": "Control Data Pond through native views, shared dashboards, and files in VS Code.",
-  "version": "0.2.13",
+  "description": "Open the Data Pond console with VS Code commands, navigation, status, and file editing.",
+  "version": "0.2.14",
   "publisher": "ulagbulag",
   "license": "GPL-3.0-or-later WITH Classpath-exception-2.0",
   "repository": {"type": "git", "url": "https://github.com/SmartX-Team/Connected-Data-Lake"},

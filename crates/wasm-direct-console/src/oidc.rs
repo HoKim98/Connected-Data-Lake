@@ -1,0 +1,443 @@
+//! Registered OpenID Connect providers and short-lived account invitations.
+mod consts;
+
+use crate::{Config, User, auth, identity};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use wasm_direct_core::{
+    builtins,
+    error::{ErrorKind, bail},
+    result::Result,
+};
+use wasm_direct_tls::Request;
+
+// 교시: "Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을
+// 등록한다." "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Provider {
+    pub provider_id: String,
+    pub owner_controller: String,
+    pub issuer: String,
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Registration {
+    pub issuer: String,
+    pub client_id: String,
+    #[serde(default)]
+    pub audience: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Metadata {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub jwks_uri: String,
+}
+
+#[derive(Deserialize)]
+struct Keys {
+    keys: Vec<auth::Key>,
+}
+
+// 교시: "두 관계는 다대다 관계이자 독립이다."
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Accounts {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<Provider>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Link {
+    pub provider_id: String,
+    pub user: User,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invitation {
+    pub kind: String,
+    pub payload: Provider,
+    pub expires_at: i64,
+}
+
+fn https(value: &str) -> bool {
+    value.len() <= consts::URL_BYTES
+        && value.strip_prefix("https://").is_some_and(|tail| {
+            let authority = tail.split('/').next().unwrap_or_default();
+            !authority.is_empty()
+                && !authority.contains('@')
+                && !value.bytes().any(|byte| {
+                    byte <= b' ' || byte == 127 || b"#\\".contains(&byte)
+                })
+        })
+}
+
+impl Provider {
+    pub fn new(owner: String, input: Registration) -> Result<Self> {
+        let issuer = input.issuer;
+        let provider_id = identity::hardware(
+            "oidc-provider",
+            &[
+                &owner,
+                &issuer,
+                &input.client_id,
+                input.audience.as_deref().unwrap_or_default(),
+            ],
+        );
+        let provider = Self {
+            provider_id,
+            owner_controller: owner,
+            issuer,
+            client_id: input.client_id,
+            audience: input.audience,
+        };
+        provider.check()?;
+        Ok(provider)
+    }
+
+    pub fn check(&self) -> Result<()> {
+        if !https(&self.issuer)
+            || self.issuer.contains('?')
+            || identity::native(&self.owner_controller).is_none()
+            || self.client_id.is_empty()
+            || self.client_id.len() > consts::CLIENT_BYTES
+            || self.audience.as_ref().is_some_and(|value| {
+                value.is_empty() || value.len() > consts::CLIENT_BYTES
+            })
+            || self.provider_id
+                != identity::hardware(
+                    "oidc-provider",
+                    &[
+                        &self.owner_controller,
+                        &self.issuer,
+                        &self.client_id,
+                        self.audience.as_deref().unwrap_or_default(),
+                    ],
+                )
+        {
+            bail!(
+                InvalidInput,
+                "OpenID provider requires its issuer, client and controller UUID"
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn discover(&self) -> Result<Metadata> {
+        self.check()?;
+        let url = format!(
+            "{}{}",
+            self.issuer.trim_end_matches('/'),
+            consts::DISCOVERY
+        );
+        let metadata: Metadata = serde_json::from_slice(&get(&url).await?)?;
+        if metadata.issuer != self.issuer
+            || !https(&metadata.authorization_endpoint)
+            || !https(&metadata.token_endpoint)
+            || !https(&metadata.jwks_uri)
+        {
+            bail!(
+                InvalidData,
+                "OpenID discovery must match the registered issuer"
+            );
+        }
+        Ok(metadata)
+    }
+
+    pub async fn keys(&self) -> Result<Vec<auth::Key>> {
+        let metadata = self.discover().await?;
+        Ok(
+            serde_json::from_slice::<Keys>(&get(&metadata.jwks_uri).await?)?
+                .keys,
+        )
+    }
+
+    // 교시: "두 관계는 다대다 관계이자 독립이다."
+    // Select the registered client before checking its issuer's signature.
+    pub fn accepts(&self, claims: &Value) -> bool {
+        claims["iss"].as_str() == Some(self.issuer.as_str())
+            && (audience_matches(&claims["aud"], &self.client_id)
+                || claims["azp"].as_str() == Some(self.client_id.as_str()))
+            && self.audience.as_ref().is_none_or(|audience| {
+                audience_matches(&claims["aud"], audience)
+            })
+    }
+
+    // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+    pub fn authenticate(
+        &self,
+        token: &str,
+        keys: &[auth::Key],
+        now: i64,
+    ) -> Result<User> {
+        self.check()?;
+        let config = Config {
+            issuer: self.issuer.clone(),
+            client_id: self.client_id.clone(),
+            ..Config::default()
+        };
+        let mut user = auth::verify(&config, token, keys, now)?;
+        if let Some(audience) = &self.audience
+            && !audience_matches(&claims(token)?["aud"], audience)
+        {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        // Issuer and subject form the account identity across providers.
+        user.sub = account_id(&self.issuer, &user.sub);
+        Ok(user)
+    }
+}
+
+pub fn claims(token: &str) -> Result<Value> {
+    if token.len() > consts::TOKEN_BYTES {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let encoded = token.split('.').nth(1).ok_or(ErrorKind::InvalidData)?;
+    let decoded = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| ErrorKind::InvalidData)?;
+    Ok(serde_json::from_slice(&decoded)?)
+}
+
+pub fn issuer(token: &str) -> Result<String> {
+    claims(token)?["iss"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| ErrorKind::PermissionDenied.into())
+}
+
+// 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+pub fn account_id(issuer: &str, subject: &str) -> String {
+    identity::hardware("oidc-account", &[issuer, subject])
+}
+
+// The relay uses this hint only to select the controller that authenticates it.
+pub fn account_hint(token: &str) -> Result<String> {
+    let claims = claims(token)?;
+    let issuer = claims["iss"].as_str().ok_or(ErrorKind::InvalidInput)?;
+    let subject = claims["sub"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or(ErrorKind::InvalidInput)?;
+    if !https(issuer) || issuer.contains('?') {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    Ok(account_id(issuer, subject))
+}
+
+fn audience_matches(claim: &Value, audience: &str) -> bool {
+    claim.as_str() == Some(audience)
+        || claim.as_array().is_some_and(|values| {
+            values.iter().any(|value| value.as_str() == Some(audience))
+        })
+}
+
+async fn get(url: &str) -> Result<Vec<u8>> {
+    let response = wasm_direct_tls::request(Request {
+        method: "GET",
+        url,
+        headers: &[],
+        body: &[],
+    })
+    .await?;
+    if response.status != 200 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(response.body)
+}
+
+// 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록 구현한다."
+pub async fn share(origin: &str, provider: &Provider) -> Result<Value> {
+    provider.check()?;
+    if !crate::config::https_origin(origin) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let url = format!("{origin}{}", consts::LINKS);
+    let body =
+        serde_json::to_vec(&json!({"kind":consts::OIDC,"payload":provider}))?;
+    let response = wasm_direct_tls::request(Request {
+        method: "POST",
+        url: &url,
+        headers: &[("Content-Type", "application/json")],
+        body: &body,
+    })
+    .await?;
+    if !matches!(response.status, 200 | 201) {
+        return Err(ErrorKind::ConnectionAborted.into());
+    }
+    Ok(serde_json::from_slice(&response.body)?)
+}
+
+pub async fn invitation(origin: &str, key: &str) -> Result<Invitation> {
+    if !crate::config::https_origin(origin)
+        || key.is_empty()
+        || key.len() > consts::KEY_BYTES
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let url = format!("{origin}{}/{key}", consts::LINKS);
+    let invitation: Invitation = serde_json::from_slice(&get(&url).await?)?;
+    let now = builtins::clock::wall_clock_now().await?.as_second();
+    if invitation.kind != consts::OIDC || invitation.expires_at <= now {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    invitation.payload.check()?;
+    Ok(invitation)
+}
+
+// 교시: "사용자가 로그인에 성공하면, 기존과 같이 동작한다."
+pub async fn exchange(
+    provider: &Provider,
+    console: &str,
+    input: &Value,
+) -> Result<Value> {
+    let metadata = provider.discover().await?;
+    let code = input["code"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or(ErrorKind::InvalidInput)?;
+    let verifier = input["code_verifier"]
+        .as_str()
+        .filter(|value| {
+            (consts::MIN_VERIFIER..=consts::MAX_VERIFIER).contains(&value.len())
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)
+                })
+        })
+        .ok_or(ErrorKind::InvalidInput)?;
+    let nonce = input["nonce"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or(ErrorKind::InvalidInput)?;
+    if !crate::config::https_origin(console) || code.len() > consts::TOKEN_BYTES
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let body = format!(
+        "grant_type=authorization_code&client_id={}&code={}&code_verifier={}&redirect_uri={}",
+        auth::form_encode(&provider.client_id),
+        auth::form_encode(code),
+        auth::form_encode(verifier),
+        auth::form_encode(&format!("{console}/auth/callback")),
+    );
+    let response =
+        auth::post_form(&metadata.token_endpoint, body.as_bytes()).await?;
+    if response.status != 200 {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let mut tokens: Value = serde_json::from_slice(&response.body)?;
+    let keys =
+        serde_json::from_slice::<Keys>(&get(&metadata.jwks_uri).await?)?.keys;
+    let now = builtins::clock::wall_clock_now().await?.as_second();
+    let access = tokens["access_token"]
+        .as_str()
+        .ok_or(ErrorKind::InvalidData)?;
+    let user = provider.authenticate(access, &keys, now)?;
+    let identity = tokens["id_token"].as_str().ok_or(ErrorKind::InvalidData)?;
+    identity_claims(provider, identity, access, &keys, now, Some(nonce))?;
+    tokens["user"] = serde_json::to_value(user)?;
+    tokens["provider"] = serde_json::to_value(provider)?;
+    Ok(tokens)
+}
+
+fn identity_claims(
+    provider: &Provider,
+    token: &str,
+    access: &str,
+    keys: &[auth::Key],
+    now: i64,
+    nonce: Option<&str>,
+) -> Result<()> {
+    let identity = auth::signed_claims(token, keys)?;
+    let access = claims(access)?;
+    if identity["iss"].as_str() != Some(provider.issuer.as_str())
+        || !audience_matches(&identity["aud"], &provider.client_id)
+        || identity["azp"]
+            .as_str()
+            .is_some_and(|value| value != provider.client_id)
+        || nonce.is_some_and(|nonce| identity["nonce"].as_str() != Some(nonce))
+        || identity["aud"].as_array().is_some_and(|audiences| {
+            audiences.len() > 1
+                && identity["azp"].as_str() != Some(&provider.client_id)
+        })
+        || identity["sub"] != access["sub"]
+        || identity["exp"].as_i64().is_none_or(|value| value <= now)
+        || identity["iat"]
+            .as_i64()
+            .is_none_or(|value| value > now + consts::CLOCK_SKEW)
+    {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+// 교시: "사용자가 로그인에 성공하면, 기존과 같이 동작한다."
+// A linked account refreshes its credentials independently of its invitation
+// TTL.
+pub async fn refresh(provider: &Provider, input: &Value) -> Result<Value> {
+    let refresh = input["refresh_token"]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= consts::TOKEN_BYTES)
+        .ok_or(ErrorKind::InvalidInput)?;
+    let subject = input["subject"].as_str().ok_or(ErrorKind::InvalidInput)?;
+    if identity::native(subject).is_none() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let metadata = provider.discover().await?;
+    let body = format!(
+        "grant_type=refresh_token&client_id={}&refresh_token={}",
+        auth::form_encode(&provider.client_id),
+        auth::form_encode(refresh)
+    );
+    let response =
+        auth::post_form(&metadata.token_endpoint, body.as_bytes()).await?;
+    if response.status != 200 {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let mut tokens: Value = serde_json::from_slice(&response.body)?;
+    let keys =
+        serde_json::from_slice::<Keys>(&get(&metadata.jwks_uri).await?)?.keys;
+    let now = builtins::clock::wall_clock_now().await?.as_second();
+    let access = tokens["access_token"]
+        .as_str()
+        .ok_or(ErrorKind::InvalidData)?;
+    let user = provider.authenticate(access, &keys, now)?;
+    if user.sub != subject {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    if let Some(identity) = tokens["id_token"].as_str() {
+        let claims = auth::signed_claims(identity, &keys)?;
+        let nonce = if claims.get("nonce").is_some() {
+            Some(input["nonce"].as_str().ok_or(ErrorKind::InvalidInput)?)
+        } else {
+            None
+        };
+        identity_claims(provider, identity, access, &keys, now, nonce)?;
+    }
+    if tokens.get("refresh_token").is_none() {
+        tokens["refresh_token"] = refresh.into();
+    }
+    tokens["user"] = serde_json::to_value(user)?;
+    tokens["provider"] = serde_json::to_value(provider)?;
+    Ok(tokens)
+}

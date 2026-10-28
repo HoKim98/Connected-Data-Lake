@@ -35,4 +35,10 @@ wasm-direct-core = { workspace = true, features = [
     "epipe-runtime",
     "std",
 ] }
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }

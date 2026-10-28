@@ -58,6 +58,10 @@ impl Processes {
         self.call(Request::Batch(batch)).await
     }
 
+    // 교시: "그 어떤 경우에도 내 화면에 터미널 창 따위를 띄우는 일이
+    // 없어야 한다." Every controller child starts through the core eDMA
+    // spawn, which creates it windowless with CREATE_NO_WINDOW on Windows.
+    // The eDMA interface fixes this disposition for every caller here.
     pub(crate) async fn spawn(
         &self,
         program: &str,

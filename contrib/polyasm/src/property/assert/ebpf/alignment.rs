@@ -9,8 +9,8 @@
 //!   `unknown_shift`, `unknown_mul`, `packet_const_offset`,
 //!   `packet_variable_offset`, `packet_variable_offset_2`,
 //!   `dubious_pointer_arithmetic`, `variable_subtraction`,
-//!   `pointer_variable_subtraction` (the programs `prog_tests/align.c`
-//!   carried before the kernel moved them into this file).
+//!   `pointer_variable_subtraction` (the programs `prog_tests/align.c` carried
+//!   before the kernel moved them into this file).
 
 use super::*;
 

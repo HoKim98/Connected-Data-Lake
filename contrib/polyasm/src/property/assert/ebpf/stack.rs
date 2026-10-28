@@ -17,11 +17,11 @@
 //! - `progs/verifier_stack_ptr.c`: `ptr_to_stack_store_load`,
 //!   `load_bad_alignment_on_off`, `load_bad_alignment_on_reg`,
 //!   `load_out_of_bounds_low`, `load_out_of_bounds_high`,
-//!   `to_stack_check_high_1` to `to_stack_check_high_7`,
-//!   `to_stack_check_low_1` to `to_stack_check_low_7`, `stack_mixed_reg_k_1`,
-//!   `stack_mixed_reg_k_2`, `stack_mixed_reg_k_3`, `ptr_to_stack_reg`,
-//!   `stack_pointer_arithmetic`, `array_map_using_bpf_b`,
-//!   `stack_check_size_gt_512`, `stack_check_size_512_with_may_goto_jit`,
+//!   `to_stack_check_high_1` to `to_stack_check_high_7`, `to_stack_check_low_1`
+//!   to `to_stack_check_low_7`, `stack_mixed_reg_k_1`, `stack_mixed_reg_k_2`,
+//!   `stack_mixed_reg_k_3`, `ptr_to_stack_reg`, `stack_pointer_arithmetic`,
+//!   `array_map_using_bpf_b`, `stack_check_size_gt_512`,
+//!   `stack_check_size_512_with_may_goto_jit`,
 //!   `stack_check_size_512_with_may_goto`.
 //! - `progs/verifier_raw_stack.c`: `stack_no_skb_load_bytes`,
 //!   `skb_load_bytes_negative_len`, `load_bytes_negative_len_2`,
@@ -45,10 +45,10 @@
 //!   `no_private_stack_nested`, `private_stack_nested_1`,
 //!   `private_stack_callback`, `private_stack_exception_main_prog`,
 //!   `private_stack_exception_sub_prog`, `private_stack_async_callback_1`,
-//!   `private_stack_async_callback_2`, `private_stack_max_depth`,
-//!   `dummy_test`, with their local functions
-//!   `cumulative_stack_depth_subprog`, `loop_callback`, `subprog_exception`,
-//!   `subprog1`, `subprog2`, `timer_cb1`, `timer_cb2`.
+//!   `private_stack_async_callback_2`, `private_stack_max_depth`, `dummy_test`,
+//!   with their local functions `cumulative_stack_depth_subprog`,
+//!   `loop_callback`, `subprog_exception`, `subprog1`, `subprog2`, `timer_cb1`,
+//!   `timer_cb2`.
 
 use core::mem::MaybeUninit;
 
@@ -74,8 +74,8 @@ const _: () = {
 /// `progs/verifier_basic_stack.c:28` and `:47`, `uninitialized_stack1`
 /// ("uninitialized stack1") and `uninitialized_stack2` ("uninitialized
 /// stack2"): the key at `r10 - 8` of `bpf_map_lookup_elem` on the 8-byte
-/// hash map, and the load `r0 = *(u64 *)(r2 - 8)`, read 8 bytes the program
-/// leaves unwritten; the first returns the lookup answer. `__success
+/// map `map_hash_8b`, and the load `r0 = *(u64 *)(r2 - 8)`, read 8 bytes the
+/// program leaves unwritten; the first returns the lookup answer. `__success
 /// __log_level(4) __msg("... stack 8") __failure_unpriv
 /// __msg_unpriv("invalid read from stack")`: the kernel ends both loads for
 /// the unprivileged loader.
@@ -425,7 +425,8 @@ const _: () = {
     fn to_stack_check_low_4() -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
-        r1 = r1.wrapping_offset(isize::try_from(i32::MIN).unwrap_or(isize::MIN));
+        r1 =
+            r1.wrapping_offset(isize::try_from(i32::MIN).unwrap_or(isize::MIN));
         let r0: u64 = 42;
         store8(r1, 0, r0);
         load8(r1, 0)
@@ -599,11 +600,11 @@ const _: () = {
 /// 512" and the two "PTR_TO_STACK stack size 512 with may_goto" programs:
 /// an 8-byte store at `r10 - 520`, and a 4-byte store of 42 at `r10 - 512`
 /// followed by `may_goto`, whose counter takes 8 more bytes of the frame
-/// where no JIT runs the program. `__failure __msg("invalid write to stack
-/// R1 off=-520 size=8")`; `__load_if_JITed() __success __retval(42)`; and
+/// where the interpreter runs the program. `__failure __msg("invalid write to
+/// stack R1 off=-520 size=8")`; `__load_if_JITed() __success __retval(42)`; and
 /// `__load_if_no_JITed() __failure __msg("stack size 520(extra 8) is too
 /// large")`: the kernel ends the load of the first program, loads the
-/// second under a JIT and ends the load of the third without one.
+/// second under a JIT and ends the load of the third under the interpreter.
 const _: () = {
     #[inline(never)]
     fn stack_check_size_gt_512() -> u64 {
@@ -648,7 +649,7 @@ const _: () = {
 
 /// `progs/verifier_raw_stack.c:8`, `stack_no_skb_load_bytes` ("raw_stack: no
 /// skb_load_bytes"): the program sets up the arguments of
-/// `bpf_skb_load_bytes` without the call and loads the 8 unwritten bytes
+/// `bpf_skb_load_bytes`, skips the call and loads the 8 unwritten bytes
 /// at `r10 - 8`. `__success __failure_unpriv __msg_unpriv("invalid read
 /// from stack R6 off=-8 size=8")`: the kernel ends the load for the
 /// unprivileged loader.
@@ -1107,7 +1108,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_clobbers_spilled_regs(map_hash_8b: *const u8, len: u32) -> u64 {
+    fn stack_write_clobbers_spilled_regs(
+        map_hash_8b: *const u8,
+        len: u32,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let _r6: u64 = 0;
@@ -1251,7 +1255,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn variable_offset_stack_access_ok(map_hash_8b: *const u8, len: u32) -> u64 {
+    fn variable_offset_stack_access_ok(
+        map_hash_8b: *const u8,
+        len: u32,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r2: u64 = 0;
@@ -1433,13 +1440,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    extern "C" fn timer_cb1(_map: *const u8, key: *mut i32, _timer: *mut u8) -> i32 {
+    extern "C" fn timer_cb1(
+        _map: *const u8,
+        key: *mut i32,
+        _timer: *mut u8,
+    ) -> i32 {
         subprog1(key);
         0
     }
 
     #[inline(never)]
-    extern "C" fn timer_cb2(_map: *const u8, _key: *mut i32, _timer: *mut u8) -> i32 {
+    extern "C" fn timer_cb2(
+        _map: *const u8,
+        _key: *mut i32,
+        _timer: *mut u8,
+    ) -> i32 {
         0
     }
 

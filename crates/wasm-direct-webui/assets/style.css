@@ -1,6 +1,20 @@
 @font-face{font-family:Pretendard;src:url('/assets/PretendardVariable.woff2') format('woff2');font-weight:100 900;font-display:swap}
 @font-face{font-family:'Fira Code';src:url('/assets/FiraCode-Regular.woff2') format('woff2');font-weight:400;font-display:swap}
 
+/* 교시: "화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." */
+.account-sections{display:flex;flex-direction:column;gap:24px;width:100%;text-align:left}
+.account-sections .panel-head{justify-content:flex-start;text-align:left}
+.account-grid{display:flex;flex-wrap:wrap;align-items:stretch;justify-content:flex-start;gap:16px;width:100%}
+.account-card{flex:1 1 280px;min-width:0;padding:18px;border:1px solid var(--border);border-radius:var(--radius);overflow-wrap:anywhere}
+.account-card p{margin:10px 0;color:var(--muted)}
+.account-card-title,.account-invitation{display:flex;align-items:center;gap:10px}
+.account-card-title .icon{flex:none;width:20px;height:20px}
+.account-invitation{margin-top:14px}
+.account-invitation input{flex:1;min-width:0}
+.account-provider-form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px;margin-top:20px}
+.account-provider-form label{display:flex;flex:1 1 220px;flex-direction:column;gap:7px;min-width:0;text-align:left}
+.account-provider-form input{width:100%;min-width:0}
+
 /* 교시: "색상, 테마 등은 반드시 Monokai 블랙/화이트를 따른다" */
 :root {
   color-scheme: light;

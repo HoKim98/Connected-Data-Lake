@@ -27,6 +27,12 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+accounts = [
+    "host",
+    "wasm-direct-console/oidc",
+    "wasm-direct-console-relay?/accounts",
+]
 desktop = [
     "wasm-direct-controller-engine/desktop",
     "dep:libloading",

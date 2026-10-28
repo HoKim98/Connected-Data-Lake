@@ -52,6 +52,7 @@ enum Event {
     Command(Result<Command>),
     Prepared(Result<Prepared>),
     Retire(Result<()>),
+    Tick(Result<()>),
 }
 
 #[derive(Clone, Serialize)]
@@ -76,6 +77,10 @@ struct State {
     #[cfg(windows)]
     package: Option<String>,
     drivers: Vec<Driver>,
+    // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
+    // 버전을 확인해 무중단 롤아웃을 한다." The resident interval poll reads the
+    // manifest URL and the Clap-sourced cadence from these owned settings.
+    settings: Settings,
     work: Option<Preparation>,
     replies: Vec<Reply<Release>>,
     queued: VecDeque<(Settings, Reply<Release>)>,
@@ -111,6 +116,7 @@ impl Updates {
                 package: crate::platform::package::Package::current()?
                     .map(|package| package.full_name),
                 drivers: settings.config.drivers.clone(),
+                settings: settings.clone(),
                 work: None,
                 replies: Vec::new(),
                 queued: VecDeque::new(),
@@ -221,7 +227,12 @@ async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
 async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
     let (answer, close) = {
         let command = commands.rx.next().fuse();
-        futures::pin_mut!(command);
+        // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위
+        // 주기로 버전을 확인해 무중단 롤아웃을 한다."
+        // This resident task is the periodic driver: it waits one core-time
+        // interval, then runs the same discovery rollout as a Poll command.
+        let tick = builtins::time::sleep(state.interval()).fuse();
+        futures::pin_mut!(command, tick);
         loop {
             let event = {
                 let prepared = async {
@@ -247,6 +258,7 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                     value = command => Event::Command(value),
                     value = prepared => Event::Prepared(value),
                     value = retired => Event::Retire(value),
+                    value = tick => Event::Tick(value),
                 }
             };
             match event {
@@ -332,6 +344,18 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                     state.next();
                     continue;
                 }
+                // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분
+                // 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은
+                // 당연하겠지만 콘솔에 하드코딩해선 안 된다."
+                Event::Tick(result) => {
+                    if let Err(error) = result {
+                        break (Err(error), None);
+                    }
+                    tick.set(builtins::time::sleep(state.interval()).fuse());
+                    let settings = state.settings.clone();
+                    state.prepare(settings, true);
+                    continue;
+                }
             }
             command.set(commands.rx.next().fuse());
         }
@@ -381,6 +405,14 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
 impl State {
     async fn retire(&mut self) -> Result<()> {
         retire(&mut self.retired).await
+    }
+
+    // 교시: "30초 단위로 버전을 확인하게 하는 등 빠른 무중단 롤아웃
+    // 환경을 구축할 수 있다." The cadence is the Clap/env controller setting,
+    // never a console constant; a degenerate zero would busy-wait, so one
+    // second is the floor.
+    fn interval(&self) -> Duration {
+        Duration::from_secs(self.settings.update_secs.max(1))
     }
 
     fn next(&mut self) {

@@ -35,6 +35,7 @@ pub(super) enum Operation {
         method: String,
         token: String,
         body: Vec<u8>,
+        local: bool,
     },
     Remote {
         user: User,
@@ -58,7 +59,8 @@ impl Operation {
                 method,
                 token,
                 body,
-            } => state.dispatch(&path, &method, &token, &body).await,
+                local,
+            } => state.dispatch(&path, &method, &token, &body, local).await,
             Self::Remote {
                 user,
                 path,
@@ -81,6 +83,7 @@ pub(super) enum Command {
         key: String,
         token: String,
         request: handoff::Request,
+        local: bool,
         reply: TypedTx<Result<handoff::Reply>>,
     },
     Close(TypedTx<bool>),
@@ -253,11 +256,13 @@ impl Requests {
         key: String,
         token: String,
         request: handoff::Request,
+        local: bool,
     ) -> Result<handoff::Reply> {
         self.request(|reply| Command::Browser {
             key,
             token,
             request,
+            local,
             reply,
         })
         .await?
@@ -349,6 +354,7 @@ pub(super) async fn run(
                     key,
                     token,
                     request,
+                    local,
                     reply,
                 })) => {
                     if state.settings.shutdown.stopped().await? {
@@ -368,7 +374,7 @@ pub(super) async fn run(
                                 workers.push(spawn_local(async move {
                                     let retained = request.retained();
                                     let answer = handoff::execute(
-                                        &state, &token, request,
+                                        &state, &token, request, local,
                                     )
                                     .await;
                                     Completed::Browser {

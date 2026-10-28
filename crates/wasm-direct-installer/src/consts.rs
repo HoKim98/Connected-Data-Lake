@@ -3,7 +3,6 @@ pub const FOOTER_BYTES: usize = 32;
 pub const LENGTH_BYTES: usize = 16;
 pub const MAGIC: &[u8] = b"DataPondPackage!";
 pub const TEMP_ENV: &str = "TEMP";
-pub const SYSTEM_ROOT_ENV: &str = "SystemRoot";
 pub const TEMP_PREFIX: &str = "data-pond-install-";
 pub const PACKAGE: &str = "controller.msix";
 pub const TEMP_MODE: u32 = 0o700;
@@ -16,13 +15,13 @@ pub const EXECUTABLE: &str = "wasm-direct-controller.exe";
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른
 // 설치 과정이 일절 없어야 한다."
 pub const DRIVERS: [&str; 2] = ["winfsp.msi", "winspd.msi"];
-pub const MSI_EXECUTABLE: &str = "System32/msiexec.exe";
-pub const MSI_INSTALL: &str = "/i";
-pub const MSI_QUIET: &str = "/qn";
-pub const MSI_NO_RESTART: &str = "/norestart";
-pub const MSI_FEATURES: &str = "ADDLOCAL=F.Main,F.User";
-pub const PROCESS_WAIT_MS: u32 = 120_000;
-pub const REBOOT_REQUIRED: i32 = 3010;
+// 교시: "그 어떤 경우에도 내 화면에 터미널 창 따위를 띄우는 일이 없어야
+// 한다."
+// Windows Installer receives the package and properties without a command
+// line, so its usage window never reaches the desktop.
+pub const MSI_PROPERTIES: &str =
+    "ADDLOCAL=F.Main,F.User REBOOT=ReallySuppress";
+pub const REBOOT_REQUIRED: u32 = 3010;
 pub const ARGUMENTS: [&str; 3] = [
     "--subsystem",
     "lifecycle,inventory,filesystem,desktop,vpn,relay",

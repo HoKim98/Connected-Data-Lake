@@ -24,6 +24,7 @@ pub use wasm_direct_core::subring::{
 };
 
 pub mod pages;
+pub mod snapshot;
 #[cfg(feature = "rdma")]
 pub mod rdma;
 pub mod tcp;
@@ -132,8 +133,8 @@ pub struct Retirement {
 }
 
 /// Native descriptors bound by the operator. Socket and RDMA commands use word
-/// 0 for send (1) or receive (2), word 1 for the target, and zero remaining
-/// words. RDMA and direct-file commands select a payload subrange with word 2
+/// 0 for send (1) or receive (2) and word 1 for the target.
+/// Socket, RDMA, and direct-file commands select a payload subrange with word 2
 /// (byte offset) and word 3 (byte length, or zero for the remaining payload).
 /// Direct-file commands carry their file byte offset in words 10 and 11.
 /// Successful network and file replies carry the transferred byte count in
@@ -564,12 +565,15 @@ impl Driver {
                 });
             }
             Target::Socket(socket) => {
+                let (offset, length) = subrange()?;
                 if length > i32::MAX.unsigned_abs()
-                    || words[2..].iter().any(|word| *word != 0)
+                    || words[4..].iter().any(|word| *word != 0)
                 {
                     return Err(-22);
                 }
-                let address = unsafe { frame.buffer.pointer().add(HEADER) };
+                let address = unsafe {
+                    frame.buffer.pointer().add(HEADER + offset as usize)
+                };
                 let fd = io_uring::types::Fd(socket.as_raw_fd());
                 let (command, completion) = match words[0] {
                     1 => (

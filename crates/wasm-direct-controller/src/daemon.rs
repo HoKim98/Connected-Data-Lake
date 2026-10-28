@@ -68,6 +68,8 @@ macro_rules! admits {
 
 struct State {
     settings: Settings,
+    #[cfg(feature = "accounts")]
+    accounts: Option<crate::accounts::Accounts>,
     peer: Option<crate::peer::Listener>,
     peers: crate::peer::Connections,
     #[cfg(feature = "vpn")]
@@ -163,18 +165,19 @@ impl State {
         method: String,
         token: String,
         body: Vec<u8>,
+        local: bool,
     ) -> Result<Value> {
         // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가
         // 즉각 가능하게 한다."
         #[cfg(feature = "lifecycle")]
         if method == "POST" && path == handoff::PATH {
-            let user = self.authenticate(&token).await?;
+            let user = self.principal(&token, local).await?;
             let request: handoff::Request = serde_json::from_slice(&body)?;
             let key = request.key(&user.sub)?;
             let reply = if self.settings.shutdown.stopped().await? {
                 handoff::Reply::Resume
             } else {
-                match self.requests.browser(key, token, request).await {
+                match self.requests.browser(key, token, request, local).await {
                     Ok(reply) => reply,
                     Err(error) => {
                         if self.settings.shutdown.stopped().await? {
@@ -196,6 +199,7 @@ impl State {
                 method,
                 token,
                 body,
+                local,
             })
             .await
     }
@@ -229,7 +233,65 @@ impl State {
         &self,
         token: &str,
     ) -> Result<wasm_direct_console::User> {
+        #[cfg(feature = "accounts")]
+        if let Some(accounts) = &self.accounts {
+            // 교시: "VINE Keycloak 은 우리 측 써드파티 계정 관리 시스템의
+            // 일종일 뿐인 것이 된다."
+            return accounts
+                .authenticate(token)
+                .await?
+                .ok_or_else(|| ErrorKind::PermissionDenied.into());
+        }
         auth::authenticate(&self.settings.config, token).await
+    }
+
+    // 교시: "사용자는 console.mobilex.kr 링크로 접속해서는 로그인할 수
+    // 없고, 로그인 기능 자체가 없어야 한다. 오직 로컬 컨트롤러 제어만
+    // 가능하다."
+    async fn principal(
+        &self,
+        token: &str,
+        local: bool,
+    ) -> Result<wasm_direct_console::User> {
+        #[cfg(feature = "accounts")]
+        if local && token.is_empty() && self.accounts.is_some() {
+            if let Some(user) =
+                self.ledger.read(|ledger| Ok(ledger.active.clone())).await?
+            {
+                return Ok(user);
+            }
+            let info = self.identity.info().await;
+            return Ok(wasm_direct_console::User {
+                sub: wasm_direct_console::identity::hardware(
+                    "local-account",
+                    &[&info.machine],
+                ),
+                username: info.name.clone(),
+                name: info.name,
+                email: String::new(),
+            });
+        }
+        let _ = local;
+        self.authenticate(token).await
+    }
+
+    // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+    #[cfg(feature = "accounts")]
+    async fn stream_authentication(
+        &self,
+        local: bool,
+    ) -> Result<Option<crate::accounts::Authentication>> {
+        let Some(accounts) = &self.accounts else {
+            return Ok(None);
+        };
+        Ok(Some(crate::accounts::Authentication {
+            accounts: accounts.clone(),
+            local: if local {
+                Some(self.principal("", true).await?)
+            } else {
+                None
+            },
+        }))
     }
 
     async fn dispatch(
@@ -238,8 +300,57 @@ impl State {
         method: &str,
         token: &str,
         body: &[u8],
+        local: bool,
     ) -> Result<Value> {
-        let user = self.authenticate(token).await?;
+        let user = self.principal(token, local).await?;
+        #[cfg(feature = "accounts")]
+        if path == crate::accounts::PATH
+            || path.starts_with(crate::accounts::PREFIX)
+        {
+            return self
+                .accounts
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?
+                .request(local, &user, path, method, body)
+                .await;
+        }
+        #[cfg(feature = "accounts")]
+        if self.accounts.is_some() && path == "/v1/login" {
+            if method == "POST" {
+                let owner = user.clone();
+                let discover = self
+                    .ledger
+                    .change(move |ledger| {
+                        let changed = ledger.activate(&owner);
+                        let discover =
+                            ledger.document(&owner).resources.is_empty();
+                        Ok((discover, changed))
+                    })
+                    .await?;
+                #[cfg(feature = "relay")]
+                if !token.is_empty()
+                    && let Some(tunnels) = &self.tunnels
+                {
+                    tunnels.bind(user.clone(), token.into()).await?;
+                }
+                self.enrollments
+                    .begin(user.clone(), token.into(), discover)
+                    .await?;
+                self.wake.notify().await?;
+            } else if method != "GET" {
+                return Err(ErrorKind::NotFound.into());
+            }
+            let document = self.ledger.document(&user).await?;
+            let subject = user.sub.clone();
+            let registered = self
+                .ledger
+                .read(move |ledger| {
+                    Ok(ledger.relay_bindings.contains_key(&subject))
+                })
+                .await?;
+            return Ok(json!({"user":user,"document":document,
+                "controllerId":self.identity.id,"local":local,"remoteRegistered":registered}));
+        }
         // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
         #[cfg(feature = "relay")]
         if method == "GET"
@@ -582,11 +693,16 @@ impl State {
         }
         if admits!(plan, Status, method == "GET" && path == "/v1/status") {
             let owner = user.sub.clone();
+            let accounts = self.settings.subsystems.accounts();
             let (linked, active) = self
                 .ledger
                 .read(move |ledger| {
                     Ok((
-                        ledger.cloud_links.contains_key(&owner),
+                        if accounts {
+                            ledger.relay_bindings.contains_key(&owner)
+                        } else {
+                            ledger.cloud_links.contains_key(&owner)
+                        },
                         ledger
                             .active
                             .as_ref()
@@ -1159,14 +1275,21 @@ async fn bridge(state: Rc<State>) -> Result<()> {
             state.reporting.stage("ledger").await?;
             let users = state
                 .ledger
-                .read(|ledger| {
-                    Ok(ledger
-                        .cloud_links
-                        .values()
-                        .map(|user| {
-                            (user.clone(), ledger.cloud_generation(&user.sub))
-                        })
-                        .collect::<Vec<_>>())
+                .read({
+                    let accounts = state.settings.subsystems.accounts();
+                    move |ledger| {
+                        Ok(ledger
+                            .cloud_links
+                            .values()
+                            .filter(|_| !accounts)
+                            .map(|user| {
+                                (
+                                    user.clone(),
+                                    ledger.cloud_generation(&user.sub),
+                                )
+                            })
+                            .collect::<Vec<_>>())
+                    }
                 })
                 .await?;
             let departed = watchers
@@ -1377,6 +1500,16 @@ async fn handle_request(
     let method = handle.method().to_string();
     let host = state.settings.listen.to_string();
     let origin = handle.get_header_first("Origin").map(str::to_string);
+    // 교시: "오직 로컬 컨트롤러 제어만 가능하다." The tunnel transport
+    // marks forwarded traffic independently from browser-supplied headers.
+    let local = !peer
+        && state.settings.listen.ip().is_loopback()
+        && origin.as_deref()
+            == Some(state.settings.config.console_origin.as_str())
+        && handle
+            .get_header_first(wasm_direct_console::auth::RELAY_HEADER)
+            .is_none()
+        && state.settings.subsystems.accounts();
     let allowed = origin
         .as_deref()
         .is_none_or(|origin| origin == state.settings.config.console_origin);
@@ -1448,14 +1581,28 @@ async fn handle_request(
     {
         return state
             .desktop_http()?
-            .stream(&state.settings, id, handle)
+            .stream(
+                &state.settings,
+                id,
+                handle,
+                #[cfg(feature = "accounts")]
+                state.stream_authentication(local).await?,
+            )
             .await;
     }
     #[cfg(feature = "filesystem")]
     if method == "GET"
         && let Some(id) = path.strip_prefix("/v1/files/stream/")
     {
-        return state.files()?.local_stream(id, handle).await;
+        return state
+            .files()?
+            .local_stream(
+                id,
+                handle,
+                #[cfg(feature = "accounts")]
+                state.stream_authentication(local).await?,
+            )
+            .await;
     }
     let (status, value) = if method == "OPTIONS" {
         (204, Value::Null)
@@ -1510,8 +1657,12 @@ async fn handle_request(
         )
     } else {
         let result = async {
-            let token = auth::bearer(handle.get_header_first("Authorization"))?
-                .to_string();
+            let authorization = handle.get_header_first("Authorization");
+            let token = if local && authorization.is_none() {
+                String::new()
+            } else {
+                auth::bearer(authorization)?.to_string()
+            };
             if handle
                 .get_header_first("Content-Length")
                 .and_then(|s| s.parse::<u64>().ok())
@@ -1524,7 +1675,7 @@ async fn handle_request(
                 bail!(InvalidInput, "request exceeds 4 MiB");
             }
             state
-                .request(path.clone(), method.clone(), token, body)
+                .request(path.clone(), method.clone(), token, body, local)
                 .await
         }
         .await;
@@ -1745,6 +1896,14 @@ async fn serve_owned(
     let (enrollments, enrollment_commands) =
         enrollments::Enrollments::open().await?;
     let (workspace, workspace_commands) = workspace::Workspace::open().await?;
+    #[cfg(feature = "accounts")]
+    let (accounts, accounts_work) = if settings.subsystems.accounts() {
+        let (accounts, work) =
+            crate::accounts::Accounts::open(&settings).await?;
+        (Some(accounts), Some(work))
+    } else {
+        (None, None)
+    };
     #[cfg(feature = "desktop")]
     let (desktop_http, desktop_http_work) = if settings.subsystems.desktop() {
         let (sessions, work) = crate::desktop::http::Sessions::open().await?;
@@ -1801,11 +1960,44 @@ async fn serve_owned(
             ledger.clone(),
         )
         .await?;
+        #[cfg(feature = "accounts")]
+        let linked = if settings.subsystems.accounts() {
+            Some(
+                settings
+                    .preferences
+                    .as_ref()
+                    .ok_or(ErrorKind::NotConnected)?
+                    .read(|state| {
+                        Ok(state
+                            .federation
+                            .links
+                            .iter()
+                            .map(|link| link.user.sub.clone())
+                            .collect::<Vec<_>>())
+                    })
+                    .await?,
+            )
+        } else {
+            None
+        };
         let users = ledger
-            .read(|ledger| {
+            .read(move |ledger| {
                 Ok(ledger
                     .relay_bindings
                     .keys()
+                    .filter(|subject| {
+                        #[cfg(feature = "accounts")]
+                        {
+                            linked
+                                .as_ref()
+                                .is_none_or(|linked| linked.contains(subject))
+                        }
+                        #[cfg(not(feature = "accounts"))]
+                        {
+                            let _ = subject;
+                            true
+                        }
+                    })
                     .map(|subject| wasm_direct_console::User {
                         sub: subject.clone(),
                         ..Default::default()
@@ -1865,6 +2057,8 @@ async fn serve_owned(
         #[cfg(feature = "filesystem")]
         mounts,
         settings,
+        #[cfg(feature = "accounts")]
+        accounts,
     });
     #[cfg(feature = "filesystem")]
     let mount_work = mount_commands.map(|commands| {
@@ -2070,6 +2264,11 @@ async fn serve_owned(
         phase!("requests");
         let requests_closed = state.requests.close().await;
         let requests_joined = request_work.await;
+        #[cfg(feature = "accounts")]
+        if let (Some(accounts), Some(work)) = (&state.accounts, accounts_work) {
+            owners_closed = owners_closed.and(accounts.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
         // Each loop owns its submitted eDMA slots. Signal shutdown and settle
         // both works before releasing the ledger, mounts or runtime.
         phase!("reports");

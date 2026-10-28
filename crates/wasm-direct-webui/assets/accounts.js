@@ -1,0 +1,115 @@
+// 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
+// "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
+export class AccountWorkspace {
+  constructor({escape, icon}) {
+    this.escape = escape;
+    this.icon = icon;
+    this.providers = [];
+    this.links = [];
+    this.shares = new Map();
+  }
+
+  async json(url, method = "GET", body, token = "") {
+    const response = await fetch(url, {
+      method,
+      headers: {"Content-Type": "application/json", ...(token ? {Authorization: `Bearer ${token}`} : {})},
+      ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+    });
+    const value = await response.json();
+    if (!response.ok) {
+      const error = new Error(value.error || `The request failed (${response.status}).`);
+      error.status = response.status;
+      throw error;
+    }
+    return value;
+  }
+
+  // 교시: "Dev 는 자신의 로컬 브라우저에서 이 익명링크로 접속한다."
+  async open(key) {
+    if (!key || this.invitation?.key === key) return;
+    const invitation = await this.json(`/api/auth/invites/${encodeURIComponent(key)}`);
+    this.invitation = {...invitation, key};
+  }
+
+  signedIn(session) {
+    return !!session?.provider && session.provider.providerId === this.invitation?.provider.providerId;
+  }
+
+  // 교시: "그러면 드디어 콘솔창에서 로그인창이 뜬다. 로컬 컨트롤러 여부와 상관없이."
+  async login(returnTo) {
+    const {key, provider, metadata} = this.invitation;
+    const encode = value => btoa(String.fromCharCode(...value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const verifier = encode(crypto.getRandomValues(new Uint8Array(64)));
+    const challenge = encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    const state = encode(crypto.getRandomValues(new Uint8Array(32)));
+    const nonce = encode(crypto.getRandomValues(new Uint8Array(32)));
+    sessionStorage.setItem("cdl-login", JSON.stringify({invite: key, verifier, state, nonce, returnTo, at: Date.now()}));
+    const url = new URL(metadata.authorization_endpoint);
+    for (const [name, value] of Object.entries({client_id: provider.clientId, response_type: "code", scope: "openid profile email",
+      redirect_uri: `${location.origin}/auth/callback`, state, nonce, code_challenge: challenge, code_challenge_method: "S256"})) url.searchParams.set(name, value);
+    location.assign(url.href);
+  }
+
+  async exchange(query, saved) {
+    const result = await this.json(`/api/auth/invites/${encodeURIComponent(saved.invite)}/token`, "POST", {
+      code: query.get("code"), code_verifier: saved.verifier, nonce: saved.nonce,
+    });
+    return {...result, invite: saved.invite, nonce: saved.nonce};
+  }
+
+  // 교시: "사용자가 로그인에 성공하면, 기존과 같이 동작한다."
+  async renew(session, local) {
+    const body = {subject: session.user.sub, refresh_token: session.refresh_token, nonce: session.nonce};
+    return local
+      ? this.json(`${local}/v1/accounts/refresh`, "POST", {...body, providerId: session.provider.providerId})
+      : this.json("/api/auth/refresh", "POST", {...body, provider: session.provider});
+  }
+
+  // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다."
+  async read(origin, token = "") {
+    const value = await this.json(`${origin}/v1/accounts`, "GET", undefined, token);
+    this.providers = value.providers;
+    this.links = value.links;
+    return value;
+  }
+
+  async link(origin, session) {
+    await this.read(origin);
+    if (this.links.some(link => link.provider.providerId === session.provider.providerId && link.user.sub === session.user.sub)) return;
+    await this.json(`${origin}/v1/accounts/links`, "POST", {invite: session.invite, accessToken: session.access_token});
+    await this.read(origin);
+  }
+
+  // 교시: "Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을 등록한다."
+  async register(origin, form) {
+    const input = {issuer: form.get("issuer").trim(), clientId: form.get("clientId").trim()};
+    if (form.get("audience").trim()) input.audience = form.get("audience").trim();
+    await this.json(`${origin}/v1/accounts/providers`, "POST", input);
+    await this.read(origin);
+  }
+
+  // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
+  async share(origin, id) {
+    const link = await this.json(`${origin}/v1/accounts/providers/${encodeURIComponent(id)}/share`, "POST", {});
+    this.shares.set(id, link);
+    return link;
+  }
+
+  invitationView() {
+    const {escape, icon} = this;
+    const provider = this.invitation.provider;
+    return `<section class="panel login-panel">${icon("data-pond")}<h1>Sign in to connect</h1><p>${escape(new URL(provider.issuer).hostname)}</p><p class="support-note">${escape(provider.issuer)}</p><button class="button primary" data-action="login">Sign in</button></section>`;
+  }
+
+  // 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다."
+  view(local, session) {
+    const {escape, icon} = this;
+    const providers = this.providers.map(provider => {
+      const invitation = this.shares.get(provider.providerId);
+      return `<article class="account-card"><div class="account-card-title">${icon("shield-check")}<strong>${escape(new URL(provider.issuer).hostname)}</strong></div><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><div class="actions"><button class="button small" data-action="account-share" data-id="${escape(provider.providerId)}">Share invitation</button></div>${invitation ? `<div class="account-invitation"><input aria-label="Invitation link" readonly value="${escape(invitation.url)}"><button class="button icon-button" data-action="account-copy" data-id="${escape(provider.providerId)}" aria-label="Copy invitation">${icon("copy")}</button></div>` : ""}</article>`;
+    }).join("");
+    const connected = this.links.length ? this.links : session?.provider ? [{provider: session.provider, user: session.user}] : [];
+    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p></article>`).join("");
+    return `<div class="account-sections">${local ? `<section class="panel"><div class="panel-head"><h2>Account providers</h2></div><div class="panel-body"><div class="account-grid">${providers}</div><form id="account-provider-form" class="account-provider-form"><label>Issuer URL<input type="url" name="issuer" required placeholder="https://accounts.example.com/realms/team" autocomplete="url"></label><label>Client ID<input name="clientId" required autocomplete="off"></label><label>Audience<input name="audience" autocomplete="off" placeholder="Optional"></label><button class="button primary" type="submit">Add provider</button></form></div></section>` : ""}<section class="panel"><div class="panel-head"><h2>Linked accounts</h2></div><div class="panel-body">${links ? `<div class="account-grid">${links}</div>` : `<p>Open a shared account invitation to connect an account.</p>`}</div></section></div>`;
+  }
+}

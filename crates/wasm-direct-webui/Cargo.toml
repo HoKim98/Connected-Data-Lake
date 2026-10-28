@@ -20,6 +20,8 @@ workspace = true
 
 [features]
 default = []
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+accounts = ["wasm-direct-console/oidc"]
 desktop-trace = []
 std = [
     "wasm-direct-console/std",

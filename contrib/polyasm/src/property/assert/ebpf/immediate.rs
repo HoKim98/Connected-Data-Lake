@@ -9,8 +9,8 @@
 //!   ld_imm64" to "test13 ld_imm64", "test14 ld_imm64: reject 2nd imm != 0".
 //! - `verifier/ld_dw.c`: "ld_dw: xor semi-random 64 bit imms, test 1" to
 //!   "ld_dw: xor semi-random 64 bit imms, test 5".
-//! - `verifier/jit.c`: "jit: mov32 for ldimm64, 1", "jit: mov32 for
-//!   ldimm64, 2".
+//! - `verifier/jit.c`: "jit: mov32 for ldimm64, 1", "jit: mov32 for ldimm64,
+//!   2".
 //! - `progs/verifier_call_large_imm.c`: `call_large_imm_test` with its local
 //!   functions `padding_subprog` and `target_subprog`.
 
@@ -38,7 +38,7 @@ const _: () = {
 /// `verifier/ld_imm64.c:30` to `:52`, "test3 ld_imm64" and "test4 ld_imm64":
 /// a raw `BPF_LD | BPF_IMM | BPF_DW` whose second half is the first half of
 /// the next `ld_imm64` (test3) or the final `exit` (test4) leaves the load
-/// without its zero-opcode second half. `.errstr = "invalid bpf_ld_imm64
+/// short of its zero-opcode second half. `.errstr = "invalid bpf_ld_imm64
 /// insn"`, `.result = REJECT`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
@@ -146,8 +146,8 @@ const _: () = {
 };
 
 /// `verifier/ld_imm64.c:134`, "test14 ld_imm64: reject 2nd imm != 0": `r0 =
-/// 0`, then `r1 = map ll` (`BPF_PSEUDO_MAP_FD`, the 48-byte hash map of
-/// `.fixup_map_hash_48b`) whose second half carries the immediate
+/// 0`, then `r1 = map ll` (`BPF_PSEUDO_MAP_FD`, the 48-byte map `map_hash_48b`
+/// of `.fixup_map_hash_48b`) whose second half carries the immediate
 /// `0xfefefe`, the offset of a `BPF_PSEUDO_MAP_VALUE` load that a
 /// `BPF_PSEUDO_MAP_FD` load leaves at zero. `.errstr = "unrecognized
 /// bpf_ld_imm64 insn"`, `.result = REJECT`: the kernel ends the load.
@@ -173,7 +173,6 @@ const _: () = {
 ///
 /// Each immediate reads as `0x000000ff00000000`, the first pattern of
 /// `bpf_semi_rand_get` with its random byte at zero.
-#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn ld_dw_xor_semi_random_64_bit_imms_test_1() -> u64 {
@@ -301,7 +300,6 @@ const _: () = {
 /// `call_happened` turns a call that lands on the first instructions into
 /// the return value `-1`. `SEC("syscall") __success __retval(3)`: the kernel
 /// loads the program.
-#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn padding_subprog() {

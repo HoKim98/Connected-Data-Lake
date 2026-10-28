@@ -25,6 +25,7 @@ pub const CONSOLE_OPTIONS: &str = r#"{
   "columns": 12,
   "rows": 48,
   "sessionKey": "dataPond.session",
+  "consoleOrigin": "https://console.mobilex.kr",
   "panelType": "dataPond.dashboard",
   "desktopType": "dataPond.desktop",
   "fileScheme": "data-pond",

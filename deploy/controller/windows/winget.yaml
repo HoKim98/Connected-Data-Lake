@@ -15,6 +15,12 @@ Moniker: data-pond
 InstallerType: exe
 ElevationRequirement: elevationRequired
 PackageFamilyName: @FAMILY@
+# 교시: "설치 패키지는 나도 친히 설치할 것이다. 다른 노드에 설치할 수도 있고, 로컬에 재설치할 수 있다."
+# The EXE deploys the MSIX package, so WinGet upgrades the installed MSIX with it.
+AppsAndFeaturesEntries:
+  - DisplayName: Data Pond
+    Publisher: @PUBLISHER@
+    InstallerType: msix
 Scope: user
 MinimumOSVersion: 10.0.22000.0
 InstallModes:

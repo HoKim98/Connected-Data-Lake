@@ -9,6 +9,8 @@ pub struct Config {
     pub console_origin: String,
     pub issuer: String,
     pub client_id: String,
+    // 교시: "TTL 값 등도 helm values 로 수정할 수 있게 한다."
+    pub anonymous_link_origin: String,
     pub data_root: String,
     pub assets: Assets,
     pub vpn: Vpn,
@@ -46,6 +48,9 @@ impl Default for Config {
             console_origin: String::new(),
             issuer: String::new(),
             client_id: String::from("kubernetes"),
+            anonymous_link_origin: String::from(
+                crate::consts::ANONYMOUS_LINK_ORIGIN,
+            ),
             data_root: String::from("/var/lib/wasm-direct-console"),
             assets: Assets::default(),
             vpn: Vpn::default(),
@@ -140,9 +145,11 @@ impl Config {
             server.validate()?;
         }
         if !https_origin(&self.console_origin)
-            || !self.issuer.starts_with("https://")
-            || self.issuer.ends_with('/')
-            || self.client_id.is_empty()
+            || !https_origin(&self.anonymous_link_origin)
+            || ((!cfg!(feature = "oidc") || !self.issuer.is_empty())
+                && (!self.issuer.starts_with("https://")
+                    || self.issuer.ends_with('/')
+                    || self.client_id.is_empty()))
             || self.data_root.is_empty()
             || !self
                 .controller_url

@@ -114,9 +114,11 @@ impl Identity {
     pub async fn info(&self) -> ControllerInfo {
         // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를
         // 지원하는 경우 그 값을 그대로 사용하고"
+        let machine = crate::platform::machine_id().await;
         ControllerInfo {
             id: self.id.clone(),
-            machine: self.id.clone(),
+            machine: wasm_direct_console::identity::native(&machine)
+                .unwrap_or_else(|| self.id.clone()),
             name: crate::platform::hostname()
                 .await
                 .unwrap_or_else(|| "local".into()),
