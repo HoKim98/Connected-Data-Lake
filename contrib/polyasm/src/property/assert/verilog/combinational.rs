@@ -46,6 +46,7 @@
 //! - `verilog/asgn_expr.ys` (`asgn_expr.sv`): `top`.
 //! - `verilog/sbvector.ys`: `foo`.
 //! - `verilog/absurd_width.ys`, `verilog/absurd_width_const.ys`: `top`.
+//! - `verilog/reset_auto_counter.ys`: `arithmetic`.
 //! - `various/signext.ys`: `gate`, `gold`.
 //! - `various/port_sign_extend.ys` (`port_sign_extend.v`): `act`, `ref`,
 //!   `PassThrough`, `GeneratorSigned1`, `GeneratorUnsigned1`,
@@ -2393,7 +2394,11 @@ const _: () = {
     #[inline(always)]
     fn signed(value: u8, width: u32) -> u8 {
         let shift = 8_u32.wrapping_sub(width);
-        value.wrapping_shl(shift).cast_signed().wrapping_shr(shift).cast_unsigned()
+        value
+            .wrapping_shl(shift)
+            .cast_signed()
+            .wrapping_shr(shift)
+            .cast_unsigned()
     }
 
     #[inline(never)]
@@ -2432,19 +2437,27 @@ const _: () = {
         let (tmp5a, tmp5b) = (0b11, 0b01);
         let o5 = pass_through(signed(tmp5a ^ tmp5b, 2));
         let (tmp6a, tmp6b) = (0b100, 0b001);
-        let o6 = pass_through(signed(if tmp6a != 0 { tmp6a } else { tmp6b }, 3));
+        let o6 =
+            pass_through(signed(if tmp6a != 0 { tmp6a } else { tmp6b }, 3));
         let tmp7 = 0b011;
         let o7 = pass_through(signed(!tmp7 & 0b111, 3));
         let tmp8 = [0b101_u8; 1];
         let o8 = pass_through(signed(tmp8[0], 3));
         let (tmp9a, tmp9b) = (0b100, 0b11);
-        let choice = if false { signed(tmp9a, 3) } else { signed(tmp9b, 2) };
+        let choice = if false {
+            signed(tmp9a, 3)
+        } else {
+            signed(tmp9b, 2)
+        };
         let o9 = pass_through(choice);
         let yay1 = signed(generator_signed1(), 1) & 0b111;
         let nay1 = generator_unsigned1() & 0b111;
         let yay2 = signed(generator_signed2(), 2) & 0b111;
         let nay2 = generator_unsigned2() & 0b111;
-        ([o1, o2, o3, o4, o5, o6, o7, o8, o9], [yay1, nay1, yay2, nay2])
+        (
+            [o1, o2, o3, o4, o5, o6, o7, o8, o9],
+            [yay1, nay1, yay2, nay2],
+        )
     }
 
     #[inline(never)]
@@ -2486,12 +2499,8 @@ const _: () = {
     const FLOATING: u8 = 8;
 
     const WIDE: Four = (0b011 << 12, 0b1111 << 8, 0xFF, 15);
-    const MIXED: Four = (
-        0b010100000000000,
-        0b001001010010000,
-        0b100000101101111,
-        15,
-    );
+    const MIXED: Four =
+        (0b010100000000000, 0b001001010010000, 0b100000101101111, 15);
 
     #[inline(always)]
     fn countbits((ones, unknown, floating, width): Four, states: u8) -> u32 {
@@ -2623,4 +2632,23 @@ const _: () = {
     }
 
     holds!(constmsk_test => [Verilog]);
+};
+
+/// `verilog/reset_auto_counter.ys`, `arithmetic`: the 8-bit sum `_2_ = _0_ +
+/// _1_` over ports whose names take the form of the names Yosys gives its
+/// own wires; after `hierarchy` and `techmap`, `write_verilog` names its
+/// wires apart from them (`! ! grep -qE '_0+0_'`, `'_0+1_'`, `'_0+2_'`): the
+/// design holds.
+const _: () = {
+    #[inline(never)]
+    fn arithmetic(_0_: u8, _1_: u8) -> u8 {
+        _0_.wrapping_add(_1_)
+    }
+
+    #[inline(never)]
+    fn reset_auto_counter(_0_: u8, _1_: u8) -> u8 {
+        arithmetic(_0_, _1_)
+    }
+
+    holds!(reset_auto_counter => [Verilog]);
 };

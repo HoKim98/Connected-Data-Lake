@@ -66,7 +66,7 @@
 - [ ] 제품 코드와 설정의 불필요한 분기와 제한을 정리하고 사용자 명령 원문 교시 주석 및 기존 스타일을 적용한다. core 외부의 Rust 코드, 웹용 JavaScript, hack의 Bourne 셸로 구성하고 다른 스크립트 언어를 제거한다.
 - [ ] Windows 준비 후 Linux와 macOS 가상머신에서 설치와 기능을 실행한다. 다중 기기 검증은 Linux 단계에서 Linux 실기기 또는 가상머신을 활용하고 OS 간 연결을 확인한다.
 - [ ] VS Code 작업은 사용자 후속 교시까지 금지한다. 확장, 연동, 빌드, 배포와 관련 서버 변경을 포함한다.
-- [ ] `accounts_integration`: 익명링크 저장소, 계정 백엔드와 콘솔 화면의 의존 작업을 단일 담당으로 통합한다. core 외부의 PolyASM 호스트 연산 표에 기존 eDMA pipe2를 연결하고 Bourne 셸·네이티브 빌드 도구로 공개 게스트 실행과 패키지의 계정 서브시스템 활성화를 완성한다. Chrome headless 콘솔에서 제공자 등록·초대·로그인·계정별 연결·화면·파일 제어를 실행한다. 현재 Windows 연결을 유지하는 배포 경로를 사용하고 금지된 VS Code 변경은 공표 대상에서 제외한다.
+- [ ] `kv_guest_resolver`: kv-keeper와 KV 전용 host 코드·빌드·컨테이너·배포 구성을 제거한다. 삭제된 금지 구현은 복원하지 않는다. KV의 상태·TTL·RAFT·요청 처리는 PolyASM guest 안에 구현하고 기존 wasm-direct gateway가 guest를 런타임에 인스턴스화해 서빙한다. 전용 host 연산·보조 서버·sidecar·Container.kv를 추가하지 않는다. 각 guest crate, poly bytecode, SCRATCH 컨테이너 이미지는 반드시 1:1:1로 구성하고, 각 이미지 볼륨에는 해당 crate의 poly 파일 하나만 담는다. KV와 콘솔 guest 이미지를 각각 빌드·배포한다. 이 경로로 익명 초대와 계정 연동을 통합하고 Chrome headless 콘솔에서 제공자 등록·초대·로그인·계정별 연결·화면·파일 제어를 실행한다. 현재 Windows 연결을 유지하며 VS Code 관련 변경은 작업과 공표 대상에서 제외한다.
 - [ ] `accounts_console_ui`: 콘솔 기본 접속에서 로컬 컨트롤러를 사용하고 사용자 설정에 OIDC 제공자 등록·공유와 계정 연동 정보를 표시한다. 익명 초대링크로 접속한 경우에 로그인 화면을 제공하며 로그인 뒤 로컬 컨트롤러·사용자 소유 릴레이·설치 안내를 연결한다. 영어와 목록 왼쪽 정렬을 적용하고 Chrome headless 콘솔의 실제 화면·로그로 실행한다.
 - [ ] Windows WinGet 설치 자산과 OS별 설치 다운로드를 get.mobilex.kr의 별도 이미지 볼륨에 공표한다. MSIX 설치를 우선하고 무서명 MSIX의 WinGet 설치가 불가능하면 GUI 없는 EXE 패키지를 제공한다. MSIX 생성 코드는 보존한다. Windows Store 등록 문서와 패키지 식별 정보를 맞춘다.
 - [ ] hack의 단일 Bourne 설치 스크립트가 Linux 배포판별 패키지와 의존성을 패키지 관리자에게 맡기고, macOS에서는 brew cask, Windows 환경에서는 winget을 사용하도록 한다. 공식 영문 COPYRIGHT와 코드 스타일을 적용하고 다운로드한 패키지만 임시 파일로 사용한다.

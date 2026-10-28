@@ -229,26 +229,6 @@ spec:
               mountPath: /tmp
             - name: memory
               mountPath: /var/lib/wasm-direct-kv
-        - name: guest-owner
-          image: {{ $kv.image | quote }}
-          imagePullPolicy: {{ $kv.imagePullPolicy }}
-          command: [/opt/wasm-direct/bin/wasm-direct-kv-keeper]
-          args: [--edma-kind, io-uring, --max-local-threads, "1"]
-          env:
-            - name: LD_LIBRARY_PATH
-              value: /opt/wasm-direct/lib
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              cpu: 100m
-              memory: 64Mi
-          securityContext:
-            seccompProfile:
-              type: Unconfined
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
       volumes:
         # 교시: "polyasm guest 로 컴파일해 volume image mount 해 배포한다."
         - name: guest

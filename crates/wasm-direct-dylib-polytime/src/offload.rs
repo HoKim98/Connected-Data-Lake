@@ -127,8 +127,6 @@ pub(crate) fn host_call_ranges(
         | Id::PipeClose
         | Id::PipeGetMaxPipeSize
         | Id::PipeGetPipeSize
-        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-        | Id::Pipe2Raw
         | Id::SocketAcceptMultishotRaw
         | Id::SocketAcceptRaw
         | Id::SocketBindTcpRaw

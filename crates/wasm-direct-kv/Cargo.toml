@@ -20,24 +20,9 @@ workspace = true
 [features]
 default = []
 links = []
-keeper = [
-    "dep:clap",
-    "wasm-direct-core/builtins-full",
-    "wasm-direct-core/clap",
-    "wasm-direct-core/edma-io-uring",
-    "wasm-direct-core/runtime",
-    "wasm-direct-core/std",
-    "wasm-direct-http/std",
-    "wasm-direct-tls/std",
-]
 
 [dependencies]
 base64 = { workspace = true, features = ["alloc"] }
-clap = { workspace = true, optional = true, features = [
-    "derive",
-    "env",
-    "std",
-] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, features = [
@@ -55,7 +40,3 @@ wasm-direct-tls = { workspace = true }
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[[bin]]
-name = "wasm-direct-kv-keeper"
-path = "src/keeper.rs"
-required-features = ["keeper"]

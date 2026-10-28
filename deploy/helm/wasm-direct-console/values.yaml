@@ -16,7 +16,7 @@ anonymousLinks:
   heartbeatMilliseconds: 100
   electionMilliseconds: 1200
   requestMilliseconds: 6000
-  image: harbor.mobilex.kr/library/wasm-direct-kv:anonymous-links-1
+  image: harbor.mobilex.kr/library/wasm-direct-console-gateway:20261021-runtime-public-volume
   guestImage: harbor.mobilex.kr/library/wasm-direct-kv-guest:anonymous-links-1
   imagePullPolicy: IfNotPresent
   workers: 4

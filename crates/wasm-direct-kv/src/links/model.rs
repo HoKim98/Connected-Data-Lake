@@ -87,10 +87,18 @@ pub struct Answer {
 
 impl Answer {
     pub fn new(status: u16, body: Value) -> Self {
-        Self { status, body, leader: None }
+        Self {
+            status,
+            body,
+            leader: None,
+        }
     }
 
     pub fn leader(leader: Option<usize>) -> Self {
-        Self { status: 503, body: serde_json::json!({}), leader }
+        Self {
+            status: 503,
+            body: serde_json::json!({}),
+            leader,
+        }
     }
 }

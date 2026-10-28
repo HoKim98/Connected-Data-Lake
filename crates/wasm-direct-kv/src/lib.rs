@@ -1,0 +1,33 @@
+//! Expiring anonymous links served by a gateway-owned PolyASM guest.
+#![feature(type_alias_impl_trait)]
+#![no_std]
+
+extern crate alloc;
+
+pub mod consts;
+
+// 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+#[cfg(feature = "links")]
+mod links;
+
+use wasm_direct_core::{export, result::Result};
+use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
+
+// 교시: "익명링크 백엔드로는 \"crates/wasm-direct-kv\" 를 polyasm guest 로
+// 구현해 wasm-direct gateway 로 런타임에 인스턴스화해 사용하고"
+#[offload(
+    route = r"^/(?:v1/links(?:/[A-Za-z0-9_-]+)?|internal/(?:raft|client)|healthz|[A-Za-z0-9_-]+)?$",
+    arch = "CPU",
+    protocol = "L7/http"
+)]
+pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
+    #[cfg(feature = "links")]
+    {
+        links::handle(handle).await
+    }
+    #[cfg(not(feature = "links"))]
+    {
+        let _ = handle;
+        core::future::pending().await
+    }
+}

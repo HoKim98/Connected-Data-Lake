@@ -39,8 +39,6 @@ crate::stable_enum! {
         PipeGetPipeSize = 37,
         PipeReadRaw = 38,
         PipeWriteRaw = 39,
-        // 교시: "wasm-direct-core task spawn + pipe2 로 ... 전용으로 만들어"
-        Pipe2Raw = 40,
         SocketRecvRaw = 48,
         SocketSendRaw = 49,
         SocketAcceptMultishotRaw = 50,

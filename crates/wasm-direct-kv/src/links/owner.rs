@@ -1,135 +1,144 @@
-//! One guest task owns all mutable state and receives work through eDMA.
+//! The gateway's resident guest work owns a shard and its eDMA requests.
 
-use alloc::format;
-use core::time::Duration;
+use alloc::{boxed::Box, format};
+use core::{future::Future, pin::Pin, time::Duration};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::{AsRawFd, OwnedFd, RawFd},
-    futures::{self, FutureExt, StreamExt, TryStreamExt, stream::FuturesUnordered},
-    pipe::TypedTx,
+    fd::{AsRawFd, OwnedFd},
+    futures::{
+        self, FutureExt, StreamExt, TryStreamExt, stream::FuturesUnordered,
+    },
     result::Result,
 };
 
 use super::{
     consts,
-    model::{Answer, Client, Config},
+    model::{Client, Config},
     raft::{Node, Rpc},
-    transport::{self, Message, Reply},
+    transport::{self, ClientReply, Message, Reply},
 };
 
-// 교시: "wasm-direct-core task spawn + pipe2 로 ... 전용으로 만들어
-// 작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
 enum Command {
     Tick,
-    Client(Client, TypedTx<Answer>),
-    Raft(Rpc, TypedTx<Rpc>),
+    Accepted(OwnedFd),
+    Client(Client, ClientReply),
+    Raft(Rpc, OwnedFd),
     Received(usize, Option<Rpc>),
 }
 
-async fn connection(socket: OwnedFd, queue: TypedTx<Command, RawFd>) {
-    let result: Result<()> = async {
-        let reply = match transport::recv(socket.as_raw_fd()).await? {
-            Message::Client(request) => {
-                let response = builtins::pipe::pipe2(consts::REPLIES).await?;
-                queue.send(Command::Client(request, response.tx)).await?;
-                let answer = response.rx.next().await;
-                let _ = response.rx.close().await;
-                Reply::Client(answer?)
-            }
-            Message::Raft(request) => {
-                let response = builtins::pipe::pipe2(consts::REPLIES).await?;
-                queue.send(Command::Raft(request, response.tx)).await?;
-                let answer = response.rx.next().await;
-                let _ = response.rx.close().await;
-                Reply::Raft(answer?)
-            }
-        };
-        transport::send(socket.as_raw_fd(), &reply).await
-    }
-    .await;
-    let _ = result;
-    let _ = socket.close().await;
+type Work = Pin<Box<dyn Future<Output = Option<Command>>>>;
+
+pub struct Listener {
+    endpoint: OwnedFd,
+    requests: OwnedFd,
 }
 
-async fn receive(queue: TypedTx<Command, RawFd>) -> Result<()> {
-    let socket = builtins::socket::bind_tcp(
-        consts::OWNER.parse().map_err(|_| ErrorKind::InvalidInput)?,
-    )
-    .await?;
-    builtins::socket::listen(socket.as_raw_fd(), consts::QUEUE).await?;
-    let mut accepted =
-        builtins::socket_stream::accept_multishot(socket.as_raw_fd()).await?;
-    let mut workers = FuturesUnordered::new();
-    loop {
-        let next = accepted.try_next().fuse();
-        let done = async {
-            if workers.is_empty() {
-                core::future::pending().await
-            } else {
-                workers.next().await
-            }
-        }
-        .fuse();
-        futures::pin_mut!(next, done);
-        futures::select_biased! {
-            _ = done => {},
-            result = next => {
-                let Some(socket) = result? else { break; };
-                workers.push(connection(socket, queue));
-            },
-        }
-    }
-    socket.close().await
-}
-
-pub async fn run(config: Config) -> Result<()> {
-    let queue = builtins::pipe::pipe2(consts::QUEUE).await?;
-    let sender = queue.tx.detach();
-    let interval = config.heartbeat_ms;
-    // The gateway spawns this guest work. Its eDMA pipe is the owner's SQ;
-    // request and transport futures submit commands without owning Raft state.
-    let receiver = receive(sender);
-    let timer = async move {
-        loop {
-            builtins::time::sleep(Duration::from_millis(interval)).await?;
-            sender.send(Command::Tick).await?;
-        }
-        #[allow(unreachable_code)]
-        Ok::<_, wasm_direct_core::error::Error>(())
+// 교시: "kv 에 그 어떤 종류의 host 구현도 개입할 수 없다.
+// 난 분명 guest 코드를 작성하라고 했다."
+// Binding the guest endpoint selects its sole state owner. Every caller
+// submits complete messages through eDMA; guest memories share no state.
+pub async fn bind() -> Result<Option<Listener>> {
+    let address = consts::OWNER.parse().map_err(|_| ErrorKind::InvalidInput)?;
+    // TCP listeners reuse ports in core. The same guest owns the exclusive
+    // eDMA datagram endpoint, whose lifetime selects the one shard work.
+    let endpoint = match builtins::socket::bind_udp(address).await {
+        Ok(socket) => socket,
+        Err(error) if *error.kind() == ErrorKind::AddrInUse => return Ok(None),
+        Err(error) => return Err(error),
     };
-    let mut node = Node::new(config, transport::now().await?).await?;
-    let mut workers = FuturesUnordered::new();
-    let receiver = receiver.fuse();
-    let timer = timer.fuse();
-    futures::pin_mut!(receiver, timer);
-    loop {
-        let received = queue.rx.next().fuse();
-        let done = async {
-            if workers.is_empty() {
-                core::future::pending().await
-            } else {
-                workers.next().await
-            }
+    let socket = match builtins::socket::bind_tcp(address).await {
+        Ok(socket) => socket,
+        Err(error) => {
+            let _ = endpoint.close().await;
+            return Err(error);
         }
-        .fuse();
-        futures::pin_mut!(received, done);
-        let command = futures::select_biased! {
-            result = receiver => return result,
-            result = timer => return result,
-            _ = done => continue,
-            command = received => command?,
+    };
+    if let Err(error) =
+        builtins::socket::listen(socket.as_raw_fd(), consts::QUEUE).await
+    {
+        let _ = socket.close().await;
+        let _ = endpoint.close().await;
+        return Err(error);
+    }
+    Ok(Some(Listener {
+        endpoint,
+        requests: socket,
+    }))
+}
+
+async fn connection(socket: OwnedFd) -> Option<Command> {
+    match transport::recv(socket.as_raw_fd()).await {
+        Ok(Message::Client(request)) => {
+            Some(Command::Client(request, ClientReply(socket)))
+        }
+        Ok(Message::Raft(request)) => Some(Command::Raft(request, socket)),
+        Err(_) => {
+            let _ = socket.close().await;
+            None
+        }
+    }
+}
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+// The gateway schedules this one guest work. Completion of an eDMA
+// receive, peer request or clock event resumes its exclusively owned Node.
+pub async fn run(config: Config, listener: Listener) -> Result<()> {
+    let result = serve(config, &listener.requests).await;
+    let _ = listener.requests.close().await;
+    let _ = listener.endpoint.close().await;
+    result
+}
+
+async fn serve(config: Config, listener: &OwnedFd) -> Result<()> {
+    let interval = config.heartbeat_ms;
+    let mut node = Node::new(config, transport::now().await?).await?;
+    let mut accepted =
+        builtins::socket_stream::accept_multishot(listener.as_raw_fd()).await?;
+    let mut workers: FuturesUnordered<Work> = FuturesUnordered::new();
+    loop {
+        let command = {
+            let next = accepted.try_next().fuse();
+            let timer =
+                builtins::time::sleep(Duration::from_millis(interval)).fuse();
+            let done = async {
+                if workers.is_empty() {
+                    core::future::pending().await
+                } else {
+                    workers.next().await
+                }
+            }
+            .fuse();
+            futures::pin_mut!(next, timer, done);
+            futures::select_biased! {
+                command = done => command.flatten(),
+                result = timer => {
+                    result?;
+                    Some(Command::Tick)
+                },
+                result = next => {
+                    let Some(socket) = result? else { return Ok(()); };
+                    Some(Command::Accepted(socket))
+                },
+            }
         };
         let now = transport::now().await?;
         match command {
-            Command::Tick => {},
-            Command::Client(request, reply) => node.client(request, reply, now).await?,
-            Command::Raft(request, reply) => {
-                let response = node.incoming(request, now).await?;
-                let _ = reply.send(response).await;
-                let _ = reply.close().await;
+            None | Some(Command::Tick) => {}
+            Some(Command::Accepted(socket)) => {
+                workers.push(Box::pin(connection(socket)))
             }
-            Command::Received(peer, response) => {
+            Some(Command::Client(request, reply)) => {
+                node.client(request, reply, now).await?
+            }
+            Some(Command::Raft(request, socket)) => {
+                let response = node.incoming(request, now).await?;
+                let _ =
+                    transport::send(socket.as_raw_fd(), &Reply::Raft(response))
+                        .await;
+                let _ = socket.close().await;
+            }
+            Some(Command::Received(peer, response)) => {
                 node.busy[peer] = false;
                 if let Some(response) = response {
                     node.received(peer, response, now).await?;
@@ -137,12 +146,14 @@ pub async fn run(config: Config) -> Result<()> {
             }
         }
         for (peer, request) in node.tick(now).await? {
-            let url = format!("{}{}", node.config.peers[peer], consts::RPC_ROUTE);
+            let url =
+                format!("{}{}", node.config.peers[peer], consts::RPC_ROUTE);
             let deadline = now + node.config.election_ms;
-            workers.push(async move {
-                let response = transport::post(&url, &request, deadline).await.ok();
-                let _ = sender.send(Command::Received(peer, response)).await;
-            });
+            workers.push(Box::pin(async move {
+                let response =
+                    transport::post(&url, &request, deadline).await.ok();
+                Some(Command::Received(peer, response))
+            }));
         }
     }
 }

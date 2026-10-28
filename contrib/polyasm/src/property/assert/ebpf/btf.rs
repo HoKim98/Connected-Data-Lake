@@ -25,6 +25,11 @@
 //!   `do_test_info_raw` loads with their `func_info` and `line_info`,
 //!   "func_type (main func + one sub)" to "line_info (dead end + subprog start
 //!   w/ no linfo)".
+//! - `progs/test_btf_decl_tag.c`, `progs/btf_type_tag.c`,
+//!   `progs/btf_type_tag_user.c`, `progs/btf_type_tag_percpu.c`, with the
+//!   verdicts `prog_tests/btf_tag.c` states on their loads: `sub` (twice),
+//!   `test_user1`, `test_user2`, `test_sys_getsockname`, `test_percpu1`,
+//!   `test_percpu2`, `test_percpu_load`, `test_percpu_helper`.
 //!
 //! A pointer field of a trusted kernel object that the nested-trust
 //! allowlist keeps trusted (`task->cpus_ptr`, `skb->sk`) and the address of
@@ -747,4 +752,136 @@ const _: () = {
         btf_line_info_dead_end_subprog_start_w_no_linfo,
         => [LinuxSafe, XDP]
     );
+};
+
+/// `progs/test_btf_decl_tag.c:36` to `:50`, `sub`: an
+/// `fentry/bpf_fentry_test1` program that calls the global `foo(x)`, whose
+/// `struct key_t` (`a` 0, `b` 4, `c` 8) takes `x` in each field and whose
+/// zeroed `value_t` (8 bytes) goes into the hash map `hashmap1` through
+/// `bpf_map_update_elem`; `foo` returns 0. `prog_tests/btf_tag.c`,
+/// "btf_decl_tag", states `ASSERT_OK_PTR(test_btf_decl_tag__open_and_load())`:
+/// the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn foo(hashmap1: *const u8, x: i32) -> u64 {
+        let mut key = [0_u8; 12];
+        let val = [0_u8; 8];
+        let x = u64::from(x.cast_unsigned());
+        store32(key.as_mut_ptr(), 8, x);
+        store32(key.as_mut_ptr(), 4, x);
+        store32(key.as_mut_ptr(), 0, x);
+        bpf_map_update_elem(hashmap1, key.as_ptr(), val.as_ptr(), 0);
+        0
+    }
+
+    #[inline(never)]
+    fn sub(hashmap1: *const u8, x: i32) -> u64 {
+        foo(hashmap1, x)
+    }
+
+    holds!(sub => [LinuxSafe, XDP]);
+};
+
+/// `progs/btf_type_tag.c:21`, `sub`: an `fentry/bpf_fentry_test1` program
+/// returning 0 beside the global `g` of `struct btf_type_tag_test` (`p`, an
+/// `int __tag1 * __tag1 __tag2 *`). `prog_tests/btf_tag.c`, "btf_type_tag",
+/// states `ASSERT_OK_PTR(btf_type_tag__open_and_load())`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    fn sub(_x: i32) -> u64 {
+        0
+    }
+
+    holds!(sub => [LinuxSafe, XDP]);
+};
+
+/// `progs/btf_type_tag_user.c:17` to `:40` and
+/// `progs/btf_type_tag_percpu.c:17` to `:72`, the loads through a pointer
+/// the BTF tags `__user` or `__percpu`: `test_user1` and `test_percpu1` load
+/// `arg->a` from the tagged argument of `bpf_testmod_test_btf_type_tag_user_1`
+/// or `bpf_testmod_test_btf_type_tag_percpu_1`; `test_user2` and
+/// `test_percpu2` load the tagged `p` (0) of their argument and `p->a`
+/// through it; `test_sys_getsockname` loads `usockaddr->sa_family` from the
+/// `__user` argument of `__sys_getsockname`; `test_percpu_load` loads
+/// `updated_children` through `cgrp->self.rstat_cpu`, a `__percpu` field of
+/// the trusted `struct cgroup` of `tp_btf/cgroup_mkdir`; and
+/// `test_percpu_helper` hands that field to `bpf_per_cpu_ptr` with the CPU
+/// of `bpf_get_smp_processor_id` and loads 8 bytes through the non-null
+/// answer, the others writing the global `g`, each returning 0.
+/// `prog_tests/btf_tag.c` loads each program alone through
+/// `bpf_program__set_autoload` and states `ASSERT_ERR` on the loads of
+/// "btf_type_tag_user_mod1", "btf_type_tag_user_mod2",
+/// "btf_type_tag_sys_user_vmlinux", "btf_type_tag_percpu_mod1",
+/// "btf_type_tag_percpu_mod2" and "btf_type_tag_percpu_vmlinux_load" (`is
+/// ptr_bpf_testmod_btf_type_tag_1 access user memory: off=0`, `is
+/// ptr_sockaddr access user memory`, `is ptr_bpf_testmod_btf_type_tag_1
+/// access percpu memory: off=0`, `is ptr_css_rstat_cpu access percpu
+/// memory`) and `ASSERT_OK` on "btf_type_tag_percpu_vmlinux_helper": the
+/// kernel ends the first six loads and loads the seventh.
+const _: () = {
+    #[inline(never)]
+    fn test_user1(_arg: *const u8) -> u64 {
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn test_user2(arg: *const u8) -> u64 {
+        let mut p = 0_u64;
+        bpf_probe_read_kernel((&raw mut p).cast(), 8, arg);
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn test_sys_getsockname(
+        _fd: i32,
+        _usockaddr: *const u8,
+        _usockaddr_len: *const u8,
+    ) -> u64 {
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn test_percpu1(_arg: *const u8) -> u64 {
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn test_percpu2(arg: *const u8) -> u64 {
+        let mut p = 0_u64;
+        bpf_probe_read_kernel((&raw mut p).cast(), 8, arg);
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn test_percpu_load(_rstat_cpu: *const u8, _path: *const u8) -> u64 {
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn test_percpu_helper(rstat_cpu: *const u8, _path: *const u8) -> u64 {
+        let cpu = bpf_get_smp_processor_id();
+        let rstat = bpf_per_cpu_ptr(rstat_cpu, cpu);
+        if !rstat.is_null() {
+            let _value = load64(rstat, 0);
+        }
+        0
+    }
+
+    breaks!(
+        test_user1,
+        test_user2,
+        test_sys_getsockname,
+        test_percpu1,
+        test_percpu2,
+        test_percpu_load,
+        => [LinuxSafe, XDP]
+    );
+    holds!(test_percpu_helper => [LinuxSafe, XDP]);
 };

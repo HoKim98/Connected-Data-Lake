@@ -100,8 +100,6 @@ linked_calls! {
     PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", p i;
     PipeReadRaw, "wasm-direct::interface::pipe::read-raw", p i p w b;
     PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", p p i w b;
-    // 교시: "wasm-direct-core task spawn + pipe2 로 ... 전용으로 만들어"
-    Pipe2Raw, "wasm-direct::interface::pipe::pipe-2-raw", p i;
     SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", p i p w b;
     SocketSendRaw, "wasm-direct::interface::socket::send-raw", p p i w b;
     SocketAcceptMultishotRaw,

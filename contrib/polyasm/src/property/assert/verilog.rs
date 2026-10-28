@@ -40,30 +40,30 @@
 //!
 //! A design reads as Rust in one fixed way:
 //!
-//! - A module reads as one Rust function under the name of the module, a
-//!   name in camel case read in snake case (`PassThrough` reads
-//!   `pass_through`, `ref` reads `r#ref`). Its input ports read as the
-//!   parameters, in the order the module lists them, and its output ports as
-//!   the answer, a tuple in that order where the module has more than one, or
-//!   an array where a run of them shares one width; `clk` stands as the call
-//!   itself.
-//! - A value of `N` bits reads as the narrowest unsigned integer of `N` bits
-//!   or more (`bool` for a port of one bit, `u8`, `u16`, `u32`, `u64`, `u128`)
+//! - A module reads as one Rust function under the name of the module, a name
+//!   in camel case read in snake case (`PassThrough` reads `pass_through`,
+//!   `ref` reads `r#ref`). Its input ports read as the parameters, in the order
+//!   the module lists them, and its output ports as the answer, a tuple in that
+//!   order where the module has more than one; `clk` stands as the call itself.
+//!   A run of ports of one width reads as an array, and a group of ports or of
+//!   registers as a tuple, which keeps a body within seven parameters.
+//! - A value of `N` bits reads as the narrowest unsigned integer of `N` bits or
+//!   more (`bool` for a port of one bit, `u8`, `u16`, `u32`, `u64`, `u128`)
 //!   holding the low `N` bits: the body masks each input at entry (`& 0xf` for
 //!   four bits) and each answer whose operation carries past bit `N - 1`. A
 //!   value of more than 128 bits reads as an array of `u64` words, the lowest
 //!   word first.
 //! - A `signed` value of `N` bits reads its low `N` bits as two's complement:
 //!   the body moves them to the top of the integer and back through an
-//!   arithmetic shift (`((s1 << 4).cast_signed() >> 4)` for four bits held in
-//!   a `u8`), and a signed answer returns through `cast_unsigned`, masked to
-//!   its `N` bits.
+//!   arithmetic shift (`((s1 << 4).cast_signed() >> 4)` for four bits held in a
+//!   `u8`), and a signed answer returns through `cast_unsigned`, masked to its
+//!   `N` bits.
 //! - An operator reads at the width and the signedness IEEE 1364-2005 (5.4,
-//!   5.5) gives its expression: the widest operand and the target set the
-//!   width of every context-determined operand, which extends with its sign
-//!   where every operand of the expression is signed and with zeros where any
-//!   operand is unsigned; a shift amount, an exponent, a concatenation member,
-//!   a replication, a reduction, a logical operand and the two operands of a
+//!   5.5) gives its expression: the widest operand and the target set the width
+//!   of every context-determined operand, which extends with its sign where
+//!   every operand of the expression is signed and with zeros where any operand
+//!   is unsigned; a shift amount, an exponent, a concatenation member, a
+//!   replication, a reduction, a logical operand and the two operands of a
 //!   comparison, taken together, stand at their own width.
 //! - Every operation wraps at its width (`wrapping_add`, `wrapping_sub`,
 //!   `wrapping_mul`, `wrapping_neg`). A shift reads its amount unsigned, and a
@@ -73,43 +73,49 @@
 //!   for a negative signed `b` the value IEEE 1364-2005 Table 5-6 gives: 1 for
 //!   `a == 1`, `±1` for `a == -1` by the parity of `b`, and 0 for every other
 //!   `a`.
-//! - A division or a remainder by zero answers `x`. Every `x` and `z` bit
-//!   reads as zero, the value `setundef -zero` gives it
+//! - A division or a remainder by zero answers `x`. Every `x` and `z` bit reads
+//!   as zero, the value `setundef -zero` gives it
 //!   (`checked_div(..).unwrap_or(0)`), and a value whose states a design
 //!   compares (`===`, `!==`, `$countbits`, `$isunknown`, an equivalence under
-//!   `-enable_undef`) reads as its ones, its `x` bits and its `z` bits, so
-//!   `x === x` holds and `0 === x` fails.
+//!   `-enable_undef`) reads as its ones, its `x` bits and its `z` bits, so `x
+//!   === x` holds and `0 === x` fails.
 //! - A continuous assignment, an `always @*` or `always_comb` process and a
 //!   function read as straight Rust: a blocking assignment as a `let` or an
 //!   assignment to a local, `if` as `if`, `case` as `match` (or as a chain of
-//!   `if` where an item names a variable or a wider value), the first item
-//!   that matches taking the branch, and `?:` as `if`.
+//!   `if` where an item names a variable or a wider value), the first item that
+//!   matches taking the branch, and `?:` as `if`.
 //! - A clocked process (`always @(posedge clk)`) reads as one clock edge: the
-//!   body takes, after the inputs, the values before the edge of the
-//!   registers the process reads, and answers the values after the edge of
-//!   the registers it writes, followed by the outputs; a nonblocking
-//!   assignment reads the values before the edge and a blocking assignment the
-//!   values it writes. A register the process writes on some paths alone
-//!   keeps its value on the others, so the body takes it too.
-//! - An `initial` block, the initial value of a declaration and a module
-//!   without inputs read as constants of the body.
+//!   body takes, after the inputs, the values before the edge of the registers
+//!   the process reads, and answers the values after the edge of the registers
+//!   it writes, followed by the outputs; a nonblocking assignment reads the
+//!   values before the edge and a blocking assignment the values it writes. A
+//!   register the process writes on some paths alone keeps its value on the
+//!   others, so the body takes it too.
+//! - An `initial` block, the initial value of a declaration and a module whose
+//!   ports are outputs alone read as constants of the body.
 //! - A `for` loop or a `generate` loop whose bounds Yosys settles at
 //!   elaboration reads as a `while` loop over the same index and bounds.
 //! - An instance of a module reads as a call of the Rust function of that
-//!   module, its parameters, `parameter` and `localparam`, as `const` items
-//!   of the block under their own names.
+//!   module, its parameters, `parameter` and `localparam`, as `const` items of
+//!   the block under their own names.
 //! - An immediate assertion a script proves (`assert` under `sat
-//!   -prove-asserts`, the `chformal -lower` of it) reads as [`asserted`] on
-//!   its condition: a call of [`ended`], the foreign function every Verilog
-//!   checker ends, on the path where the condition fails, so the body holds
-//!   exactly where the analysis rules that path out. The equivalence of two
-//!   modules (`equiv_make gold gate`, `equiv_simple`, `equiv_status -assert`)
-//!   reads as [`asserted`] on the equality of every output the two answer for
-//!   the same inputs, and a `sat -prove` of an output as [`asserted`] on its
-//!   value.
-//! - A design a script reads keeps the name of its script (`size_cast.ys`
-//!   reads `size_cast`), its modules standing as Rust functions of the block
-//!   under their own names; a design of `simple` keeps the name of its module.
+//!   -prove-asserts`, the `chformal -lower` of it) reads as [`asserted`] on its
+//!   condition: a call of [`ended`], the foreign function every Verilog checker
+//!   ends, on the path where the condition fails, so the body holds exactly
+//!   where the analysis rules that path out. The equivalence of two modules
+//!   (`equiv_make gold gate`, `equiv_simple`, `equiv_status -assert`) reads as
+//!   [`asserted`] on the equality of every output the two answer for the same
+//!   inputs, and a `sat -prove` of an output as [`asserted`] on its value.
+//! - A design a script reads keeps the name of its script (`size_cast.ys` reads
+//!   `size_cast`), its modules standing as Rust functions of the block under
+//!   their own names, and a script that reads several designs under one name
+//!   stands as one block per design. A design `autotest.sh` reads keeps the
+//!   name of its module, and the name of its file where several files share the
+//!   module name (`top`, `test`, `generic_sram_byte_en`), the name
+//!   `autotest.sh` gives the run.
+//! - A construct Yosys ends with an error wherever it stands (`else unique if`,
+//!   a latch an `always_comb` process infers, a `$readmemb` of a missing file)
+//!   reads as a call of [`ended`] at its place.
 //! - A design Yosys ends with an error at elaboration (`logger -expect error`)
 //!   reads as the body that spells the same construct, the error standing in
 //!   its doc, under the contrary sense.
@@ -126,20 +132,19 @@
 //! - [`combinational`]: the operators, widths, signedness, casts,
 //!   concatenations, part selects and constants of `simple/operators.v`,
 //!   `simple/values.v`, `simple/signedexpr.v`, `simple/wreduce.v`,
-//!   `simple/lesser_size_cast.sv`, `simple/asgn_binop.sv`,
-//!   `simple/carryadd.v`, `simple/constpower.v`, `simple/constmuldivmod.v`,
-//!   `simple/partsel.v`, `simple/rotate.v`, `simple/dynslice.v`,
-//!   `simple/signed_full_slice.v`, `simple/sign_part_assign.v`,
-//!   `simple/undef_eqx_nex.v`, `simple/graphtest.v`, `simple/wandwor.v`,
-//!   `simple/verilog_primitives.v`, `simple/vloghammer.v`; `verilog/size_cast`,
-//!   `verilog/unbased_unsized`, `verilog/unbased_unsized_tern`,
-//!   `verilog/unbased_unsized_shift`, `verilog/unbased_unsized_whitebox`,
-//!   `verilog/atom_type_signedness`, `verilog/int_types`,
-//!   `verilog/port_int_types`, `verilog/param_int_types`, `verilog/incdec`,
-//!   `verilog/asgn_expr`, `verilog/sbvector`, `verilog/absurd_width`,
-//!   `verilog/absurd_width_const`; `various/signext`,
-//!   `various/port_sign_extend`, `various/countbits`,
-//!   `various/constmsk_test`.
+//!   `simple/lesser_size_cast.sv`, `simple/asgn_binop.sv`, `simple/carryadd.v`,
+//!   `simple/constpower.v`, `simple/constmuldivmod.v`, `simple/partsel.v`,
+//!   `simple/rotate.v`, `simple/dynslice.v`, `simple/signed_full_slice.v`,
+//!   `simple/sign_part_assign.v`, `simple/undef_eqx_nex.v`,
+//!   `simple/graphtest.v`, `simple/wandwor.v`, `simple/verilog_primitives.v`,
+//!   `simple/vloghammer.v`; `verilog/size_cast`, `verilog/unbased_unsized`,
+//!   `verilog/unbased_unsized_tern`, `verilog/unbased_unsized_shift`,
+//!   `verilog/unbased_unsized_whitebox`, `verilog/atom_type_signedness`,
+//!   `verilog/int_types`, `verilog/port_int_types`, `verilog/param_int_types`,
+//!   `verilog/incdec`, `verilog/asgn_expr`, `verilog/sbvector`,
+//!   `verilog/absurd_width`, `verilog/absurd_width_const`,
+//!   `verilog/reset_auto_counter`; `various/signext`,
+//!   `various/port_sign_extend`, `various/countbits`, `various/constmsk_test`.
 //! - [`mux`]: the multiplexers and the `case` and `if` selections of
 //!   `simple/muxtree.v`, `simple/case_expr_const.v`,
 //!   `simple/case_expr_non_const.v`, `simple/case_expr_query.sv`,
@@ -148,64 +153,75 @@
 //!   `verilog/unique_if_else_begin`, `verilog/unique_if_enc`,
 //!   `verilog/unique0_if_enc`, `verilog/priority_if_enc`,
 //!   `verilog/unique_priority_case`, `verilog/unique_priority_if`,
-//!   `verilog/unreachable_case_sign`; `various/muxpack`,
-//!   `various/pmux2shiftx`; `proc/case_attr`, `proc/clean_undef_case`,
-//!   `proc/rmdead`, `proc/rmdead_case_x`, `proc/proc_rom`.
-//! - [`register`]: the flip-flops, resets, enables, initial values and
-//!   latches of `simple/always01.v`, `simple/always02.v`,
-//!   `simple/always03.v`, `simple/dff_different_styles.v`,
-//!   `simple/dff_init.v`, `simple/process.v`, `simple/retime.v`;
-//!   `verilog/const_arst`, `verilog/const_sr`, `verilog/always_comb_latch_*`,
-//!   `verilog/always_comb_nolatch_*`; `proc/proc_dff`, `proc/proc_dlatch`,
-//!   `proc/proc_latches`, `proc/yosys_latch`.
-//! - `state_machine`: the state machines of `simple/fsm.v`,
-//!   `simple/usb_phy_tests.v`, the `uut_*` designs `fsm/generate_mk.py`
-//!   writes; `various/fsm-arst`, `various/fsm-undef-next`,
-//!   `verilog/reset_auto_counter`.
+//!   `verilog/unreachable_case_sign`; `various/muxpack`, `various/pmux2shiftx`;
+//!   `proc/case_attr`, `proc/rmdead`, `proc/rmdead_case_x`, `proc/proc_rom`.
+//! - [`register`]: the flip-flops, resets, enables, initial values and latches
+//!   of `simple/always01.v`, `simple/always02.v`, `simple/always03.v`,
+//!   `simple/dff_different_styles.v`, `simple/dff_init.v`, `simple/process.v`,
+//!   `simple/retime.v`; `verilog/const_arst`, `verilog/const_sr`,
+//!   `verilog/always_comb_latch_*`, `verilog/always_comb_nolatch_*`;
+//!   `proc/proc_dff`, `proc/proc_dlatch`, `proc/proc_latches`,
+//!   `proc/yosys_latch`.
+//! - [`state_machine`]: the state machines of `simple/fsm.v`,
+//!   `simple/usb_phy_tests.v`, `simple/i2c_master_tests.v`,
+//!   `simple/omsp_dbg_uart.v`; `various/fsm-arst`, `various/fsm-undef-next`.
 //! - `generate`: the elaboration loops and generate blocks of
 //!   `simple/forgen01.v`, `simple/forgen02.v`, `simple/forloops.v`,
 //!   `simple/generate.v`, `simple/genblk_*.v`, `simple/named_genblk.v`,
 //!   `simple/nested_genblk_resolve.v`, `simple/loops.v`,
 //!   `simple/local_loop_var.sv`, `simple/loop_prefix_case.v`,
-//!   `simple/loop_var_shadow.v`, `simple/repwhile.v`; `verilog/genvar_loop_decl_*`,
-//!   `verilog/genblk_*`, `verilog/unnamed_genblk`, `verilog/for_*`,
-//!   `verilog/genfor_*`; `various/gen_if_null`.
+//!   `simple/loop_var_shadow.v`, `simple/repwhile.v`;
+//!   `verilog/genvar_loop_decl_*`, `verilog/genblk_*`,
+//!   `verilog/unnamed_genblk`, `verilog/for_*`, `verilog/genfor_*`;
+//!   `various/gen_if_null`.
 //! - `function`: the functions and tasks of `simple/func_*.v`,
 //!   `simple/const_fold_func.v`, `simple/const_func_shadow.v`,
 //!   `simple/task_func.v`, `simple/module_scope_func.v`; `verilog/fcall_smoke`,
 //!   `verilog/func_*`, `verilog/void_func`, `verilog/automatic_lifetime`,
 //!   `verilog/task_attr`, `verilog/package_task_func`; `various/const_func*`,
 //!   `various/const_arg_loop`, `various/func_port_implied_dir`.
-//! - `hierarchy`: the instances, parameters and scopes of
-//!   `simple/hierarchy.v`, `simple/hierdefparam.v`, `simple/paramods.v`,
-//!   `simple/scopes.v`, `simple/module_scope.v`, `simple/implicit_ports.sv`,
-//!   `simple/defvalue.sv`; `verilog/param_*`, `verilog/localparam_*`,
-//!   `verilog/global_parameter`, `verilog/package_*`, `verilog/typedef_*`,
-//!   `verilog/struct_access`; `various/hierarchy*`, `various/chparam`;
-//!   `svtypes`, `svinterfaces`.
-//! - `memory`: the memories of `simple/memory.v`, `simple/mem2reg.v`,
-//!   `simple/mem2reg_bounds_tern.v`, `simple/mem_arst.v`, `simple/arrays*`,
-//!   `simple/arraycells.v`, `simple/memwr_port_connection.sv`;
-//!   `memories`, `memlib`, `memfile`, `bram`, `check_mem`;
-//!   `verilog/mem_bounds`; `various/memory_word_as_index`, `various/mem2reg`.
-//! - `arithmetic`: the adders, multipliers and trees of `arith_tree`,
+//! - `hierarchy`: the instances, parameters and scopes of `simple/hierarchy.v`,
+//!   `simple/hierdefparam.v`, `simple/paramods.v`, `simple/scopes.v`,
+//!   `simple/module_scope.v`, `simple/implicit_ports.sv`, `simple/defvalue.sv`;
+//!   `verilog/param_*`, `verilog/localparam_*`, `verilog/global_parameter`,
+//!   `verilog/package_*`, `verilog/typedef_*`, `verilog/struct_access`;
+//!   `various/hierarchy*`, `various/chparam`; `svtypes`, `svinterfaces`.
+//! - [`memory`]: the memories of `simple/memory.v`, `simple/mem2reg.v`,
+//!   `simple/mem2reg_bounds_tern.v`, `simple/mem_arst.v`, `simple/arrays01.v`,
+//!   `simple/arrays02.sv`, `simple/arraycells.v`,
+//!   `simple/memwr_port_connection.sv`; the designs of `memories`, `memfile`
+//!   and `check_mem`; `verilog/mem_bounds`; `various/memory_word_as_index`,
+//!   `various/mem2reg`.
+//! - [`arithmetic`]: the adders, multipliers and trees of `arith_tree`,
 //!   `alumacc`, `peepopt`, `simple/multiplier.v`, `simple/fiedler-cooley.v`.
-//! - `sharing`: the resource sharing of `share`, `opt_share` and
-//!   `various/share_keep`.
+//! - [`sharing`]: the resource sharing of `various/share_keep` and of the
+//!   shapes `share/generate_mk.py` and `opt_share/generate_mk.py` write.
 //! - `optimization`: the netlist rewrites of `opt` and `various/wreduce*`.
 //! - `formal`: the properties of `sat`, `sva` and `smv`.
 //! - `simulation`: the simulations of `sim` and `xprop`.
-//! - `error`: the designs Yosys ends with an error, in `errors` and the
-//!   `logger -expect error` scripts of `verilog` and `various`.
+//! - `error`: the designs Yosys ends with an error, in `errors` and the `logger
+//!   -expect error` scripts of `verilog` and `various`.
 //! - `real`: the real numbers of `realmath`, `simple/realexpr.v` and
 //!   `simple/real_cond.v`.
 //! - `technology`: the cell libraries and technology mappings of `techmap`,
-//!   `lut`, `arch`, `liberty`, `abc_new` and `simple_abc9`.
+//!   `lut`, `arch`, `liberty`, `abc_new` and `simple_abc9`, and the memory
+//!   libraries of `memlib` and `bram`, which map memories onto library cells.
+//!
+//! The generators `fsm/generate_mk.py`, `share/generate_mk.py`,
+//! `opt_share/generate_mk.py` and `bram/generate_mk.py` write fresh designs
+//! from a random seed on each run, so the suite holds their shape and the
+//! seed of a run picks the design; a family reads the shape of such a
+//! generator once for each operator it draws, at the widest width it
+//! draws.
 
+mod arithmetic;
 mod combinational;
 mod machine;
+mod memory;
 mod mux;
 mod register;
+mod sharing;
+mod state_machine;
 
 use super::*;
 
@@ -228,6 +244,26 @@ fn asserted(condition: bool) {
     if !condition {
         ended();
     }
+}
+
+/// The low `width` bits of `value`, the value a vector of `width` bits holds,
+/// for a `width` from 1 to 64.
+#[inline(always)]
+fn low(value: u64, width: u32) -> u64 {
+    value & u64::MAX.wrapping_shr(64_u32.wrapping_sub(width))
+}
+
+/// The low `width` bits of `value` read as two's complement and extended with
+/// their sign into 64 bits, the value a `signed` vector of `width` bits holds
+/// in a wider context, for a `width` from 1 to 64.
+#[inline(always)]
+fn sext(value: u64, width: u32) -> u64 {
+    let shift = 64_u32.wrapping_sub(width);
+    value
+        .wrapping_shl(shift)
+        .cast_signed()
+        .wrapping_shr(shift)
+        .cast_unsigned()
 }
 
 /// The operators of the register transfer level. Yosys synthesizes the

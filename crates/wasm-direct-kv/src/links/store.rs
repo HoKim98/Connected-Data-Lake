@@ -3,7 +3,10 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{builtins, result::Result};
 
-use super::{consts, model::{Config, Create, Link}};
+use super::{
+    consts,
+    model::{Config, Create, Link},
+};
 
 // 교시: "key 는 당연하겠지만 짧을수록 좋고, 충돌나지 않음과 ... 휘발성
 // 등이 보장되어야 한다."
@@ -15,7 +18,9 @@ pub struct Store {
 
 impl Store {
     pub fn expire(&mut self, now: u64) {
-        let expired: alloc::vec::Vec<_> = self.links.iter()
+        let expired: alloc::vec::Vec<_> = self
+            .links
+            .iter()
             .filter(|(_, link)| link.expires_at <= now)
             .map(|(key, _)| key.clone())
             .collect();
@@ -52,7 +57,9 @@ impl Store {
     }
 
     pub fn link(config: &Config, create: Create, now: u64) -> Link {
-        let ttl = create.ttl_seconds.unwrap_or(config.ttl_seconds)
+        let ttl = create
+            .ttl_seconds
+            .unwrap_or(config.ttl_seconds)
             .clamp(1, config.maximum_ttl_seconds);
         Link {
             kind: create.kind,

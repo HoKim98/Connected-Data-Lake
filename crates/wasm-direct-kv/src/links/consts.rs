@@ -5,7 +5,6 @@ pub const RPC_ROUTE: &str = "/internal/raft";
 pub const CLIENT_ROUTE: &str = "/internal/client";
 pub const LINKS_ROUTE: &str = "/v1/links";
 pub const QUEUE: i32 = 128;
-pub const REPLIES: i32 = 1;
 pub const KEY_BYTES: usize = 12;
 pub const PREFIXES: &[u8] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
@@ -18,6 +17,8 @@ pub const HEADER_JSON: &str = "application/json";
 pub const CONTENT_TYPE: &str = "Content-Type";
 pub const CACHE_CONTROL: &str = "Cache-Control";
 pub const NO_STORE: &str = "no-store";
+pub const CONNECTION: &str = "Connection";
+pub const CLOSE: &str = "close";
 pub const JSON_HEADERS: &[(&str, &str)] = &[(CONTENT_TYPE, HEADER_JSON)];
 pub const KEY_LENGTH: usize = 17;
 pub const LINK_PREFIX: &str = "/v1/links/";

@@ -1,3 +1,5 @@
 # The image is mounted by kubelet; it is not run as a container.
 FROM scratch
-COPY modules/wasm_direct_webui.poly /wasm_direct_webui.poly
+# 교시: "한 poly 바이트코드는 반드시 하나의 컨테이너 이미지의 1:1 관계를 가져야만 한다."
+ARG BYTECODE=wasm_direct_webui.poly
+COPY modules/${BYTECODE} /${BYTECODE}

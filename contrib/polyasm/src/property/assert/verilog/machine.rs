@@ -127,8 +127,8 @@ const _: () = {
 /// `XMul64` rows of `emit.rs`: the machine multiplies within one 64-bit word.
 /// A product of two 32-bit values widens into that word, so its overflow
 /// check reads the high half of one product; a 64-bit product checked for
-/// overflow asks for the high half of a 128-bit product, which the design
-/// lacks (`this Verilog design has no XMulHi64U unit`).
+/// overflow asks for the high half of a 128-bit product, a unit outside the
+/// design (`this Verilog design has no XMulHi64U unit`).
 const _: () = {
     #[inline(never)]
     fn widened(lhs: u32, rhs: u32) -> u64 {

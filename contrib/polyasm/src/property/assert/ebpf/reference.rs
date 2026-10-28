@@ -45,6 +45,9 @@
 //!   each under the name of its function.
 //! - `progs/nested_acquire.c`: `test_nested_acquire_nonzero`,
 //!   `test_nested_acquire_zero`.
+//! - `progs/cb_refs.c`, with the verdicts and log lines of the `cb_refs_tests`
+//!   table of `prog_tests/cb_refs.c`: `underflow_prog`, `leak_prog`,
+//!   `nested_cb`, `non_cb_transfer_ref`.
 //!
 //! The context of a `tc` program reads as a raw pointer, its packet as the
 //! slice the caller passes, and `struct bpf_sock_tuple` as its 36 bytes.
@@ -1360,6 +1363,138 @@ const _: () = {
     holds!(
         test_nested_acquire_nonzero,
         test_nested_acquire_zero,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/cb_refs.c:18` to `:112`, the references a callback of
+/// `bpf_for_each_map_elem` reaches through `callback_ctx`, the frame slot of
+/// the caller that holds `p`, on the 16-entry array `array_map` of `struct
+/// map_value` (`ptr` 0, a `__kptr` to `struct prog_test_ref_kfunc`):
+/// `underflow_prog` acquires `p` and hands its slot to `cb1`, which releases
+/// the pointer it loads from the slot, then releases `p` itself; `leak_prog`
+/// hands the slot of a null `p` to `cb2`, which stores a new acquisition into
+/// it, then moves `p` into the `ptr` field of the value and releases the
+/// pointer the exchange answers; `nested_cb` acquires `p` and hands a zeroed
+/// `int` slot to `cb3`, which acquires a reference it keeps and walks the map
+/// once more with `cb`, then releases `p`; `non_cb_transfer_ref` acquires
+/// `p`, calls `cb1` directly on its slot and acquires once more. `SEC("?tc")`
+/// with the table `cb_refs_tests` of `prog_tests/cb_refs.c`, which loads each
+/// program alone and states `ASSERT_ERR(cb_refs__load(skel))` with the log
+/// lines "release kfunc bpf_kfunc_call_test_release expects referenced
+/// PTR_TO_BTF_ID passed to R1", "Possibly NULL pointer passed to helper R2",
+/// "Unreleased reference id=5 alloc_insn=2" and "Unreleased reference id=4
+/// alloc_insn=1": the kernel ends the four loads.
+const _: () = {
+    #[inline(never)]
+    extern "C" fn cb1(
+        _map: *const u8,
+        _key: *const u8,
+        _value: *mut u8,
+        ctx: *mut u8,
+    ) -> i64 {
+        let p = ptr::with_exposed_provenance_mut(offset(load64(ctx, 0)));
+        bpf_kfunc_call_test_release(p);
+        0
+    }
+
+    #[inline(never)]
+    fn underflow_prog(array_map: *const u8) -> u64 {
+        let mut sl: u64 = 0;
+        let mut p = bpf_kfunc_call_test_acquire(&raw mut sl);
+        if p.is_null() {
+            return 0;
+        }
+        bpf_for_each_map_elem(array_map, cb1, (&raw mut p).cast(), 0);
+        bpf_kfunc_call_test_release(p);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn cb2(
+        _map: *const u8,
+        _key: *const u8,
+        _value: *mut u8,
+        ctx: *mut u8,
+    ) -> i64 {
+        let mut sl: u64 = 0;
+        store64(ctx, 0, address(bpf_kfunc_call_test_acquire(&raw mut sl)));
+        0
+    }
+
+    #[inline(never)]
+    fn leak_prog(array_map: *const u8, value: Option<&mut [u8; 8]>) -> u64 {
+        let Some(v) = value else {
+            return 0;
+        };
+        let mut p: *mut u8 = ptr::null_mut();
+        bpf_for_each_map_elem(array_map, cb2, (&raw mut p).cast(), 0);
+        let p = bpf_kptr_xchg(v.as_mut_ptr(), p);
+        if !p.is_null() {
+            bpf_kfunc_call_test_release(p);
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn cb(
+        _map: *const u8,
+        _key: *const u8,
+        _value: *mut u8,
+        _ctx: *mut u8,
+    ) -> i64 {
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn cb3(
+        array_map: *const u8,
+        _key: *const u8,
+        _value: *mut u8,
+        _ctx: *mut u8,
+    ) -> i64 {
+        let mut sl: u64 = 0;
+        let mut p: *mut u8 = ptr::null_mut();
+        bpf_kfunc_call_test_acquire(&raw mut sl);
+        bpf_for_each_map_elem(array_map, cb, (&raw mut p).cast(), 0);
+        0
+    }
+
+    #[inline(never)]
+    fn nested_cb(array_map: *const u8) -> u64 {
+        let mut sl: u64 = 0;
+        let p = bpf_kfunc_call_test_acquire(&raw mut sl);
+        if p.is_null() {
+            return 0;
+        }
+        let mut sp: i32 = 0;
+        bpf_for_each_map_elem(array_map, cb3, (&raw mut sp).cast(), 0);
+        bpf_kfunc_call_test_release(p);
+        0
+    }
+
+    #[inline(never)]
+    fn non_cb_transfer_ref() -> u64 {
+        let mut sl: u64 = 0;
+        let mut p = bpf_kfunc_call_test_acquire(&raw mut sl);
+        if p.is_null() {
+            return 0;
+        }
+        cb1(
+            ptr::null(),
+            ptr::null(),
+            ptr::null_mut(),
+            (&raw mut p).cast(),
+        );
+        bpf_kfunc_call_test_acquire(&raw mut sl);
+        0
+    }
+
+    breaks!(
+        underflow_prog,
+        leak_prog,
+        nested_cb,
+        non_cb_transfer_ref,
         => [LinuxSafe, XDP]
     );
 };

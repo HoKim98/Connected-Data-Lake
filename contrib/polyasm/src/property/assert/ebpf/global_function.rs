@@ -58,6 +58,8 @@
 //!   `arg_tag_ctx_perf`, `arg_tag_ctx_kprobe`.
 //! - `progs/test_global_func_deep_stack.c`: `global_func_deep_stack_success`,
 //!   `global_func_deep_stack_fail`.
+//! - `progs/test_global_func_args.c`, with the verdict
+//!   `prog_tests/global_func_args.c` states on its load: `test_cls`.
 //!
 //! The contexts stand as the kernel sizes them: `struct __sk_buff` 192
 //! bytes (`len` 0, `ifindex` 40, `tc_index` 44, `family` 140, `data` 76,
@@ -2013,4 +2015,104 @@ const _: () = {
 
     holds!(global_func_deep_stack_success => [LinuxSafe, XDP]);
     breaks!(global_func_deep_stack_fail => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_global_func_args.c:20` to `:89`, `test_cls`: a
+/// `cgroup_skb/ingress` program hands the global functions `foo(__u32
+/// index, struct S *s)` and `bar(__u32 index, volatile struct S *s)`, which
+/// save `s->v` into the 7-entry array `values` at `index` through
+/// `bpf_map_update_elem` and return `++s->v` past the null check of `s`, or
+/// save 0 and return 1 for null, null and the frame local `s = { .v = 100 }`
+/// (`foo`) and the global `global_variable` with `v = 42` (`bar`), saving
+/// each answer or field after the call; `baz(struct S **s)` stores null
+/// through `s` past its null check, and the program hands it `&p` for `p =
+/// &v`, saving `!p`; the program returns 0. `prog_tests/global_func_args.c`
+/// loads the program through `bpf_prog_test_load(file,
+/// BPF_PROG_TYPE_CGROUP_SKB)` and states `CHECK(err, "load program")` with
+/// the saved values 0, 1, 100, 101, 42, 43 and 1: the kernel loads the
+/// program. A global function reaches `values` through the map pointer its
+/// own `ld_imm64` loads, which reads as its first parameter.
+const _: () = {
+    #[repr(C)]
+    struct S {
+        v: i32,
+    }
+
+    #[inline(always)]
+    fn save_value(values: *const u8, index: u32, value: i32) {
+        bpf_map_update_elem(
+            values,
+            (&raw const index).cast(),
+            (&raw const value).cast(),
+            0,
+        );
+    }
+
+    #[inline(never)]
+    fn foo(values: *const u8, index: u32, s: *mut S) -> i32 {
+        if !s.is_null() {
+            // SAFETY: `s` names memory of 4 bytes, the argument the kernel
+            // checks against the prototype.
+            unsafe {
+                save_value(values, index, (*s).v);
+                (*s).v = (*s).v.wrapping_add(1);
+                return (*s).v;
+            }
+        }
+        save_value(values, index, 0);
+        1
+    }
+
+    #[inline(never)]
+    fn bar(values: *const u8, index: u32, s: *mut S) -> i32 {
+        if !s.is_null() {
+            // SAFETY: `s` names memory of 4 bytes, the argument the kernel
+            // checks against the prototype.
+            unsafe {
+                let v = (&raw mut (*s).v).read_volatile();
+                save_value(values, index, v);
+                let v = (&raw mut (*s).v).read_volatile().wrapping_add(1);
+                (&raw mut (*s).v).write_volatile(v);
+                return v;
+            }
+        }
+        save_value(values, index, 0);
+        1
+    }
+
+    #[inline(never)]
+    fn baz(s: *mut *mut S) -> i32 {
+        if !s.is_null() {
+            // SAFETY: `s` names memory of 8 bytes, the argument the kernel
+            // checks against the prototype.
+            unsafe { *s = ptr::null_mut() };
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_cls(values: *const u8, global_variable: &mut S) -> u64 {
+        let mut index: u32 = 0;
+        let v = foo(values, index, ptr::null_mut());
+        index += 1;
+        save_value(values, index, v);
+        index += 1;
+        let mut s = S { v: 100 };
+        foo(values, index, &raw mut s);
+        index += 1;
+        save_value(values, index, s.v);
+        index += 1;
+        global_variable.v = 42;
+        bar(values, index, ptr::from_mut(global_variable));
+        index += 1;
+        save_value(values, index, global_variable.v);
+        index += 1;
+        let mut v = MaybeUninit::<S>::uninit();
+        let mut p = v.as_mut_ptr();
+        baz(&raw mut p);
+        save_value(values, index, i32::from(p.is_null()));
+        0
+    }
+
+    holds!(test_cls => [LinuxSafe, XDP]);
 };

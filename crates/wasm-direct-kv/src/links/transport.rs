@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::{AsRawFd, RawFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     result::Result,
 };
 use wasm_direct_tls::{Credentials, Halt, Request};
@@ -17,7 +17,8 @@ use super::{
     raft::Rpc,
 };
 
-// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는 없다."
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
+// 없다."
 #[derive(Deserialize, Serialize)]
 pub enum Message {
     Client(Client),
@@ -28,6 +29,21 @@ pub enum Message {
 pub enum Reply {
     Client(Answer),
     Raft(Rpc),
+}
+
+// 교시: "kv 에 그 어떤 종류의 host 구현도 개입할 수 없다."
+// A request's eDMA descriptor belongs to the guest state owner until the
+// replicated operation completes. No host state or local helper owns it.
+pub struct ClientReply(pub OwnedFd);
+
+impl ClientReply {
+    pub async fn send(&self, answer: Answer) -> Result<()> {
+        send(self.0.as_raw_fd(), &Reply::Client(answer)).await
+    }
+
+    pub async fn close(self) -> Result<()> {
+        self.0.close().await
+    }
 }
 
 pub async fn now() -> Result<u64> {
@@ -79,8 +95,10 @@ impl Halt for Deadline {
 
     fn halting(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
         Box::pin(async move {
-            let remaining = self.0.saturating_sub(now().await.unwrap_or(self.0));
-            let _ = builtins::time::sleep(Duration::from_millis(remaining)).await;
+            let remaining =
+                self.0.saturating_sub(now().await.unwrap_or(self.0));
+            let _ =
+                builtins::time::sleep(Duration::from_millis(remaining)).await;
         })
     }
 }

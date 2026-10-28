@@ -2757,6 +2757,13 @@ unsafe extern "C" {
         size: u32,
         unsafe_ptr: *const u8,
     ) -> i64;
+
+    /// `void *bpf_per_cpu_ptr(const void *percpu_ptr, u32 cpu)`: the kernel
+    /// takes `percpu_ptr` as a per-CPU pointer (`ARG_PTR_TO_PERCPU_BTF_ID`,
+    /// a `__percpu` field or a `.percpu` global) and answers null or the
+    /// copy of `cpu` (`RET_PTR_TO_MEM_OR_BTF_ID | PTR_MAYBE_NULL`), which the
+    /// program reads after its null check.
+    safe fn bpf_per_cpu_ptr(percpu_ptr: *const u8, cpu: u32) -> *mut u8;
 }
 
 /// The fields of `struct task_struct` the programs read, each in its kernel
