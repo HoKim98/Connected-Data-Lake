@@ -99,11 +99,106 @@ pub async fn response(fd: RawFd, status: u16, body: &[u8]) -> Result<()> {
     builtins::socket::send_exact(body, fd).await
 }
 
+// 교시: "그리고 릴레이 연결도 계속 끊기고, 새로고침하면 릴레이 연결도 안 되기도
+// 한다." Each HTTP upload owns exactly its request body and completes its
+// socket read.
+#[cfg(feature = "server")]
+pub async fn upload(
+    channel: &crate::session::Channel<impl wasm_direct_core::fd::AsRawFd>,
+    fd: RawFd,
+    head: &Head,
+) -> Result<()> {
+    if let Some(length) = head.header("Content-Length") {
+        let length = length
+            .parse::<usize>()
+            .map_err(|_| ErrorKind::InvalidData)?;
+        let mut remaining = length.saturating_sub(head.tail.len());
+        while remaining != 0 {
+            let mut bytes = Vec::new();
+            let count = builtins::socket::recv(
+                fd,
+                &mut bytes,
+                remaining.min(consts::CHUNK_BYTES) as u64,
+                true,
+            )
+            .await? as usize;
+            if count == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+            remaining -= count;
+            channel.send(bytes).await?;
+        }
+        return Ok(());
+    }
+    if !head.header("Transfer-Encoding").is_some_and(|value| {
+        value
+            .split(',')
+            .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
+    }) {
+        return Ok(());
+    }
+    let mut bytes = head.tail.clone();
+    let mut remaining = 0;
+    let mut trailers = false;
+    loop {
+        loop {
+            if remaining != 0 {
+                let count = remaining.min(bytes.len());
+                bytes.drain(..count);
+                remaining -= count;
+                if remaining != 0 {
+                    break;
+                }
+            }
+            if trailers {
+                if bytes.starts_with(b"\r\n")
+                    || bytes.windows(4).any(|part| part == b"\r\n\r\n")
+                {
+                    return Ok(());
+                }
+                break;
+            }
+            match httparse::parse_chunk_size(&bytes)
+                .map_err(|_| ErrorKind::InvalidData)?
+            {
+                httparse::Status::Complete((end, length)) => {
+                    bytes.drain(..end);
+                    trailers = length == 0;
+                    if !trailers {
+                        remaining = usize::try_from(length)
+                            .ok()
+                            .and_then(|length| length.checked_add(2))
+                            .ok_or(ErrorKind::InvalidData)?;
+                    }
+                }
+                httparse::Status::Partial => break,
+            }
+        }
+        if bytes.len() >= consts::HEADER_BYTES {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let mut part = Vec::new();
+        if builtins::socket::recv(
+            fd,
+            &mut part,
+            consts::CHUNK_BYTES as u64,
+            true,
+        )
+        .await?
+            == 0
+        {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+        bytes.extend_from_slice(&part);
+        channel.send(part).await?;
+    }
+}
+
 // Complete each HTTP exchange at its declared body length. Upgraded streams
 // retain their byte stream until either peer closes the connection.
 #[cfg(feature = "server")]
 pub async fn forward(
-    channel: &crate::session::Channel,
+    channel: &crate::session::Channel<impl wasm_direct_core::fd::AsRawFd>,
     fd: RawFd,
     method: &str,
 ) -> Result<()> {

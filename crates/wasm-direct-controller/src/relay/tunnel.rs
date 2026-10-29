@@ -1,5 +1,8 @@
 //! Local account bindings own their outbound console relay sessions.
 
+#[cfg(all(windows, feature = "lifecycle"))]
+pub(crate) mod implementation;
+
 use alloc::{collections::BTreeMap, format, string::String};
 use core::time::Duration;
 use wasm_direct_console::User;
@@ -116,13 +119,13 @@ impl Tunnels {
     }
 }
 
-async fn connect(
+async fn registration(
     settings: &Settings,
     identity: &Identity,
     ledger: &Owner,
     user: &User,
     token: &str,
-) -> Result<Client> {
+) -> Result<Registration> {
     let subject = user.sub.clone();
     let ticket = ledger
         .read(move |ledger| {
@@ -133,6 +136,60 @@ async fn connect(
                 .unwrap_or_default())
         })
         .await?;
+    let info = identity.info().await;
+    #[cfg(feature = "accounts")]
+    let provider = if settings.subsystems.accounts() {
+        let subject = user.sub.clone();
+        let claims = if token.is_empty() {
+            None
+        } else {
+            Some(wasm_direct_console::oidc::claims(token)?)
+        };
+        settings
+            .preferences
+            .as_ref()
+            .ok_or(ErrorKind::NotConnected)?
+            .read(move |state| {
+                Ok(state
+                    .federation
+                    .providers
+                    .iter()
+                    .find(|provider| {
+                        state.federation.links.iter().any(|link| {
+                            link.provider_id == provider.provider_id
+                                && link.user.sub == subject
+                        }) && claims
+                            .as_ref()
+                            .is_none_or(|claims| provider.accepts(claims))
+                    })
+                    .cloned())
+            })
+            .await?
+    } else {
+        None
+    };
+    Ok(Registration {
+        info,
+        subject: user.sub.clone(),
+        // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+        // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+        token: token.into(),
+        ticket,
+        #[cfg(feature = "accounts")]
+        provider,
+    })
+}
+
+#[cfg(not(all(windows, feature = "lifecycle")))]
+async fn connect(
+    settings: &Settings,
+    identity: &Identity,
+    ledger: &Owner,
+    user: &User,
+    token: &str,
+) -> Result<Client> {
+    let registration =
+        registration(settings, identity, ledger, user, token).await?;
     let url = format!(
         "{}{}",
         settings.config.console_origin.replacen("http", "ws", 1),
@@ -144,48 +201,6 @@ async fn connect(
     )
     .await?;
     let answer = async {
-        let info = identity.info().await;
-        #[cfg(feature = "accounts")]
-        let provider = if settings.subsystems.accounts() {
-            let subject = user.sub.clone();
-            let claims = if token.is_empty() {
-                None
-            } else {
-                Some(wasm_direct_console::oidc::claims(token)?)
-            };
-            settings
-                .preferences
-                .as_ref()
-                .ok_or(ErrorKind::NotConnected)?
-                .read(move |state| {
-                    Ok(state
-                        .federation
-                        .providers
-                        .iter()
-                        .find(|provider| {
-                            state.federation.links.iter().any(|link| {
-                                link.provider_id == provider.provider_id
-                                    && link.user.sub == subject
-                            }) && claims
-                                .as_ref()
-                                .is_none_or(|claims| provider.accepts(claims))
-                        })
-                        .cloned())
-                })
-                .await?
-        } else {
-            None
-        };
-        let registration = Registration {
-            info,
-            subject: user.sub.clone(),
-            // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
-            // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
-            token: token.into(),
-            ticket,
-            #[cfg(feature = "accounts")]
-            provider,
-        };
         let (mut receiver, sender) = client.split();
         sender
             .send(true, &serde_json::to_vec(&registration)?)
@@ -245,6 +260,14 @@ async fn resident(
     owner: Tunnels,
     stopped: TypedRx<bool>,
 ) {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    {
+        implementation::resident(
+            settings, identity, ledger, user, owner, stopped,
+        )
+        .await;
+    }
+    #[cfg(not(all(windows, feature = "lifecycle")))]
     {
         let stop = stopped.next().fuse();
         futures::pin_mut!(stop);
@@ -319,5 +342,6 @@ async fn resident(
             }
         }
     }
+    #[cfg(not(all(windows, feature = "lifecycle")))]
     let _ = stopped.close().await;
 }

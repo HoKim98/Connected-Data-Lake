@@ -35,6 +35,20 @@
 //!   `reject_exception_throw_cb`, `reject_exception_throw_cb_diff`,
 //!   `reject_out_of_range_global_throw`, `reject_subprog_rcu_lock_throw`,
 //!   `reject_subprog_throw_preempt_lock`, `reject_subprog_throw_irq_lock`.
+//! - `progs/exceptions.c`, with the verdict `prog_tests/exceptions.c` states on
+//!   `exceptions__load`: `exception_throw_always_1` to
+//!   `exception_throw_subprog_stack_cb`, the twenty-four `check_assert`
+//!   programs `exception_assert_nz_gfunc` to
+//!   `exception_bad_assert_poseq_gfunc_with`, `exception_assert_range`,
+//!   `exception_assert_range_with`, `exception_bad_assert_range`,
+//!   `exception_bad_assert_range_with`, `exception_throw_stack_arg`,
+//!   `exception_throw_after_stack_arg`, `exception_throw_subprog_stack_arg`,
+//!   `exception_throw_subprog_after_stack_arg`.
+//! - `progs/exceptions_ext.c`, with the verdicts `prog_tests/exceptions.c`
+//!   states on its twenty-five `RUN_EXT` loads, one row per subtest:
+//!   `non_throwing_fentry_exception_cb` to `throwing_extension_main_subprog`.
+//! - `progs/exhandler_kern.c`, with the verdict `prog_tests/exhandler.c` states
+//!   on its `__open_and_load`: `trace_task_newtask`.
 //!
 //! `bpf_assert(cond)` reads as `if !cond { bpf_throw(0) }`,
 //! `bpf_assert_with(cond, value)` as the same throw of `value`, and
@@ -651,4 +665,729 @@ const _: () = {
         reject_subprog_throw_irq_lock,
         => [LinuxSafe, XDP]
     );
+};
+
+/// `progs/exceptions.c:46` to `:203`, thirteen `tc` programs over the
+/// 4-slot program array `jmp_table` and the throwing local functions:
+/// `static_func(i)` throws 32; the global `global2static_simple(i)` calls
+/// `static_func(i + 2)` and returns `i - 1`; the global `global2static(i)`
+/// throws 16 where `i` equals `ETH_P_IP` (`0x0800`) and returns
+/// `static_func(i)`; `static2global(i)` returns `global2static(i) + i`.
+/// `exception_throw_always_1` throws 64; `exception_throw_always_2` returns
+/// `global2static_simple(ctx->protocol)` (16); `exception_throw_unwind_1`
+/// and `_2` return `static2global` of `bpf_ntohs(ctx->protocol)` and of one
+/// less; `exception_throw_default` and `exception_throw_default_value` throw
+/// 0 and 5 before `return 1`; `exception_tail_call_target` throws 16;
+/// `exception_tail_call` returns 8 more than the `volatile int ret = 10` of
+/// `exception_tail_call_subprog`, which tail-calls the slot 0 first;
+/// `exception_throw_from_void_global` calls the `__weak` global `throw_11`,
+/// which throws 11; `exception_ext` returns `exception_ext_static(ctx)`, the
+/// `volatile int ret = 0` of the global `exception_ext_global`;
+/// `exception_ext_mod_cb_runtime` throws 25 under the exception callback
+/// `exception_cb_mod(cookie)`, which returns
+/// `exception_cb_mod_global(cookie) + cookie + 10` (the global answers its
+/// `volatile int ret = 0`); `exception_throw_subprog` returns, for
+/// `ctx->protocol` 1 to 4, `bpf_ktime_get_ns()` from the static `subprog`,
+/// the global `global_subprog`, the static `throwing_subprog` and the global
+/// `throwing_global_subprog` (the last two throw 0 where `ctx->tstamp`, 152,
+/// holds nonzero), and throws 1 otherwise; `exception_throw_subprog_stack_cb`
+/// returns the answer of the static `throwing_subprog_stack`, which throws
+/// the first of its zeroed `volatile u64 pad[4]`, under the exception
+/// callback `exception_cb_stack(cookie)`, which reads the 8 bytes of the
+/// `.data` global `exception_cb_stack_src` (`0x1234`) into its `volatile u64
+/// val = 0xdead` with `bpf_probe_read_kernel` and returns `val`.
+/// `prog_tests/exceptions.c` states `ASSERT_OK(ret, "exceptions__load")`:
+/// the kernel loads the thirteen programs.
+const _: () = {
+    static mut EXCEPTION_CB_STACK_SRC: u64 = 0x1234;
+
+    #[inline(never)]
+    fn static_func(_i: u64) -> i32 {
+        bpf_throw(32)
+    }
+
+    #[inline(never)]
+    fn global2static_simple(i: u64) -> i32 {
+        static_func(i.wrapping_add(2));
+        low32(i.wrapping_sub(1)).cast_signed()
+    }
+
+    #[inline(never)]
+    fn global2static(i: u64) -> i32 {
+        if i == 0x0800 {
+            bpf_throw(16);
+        }
+        static_func(i)
+    }
+
+    #[inline(never)]
+    fn static2global(i: u64) -> i32 {
+        global2static(i).wrapping_add(low32(i).cast_signed())
+    }
+
+    #[inline(never)]
+    fn exception_throw_always_1(context: *const u8) -> u64 {
+        let _ = context;
+        bpf_throw(64)
+    }
+
+    #[inline(never)]
+    fn exception_throw_always_2(context: &[u8; 192]) -> u64 {
+        let protocol = load32(context.as_ptr(), 16);
+        i64::from(global2static_simple(protocol)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn exception_throw_unwind_1(context: &[u8; 192]) -> u64 {
+        let protocol = low16(load32(context.as_ptr(), 16)).swap_bytes();
+        i64::from(static2global(u64::from(protocol))).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn exception_throw_unwind_2(context: &[u8; 192]) -> u64 {
+        let protocol = low16(load32(context.as_ptr(), 16)).swap_bytes();
+        let i = i64::from(i32::from(protocol) - 1).cast_unsigned();
+        i64::from(static2global(i)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn exception_throw_default(context: *const u8) -> u64 {
+        let _ = context;
+        bpf_throw(0)
+    }
+
+    #[inline(never)]
+    fn exception_throw_default_value(context: *const u8) -> u64 {
+        let _ = context;
+        bpf_throw(5)
+    }
+
+    #[inline(never)]
+    fn exception_tail_call_target(context: *const u8) -> u64 {
+        let _ = context;
+        bpf_throw(16)
+    }
+
+    #[inline(never)]
+    fn exception_tail_call_subprog(
+        ctx: *const u8,
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> i32 {
+        let ret: i32 = 10;
+        bpf_tail_call(ctx, jmp_table, 0);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        ret
+    }
+
+    #[inline(never)]
+    fn exception_tail_call(
+        context: *const u8,
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> u64 {
+        let ret = exception_tail_call_subprog(context, jmp_table, landed);
+        i64::from(ret.wrapping_add(8)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn throw_11() {
+        bpf_throw(11)
+    }
+
+    #[inline(never)]
+    fn exception_throw_from_void_global(context: *const u8) -> u64 {
+        let _ = context;
+        throw_11();
+        0
+    }
+
+    #[inline(never)]
+    fn exception_ext_global(ctx: *const u8) -> i32 {
+        let _ = ctx;
+        let ret: i32 = 0;
+        ret
+    }
+
+    #[inline(never)]
+    fn exception_ext_static(ctx: *const u8) -> i32 {
+        exception_ext_global(ctx)
+    }
+
+    #[inline(never)]
+    fn exception_ext(context: *const u8) -> u64 {
+        i64::from(exception_ext_static(context)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn exception_cb_mod_global(_cookie: u64) -> i32 {
+        let ret: i32 = 0;
+        ret
+    }
+
+    #[inline(never)]
+    fn exception_cb_mod(cookie: u64) -> i32 {
+        exception_cb_mod_global(cookie)
+            .wrapping_add(low32(cookie).cast_signed())
+            .wrapping_add(10)
+    }
+
+    #[inline(never)]
+    fn exception_ext_mod_cb_runtime(context: *const u8, cookie: u64) -> u64 {
+        let _ = context;
+        exception_cb_mod(cookie);
+        bpf_throw(25)
+    }
+
+    #[inline(never)]
+    fn subprog(ctx: *const u8) -> i32 {
+        let _ = ctx;
+        low32(bpf_ktime_get_ns()).cast_signed()
+    }
+
+    #[inline(never)]
+    fn throwing_subprog(ctx: &[u8; 192]) -> i32 {
+        if load64(ctx.as_ptr(), 152) != 0 {
+            bpf_throw(0);
+        }
+        low32(bpf_ktime_get_ns()).cast_signed()
+    }
+
+    #[inline(never)]
+    fn global_subprog(ctx: *const u8) -> i32 {
+        let _ = ctx;
+        low32(bpf_ktime_get_ns()).cast_signed()
+    }
+
+    #[inline(never)]
+    fn throwing_global_subprog(ctx: &[u8; 192]) -> i32 {
+        if load64(ctx.as_ptr(), 152) != 0 {
+            bpf_throw(0);
+        }
+        low32(bpf_ktime_get_ns()).cast_signed()
+    }
+
+    #[inline(never)]
+    fn exception_throw_subprog(context: &[u8; 192]) -> u64 {
+        let ret = match load32(context.as_ptr(), 16) {
+            1 => subprog(context.as_ptr()),
+            2 => global_subprog(context.as_ptr()),
+            3 => throwing_subprog(context),
+            4 => throwing_global_subprog(context),
+            _ => bpf_throw(1),
+        };
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn exception_cb_stack(_cookie: u64) -> i32 {
+        let mut val: u64 = 0xdead;
+        bpf_probe_read_kernel(
+            (&raw mut val).cast(),
+            8,
+            (&raw const EXCEPTION_CB_STACK_SRC).cast(),
+        );
+        low32(val).cast_signed()
+    }
+
+    #[inline(never)]
+    fn throwing_subprog_stack(ctx: *const u8) -> i32 {
+        let _ = ctx;
+        let pad = [0_u64; 4];
+        bpf_throw(pad[0])
+    }
+
+    #[inline(never)]
+    fn exception_throw_subprog_stack_cb(
+        context: *const u8,
+        cookie: u64,
+    ) -> u64 {
+        exception_cb_stack(cookie);
+        i64::from(throwing_subprog_stack(context)).cast_unsigned()
+    }
+
+    holds!(
+        exception_throw_always_1,
+        exception_throw_always_2,
+        exception_throw_unwind_1,
+        exception_throw_unwind_2,
+        exception_throw_default,
+        exception_throw_default_value,
+        exception_tail_call_target,
+        exception_tail_call,
+        exception_throw_from_void_global,
+        exception_ext,
+        exception_ext_mod_cb_runtime,
+        exception_throw_subprog,
+        exception_throw_subprog_stack_cb,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/exceptions.c:243` to `:363`, the twenty-four `check_assert(name,
+/// cookie, tag)` programs: each `tc` program `exception<tag><name>` returns
+/// `name(cookie) + 1`, `name` a global function that copies its argument
+/// into a `volatile` local `cookie` and asserts on it, `bpf_assert` throwing
+/// 0 and `bpf_assert_with` throwing `cookie + 100` where the condition fails:
+/// `cookie != 0` (`assert_nz_gfunc`), `cookie == 0` (`assert_zero_gfunc`),
+/// and on the `s64` cookie `cookie < 0`, `cookie > 0`, `cookie <= -1`,
+/// `cookie >= 1` (`assert_neg_gfunc`, `assert_pos_gfunc`,
+/// `assert_negeq_gfunc`, `assert_poseq_gfunc`), each with its `_with` twin.
+/// Each row spells the program, its global function and the cookie: the
+/// `_` tag with a cookie that passes and the `_bad_` tag with one that
+/// fails. `prog_tests/exceptions.c` states `ASSERT_OK(ret,
+/// "exceptions__load")`: the kernel loads the twenty-four programs.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro gfunc($(
+        $name:ident: |$cookie:ident: $ty:ty| $cond:expr, $value:expr;
+    )+) {
+        $(
+            #[inline(never)]
+            fn $name(c: $ty) -> i32 {
+                let $cookie: $ty = c;
+                if !($cond) {
+                    bpf_throw($value);
+                }
+                0
+            }
+        )+
+    }
+
+    gfunc! {
+        assert_nz_gfunc: |cookie: u64| cookie != 0, 0;
+        assert_zero_gfunc: |cookie: u64| cookie == 0, 0;
+        assert_neg_gfunc: |cookie: i64| cookie < 0, 0;
+        assert_pos_gfunc: |cookie: i64| cookie > 0, 0;
+        assert_negeq_gfunc: |cookie: i64| cookie <= -1, 0;
+        assert_poseq_gfunc: |cookie: i64| cookie >= 1, 0;
+        assert_nz_gfunc_with: |cookie: u64| cookie != 0,
+            cookie.wrapping_add(100);
+        assert_zero_gfunc_with: |cookie: u64| cookie == 0,
+            cookie.wrapping_add(100);
+        assert_neg_gfunc_with: |cookie: i64| cookie < 0,
+            cookie.wrapping_add(100).cast_unsigned();
+        assert_pos_gfunc_with: |cookie: i64| cookie > 0,
+            cookie.wrapping_add(100).cast_unsigned();
+        assert_negeq_gfunc_with: |cookie: i64| cookie <= -1,
+            cookie.wrapping_add(100).cast_unsigned();
+        assert_poseq_gfunc_with: |cookie: i64| cookie >= 1,
+            cookie.wrapping_add(100).cast_unsigned();
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro check_assert($($name:ident: $gfunc:ident($cookie:literal);)+) {
+        $(
+            #[inline(never)]
+            fn $name(context: *const u8) -> u64 {
+                let _ = context;
+                i64::from($gfunc($cookie).wrapping_add(1)).cast_unsigned()
+            }
+
+            holds!($name => [LinuxSafe, XDP]);
+        )+
+    }
+
+    check_assert! {
+        exception_assert_nz_gfunc: assert_nz_gfunc(5);
+        exception_assert_zero_gfunc: assert_zero_gfunc(0);
+        exception_assert_neg_gfunc: assert_neg_gfunc(-100);
+        exception_assert_pos_gfunc: assert_pos_gfunc(100);
+        exception_assert_negeq_gfunc: assert_negeq_gfunc(-1);
+        exception_assert_poseq_gfunc: assert_poseq_gfunc(1);
+        exception_assert_nz_gfunc_with: assert_nz_gfunc_with(5);
+        exception_assert_zero_gfunc_with: assert_zero_gfunc_with(0);
+        exception_assert_neg_gfunc_with: assert_neg_gfunc_with(-100);
+        exception_assert_pos_gfunc_with: assert_pos_gfunc_with(100);
+        exception_assert_negeq_gfunc_with: assert_negeq_gfunc_with(-1);
+        exception_assert_poseq_gfunc_with: assert_poseq_gfunc_with(1);
+        exception_bad_assert_nz_gfunc: assert_nz_gfunc(0);
+        exception_bad_assert_zero_gfunc: assert_zero_gfunc(5);
+        exception_bad_assert_neg_gfunc: assert_neg_gfunc(100);
+        exception_bad_assert_pos_gfunc: assert_pos_gfunc(-100);
+        exception_bad_assert_negeq_gfunc: assert_negeq_gfunc(1);
+        exception_bad_assert_poseq_gfunc: assert_poseq_gfunc(-1);
+        exception_bad_assert_nz_gfunc_with: assert_nz_gfunc_with(0);
+        exception_bad_assert_zero_gfunc_with: assert_zero_gfunc_with(5);
+        exception_bad_assert_neg_gfunc_with: assert_neg_gfunc_with(100);
+        exception_bad_assert_pos_gfunc_with: assert_pos_gfunc_with(-100);
+        exception_bad_assert_negeq_gfunc_with: assert_negeq_gfunc_with(1);
+        exception_bad_assert_poseq_gfunc_with: assert_poseq_gfunc_with(-1);
+    }
+};
+
+/// `progs/exceptions.c:365` to `:395`, `exception_assert_range`,
+/// `exception_assert_range_with`, `exception_bad_assert_range` and
+/// `exception_bad_assert_range_with`: each `tc` program takes the `u64`
+/// `bpf_ktime_get_ns()` answers (`time`), asserts it in a range with
+/// `bpf_assert_range` (throwing 0) or `bpf_assert_range_with` (throwing 10),
+/// two unsigned comparisons whose 4-byte bounds the jump sign-extends, and
+/// returns 1: `[0, ~0ULL]` twice, `[-100, 100]` and `[-1000, 1000]`.
+/// `prog_tests/exceptions.c` states `ASSERT_OK(ret, "exceptions__load")`:
+/// the kernel loads the four programs.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro range($($name:ident: $beg:literal, $end:expr, $value:literal;)+) {
+        $(
+            #[inline(never)]
+            fn $name(time: u64) -> u64 {
+                if time < i64::cast_unsigned($beg) {
+                    bpf_throw($value);
+                }
+                if time > $end {
+                    bpf_throw($value);
+                }
+                1
+            }
+
+            holds!($name => [LinuxSafe, XDP]);
+        )+
+    }
+
+    range! {
+        exception_assert_range: 0, !0_u64, 0;
+        exception_assert_range_with: 0, !0_u64, 10;
+        exception_bad_assert_range: -100, 100, 0;
+        exception_bad_assert_range_with: -1000, 1000, 10;
+    }
+};
+
+/// `progs/exceptions.c:401` to `:470`, the four programs of a compiler with
+/// `__BPF_FEATURE_STACK_ARGUMENT` on x86-64 (`has_stack_arg`), over the
+/// `long` globals `arg1` to `arg10` (1 to 10) and the exception callback
+/// `exception_cb_sa(cookie)`, which returns `cookie + 1` (the ten globals,
+/// adjacent in `.data`, read as the array argument `args`): the static
+/// `throwing_many_args` of ten arguments throws their sum, the static
+/// `no_throw_many_args` returns it. `exception_throw_stack_arg` calls the
+/// first with `arg1` to `arg10`; `exception_throw_after_stack_arg` throws
+/// the answer of the second where it holds positive;
+/// `exception_throw_subprog_stack_arg` calls the static
+/// `subprog_throw_sa(arg1)`, which calls `throwing_many_args(val, val + 1,
+/// ..., val + 9)`; `exception_throw_subprog_after_stack_arg` calls the static
+/// `subprog_throw_after_sa(arg1)`, which throws the positive sum of
+/// `no_throw_many_args(val, ..., val + 9)`; each returns 0.
+/// `prog_tests/exceptions.c` states `ASSERT_OK(ret, "exceptions__load")`:
+/// the kernel loads the four programs.
+const _: () = {
+    #[inline(never)]
+    fn exception_cb_sa(cookie: u64) -> i32 {
+        low32(cookie.wrapping_add(1)).cast_signed()
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn throwing_many_args(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        j: i64,
+    ) -> i64 {
+        let sum = a
+            .wrapping_add(b)
+            .wrapping_add(c)
+            .wrapping_add(d)
+            .wrapping_add(e)
+            .wrapping_add(f)
+            .wrapping_add(g)
+            .wrapping_add(h)
+            .wrapping_add(i)
+            .wrapping_add(j);
+        bpf_throw(sum.cast_unsigned())
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn no_throw_many_args(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        j: i64,
+    ) -> i64 {
+        a.wrapping_add(b)
+            .wrapping_add(c)
+            .wrapping_add(d)
+            .wrapping_add(e)
+            .wrapping_add(f)
+            .wrapping_add(g)
+            .wrapping_add(h)
+            .wrapping_add(i)
+            .wrapping_add(j)
+    }
+
+    #[inline(never)]
+    fn exception_throw_stack_arg(args: &[i64; 10], cookie: u64) -> u64 {
+        exception_cb_sa(cookie);
+        throwing_many_args(
+            args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+            args[7], args[8], args[9],
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn exception_throw_after_stack_arg(args: &[i64; 10], cookie: u64) -> u64 {
+        exception_cb_sa(cookie);
+        let ret = no_throw_many_args(
+            args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+            args[7], args[8], args[9],
+        );
+        if ret > 0 {
+            bpf_throw(ret.cast_unsigned());
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn subprog_throw_sa(val: i64) -> i64 {
+        throwing_many_args(
+            val,
+            val.wrapping_add(1),
+            val.wrapping_add(2),
+            val.wrapping_add(3),
+            val.wrapping_add(4),
+            val.wrapping_add(5),
+            val.wrapping_add(6),
+            val.wrapping_add(7),
+            val.wrapping_add(8),
+            val.wrapping_add(9),
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn exception_throw_subprog_stack_arg(arg1: &i64, cookie: u64) -> u64 {
+        exception_cb_sa(cookie);
+        subprog_throw_sa(*arg1);
+        0
+    }
+
+    #[inline(never)]
+    fn subprog_throw_after_sa(val: i64) -> i64 {
+        let ret = no_throw_many_args(
+            val,
+            val.wrapping_add(1),
+            val.wrapping_add(2),
+            val.wrapping_add(3),
+            val.wrapping_add(4),
+            val.wrapping_add(5),
+            val.wrapping_add(6),
+            val.wrapping_add(7),
+            val.wrapping_add(8),
+            val.wrapping_add(9),
+        );
+        if ret > 0 {
+            bpf_throw(ret.cast_unsigned());
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn exception_throw_subprog_after_stack_arg(arg1: &i64, cookie: u64) -> u64 {
+        exception_cb_sa(cookie);
+        subprog_throw_after_sa(*arg1);
+        0
+    }
+
+    holds!(
+        exception_throw_stack_arg,
+        exception_throw_after_stack_arg,
+        exception_throw_subprog_stack_arg,
+        exception_throw_subprog_after_stack_arg,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/exceptions_ext.c:1` to `:56`, the programs `prog_tests/exceptions.c`
+/// loads one at a time against a function of the loaded `exceptions` object
+/// (`bpf_program__set_attach_target`), one row per subtest under its name
+/// in snake case (the second "non-throwing extension -> non-throwing
+/// subprog", whose target is `global_subprog`, with that target appended):
+/// `pfentry`, `pfexit` and `pfmod_ret` return 0; `throwing_fentry`,
+/// `throwing_fexit` and `throwing_fmod_ret` throw 0; the `freplace` program
+/// `extension` returns 0; `throwing_extension` throws 64 and
+/// `throwing_exception_cb_extension(cookie)` throws 32, both under the
+/// exception callback `exception_cb(cookie)`, which returns `cookie + 64`.
+/// `RUN_EXT(-EINVAL, ...)` with "Tracing programs cannot attach to exception
+/// callback" (the `fentry` and `fexit` programs on `exception_cb_mod`),
+/// "Extension programs cannot attach to exception callback", "can't modify
+/// return codes of BPF program" (`pfmod_ret` on `subprog` and on
+/// `global_subprog`), "subprog() is not a global function" and
+/// "throwing_subprog() is not a global function" (`extension` on the static
+/// functions): the kernel ends nine loads at the attach target before it
+/// walks the program. `RUN_EXT(0, ...)` on the sixteen others: the
+/// `fentry` and `fexit` programs on `subprog` and `throwing_subprog`, the
+/// extensions on `exception_cb_mod_global`, `exception_ext_global`,
+/// `global_subprog`, `throwing_global_subprog` and `exception_throw_subprog`;
+/// the kernel loads each, a `fentry` or `fexit` throw within the `[0, 0]`
+/// those types return.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro returning($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(context: *const u8) -> u64 {
+                let _ = context;
+                0
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro throwing_tracing($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(context: *const u8) -> u64 {
+                let _ = context;
+                bpf_throw(bounded(0, 0, 0))
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro throwing_extension($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(context: *const u8, cookie: u64) -> u64 {
+                let _ = context;
+                exception_cb(cookie);
+                bpf_throw(64)
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro attach_ended($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+        )+
+
+        breaks!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    #[inline(never)]
+    fn exception_cb(cookie: u64) -> i32 {
+        low32(cookie.wrapping_add(64)).cast_signed()
+    }
+
+    #[inline(never)]
+    fn throwing_extension_global_func_in_exception_cb(
+        cookie: u64,
+        cb_cookie: u64,
+    ) -> u64 {
+        let _ = cookie;
+        exception_cb(cb_cookie);
+        bpf_throw(32)
+    }
+
+    holds!(throwing_extension_global_func_in_exception_cb => [
+        LinuxSafe, XDP,
+    ]);
+
+    attach_ended!(
+        non_throwing_fentry_exception_cb,
+        throwing_fentry_exception_cb,
+        non_throwing_fexit_exception_cb,
+        throwing_fexit_exception_cb,
+        throwing_extension_with_custom_cb_exception_cb,
+        non_throwing_fmod_ret_non_throwing_subprog,
+        non_throwing_fmod_ret_non_throwing_global_subprog,
+        non_throwing_extension_non_throwing_subprog,
+        non_throwing_extension_throwing_subprog,
+    );
+
+    returning!(
+        non_throwing_fentry_non_throwing_subprog,
+        non_throwing_fentry_throwing_subprog,
+        non_throwing_fexit_non_throwing_subprog,
+        non_throwing_fexit_throwing_subprog,
+        non_throwing_extension_non_throwing_subprog_global_subprog,
+        non_throwing_extension_throwing_global_subprog,
+        non_throwing_extension_main_subprog,
+    );
+
+    throwing_tracing!(
+        throwing_fentry_non_throwing_subprog,
+        throwing_fentry_throwing_subprog,
+        throwing_fexit_non_throwing_subprog,
+        throwing_fexit_throwing_subprog,
+    );
+
+    throwing_extension!(
+        throwing_extension_with_custom_cb_global_func_in_exception_cb,
+        throwing_extension_throwing_global_subprog,
+        throwing_extension_non_throwing_global_subprog,
+        throwing_extension_main_subprog,
+    );
+};
+
+/// `progs/exhandler_kern.c:12`, `trace_task_newtask`: the
+/// `tp_btf/task_newtask` program returns 0 where the global `test_pid`
+/// differs from the upper half of `bpf_get_current_pid_tgid()`, loads
+/// `task->task_works` (3536 of `task_struct` on the x86-64 kernel BTF) and
+/// `work->func` (8 of `struct callback_head`) through the BTF pointers, the
+/// probe loads that answer zero where the address faults, returns 0 where
+/// either holds nonzero, and otherwise adds 1 to the global
+/// `exception_triggered` and returns 0. `prog_tests/exhandler.c` states
+/// `CHECK(!skel, "skel_load", "skeleton failed: %d\n", err)` on
+/// `exhandler_kern__open_and_load`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn trace_task_newtask(
+        context: &[u8; 16],
+        pid_tgid: u64,
+        test_pid: &i32,
+        exception_triggered: &mut u32,
+    ) -> u64 {
+        let task: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let pid = low32(pid_tgid >> 32).cast_signed();
+        if *test_pid != pid {
+            return 0;
+        }
+        let mut work: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut work).cast(),
+            8,
+            task.wrapping_add(3536),
+        );
+        let mut func: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut func).cast(),
+            8,
+            ptr::with_exposed_provenance(offset(work.wrapping_add(8))),
+        );
+        if work != 0 {
+            return 0;
+        }
+        if func != 0 {
+            return 0;
+        }
+        *exception_triggered = exception_triggered.wrapping_add(1);
+        0
+    }
+
+    holds!(trace_task_newtask => [LinuxSafe, XDP]);
 };

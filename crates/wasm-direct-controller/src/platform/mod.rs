@@ -1,6 +1,6 @@
-mod consts;
 #[cfg(windows)]
 pub mod activation;
+mod consts;
 mod diagnostics;
 pub(crate) use diagnostics::{DIAGNOSTIC_PATH, DiagnosticRecord};
 pub use diagnostics::{DiagnosticLevel, DiagnosticOptions, Diagnostics};
@@ -304,9 +304,9 @@ pub fn install_stop_handler(settings: &Settings) -> Result<()> {
 pub async fn open(settings: &Settings, url: &str) -> Result<()> {
     use wasm_direct_core::builtins::process;
 
-    #[cfg(windows)]
-    let arguments = ["url.dll,FileProtocolHandler", url];
-    #[cfg(not(windows))]
+    // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+    // 순서대로 두어야 한다."
+    // The shell accepts the URL as one quoted eDMA process argument.
     let arguments = [url];
     let program = settings
         .tools()
@@ -321,20 +321,22 @@ pub async fn open(settings: &Settings, url: &str) -> Result<()> {
     // 예외는 없다."
     // Keep the app activation alive until Windows has dispatched the URL.
     #[cfg(windows)]
-    let status = loop {
-        let status = process::status(handle).await?;
-        if status != consts::PROCESS_RUNNING {
-            break status;
+    {
+        while process::status(handle).await? == consts::PROCESS_RUNNING {
+            wasm_direct_core::builtins::time::sleep(
+                core::time::Duration::from_millis(
+                    consts::OPEN_POLL_MILLISECONDS,
+                ),
+            )
+            .await?;
         }
-        wasm_direct_core::builtins::time::sleep(
-            core::time::Duration::from_millis(consts::OPEN_POLL_MILLISECONDS),
-        )
-        .await?;
-    };
+        // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+        // 순서대로 두어야 한다."
+        // Explorer completes its handoff to the browser before handle release.
+        process::release(handle).await
+    }
     #[cfg(not(windows))]
-    let status = process::status(handle).await?;
-    match status {
-        #[cfg(not(windows))]
+    match process::status(handle).await? {
         -1 => Ok(()),
         0 => process::release(handle).await,
         code => {

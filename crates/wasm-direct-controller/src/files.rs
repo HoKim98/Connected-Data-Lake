@@ -324,6 +324,12 @@ async fn virtual_store(
     settings: &Settings,
     location: &Location,
 ) -> Result<Filesystem> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(native) = &settings.native {
+        return native
+            .store(Some(native_path(&location.root)?.to_string()))
+            .await;
+    }
     // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
     // 서브시스템이기도 하다."
     settings
@@ -620,6 +626,47 @@ async fn export_tree(
     Ok(())
 }
 
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과
+// 작은 로그 파일밖에 없어야 한다."
+// Copy virtual entries directly into the selected filesystem destination.
+async fn copy_tree(
+    fs: Filesystem,
+    source: &str,
+    destination: &str,
+) -> Result<()> {
+    let mut pending =
+        alloc::vec![(source.to_string(), destination.to_string())];
+    while let Some((source, destination)) = pending.pop() {
+        match fs.stat(&source).await {
+            Ok(_) => {
+                let contents = fs.read(&source).await?;
+                fs.write(&destination, &contents).await?;
+            }
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                let directory =
+                    CorePath::try_from(fs.table_path(&source).as_str())?;
+                builtins::fs::statx(&directory).await?;
+                builtins::fs::mkdir(
+                    &CorePath::try_from(fs.table_path(&destination).as_str())?,
+                    DIRECTORY,
+                    true,
+                )
+                .await?;
+                for entry in fs.list(&source).await? {
+                    let name =
+                        entry["name"].as_str().ok_or(ErrorKind::InvalidData)?;
+                    pending.push((
+                        format!("{source}/{name}"),
+                        format!("{destination}/{name}"),
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Archive tools extract into an empty private directory. Only regular files
 /// and directories are published to the user's destination through the store.
 // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이 가능해야 하며"
@@ -791,6 +838,15 @@ async fn extract(
                 )
                 .await;
             if !result.ok() {
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                if let Some(diagnostics) = &settings.diagnostics {
+                    diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            format!("Archive extraction: {}", result.reason()),
+                        )
+                        .await?;
+                }
                 bail!(
                     InvalidData,
                     "archive extraction failed: {}",
@@ -1560,36 +1616,23 @@ async fn execute_inner(
             bail!(AlreadyExists, "destination already exists");
         }
         if operation == "copy" {
-            // 교시: "해당 명령을 로컬에서 polyasm32/64 타겟으로 오프로딩해
-            // eDMA + ePipe 조합으로 실행할 수 있어야 한다."
-            let scratch = settings.state.join("transfers").join(token().await?);
-            let snapshot = format!("{user_root}/copies/{}", token().await?);
-            let input = native_path(&scratch.join("input"))?;
-            builtins::fs::mkdir(
-                &native_path(&scratch)?,
-                PRIVATE_DIRECTORY,
-                true,
-            )
-            .await?;
-            let result = async {
-                if location.virtual_filesystem {
-                    let source = virtual_store(settings, location).await?;
-                    let output = native_path(&scratch.join("output"))?;
-                    export_tree(source, path, &input).await?;
-                    work::copy(&input, &output).await?;
-                    import_tree(source, &output, destination).await?;
-                } else {
-                    let from = host_path(location, path, false).await?;
-                    import_tree(fs, &native_path(&from)?, &snapshot).await?;
-                    export_tree(fs, &snapshot, &input).await?;
-                    let target = host_path(location, destination, true).await?;
-                    work::copy(&input, &native_path(&target)?).await?;
-                }
-                Ok::<(), wasm_direct_core::error::Error>(())
+            // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를
+            // 통해야 한다."
+            // The existing eDMA worker reads the source and writes the
+            // selected destination without retaining an intermediate copy.
+            if location.virtual_filesystem {
+                copy_tree(
+                    virtual_store(settings, location).await?,
+                    path,
+                    destination,
+                )
+                .await?;
+            } else {
+                let source = host_path(location, path, false).await?;
+                let target = host_path(location, destination, true).await?;
+                work::copy(&native_path(&source)?, &native_path(&target)?)
+                    .await?;
             }
-            .await;
-            let _ = remove_tree(native_path(&scratch)?).await;
-            result?;
         } else if location.virtual_filesystem {
             virtual_store(settings, location)
                 .await?
@@ -1614,15 +1657,7 @@ async fn execute_inner(
         .await
         {
             Ok(_) if operation == "rename" => fs.rename(&from, &to).await?,
-            Ok(_) => {
-                let scratch =
-                    settings.state.join("transfers").join(token().await?);
-                fs.export(&from, &native_path(&scratch)?).await?;
-                let result =
-                    fs.import(&native_path(&scratch)?, &to, &[], false).await;
-                let _ = remove_tree(native_path(&scratch)?).await;
-                result?;
-            }
+            Ok(_) => copy_tree(fs, &from, &to).await?,
             Err(error) if *error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -1631,7 +1666,10 @@ async fn execute_inner(
         // 작은 로그 파일밖에 없어야 한다."
         // Delete the selected entry without retaining another data copy.
         if location.virtual_filesystem {
-            virtual_store(settings, location).await?.delete(path).await?;
+            virtual_store(settings, location)
+                .await?
+                .delete(path)
+                .await?;
         } else {
             // 교시: "파일시스템과 파일 목록의 접근 실패를 해결하라."
             // Delete the Windows entry while retaining a junction's target.
@@ -1702,6 +1740,16 @@ async fn execute_inner(
             )
             .await;
         if !result.ok() {
+            // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+            // 로그 파일은 하나 뿐이다."
+            if let Some(diagnostics) = &settings.diagnostics {
+                diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format!("Archive creation: {}", result.reason()),
+                    )
+                    .await?;
+            }
             // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
             // 부재/구현중 상태가 아니라면 사용할 수 없다."
             bail!(InvalidData, "archive command failed: {}", result.reason());

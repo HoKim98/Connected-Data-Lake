@@ -1,6 +1,67 @@
+--- a/components/raftstore/Cargo.toml
++++ b/components/raftstore/Cargo.toml
+@@ -50,6 +50,7 @@
+ keys = { workspace = true }
+ kvproto = { workspace = true }
+ lazy_static = "1.3"
++libc = "0.2"
+ log_wrappers = { workspace = true }
+ memory_trace_macros = { workspace = true }
+ online_config = { workspace = true }
 --- a/components/raftstore/src/store/snap.rs
 +++ b/components/raftstore/src/store/snap.rs
-@@ -1308,6 +1308,53 @@
+@@ -258,6 +258,33 @@
+     Ok(snapshot_meta)
+ }
+ 
++#[cfg(target_os = "linux")]
++fn direct_checksum_and_size(path: &Path) -> io::Result<(u32, u64)> {
++    use std::os::unix::fs::OpenOptionsExt;
++
++    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_DIRECT).open(path)?;
++    let size = file.metadata()?.len();
++    let mut allocation = vec![0u8; 4 * 1024 * 1024 + 4095];
++    let offset = allocation.as_ptr().align_offset(4096);
++    let buffer = &mut allocation[offset..offset + 4 * 1024 * 1024];
++    let mut checksum = crc32fast::Hasher::new();
++    let mut consumed = 0;
++    while consumed < size {
++        let count = match file.read(buffer) {
++            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
++            Ok(count) => count,
++            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
++            Err(error) => return Err(error),
++        };
++        if count as u64 > size - consumed {
++            return Err(ErrorKind::InvalidData.into());
++        }
++        checksum.update(&buffer[..count]);
++        consumed += count as u64;
++    }
++    Ok((checksum.finalize(), size))
++}
++
+ fn calc_checksum_and_size(
+     path: &Path,
+     encryption_key_manager: Option<&Arc<DataKeyManager>>,
+@@ -268,6 +295,16 @@
+         let mut r = snap_io::get_decrypter_reader(file_name, mgr)?;
+         calc_crc32_and_size(&mut r)?
+     } else {
++        #[cfg(target_os = "linux")]
++        if matches!(
++            std::env::var("SIGBPF_TIKV_MODE").as_deref(),
++            Ok("rdma-native" | "rdma-sigbpf")
++        ) {
++            match direct_checksum_and_size(path) {
++                Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP)) => {}
++                result => return result.map_err(Into::into),
++            }
++        }
+         (calc_crc32(path)?, get_file_size(path)?)
+     };
+     Ok((checksum, size))
+@@ -1308,6 +1345,53 @@
      pub fn cf_files(&self) -> &[CfFile] {
          &self.cf_files
      }
@@ -336,3 +397,71 @@
 +        Ok(true)
 +    }
 +}
+--- a/components/raftstore/src/store/snap/io.rs
++++ b/components/raftstore/src/store/snap/io.rs
+@@ -148,6 +148,11 @@
+ {
+     let cf = cf_file.cf;
+     let mut stats = BuildStatistics::default();
++    let direct_io = key_mgr.is_none()
++        && matches!(
++            std::env::var("SIGBPF_TIKV_MODE").as_deref(),
++            Ok("rdma-native" | "rdma-sigbpf")
++        );
+     let mut remained_quota = 0;
+     let mut file_id: usize = 0;
+     let mut path = cf_file
+@@ -156,7 +161,7 @@
+         .to_str()
+         .unwrap()
+         .to_string();
+-    let sst_writer = RefCell::new(create_sst_file_writer::<E>(engine, cf, &path)?);
++    let sst_writer = RefCell::new(create_sst_file_writer::<E>(engine, cf, &path, direct_io)?);
+     let mut file_length: usize = 0;
+ 
+     let finish_sst_writer = |sst_writer: E::SstWriter,
+@@ -185,7 +190,7 @@
+             });
+         })();
+ 
+-        let sst_reader = E::SstReader::open(&path, key_mgr)?;
++        let sst_reader = E::SstReader::open_for_one_shot_read(&path, key_mgr, direct_io)?;
+         if let Err(e) = sst_reader.verify_checksum() {
+             // use sst reader to verify block checksum, it would detect corrupted SST due to
+             // memory bit-flip
+@@ -233,7 +238,7 @@
+                 .to_str()
+                 .unwrap()
+                 .to_string();
+-            let result = create_sst_file_writer::<E>(engine, cf, &path);
++            let result = create_sst_file_writer::<E>(engine, cf, &path, direct_io);
+             match result {
+                 Ok(new_sst_writer) => {
+                     let old_writer = sst_writer.replace(new_sst_writer);
+@@ -484,14 +489,24 @@
+     Ok(())
+ }
+ 
+-fn create_sst_file_writer<E>(engine: &E, cf: CfName, path: &str) -> Result<E::SstWriter, Error>
++fn create_sst_file_writer<E>(
++    engine: &E,
++    cf: CfName,
++    path: &str,
++    direct_io: bool,
++) -> Result<E::SstWriter, Error>
+ where
+     E: KvEngine,
+ {
+     let builder = E::SstWriterBuilder::new()
+         .set_db(engine)
+         .set_cf(cf)
+-        .set_compression_type(Some(SstCompressionType::Zstd));
++        .set_use_direct_writes(direct_io)
++        .set_compression_type(Some(if direct_io {
++            SstCompressionType::Lz4
++        } else {
++            SstCompressionType::Zstd
++        }));
+     let writer = box_try!(builder.build(path));
+     Ok(writer)
+ }

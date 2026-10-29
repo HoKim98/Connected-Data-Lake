@@ -35,7 +35,7 @@ impl Roots {
         Ok((owner, work))
     }
 
-    pub(super) async fn store(&self, root: String) -> Result<Filesystem> {
+    pub(crate) async fn store(&self, root: String) -> Result<Filesystem> {
         let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         let sent = self
             .requests

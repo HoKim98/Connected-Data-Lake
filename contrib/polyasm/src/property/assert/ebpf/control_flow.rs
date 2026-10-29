@@ -48,6 +48,14 @@
 //!   `deletions-with-functions`, `blindness`, `incorrect-index` (its two
 //!   loads), `load-unfrozen-map` (its two loads), `no-map-reuse` (its three
 //!   loads), `bpf-side-ops` (its two loads).
+//! - `progs/bpf_gotox.c`, with the verdict `prog_tests/bpf_gotox.c` states on
+//!   `bpf_gotox__load`: `one_switch`, `one_switch_non_zero_sec_off`,
+//!   `simple_test_other_sec`, `two_switches`, `big_jump_table`,
+//!   `one_jump_two_maps`, `one_map_two_jumps`, `f1` with `f0`,
+//!   `use_static_global1`, `use_static_global2`, `use_static_global_other_sec`
+//!   with `__static_global`, `use_nonstatic_global1`, `use_nonstatic_global2`,
+//!   `use_nonstatic_global_other_sec` with `__nonstatic_global`,
+//!   `load_with_nonzero_offset`.
 //!
 //! A `socket` program of `test_verifier` with no separate unprivileged
 //! verdict takes its verdict for both loaders.
@@ -1391,4 +1399,348 @@ const _: () = {
 
     holds!(bpf_insn_array_bpf_side_ops_array => [LinuxSafe, XDP]);
     breaks!(bpf_insn_array_bpf_side_ops_insn_array => [LinuxSafe, XDP]);
+};
+
+/// `progs/bpf_gotox.c:8` to `:442`, the programs a compiler with
+/// `__BPF_FEATURE_GOTOX` emits, each `switch` an indirect jump `gotox`
+/// through a jump table and each `goto *jt[i]` the same: `one_switch`,
+/// `one_switch_non_zero_sec_off` and `two_switches` (`syscall`) and
+/// `simple_test_other_sec` (`fentry` on `sys_nanosleep`, 0 for a current
+/// pid apart from the global `pid`, over the global `in_user`), which
+/// switch over `ctx->x` (0 to 4 and the default) calling `adjust_insns`
+/// (`some_var ^= x + bpf_jiffies64()`) and storing 2, 3, 4, 5, 7 or 19 into
+/// `ret_user`, the second switch of `two_switches` over `ctx->x +
+/// !!ret_user` (1 to 5: 103, 104, 107, 205, 115, default 1019);
+/// `big_jump_table`, a 256-entry table of `&&default_label` with `l0`,
+/// `l11`, `l27` and `l31` at 0, 11, 27 and 31, indexed by `ctx->x & 0xff`;
+/// `one_jump_two_maps`, which returns 19 unless `a = x % 2` and `b = (x / 2)
+/// % 2` lie below 2 and jumps through `jt1[a]` for an odd `x` and `jt2[b]`
+/// otherwise into the chain `l1: ret += 1; l2: ret += 3; l3: ret += 5; l4:
+/// ret += 7`; `one_map_two_jumps`, which jumps through `jt[a]` for an odd
+/// `x` and `jt[a + b]` for `x % 3` into `l1: ret += 3; l2: ret += 5; l3: ret
+/// += 7` (`a = (x >> 2) & 1`, `b = (x >> 3) & 1`); `f1`, which returns the
+/// `__noinline` `f0(ctx)` (1 for a non-null `__arg_ctx`, 13 otherwise);
+/// `use_static_global1`, `use_static_global2` and
+/// `use_static_global_other_sec` over the static `__noinline`
+/// `__static_global`, and `use_nonstatic_global1`, `use_nonstatic_global2`
+/// and `use_nonstatic_global_other_sec` over the global function
+/// `__nonstatic_global`, both the switch of `one_switch` over their
+/// argument; and `load_with_nonzero_offset`, which for `ctx->x == 2` jumps
+/// through `jj[ctx->x]` of the table `{ &&l1, &&l2, &&l3 }` to `l3`
+/// (`ret_user = 5`, return 5) and returns 1 otherwise. The globals
+/// `ret_user` and `some_var`, which the global function reaches, read as
+/// `static mut` items of the block. `prog_tests/bpf_gotox.c` states
+/// `ASSERT_OK(ret, "bpf_gotox__load")`: the kernel loads the fifteen
+/// programs.
+const _: () = {
+    static mut RET_USER: u64 = 0;
+    static mut SOME_VAR: u64 = 0;
+
+    #[inline(always)]
+    fn set_ret_user(value: u64) {
+        store64((&raw mut RET_USER).cast(), 0, value);
+    }
+
+    #[inline(always)]
+    fn adjust_insns(x: u64) {
+        let some_var = load64((&raw const SOME_VAR).cast(), 0);
+        store64(
+            (&raw mut SOME_VAR).cast(),
+            0,
+            some_var ^ x.wrapping_add(bpf_jiffies64()),
+        );
+    }
+
+    #[inline(always)]
+    fn switch(x: u64) {
+        match x {
+            0 => {
+                adjust_insns(x.wrapping_add(1));
+                set_ret_user(2);
+            }
+            1 => {
+                adjust_insns(x.wrapping_add(7));
+                set_ret_user(3);
+            }
+            2 => {
+                adjust_insns(x.wrapping_add(9));
+                set_ret_user(4);
+            }
+            3 => {
+                adjust_insns(x.wrapping_add(11));
+                set_ret_user(5);
+            }
+            4 => {
+                adjust_insns(x.wrapping_add(17));
+                set_ret_user(7);
+            }
+            _ => {
+                adjust_insns(x.wrapping_add(177));
+                set_ret_user(19);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn one_switch(x: u64) -> u64 {
+        switch(x);
+        0
+    }
+
+    #[inline(never)]
+    fn one_switch_non_zero_sec_off(x: u64) -> u64 {
+        switch(x);
+        0
+    }
+
+    #[inline(never)]
+    fn simple_test_other_sec(
+        _ctx: *const u8,
+        in_user: &u64,
+        pid_tgid: u64,
+        pid: &i32,
+    ) -> u64 {
+        let x = *in_user;
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 0;
+        }
+        switch(x);
+        0
+    }
+
+    #[inline(never)]
+    fn two_switches(x: u64) -> u64 {
+        switch(x);
+        let ret_user = load64((&raw const RET_USER).cast(), 0);
+        let y = x.wrapping_add(u64::from(ret_user != 0));
+        match y {
+            1 => {
+                adjust_insns(x.wrapping_add(7));
+                set_ret_user(103);
+            }
+            2 => {
+                adjust_insns(x.wrapping_add(9));
+                set_ret_user(104);
+            }
+            3 => {
+                adjust_insns(x.wrapping_add(11));
+                set_ret_user(107);
+            }
+            4 => {
+                adjust_insns(x.wrapping_add(11));
+                set_ret_user(205);
+            }
+            5 => {
+                adjust_insns(x.wrapping_add(11));
+                set_ret_user(115);
+            }
+            _ => {
+                adjust_insns(x.wrapping_add(177));
+                set_ret_user(1019);
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn big_jump_table(x: u64) -> u64 {
+        let mut jt = [4_u8; 256];
+        jt[0] = 0;
+        jt[11] = 1;
+        jt[27] = 2;
+        jt[31] = 3;
+        match jt[offset(x & 0xff)] {
+            0 => {
+                adjust_insns(x.wrapping_add(1));
+                set_ret_user(2);
+            }
+            1 => {
+                adjust_insns(x.wrapping_add(7));
+                set_ret_user(3);
+            }
+            2 => {
+                adjust_insns(x.wrapping_add(9));
+                set_ret_user(4);
+            }
+            3 => {
+                adjust_insns(x.wrapping_add(11));
+                set_ret_user(5);
+            }
+            _ => {
+                adjust_insns(x.wrapping_add(177));
+                set_ret_user(19);
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn one_jump_two_maps(x: u64) -> u64 {
+        let jt1: [u8; 2] = [1, 2];
+        let jt2: [u8; 2] = [3, 4];
+        let a = low32(x % 2);
+        let b = low32((x / 2) % 2);
+        let mut ret: i32 = 0;
+        if !(a < 2 && b < 2) {
+            return 19;
+        }
+        let label = if x % 2 != 0 {
+            jt1[offset(u64::from(a))]
+        } else {
+            jt2[offset(u64::from(b))]
+        };
+        if label <= 1 {
+            ret += 1;
+        }
+        if label <= 2 {
+            ret += 3;
+        }
+        if label <= 3 {
+            ret += 5;
+        }
+        ret += 7;
+        set_ret_user(i64::from(ret).cast_unsigned());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn one_map_two_jumps(x: u64) -> u64 {
+        let jt: [u8; 3] = [1, 2, 3];
+        let a = low32((x >> 2) & 1);
+        let b = low32((x >> 3) & 1);
+        let mut ret: i32 = 0;
+        let label = if x % 2 != 0 {
+            jt[offset(u64::from(a))]
+        } else if x % 3 != 0 {
+            jt[offset(u64::from(a + b))]
+        } else {
+            1
+        };
+        if label <= 1 {
+            ret += 3;
+        }
+        if label <= 2 {
+            ret += 5;
+        }
+        ret += 7;
+        set_ret_user(i64::from(ret).cast_unsigned());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn f0(ctx: *const u8) -> i32 {
+        if ctx.is_null() { 13 } else { 1 }
+    }
+
+    #[inline(never)]
+    fn f1(ctx: *const u8) -> u64 {
+        set_ret_user(0);
+        i64::from(f0(ctx)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn __static_global(x: u64) -> i32 {
+        switch(x);
+        0
+    }
+
+    #[inline(never)]
+    fn __nonstatic_global(x: u64) -> i32 {
+        switch(x);
+        0
+    }
+
+    #[inline(never)]
+    fn use_static_global1(x: u64) -> u64 {
+        set_ret_user(0);
+        i64::from(__static_global(x)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn use_static_global2(x: u64) -> u64 {
+        set_ret_user(0);
+        adjust_insns(x.wrapping_add(1));
+        i64::from(__static_global(x)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn use_static_global_other_sec(
+        _ctx: *const u8,
+        in_user: &u64,
+        pid_tgid: u64,
+        pid: &i32,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 0;
+        }
+        i64::from(__static_global(*in_user)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn use_nonstatic_global1(x: u64) -> u64 {
+        set_ret_user(0);
+        i64::from(__nonstatic_global(x)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn use_nonstatic_global2(x: u64) -> u64 {
+        set_ret_user(0);
+        adjust_insns(x.wrapping_add(1));
+        i64::from(__nonstatic_global(x)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn use_nonstatic_global_other_sec(
+        _ctx: *const u8,
+        in_user: &u64,
+        pid_tgid: u64,
+        pid: &i32,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 0;
+        }
+        i64::from(__nonstatic_global(*in_user)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn load_with_nonzero_offset(x: u64) -> u64 {
+        let jj: [u8; 3] = [1, 2, 3];
+        if x == 2 {
+            match jj[offset(x)] {
+                1 => {
+                    set_ret_user(0);
+                    return 0;
+                }
+                2 => {
+                    set_ret_user(3);
+                    return 3;
+                }
+                _ => {
+                    set_ret_user(5);
+                    return 5;
+                }
+            }
+        }
+        set_ret_user(1);
+        1
+    }
+
+    holds!(
+        one_switch,
+        one_switch_non_zero_sec_off,
+        simple_test_other_sec,
+        two_switches,
+        big_jump_table,
+        one_jump_two_maps,
+        one_map_two_jumps,
+        f1,
+        use_static_global1,
+        use_static_global2,
+        use_static_global_other_sec,
+        use_nonstatic_global1,
+        use_nonstatic_global2,
+        use_nonstatic_global_other_sec,
+        load_with_nonzero_offset,
+        => [LinuxSafe, XDP]
+    );
 };

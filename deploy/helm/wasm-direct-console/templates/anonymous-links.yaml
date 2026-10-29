@@ -18,6 +18,11 @@ metadata:
   name: {{ $name }}
 spec:
   gatewayClassName: {{ $kv.gatewayClassName }}
+  {{- with $kv.gatewayInfrastructureLabels }}
+  infrastructure:
+    labels:
+      {{- toYaml . | nindent 6 }}
+  {{- end }}
   listeners:
     - name: links
       hostname: {{ $kv.host | quote }}
@@ -68,6 +73,8 @@ metadata:
   name: {{ $name }}
   annotations:
     cert-manager.io/cluster-issuer: {{ $kv.ingress.clusterIssuer | quote }}
+    # 교시: "샤딩의 경우, Cilium 의 Gateway API (+Cilium Envoy) 기능을 활용해 구현한다."
+    nginx.ingress.kubernetes.io/service-upstream: "true"
 spec:
   ingressClassName: {{ $kv.ingress.className }}
   tls:
@@ -114,7 +121,7 @@ spec:
 {{- $memberName := printf "%s-%d-%d" $name $shard $member }}
 {{- $peers := list }}
 {{- range $peer := until $members }}
-{{- $peers = append $peers (printf "http://%s-%d-%d.%s.svc.cluster.local" $name $shard $peer $root.Release.Namespace) }}
+{{- $peers = append $peers (printf "http://%s-%d-%d.%s.svc.%s" $name $shard $peer $root.Release.Namespace $kv.clusterDomain) }}
 {{- end }}
 ---
 apiVersion: v1
@@ -122,7 +129,7 @@ kind: ConfigMap
 metadata:
   name: {{ $memberName }}
 data:
-  config.json: {{ dict "publicOrigin" (printf "https://%s" $kv.host) "consoleOrigin" $kv.consoleOrigin "shard" $shard "member" $member "peers" $peers "ttlSeconds" $kv.ttlSeconds "maximumTtlSeconds" $kv.maximumTtlSeconds "capacity" $kv.capacity "memoryBytes" $kv.memoryBytes "heartbeatMs" $kv.heartbeatMilliseconds "electionMs" $kv.electionMilliseconds "requestMs" $kv.requestMilliseconds | toJson | quote }}
+  config.json: {{ dict "publicOrigin" (printf "https://%s" $kv.host) "consoleOrigin" $kv.consoleOrigin "shard" $shard "member" $member "peers" $peers "maximumTtlSeconds" $kv.maximumTtlSeconds "capacity" $kv.capacity "memoryBytes" $kv.memoryBytes "heartbeatMs" $kv.heartbeatMilliseconds "electionMs" $kv.electionMilliseconds "requestMs" $kv.requestMilliseconds | toJson | quote }}
 ---
 apiVersion: v1
 kind: Service

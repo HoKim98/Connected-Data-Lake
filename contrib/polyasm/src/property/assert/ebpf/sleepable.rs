@@ -11,10 +11,27 @@
 //!   accept", "sleepable fmod_ret accept", "sleepable iter accept", "sleepable
 //!   lsm accept", "sleepable uprobe accept", "sleepable raw tracepoint accept",
 //!   "sleepable raw tracepoint reject non-faultable".
+//! - `progs/test_sleepable_tracepoints.c`, with the verdict
+//!   `prog_tests/sleepable_tracepoints.c` states on its `__open_and_load`:
+//!   `handle_sys_enter_tp_btf`, `handle_sys_enter_raw_tp`,
+//!   `handle_sys_enter_tp`, `handle_sys_exit_tp` with `copy_getcwd_arg`,
+//!   `handle_raw_tp_bare`, `handle_tp_bare`, `handle_sys_enter_tp_alias`,
+//!   `handle_sys_enter_raw_tp_alias`, `handle_test_run`,
+//!   `handle_raw_tp_non_faultable`, `handle_tp_non_syscall`.
+//! - `progs/fentry_sleepable.c`, with the verdict `prog_tests/fexit_bpf2bpf.c`
+//!   states on its load against the `xdp` program `__x64_sys_nop`:
+//!   `fentry_xdp`.
+//! - `progs/fexit_sleep.c`, with the verdict `prog_tests/fexit_sleep.c` states
+//!   on its light skeleton: `nanosleep_fentry`, `nanosleep_fexit`.
+//! - `progs/test_attach_kprobe_sleepable.c`, with the verdict
+//!   `prog_tests/attach_probe.c` states on its load with `BPF_F_SLEEPABLE`
+//!   (`test_kprobe_sleepable`): `handle_kprobe_sleepable`.
 //!
 //! A sleepable program attached to a tracepoint that runs where the task
 //! may not fault (`Sleepable program cannot attach to non-faultable
 //! tracepoint`) reads as [`ended`].
+
+use core::ptr;
 
 use super::*;
 
@@ -68,4 +85,233 @@ const _: () = {
     }
 
     breaks!(handle_sched_switch => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_sleepable_tracepoints.c:27` to `:112`, eleven sleepable
+/// tracepoint programs over the `.bss` globals `target_pid`,
+/// `prog_triggered`, `err` and `copied_byte`. `copy_getcwd_arg(ubuf)` stores
+/// `bpf_copy_from_user(&copied_byte, 1, ubuf)` into `err`, returns it where
+/// it holds nonzero, and otherwise sets `prog_triggered` to 1 and returns 0.
+/// `handle_sys_enter_tp_btf` (`tp_btf.s/sys_enter`) and
+/// `handle_sys_enter_raw_tp` (`raw_tp.s/sys_enter`) return 0 where the upper
+/// half of `bpf_get_current_pid_tgid()` differs from `target_pid` or `id`
+/// from `__NR_getcwd` (79), and otherwise `copy_getcwd_arg` of the first
+/// syscall argument, `regs->di` (112 of `struct pt_regs` on x86-64) read
+/// through the BTF pointer and through `BPF_CORE_READ`;
+/// `handle_sys_enter_tp` (`tp.s/syscalls/sys_enter_getcwd`) takes
+/// `args->args[0]` (16 of `struct syscall_trace_enter`, 32 bytes for two
+/// arguments) and `handle_sys_exit_tp` (`tp.s/syscalls/sys_exit_getcwd`)
+/// `regs->di` of `bpf_task_pt_regs(bpf_get_current_task_btf())`, each past
+/// the `target_pid` check; `handle_test_run` returns `regs + id` where the
+/// two arguments equal `0x1234` and `0x5678`, 0 otherwise; the other six
+/// return 0. `prog_tests/sleepable_tracepoints.c` states
+/// `ASSERT_OK_PTR(skel, "open_and_load")`: the kernel loads the eleven
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn copy_getcwd_arg(
+        ubuf: u64,
+        prog_triggered: &mut i32,
+        err: &mut i64,
+        copied_byte: &mut u8,
+    ) -> u64 {
+        *err = bpf_copy_from_user(
+            ptr::from_mut(copied_byte),
+            1,
+            ptr::with_exposed_provenance(offset(ubuf)),
+        );
+        if *err != 0 {
+            return (*err).cast_unsigned();
+        }
+        *prog_triggered = 1;
+        0
+    }
+
+    #[inline(always)]
+    fn regs_di(regs: *const u8) -> u64 {
+        let mut di: u64 = 0;
+        bpf_probe_read_kernel((&raw mut di).cast(), 8, regs.wrapping_add(112));
+        di
+    }
+
+    #[inline(never)]
+    fn handle_sys_enter_tp_btf(
+        context: &[u8; 16],
+        pid_tgid: u64,
+        target_pid: &i32,
+        prog_triggered: &mut i32,
+        err: &mut i64,
+        copied_byte: &mut u8,
+    ) -> u64 {
+        let regs: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let id = load64(context.as_ptr(), 8);
+        if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() || id != 79
+        {
+            return 0;
+        }
+        copy_getcwd_arg(regs_di(regs), prog_triggered, err, copied_byte)
+    }
+
+    #[inline(never)]
+    fn handle_sys_enter_raw_tp(
+        context: &[u8; 16],
+        pid_tgid: u64,
+        target_pid: &i32,
+        prog_triggered: &mut i32,
+        err: &mut i64,
+        copied_byte: &mut u8,
+    ) -> u64 {
+        let regs: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let id = load64(context.as_ptr(), 8);
+        if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() || id != 79
+        {
+            return 0;
+        }
+        copy_getcwd_arg(regs_di(regs), prog_triggered, err, copied_byte)
+    }
+
+    #[inline(never)]
+    fn handle_sys_enter_tp(
+        args: &[u8; 32],
+        pid_tgid: u64,
+        target_pid: &i32,
+        prog_triggered: &mut i32,
+        err: &mut i64,
+        copied_byte: &mut u8,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() {
+            return 0;
+        }
+        let ubuf = load64(args.as_ptr(), 16);
+        copy_getcwd_arg(ubuf, prog_triggered, err, copied_byte)
+    }
+
+    #[inline(never)]
+    fn handle_sys_exit_tp(
+        pid_tgid: u64,
+        target_pid: &i32,
+        prog_triggered: &mut i32,
+        err: &mut i64,
+        copied_byte: &mut u8,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() {
+            return 0;
+        }
+        let regs = bpf_task_pt_regs(bpf_get_current_task_btf());
+        copy_getcwd_arg(regs_di(regs), prog_triggered, err, copied_byte)
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro bare($($line:literal $name:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name(context: *const u8) -> u64 {
+                let _ = context;
+                0
+            }
+        )+
+    }
+
+    bare! {
+        69 handle_raw_tp_bare;
+        75 handle_tp_bare;
+        81 handle_sys_enter_tp_alias;
+        87 handle_sys_enter_raw_tp_alias;
+        102 handle_raw_tp_non_faultable;
+        109 handle_tp_non_syscall;
+    }
+
+    #[inline(never)]
+    fn handle_test_run(context: &[u8; 16]) -> u64 {
+        let regs = load64(context.as_ptr(), 0);
+        let id = load64(context.as_ptr(), 8);
+        if regs == 0x1234 && id == 0x5678 {
+            return regs.wrapping_add(id);
+        }
+        0
+    }
+
+    holds!(
+        handle_sys_enter_tp_btf,
+        handle_sys_enter_raw_tp,
+        handle_sys_enter_tp,
+        handle_sys_exit_tp,
+        handle_raw_tp_bare,
+        handle_tp_bare,
+        handle_sys_enter_tp_alias,
+        handle_sys_enter_raw_tp_alias,
+        handle_test_run,
+        handle_raw_tp_non_faultable,
+        handle_tp_non_syscall,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/fentry_sleepable.c:11`, `fentry_xdp`: an `fentry.s` program that
+/// copies 64 bytes from the global `user_ptr` into a frame buffer with
+/// `bpf_copy_from_user`, stores the answer into `retval` and returns 0.
+/// `prog_tests/fexit_bpf2bpf.c` (`test_fentry_sleepable`) sets its attach
+/// target to the `xdp` program `__x64_sys_nop` of `progs/xdp_dummy.c`, whose
+/// BTF lies outside the kernel BTF, so the kernel ends the sleepable attach
+/// before it walks the program ("__x64_sys_nop is not sleepable"), and
+/// states `ASSERT_ERR(err, "fentry_sleepable__load")`.
+const _: () = {
+    #[inline(never)]
+    fn fentry_xdp() -> u64 {
+        ended()
+    }
+
+    breaks!(fentry_xdp => [LinuxSafe, XDP]);
+};
+
+/// `progs/fexit_sleep.c:14` and `:24`, `nanosleep_fentry` and
+/// `nanosleep_fexit`: each returns 0 where the upper half of
+/// `bpf_get_current_pid_tgid()` differs from the global `pid`, and
+/// otherwise adds 1 to the `int` global `fentry_cnt` or `fexit_cnt` and
+/// returns 0. `prog_tests/fexit_sleep.c` states `CHECK(!fexit_skel,
+/// "fexit_skel_load", "fexit skeleton failed\n")` on
+/// `fexit_sleep_lskel__open_and_load`: the kernel loads both programs.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro count($($line:literal $name:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name(pid_tgid: u64, pid: &i32, cnt: &mut i32) -> u64 {
+                if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+                    return 0;
+                }
+                *cnt = cnt.wrapping_add(1);
+                0
+            }
+        )+
+    }
+
+    count! {
+        14 nanosleep_fentry;
+        24 nanosleep_fexit;
+    }
+
+    holds!(nanosleep_fentry, nanosleep_fexit => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_attach_kprobe_sleepable.c:16`, `handle_kprobe_sleepable`: a
+/// `kprobe` program that sets the global `kprobe_res` to 1 and returns 0,
+/// which `prog_tests/attach_probe.c` (`test_kprobe_sleepable`) loads with
+/// `BPF_F_SLEEPABLE`, a flag the kernel admits for a `kprobe` program (the
+/// uprobes) and checks at attach. `ASSERT_OK(..._load(skel),
+/// "skel_kprobe_sleepable_load")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn handle_kprobe_sleepable(
+        context: *const u8,
+        kprobe_res: &mut i32,
+    ) -> u64 {
+        let _ = context;
+        *kprobe_res = 1;
+        0
+    }
+
+    holds!(handle_kprobe_sleepable => [LinuxSafe, XDP]);
 };

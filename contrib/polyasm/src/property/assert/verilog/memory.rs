@@ -33,6 +33,8 @@
 //! - `various/memory_word_as_index.ys` (`memory_word_as_index.v`): `gold`,
 //!   `gate1`, `gate2`, `gate3`.
 //! - `various/mem2reg.ys`: `top`.
+//! - `memories/nordports.ys`: `top`.
+//! - `check_mem/variable.ys`, `check_mem/bad_il.ys`: `top`.
 //!
 //! A memory reads as an array of its words the caller lends (`&mut [u8;
 //! 16]`), holding the contents before the edge, which the body reads first
@@ -1432,4 +1434,77 @@ const _: () = {
     fn top(_data1: &mut [bool; DATADEPTH], _data2: &mut [bool; DATADEPTH]) {}
 
     holds!(top => [Verilog]);
+};
+
+/// `memories/nordports.ys`, `top`: the RTLIL memory `foo` of 3 words of 4
+/// bits holds zero read ports and zero write ports, and `memory_collect`
+/// collects it into a `$mem_v2` cell of zero ports, valid RTLIL for every
+/// pass after it: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn nordports() {
+        let _foo = [0_u8; 3];
+    }
+
+    holds!(nordports => [Verilog]);
+};
+
+/// `check_mem/variable.ys`, `top`: the RTLIL memory `my_array` of 3 words of
+/// 1 bit (`size 3 offset 0`) and three asynchronous read ports of 2-bit
+/// addresses that drive `o` together: `bad_rd` at `addr`, which reaches the
+/// word 3 past the end, `partial_const_rd` at `{ 1'0 \addr [0] }` and
+/// `limited_rd` at `{ \n_addr [0] \addr [0] }` (`n_addr = ~addr`), which
+/// reach the words 0 to 2 alone. `check_mem -non-const` warns once,
+/// `potentially dangerous non-const input \addr` (`logger -expect warning`,
+/// `logger -check-expected`): the design holds. `check_mem/bad_il.ys`,
+/// `top`: the memory of `size 2 offset 1`, its words at the
+/// addresses 1 and 2, takes a `$meminit` at address 0, a `$memwr` at `2'00`
+/// on `posedge clk` and a `$memrd` at `2'11` into `o`, each past either end,
+/// and `check_mem` warns `initializes address 0`, `writes address 0` and
+/// `reads address 3` (`logger -expect warning`, `logger -check-expected`):
+/// the design holds.
+const _: () = {
+    /// The asynchronous read port of a memory of `N` words from `offset`:
+    /// the word of `address`, and `x`, zero, past either end.
+    #[inline(always)]
+    fn read<const N: usize>(
+        memory: &[bool; N],
+        offset: u8,
+        address: u8,
+    ) -> bool {
+        let at = usize::from(address.wrapping_sub(offset));
+        if address >= offset && at < N {
+            memory[at]
+        } else {
+            false
+        }
+    }
+
+    #[inline(never)]
+    fn variable(addr: u8, my_array: &[bool; 3]) -> bool {
+        let addr = addr & 0b11;
+        let n_addr = !addr & 0b11;
+        let bad_rd = read(my_array, 0, addr);
+        let partial_const_rd = read(my_array, 0, addr & 1);
+        let limited_rd = read(my_array, 0, (n_addr & 1) << 1 | (addr & 1));
+        if bad_rd == partial_const_rd && partial_const_rd == limited_rd {
+            bad_rd
+        } else {
+            false
+        }
+    }
+
+    #[inline(never)]
+    fn bad_il(my_array: &mut [bool; 2]) -> bool {
+        const OFFSET: u8 = 1;
+        let o = read(my_array, OFFSET, 0b11);
+        let address = 0b00_u8;
+        let at = usize::from(address.wrapping_sub(OFFSET));
+        if address >= OFFSET && at < 2 {
+            my_array[at] = false;
+        }
+        o
+    }
+
+    holds!(variable, bad_il => [Verilog]);
 };

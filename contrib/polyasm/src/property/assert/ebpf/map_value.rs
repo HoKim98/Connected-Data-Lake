@@ -75,7 +75,110 @@
 //! - `verifier/scale.c`: "scale: scale test 1", "scale: scale test 2".
 //! - `prog_tests/global_data_init.c`: `global_percpu_data/rdonly_direct_read`,
 //!   `global_percpu_data/rdonly_direct_write`.
+//! - `progs/test_global_data.c`, with the verdict `prog_tests/global_data.c`
+//!   states on its load: `load_static_data`.
+//! - `progs/test_global_map_resize.c`, with the verdicts
+//!   `prog_tests/global_map_resize.c` states on `test_global_map_resize__load`
+//!   in the subtests `global_map_resize_bss` and `global_map_resize_data`:
+//!   `bss_array_sum`, `data_array_sum`, `test_1`.
+//! - `progs/test_rdonly_maps.c`, with the verdict `prog_tests/rdonly_maps.c`
+//!   states on `bpf_object__load`: `skip_loop`, `part_loop`, `full_loop`.
+//! - `progs/test_map_init.c`, with the verdict `prog_tests/map_init.c` states
+//!   on `test_map_init__load`: `sysenter_getpgid`.
+//! - `progs/test_hash_large_key.c`, with the verdict
+//!   `prog_tests/hash_large_key.c` states on its `__open_and_load`:
+//!   `bpf_hash_large_key_test`.
+//! - `progs/test_lookup_and_delete.c`, with the verdict
+//!   `prog_tests/lookup_and_delete.c` states on its `__load`:
+//!   `bpf_lookup_and_delete_test`.
+//! - `progs/test_map_lookup_percpu_elem.c`, with the verdict
+//!   `prog_tests/map_lookup_percpu_elem.c` states on its `__load`:
+//!   `sysenter_getuid` with its callback `read_percpu_elem_callback`.
+//! - `progs/htab_update.c`, with the verdict `prog_tests/htab_update.c` states
+//!   on `htab_update__load`: `bpf_obj_cancel_fields`.
+//! - `progs/test_mmap.c`, with the verdict `prog_tests/mmap.c` states on
+//!   `test_mmap__load`: `test_mmap`.
+//! - `progs/test_skeleton.c`, with the verdict `prog_tests/skeleton.c` states
+//!   on `test_skeleton__load`: `handler`.
+//! - `progs/test_subskeleton.c`, `progs/test_subskeleton_lib.c` and
+//!   `progs/test_subskeleton_lib2.c` (globals and a map alone), linked into one
+//!   object, with the verdict `prog_tests/subskeleton.c` states on
+//!   `test_subskeleton__load` and `bpf_object__load`: `handler1`,
+//!   `lib_perf_handler` and the global function `lib_routine`.
+//! - `progs/linked_vars1.c` and `progs/linked_vars2.c`, linked into one object,
+//!   with the verdict `prog_tests/linked_vars.c` states on `linked_vars__load`:
+//!   `handler1`, `handler2`.
+//! - `progs/test_static_linked1.c` and `progs/test_static_linked2.c`, linked
+//!   into one object, with the verdict `prog_tests/static_linked.c` states on
+//!   `test_static_linked__load`: `handler1`, `handler2`.
+//! - `progs/linked_maps1.c` and `progs/linked_maps2.c`, linked into one object,
+//!   with the verdict `prog_tests/linked_maps.c` states on
+//!   `linked_maps__open_and_load`: `handler_enter1`, `handler_exit1`,
+//!   `handler_enter2`, `handler_exit2`.
+//! - `progs/lru_bug.c`, with the verdict `prog_tests/lru_bug.c` states on
+//!   `lru_bug__open_and_load`: `printk`, `nanosleep`.
+//! - `progs/set_global_vars.c`, with the verdicts `prog_tests/test_veristat.c`
+//!   states on the `veristat` loads of its subtests
+//!   `test_set_global_vars_succeeds` and
+//!   `test_set_global_vars_from_file_succeeds`: `test_set_globals`, once per
+//!   setting of its `.rodata` globals.
+//! - `progs/bloom_filter_map.c`, with the verdict
+//!   `prog_tests/bloom_filter_map.c` states on
+//!   `bloom_filter_map__open_and_load`: `inner_map`, `check_bloom`, with their
+//!   callback `check_elem`.
+//! - `progs/test_queue_map.c` and `progs/test_stack_map.c` (the program of
+//!   `progs/test_queue_stack_map.h`), with the verdicts
+//!   `prog_tests/queue_stack_map.c` states on `bpf_prog_test_load`: `_test` of
+//!   each object.
+//! - `progs/test_map_ops.c`, with the verdict `prog_tests/map_ops.c` states on
+//!   `test_map_ops__load`: `map_update`, `map_delete`, `map_push`, `map_pop`,
+//!   `map_peek`, `map_for_each_pass`, `map_for_each_fail`.
+//! - `progs/test_pe_preserve_elems.c`, with the verdict
+//!   `prog_tests/pe_preserve_elems.c` states on
+//!   `test_pe_preserve_elems__open_and_load`: `read_array_1`, `read_array_2`.
+//! - `progs/test_btf_newkv.c` and `progs/test_btf_nokv.c`, with the verdicts
+//!   the `file_tests[]` of `prog_tests/btf.c` state on `bpf_object__load`:
+//!   `_dummy_tracepoint` of each object, with its global functions
+//!   `test_long_fname_1` and `test_long_fname_2`.
+//! - `progs/test_obj_id.c`, with the verdict `prog_tests/bpf_obj_id.c` states
+//!   on `bpf_prog_test_load`: `test_obj_id`.
+//! - `progs/htab_reuse.c` holds two hash maps and zero programs:
+//!   `prog_tests/htab_reuse.c` loads it for the maps alone.
+//! - `progs/test_pinning.c` and `progs/test_pinning_invalid.c` hold maps and
+//!   zero programs: `prog_tests/pinning.c` loads the first for its pinned maps
+//!   and opens the second for the `-EINVAL` libbpf answers at its pinning value
+//!   2. `progs/test_pinning_htab.c` (`prog_tests/pinning_htab.c`),
+//!   `progs/test_pinning_devmap.c` (`prog_tests/pinning_devmap_reuse.c`),
+//!   `progs/priv_map.c` (`prog_tests/token.c`) and `progs/lpm_trie_map.c`
+//!   (`benchs/bench_lpm_trie_map.c`) hold maps and zero programs, loaded for
+//!   the maps alone.
+//! - `progs/rhash.c`, with the verdict `prog_tests/rhash.c` states on
+//!   `rhash__load` for each program it runs: `test_rhash_lookup_update`,
+//!   `test_rhash_update_delete`, `test_rhash_update_elements`,
+//!   `test_rhash_update_exist`, `test_rhash_update_any`,
+//!   `test_rhash_noexist_duplicate`, `test_rhash_delete_nonexistent`,
+//!   `test_rhash_kptr_update`, `test_rhash_kptr_delete`.
+//! - `progs/metadata_unused.c` and `progs/metadata_used.c`, with the verdicts
+//!   `prog_tests/metadata.c` states on their `__open_and_load`: `prog` of each
+//!   object.
+//! - The map benchmarks, with the verdict the `benchs/*.c` file states on the
+//!   load of each (`exit(1)` past a load that fails), at the default settings
+//!   of the benchmark: `progs/bpf_hashmap_lookup.c`
+//!   (`benchs/bench_bpf_hashmap_lookup.c`): `benchmark`;
+//!   `progs/bpf_hashmap_full_update_bench.c`
+//!   (`benchs/bench_bpf_hashmap_full_update.c`): `benchmark`;
+//!   `progs/bloom_filter_bench.c` (`benchs/bench_bloom_filter_map.c`):
+//!   `bloom_lookup`, `bloom_update`, `bloom_hashmap_lookup`, under each of its
+//!   three `.rodata` settings (`hashmap_use_bloom`, `count_false_hits`: false
+//!   false, true false, true true); `progs/htab_mem_bench.c`
+//!   (`benchs/bench_htab_mem.c`): `overwrite`, `batch_add_batch_del`,
+//!   `add_only`, `del_only`; `progs/lpm_trie_bench.c`
+//!   (`benchs/bench_lpm_trie_map.c`): `trie_free_entry`, `trie_free_exit`,
+//!   `run_bench`; `progs/local_storage_bench.c`
+//!   (`benchs/bench_local_storage.c`): `get_local`, under each of its three
+//!   `.rodata` settings (`use_hashmap`, `interleave`: 1 0, 0 0, 0 1).
 
+use core::ptr;
 use core::{
     mem::MaybeUninit,
     sync::atomic::{AtomicU64, Ordering::SeqCst},
@@ -2349,3 +2452,2665 @@ const _: () = {
     holds!(global_percpu_data_rdonly_direct_read => [LinuxSafe, XDP]);
     breaks!(global_percpu_data_rdonly_direct_write => [LinuxSafe, XDP]);
 };
+
+/// `progs/test_global_data.c:64`, `load_static_data`: the `tc` program hands
+/// the address of each `static` global to `bpf_map_update_elem` at the key
+/// its `test_reloc` names, in the order the source spells: the `__u64`
+/// globals `num0` to `num6` (`num2`, `num5` and `num6` in `.rodata`) into
+/// `result_number` (11 `__u64` values), with `num4 = 1234` stored between
+/// the keys 5 and 6; the 32-byte strings `str0` (`.rodata`), `str1` and
+/// `str2` into `result_string`, with `str1[5] = 'x'` and the 6 bytes of
+/// `"hello"` copied to `&str2[2]` between their keys; the 16-byte `struct
+/// foo` globals `struct0` to `struct3` (`a` 0, `b` 4, `c` 8) into
+/// `result_struct`; then `&struct0.c` and the `.rodata` `bar` (`~0`) into
+/// `result_number` at 9 and 10; it returns `TC_ACT_OK` (0).
+/// `prog_tests/global_data.c` states `ASSERT_OK(err, "load program")` on
+/// `bpf_prog_test_load` of `test_global_data.bpf.o`: the kernel loads the
+/// program.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro test_reloc($map:expr, $num:expr, $var:expr) {{
+        let key: u32 = $num;
+        bpf_map_update_elem($map, ptr::from_ref(&key).cast(), $var, 0);
+    }}
+
+    #[inline(never)]
+    fn load_static_data(
+        result_number: *const u8,
+        result_string: *const u8,
+        result_struct: *const u8,
+        num0: &u64,
+        num1: &u64,
+        num2: &u64,
+        num3: &u64,
+        num4: &mut u64,
+        num5: &u64,
+        num6: &u64,
+        str0: &[u8; 32],
+        str1: &mut [u8; 32],
+        str2: &mut [u8; 32],
+        struct0: &[u8; 16],
+        struct1: &[u8; 16],
+        struct2: &[u8; 16],
+        struct3: &[u8; 16],
+        bar: &u64,
+    ) -> u64 {
+        test_reloc!(result_number, 0, ptr::from_ref(num0).cast());
+        test_reloc!(result_number, 1, ptr::from_ref(num1).cast());
+        test_reloc!(result_number, 2, ptr::from_ref(num2).cast());
+        test_reloc!(result_number, 3, ptr::from_ref(num3).cast());
+        test_reloc!(result_number, 4, ptr::from_ref(num4).cast());
+        test_reloc!(result_number, 5, ptr::from_ref(num5).cast());
+        *num4 = 1234;
+        test_reloc!(result_number, 6, ptr::from_ref(num4).cast());
+        test_reloc!(result_number, 7, ptr::from_ref(num0).cast());
+        test_reloc!(result_number, 8, ptr::from_ref(num6).cast());
+        test_reloc!(result_string, 0, str0.as_ptr());
+        test_reloc!(result_string, 1, str1.as_ptr());
+        test_reloc!(result_string, 2, str2.as_ptr());
+        str1[5] = b'x';
+        test_reloc!(result_string, 3, str1.as_ptr());
+        str2[2..8].copy_from_slice(b"hello\0");
+        test_reloc!(result_string, 4, str2.as_ptr());
+        test_reloc!(result_struct, 0, struct0.as_ptr());
+        test_reloc!(result_struct, 1, struct1.as_ptr());
+        test_reloc!(result_struct, 2, struct2.as_ptr());
+        test_reloc!(result_struct, 3, struct3.as_ptr());
+        test_reloc!(result_number, 9, struct0.as_ptr().wrapping_add(8));
+        test_reloc!(result_number, 10, ptr::from_ref(bar).cast());
+        0
+    }
+
+    holds!(load_static_data => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_global_map_resize.c:30`, `:43` and `:56`, `bss_array_sum`,
+/// `data_array_sum` and the `struct_ops` program `test_1`: each tracepoint
+/// program returns 0 where the frozen `.rodata` `pid` differs from the upper
+/// half of `bpf_get_current_pid_tgid()`, stores `percpu_arr[cpu]` (the
+/// `.data.percpu_arr` array the loader sizes to one `int` per possible CPU,
+/// `cpu` the answer of `bpf_get_smp_processor_id()`) into `sum`, adds the
+/// first `bss_array_len` elements of the `.bss` array `array` (the first
+/// `data_array_len` elements of the `.data.custom` array `my_array`) to it,
+/// stores the `__kconfig` extern `LINUX_KERNEL_VERSION` into `version_sink`
+/// and returns 0; `test_1` returns 0. The subtest `global_map_resize_bss`
+/// resizes `.bss` to `sizeof(sum)` plus two 4096-byte pages, so `array`
+/// holds 2048 `int` and the loader freezes `bss_array_len = 2048` and
+/// `data_array_len = 1`; the subtest `global_map_resize_data` resizes
+/// `.data.custom` to two pages, so `my_array` holds 2048 `int`, and freezes
+/// `bss_array_len = 1` and `data_array_len = 2047`.
+/// `prog_tests/global_map_resize.c` states `ASSERT_OK(err,
+/// "test_global_map_resize__load")` in both subtests: the kernel loads the
+/// three programs in each.
+const _: () = {
+    const BSS_ARRAY_LEN: usize = 2048;
+    const DATA_ARRAY_LEN: usize = 1;
+
+    #[inline(never)]
+    fn bss_array_sum(
+        pid: &i32,
+        pid_tgid: u64,
+        percpu_arr: &[i32],
+        array: &[i32; 2048],
+        sum: &mut i32,
+        linux_kernel_version: &i32,
+        version_sink: &mut i64,
+    ) -> u64 {
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        for i in 0..BSS_ARRAY_LEN {
+            *sum = sum.wrapping_add(array[i]);
+        }
+        *version_sink = i64::from(*linux_kernel_version);
+        0
+    }
+
+    #[inline(never)]
+    fn data_array_sum(
+        pid: &i32,
+        pid_tgid: u64,
+        percpu_arr: &[i32],
+        my_array: &[i32; 1],
+        sum: &mut i32,
+        linux_kernel_version: &i32,
+        version_sink: &mut i64,
+    ) -> u64 {
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        for i in 0..DATA_ARRAY_LEN {
+            *sum = sum.wrapping_add(my_array[i]);
+        }
+        *version_sink = i64::from(*linux_kernel_version);
+        0
+    }
+
+    #[inline(never)]
+    fn test_1() -> u64 {
+        0
+    }
+
+    holds!(bss_array_sum, data_array_sum, test_1 => [LinuxSafe, XDP]);
+};
+
+const _: () = {
+    const BSS_ARRAY_LEN: usize = 1;
+    const DATA_ARRAY_LEN: usize = 2047;
+
+    #[inline(never)]
+    fn bss_array_sum(
+        pid: &i32,
+        pid_tgid: u64,
+        percpu_arr: &[i32],
+        array: &[i32; 1],
+        sum: &mut i32,
+        linux_kernel_version: &i32,
+        version_sink: &mut i64,
+    ) -> u64 {
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        for i in 0..BSS_ARRAY_LEN {
+            *sum = sum.wrapping_add(array[i]);
+        }
+        *version_sink = i64::from(*linux_kernel_version);
+        0
+    }
+
+    #[inline(never)]
+    fn data_array_sum(
+        pid: &i32,
+        pid_tgid: u64,
+        percpu_arr: &[i32],
+        my_array: &[i32; 2048],
+        sum: &mut i32,
+        linux_kernel_version: &i32,
+        version_sink: &mut i64,
+    ) -> u64 {
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        for i in 0..DATA_ARRAY_LEN {
+            *sum = sum.wrapping_add(my_array[i]);
+        }
+        *version_sink = i64::from(*linux_kernel_version);
+        0
+    }
+
+    #[inline(never)]
+    fn test_1() -> u64 {
+        0
+    }
+
+    holds!(bss_array_sum, data_array_sum, test_1 => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_rdonly_maps.c:16`, `:33` and `:50`, `skip_loop`, `part_loop`
+/// and `full_loop`: each `raw_tracepoint/sys_enter` program walks the
+/// `unsigned a[4]` (`{2, 3, 4, 5}`) of the frozen `.rodata` struct
+/// `rdonly_values` (20 bytes with its `char _y`) through a pointer `p`,
+/// adding each element to `sum` and counting `iters`, while `*p & 1`
+/// (`skip_loop`, which stops at once), while `*p < 5` (`part_loop`, three
+/// steps) or for the four elements (`full_loop`), then stores 1, `iters` and
+/// `sum` into the three `unsigned` fields of the global `res` and returns 0;
+/// the kernel reads the frozen values as constants, so each loop ends inside
+/// the array. `prog_tests/rdonly_maps.c` states `CHECK(err, "obj_load", "err
+/// %d errno %d\n", err, errno)` on `bpf_object__load`: the kernel loads the
+/// three programs.
+const _: () = {
+    static RDONLY_VALUES: [u32; 5] = [2, 3, 4, 5, 0];
+
+    #[inline(never)]
+    fn skip_loop(res: &mut [u32; 3]) -> u64 {
+        let mut p = RDONLY_VALUES.as_ptr();
+        let mut iters: u32 = 0;
+        let mut sum: u32 = 0;
+        while low32(load32(p.cast(), 0)) & 1 != 0 {
+            iters = iters.wrapping_add(1);
+            sum = sum.wrapping_add(low32(load32(p.cast(), 0)));
+            p = p.wrapping_add(1);
+        }
+        res[0] = 1;
+        res[1] = iters;
+        res[2] = sum;
+        0
+    }
+
+    #[inline(never)]
+    fn part_loop(res: &mut [u32; 3]) -> u64 {
+        let mut p = RDONLY_VALUES.as_ptr();
+        let mut iters: u32 = 0;
+        let mut sum: u32 = 0;
+        while low32(load32(p.cast(), 0)) < 5 {
+            iters = iters.wrapping_add(1);
+            sum = sum.wrapping_add(low32(load32(p.cast(), 0)));
+            p = p.wrapping_add(1);
+        }
+        res[0] = 1;
+        res[1] = iters;
+        res[2] = sum;
+        0
+    }
+
+    #[inline(never)]
+    fn full_loop(res: &mut [u32; 3]) -> u64 {
+        let mut p = RDONLY_VALUES.as_ptr();
+        let mut i: i32 = 4;
+        let mut iters: u32 = 0;
+        let mut sum: u32 = 0;
+        while i > 0 {
+            iters = iters.wrapping_add(1);
+            sum = sum.wrapping_add(low32(load32(p.cast(), 0)));
+            p = p.wrapping_add(1);
+            i -= 1;
+        }
+        res[0] = 1;
+        res[1] = iters;
+        res[2] = sum;
+        0
+    }
+
+    holds!(skip_loop, part_loop, full_loop => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_map_init.c:10`, `sysenter_getpgid`: the
+/// `tp/syscalls/sys_enter_getpgid` program takes the upper half of
+/// `bpf_get_current_pid_tgid()` as the `int` `cur_pid` and, where it equals
+/// the global `inPid`, hands the globals `inKey` and `inValue` to
+/// `bpf_map_update_elem` on `hashmap1` (8-byte keys and values, the type
+/// the loader sets, `BPF_MAP_TYPE_PERCPU_HASH` or
+/// `BPF_MAP_TYPE_LRU_PERCPU_HASH`) with `BPF_NOEXIST` (1); it returns 0.
+/// `prog_tests/map_init.c` states `ASSERT_OK(err, "skel_load")` on
+/// `test_map_init__load`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn sysenter_getpgid(
+        hashmap1: *const u8,
+        in_key: &u64,
+        in_value: &u64,
+        in_pid: &u32,
+        pid_tgid: u64,
+    ) -> u64 {
+        let cur_pid = low32(pid_tgid >> 32);
+        if cur_pid == *in_pid {
+            bpf_map_update_elem(
+                hashmap1,
+                ptr::from_ref(in_key).cast(),
+                ptr::from_ref(in_value).cast(),
+                1,
+            );
+        }
+        0
+    }
+
+    holds!(sysenter_getpgid => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_hash_large_key.c:18`, `bpf_hash_large_key_test`: the
+/// `raw_tracepoint/sys_enter` program looks up the key 0 of the per-CPU
+/// array `key_map`, whose 4112-byte value `struct bigelement` holds `int a`
+/// (0), `char b[4096]` (4) and `long long c` (4104), returns 0 at a null
+/// answer, stores 1 into `c` and hands the value as the key of the hash map
+/// `hash_map` to `bpf_map_update_elem` with the frame `int` value 42 and
+/// `BPF_ANY` (0), returning 0. `prog_tests/hash_large_key.c` states
+/// `CHECK(!skel, "skel_open_and_load", "skeleton open/load failed\n")` on
+/// `test_hash_large_key__open_and_load()`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_hash_large_key_test(
+        hash_map: *const u8,
+        key: Option<&mut [u8; 4112]>,
+    ) -> u64 {
+        let _zero: i32 = 0;
+        let value: i32 = 42;
+        let Some(key) = key else {
+            return 0;
+        };
+        store64(key.as_mut_ptr(), 4104, 1);
+        if bpf_map_update_elem(
+            hash_map,
+            key.as_ptr(),
+            ptr::from_ref(&value).cast(),
+            0,
+        ) != 0
+        {
+            return 0;
+        }
+        0
+    }
+
+    holds!(bpf_hash_large_key_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_lookup_and_delete.c:10`, `bpf_lookup_and_delete_test`: the
+/// `tp/syscalls/sys_enter_getpgid` program hands the globals `set_key` and
+/// `set_value` to `bpf_map_update_elem` on `hash_map` (8-byte keys and
+/// values, the type the loader sets) with `BPF_NOEXIST` (1) where the global
+/// `set_pid` equals the upper half of `bpf_get_current_pid_tgid()`, and
+/// returns 0. `prog_tests/lookup_and_delete.c` states `ASSERT_OK(err,
+/// "test_lookup_and_delete__load")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_lookup_and_delete_test(
+        hash_map: *const u8,
+        set_pid: &u32,
+        set_key: &u64,
+        set_value: &u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        if u64::from(*set_pid) == pid_tgid >> 32 {
+            bpf_map_update_elem(
+                hash_map,
+                ptr::from_ref(set_key).cast(),
+                ptr::from_ref(set_value).cast(),
+                1,
+            );
+        }
+        0
+    }
+
+    holds!(bpf_lookup_and_delete_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_map_lookup_percpu_elem.c:37`, `sysenter_getuid`: the
+/// `tp/syscalls/sys_enter_getuid` program returns 0 where the frozen
+/// `my_pid` differs from the upper half of `bpf_get_current_pid_tgid()`,
+/// then for each of `percpu_array_map`, `percpu_hash_map` and
+/// `percpu_lru_hash_map` writes the map and a zero `sum` into the 16-byte
+/// frame struct `read_percpu_elem_ctx` (`map` 0, `sum` 8), runs
+/// `bpf_loop(nr_cpus, read_percpu_elem_callback, &map_ctx, 0)` and stores
+/// `sum` into its global; the callback looks up the key 0 of `ctx->map` on
+/// the CPU `index` with `bpf_map_lookup_percpu_elem` and adds a non-null
+/// answer to `ctx->sum`, returning 0. `prog_tests/map_lookup_percpu_elem.c`
+/// freezes `nr_cpus` to the count of possible CPUs and states
+/// `ASSERT_OK(ret, "test_map_lookup_percpu_elem__load")`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    extern "C" fn read_percpu_elem_callback(index: u64, ctx: *mut u8) -> i64 {
+        let key: u64 = 0;
+        let map: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(ctx, 0)));
+        let value = bpf_map_lookup_percpu_elem(
+            map,
+            ptr::from_ref(&key).cast(),
+            low32(index),
+        );
+        if !value.is_null() {
+            store64(ctx, 8, load64(ctx, 8).wrapping_add(load64(value, 0)));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn sysenter_getuid(
+        percpu_array_map: *const u8,
+        percpu_hash_map: *const u8,
+        percpu_lru_hash_map: *const u8,
+        nr_cpus: &i32,
+        my_pid: &i32,
+        pid_tgid: u64,
+        percpu_array_elem_sum: &mut u64,
+        percpu_hash_elem_sum: &mut u64,
+        percpu_lru_hash_elem_sum: &mut u64,
+    ) -> u64 {
+        let mut map_ctx = MaybeUninit::<[u8; 16]>::uninit();
+        let ctx = map_ctx.as_mut_ptr().cast::<u8>();
+        if i64::from(*my_pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        let nr_loops = nr_cpus.cast_unsigned();
+        store64(ctx, 0, address(percpu_array_map));
+        store64(ctx, 8, 0);
+        bpf_loop(nr_loops, read_percpu_elem_callback, ctx, 0);
+        *percpu_array_elem_sum = load64(ctx, 8);
+        store64(ctx, 0, address(percpu_hash_map));
+        store64(ctx, 8, 0);
+        bpf_loop(nr_loops, read_percpu_elem_callback, ctx, 0);
+        *percpu_hash_elem_sum = load64(ctx, 8);
+        store64(ctx, 0, address(percpu_lru_hash_map));
+        store64(ctx, 8, 0);
+        bpf_loop(nr_loops, read_percpu_elem_callback, ctx, 0);
+        *percpu_lru_hash_elem_sum = load64(ctx, 8);
+        0
+    }
+
+    holds!(sysenter_getuid => [LinuxSafe, XDP]);
+};
+
+/// `progs/htab_update.c:14`, `bpf_obj_cancel_fields`: the
+/// `fentry/bpf_obj_cancel_fields` program returns 0 where the upper half of
+/// `bpf_get_current_pid_tgid()` differs from the global `pid`, and hands
+/// the frame key 0 and the 24-byte frame value `struct val` (`struct
+/// bpf_timer t` 0, zeroed, `payload` 16 holding 1) to
+/// `bpf_map_update_elem` on the hash map `htab` with `BPF_ANY` (0), storing
+/// the answer into the global `update_err`; it returns 0.
+/// `prog_tests/htab_update.c` switches the program on and states
+/// `ASSERT_TRUE(!err, "htab_update__load")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_obj_cancel_fields(
+        htab: *const u8,
+        pid: &i32,
+        update_err: &mut i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        let key: u32 = 0;
+        let mut value = [0_u8; 24];
+        store64(value.as_mut_ptr(), 16, 1);
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 0;
+        }
+        *update_err = low32(
+            bpf_map_update_elem(
+                htab,
+                ptr::from_ref(&key).cast(),
+                value.as_ptr(),
+                0,
+            )
+            .cast_unsigned(),
+        )
+        .cast_signed();
+        0
+    }
+
+    holds!(bpf_obj_cancel_fields => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_mmap.c:28`, `test_mmap`: the `raw_tracepoint/sys_enter`
+/// program copies the `.bss` `in_val` into `out_val`, hands the address of
+/// `in_val` to `bpf_map_update_elem` at the key 2 of the mmapable array
+/// `data_map` (`__u64` values), stores twice the value at the key 0 into
+/// the key 1 where the lookup answers non-null, and stores `in_val * 3` at
+/// the key `far` (1500); it returns 0. `prog_tests/mmap.c` sets the
+/// `max_entries` of `rdonly_map` and `data_map` and states `CHECK(err != 0,
+/// "skel_load", "skeleton load failed\n")` on `test_mmap__load`: the kernel
+/// loads the program.
+const _: () = {
+    #[inline(never)]
+    fn test_mmap(data_map: *const u8, in_val: &u64, out_val: &mut u64) -> u64 {
+        let zero: i32 = 0;
+        let one: i32 = 1;
+        let two: i32 = 2;
+        let far: i32 = 1500;
+        *out_val = *in_val;
+        bpf_map_update_elem(
+            data_map,
+            ptr::from_ref(&two).cast(),
+            ptr::from_ref(in_val).cast(),
+            0,
+        );
+        let p = bpf_map_lookup_elem(data_map, ptr::from_ref(&zero).cast());
+        if !p.is_null() {
+            let val = load64(p, 0).wrapping_mul(2);
+            bpf_map_update_elem(
+                data_map,
+                ptr::from_ref(&one).cast(),
+                ptr::from_ref(&val).cast(),
+                0,
+            );
+        }
+        let val = in_val.wrapping_mul(3);
+        bpf_map_update_elem(
+            data_map,
+            ptr::from_ref(&far).cast(),
+            ptr::from_ref(&val).cast(),
+            0,
+        );
+        0
+    }
+
+    holds!(test_mmap => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_skeleton.c:71`, `handler`: the `raw_tp/sys_enter` program
+/// copies the `.data` globals `in1` (`int`) and `in2` (`long long`), the
+/// `.bss` globals `in3` (`char`), `in4` (`long long`) and `in5` (the
+/// 12-byte packed `struct s`: `a` 0, `b` 4) into `out1` to `out5`, the
+/// frozen `.rodata` `in.in6` (14) into `out6`, the `.kconfig` externs
+/// `CONFIG_BPF_SYSCALL` (`bool`) and `LINUX_KERNEL_VERSION` (`int`) into
+/// `bpf_syscall` and `kern_ver`, the `in_dynarr_sz` (4) entries of the
+/// frozen `.rodata.dyn` `in_dynarr` (10, 11, 12, 13) into the `.data.dyn`
+/// `out_dynarr`, and the `.data.read_mostly` `read_mostly_var` into
+/// `out_mostly_var`; it stores 123 into the last byte of the 16 MiB `.bss`
+/// `huge_arr` and hands the `.data.non_mmapable` globals `zero_key` and
+/// `zero_value` (the 12-byte `struct my_value`) to `bpf_map_update_elem` on
+/// `my_map` with `BPF_ANY` (0), returning 0. `prog_tests/skeleton.c` sets
+/// `in.in6 = 14`, `in_dynarr_sz = 4` and `in_dynarr[i] = i + 10` and states
+/// `CHECK(err, "skel_load", "failed to load skeleton: %d\n", err)` on
+/// `test_skeleton__load`: the kernel loads the program.
+const _: () = {
+    const IN6: i32 = 14;
+    const IN_DYNARR_SZ: usize = 4;
+    const IN_DYNARR: [i32; 4] = [10, 11, 12, 13];
+
+    #[inline(never)]
+    fn handler(
+        my_map: *const u8,
+        in1: &i32,
+        in2: &i64,
+        in3: &u8,
+        in4: &i64,
+        in5: &[u8; 12],
+        out1: &mut i32,
+        out2: &mut i64,
+        out3: &mut u8,
+        out4: &mut i64,
+        out5: &mut [u8; 12],
+        out6: &mut i32,
+        config_bpf_syscall: &bool,
+        linux_kernel_version: &i32,
+        bpf_syscall: &mut bool,
+        kern_ver: &mut i32,
+        out_dynarr: &mut [i32; 4],
+        read_mostly_var: &i32,
+        out_mostly_var: &mut i32,
+        huge_arr: &mut [u8; 16 * 1024 * 1024],
+        zero_key: &i32,
+        zero_value: &[u8; 12],
+    ) -> u64 {
+        *out1 = *in1;
+        *out2 = *in2;
+        *out3 = *in3;
+        *out4 = *in4;
+        *out5 = *in5;
+        *out6 = IN6;
+        *bpf_syscall = *config_bpf_syscall;
+        *kern_ver = *linux_kernel_version;
+        let mut i: usize = 0;
+        while i < IN_DYNARR_SZ {
+            out_dynarr[i] = IN_DYNARR[i];
+            i += 1;
+        }
+        *out_mostly_var = *read_mostly_var;
+        huge_arr[16 * 1024 * 1024 - 1] = 123;
+        bpf_map_update_elem(
+            my_map,
+            ptr::from_ref(zero_key).cast(),
+            zero_value.as_ptr(),
+            0,
+        );
+        0
+    }
+
+    holds!(handler => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_subskeleton.c:20` and `progs/test_subskeleton_lib.c:44` and
+/// `:56`, `handler1`, `lib_perf_handler` and the global function
+/// `lib_routine`, linked into one object with `progs/test_subskeleton_lib2.c`
+/// (the `.data` `var6 = 6` and the hash map `map2`): the `raw_tp/sys_enter`
+/// program reads the `.kconfig` `CONFIG_BPF_SYSCALL` and stores `lib_routine()
+/// * rovar1` into `out1`, the frozen `.rodata` `rovar1` at 10; the global
+/// function reads `CONFIG_BPF_SYSCALL`, hands the frame key 1 and value 2 to
+/// `bpf_map_update_elem` on `map2` with `BPF_ANY` (0), and stores `var1 +
+/// var2 + var3.var3_1 + var3.var3_2 + var5 + var6` into `libout1` and
+/// returns it, the frozen `var1` at 1, the volatile `.data` `var2` at 1, the
+/// 16-byte `.bss` `var3` (`var3_1` 0, `var3_2` 8), the `.data` `var5` at 5
+/// (the strong definition of `progs/test_subskeleton.c`); the `perf_event`
+/// program returns 0. `prog_tests/subskeleton.c` sets `rovar1 = 10` and
+/// `var1 = 1` and states `ASSERT_OK(err, "skel_load")` on
+/// `test_subskeleton__load` and `ASSERT_OK(err, "obj_load")` on
+/// `bpf_object__load`: the kernel loads the programs.
+const _: () = {
+    const ROVAR1: i32 = 10;
+    const VAR1: i32 = 1;
+    static CONFIG_BPF_SYSCALL: bool = true;
+    static mut VAR2: i32 = 1;
+    static mut VAR3: [u8; 16] = [0; 16];
+    static mut VAR5: i32 = 5;
+    static mut VAR6: i32 = 6;
+    static mut LIBOUT1: i32 = 0;
+
+    #[inline(never)]
+    fn lib_routine(map2: *const u8) -> i32 {
+        let key: u32 = 1;
+        let value: u32 = 2;
+        let _config_bpf_syscall = CONFIG_BPF_SYSCALL;
+        bpf_map_update_elem(
+            map2,
+            ptr::from_ref(&key).cast(),
+            ptr::from_ref(&value).cast(),
+            0,
+        );
+        let var2 = &raw const VAR2;
+        let var3 = (&raw const VAR3).cast::<u8>();
+        let var5 = &raw const VAR5;
+        let var6 = &raw const VAR6;
+        let libout1 = &raw mut LIBOUT1;
+        // SAFETY: `var2`, `var5`, `var6` and `libout1` name the globals of
+        // the program, which the global function reads and writes alone.
+        unsafe {
+            let sum = i64::from(VAR1)
+                .wrapping_add(i64::from(*var2))
+                .wrapping_add(i64::from(low32(load32(var3, 0)).cast_signed()))
+                .wrapping_add(load64(var3, 8).cast_signed())
+                .wrapping_add(i64::from(*var5))
+                .wrapping_add(i64::from(*var6));
+            *libout1 = low32(sum.cast_unsigned()).cast_signed();
+            *libout1
+        }
+    }
+
+    #[inline(never)]
+    fn handler1(
+        map2: *const u8,
+        config_bpf_syscall: &bool,
+        out1: &mut i32,
+    ) -> u64 {
+        let _config_bpf_syscall = *config_bpf_syscall;
+        *out1 = lib_routine(map2).wrapping_mul(ROVAR1);
+        0
+    }
+
+    #[inline(never)]
+    fn lib_perf_handler(_ctx: *const u8) -> u64 {
+        0
+    }
+
+    holds!(handler1, lib_perf_handler => [LinuxSafe, XDP]);
+};
+
+/// `progs/linked_vars1.c:39` and `progs/linked_vars2.c:39`, `handler1` and
+/// `handler2`, linked into one object: `handler1` stores the sum of the
+/// `.bss` `input_bss1`, `input_bss2` and `input_bss_weak` its `__noinline`
+/// local function `get_bss_res` answers into `output_bss1`, the sum of the
+/// `.data` `input_data1` (1), `input_data2` (2) and the winning
+/// `input_data_weak` (10) into `output_data1`, the sum of the frozen
+/// `.rodata` `input_rodata1` (11), `input_rodata2` (22) and the winning
+/// `input_rodata_weak` (100) into `output_rodata1`, and the `long` sum of
+/// the `.kconfig` `LINUX_KERNEL_VERSION` and `CONFIG_BPF_SYSCALL` and the
+/// address of the weak `__ksym` `bpf_link_fops` into `output_sink1`;
+/// `handler2` stores the same sums, its local function `get_data_res`
+/// summing the `.data` globals, and the `int` sum of the two `.kconfig`
+/// externs and the address of the `__ksym` `__start_BTF` into
+/// `output_sink2`; each returns 0. `prog_tests/linked_vars.c` sets
+/// `input_bss1 = 1000`, `input_bss2 = 2000` and `input_bss_weak = 3000` and
+/// states `ASSERT_OK(err, "skel_load")` on `linked_vars__load`: the kernel
+/// loads the two programs.
+const _: () = {
+    const INPUT_RODATA1: i32 = 11;
+    const INPUT_RODATA2: i32 = 22;
+    const INPUT_RODATA_WEAK: i32 = 100;
+
+    #[inline(never)]
+    fn get_bss_res(
+        input_bss1: &i32,
+        input_bss2: &i32,
+        input_bss_weak: &i32,
+    ) -> i32 {
+        input_bss1
+            .wrapping_add(*input_bss2)
+            .wrapping_add(*input_bss_weak)
+    }
+
+    #[inline(never)]
+    fn get_data_res(
+        input_data1: &i32,
+        input_data2: &i32,
+        input_data_weak: &i32,
+    ) -> i32 {
+        input_data1
+            .wrapping_add(*input_data2)
+            .wrapping_add(*input_data_weak)
+    }
+
+    #[inline(never)]
+    fn handler1(
+        input_bss1: &i32,
+        input_bss2: &i32,
+        input_bss_weak: &i32,
+        input_data1: &i32,
+        input_data2: &i32,
+        input_data_weak: &i32,
+        linux_kernel_version: &i32,
+        config_bpf_syscall: &bool,
+        bpf_link_fops: &u8,
+        output_bss1: &mut i32,
+        output_data1: &mut i32,
+        output_rodata1: &mut i32,
+        output_sink1: &mut i64,
+    ) -> u64 {
+        *output_bss1 = get_bss_res(input_bss1, input_bss2, input_bss_weak);
+        *output_data1 = input_data1
+            .wrapping_add(*input_data2)
+            .wrapping_add(*input_data_weak);
+        *output_rodata1 = INPUT_RODATA1
+            .wrapping_add(INPUT_RODATA2)
+            .wrapping_add(INPUT_RODATA_WEAK);
+        *output_sink1 = i64::from(*linux_kernel_version)
+            .wrapping_add(i64::from(*config_bpf_syscall))
+            .wrapping_add(address(bpf_link_fops).cast_signed());
+        0
+    }
+
+    #[inline(never)]
+    fn handler2(
+        input_bss1: &i32,
+        input_bss2: &i32,
+        input_bss_weak: &i32,
+        input_data1: &i32,
+        input_data2: &i32,
+        input_data_weak: &i32,
+        linux_kernel_version: &i32,
+        config_bpf_syscall: &bool,
+        start_btf: &u8,
+        output_bss2: &mut i32,
+        output_data2: &mut i32,
+        output_rodata2: &mut i32,
+        output_sink2: &mut i32,
+    ) -> u64 {
+        *output_bss2 = input_bss1
+            .wrapping_add(*input_bss2)
+            .wrapping_add(*input_bss_weak);
+        *output_data2 = get_data_res(input_data1, input_data2, input_data_weak);
+        *output_rodata2 = INPUT_RODATA1
+            .wrapping_add(INPUT_RODATA2)
+            .wrapping_add(INPUT_RODATA_WEAK);
+        let sink = i64::from(*linux_kernel_version)
+            .wrapping_add(i64::from(*config_bpf_syscall))
+            .wrapping_add(address(start_btf).cast_signed());
+        *output_sink2 = low32(sink.cast_unsigned()).cast_signed();
+        0
+    }
+
+    holds!(handler1, handler2 => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_static_linked1.c:22`, `handler1`, linked into one object
+/// with `progs/test_static_linked2.c`: the `raw_tp/sys_enter` program
+/// stores `subprog(rovar1) + static_var1 + static_var2` into `var1`, its
+/// `static __noinline` `subprog` answering `x * 2`, the frozen `.rodata`
+/// `rovar1` at 1 and the volatile `.data` statics `static_var1` (`long`, 2)
+/// and `static_var2` (`int`, 3), returning 0. `prog_tests/static_linked.c`
+/// sets `rovar1 = 1` and `rovar2 = 4` and states `ASSERT_OK(err,
+/// "skel_load")` on `test_static_linked__load`: the kernel loads the
+/// program.
+const _: () = {
+    const ROVAR1: i32 = 1;
+
+    #[inline(never)]
+    fn subprog(x: i32) -> i32 {
+        x.wrapping_mul(2)
+    }
+
+    #[inline(never)]
+    fn handler1(static_var1: &i64, static_var2: &i32, var1: &mut i32) -> u64 {
+        let sum = i64::from(subprog(ROVAR1))
+            .wrapping_add(*static_var1)
+            .wrapping_add(i64::from(*static_var2));
+        *var1 = low32(sum.cast_unsigned()).cast_signed();
+        0
+    }
+
+    holds!(handler1 => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_static_linked2.c:22`, `handler2`, linked into one object
+/// with `progs/test_static_linked1.c`: the `raw_tp/sys_enter` program
+/// stores `subprog(rovar2) + static_var1 + static_var2` into `var2`, its
+/// `static __noinline` `subprog` answering `x * 3` of the `int` the `long`
+/// `rovar2` narrows to, the frozen `.rodata` `rovar2` at 4 and the volatile
+/// `.data` statics `static_var1` (`int`, 5) and `static_var2` (`int`, 6),
+/// returning 0. `prog_tests/static_linked.c` states `ASSERT_OK(err,
+/// "skel_load")` on `test_static_linked__load`: the kernel loads the
+/// program.
+const _: () = {
+    const ROVAR2: i64 = 4;
+
+    #[inline(never)]
+    fn subprog(x: i32) -> i32 {
+        x.wrapping_mul(3)
+    }
+
+    #[inline(never)]
+    fn handler2(static_var1: &i32, static_var2: &i32, var2: &mut i32) -> u64 {
+        *var2 = subprog(low32(ROVAR2.cast_unsigned()).cast_signed())
+            .wrapping_add(*static_var1)
+            .wrapping_add(*static_var2);
+        0
+    }
+
+    holds!(handler2 => [LinuxSafe, XDP]);
+};
+
+/// `progs/linked_maps1.c:45` and `:60` and `progs/linked_maps2.c:39` and
+/// `:54`, `handler_enter1`, `handler_exit1`, `handler_enter2` and
+/// `handler_exit2`, linked into one object: each `raw_tp/sys_enter` program
+/// hands its key (1 or 2) and value (1 or 2) to `bpf_map_update_elem` on
+/// the array `map2` and the winning array `map_weak` (`int` keys and
+/// values), and the 8-byte `struct my_key` of its key and `struct
+/// my_value` (1000 or 2000) on the hash `map1`; each `raw_tp/sys_exit`
+/// program looks up the key of the other file in the three maps and stores
+/// each non-null answer (`value_struct->x`, `*val`) into `output_first`,
+/// `output_second` and `output_weak` of its file; each returns 0.
+/// `prog_tests/linked_maps.c` states `ASSERT_OK_PTR(skel, "skel_open")` on
+/// `linked_maps__open_and_load`: the kernel loads the four programs.
+const _: () = {
+    #[inline(always)]
+    fn enter(
+        map1: *const u8,
+        map2: *const u8,
+        map_weak: *const u8,
+        x: i32,
+        v: i64,
+    ) {
+        let key: i32 = x;
+        let val: i32 = x;
+        let key_struct: i64 = i64::from(x);
+        let val_struct: i64 = v;
+        bpf_map_update_elem(
+            map1,
+            ptr::from_ref(&key_struct).cast(),
+            ptr::from_ref(&val_struct).cast(),
+            0,
+        );
+        bpf_map_update_elem(
+            map2,
+            ptr::from_ref(&key).cast(),
+            ptr::from_ref(&val).cast(),
+            0,
+        );
+        bpf_map_update_elem(
+            map_weak,
+            ptr::from_ref(&key).cast(),
+            ptr::from_ref(&val).cast(),
+            0,
+        );
+    }
+
+    #[inline(always)]
+    fn exit(
+        maps: (*const u8, *const u8, *const u8),
+        x: i32,
+        output_first: &mut i32,
+        output_second: &mut i32,
+        output_weak: &mut i32,
+    ) {
+        let (map1, map2, map_weak) = maps;
+        let key: i32 = x;
+        let key_struct: i64 = i64::from(x);
+        let value_struct =
+            bpf_map_lookup_elem(map1, ptr::from_ref(&key_struct).cast());
+        if !value_struct.is_null() {
+            *output_first = low32(load64(value_struct, 0)).cast_signed();
+        }
+        let val = bpf_map_lookup_elem(map2, ptr::from_ref(&key).cast());
+        if !val.is_null() {
+            *output_second = low32(load32(val, 0)).cast_signed();
+        }
+        let val = bpf_map_lookup_elem(map_weak, ptr::from_ref(&key).cast());
+        if !val.is_null() {
+            *output_weak = low32(load32(val, 0)).cast_signed();
+        }
+    }
+
+    #[inline(never)]
+    fn handler_enter1(
+        map1: *const u8,
+        map2: *const u8,
+        map_weak: *const u8,
+    ) -> u64 {
+        enter(map1, map2, map_weak, 1, 1000);
+        0
+    }
+
+    #[inline(never)]
+    fn handler_exit1(
+        map1: *const u8,
+        map2: *const u8,
+        map_weak: *const u8,
+        output_first1: &mut i32,
+        output_second1: &mut i32,
+        output_weak1: &mut i32,
+    ) -> u64 {
+        exit(
+            (map1, map2, map_weak),
+            2,
+            output_first1,
+            output_second1,
+            output_weak1,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn handler_enter2(
+        map1: *const u8,
+        map2: *const u8,
+        map_weak: *const u8,
+    ) -> u64 {
+        enter(map1, map2, map_weak, 2, 2000);
+        0
+    }
+
+    #[inline(never)]
+    fn handler_exit2(
+        map1: *const u8,
+        map2: *const u8,
+        map_weak: *const u8,
+        output_first2: &mut i32,
+        output_second2: &mut i32,
+        output_weak2: &mut i32,
+    ) -> u64 {
+        exit(
+            (map1, map2, map_weak),
+            1,
+            output_first2,
+            output_second2,
+            output_weak2,
+        );
+        0
+    }
+
+    holds!(handler_enter1, handler_exit1, handler_enter2, handler_exit2 => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/lru_bug.c:21` and `:31`, `printk` and `nanosleep`: the value of the
+/// one-entry LRU hash `lru_map` reads as the 8 bytes of `struct map_value`,
+/// the `__kptr_untrusted` field `ptr` 0. The `fentry/bpf_ktime_get_ns`
+/// program hands the zeroed frame value to `bpf_map_update_elem` at the key
+/// 0 where the global `pid` equals the `pid` of `bpf_get_current_task_btf()`;
+/// the `fentry/do_nanosleep` program updates the key 0 with a zeroed value,
+/// looks it up, returns 0 at a null answer, deletes the key, stores the
+/// current task into `v->ptr`, its `pid` into `pid`, calls
+/// `bpf_ktime_get_ns()` and stores `!v->ptr` into `result`; each returns 0.
+/// `prog_tests/lru_bug.c` states `ASSERT_OK_PTR(skel,
+/// "lru_bug__open_and_load")`: the kernel loads the two programs.
+const _: () = {
+    #[inline(never)]
+    fn printk(lru_map: *const u8, pid: &i32) -> u64 {
+        let v = [0_u8; 8];
+        if *pid == bpf_get_current_task_btf().pid {
+            let key: i32 = 0;
+            bpf_map_update_elem(
+                lru_map,
+                ptr::from_ref(&key).cast(),
+                v.as_ptr(),
+                0,
+            );
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn nanosleep(lru_map: *const u8, pid: &mut i32, result: &mut i32) -> u64 {
+        let val = [0_u8; 8];
+        let key: i32 = 0;
+        bpf_map_update_elem(
+            lru_map,
+            ptr::from_ref(&key).cast(),
+            val.as_ptr(),
+            0,
+        );
+        let key: i32 = 0;
+        let v = bpf_map_lookup_elem(lru_map, ptr::from_ref(&key).cast());
+        if v.is_null() {
+            return 0;
+        }
+        let key: i32 = 0;
+        bpf_map_delete_elem(lru_map, ptr::from_ref(&key).cast());
+        let current = bpf_get_current_task_btf();
+        store64(v, 0, address(ptr::from_ref(current)));
+        *pid = current.pid;
+        bpf_ktime_get_ns();
+        *result = i32::from(load_kptr(v, 0).is_null());
+        0
+    }
+
+    holds!(printk, nanosleep => [LinuxSafe, XDP]);
+};
+
+/// `progs/set_global_vars.c:80`, `test_set_globals`: the `socket` program
+/// reads the frozen `.rodata` globals `var_s64`, `var_u64`, `var_s32`,
+/// `var_u32`, `var_s16`, `var_u16`, `var_s8`, `var_u8`, `var_ea`, `var_eb`,
+/// `var_ec`, `var_b`, `struct1[2].struct2[1][2].u.var_u8[2]`,
+/// `union1.var_u16`, `arr[3]`, `arr[EA2]`, `enum_arr[EC2]`,
+/// `three_d[31][7][EA2]`, `struct1[2].struct2[1][2].u.mat[5][3]` and
+/// `struct11[7][5].struct2[0][1].u.mat[3][0]` in that order into the
+/// volatile frame `__s8 a`, each narrowed to its low 8 bits, and returns
+/// `a`. `prog_tests/test_veristat.c` loads the object through `veristat -G
+/// ... -vl2` and states the log of the load (`__CHECK_STR("=0xf000000000000001
+/// ", ...)` to `__CHECK_STR("=175 ", ...)`): `test_set_global_vars_succeeds`
+/// sets `var_s64 = 0xf000000000000001`, `var_u64 = 0xfedcba9876543210`,
+/// `var_s32 = -0x80000000`, `var_u32 = 0x76543210`, `var_s16 = -32768`,
+/// `var_u16 = 60652`, `var_s8 = -128`, `var_u8 = 255`, `var_ea = EA2` (11),
+/// `var_eb = EB2` (12), `var_ec = EC2` (13), `var_b = 1`, the `var_u8[2]`
+/// at 170, both bytes of `union1` at `0xaa`, `arr[3]` at 171, `arr[EA2]` at
+/// 172, `enum_arr[EC2]` at `EA3` (10), `three_d[31][7][EA2]` at 173 and the
+/// two `mat` entries at 174 and 175; `test_set_global_vars_from_file_succeeds`
+/// sets `var_s16 = -32768` and `var_u16 = 60652` from a file and keeps the
+/// initial values of the others (`-1` for the signed scalars and `union1`,
+/// 0 for the rest). The kernel loads the program under both settings.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro test_set_globals(
+        $(
+            $line:literal,
+            $name:ident,
+            $var_s64:expr,
+            $var_u64:expr,
+            $var_s32:expr,
+            $var_u32:expr,
+            $var_s16:expr,
+            $var_u16:expr,
+            $var_s8:expr,
+            $var_u8:expr,
+            $var_ea:expr,
+            $var_eb:expr,
+            $var_ec:expr,
+            $var_b:expr,
+            $struct1_var_u8:expr,
+            $union1:expr,
+            $arr_3:expr,
+            $arr_ea2:expr,
+            $enum_arr_ec2:expr,
+            $three_d:expr,
+            $struct1_mat:expr,
+            $struct11_mat:expr;
+        )+
+    ) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                const VAR_S64: i64 = $var_s64;
+                const VAR_U64: u64 = $var_u64;
+                const VAR_S32: i32 = $var_s32;
+                const VAR_U32: u32 = $var_u32;
+                const VAR_S16: i16 = $var_s16;
+                const VAR_U16: u16 = $var_u16;
+                const VAR_S8: i8 = $var_s8;
+                const VAR_U8: u8 = $var_u8;
+                const VAR_EA: u32 = $var_ea;
+                const VAR_EB: u64 = $var_eb;
+                const VAR_EC: i64 = $var_ec;
+                const VAR_B: bool = $var_b;
+                const STRUCT1_VAR_U8: u8 = $struct1_var_u8;
+                const UNION1: u16 = $union1;
+                const ARR_3: i32 = $arr_3;
+                const ARR_EA2: i32 = $arr_ea2;
+                const ENUM_ARR_EC2: u32 = $enum_arr_ec2;
+                const THREE_D: i32 = $three_d;
+                const STRUCT1_MAT: i32 = $struct1_mat;
+                const STRUCT11_MAT: i32 = $struct11_mat;
+                let _a = low8(VAR_S64.cast_unsigned()).cast_signed();
+                let _a = low8(VAR_U64).cast_signed();
+                let _a = low8(u64::from(VAR_S32.cast_unsigned())).cast_signed();
+                let _a = low8(u64::from(VAR_U32)).cast_signed();
+                let _a = low8(u64::from(VAR_S16.cast_unsigned())).cast_signed();
+                let _a = low8(u64::from(VAR_U16)).cast_signed();
+                let _a = VAR_S8;
+                let _a = VAR_U8.cast_signed();
+                let _a = low8(u64::from(VAR_EA)).cast_signed();
+                let _a = low8(VAR_EB).cast_signed();
+                let _a = low8(VAR_EC.cast_unsigned()).cast_signed();
+                let _a = i8::from(VAR_B);
+                let _a = STRUCT1_VAR_U8.cast_signed();
+                let _a = low8(u64::from(UNION1)).cast_signed();
+                let _a = low8(u64::from(ARR_3.cast_unsigned())).cast_signed();
+                let _a = low8(u64::from(ARR_EA2.cast_unsigned())).cast_signed();
+                let _a = low8(u64::from(ENUM_ARR_EC2)).cast_signed();
+                let _a = low8(u64::from(THREE_D.cast_unsigned())).cast_signed();
+                let _a =
+                    low8(u64::from(STRUCT1_MAT.cast_unsigned())).cast_signed();
+                let a =
+                    low8(u64::from(STRUCT11_MAT.cast_unsigned())).cast_signed();
+                i64::from(a).cast_unsigned()
+            }
+        )+
+    }
+
+    test_set_globals! {
+        56, test_set_global_vars_succeeds,
+            0xf000000000000001_u64.cast_signed(), 0xfedcba9876543210,
+            -0x80000000, 0x76543210, -32768, 60652, -128, 255, 11, 12, 13,
+            true, 170, 0xaaaa, 171, 172, 10, 173, 174, 175;
+        111, test_set_global_vars_from_file_succeeds,
+            -1, 0, -1, 0, -32768, 60652, -1, 0, 0, 0, 0, false, 0,
+            0xffff, 0, 0, 0, 0, 0, 0;
+    }
+
+    holds!(
+        test_set_global_vars_succeeds,
+        test_set_global_vars_from_file_succeeds,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/bloom_filter_map.c:56` and `:75`, `inner_map` and `check_bloom`:
+/// each `fentry` program of `sys_getpgid` writes a map into the 8-byte frame
+/// `struct callback_ctx` (`map` 0) and hands `check_elem` to
+/// `bpf_for_each_map_elem` over the 1000-entry array `map_random_data`
+/// (`__u32` values): `inner_map` writes the inner bloom filter map that the
+/// lookup of the key 0 of the array of maps `outer_map` answers, setting
+/// bit 2 of the global `error` and returning 0 at a null answer, and
+/// `check_bloom` writes `&map_bloom`; the callback hands `data->map` and the
+/// value pointer to `bpf_map_peek_elem`, setting bit 1 of `error` and
+/// returning 1 at a nonzero answer, 0 otherwise; each program returns 0.
+/// `prog_tests/bloom_filter_map.c` states `ASSERT_OK_PTR(skel,
+/// "bloom_filter_map__open_and_load")`: the kernel loads the two programs.
+const _: () = {
+    static mut ERROR: i32 = 0;
+
+    #[inline(never)]
+    extern "C" fn check_elem(
+        _map: *const u8,
+        _key: *const u8,
+        val: *mut u8,
+        data: *mut u8,
+    ) -> i64 {
+        let map: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(data, 0)));
+        let err = bpf_map_peek_elem(map, val);
+        if err != 0 {
+            let error = &raw mut ERROR;
+            // SAFETY: `error` names the global `error` of the program.
+            unsafe { *error |= 1 };
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn inner_map(outer_map: *const u8, map_random_data: *const u8) -> u64 {
+        let mut data = MaybeUninit::<[u8; 8]>::uninit();
+        let data = data.as_mut_ptr().cast::<u8>();
+        let key: i32 = 0;
+        let inner_map =
+            bpf_map_lookup_elem(outer_map, ptr::from_ref(&key).cast());
+        if inner_map.is_null() {
+            let error = &raw mut ERROR;
+            // SAFETY: `error` names the global `error` of the program.
+            unsafe { *error |= 2 };
+            return 0;
+        }
+        store64(data, 0, address(inner_map));
+        bpf_for_each_map_elem(map_random_data, check_elem, data, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn check_bloom(map_bloom: *const u8, map_random_data: *const u8) -> u64 {
+        let mut data = MaybeUninit::<[u8; 8]>::uninit();
+        let data = data.as_mut_ptr().cast::<u8>();
+        store64(data, 0, address(map_bloom));
+        bpf_for_each_map_elem(map_random_data, check_elem, data, 0);
+        0
+    }
+
+    holds!(inner_map, check_bloom => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_queue_stack_map.h:28`, `_test` of `progs/test_queue_map.c`
+/// (`MAP_TYPE` `BPF_MAP_TYPE_QUEUE`): the `tc` program returns
+/// `TC_ACT_SHOT` (2) where the 14 bytes of the Ethernet header or the 20
+/// bytes of the IPv4 header past them end past `data_end`, pops `map_in`
+/// (`__u32` values) into the frame `value`, returning `TC_ACT_SHOT` at a
+/// nonzero answer, stores `value` into `iph->daddr` (30), pushes
+/// `&iph->saddr` (26), a packet pointer, into `map_out`, returning
+/// `TC_ACT_SHOT` at a nonzero answer, and returns `TC_ACT_OK` (0).
+/// `prog_tests/queue_stack_map.c` states `CHECK_FAIL(err)` on
+/// `bpf_prog_test_load` of `test_queue_map.bpf.o`: the kernel loads the
+/// program.
+const _: () = {
+    #[inline(never)]
+    fn _test(map_in: *const u8, map_out: *const u8, packet: &mut [u8]) -> u64 {
+        let range = packet.as_mut_ptr_range();
+        let data = range.start;
+        let data_end = range.end;
+        if data.wrapping_add(14) > data_end {
+            return 2;
+        }
+        let iph = data.wrapping_add(14);
+        if iph.wrapping_add(20) > data_end {
+            return 2;
+        }
+        let mut value: u32 = 0;
+        let err = bpf_map_pop_elem(map_in, ptr::from_mut(&mut value).cast());
+        if err != 0 {
+            return 2;
+        }
+        store32(iph, 16, u64::from(value));
+        let err = bpf_map_push_elem(map_out, iph.wrapping_add(12), 0);
+        if err != 0 {
+            return 2;
+        }
+        0
+    }
+
+    holds!(_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_queue_stack_map.h:28`, `_test` of `progs/test_stack_map.c`
+/// (`MAP_TYPE` `BPF_MAP_TYPE_STACK`): the program of the block above on two
+/// stack maps. `prog_tests/queue_stack_map.c` states `CHECK_FAIL(err)` on
+/// `bpf_prog_test_load` of `test_stack_map.bpf.o`: the kernel loads the
+/// program.
+const _: () = {
+    #[inline(never)]
+    fn _test(map_in: *const u8, map_out: *const u8, packet: &mut [u8]) -> u64 {
+        let range = packet.as_mut_ptr_range();
+        let data = range.start;
+        let data_end = range.end;
+        if data.wrapping_add(14) > data_end {
+            return 2;
+        }
+        let iph = data.wrapping_add(14);
+        if iph.wrapping_add(20) > data_end {
+            return 2;
+        }
+        let mut value: u32 = 0;
+        let err = bpf_map_pop_elem(map_in, ptr::from_mut(&mut value).cast());
+        if err != 0 {
+            return 2;
+        }
+        store32(iph, 16, u64::from(value));
+        let err = bpf_map_push_elem(map_out, iph.wrapping_add(12), 0);
+        if err != 0 {
+            return 2;
+        }
+        0
+    }
+
+    holds!(_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_map_ops.c:38` to `:122`, `map_update`, `map_delete`,
+/// `map_push`, `map_pop`, `map_peek`, `map_for_each_pass` and
+/// `map_for_each_fail`: each tracepoint program returns 0 where the frozen
+/// `pid` differs from the upper half of `bpf_get_current_pid_tgid()`, and
+/// stores into the global `long err` the answer of
+/// `bpf_map_update_elem(&hash_map, &key, &val, BPF_NOEXIST)` (2), of
+/// `bpf_map_delete_elem(&hash_map, &key)`, of
+/// `bpf_map_push_elem(&stack_map, &val, 0)`, of
+/// `bpf_map_pop_elem(&stack_map, &val)` and `bpf_map_peek_elem(&stack_map,
+/// &val)` into an unwritten frame `int`, and, past
+/// `bpf_map_update_elem(&array_map, &key, &val, flags)`, of
+/// `bpf_for_each_map_elem(&array_map, callback, &callback_ctx, flags)` with
+/// `flags` 0 or `BPF_NOEXIST`, the frame keys and values `const int` 0 and
+/// 1; `callback` returns 0 and leaves its fifth parameter `flags`, the `r5`
+/// the kernel leaves unwritten, unread. `prog_tests/map_ops.c` states
+/// `ASSERT_OK(err, "test_map_ops__load")`: the kernel loads the seven
+/// programs.
+const _: () = {
+    #[inline(never)]
+    extern "C" fn callback(
+        _map: *const u8,
+        _key: *const u8,
+        _val: *mut u8,
+        _ctx: *mut u8,
+    ) -> i64 {
+        0
+    }
+
+    #[inline(never)]
+    fn map_update(
+        hash_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let key: i32 = 0;
+        let val: i32 = 1;
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *err = bpf_map_update_elem(
+            hash_map,
+            ptr::from_ref(&key).cast(),
+            ptr::from_ref(&val).cast(),
+            1,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn map_delete(
+        hash_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let key: i32 = 0;
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *err = bpf_map_delete_elem(hash_map, ptr::from_ref(&key).cast());
+        0
+    }
+
+    #[inline(never)]
+    fn map_push(
+        stack_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let val: i32 = 1;
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *err = bpf_map_push_elem(stack_map, ptr::from_ref(&val).cast(), 0);
+        0
+    }
+
+    #[inline(never)]
+    fn map_pop(
+        stack_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let mut val = MaybeUninit::<i32>::uninit();
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *err = bpf_map_pop_elem(stack_map, val.as_mut_ptr().cast());
+        0
+    }
+
+    #[inline(never)]
+    fn map_peek(
+        stack_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let mut val = MaybeUninit::<i32>::uninit();
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return 0;
+        }
+        *err = bpf_map_peek_elem(stack_map, val.as_mut_ptr().cast());
+        0
+    }
+
+    #[inline(always)]
+    fn for_each(
+        array_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+        flags: u64,
+    ) {
+        let key: i32 = 0;
+        let val: i32 = 1;
+        let mut callback_ctx = MaybeUninit::<i32>::uninit();
+        if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
+            return;
+        }
+        bpf_map_update_elem(
+            array_map,
+            ptr::from_ref(&key).cast(),
+            ptr::from_ref(&val).cast(),
+            flags,
+        );
+        *err = bpf_for_each_map_elem(
+            array_map,
+            callback,
+            callback_ctx.as_mut_ptr().cast(),
+            flags,
+        );
+    }
+
+    #[inline(never)]
+    fn map_for_each_pass(
+        array_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        for_each(array_map, pid, err, pid_tgid, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn map_for_each_fail(
+        array_map: *const u8,
+        pid: &i32,
+        err: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        for_each(array_map, pid, err, pid_tgid, 1);
+        0
+    }
+
+    holds!(
+        map_update,
+        map_delete,
+        map_push,
+        map_pop,
+        map_peek,
+        map_for_each_pass,
+        map_for_each_fail,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_pe_preserve_elems.c:23` and `:31`, `read_array_1` and
+/// `read_array_2`: each `raw_tp` program returns the answer of
+/// `bpf_perf_event_read_value` on the index 0 of its perf event array
+/// (`array_1`, `array_2` with `BPF_F_PRESERVE_ELEMS`) into the 24-byte frame
+/// `struct bpf_perf_event_value` it leaves unwritten, of `sizeof(val)` (24)
+/// bytes. `prog_tests/pe_preserve_elems.c` states `CHECK(!skel,
+/// "skel_open", "failed to open skeleton\n")` on
+/// `test_pe_preserve_elems__open_and_load`: the kernel loads the two
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn read_array_1(array_1: *const u8) -> u64 {
+        let mut val = MaybeUninit::<[u8; 24]>::uninit();
+        bpf_perf_event_read_value(array_1, 0, val.as_mut_ptr().cast(), 24)
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn read_array_2(array_2: *const u8) -> u64 {
+        let mut val = MaybeUninit::<[u8; 24]>::uninit();
+        bpf_perf_event_read_value(array_2, 0, val.as_mut_ptr().cast(), 24)
+            .cast_unsigned()
+    }
+
+    holds!(read_array_1, read_array_2 => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_btf_newkv.c:41`, `_dummy_tracepoint`, with the `noinline`
+/// global functions `test_long_fname_1` and `test_long_fname_2`: the
+/// program returns `test_long_fname_1()`, which returns
+/// `test_long_fname_2()`, which looks up the key 0 of the array `btf_map`
+/// (`struct ipv_counts`: `v4` 0, `v6` 4, the BTF of the key and the value
+/// in the map definition), returns 0 at a null answer and adds 1 to
+/// `counts->v6`, returning 0. `prog_tests/btf.c` sets the type
+/// `BPF_PROG_TYPE_TRACEPOINT` and states `CHECK(err < 0,
+/// "bpf_object__load: %d", err)`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn test_long_fname_2(btf_map: *const u8) -> i32 {
+        let key: i32 = 0;
+        let counts = bpf_map_lookup_elem(btf_map, ptr::from_ref(&key).cast());
+        if counts.is_null() {
+            return 0;
+        }
+        store32(counts, 4, load32(counts, 4).wrapping_add(1));
+        0
+    }
+
+    #[inline(never)]
+    fn test_long_fname_1(btf_map: *const u8) -> i32 {
+        test_long_fname_2(btf_map)
+    }
+
+    #[inline(never)]
+    fn _dummy_tracepoint(btf_map: *const u8) -> u64 {
+        i64::from(test_long_fname_1(btf_map)).cast_unsigned()
+    }
+
+    holds!(_dummy_tracepoint => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_btf_nokv.c:40`, `_dummy_tracepoint`, with the global
+/// functions `test_long_fname_1` and `test_long_fname_2`: the program of
+/// the block above on a `btf_map` whose definition names `key_size` and
+/// `value_size` alone. `prog_tests/btf.c` states `CHECK(err < 0,
+/// "bpf_object__load: %d", err)` with `btf_kv_notfound`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    fn test_long_fname_2(btf_map: *const u8) -> i32 {
+        let key: i32 = 0;
+        let counts = bpf_map_lookup_elem(btf_map, ptr::from_ref(&key).cast());
+        if counts.is_null() {
+            return 0;
+        }
+        store32(counts, 4, load32(counts, 4).wrapping_add(1));
+        0
+    }
+
+    #[inline(never)]
+    fn test_long_fname_1(btf_map: *const u8) -> i32 {
+        test_long_fname_2(btf_map)
+    }
+
+    #[inline(never)]
+    fn _dummy_tracepoint(btf_map: *const u8) -> u64 {
+        i64::from(test_long_fname_1(btf_map)).cast_unsigned()
+    }
+
+    holds!(_dummy_tracepoint => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_obj_id.c:17`, `test_obj_id`: the `raw_tp/sys_enter` program
+/// looks up the key 0 of the one-entry array `test_map_id` (`__u64` values),
+/// keeps the answer (`__sink`) and returns 0. `prog_tests/bpf_obj_id.c`
+/// states `ASSERT_OK(err, "bpf_prog_test_load")` on each load of
+/// `test_obj_id.bpf.o`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn test_obj_id(test_map_id: *const u8) -> u64 {
+        let key: u32 = 0;
+        let _value =
+            bpf_map_lookup_elem(test_map_id, ptr::from_ref(&key).cast());
+        0
+    }
+
+    holds!(test_obj_id => [LinuxSafe, XDP]);
+};
+
+/// `progs/rhash.c:10` to `:360`, the `BPF_MAP_TYPE_RHASH` maps `rhmap` (128
+/// entries of `struct elem`, 132 bytes: `arr` at 0, `val` at 128) and
+/// `special_fields` (1 entry of `struct special_elem`, 16 bytes: the task
+/// kptr `task` at 0, `val` at 8), with `int` keys and the `.bss` global
+/// `err`. `test_rhash_lookup_update` (key 5) checks the key absent, writes
+/// it with `BPF_NOEXIST` and `val` 3 and reads it back;
+/// `test_rhash_update_delete` (key 6) writes and deletes it and checks it
+/// absent; `test_rhash_update_elements` writes the keys 0 to 127 with `val`
+/// equal to the key and reads each back, then deletes each and checks it
+/// absent; `test_rhash_update_exist` (key 10) checks `BPF_EXIST` answering
+/// `-ENOENT` (2), writes `val` 100, rewrites `val` 200 with `BPF_EXIST` and
+/// reads both back; `test_rhash_update_any` (key 11) writes 111 and 222
+/// with `BPF_ANY`; `test_rhash_noexist_duplicate` (key 12) checks a second
+/// `BPF_NOEXIST` answering `-EEXIST` (17); `test_rhash_delete_nonexistent`
+/// checks the delete of the key 99999 answering `-ENOENT`. Each returns
+/// the step that fails and stores it into `err`. `test_rhash_kptr_update`
+/// and `test_rhash_kptr_delete` write the key 0 of `special_fields`,
+/// exchange an acquired current task into the `task` kptr of its value,
+/// and then rewrite the value with `BPF_EXIST` and `val` 2, or delete the
+/// key, before exchanging the kptr out and releasing it.
+/// `prog_tests/rhash.c` states `ASSERT_OK(err, "skel_load")` on
+/// `rhash__load` for each program it runs: the kernel loads the nine
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn set(err: &mut i32, answer: i64) {
+        *err = low32(answer.cast_unsigned()).cast_signed();
+    }
+
+    #[inline(never)]
+    fn test_rhash_lookup_update(rhmap: *const u8, err: &mut i32) -> u64 {
+        let key: i32 = 5;
+        let mut empty = [0_u32; 33];
+        empty[32] = 3;
+        *err = 1;
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if !e.is_null() {
+            return 1;
+        }
+        set(
+            err,
+            bpf_map_update_elem(
+                rhmap,
+                (&raw const key).cast(),
+                empty.as_ptr().cast(),
+                1,
+            ),
+        );
+        if *err != 0 {
+            return 1;
+        }
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if e.is_null() || low32(load32(e, 128)) != empty[32] {
+            *err = 2;
+            return 2;
+        }
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_update_delete(rhmap: *const u8, err: &mut i32) -> u64 {
+        let key: i32 = 6;
+        let mut empty = [0_u32; 33];
+        empty[32] = 4;
+        *err = 1;
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if !e.is_null() {
+            return 1;
+        }
+        set(
+            err,
+            bpf_map_update_elem(
+                rhmap,
+                (&raw const key).cast(),
+                empty.as_ptr().cast(),
+                1,
+            ),
+        );
+        if *err != 0 {
+            return 2;
+        }
+        set(err, bpf_map_delete_elem(rhmap, (&raw const key).cast()));
+        if *err != 0 {
+            return 3;
+        }
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if !e.is_null() {
+            *err = 4;
+            return 4;
+        }
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_update_elements(rhmap: *const u8, err: &mut i32) -> u64 {
+        let mut key: i32;
+        let mut empty = [0_u32; 33];
+        empty[32] = 4;
+        *err = 1;
+        let mut i: i32 = 0;
+        while i < 128 {
+            key = i;
+            let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+            if !e.is_null() {
+                return 1;
+            }
+            empty[32] = key.cast_unsigned();
+            set(
+                err,
+                bpf_map_update_elem(
+                    rhmap,
+                    (&raw const key).cast(),
+                    empty.as_ptr().cast(),
+                    1,
+                ),
+            );
+            if *err != 0 {
+                return 2;
+            }
+            let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+            if e.is_null() || low32(load32(e, 128)).cast_signed() != key {
+                *err = 4;
+                return 4;
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < 128 {
+            key = i;
+            set(err, bpf_map_delete_elem(rhmap, (&raw const key).cast()));
+            if *err != 0 {
+                return 3;
+            }
+            let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+            if !e.is_null() {
+                *err = 5;
+                return 5;
+            }
+            i += 1;
+        }
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_update_exist(rhmap: *const u8, err: &mut i32) -> u64 {
+        let key: i32 = 10;
+        let mut val1 = [0_u32; 33];
+        let mut val2 = [0_u32; 33];
+        val1[32] = 100;
+        val2[32] = 200;
+        *err = 1;
+        let ret = bpf_map_update_elem(
+            rhmap,
+            (&raw const key).cast(),
+            val1.as_ptr().cast(),
+            2,
+        );
+        if ret != -2 {
+            return 1;
+        }
+        let ret = bpf_map_update_elem(
+            rhmap,
+            (&raw const key).cast(),
+            val1.as_ptr().cast(),
+            1,
+        );
+        if ret != 0 {
+            return 2;
+        }
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if e.is_null() || load32(e, 128) != 100 {
+            return 3;
+        }
+        let ret = bpf_map_update_elem(
+            rhmap,
+            (&raw const key).cast(),
+            val2.as_ptr().cast(),
+            2,
+        );
+        if ret != 0 {
+            return 4;
+        }
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if e.is_null() || load32(e, 128) != 200 {
+            return 5;
+        }
+        bpf_map_delete_elem(rhmap, (&raw const key).cast());
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_update_any(rhmap: *const u8, err: &mut i32) -> u64 {
+        let key: i32 = 11;
+        let mut val1 = [0_u32; 33];
+        let mut val2 = [0_u32; 33];
+        val1[32] = 111;
+        val2[32] = 222;
+        *err = 1;
+        let ret = bpf_map_update_elem(
+            rhmap,
+            (&raw const key).cast(),
+            val1.as_ptr().cast(),
+            0,
+        );
+        if ret != 0 {
+            return 1;
+        }
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if e.is_null() || load32(e, 128) != 111 {
+            return 2;
+        }
+        let ret = bpf_map_update_elem(
+            rhmap,
+            (&raw const key).cast(),
+            val2.as_ptr().cast(),
+            0,
+        );
+        if ret != 0 {
+            return 3;
+        }
+        let e = bpf_map_lookup_elem(rhmap, (&raw const key).cast());
+        if e.is_null() || load32(e, 128) != 222 {
+            return 4;
+        }
+        bpf_map_delete_elem(rhmap, (&raw const key).cast());
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_noexist_duplicate(rhmap: *const u8, err: &mut i32) -> u64 {
+        let key: i32 = 12;
+        let mut val = [0_u32; 33];
+        val[32] = 600;
+        *err = 1;
+        let ret = bpf_map_update_elem(
+            rhmap,
+            (&raw const key).cast(),
+            val.as_ptr().cast(),
+            1,
+        );
+        if ret != 0 {
+            return 1;
+        }
+        let ret = bpf_map_update_elem(
+            rhmap,
+            (&raw const key).cast(),
+            val.as_ptr().cast(),
+            1,
+        );
+        if ret != -17 {
+            return 2;
+        }
+        bpf_map_delete_elem(rhmap, (&raw const key).cast());
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_delete_nonexistent(rhmap: *const u8, err: &mut i32) -> u64 {
+        let key: i32 = 99999;
+        *err = 1;
+        let ret = bpf_map_delete_elem(rhmap, (&raw const key).cast());
+        if ret != -2 {
+            return 1;
+        }
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_kptr_update(special_fields: *const u8, err: &mut i32) -> u64 {
+        let mut val1 = [0_u64; 2];
+        let mut val2 = [0_u64; 2];
+        val1[1] = 1;
+        val2[1] = 2;
+        let key: i32 = 0;
+        *err = 1;
+        if bpf_map_update_elem(
+            special_fields,
+            (&raw const key).cast(),
+            val1.as_ptr().cast(),
+            1,
+        ) != 0
+        {
+            return 1;
+        }
+        *err = 2;
+        let elem = bpf_map_lookup_elem(special_fields, (&raw const key).cast());
+        if elem.is_null() {
+            return 2;
+        }
+        *err = 3;
+        let task = bpf_task_acquire(bpf_get_current_task_btf());
+        if task.is_null() {
+            return 3;
+        }
+        *err = 4;
+        let old = bpf_kptr_xchg(elem, task.cast());
+        if !old.is_null() {
+            bpf_task_release(old.cast());
+            return 4;
+        }
+        *err = 5;
+        if bpf_map_update_elem(
+            special_fields,
+            (&raw const key).cast(),
+            val2.as_ptr().cast(),
+            2,
+        ) != 0
+        {
+            return 5;
+        }
+        *err = 6;
+        let elem = bpf_map_lookup_elem(special_fields, (&raw const key).cast());
+        if elem.is_null() || load32(elem, 8) != 2 {
+            return 6;
+        }
+        *err = 7;
+        let old = bpf_kptr_xchg(elem, ptr::null_mut());
+        if old.is_null() {
+            return 7;
+        }
+        bpf_task_release(old.cast());
+        *err = 8;
+        if bpf_map_delete_elem(special_fields, (&raw const key).cast()) != 0 {
+            return 8;
+        }
+        *err = 0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_rhash_kptr_delete(special_fields: *const u8, err: &mut i32) -> u64 {
+        let val = [0_u64; 2];
+        let key: i32 = 0;
+        *err = 1;
+        if bpf_map_update_elem(
+            special_fields,
+            (&raw const key).cast(),
+            val.as_ptr().cast(),
+            1,
+        ) != 0
+        {
+            return 1;
+        }
+        *err = 2;
+        let elem = bpf_map_lookup_elem(special_fields, (&raw const key).cast());
+        if elem.is_null() {
+            return 2;
+        }
+        *err = 3;
+        let task = bpf_task_acquire(bpf_get_current_task_btf());
+        if task.is_null() {
+            return 3;
+        }
+        *err = 4;
+        let old = bpf_kptr_xchg(elem, task.cast());
+        if !old.is_null() {
+            bpf_task_release(old.cast());
+            return 4;
+        }
+        *err = 5;
+        if bpf_map_delete_elem(special_fields, (&raw const key).cast()) != 0 {
+            return 5;
+        }
+        *err = 6;
+        let old = bpf_kptr_xchg(elem, ptr::null_mut());
+        if old.is_null() {
+            return 6;
+        }
+        bpf_task_release(old.cast());
+        *err = 0;
+        0
+    }
+
+    holds!(
+        test_rhash_lookup_update,
+        test_rhash_update_delete,
+        test_rhash_update_elements,
+        test_rhash_update_exist,
+        test_rhash_update_any,
+        test_rhash_noexist_duplicate,
+        test_rhash_delete_nonexistent,
+        test_rhash_kptr_update,
+        test_rhash_kptr_delete,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/metadata_unused.c:7` to `:15` and `progs/metadata_used.c:7` to
+/// `:15`, the `cgroup_skb/egress` program `prog` of each object beside the
+/// `.rodata` globals `bpf_metadata_a` (`"foo"`, `"bar"`) and
+/// `bpf_metadata_b` (1, 2): the first returns 0, the second returns
+/// `bpf_metadata_b ? 1 : 0`, the frozen value 2 giving 1.
+/// `prog_tests/metadata.c` states `CHECK(!obj, "skel-load", ...)` on
+/// `metadata_unused__open_and_load` and `metadata_used__open_and_load`: the
+/// kernel loads both programs, each exit inside `[0, 3]`.
+const _: () = {
+    #[inline(never)]
+    fn prog(_ctx: *const u8) -> u64 {
+        bounded(0, 0, 3)
+    }
+
+    holds!(prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/metadata_used.c`, the program of the block above with
+/// `bpf_metadata_b` frozen at 2.
+const _: () = {
+    const BPF_METADATA_B: i32 = 2;
+
+    #[inline(never)]
+    fn prog(_ctx: *const u8) -> u64 {
+        bounded(u64::from(BPF_METADATA_B != 0), 0, 3)
+    }
+
+    holds!(prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/bpf_hashmap_lookup.c:9` to `:63`, the hash map `hash_map_bench`
+/// at the default settings of `benchs/bench_bpf_hashmap_lookup.c` (4-byte
+/// keys, 8-byte values, 1000 entries) and the `.bss` globals `nr_entries`,
+/// `nr_loops`, `key` (`u32[NR_CPUS]`, 256), `percpu_times_index` (`u64[256]`)
+/// and `percpu_times` (`u64[256][NR_SLOTS]`, 32 slots): `benchmark`
+/// (`fentry/` `sys_getpgid`) takes the slot `percpu_times_index[cpu &
+/// CPU_MASK] % NR_SLOTS`, runs `bpf_loop(nr_loops, loop_lookup_callback)`,
+/// whose callback runs `bpf_loop(nr_entries, lookup_callback)`, which
+/// writes `index + 1` into `key[0]` (`patch_key`) and looks the key up,
+/// returning 1 at a null answer; it stores the time into the slot and
+/// counts the slot index up. `benchs/bench_bpf_hashmap_lookup.c` states
+/// `fprintf(stderr, "failed to load map: %s", ...)` and `exit(1)` past a
+/// failing `bpf_hashmap_lookup__load`: the kernel loads the program.
+const _: () = {
+    static HASH_MAP_BENCH: u8 = 0;
+    static mut NR_ENTRIES: u64 = 0;
+    static mut KEY: [u32; 256] = [0; 256];
+
+    #[inline(always)]
+    fn patch_key(i: u32) {
+        // SAFETY: the callbacks alone write the key array.
+        unsafe { (&raw mut KEY).cast::<u32>().write(i.wrapping_add(1)) };
+    }
+
+    #[inline(never)]
+    extern "C" fn lookup_callback(index: u64, _unused: *mut u8) -> i64 {
+        patch_key(low32(index));
+        let found = bpf_map_lookup_elem(
+            &raw const HASH_MAP_BENCH,
+            (&raw const KEY).cast(),
+        );
+        i64::from(found.is_null())
+    }
+
+    #[inline(never)]
+    extern "C" fn loop_lookup_callback(_index: u64, _unused: *mut u8) -> i64 {
+        // SAFETY: the loader alone writes `nr_entries`, before the load.
+        let nr_entries = unsafe { *(&raw const NR_ENTRIES) };
+        i64::from(
+            bpf_loop(low32(nr_entries), lookup_callback, ptr::null_mut(), 0)
+                == 0,
+        )
+    }
+
+    #[inline(never)]
+    fn benchmark(
+        nr_loops: &u64,
+        percpu_times_index: &mut [u64; 256],
+        percpu_times: &mut [[u64; 32]; 256],
+        start_time: u64,
+        end_time: u64,
+    ) -> u64 {
+        let cpu = bpf_get_smp_processor_id();
+        let slot = offset(u64::from(cpu & 255));
+        let times_index = low32(mod64(percpu_times_index[slot], 32));
+        bpf_loop(low32(*nr_loops), loop_lookup_callback, ptr::null_mut(), 0);
+        percpu_times[slot][offset(u64::from(times_index))] =
+            end_time.wrapping_sub(start_time);
+        percpu_times_index[slot] = percpu_times_index[slot].wrapping_add(1);
+        0
+    }
+
+    holds!(benchmark => [LinuxSafe, XDP]);
+};
+
+/// `progs/bpf_hashmap_full_update_bench.c:9` to `:40`, the hash map
+/// `hash_map_bench` (`MAX_ENTRIES` 1000, `u32` keys, `u64` values):
+/// `benchmark` (`fentry/` `sys_getpgid`) takes the key `cpu + MAX_ENTRIES`
+/// of its frame, runs `bpf_loop(nr_loops, loop_update_callback, &key)`,
+/// whose callback writes the value 1 at the key with `BPF_ANY`, and stores
+/// the time into `percpu_time[cpu & 255]`.
+/// `benchs/bench_bpf_hashmap_full_update.c` states `fprintf(stderr, "failed
+/// to load skeleton\n")` and `exit(1)` past a failing
+/// `bpf_hashmap_full_update_bench__load`: the kernel loads the program.
+const _: () = {
+    static HASH_MAP_BENCH: u8 = 0;
+
+    #[inline(never)]
+    extern "C" fn loop_update_callback(_index: u64, key: *mut u8) -> i64 {
+        let init_val: u64 = 1;
+        bpf_map_update_elem(
+            &raw const HASH_MAP_BENCH,
+            key,
+            (&raw const init_val).cast(),
+            0,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn benchmark(
+        nr_loops: &u64,
+        percpu_time: &mut [u64; 256],
+        start_time: u64,
+        end_time: u64,
+    ) -> u64 {
+        let cpu = bpf_get_smp_processor_id();
+        let mut key = cpu.wrapping_add(1000);
+        bpf_loop(
+            low32(*nr_loops),
+            loop_update_callback,
+            (&raw mut key).cast(),
+            0,
+        );
+        percpu_time[offset(u64::from(cpu & 255))] =
+            end_time.wrapping_sub(start_time);
+        0
+    }
+
+    holds!(benchmark => [LinuxSafe, XDP]);
+};
+
+/// `progs/bloom_filter_bench.c:11` to `:154` at the default settings of
+/// `benchs/bench_bloom_filter_map.c` (1000 entries, 8-byte values, the
+/// value as the key of `hashmap`, 3 hash functions): `array_map`,
+/// `bloom_map` and `hashmap`, the `.bss` globals `rand_vals` (2500000
+/// bytes), `percpu_stats` (256 entries of 256 bytes, `stats[3]` at 0),
+/// `value_size` and `error`, and the `.rodata` settings `hashmap_use_bloom`
+/// and `count_false_hits`. `bloom_lookup` and `bloom_update` walk
+/// `array_map` with `bloom_callback`, which peeks or pushes each value into
+/// the map of `struct callback_ctx` (`map` at 0, `update` at 8), sets bit 1
+/// of `error` and returns 1 at a nonzero answer, and counts `hit_key` (0)
+/// into `percpu_stats[cpu & 255]`. `bloom_hashmap_lookup` walks 1024
+/// indexes from `bpf_get_prandom_u32()`, each masked with `(1ULL << 21) -
+/// 1` and stepped by `value_size`, peeking `bloom_map` at `rand_vals +
+/// index` where `hashmap_use_bloom` holds (an answer other than `-ENOENT`
+/// sets bit 2 of `error` and returns 0, `-ENOENT` counts a hit and
+/// continues) and looking `hashmap` up at the same bytes, counting a hit,
+/// or a `false_hit_key` (2) and a `drop_key` (1). The block spells the
+/// three programs once per setting. `benchs/bench_bloom_filter_map.c`
+/// states `fprintf(stderr, "failed to load skeleton\n")` and `exit(1)` past
+/// a failing `bloom_filter_bench__load`: the kernel loads the three
+/// programs under each setting.
+#[rustc_macro_transparency = "semiopaque"]
+macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
+    const _: () = {
+        const HASHMAP_USE_BLOOM: bool = $use_bloom;
+        const COUNT_FALSE_HITS: bool = $false_hits;
+
+        static mut PERCPU_STATS: [[u32; 64]; 256] = [[0; 64]; 256];
+        static mut ERROR: i32 = 0;
+
+        #[inline(always)]
+        fn log_result(key: u32) {
+            let cpu = bpf_get_smp_processor_id();
+            let slot = offset(u64::from(cpu & 255));
+            // SAFETY: the programs and the callback of the block alone write
+            // the statistics.
+            unsafe {
+                let stat = &raw mut PERCPU_STATS[slot][offset(u64::from(key))];
+                stat.write(stat.read().wrapping_add(1));
+            }
+        }
+
+        #[inline(never)]
+        extern "C" fn bloom_callback(
+            _map: *const u8,
+            _key: *const u8,
+            val: *mut u8,
+            data: *mut u8,
+        ) -> i64 {
+            let map = ptr::with_exposed_provenance::<u8>(offset(load64(data, 0)));
+            let err = if load8(data, 8) != 0 {
+                bpf_map_push_elem(map, val, 0)
+            } else {
+                bpf_map_peek_elem(map, val)
+            };
+            if err != 0 {
+                // SAFETY: the programs and the callback of the block alone
+                // write the global.
+                unsafe { *(&raw mut ERROR) |= 1 };
+                return 1;
+            }
+            log_result(0);
+            0
+        }
+
+        #[inline(never)]
+        fn bloom_lookup(array_map: *const u8, bloom_map: *const u8) -> u64 {
+            let mut data = [0_u64; 2];
+            data[0] = address(bloom_map);
+            data[1] = 0;
+            bpf_for_each_map_elem(array_map, bloom_callback, data.as_mut_ptr().cast(), 0);
+            0
+        }
+
+        #[inline(never)]
+        fn bloom_update(array_map: *const u8, bloom_map: *const u8) -> u64 {
+            let mut data = [0_u64; 2];
+            data[0] = address(bloom_map);
+            data[1] = 1;
+            bpf_for_each_map_elem(array_map, bloom_callback, data.as_mut_ptr().cast(), 0);
+            0
+        }
+
+        #[inline(never)]
+        fn bloom_hashmap_lookup(
+            bloom_map: *const u8,
+            hashmap: *const u8,
+            rand_vals: &mut [u8; 2500000],
+            value_size: &u8,
+            prandom: u32,
+        ) -> u64 {
+            let mut index = prandom;
+            let bitmask: u32 = low32((1 << 21) - 1);
+            let mut i: i32 = 0;
+            while i < 1024 {
+                index &= bitmask;
+                let key = rand_vals.as_mut_ptr().wrapping_add(offset(u64::from(index)));
+                let mut hit = false;
+                if HASHMAP_USE_BLOOM {
+                    let err = bpf_map_peek_elem(bloom_map, key);
+                    if err != 0 {
+                        if err != -2 {
+                            // SAFETY: the programs and the callback of the
+                            // block alone write the global.
+                            unsafe { *(&raw mut ERROR) |= 2 };
+                            return 0;
+                        }
+                        log_result(0);
+                        hit = true;
+                    }
+                }
+                if !hit {
+                    let result = bpf_map_lookup_elem(hashmap, key);
+                    if !result.is_null() {
+                        log_result(0);
+                    } else {
+                        if HASHMAP_USE_BLOOM && COUNT_FALSE_HITS {
+                            log_result(2);
+                        }
+                        log_result(1);
+                    }
+                }
+                i += 1;
+                index = index.wrapping_add(u32::from(*value_size));
+            }
+            0
+        }
+
+        holds!(bloom_lookup, bloom_update, bloom_hashmap_lookup, => [LinuxSafe, XDP]);
+    };
+}
+
+bloom_filter_bench!(false, false);
+bloom_filter_bench!(true, false);
+bloom_filter_bench!(true, true);
+
+/// `progs/htab_mem_bench.c:9` to `:105`, the hash map `htab` (4-byte keys,
+/// `BPF_F_NO_PREALLOC`, the 8-byte values of the default settings of
+/// `benchs/bench_htab_mem.c`) with the `.bss` globals `zeroed_value` (4096
+/// bytes), `nr_thread` and `op_cnt`, and `struct update_ctx` (`from` at 0,
+/// `step` at 4) on the frame. The callbacks of `bpf_loop(OP_BATCH, ...)`
+/// (64) write `zeroed_value` at the key `from` with flags 0
+/// (`overwrite_htab`) or `BPF_NOEXIST` (`newwrite_htab`), or delete the key
+/// (`del_htab`), and step `from` by `step`. `overwrite`,
+/// `batch_add_batch_del`, `add_only` (`?tp/syscalls/sys_enter_getpgid`) and
+/// `del_only` (`?tp/syscalls/sys_enter_getppid`) start `from` at the
+/// processor number (halved for the last two) and `step` at `nr_thread`
+/// (halved), run their batches and add 1 or 2 to `op_cnt`.
+/// `benchs/bench_htab_mem.c` turns on the programs of each use case and
+/// states `fprintf(stderr, "failed to load skeleton\n")` past a failing
+/// `htab_mem_bench__load`: the kernel loads the four programs.
+const _: () = {
+    use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+    static HTAB: u8 = 0;
+    static ZEROED_VALUE: [u8; 4096] = [0; 4096];
+
+    #[inline(always)]
+    fn step(ctx: *mut u8) {
+        let from = low32(load32(ctx, 0));
+        let step = low32(load32(ctx, 4));
+        store32(ctx, 0, u64::from(from.wrapping_add(step)));
+    }
+
+    #[inline(always)]
+    fn write_htab(_i: u32, ctx: *mut u8, flags: u64) -> i64 {
+        bpf_map_update_elem(
+            &raw const HTAB,
+            ctx.cast_const(),
+            ZEROED_VALUE.as_ptr(),
+            flags,
+        );
+        step(ctx);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn overwrite_htab(i: u64, ctx: *mut u8) -> i64 {
+        write_htab(low32(i), ctx, 0)
+    }
+
+    #[inline(never)]
+    extern "C" fn newwrite_htab(i: u64, ctx: *mut u8) -> i64 {
+        write_htab(low32(i), ctx, 1)
+    }
+
+    #[inline(never)]
+    extern "C" fn del_htab(_i: u64, ctx: *mut u8) -> i64 {
+        bpf_map_delete_elem(&raw const HTAB, ctx.cast_const());
+        step(ctx);
+        0
+    }
+
+    #[inline(always)]
+    fn add(op_cnt: &mut i64, value: i64) {
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicI64::from_ptr(ptr::from_mut(op_cnt)) }
+            .fetch_add(value, Relaxed);
+    }
+
+    #[inline(never)]
+    fn overwrite(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
+        let mut update = [0_u32; 2];
+        update[0] = bpf_get_smp_processor_id();
+        update[1] = *nr_thread;
+        bpf_loop(64, overwrite_htab, update.as_mut_ptr().cast(), 0);
+        add(op_cnt, 1);
+        0
+    }
+
+    #[inline(never)]
+    fn batch_add_batch_del(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
+        let mut update = [0_u32; 2];
+        update[0] = bpf_get_smp_processor_id();
+        update[1] = *nr_thread;
+        bpf_loop(64, overwrite_htab, update.as_mut_ptr().cast(), 0);
+        update[0] = bpf_get_smp_processor_id();
+        bpf_loop(64, del_htab, update.as_mut_ptr().cast(), 0);
+        add(op_cnt, 2);
+        0
+    }
+
+    #[inline(never)]
+    fn add_only(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
+        let mut update = [0_u32; 2];
+        update[0] = div32(bpf_get_smp_processor_id(), 2);
+        update[1] = div32(*nr_thread, 2);
+        bpf_loop(64, newwrite_htab, update.as_mut_ptr().cast(), 0);
+        add(op_cnt, 1);
+        0
+    }
+
+    #[inline(never)]
+    fn del_only(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
+        let mut update = [0_u32; 2];
+        update[0] = div32(bpf_get_smp_processor_id(), 2);
+        update[1] = div32(*nr_thread, 2);
+        bpf_loop(64, del_htab, update.as_mut_ptr().cast(), 0);
+        add(op_cnt, 1);
+        0
+    }
+
+    holds!(overwrite, batch_add_batch_del, add_only, del_only, => [LinuxSafe, XDP]);
+};
+
+/// `progs/lpm_trie_bench.c:15` to `:230` with `progs/lpm_trie.h`, the LPM
+/// trie `trie_map` (`struct trie_key`, 8 bytes: `prefixlen` at 0, `data` at
+/// 4; `__u32` values; `MAX_ENTRIES` 100000000) and the `.bss` globals
+/// `hits`, `duration_ns`, `nr_entries`, `prefixlen`, `random`, `op`,
+/// `latency_free_start` and `cur_key`. `trie_free_entry`
+/// (`fentry/bpf_map_free_deferred`) takes the map of the work item
+/// (`container_of(work, struct bpf_map, work)`, `work` at 200 of `struct
+/// bpf_map`), reads its `map_type` (at 64) and returns 0 unless it reads
+/// `BPF_MAP_TYPE_LPM_TRIE` (11), reads its `name` (at 136,
+/// `BPF_OBJ_NAME_LEN` 16 bytes) and returns 0 unless it matches
+/// `"trie_free_map"`, and stores the time into `latency_free_start`;
+/// `trie_free_exit` (`fexit/bpf_map_free_deferred`) adds the elapsed time
+/// to `duration_ns` and 1 to `hits`. `run_bench` (`xdp`) runs
+/// `bpf_loop(NR_LOOPS, ...)` (10000) with the callback `op` names (`noop`,
+/// `baseline`, `lookup`, `insert`, `update`, `delete`, each building its
+/// key through `generate_key`, which writes `prefixlen` and a `data` taken
+/// modulo `nr_entries` from `bpf_get_prandom_u32()` or from `cur_key++`),
+/// prints `"invalid benchmark operation\n"` and returns `-1` for any other
+/// `op`, and adds the time and the loop count to `duration_ns` and `hits`
+/// before returning `err` (`LPM_BENCH_SUCCESS` 0, `LPM_BENCH_REINIT_MAP` 1,
+/// or the error a callback stores). `benchs/bench_lpm_trie_map.c` states
+/// `exit(1)` past a failing `lpm_trie_bench__open_and_load`: the kernel
+/// loads the three programs.
+const _: () = {
+    use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+    static TRIE_MAP: u8 = 0;
+    static mut NR_ENTRIES: u32 = 0;
+    static mut PREFIXLEN: u32 = 0;
+    static mut RANDOM: bool = false;
+    static mut CUR_KEY: u32 = 0;
+
+    #[inline(always)]
+    fn add(global: &mut i64, value: i64) {
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicI64::from_ptr(ptr::from_mut(global)) }
+            .fetch_add(value, Relaxed);
+    }
+
+    #[inline(never)]
+    fn trie_free_entry(
+        work: *const u8,
+        latency_free_start: &mut u64,
+        ktime: u64,
+    ) -> u64 {
+        let map = work.wrapping_sub(200);
+        let mut map_type: u32 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut map_type).cast(),
+            4,
+            map.wrapping_add(64),
+        );
+        if map_type != 11 {
+            return 0;
+        }
+        let mut name = [0_u8; 16];
+        bpf_probe_read_kernel_str(name.as_mut_ptr(), 16, map.wrapping_add(136));
+        if bpf_strncmp(name.as_ptr(), 16, b"trie_free_map\0".as_ptr()) != 0 {
+            return 0;
+        }
+        *latency_free_start = ktime;
+        0
+    }
+
+    #[inline(never)]
+    fn trie_free_exit(
+        latency_free_start: &mut u64,
+        duration_ns: &mut i64,
+        hits: &mut i64,
+        ktime: u64,
+    ) -> u64 {
+        if *latency_free_start == 0 {
+            return 0;
+        }
+        let val = ktime.wrapping_sub(*latency_free_start);
+        *latency_free_start = 0;
+        add(duration_ns, val.cast_signed());
+        add(hits, 1);
+        0
+    }
+
+    #[inline(always)]
+    fn generate_key(key: &mut [u32; 2]) {
+        // SAFETY: the callbacks alone write `cur_key`, and the loader writes
+        // the other globals before the load.
+        unsafe {
+            key[0] = *(&raw const PREFIXLEN);
+            if *(&raw const RANDOM) {
+                key[1] = mod32(bpf_get_prandom_u32(), *(&raw const NR_ENTRIES));
+            } else {
+                let cur_key = *(&raw const CUR_KEY);
+                *(&raw mut CUR_KEY) = cur_key.wrapping_add(1);
+                key[1] = mod32(cur_key, *(&raw const NR_ENTRIES));
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn last_entry(key: &[u32; 2]) -> bool {
+        // SAFETY: the loader writes `nr_entries` before the load.
+        key[1] == unsafe { *(&raw const NR_ENTRIES) }.wrapping_sub(1)
+    }
+
+    #[inline(never)]
+    extern "C" fn noop(_index: u64, _unused: *mut u8) -> i64 {
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn baseline(_index: u64, _unused: *mut u8) -> i64 {
+        let mut key = [0_u32; 2];
+        generate_key(&mut key);
+        // SAFETY: `key` names the frame local of the callback.
+        let _blackbox = unsafe { (&raw const key[1]).read_volatile() };
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn lookup(_index: u64, retval: *mut u8) -> i64 {
+        let mut key = [0_u32; 2];
+        generate_key(&mut key);
+        if bpf_map_lookup_elem(&raw const TRIE_MAP, key.as_ptr().cast())
+            .is_null()
+        {
+            store32(retval, 0, u64::from((-2_i32).cast_unsigned()));
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn insert(_index: u64, retval: *mut u8) -> i64 {
+        let mut key = [0_u32; 2];
+        let val: u32 = 1;
+        generate_key(&mut key);
+        let err = bpf_map_update_elem(
+            &raw const TRIE_MAP,
+            key.as_ptr().cast(),
+            (&raw const val).cast(),
+            1,
+        );
+        if err != 0 {
+            store32(retval, 0, u64::from(low32(err.cast_unsigned())));
+            return 1;
+        }
+        if last_entry(&key) {
+            store32(retval, 0, 1);
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn update(_index: u64, retval: *mut u8) -> i64 {
+        let mut key = [0_u32; 2];
+        let val: u32 = 1;
+        generate_key(&mut key);
+        let err = bpf_map_update_elem(
+            &raw const TRIE_MAP,
+            key.as_ptr().cast(),
+            (&raw const val).cast(),
+            2,
+        );
+        if err != 0 {
+            store32(retval, 0, u64::from(low32(err.cast_unsigned())));
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn delete(_index: u64, retval: *mut u8) -> i64 {
+        let mut key = [0_u32; 2];
+        generate_key(&mut key);
+        let err = bpf_map_delete_elem(&raw const TRIE_MAP, key.as_ptr().cast());
+        if err != 0 {
+            store32(retval, 0, u64::from(low32(err.cast_unsigned())));
+            return 1;
+        }
+        if last_entry(&key) {
+            store32(retval, 0, 1);
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn run_bench(
+        op: &u8,
+        duration_ns: &mut i64,
+        hits: &mut i64,
+        start: u64,
+        end: u64,
+    ) -> u64 {
+        let mut err: i32 = 0;
+        let err_ptr = (&raw mut err).cast::<u8>();
+        let loops = match *op {
+            0 => bpf_loop(10000, noop, ptr::null_mut(), 0),
+            1 => bpf_loop(10000, baseline, ptr::null_mut(), 0),
+            2 => bpf_loop(10000, lookup, err_ptr, 0),
+            3 => bpf_loop(10000, insert, err_ptr, 0),
+            4 => bpf_loop(10000, update, err_ptr, 0),
+            5 => bpf_loop(10000, delete, err_ptr, 0),
+            _ => {
+                bpf_trace_printk(
+                    b"invalid benchmark operation\n\0".as_ptr(),
+                    29,
+                );
+                return (-1_i64).cast_unsigned();
+            }
+        };
+        let loops = low32(loops.cast_unsigned()).cast_signed();
+        let delta = end.wrapping_sub(start);
+        add(duration_ns, delta.cast_signed());
+        add(hits, i64::from(loops));
+        i64::from(err).cast_unsigned()
+    }
+
+    holds!(trie_free_entry, trie_free_exit, run_bench, => [LinuxSafe, XDP]);
+};
+
+/// `progs/local_storage_bench.c:9` to `:104`, the arrays of maps
+/// `array_of_local_storage_maps` (task storage maps) and
+/// `array_of_hash_maps` (hash maps of `HASHMAP_SZ` 4194304 entries), 1000
+/// entries each, with the `.rodata` settings `use_hashmap`,
+/// `hashmap_num_keys` (1000), `num_maps` (1000) and `interleave` of
+/// `benchs/bench_local_storage.c`: `get_local` (`fentry/` `sys_getpgid`)
+/// fills `struct loop_ctx` (the current task at 0, `loop_hits` at 8,
+/// `loop_important_hits` at 16) on its frame and runs `bpf_loop(10000,
+/// &loop, &lctx)`; `loop` runs `do_lookup` on `index % num_maps`, and again
+/// on 0 for every third map where `interleave` holds; `do_lookup` looks the
+/// inner map up, returns `-1` at a null answer, looks the key
+/// `bpf_get_prandom_u32() % hashmap_num_keys` up in a hash map or gets the
+/// task storage of the task with `BPF_LOCAL_STORAGE_GET_F_CREATE`, and
+/// counts the hits. `get_local` adds both counts to `hits` and
+/// `important_hits`. The block spells the program once per setting.
+/// `benchs/bench_local_storage.c` states `fprintf(stderr, "Error loading
+/// skeleton\n")` past a failing `local_storage_bench__load`: the kernel
+/// loads the program under each setting.
+#[rustc_macro_transparency = "semiopaque"]
+macro local_storage_bench($use_hashmap:literal, $interleave:literal) {
+    const _: () = {
+        use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+        const USE_HASHMAP: u32 = $use_hashmap;
+        const HASHMAP_NUM_KEYS: u32 = 1000;
+        const NUM_MAPS: u32 = 1000;
+        const INTERLEAVE: u32 = $interleave;
+
+        static ARRAY_OF_LOCAL_STORAGE_MAPS: u8 = 0;
+        static ARRAY_OF_HASH_MAPS: u8 = 0;
+
+        #[repr(C)]
+        struct LoopCtx {
+            task: &'static TaskStruct,
+            loop_hits: i64,
+            loop_important_hits: i64,
+        }
+
+        #[inline(always)]
+        fn do_lookup(elem: u32, lctx: *mut LoopCtx) -> i32 {
+            let map = if USE_HASHMAP != 0 {
+                &raw const ARRAY_OF_HASH_MAPS
+            } else {
+                &raw const ARRAY_OF_LOCAL_STORAGE_MAPS
+            };
+            let mut idx: i32 = 0;
+            let inner_map = bpf_map_lookup_elem(map, (&raw const elem).cast());
+            if inner_map.is_null() {
+                return -1;
+            }
+            // SAFETY: `lctx` names the `struct loop_ctx` of the frame of
+            // `get_local`, which the loop hands to each step.
+            unsafe {
+                if USE_HASHMAP != 0 {
+                    idx = mod32(bpf_get_prandom_u32(), HASHMAP_NUM_KEYS)
+                        .cast_signed();
+                    bpf_map_lookup_elem(inner_map, (&raw const idx).cast());
+                } else {
+                    bpf_task_storage_get(
+                        inner_map,
+                        (*lctx).task,
+                        (&raw mut idx).cast(),
+                        1,
+                    );
+                }
+                (*lctx).loop_hits = (*lctx).loop_hits.wrapping_add(1);
+                if elem == 0 {
+                    (*lctx).loop_important_hits =
+                        (*lctx).loop_important_hits.wrapping_add(1);
+                }
+            }
+            0
+        }
+
+        #[inline(never)]
+        extern "C" fn r#loop(index: u64, ctx: *mut u8) -> i64 {
+            let lctx = ctx.cast::<LoopCtx>();
+            let map_idx = mod32(low32(index), NUM_MAPS);
+            do_lookup(map_idx, lctx);
+            if INTERLEAVE != 0 && mod32(map_idx, 3) == 0 {
+                do_lookup(0, lctx);
+            }
+            0
+        }
+
+        #[inline(never)]
+        fn get_local(hits: &mut i64, important_hits: &mut i64) -> u64 {
+            let mut lctx = LoopCtx {
+                task: bpf_get_current_task_btf(),
+                loop_hits: 0,
+                loop_important_hits: 0,
+            };
+            bpf_loop(10000, r#loop, (&raw mut lctx).cast(), 0);
+            // SAFETY: the atomics add to the 8 bytes of each global.
+            unsafe {
+                AtomicI64::from_ptr(ptr::from_mut(hits))
+                    .fetch_add(lctx.loop_hits, Relaxed);
+                AtomicI64::from_ptr(ptr::from_mut(important_hits))
+                    .fetch_add(lctx.loop_important_hits, Relaxed);
+            }
+            0
+        }
+
+    holds!(get_local => [LinuxSafe, XDP]);
+    };
+}
+
+local_storage_bench!(1, 0);
+local_storage_bench!(0, 0);
+local_storage_bench!(0, 1);

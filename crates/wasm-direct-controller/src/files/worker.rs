@@ -186,19 +186,16 @@ async fn process(requests: TypedRx<Command>) -> Result<TypedTx<bool>> {
                         metadata,
                         data: Vec::new(),
                     })
-                } else if let Some(location) = location {
-                    super::execute_binary(
-                        &settings, &user, &document, &location, &request,
+                } else {
+                    operation(
+                        &settings,
+                        &user,
+                        &document,
+                        location.as_deref(),
+                        &request,
                         &bytes,
                     )
                     .await
-                } else {
-                    super::execute(&settings, &user, &document, &request)
-                        .await
-                        .map(|metadata| Reply {
-                            metadata,
-                            data: Vec::new(),
-                        })
                 };
                 // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
                 #[cfg(feature = "lifecycle-trace")]
@@ -227,5 +224,54 @@ async fn process(requests: TypedRx<Command>) -> Result<TypedTx<bool>> {
                 let _ = complete.close().await;
             }
         }
+    }
+}
+
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+// 컨트롤러를 무중단 배포하라."
+// The queue stays resident. Each admitted operation owns its implementation
+// and native callback task until every submitted I/O has completed.
+async fn operation(
+    settings: &Settings,
+    user: &User,
+    document: &Document,
+    location: Option<&str>,
+    request: &Value,
+    bytes: &[u8],
+) -> Result<Reply> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(generation) = settings.processes.generation().await? {
+        let request = crate::implementation::files::request(
+            settings,
+            user,
+            document,
+            location.map(String::from),
+            request.clone(),
+        )?;
+        let (native, work) =
+            crate::implementation::Native::open(settings.clone()).await?;
+        let answer = generation
+            .files(native.descriptor(), request, bytes.to_vec())
+            .await;
+        let closed = native.close().await;
+        let joined = work.await;
+        let answer = answer?;
+        closed?;
+        joined?;
+        return crate::implementation::files::reply(answer);
+    }
+    match location {
+        Some(location) => {
+            super::execute_binary(
+                settings, user, document, location, request, bytes,
+            )
+            .await
+        }
+        None => super::execute(settings, user, document, request).await.map(
+            |metadata| Reply {
+                metadata,
+                data: Vec::new(),
+            },
+        ),
     }
 }

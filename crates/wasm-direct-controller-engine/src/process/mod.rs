@@ -3,6 +3,10 @@
 
 mod consts;
 #[cfg(windows)]
+mod output;
+#[cfg(windows)]
+mod owner;
+#[cfg(windows)]
 mod windows;
 pub use consts::FAILED;
 #[cfg(windows)]

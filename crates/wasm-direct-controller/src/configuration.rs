@@ -38,7 +38,8 @@ pub(crate) struct Account {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Resident {
-    // 교시: "등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
+    // 교시: "등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
+    // 얻는다."
     #[cfg(feature = "accounts")]
     #[serde(skip_serializing_if = "accounts_empty")]
     pub federation: wasm_direct_console::oidc::Accounts,
@@ -158,7 +159,7 @@ pub(crate) async fn initialize(path: &Path) -> Result<()> {
             }
             let bytes = read(&package.template()).await?;
             wasm_direct_console::io::write(path, &bytes).await
-        },
+        }
         Err(error) => Err(error),
     }
 }

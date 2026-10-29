@@ -484,6 +484,16 @@
 //!   reaches it, so the instruction reads as [`ended`] on its path; a
 //!   relocation of an instruction outside the forms the kernel poisons reads as
 //!   a body of [`ended`] alone.
+//! - A program a `prog_tests/*.c` file loads against a target BTF of its own
+//!   (`btf_custom_path`, the `progs/btf__core_reloc_*.c` objects of
+//!   `prog_tests/core_reloc.c`) takes every value libbpf relocates from that
+//!   target, and reads once per target. A relocation whose candidates all leave
+//!   its accessor unmatched, or whose memory access changes size and sign,
+//!   poisons its instruction (`call 0xbad2310`, "invalid func
+//!   unknown#195896080"), which reads as [`ended`] on its path; a relocation
+//!   libbpf ends before the load (candidates that disagree on an offset or a
+//!   value, a bitfield past one 8-byte load, an accessor nested past
+//!   `BPF_CORE_SPEC_MAX_LEN`) reads as a body of [`ended`] alone.
 //! - A load the kernel ends at an attribute of `BPF_PROG_LOAD` or at the loader
 //!   before it walks the program (an `fd_array` entry that names neither a map
 //!   nor a BTF object, a map past `MAX_USED_MAPS`, a program name outside what
@@ -493,7 +503,10 @@
 //!   layout of the program, a signature that leaves the instructions uncovered,
 //!   a loader without the capabilities or the token the program type asks for)
 //!   reads as a body of [`ended`] alone, and a load of the same program the
-//!   kernel admits reads as the program.
+//!   kernel admits reads as the program. So does a load the kernel ends past
+//!   the walk at a program array whose first program fixed other attributes
+//!   (`bpf_check_tail_call`: the program type, the sleepable flag, the expected
+//!   attach type, the cgroup storage).
 //! - A writable raw tracepoint program the kernel loads and then ends at
 //!   `bpf_raw_tracepoint_open`, where the bytes it reaches (`max_tp_access`)
 //!   pass the writable size of the tracepoint, takes the contrary sense: its
@@ -503,6 +516,71 @@
 //!   `ld_imm64` at `fixup_value_insn` of `prog_tests/test_sysctl.c`, which
 //!   takes the first bytes the sysctl file reads) reads as an argument of the
 //!   body (`fixup_value`).
+//! - A `progs/*.c` program whose verdict a `prog_tests/*.c` file states in code
+//!   (a `{ "prog name", "message" }` table that loads each program alone
+//!   through `bpf_program__set_autoload`, `ASSERT_ERR`, `ASSERT_OK` or
+//!   `ASSERT_ERR_PTR` on `<skel>__load`, `<skel>__open_and_load` or
+//!   `bpf_object__load`) keeps its own name and takes that verdict, the log
+//!   line the file asserts standing in the doc; an `__open_and_load` the file
+//!   states as loading holds every program the object loads with it. A load the
+//!   loader ends before the programs reach the kernel (a `struct_ops` map whose
+//!   BTF the loader leaves unmatched, a program in two `struct_ops` maps of
+//!   different types) and an attach target or a map the kernel ends before it
+//!   walks the program (a function the kernel denies to tracing, a tracing
+//!   program beside a map that holds a `struct bpf_list_head`) read as a body
+//!   of [`ended`] alone.
+//! - A field of a kernel struct the loader relocates (CO-RE) stands at the
+//!   offset the x86-64 kernel BTF gives it, named in the doc of the body, and a
+//!   load through a BTF pointer at such an offset reads
+//!   [`bpf_probe_read_kernel`]. A map a callback or a global function reaches
+//!   with no parameter reads as a `static` of the block for a callback and as a
+//!   leading parameter of a global function, the map pointer its own `ld_imm64`
+//!   loads.
+//! - A packet the program reads again after a helper that ends its packet
+//!   pointers (`bpf_xdp_adjust_tail`, `bpf_xdp_adjust_meta`,
+//!   `bpf_xdp_pull_data`, `bpf_skb_pull_data`) reads as a second slice argument
+//!   (`pulled: &[u8]`), the packet the helper leaves, whose range the program
+//!   checks afresh.
+//! - A global variable of a size the loader sets before the load
+//!   (`bpf_map__set_value_size`) or a `.rodata` value the loader freezes
+//!   (`skel->rodata->x = ...`) takes the size and the value of that load, and a
+//!   program the file loads under more than one such setting reads once per
+//!   load, in one block per setting or one row per setting under the name of
+//!   the subtest.
+//! - A frame slot a helper writes before the program reads it (the
+//!   `ARG_PTR_TO_UNINIT_MEM` buffers of `bpf_getsockopt`, `bpf_skb_load_bytes`
+//!   and `bpf_probe_read_kernel`) reads as a local the body zeroes, the bytes
+//!   the helper writes taking the place of the zeroes.
+//! - A pointer field of the context the program reads again after a helper that
+//!   changes it (`ctx->sk` of `struct bpf_sk_lookup` past `bpf_sk_assign`)
+//!   reads as the 8 bytes of the field at each read, the pointer they hold.
+//! - A `static` function of a C program that the compiler keeps or inlines
+//!   (`static int`, `static bool`, `__noinline` helpers of one object) and a
+//!   function of a header the object includes (`get_set_sk_priority` of
+//!   `bpf_sockopt_helpers.h`) read as Rust functions of the block, a
+//!   `__noinline` one as `#[inline(never)]` under its own name.
+//! - A pointer field of a trusted task the program loads (`task->real_parent`,
+//!   `real_parent->real_parent`, `task->cgroups`) reads as an `Option` of a
+//!   reference argument of the body under the name of the field (`None` for
+//!   null), or as a raw pointer argument where the program reads fields past it
+//!   through [`bpf_probe_read_kernel`]. Inside an RCU read region the kernel
+//!   holds it as an RCU pointer; its use as a trusted argument outside the
+//!   region that loaded it, or past a load outside any region in a sleepable
+//!   program (`R2 type=untrusted_ptr_ expected=ptr_, trusted_ptr_, rcu_ptr_`),
+//!   reads as [`ended`].
+//! - A `static` C variable the program leaves unwritten (`static u64
+//!   delay_tolerance_nsec`, `static siphash_key_t test_key_siphash`), which
+//!   clang folds into its value, reads as a `const` of that value, and a weak
+//!   `.kconfig` extern (`CONFIG_CGROUP_PIDS`), which the loader sets from the
+//!   running kernel, as an argument of the body.
+//! - A local the C program leaves unwritten on a path that reads it (the
+//!   `delay` of a `switch` without a `default`), a value clang chooses freely,
+//!   reads as 0 there, the doc of the body naming the path.
+//! - A C source that more than one object compiles under different settings
+//!   (`progs/profiler.inc.h` under the `INLINE` of `progs/profiler1.c` to
+//!   `progs/profiler3.c`) reads as one local macro of the block, expanded once
+//!   per object with the attribute the setting gives its `static` functions
+//!   (`#[inline(always)]`, none, `#[inline(never)]`).
 //!
 //! The families, each with the files and program groups it gathers (the
 //! paths below `tools/testing/selftests/bpf`); a family whose name links to
@@ -514,7 +592,8 @@
 //!   `progs/verifier_ldsx.c` (`ldsx_s8` to `ldsx_s32_range`).
 //! - [`division`]: `progs/verifier_div0.c`, `progs/verifier_div_overflow.c`,
 //!   `progs/verifier_sdiv.c`, `progs/verifier_div_mod_bounds.c`; "jit: various
-//!   div tests" of `verifier/jit.c`.
+//!   div tests" of `verifier/jit.c`; `progs/twfw.c` with the verdict
+//!   `prog_tests/bpf_verif_scale.c` states.
 //! - [`subregister`]: `progs/verifier_subreg.c`, `progs/verifier_reg_equal.c`;
 //!   `progs/verifier_zext.c` apart from its arena programs.
 //! - [`arithmetic`]: the remaining programs of `verifier/basic_instr.c`; "jit:
@@ -551,11 +630,29 @@
 //!   `progs/verifier_value_illegal_alu.c`, `progs/verifier_map_ret_val.c`,
 //!   `progs/verifier_map_lookup_refine.c`, `progs/verifier_const.c`,
 //!   `progs/test_global_percpu_data.c`; `verifier/direct_value_access.c`,
-//!   `verifier/scale.c`; `prog_tests/global_data_init.c`.
+//!   `verifier/scale.c`; `prog_tests/global_data_init.c`; the global data and
+//!   map objects whose load a `prog_tests/*.c` file states:
+//!   `progs/test_mmap.c`, `progs/test_skeleton.c`, `progs/test_subskeleton.c`
+//!   with its libraries, `progs/linked_vars*.c`, `progs/test_static_linked*.c`,
+//!   `progs/linked_maps*.c`, `progs/lru_bug.c`, `progs/set_global_vars.c`,
+//!   `progs/bloom_filter_map.c`, `progs/test_queue_map.c`,
+//!   `progs/test_stack_map.c`, `progs/test_map_ops.c`,
+//!   `progs/test_pe_preserve_elems.c`, `progs/test_btf_newkv.c`,
+//!   `progs/test_btf_nokv.c`, `progs/test_obj_id.c`, `progs/rhash.c`,
+//!   `progs/metadata_used.c`, `progs/metadata_unused.c`, the map benchmarks
+//!   (`progs/bpf_hashmap_lookup.c`, `progs/bpf_hashmap_full_update_bench.c`,
+//!   `progs/bloom_filter_bench.c`, `progs/htab_mem_bench.c`,
+//!   `progs/lpm_trie_bench.c`, `progs/local_storage_bench.c`) with the verdicts
+//!   of `benchs/*.c`, and the map-only objects (`progs/test_pinning*.c`,
+//!   `progs/priv_map.c`, `progs/lpm_trie_map.c`), among the others the module
+//!   doc of the family names.
 //! - [`map_pointer`]: `progs/verifier_map_ptr.c`,
 //!   `progs/verifier_map_ptr_mixing.c`, `progs/verifier_map_in_map.c`,
 //!   `progs/verifier_prevent_map_lookup.c`; `prog_tests/fd_array.c`, its
-//!   `fd_array_cnt` paths with the trash and the 65 maps included.
+//!   `fd_array_cnt` paths with the trash and the 65 maps included;
+//!   `progs/test_map_in_map.c`, `progs/test_map_in_map_invalid.c`,
+//!   `progs/test_prog_array_init.c`, `progs/map_ptr_kern.c`, among the others
+//!   the module doc of the family names.
 //! - [`alignment`]: `progs/verifier_align.c`.
 //! - [`atomic`]: `verifier/atomic_*.c`; `progs/verifier_xadd.c`,
 //!   `progs/verifier_load_acquire.c`, `progs/verifier_store_release.c`.
@@ -573,13 +670,94 @@
 //!   `prog_tests/raw_tp_writable_test_run.c`, `prog_tests/ctx_rewrite.c`,
 //!   `prog_tests/sock_create.c`, `prog_tests/sock_post_bind.c`,
 //!   `prog_tests/sockopt.c`, `prog_tests/test_sysctl.c` with
-//!   `progs/test_sysctl_prog.c`.
-//! - [`socket`]: `progs/verifier_sock.c`, `progs/verifier_sockmap_mutate.c`.
+//!   `progs/test_sysctl_prog.c`; the `cgroup/sock_addr` objects whose load
+//!   `prog_tests/sock_addr.c`, `prog_tests/bind_perm.c`,
+//!   `prog_tests/connect_force_port.c`, `prog_tests/connect_ping.c` and
+//!   `prog_tests/cgroup_v1v2.c` state (`progs/bind4_prog.c`,
+//!   `progs/bind6_prog.c`, `progs/bind_perm.c`, `progs/connect4_prog.c`,
+//!   `progs/connect6_prog.c`, `progs/connect_unix_prog.c`,
+//!   `progs/connect4_dropper.c`, `progs/connect_force_port4.c`,
+//!   `progs/connect_force_port6.c`, `progs/connect_ping.c`,
+//!   `progs/sendmsg4_prog.c`, `progs/sendmsg6_prog.c`,
+//!   `progs/sendmsg_unix_prog.c`, `progs/recvmsg4_prog.c`,
+//!   `progs/recvmsg6_prog.c`, `progs/recvmsg_unix_prog.c`,
+//!   `progs/getsockname4_prog.c`, `progs/getsockname6_prog.c`,
+//!   `progs/getsockname_unix_prog.c`, `progs/getpeername4_prog.c`,
+//!   `progs/getpeername6_prog.c`, `progs/getpeername_unix_prog.c`,
+//!   `progs/sock_addr_kern.c`, with the six loads under a wrong
+//!   `expected_attach_type`); the sockopt objects (`progs/sockopt_inherit.c`,
+//!   `progs/sockopt_multi.c`, `progs/sockopt_qos_to_cc.c`,
+//!   `progs/sockopt_sk.c`, `progs/setget_sockopt.c`,
+//!   `progs/cgroup_getset_retval_getsockopt.c`,
+//!   `progs/cgroup_getset_retval_setsockopt.c`,
+//!   `progs/cgroup_getset_retval_hooks.c` with the 23 hook loads of
+//!   `prog_tests/cgroup_getset_retval.c`); the `sockops` objects
+//!   (`progs/tcp_rtt.c`, `progs/test_tcpnotify_kern.c`,
+//!   `progs/test_tcpbpf_kern.c`, `progs/sock_ops_get_sk.c`) and
+//!   `progs/netcnt_prog.c`; `progs/kprobe_write_ctx.c`,
+//!   `progs/test_lirc_mode2_kern.c`, `progs/dev_cgroup.c`,
+//!   `progs/cgroup_ancestor.c`, `progs/cgroup_mprog.c`,
+//!   `progs/cgroup_preorder.c`, `progs/prepare.c`, `progs/test_cgroup_link.c`,
+//!   `progs/test_netfilter_link_attach.c`, `progs/bpf_syscall_macro.c`,
+//!   `progs/net_timestamping.c`, `progs/test_misc_tcp_hdr_options.c`,
+//!   `progs/test_tcp_hdr_options.c`, which the module doc of the family names
+//!   one by one with the files that state their verdicts.
+//! - [`socket`]: `progs/verifier_sock.c`, `progs/verifier_sockmap_mutate.c`;
+//!   the socket lookup, selection and storage objects whose load a
+//!   `prog_tests/*.c` file states: `progs/test_sk_lookup.c`,
+//!   `progs/cgroup_skb_sk_lookup_kern.c`, `progs/vrf_socket_lookup.c`,
+//!   `progs/test_sock_fields.c`, `progs/test_select_reuseport_kern.c`,
+//!   `progs/test_migrate_reuseport.c`, `progs/test_sk_assign.c`,
+//!   `progs/test_sk_assign_libbpf.c`, `progs/test_assign_reuse.c`,
+//!   `progs/udp_limit.c`; the MPTCP objects of `prog_tests/mptcp.c`
+//!   (`progs/mptcp_sock.c`, `progs/mptcp_subflow.c`, `progs/mptcpify.c`),
+//!   `progs/test_skc_to_unix_sock.c`, `progs/sk_bypass_prot_mem.c` and
+//!   `progs/cgroup_tcp_skb.c`.
+//! - [`socket_map`]: `progs/test_sockmap_kern.h` as `progs/test_sockmap_kern.c`
+//!   and `progs/test_sockhash_kern.c` compile it, `progs/sockmap_parse_prog.c`,
+//!   `progs/sockmap_tcp_msg_prog.c`, `progs/sockmap_verdict_prog.c`,
+//!   `progs/test_sockmap_skb_verdict_attach.c`,
+//!   `progs/test_sockmap_progs_query.c`, `progs/test_sockmap_drop_prog.c`,
+//!   `progs/test_sockmap_pass_prog.c`, `progs/test_sockmap_change_tail.c`,
+//!   `progs/test_sockmap_msg_pop_data.c`, `progs/test_skmsg_load_helpers.c`,
+//!   `progs/test_sockmap_strp.c`, `progs/test_sockmap_redir.c`,
+//!   `progs/test_sockmap_listen.c`, `progs/mptcp_sockmap.c`,
+//!   `progs/bench_sockmap_prog.c`, with the verdicts `test_sockmap.c`,
+//!   `test_maps.c`, the `prog_tests/sockmap_*.c` files, `prog_tests/mptcp.c`
+//!   and `benchs/bench_sockmap.c` state on their loads.
 //! - [`packet`]: `progs/verifier_direct_packet_access.c`,
 //!   `progs/verifier_xdp_direct_packet_access.c`,
 //!   `progs/verifier_meta_access.c`, `progs/verifier_xdp.c`,
 //!   `progs/verifier_mtu.c`, `progs/verifier_ld_ind.c`,
-//!   `progs/verifier_helper_packet_access.c`; `verifier/ld_abs.c`.
+//!   `progs/verifier_helper_packet_access.c`; `verifier/ld_abs.c`; the `tc`,
+//!   `xdp`, `lwt` and `netfilter` objects whose load a `prog_tests/*.c` file
+//!   states: `progs/tc_dummy.c`, `progs/xdp_tx.c`, `progs/test_tc_qevent.c`,
+//!   `progs/xdp_metadata.c`, `progs/xdp_metadata2.c`, `progs/tc_bpf2bpf.c`,
+//!   `progs/test_lwt_reroute.c`, `progs/test_lwt_redirect.c`,
+//!   `progs/xfrm_info.c`, `progs/test_xdp_attach_fail.c`,
+//!   `progs/test_dst_clear.c`, `progs/decap_sanity.c`,
+//!   `progs/test_xdp_bpf2bpf.c`, `progs/test_tc_peer.c`,
+//!   `progs/ip_check_defrag.c`, `progs/test_tc_change_tail.c`,
+//!   `progs/test_tc_change_tail_pmtu.c`, `progs/test_tc_edt.c`,
+//!   `progs/xdp_redirect_multi_kern.c`, `progs/xdp_redirect_map.c`,
+//!   `progs/icmp_send.c`, `progs/test_tc_link.c`, `progs/xsk_xdp_progs.c`,
+//!   `progs/test_xdp_do_redirect.c`, `progs/test_tc_neigh.c`,
+//!   `progs/test_tc_neigh_fib.c`, `progs/test_pkt_access.c`,
+//!   `progs/xdp_flowtable.c`, `progs/test_xdp.c`, `progs/xdp_hw_metadata.c`,
+//!   `progs/xdp_features.c`, `progs/xdp_synproxy_kern.c`,
+//!   `progs/test_xdp_loop.c`, `progs/test_seg6_loop.c`,
+//!   `progs/test_lwt_ip_encap.c`, `progs/test_lwt_seg6local.c`,
+//!   `progs/test_xdp_dynptr.c`, `progs/test_xdp_vlan.c`, `progs/xdpwall.c`,
+//!   `progs/test_xdp_meta.c`, `progs/test_xdp_noinline.c`,
+//!   `progs/test_tc_dtime.c`, `progs/test_l4lb.c`,
+//!   `progs/test_l4lb_noinline.c`, `progs/test_l4lb_noinline_dynptr.c`,
+//!   `progs/test_tc_tunnel.c`, `progs/test_tunnel_kern.c`,
+//!   `progs/test_cls_redirect.c`, `progs/test_cls_redirect_subprogs.c`,
+//!   `progs/test_cls_redirect_dynptr.c`, `progs/test_parse_tcp_hdr_opt.c`,
+//!   `progs/test_parse_tcp_hdr_opt_dynptr.c`,
+//!   `progs/test_btf_skc_cls_ingress.c`, `progs/bpf_flow.c`,
+//!   `progs/test_tcp_custom_syncookie.c`, `progs/xdp_lb_bench.c`, among the
+//!   others the module doc of the family names.
 //! - [`return_value`]: `progs/verifier_cgroup_inv_retcode.c`,
 //!   `progs/verifier_netfilter_retcode.c`, `progs/verifier_set_retval.c`.
 //! - [`helper`]: `progs/verifier_helper_access_var_len.c`,
@@ -587,19 +765,44 @@
 //!   `progs/verifier_ringbuf.c`, `progs/verifier_cgroup_storage.c`,
 //!   `progs/verifier_mem_size_reg.c`, `progs/verifier_int_ptr.c`,
 //!   `progs/verifier_jit_inline.c`; `verifier/event_output.c`;
-//!   `prog_tests/flow_dissector_load_bytes.c`.
+//!   `prog_tests/flow_dissector_load_bytes.c`; the helper objects whose load a
+//!   `prog_tests/*.c` file states: the format helpers (`progs/test_snprintf.c`,
+//!   the sixteen formats of `progs/test_snprintf_single.c`,
+//!   `progs/trace_printk.c`, `progs/trace_vprintk.c`), the probe and copy
+//!   helpers (`progs/test_probe_read_user_str.c`, `progs/test_probe_user.c`,
+//!   `progs/test_varlen.c`, `progs/read_vsyscall.c`), `progs/strncmp_test.c`,
+//!   the stack helpers (`progs/test_get_stack_rawtp*.c`,
+//!   `progs/stacktrace_*.c`, `progs/perf_event_stackmap.c`,
+//!   `progs/test_stacktrace_build_id.c`, `progs/test_build_id.c`), the perf and
+//!   branch helpers, the ring buffer helpers (`progs/test_ringbuf*.c`), the
+//!   pid, signal and register helpers, the cookie helpers,
+//!   `progs/fib_lookup.c`, `progs/test_check_mtu.c`,
+//!   `progs/snprintf_btf_void.c`, `progs/netif_receive_skb.c`, the cgroup
+//!   storage helpers (`progs/cgroup_storage.c`, `progs/cg_storage_multi_*.c`)
+//!   and the output benchmarks (`progs/ringbuf_bench.c`,
+//!   `progs/perfbuf_bench.c`, `progs/strncmp_bench.c`), which the module doc of
+//!   the family names one by one.
 //! - [`unprivileged`]: `progs/verifier_unpriv.c`.
 //! - [`call`]: `progs/verifier_subprog_topo.c`,
 //!   `progs/verifier_subprog_insn_stats.c`, `progs/verifier_bpf_fastcall.c`,
 //!   `progs/verifier_stack_arg.c`, `progs/verifier_stack_arg_order.c`,
 //!   `progs/stack_arg_fail.c`; `verifier/calls.c`, `verifier/basic_call.c`,
-//!   `verifier/pseudo_func.c`.
+//!   `verifier/pseudo_func.c`; `progs/stack_arg.c`, `progs/stack_arg_kfunc.c`,
+//!   `progs/test_subprogs.c`, `progs/test_subprogs_unused.c`,
+//!   `progs/linked_funcs1.c` and `progs/linked_funcs2.c` with the verdicts
+//!   `prog_tests/stack_arg.c`, `prog_tests/subprogs.c` and
+//!   `prog_tests/linked_funcs.c` state.
 //! - [`global_function`]: `progs/verifier_global_subprogs.c`,
 //!   `progs/verifier_global_ptr_args.c`,
 //!   `progs/verifier_btf_unreliable_prog.c`, `progs/test_global_func*.c`.
 //! - [`loop`](r#loop): `progs/verifier_loops1.c`,
 //!   `progs/verifier_iterating_callbacks.c`, `progs/verifier_may_goto_1.c`,
-//!   `progs/verifier_may_goto_2.c`; `verifier/bpf_loop_inline.c`.
+//!   `progs/verifier_may_goto_2.c`; `verifier/bpf_loop_inline.c`; the scale
+//!   objects of `prog_tests/bpf_verif_scale.c` (`progs/loop1.c` to
+//!   `progs/loop6.c`, `progs/test_verif_scale*.c`, `progs/pyperf*.c` with
+//!   `progs/pyperf.h`, `progs/strobemeta*.c` with `progs/strobemeta.h`), the
+//!   `bpf_loop`, `bpf_for_each_map_elem` and `bpf_find_vma` objects, which the
+//!   module doc of the family names one by one.
 //! - [`precision`]: `progs/verifier_precision.c`,
 //!   `progs/verifier_subprog_precision.c`, `progs/stack_arg_precision.c`;
 //!   `verifier/precise.c`.
@@ -610,18 +813,35 @@
 //! - [`control_flow`]: `progs/verifier_cfg.c`, `progs/verifier_gotox.c`,
 //!   `progs/verifier_bpf_trap.c`, the `gotox` program of
 //!   `progs/compute_live_registers.c`; `verifier/dead_code.c`,
-//!   `verifier/junk_insn.c`, `verifier/basic.c`; `prog_tests/bpf_gotox.c`,
-//!   `prog_tests/bpf_insn_array.c`.
-//! - [`reference`]: `progs/verifier_ref_tracking.c`, `progs/nested_acquire.c`.
+//!   `verifier/junk_insn.c`, `verifier/basic.c`; `prog_tests/bpf_gotox.c` with
+//!   `progs/bpf_gotox.c`, `prog_tests/bpf_insn_array.c`.
+//! - [`reference`]: `progs/verifier_ref_tracking.c`, `progs/nested_acquire.c`;
+//!   `progs/test_sk_lookup_kern.c` with the verdicts of
+//!   `prog_tests/reference_tracking.c`.
 //! - [`null_pointer`]: `progs/verifier_jeq_infer_not_null.c`,
 //!   `progs/jeq_infer_not_null_fail.c`, `progs/raw_tp_null_fail.c`,
-//!   `progs/test_tp_btf_nullable.c`, `progs/test_kfunc_param_nullable.c`.
+//!   `progs/test_tp_btf_nullable.c`, `progs/test_kfunc_param_nullable.c`;
+//!   `progs/raw_tp_null.c` with the verdict `prog_tests/raw_tp_null.c` states.
 //! - [`lock`]: `progs/verifier_spin_lock.c`, `progs/res_spin_lock_fail.c`,
-//!   `progs/irq.c`, `progs/preempt_lock.c`.
+//!   `progs/irq.c`, `progs/preempt_lock.c`; the lock objects whose load a
+//!   `prog_tests/*.c` file states: `progs/test_spin_lock_fail.c`,
+//!   `progs/test_spin_lock.c`, `progs/res_spin_lock.c`,
+//!   `progs/test_map_lock.c`, `progs/lru_lock_nmi.c` and
+//!   `progs/rcu_read_lock.c`, which the module doc of the family names with the
+//!   files that state their verdicts.
 //! - [`kptr`]: `progs/map_kptr_fail.c`, `progs/local_kptr_stash_fail.c`,
 //!   `progs/refcounted_kptr.c`, `progs/refcounted_kptr_fail.c`,
 //!   `progs/percpu_alloc_fail.c`, `progs/uptr_failure.c`;
-//!   `verifier/map_kptr.c`.
+//!   `verifier/map_kptr.c`; the kptr objects whose load a `prog_tests/*.c` file
+//!   states: `progs/map_kptr.c`, `progs/local_kptr_stash.c`,
+//!   `progs/kptr_xchg_inline.c`, `progs/map_kptr_race.c`,
+//!   `progs/percpu_alloc_array.c`, `progs/percpu_alloc_cgrp_local_storage.c`,
+//!   `progs/task_ls_uptr.c`, `progs/uptr_update_failure.c`; the local storage
+//!   objects (`progs/local_storage.c`, `progs/task_local_storage*.c`,
+//!   `progs/task_ls_recursion.c`, `progs/task_storage_nodeadlock.c`,
+//!   `progs/cgrp_ls_*.c`, `progs/test_task_local_data.c`), the storage
+//!   benchmarks and the `bpf_mem_alloc` objects (`progs/test_bpf_ma.c` among
+//!   them), which the module doc of the family names one by one.
 //! - [`graph`]: `progs/linked_list_peek.c`, `progs/rbtree_fail.c`,
 //!   `progs/rbtree_search.c`, `progs/rbtree_search_kptr.c`.
 //! - [`dynptr`]: `progs/dynptr_fail.c`, `progs/test_kfunc_dynptr_param.c`,
@@ -629,18 +849,33 @@
 //!   `progs/bpf_qdisc_dynptr_use_after_invalidate_clone.c`,
 //!   `progs/bpf_qdisc_fail__invalid_dynptr.c`,
 //!   `progs/bpf_qdisc_fail__invalid_dynptr_cross_frame.c`,
-//!   `progs/bpf_qdisc_fail__invalid_dynptr_slice.c`.
+//!   `progs/bpf_qdisc_fail__invalid_dynptr_slice.c`; the dynptr objects whose
+//!   load a `prog_tests/*.c` file states: `progs/dynptr_success.c`,
+//!   `progs/user_ringbuf_success.c`, `progs/file_reader.c`.
 //! - [`iterator`]: `progs/verifier_bits_iter.c`, `progs/verifier_ptr_to_buf.c`,
 //!   `progs/iters.c`, `progs/iters_looping.c`, `progs/iters_state_safety.c`,
 //!   `progs/iters_task_failure.c`, `progs/iters_testmod.c`,
-//!   `progs/iters_testmod_seq.c`, `progs/iter_buf_null_fail.c`.
+//!   `progs/iters_testmod_seq.c`, `progs/iter_buf_null_fail.c`; the iterator
+//!   objects whose load a `prog_tests/*.c` file states: `progs/iters_num.c`,
+//!   `progs/iters_task.c`, `progs/iters_task_vma.c`, `progs/iters_css.c`,
+//!   `progs/iters_css_task.c`, the `progs/bpf_iter_*.c` objects of
+//!   `prog_tests/bpf_iter.c` (with their attaches to maps),
+//!   `progs/cgroup_iter.c`, `progs/cgroup_iter_memcg.c`,
+//!   `progs/kmem_cache_iter.c`, `progs/dmabuf_iter.c` and
+//!   `progs/sock_iter_batch.c`, and `progs/map_percpu_stats.c` with the verdict
+//!   of `map_tests/map_percpu_stats.c`, which the module doc of the family
+//!   names one by one.
 //! - [`arena`]: `progs/verifier_arena.c`, `progs/verifier_arena_globals1.c`,
 //!   `progs/verifier_arena_globals2.c`, `progs/verifier_arena_large.c`,
 //!   `progs/arena_kfunc.c`, `progs/arena_kfunc_jit.c`, the arena programs of
 //!   `progs/verifier_ldsx.c` (`arena_ldsx_disasm` to `arena_ldsx_s32`) and of
 //!   `progs/verifier_zext.c` (`arena_ptr`, `zext_arena_cmpxchg32`) and the
 //!   `addr_space_cast` program of `progs/compute_live_registers.c`;
-//!   `prog_tests/arena_direct_value.c`.
+//!   `prog_tests/arena_direct_value.c`; the arena objects whose load a
+//!   `prog_tests/*.c` file states: `progs/arena_mem_usage.c`,
+//!   `progs/arena_atomics.c`, `progs/arena_htab.c`, `progs/arena_htab_asm.c`,
+//!   `progs/arena_list.c`, `progs/arena_strsearch.c`,
+//!   `progs/arena_spin_lock.c`.
 //! - [`kfunc`]: `progs/verifier_kfunc_prog_types.c`,
 //!   `progs/verifier_kfunc_perfmon.c`, `progs/cgrp_kfunc_failure.c`,
 //!   `progs/task_kfunc_failure.c`, `progs/cpumask_failure.c`,
@@ -649,12 +884,37 @@
 //!   `progs/sock_read_xattr.c`, `progs/string_kfuncs_success.c`,
 //!   `progs/sock_destroy_prog_fail.c`, `progs/stream.c`, `progs/stream_fail.c`,
 //!   `progs/mem_rdonly_untrusted.c`, `progs/test_wakeup_source.c`,
-//!   `progs/wakeup_source_fail.c`, `progs/unsupported_ops.c`.
+//!   `progs/wakeup_source_fail.c`, `progs/unsupported_ops.c`; the kfunc objects
+//!   whose load a `prog_tests/*.c` or `benchs/*.c` file states:
+//!   `progs/cpumask_success.c`, `progs/task_kfunc_success.c`,
+//!   `progs/cgrp_kfunc_success.c`, `progs/crypto_sanity.c`,
+//!   `progs/crypto_bench.c`, `progs/kfunc_implicit_args_tracing.c`,
+//!   `progs/sock_destroy_prog.c`, `progs/test_bpf_nf.c`, the extended
+//!   attribute, fsverity and key objects (`progs/read_cgroupfs_xattr.c`,
+//!   `progs/test_get_xattr.c`, `progs/test_set_remove_xattr.c`,
+//!   `progs/test_fsverity.c`, `progs/test_sig_in_xattr.c`,
+//!   `progs/test_verify_pkcs7_sig.c`, `progs/test_lookup_key.c`), the cgroup
+//!   objects (`progs/test_task_under_cgroup.c`,
+//!   `progs/test_cgroup1_hierarchy.c`, `progs/cgroup_hierarchical_stats.c`) and
+//!   the cast objects (`progs/type_cast.c`, `progs/jit_probe_mem.c`,
+//!   `progs/test_ptr_untrusted.c`), among the others the module doc of the
+//!   family names.
 //! - [`btf`]: `progs/nested_trust_failure.c`, `progs/nested_trust_success.c`,
 //!   `progs/verifier_default_trusted_ptr.c`, `progs/verifier_btf_flex_array.c`,
 //!   `progs/verifier_typedef.c`, `progs/verifier_percpu_addr.c`;
 //!   `prog_tests/core_reloc_raw.c`, the `info_raw_tests[]` of
-//!   `prog_tests/btf.c`.
+//!   `prog_tests/btf.c`; `prog_tests/core_reloc.c` with the programs
+//!   `progs/test_core_reloc_*.c` and the target objects
+//!   `progs/btf__core_reloc_*.c`; the CO-RE, extern and ksym objects
+//!   `progs/test_log_fixup.c`, `progs/core_kern.c`,
+//!   `progs/core_kern_overflow.c`, `progs/test_core_autosize.c`,
+//!   `progs/test_core_extern.c`, `progs/test_core_retro.c`,
+//!   `progs/test_core_read_macros.c`, `progs/test_btf_ext.c`,
+//!   `progs/test_ksyms.c`, `progs/test_ksyms_weak.c`,
+//!   `progs/test_ksyms_module.c`, `progs/test_ksyms_btf.c`, `progs/test_ctx.c`,
+//!   and the CO-RE objects `progs/profiler1.c`, `progs/profiler2.c` and
+//!   `progs/profiler3.c` with `progs/profiler.inc.h`, with the files that state
+//!   their verdicts.
 //! - [`attachment`]: `progs/verifier_vfs_accept.c`,
 //!   `progs/verifier_vfs_reject.c`, `progs/verifier_lsm.c`,
 //!   `progs/verifier_d_path.c`, `progs/verifier_helper_restricted.c`,
@@ -664,28 +924,98 @@
 //!   `prog_tests/cgroup_attach_override.c`, `prog_tests/cgroup_attach_multi.c`,
 //!   `prog_tests/tc_opts.c`, `prog_tests/flow_dissector_reattach.c`,
 //!   `prog_tests/fexit_bpf2bpf.c`, `prog_tests/fexit_stress.c`,
-//!   `prog_tests/module_fentry_shadow.c`, `prog_tests/xdp_dev_bound_only.c`.
+//!   `prog_tests/module_fentry_shadow.c`, `prog_tests/xdp_dev_bound_only.c`;
+//!   the tracing, probe, `usdt`, extension and `lsm` objects whose load a
+//!   `prog_tests/*.c` or `benchs/*.c` file states (`progs/tracing_multi_*.c`,
+//!   `progs/uprobe_multi*.c`, `progs/missed_*.c`, `progs/test_attach_probe*.c`,
+//!   `progs/test_usdt*.c` with `usdt.bpf.h`, `progs/fexit_bpf2bpf*.c`,
+//!   `progs/freplace_*.c`, `progs/test_module_attach.c`, `progs/lsm*.c`,
+//!   `progs/ima.c`, `progs/trigger_bench.c`, `progs/test_tcp_estats.c`, among
+//!   the others), which the module doc of the family names one by one.
 //! - [`load`]: `prog_tests/obj_name.c`, `prog_tests/bpf_attr_size.c`,
 //!   `prog_tests/signal_pending.c`, `prog_tests/log_buf.c` with
 //!   `progs/test_log_buf.c`, `prog_tests/token.c`,
-//!   `prog_tests/unpriv_bpf_disabled.c`, `prog_tests/signed_loader.c`.
-//! - [`sleepable`]: `progs/test_sleepable_tracepoints_fail.c`;
+//!   `prog_tests/unpriv_bpf_disabled.c`, `prog_tests/signed_loader.c`;
+//!   `progs/test_custom_sec_handlers.c`, the token objects
+//!   (`progs/token_lsm.c`, `progs/priv_prog.c`, `progs/priv_freplace_prog.c`,
+//!   `progs/token_kallsyms.c` and the token loads of
+//!   `progs/dummy_st_ops_success.c`), `progs/test_unpriv_bpf_disabled.c` and
+//!   `progs/test_libbpf_get_fd_by_id_opts.c` with the verdicts
+//!   `prog_tests/custom_sec_handlers.c`, `prog_tests/token.c`,
+//!   `prog_tests/unpriv_bpf_disabled.c` and
+//!   `prog_tests/libbpf_get_fd_by_id_opts.c` state; the signed loader objects
+//!   `progs/test_signed_loader.c`, `progs/test_signed_loader_data.c`,
+//!   `progs/test_signed_loader_map.c`, `progs/test_signed_loader_lsm.c` and
+//!   `progs/syscall.c` with the verdicts `prog_tests/signed_loader.c` and
+//!   `prog_tests/syscall.c` state.
+//! - [`sleepable`]: `progs/test_sleepable_tracepoints_fail.c`,
+//!   `progs/test_sleepable_tracepoints.c`, `progs/fentry_sleepable.c`,
+//!   `progs/fexit_sleep.c`, `progs/test_attach_kprobe_sleepable.c`;
 //!   `verifier/sleepable.c`.
 //! - [`tail_call`]: `progs/verifier_tailcall.c`,
 //!   `progs/verifier_tailcall_jit.c`, `progs/verifier_runtime_jit.c`,
 //!   `progs/tailcall_bpf2bpf_hierarchy2.c`,
 //!   `progs/tailcall_bpf2bpf_hierarchy3.c`, `progs/tailcall_callback.c`,
-//!   `progs/tailcall_fail.c`.
+//!   `progs/tailcall_fail.c`; the `tailcall*.c` objects whose loads
+//!   `prog_tests/tailcalls.c` states (`progs/tailcall1.c` to
+//!   `progs/tailcall6.c`, `progs/tailcall_bpf2bpf*.c`,
+//!   `progs/tailcall_cgrp_storage*.c`, `progs/tailcall_freplace.c`,
+//!   `progs/tailcall_poke.c`, `progs/tailcall_sleepable.c`),
+//!   `progs/lsm_tailcall.c` and `progs/epilogue_tailcall.c`.
 //! - [`async_callback`]: `progs/verifier_async_cb_context.c`,
 //!   `progs/async_stack_depth.c`, `progs/timer_failure.c`,
-//!   `progs/wq_failures.c`, `progs/task_work_fail.c`.
-//! - [`exception`]: `progs/exceptions_assert.c`, `progs/exceptions_fail.c`.
+//!   `progs/wq_failures.c`, `progs/task_work_fail.c`; the timer, workqueue and
+//!   task work objects whose load a `prog_tests/*.c` file states:
+//!   `progs/timer.c`, `progs/timer_interrupt.c`, `progs/timer_crash.c`,
+//!   `progs/timer_lockup.c`, `progs/timer_mim.c`, `progs/timer_mim_reject.c`,
+//!   `progs/timer_start_deadlock.c`, `progs/timer_start_delete_race.c`,
+//!   `progs/free_timer.c`, `progs/rhash_timer.c`, `progs/wq.c`,
+//!   `progs/task_work.c`, `progs/task_work_stress.c`, `progs/ksock_wq.c`.
+//! - [`exception`]: `progs/exceptions_assert.c`, `progs/exceptions_fail.c`,
+//!   `progs/exceptions.c`, `progs/exceptions_ext.c`, `progs/exhandler_kern.c`.
 //! - [`struct_ops`]: `progs/dummy_st_ops_fail.c`,
 //!   `progs/struct_ops_kptr_return_fail__*.c`, `progs/struct_ops_multi_args.c`,
 //!   `progs/struct_ops_refcounted_fail__*.c`,
 //!   `progs/bpf_qdisc_fail__untrusted_write.c`, `progs/epilogue_exit.c`,
 //!   `progs/pro_epilogue.c`, `progs/pro_epilogue_goto_start.c`,
-//!   `progs/pro_epilogue_with_kfunc.c`.
+//!   `progs/pro_epilogue_with_kfunc.c`; the `struct_ops` objects whose load a
+//!   `prog_tests/*.c` file states: `progs/struct_ops_maybe_null.c`,
+//!   `progs/struct_ops_kptr_return.c`, `progs/struct_ops_refcounted.c`,
+//!   `progs/struct_ops_autocreate.c`, `progs/struct_ops_autocreate2.c`,
+//!   `progs/struct_ops_forgotten_cb.c`, `progs/struct_ops_module.c`,
+//!   `progs/struct_ops_private_stack*.c`, `progs/struct_ops_multi_pages.c`,
+//!   `progs/struct_ops_id_ops_mapping1.c`,
+//!   `progs/struct_ops_id_ops_mapping2.c`, `progs/struct_ops_assoc*.c`,
+//!   `progs/struct_ops_arena_attach.c`, `progs/dummy_st_ops_success.c`,
+//!   `progs/trace_dummy_st_ops.c`; the congestion control objects of
+//!   `prog_tests/bpf_tcp_ca.c` (`progs/bpf_cubic.c`, `progs/bpf_cc_cubic.c`,
+//!   `progs/bpf_dctcp.c`, `progs/bpf_dctcp_release.c`,
+//!   `progs/tcp_ca_incompl_cong_ops.c`, `progs/tcp_ca_kfunc.c`,
+//!   `progs/tcp_ca_update.c`, `progs/tcp_ca_write_sk_pacing.c`), the qdisc
+//!   objects of `prog_tests/bpf_qdisc.c` (`progs/bpf_qdisc_fifo.c`,
+//!   `progs/bpf_qdisc_fq.c`, `progs/bpf_qdisc_fail__incompl_ops.c`) and
+//!   `progs/bpf_smc.c`, among the others the module doc of the family names.
+//!
+//! The `progs/*.c` objects the selftests read for their types alone, each
+//! named with the reader of its BTF: `progs/btf_data.c` (the BTF
+//! `resolve_btfids` patches into `resolve_btfids.test.o` for
+//! `prog_tests/resolve_btfids.c`); `progs/btf_dump_test_case_bitfields.c`,
+//! `progs/btf_dump_test_case_multidim.c`,
+//! `progs/btf_dump_test_case_namespacing.c`,
+//! `progs/btf_dump_test_case_ordering.c`,
+//! `progs/btf_dump_test_case_packing.c`,
+//! `progs/btf_dump_test_case_padding.c` and
+//! `progs/btf_dump_test_case_syntax.c` (the BTF `prog_tests/btf_dump.c` and
+//! `prog_tests/btf_endian.c` parse with `btf__parse_elf` and print as C);
+//! `progs/btf__stack_arg_precision.c` and
+//! `progs/btf__verifier_stack_arg_order.c` (the function BTF
+//! `__btf_func_path` lends to the programs of `progs/stack_arg_precision.c`
+//! in [`precision`] and of `progs/verifier_stack_arg_order.c` in [`call`]).
+//!
+//! The `progs/*.c` objects a selftest loads without stating a verdict on a
+//! program: `progs/veristat_foo.c` and `progs/veristat_bar.c` (the name
+//! filters of `prog_tests/test_veristat.c` check which programs `veristat`
+//! lists).
 
 mod alignment;
 mod arena;
@@ -727,6 +1057,7 @@ mod scalar;
 mod sign_extension;
 mod sleepable;
 mod socket;
+mod socket_map;
 mod spill_fill;
 mod stack;
 mod struct_ops;
@@ -1050,6 +1381,93 @@ unsafe extern "C" {
     /// flags)`: the kernel starts the timer `timer` holds.
     safe fn bpf_timer_start(timer: *mut u8, nsecs: u64, flags: u64) -> i64;
 
+    /// `long bpf_timer_cancel(struct bpf_timer *timer)`: the kernel takes
+    /// `timer` as the `struct bpf_timer` field of a map value
+    /// (`ARG_PTR_TO_TIMER`) and cancels the timer, answering 1 for a timer
+    /// that stood armed, 0 for an idle one, `-EINVAL` for a timer left
+    /// uninitialized and `-EDEADLK` from the callback of the timer itself.
+    safe fn bpf_timer_cancel(timer: *mut u8) -> i64;
+
+    /// `int bpf_timer_cancel_async(struct bpf_timer *timer)`: the kfunc
+    /// takes `timer` as the `struct bpf_timer` field of a map value and
+    /// deactivates the timer without waiting for a running callback.
+    safe fn bpf_timer_cancel_async(timer: *mut u8) -> i32;
+
+    /// `u64 bpf_ktime_get_boot_ns(void)`: the helper answers the boot clock
+    /// in nanoseconds, an unknown number.
+    safe fn bpf_ktime_get_boot_ns() -> u64;
+
+    /// `int bpf_wq_start(struct bpf_wq *wq, unsigned int flags)`: the kfunc
+    /// takes `wq` as the `struct bpf_wq` field of a map value and queues the
+    /// workqueue, answering 0 or `-EINVAL`.
+    safe fn bpf_wq_start(wq: *mut u8, flags: u32) -> i32;
+
+    /// `long bpf_rc_keydown(void *ctx, u32 protocol, u64 scancode, u32
+    /// toggle)`: the helper of a `lirc_mode2` program takes `ctx` as the
+    /// context and reports the key `scancode` of `protocol` as pressed.
+    safe fn bpf_rc_keydown(
+        ctx: *const u8,
+        protocol: u32,
+        scancode: u64,
+        toggle: u32,
+    ) -> i64;
+
+    /// `long bpf_rc_pointer_rel(void *ctx, s32 rel_x, s32 rel_y)`: the helper
+    /// of a `lirc_mode2` program takes `ctx` as the context and reports a
+    /// relative pointer movement.
+    safe fn bpf_rc_pointer_rel(ctx: *const u8, rel_x: i32, rel_y: i32) -> i64;
+
+    /// `long bpf_snprintf_btf(char *str, u32 str_size, struct btf_ptr *ptr,
+    /// u32 btf_ptr_size, u64 flags)`: the helper of a tracing program takes
+    /// `str` as writable memory of `str_size` bytes and `ptr` as readable
+    /// memory of `btf_ptr_size` bytes (`struct btf_ptr`: `ptr` 0, `type_id`
+    /// 8, `flags` 12), and prints the object `ptr` points to as the type
+    /// `type_id` names.
+    safe fn bpf_snprintf_btf(
+        str: *mut u8,
+        str_size: u32,
+        ptr: *const u8,
+        btf_ptr_size: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `struct bpf_ksock *bpf_ksock_create(const struct bpf_ksock_create_opts
+    /// *opts, u32 opts__sz, int *err__uninit)`: the kfunc of a sleepable
+    /// context (`KF_SLEEPABLE`) takes `opts` as readable memory of
+    /// `opts__sz` bytes and `err` as writable memory of 4 bytes the program
+    /// may leave unwritten, and answers null or a referenced kernel socket
+    /// the program releases on every path (`KF_ACQUIRE | KF_RET_NULL`).
+    safe fn bpf_ksock_create(
+        opts: *const u8,
+        opts_sz: u32,
+        err: *mut i32,
+    ) -> *mut u8;
+
+    /// `void bpf_ksock_release(struct bpf_ksock *ks)`: the kfunc releases the
+    /// reference `ks` holds (`KF_RELEASE`).
+    safe fn bpf_ksock_release(ks: *mut u8);
+
+    /// `int bpf_ksock_connect(struct bpf_ksock *ks, const union
+    /// bpf_ksock_addr *addr, u32 addr__sz)`: the kfunc of a sleepable context
+    /// (`KF_SLEEPABLE`) takes `ks` as a kernel socket and `addr` as readable
+    /// memory of `addr__sz` bytes, and connects the socket.
+    safe fn bpf_ksock_connect(
+        ks: *mut u8,
+        addr: *const u8,
+        addr_sz: u32,
+    ) -> i32;
+
+    /// `struct bpf_ksock *bpf_ksock_acquire(struct bpf_ksock *ks)`: the kfunc
+    /// takes `ks` as an RCU or trusted kernel socket (`KF_RCU`) and answers
+    /// null or a new reference to it (`KF_ACQUIRE | KF_RET_NULL`).
+    safe fn bpf_ksock_acquire(ks: *mut u8) -> *mut u8;
+
+    /// `int bpf_ksock_send(struct bpf_ksock *ks, const void *data, u32
+    /// data__sz)`: the kfunc of a sleepable context (`KF_SLEEPABLE`) takes
+    /// `ks` as a kernel socket and `data` as readable memory of `data__sz`
+    /// bytes, and sends the bytes.
+    safe fn bpf_ksock_send(ks: *mut u8, data: *const u8, data_sz: u32) -> i32;
+
     /// `long bpf_getsockopt(void *bpf_socket, int level, int optname, void
     /// *optval, int optlen)`: the kernel takes `optval` as writable memory
     /// of `optlen` bytes (`ARG_PTR_TO_UNINIT_MEM`, `ARG_CONST_SIZE`), a
@@ -1181,6 +1599,261 @@ unsafe extern "C" {
     /// null or the `struct tcp_request_sock` of `sk`.
     safe fn bpf_skc_to_tcp_request_sock(sk: *const u8) -> *const u8;
 
+    /// `struct tcp_timewait_sock *bpf_skc_to_tcp_timewait_sock(void *sk)`:
+    /// the kernel takes `sk` the way [`bpf_skc_to_tcp_sock`] takes it and
+    /// answers null or the `struct tcp_timewait_sock` of `sk`.
+    safe fn bpf_skc_to_tcp_timewait_sock(sk: *const u8) -> *const u8;
+
+    /// `struct tcp6_sock *bpf_skc_to_tcp6_sock(void *sk)`: the kernel takes
+    /// `sk` the way [`bpf_skc_to_tcp_sock`] takes it and answers null or the
+    /// `struct tcp6_sock` of `sk`.
+    safe fn bpf_skc_to_tcp6_sock(sk: *const u8) -> *const u8;
+
+    /// `struct udp6_sock *bpf_skc_to_udp6_sock(void *sk)`: the kernel takes
+    /// `sk` the way [`bpf_skc_to_tcp_sock`] takes it and answers null or the
+    /// `struct udp6_sock` of `sk`.
+    safe fn bpf_skc_to_udp6_sock(sk: *const u8) -> *const u8;
+
+    /// `struct socket *bpf_sock_from_file(struct file *file)`: the kernel
+    /// takes `file` as a trusted `struct file` and answers null or its
+    /// `struct socket` (`RET_PTR_TO_BTF_ID_OR_NULL`).
+    safe fn bpf_sock_from_file(file: *const u8) -> *const u8;
+
+    /// `struct mem_cgroup *bpf_get_mem_cgroup(struct cgroup_subsys_state
+    /// *css)`: the kfunc (`KF_ACQUIRE | KF_RET_NULL | KF_RCU`) takes `css` as
+    /// a trusted or RCU pointer and answers null or a reference to the memory
+    /// cgroup of `css`, which the program releases through
+    /// [`bpf_put_mem_cgroup`] on every path.
+    safe fn bpf_get_mem_cgroup(css: *const u8) -> *mut u8;
+
+    /// `void bpf_put_mem_cgroup(struct mem_cgroup *memcg)`: the kfunc
+    /// (`KF_RELEASE`) releases the reference [`bpf_get_mem_cgroup`] answers.
+    safe fn bpf_put_mem_cgroup(memcg: *mut u8);
+
+    /// `void bpf_mem_cgroup_flush_stats(struct mem_cgroup *memcg)`: the
+    /// kfunc (`KF_TRUSTED_ARGS | KF_SLEEPABLE`) takes `memcg` as a trusted
+    /// memory cgroup and flushes its statistics.
+    safe fn bpf_mem_cgroup_flush_stats(memcg: *mut u8);
+
+    /// `unsigned long bpf_mem_cgroup_page_state(struct mem_cgroup *memcg, int
+    /// idx)`: the kfunc takes `memcg` as a trusted memory cgroup and answers
+    /// the page state counter `idx` names.
+    safe fn bpf_mem_cgroup_page_state(memcg: *mut u8, idx: i32) -> u64;
+
+    /// `unsigned long bpf_mem_cgroup_vm_events(struct mem_cgroup *memcg, enum
+    /// vm_event_item event)`: the kfunc takes `memcg` as a trusted memory
+    /// cgroup and answers the event counter `event` names.
+    safe fn bpf_mem_cgroup_vm_events(memcg: *mut u8, event: u32) -> u64;
+
+    /// `int bpf_iter_kmem_cache_new(struct bpf_iter_kmem_cache *it)`: the
+    /// kfunc takes `it` as an uninitialized 8-byte iterator slot of the frame
+    /// and starts it over the slab caches; the kernel requires
+    /// [`bpf_iter_kmem_cache_destroy`] on every path that leaves the slot.
+    safe fn bpf_iter_kmem_cache_new(it: *mut u8) -> i32;
+
+    /// `struct kmem_cache *bpf_iter_kmem_cache_next(struct
+    /// bpf_iter_kmem_cache *it)`: the kfunc answers null or the next slab
+    /// cache as a trusted pointer.
+    safe fn bpf_iter_kmem_cache_next(it: *mut u8) -> *const u8;
+
+    /// `void bpf_iter_kmem_cache_destroy(struct bpf_iter_kmem_cache *it)`:
+    /// the kfunc ends the iterator `it` holds.
+    safe fn bpf_iter_kmem_cache_destroy(it: *mut u8);
+
+    /// `int bpf_iter_dmabuf_new(struct bpf_iter_dmabuf *it)`: the kfunc
+    /// (`KF_SLEEPABLE`) takes `it` as an uninitialized 8-byte iterator slot
+    /// of the frame and starts it over the DMA buffers; the kernel requires
+    /// [`bpf_iter_dmabuf_destroy`] on every path that leaves the slot.
+    safe fn bpf_iter_dmabuf_new(it: *mut u8) -> i32;
+
+    /// `struct dma_buf *bpf_iter_dmabuf_next(struct bpf_iter_dmabuf *it)`:
+    /// the kfunc answers null or the next DMA buffer as a trusted pointer.
+    safe fn bpf_iter_dmabuf_next(it: *mut u8) -> *const u8;
+
+    /// `void bpf_iter_dmabuf_destroy(struct bpf_iter_dmabuf *it)`: the kfunc
+    /// ends the iterator `it` holds.
+    safe fn bpf_iter_dmabuf_destroy(it: *mut u8);
+
+    /// `int bpf_sock_destroy(struct sock_common *sock)`: the kfunc
+    /// (`KF_TRUSTED_ARGS`), which the kernel admits for the `iter/tcp` and
+    /// `iter/udp` programs alone, takes `sock` as a trusted socket and
+    /// aborts it.
+    safe fn bpf_sock_destroy(sock: *const u8) -> i32;
+
+    /// `void *bpf_inode_storage_get(struct bpf_map *map, void *inode, void
+    /// *value, u64 flags)`: the kernel takes `map` as an inode storage map
+    /// and `inode` as a trusted `struct inode` or null, and answers null or
+    /// the storage of the inode, created on `BPF_LOCAL_STORAGE_GET_F_CREATE`
+    /// (1).
+    safe fn bpf_inode_storage_get(
+        map: *const u8,
+        inode: *const u8,
+        value: *mut u8,
+        flags: u64,
+    ) -> *mut u8;
+
+    /// `long bpf_inode_storage_delete(struct bpf_map *map, void *inode)`: the
+    /// kernel takes `map` as an inode storage map and `inode` as null or a
+    /// `struct inode` pointer (`ARG_PTR_TO_BTF_ID_OR_NULL`), and deletes the
+    /// storage of the inode, answering 0 or `-ENOENT`.
+    safe fn bpf_inode_storage_delete(map: *const u8, inode: *const u8) -> i64;
+
+    /// `int bpf_kfunc_call_test_call_rcu_tasks_trace(int *done)`: the
+    /// `bpf_testmod` kfunc takes `done` as writable memory of 4 bytes and
+    /// queues an RCU tasks trace callback that writes it.
+    safe fn bpf_kfunc_call_test_call_rcu_tasks_trace(done: *mut i32) -> i32;
+
+    /// `long bpf_task_storage_delete(struct bpf_map *map, struct task_struct
+    /// *task)`: the kernel takes `map` as a task storage map and `task` as a
+    /// trusted task, and deletes the storage of the task, answering 0 or
+    /// `-ENOENT`.
+    safe fn bpf_task_storage_delete(map: *const u8, task: &TaskStruct) -> i64;
+
+    /// `int bpf_dynptr_copy(const struct bpf_dynptr *dst_ptr, u64 dst_off,
+    /// const struct bpf_dynptr *src_ptr, u64 src_off, u64 size)`: the kfunc
+    /// takes two initialized dynptrs of the frame and copies `size` bytes,
+    /// answering `-E2BIG` where a range passes its dynptr.
+    safe fn bpf_dynptr_copy(
+        dst_ptr: *const u8,
+        dst_off: u64,
+        src_ptr: *const u8,
+        src_off: u64,
+        size: u64,
+    ) -> i32;
+
+    /// `int bpf_dynptr_memset(const struct bpf_dynptr *p, u64 offset, u64
+    /// size, u8 val)`: the kfunc takes an initialized dynptr of the frame and
+    /// fills `size` bytes at `offset` with `val`, answering `-E2BIG` where
+    /// the range passes the dynptr and `-EINVAL` for a read-only dynptr.
+    safe fn bpf_dynptr_memset(
+        p: *const u8,
+        offset: u64,
+        size: u64,
+        val: u8,
+    ) -> i32;
+
+    /// `int bpf_probe_read_user_dynptr(const struct bpf_dynptr *dptr, u64
+    /// off, u64 size, const void __user *unsafe_ptr__ign)`: the kfunc takes
+    /// an initialized dynptr of the frame and copies `size` bytes of user
+    /// memory at `unsafe_ptr` into it at `off`.
+    safe fn bpf_probe_read_user_dynptr(
+        dptr: *const u8,
+        off: u64,
+        size: u64,
+        unsafe_ptr: *const u8,
+    ) -> i32;
+
+    /// `int bpf_probe_read_user_str_dynptr(const struct bpf_dynptr *dptr,
+    /// u64 off, u64 size, const void __user *unsafe_ptr__ign)`: the kfunc
+    /// copies the string at `unsafe_ptr` the way
+    /// [`bpf_probe_read_user_dynptr`] copies its bytes, answering the length
+    /// with the terminating zero.
+    safe fn bpf_probe_read_user_str_dynptr(
+        dptr: *const u8,
+        off: u64,
+        size: u64,
+        unsafe_ptr: *const u8,
+    ) -> i32;
+
+    /// `int bpf_probe_read_kernel_str_dynptr(const struct bpf_dynptr *dptr,
+    /// u64 off, u64 size, const void *unsafe_ptr__ign)`: the kfunc copies the
+    /// kernel string at `unsafe_ptr` the way
+    /// [`bpf_probe_read_user_str_dynptr`] copies a user string.
+    safe fn bpf_probe_read_kernel_str_dynptr(
+        dptr: *const u8,
+        off: u64,
+        size: u64,
+        unsafe_ptr: *const u8,
+    ) -> i32;
+
+    /// `int bpf_copy_from_user_dynptr(const struct bpf_dynptr *dptr, u64 off,
+    /// u64 size, const void __user *unsafe_ptr__ign)`: the sleepable kfunc
+    /// (`KF_SLEEPABLE`) copies user memory the way
+    /// [`bpf_probe_read_user_dynptr`] does.
+    safe fn bpf_copy_from_user_dynptr(
+        dptr: *const u8,
+        off: u64,
+        size: u64,
+        unsafe_ptr: *const u8,
+    ) -> i32;
+
+    /// `int bpf_copy_from_user_str_dynptr(const struct bpf_dynptr *dptr, u64
+    /// off, u64 size, const void __user *unsafe_ptr__ign)`: the sleepable
+    /// kfunc copies a user string the way
+    /// [`bpf_probe_read_user_str_dynptr`] does.
+    safe fn bpf_copy_from_user_str_dynptr(
+        dptr: *const u8,
+        off: u64,
+        size: u64,
+        unsafe_ptr: *const u8,
+    ) -> i32;
+
+    /// `int bpf_copy_from_user_task_dynptr(const struct bpf_dynptr *dptr, u64
+    /// off, u64 size, const void __user *unsafe_ptr__ign, struct task_struct
+    /// *tsk)`: the sleepable kfunc copies memory of the trusted task `tsk`
+    /// the way [`bpf_copy_from_user_dynptr`] copies the current task's.
+    safe fn bpf_copy_from_user_task_dynptr(
+        dptr: *const u8,
+        off: u64,
+        size: u64,
+        unsafe_ptr: *const u8,
+        tsk: &TaskStruct,
+    ) -> i32;
+
+    /// `int bpf_copy_from_user_task_str_dynptr(const struct bpf_dynptr
+    /// *dptr, u64 off, u64 size, const void __user *unsafe_ptr__ign, struct
+    /// task_struct *tsk)`: the sleepable kfunc copies a string of the trusted
+    /// task `tsk` the way [`bpf_copy_from_user_str_dynptr`] does.
+    safe fn bpf_copy_from_user_task_str_dynptr(
+        dptr: *const u8,
+        off: u64,
+        size: u64,
+        unsafe_ptr: *const u8,
+        tsk: &TaskStruct,
+    ) -> i32;
+
+    /// `void bpf_testmod_ops3_call_test_1(void)`: the `bpf_testmod` kfunc
+    /// calls the `test_1` member of the attached `struct bpf_testmod_ops3`.
+    safe fn bpf_testmod_ops3_call_test_1();
+
+    /// `void bpf_testmod_ops3_call_test_2(void)`: the `bpf_testmod` kfunc
+    /// calls the `test_2` member of the attached `struct bpf_testmod_ops3`.
+    safe fn bpf_testmod_ops3_call_test_2();
+
+    /// `int bpf_kfunc_multi_st_ops_test_1(struct st_ops_args *args, u32 id)`:
+    /// the `bpf_testmod` kfunc takes `args` as 8 bytes of readable memory and
+    /// calls `test_1` of the `struct bpf_testmod_multi_st_ops` map whose id
+    /// `id` names, answering its return value.
+    safe fn bpf_kfunc_multi_st_ops_test_1(args: *mut u8, id: u32) -> i32;
+
+    /// `int bpf_kfunc_multi_st_ops_test_1_assoc(struct st_ops_args *args)`:
+    /// the `bpf_testmod` kfunc (`KF_IMPLICIT_ARGS`, the kernel passing the
+    /// `struct bpf_prog_aux` of the caller) takes `args` as 8 bytes of
+    /// readable memory and calls `test_1` of the `struct_ops` map the caller
+    /// is associated with, answering its return value or -1.
+    safe fn bpf_kfunc_multi_st_ops_test_1_assoc(args: *mut u8) -> i32;
+
+    /// `int bpf_test_modorder_retx(void)`: the kfunc of the module
+    /// `bpf_test_modorder_x` answers `'x'`.
+    safe fn bpf_test_modorder_retx() -> i32;
+
+    /// `int bpf_test_modorder_rety(void)`: the kfunc of the module
+    /// `bpf_test_modorder_y` answers `'y'`.
+    safe fn bpf_test_modorder_rety() -> i32;
+
+    /// `int bpf_task_work_schedule_signal(struct task_struct *task, struct
+    /// bpf_task_work *tw, void *map__map, bpf_task_work_callback_t
+    /// callback)`: the kernel takes its arguments the way
+    /// [`bpf_task_work_schedule_resume`] takes them, and the kfunc runs
+    /// `callback`, which the kernel checks as a sleepable function, through a
+    /// signal to `task`.
+    safe fn bpf_task_work_schedule_signal(
+        task: &TaskStruct,
+        tw: *mut u8,
+        map: *const u8,
+        callback: extern "C" fn(*const u8, *mut u8, *mut u8) -> i32,
+    ) -> i32;
+
     /// `long bpf_skb_pull_data(struct sk_buff *skb, u32 len)`: the kernel
     /// takes `skb` as the context, pulls `len` bytes of the packet into its
     /// linear data and ends every packet pointer the program holds, in the
@@ -1311,6 +1984,34 @@ unsafe extern "C" {
     /// MEM_RDONLY`, `ARG_MEM_SIZE_OR_ZERO`), and writes the bytes.
     safe fn bpf_seq_write(m: *const u8, data: *const u8, len: u32) -> i64;
 
+    /// `long bpf_seq_printf(struct seq_file *m, const char *fmt, u32
+    /// fmt_size, const void *data, u32 data_len)`: the kernel takes `m` as the
+    /// `struct seq_file` of an iterator, `fmt` as a constant string of
+    /// read-only map memory of `fmt_size` bytes (`ARG_PTR_TO_MEM |
+    /// MEM_RDONLY`, `ARG_CONST_SIZE`), and `data` as null or readable memory
+    /// of `data_len` bytes, a multiple of 8 (`ARG_PTR_TO_MEM_OR_NULL |
+    /// MEM_RDONLY`, `ARG_CONST_SIZE_OR_ZERO`), and prints the format with
+    /// the 8-byte arguments of `data`.
+    safe fn bpf_seq_printf(
+        m: *const u8,
+        fmt: *const u8,
+        fmt_size: u32,
+        data: *const u8,
+        data_len: u32,
+    ) -> i64;
+
+    /// `long bpf_seq_printf_btf(struct seq_file *m, struct btf_ptr *ptr, u32
+    /// ptr_size, u64 flags)`: the kernel takes `m` as the `struct seq_file`
+    /// of an iterator and `ptr` as readable memory of `ptr_size` bytes, the
+    /// `struct btf_ptr` naming a kernel object and its BTF type, and prints
+    /// the object.
+    safe fn bpf_seq_printf_btf(
+        m: *const u8,
+        ptr: *const u8,
+        ptr_size: u32,
+        flags: u64,
+    ) -> i64;
+
     /// `long bpf_fib_lookup(void *ctx, struct bpf_fib_lookup *params, int
     /// plen, u32 flags)`: the kernel takes `ctx` as the unmoved context and
     /// `params` as writable memory of `plen` bytes (`ARG_PTR_TO_MEM |
@@ -1390,6 +2091,11 @@ unsafe extern "C" {
     /// the running task, a call the JIT inlines.
     safe fn bpf_get_current_task() -> u64;
 
+    /// `u64 bpf_get_current_uid_gid(void)`: the kernel answers the group id
+    /// of the running task in the high 32 bits and its user id in the low 32
+    /// bits.
+    safe fn bpf_get_current_uid_gid() -> u64;
+
     /// `void *bpf_get_local_storage(void *map, u64 flags)`: the kernel takes
     /// `map` as a cgroup storage or per-CPU cgroup storage map
     /// (`ARG_CONST_MAP_PTR`) and `flags` as the known scalar 0
@@ -1409,6 +2115,56 @@ unsafe extern "C" {
         data: *const u8,
         size: u64,
     ) -> i64;
+
+    /// `long bpf_skb_output(void *ctx, struct bpf_map *map, u64 flags, void
+    /// *data, u64 size)`: the tracing form of `bpf_skb_event_output`; the
+    /// kernel takes `ctx` as a `struct sk_buff` pointer (`ARG_PTR_TO_BTF_ID`
+    /// of `bpf_skb_output_btf_ids`), `map` as a perf event array and `data`
+    /// as readable memory of `size` bytes (`ARG_PTR_TO_MEM | MEM_RDONLY`,
+    /// `ARG_MEM_SIZE_OR_ZERO`), and outputs
+    /// the bytes followed by the first `flags >> 32` bytes of the packet.
+    safe fn bpf_skb_output(
+        ctx: *const u8,
+        map: *const u8,
+        flags: u64,
+        data: *const u8,
+        size: u64,
+    ) -> i64;
+
+    /// `long bpf_ima_inode_hash(struct inode *inode, void *dst, u32 size)`:
+    /// the helper of sleepable `lsm` programs alone
+    /// (`bpf_ima_inode_hash_allowed`); the kernel takes `inode` as a `struct
+    /// inode` pointer (`ARG_PTR_TO_BTF_ID`) and `dst` as writable memory of
+    /// `size` bytes (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE`), and writes the
+    /// IMA hash of the inode into it.
+    safe fn bpf_ima_inode_hash(
+        inode: *const u8,
+        dst: *mut u8,
+        size: u32,
+    ) -> i64;
+
+    /// `long bpf_ima_file_hash(struct file *file, void *dst, u32 size)`: the
+    /// helper of sleepable `lsm` programs alone; the kernel takes `file` as a
+    /// `struct file` pointer and `dst` and `size` the way
+    /// [`bpf_ima_inode_hash`] takes them, and writes the IMA hash of the file
+    /// into `dst`.
+    safe fn bpf_ima_file_hash(file: *const u8, dst: *mut u8, size: u32) -> i64;
+
+    /// `long bpf_bprm_opts_set(struct linux_binprm *bprm, u64 flags)`: the
+    /// kernel takes `bprm` as a `struct linux_binprm` pointer
+    /// (`ARG_PTR_TO_BTF_ID`) and `flags` as any value, and sets the
+    /// `secureexec` bit of the exec for `BPF_F_BPRM_SECUREEXEC` (1).
+    safe fn bpf_bprm_opts_set(bprm: *const u8, flags: u64) -> i64;
+
+    /// `long bpf_get_numa_node_id(void)`: the kernel answers the NUMA node of
+    /// the running processor; a program that calls it in a loop reads each
+    /// call through this declaration.
+    safe fn bpf_get_numa_node_id() -> i64;
+
+    /// `int bpf_modify_return_test_tp(int nonce)`: the kfunc of the
+    /// `bpf_test_run` tracepoint `bpf_trigger_tp`, which fires the
+    /// tracepoint and answers `nonce`.
+    safe fn bpf_modify_return_test_tp(nonce: i32) -> i32;
 
     /// `struct bpf_sock *bpf_sk_lookup_tcp(void *ctx, struct bpf_sock_tuple
     /// *tuple, u32 tuple_size, u64 netns, u64 flags)`: the kernel takes `ctx`
@@ -1765,6 +2521,134 @@ unsafe extern "C" {
         e: u64,
         mem: *mut u8,
         mem_sz: i32,
+    ) -> u64;
+
+    /// `u64 bpf_kfunc_call_stack_arg(u64 a, ..., u64 j)`: the `bpf_testmod`
+    /// kfunc takes its sixth to tenth arguments in the outgoing slots and
+    /// answers the sum of its ten arguments.
+    #[allow(clippy::too_many_arguments)]
+    safe fn bpf_kfunc_call_stack_arg(
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+        f: u64,
+        g: u64,
+        h: u64,
+        i: u64,
+        j: u64,
+    ) -> u64;
+
+    /// `u64 bpf_kfunc_call_stack_arg_ptr(u64 a, ..., u64 i, struct
+    /// prog_test_pass1 *p)`: the `bpf_testmod` kfunc takes `p` as readable
+    /// memory of the 16 bytes of `struct prog_test_pass1` (`x0` 0, `x1` 4) in
+    /// its tenth slot and answers the sum of `a` to `i`, `p->x0` and
+    /// `p->x1`.
+    #[allow(clippy::too_many_arguments)]
+    safe fn bpf_kfunc_call_stack_arg_ptr(
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+        f: u64,
+        g: u64,
+        h: u64,
+        i: u64,
+        p: *mut u8,
+    ) -> u64;
+
+    /// `u64 bpf_kfunc_call_stack_arg_mix(u64 a, ..., u64 g, struct
+    /// prog_test_pass1 *p, u64 h, struct prog_test_pass1 *q)`: the
+    /// `bpf_testmod` kfunc takes `p` and `q` as readable memory of `struct
+    /// prog_test_pass1` and answers the sum of `a` to `h`, `p->x0` and
+    /// `q->x1`.
+    #[allow(clippy::too_many_arguments)]
+    safe fn bpf_kfunc_call_stack_arg_mix(
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+        f: u64,
+        g: u64,
+        p: *mut u8,
+        h: u64,
+        q: *mut u8,
+    ) -> u64;
+
+    /// `u64 bpf_kfunc_call_stack_arg_dynptr(u64 a, ..., u64 i, struct
+    /// bpf_dynptr *ptr)`: the `bpf_testmod` kfunc takes `ptr` as an
+    /// initialized dynptr of the frame in its tenth slot and answers the sum
+    /// of `a` to `i` and the size of the dynptr.
+    #[allow(clippy::too_many_arguments)]
+    safe fn bpf_kfunc_call_stack_arg_dynptr(
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+        f: u64,
+        g: u64,
+        h: u64,
+        i: u64,
+        ptr: *const u8,
+    ) -> u64;
+
+    /// `u64 bpf_kfunc_call_stack_arg_iter(u64 a, ..., u64 i, struct
+    /// bpf_iter_testmod_seq *it__iter)`: the `bpf_testmod` kfunc takes `it`
+    /// as an initialized `bpf_iter_testmod_seq` iterator of the frame in its
+    /// tenth slot and answers the sum of `a` to `i` and the value of the
+    /// iterator.
+    #[allow(clippy::too_many_arguments)]
+    safe fn bpf_kfunc_call_stack_arg_iter(
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+        f: u64,
+        g: u64,
+        h: u64,
+        i: u64,
+        it: *mut u8,
+    ) -> u64;
+
+    /// `u64 bpf_kfunc_call_stack_arg_const_str(u64 a, ..., u64 i, const char
+    /// *str__str)`: the `bpf_testmod` kfunc takes `str` as a constant string
+    /// of a read-only map in its tenth slot and answers the sum of `a` to
+    /// `i`.
+    #[allow(clippy::too_many_arguments)]
+    safe fn bpf_kfunc_call_stack_arg_const_str(
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+        f: u64,
+        g: u64,
+        h: u64,
+        i: u64,
+        str: *const u8,
+    ) -> u64;
+
+    /// `u64 bpf_kfunc_call_stack_arg_timer(u64 a, ..., u64 i, struct
+    /// bpf_timer *timer)`: the `bpf_testmod` kfunc takes `timer` as the
+    /// `struct bpf_timer` field of a map value in its tenth slot and answers
+    /// the sum of `a` to `i`.
+    #[allow(clippy::too_many_arguments)]
+    safe fn bpf_kfunc_call_stack_arg_timer(
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+        e: u64,
+        f: u64,
+        g: u64,
+        h: u64,
+        i: u64,
+        timer: *mut u8,
     ) -> u64;
 
     /// `void *bpf_kptr_xchg(void *dst, void *ptr)`: the kernel takes `dst`
@@ -2249,6 +3133,40 @@ unsafe extern "C" {
         new: u64,
     ) -> u64;
 
+    /// A fetching add of `size` bytes through an arena pointer
+    /// (`BPF_PROBE_ATOMIC` of `BPF_ADD | BPF_FETCH`, which
+    /// `__sync_fetch_and_add` and, with the negated operand,
+    /// `__sync_fetch_and_sub` emit): the bytes at the kernel mapping of the
+    /// arena plus the low 32 bits of `address` take their sum with the low
+    /// `size` bytes of `value`, and the call answers the bytes it found,
+    /// zero-extended, or zero where the arena holds no page there.
+    safe fn polyasm_assert_ebpf_arena_fetch_add(
+        address: u64,
+        size: u32,
+        value: u64,
+    ) -> u64;
+
+    /// [`polyasm_assert_ebpf_arena_fetch_add`] of `BPF_AND`.
+    safe fn polyasm_assert_ebpf_arena_fetch_and(
+        address: u64,
+        size: u32,
+        value: u64,
+    ) -> u64;
+
+    /// [`polyasm_assert_ebpf_arena_fetch_add`] of `BPF_OR`.
+    safe fn polyasm_assert_ebpf_arena_fetch_or(
+        address: u64,
+        size: u32,
+        value: u64,
+    ) -> u64;
+
+    /// [`polyasm_assert_ebpf_arena_fetch_add`] of `BPF_XOR`.
+    safe fn polyasm_assert_ebpf_arena_fetch_xor(
+        address: u64,
+        size: u32,
+        value: u64,
+    ) -> u64;
+
     /// `void __arena *bpf_arena_alloc_pages(void *p__map, void __arena
     /// *addr__ign, u32 page_cnt, int node_id, u64 flags)`: the kernel takes
     /// `map` as a map the program addresses or a trusted `struct bpf_map`
@@ -2632,6 +3550,98 @@ unsafe extern "C" {
     /// answers the index of its first clear bit.
     safe fn bpf_cpumask_first_zero(cpumask: *const u8) -> u32;
 
+    /// `u32 bpf_cpumask_first(const struct cpumask *cpumask)`: the kernel
+    /// takes `cpumask` as a nonnull trusted cpumask, and the kfunc answers
+    /// the index of its first set bit, or a number at or past `nr_cpu_ids`.
+    safe fn bpf_cpumask_first(cpumask: *const u8) -> u32;
+
+    /// `u32 bpf_cpumask_first_and(const struct cpumask *src1, const struct
+    /// cpumask *src2)`: the kernel takes both as nonnull trusted cpumasks,
+    /// and the kfunc answers the first bit set in both.
+    safe fn bpf_cpumask_first_and(src1: *const u8, src2: *const u8) -> u32;
+
+    /// `void bpf_cpumask_clear_cpu(u32 cpu, struct bpf_cpumask *cpumask)`:
+    /// the kernel takes `cpumask` the way [`bpf_cpumask_set_cpu`] takes it,
+    /// and the kfunc clears the bit `cpu`.
+    safe fn bpf_cpumask_clear_cpu(cpu: u32, cpumask: *mut u8);
+
+    /// `bool bpf_cpumask_test_and_set_cpu(u32 cpu, struct bpf_cpumask
+    /// *cpumask)`: the kfunc sets the bit `cpu` of the trusted mask and
+    /// answers its previous value.
+    safe fn bpf_cpumask_test_and_set_cpu(cpu: u32, cpumask: *mut u8) -> bool;
+
+    /// `bool bpf_cpumask_test_and_clear_cpu(u32 cpu, struct bpf_cpumask
+    /// *cpumask)`: the kfunc clears the bit `cpu` of the trusted mask and
+    /// answers its previous value.
+    safe fn bpf_cpumask_test_and_clear_cpu(cpu: u32, cpumask: *mut u8) -> bool;
+
+    /// `void bpf_cpumask_setall(struct bpf_cpumask *cpumask)`: the kfunc
+    /// sets every bit of the trusted mask.
+    safe fn bpf_cpumask_setall(cpumask: *mut u8);
+
+    /// `void bpf_cpumask_clear(struct bpf_cpumask *cpumask)`: the kfunc
+    /// clears every bit of the trusted mask.
+    safe fn bpf_cpumask_clear(cpumask: *mut u8);
+
+    /// `bool bpf_cpumask_and(struct bpf_cpumask *cpumask, const struct
+    /// cpumask *src1, const struct cpumask *src2)`: the kfunc stores the
+    /// intersection of the trusted masks into `cpumask` and answers whether
+    /// it holds a bit.
+    safe fn bpf_cpumask_and(
+        cpumask: *mut u8,
+        src1: *const u8,
+        src2: *const u8,
+    ) -> bool;
+
+    /// `void bpf_cpumask_or(struct bpf_cpumask *cpumask, const struct cpumask
+    /// *src1, const struct cpumask *src2)`: the kfunc stores the union of the
+    /// trusted masks into `cpumask`.
+    safe fn bpf_cpumask_or(cpumask: *mut u8, src1: *const u8, src2: *const u8);
+
+    /// `void bpf_cpumask_xor(struct bpf_cpumask *cpumask, const struct
+    /// cpumask *src1, const struct cpumask *src2)`: the kfunc stores the
+    /// symmetric difference of the trusted masks into `cpumask`.
+    safe fn bpf_cpumask_xor(cpumask: *mut u8, src1: *const u8, src2: *const u8);
+
+    /// `bool bpf_cpumask_equal(const struct cpumask *src1, const struct
+    /// cpumask *src2)`: the kfunc answers whether the trusted masks match.
+    safe fn bpf_cpumask_equal(src1: *const u8, src2: *const u8) -> bool;
+
+    /// `bool bpf_cpumask_intersects(const struct cpumask *src1, const struct
+    /// cpumask *src2)`: the kfunc answers whether the trusted masks share a
+    /// bit.
+    safe fn bpf_cpumask_intersects(src1: *const u8, src2: *const u8) -> bool;
+
+    /// `bool bpf_cpumask_subset(const struct cpumask *src1, const struct
+    /// cpumask *src2)`: the kfunc answers whether every bit of `src1` stands
+    /// set in `src2`.
+    safe fn bpf_cpumask_subset(src1: *const u8, src2: *const u8) -> bool;
+
+    /// `bool bpf_cpumask_full(const struct cpumask *cpumask)`: the kfunc
+    /// answers whether every bit of the trusted mask stands set.
+    safe fn bpf_cpumask_full(cpumask: *const u8) -> bool;
+
+    /// `void bpf_cpumask_copy(struct bpf_cpumask *dst, const struct cpumask
+    /// *src)`: the kfunc copies the trusted mask `src` into `dst`.
+    safe fn bpf_cpumask_copy(dst: *mut u8, src: *const u8);
+
+    /// `u32 bpf_cpumask_any_distribute(const struct cpumask *src)`: the kfunc
+    /// answers a set bit of the trusted mask, or a number at or past
+    /// `nr_cpu_ids`.
+    safe fn bpf_cpumask_any_distribute(src: *const u8) -> u32;
+
+    /// `u32 bpf_cpumask_any_and_distribute(const struct cpumask *src1, const
+    /// struct cpumask *src2)`: the kfunc answers a bit set in both trusted
+    /// masks, or a number at or past `nr_cpu_ids`.
+    safe fn bpf_cpumask_any_and_distribute(
+        src1: *const u8,
+        src2: *const u8,
+    ) -> u32;
+
+    /// `u32 bpf_cpumask_weight(const struct cpumask *cpumask)`: the kfunc
+    /// answers the count of set bits of the trusted mask.
+    safe fn bpf_cpumask_weight(cpumask: *const u8) -> u32;
+
     /// `struct prog_test_member *bpf_kfunc_get_default_trusted_ptr_test(void)`:
     /// the `bpf_testmod` kfunc answers a trusted pointer (`PTR_TO_BTF_ID |
     /// PTR_TRUSTED`) to a static object.
@@ -2764,6 +3774,1288 @@ unsafe extern "C" {
     /// copy of `cpu` (`RET_PTR_TO_MEM_OR_BTF_ID | PTR_MAYBE_NULL`), which the
     /// program reads after its null check.
     safe fn bpf_per_cpu_ptr(percpu_ptr: *const u8, cpu: u32) -> *mut u8;
+
+    /// `void bpf_kfunc_trigger_ctx_check(void)`: the `bpf_testmod` kfunc,
+    /// registered without `KF_SPINLOCK_SAFE`, which the kernel ends inside a
+    /// region of `bpf_spin_lock` (`function calls are not allowed while
+    /// holding a lock`).
+    safe fn bpf_kfunc_trigger_ctx_check();
+
+    /// `void bpf_testmod_test_mod_kfunc(int i)`: the `bpf_testmod` kfunc
+    /// registered with `KF_SPINLOCK_SAFE`, which the kernel admits inside a
+    /// region of `bpf_spin_lock`.
+    safe fn bpf_testmod_test_mod_kfunc(i: i32);
+
+    /// `int *bpf_kfunc_call_test_get_rdwr_mem(struct prog_test_ref_kfunc *p,
+    /// const int rdwr_buf_size)`: the kfunc (`KF_RET_NULL`) takes `p` as the
+    /// reference [`bpf_kfunc_call_test_acquire`] answers and `rdwr_buf_size`
+    /// as a known constant (`is not a const`) of at most `U32_MAX`
+    /// (`allocation size exceeds u32 max`), and answers null or writable
+    /// memory of `rdwr_buf_size` bytes inside the object, which the release
+    /// of `p` ends.
+    safe fn bpf_kfunc_call_test_get_rdwr_mem(
+        p: *mut u8,
+        rdwr_buf_size: i32,
+    ) -> *mut i32;
+
+    /// `int *bpf_kfunc_call_test_get_rdonly_mem(struct prog_test_ref_kfunc
+    /// *p, const int rdonly_buf_size)`: [`bpf_kfunc_call_test_get_rdwr_mem`]
+    /// answering read-only memory (`R0 cannot write into rdonly_mem`).
+    safe fn bpf_kfunc_call_test_get_rdonly_mem(
+        p: *mut u8,
+        rdonly_buf_size: i32,
+    ) -> *mut i32;
+
+    /// `int *bpf_kfunc_call_test_acq_rdonly_mem(struct prog_test_ref_kfunc
+    /// *p, const int rdonly_buf_size)`: an acquiring kfunc (`KF_ACQUIRE |
+    /// KF_RET_NULL`) whose answer is memory, which the kernel ends at the
+    /// call (`acquire kernel function does not return PTR_TO_BTF_ID`).
+    safe fn bpf_kfunc_call_test_acq_rdonly_mem(
+        p: *mut u8,
+        rdonly_buf_size: i32,
+    ) -> *mut i32;
+
+    /// `void bpf_kfunc_call_int_mem_release(int *p)`: the releasing kfunc
+    /// (`KF_RELEASE`) of [`bpf_kfunc_call_test_acq_rdonly_mem`].
+    safe fn bpf_kfunc_call_int_mem_release(p: *mut i32);
+
+    /// `__u64 bpf_kfunc_call_test1(struct sock *sk, __u32 a, __u64 b, __u32
+    /// c, __u64 d)`: the `bpf_testmod` kfunc takes `sk` as a socket and
+    /// answers `a + b + c + d`.
+    safe fn bpf_kfunc_call_test1(
+        sk: *const u8,
+        a: u32,
+        b: u64,
+        c: u32,
+        d: u64,
+    ) -> u64;
+
+    /// `int bpf_kfunc_call_test2(struct sock *sk, __u32 a, __u32 b)`: the
+    /// `bpf_testmod` kfunc takes `sk` as a socket and answers `a + b`.
+    safe fn bpf_kfunc_call_test2(sk: *const u8, a: u32, b: u32) -> i32;
+
+    /// `struct sock *bpf_kfunc_call_test3(struct sock *sk)`: the
+    /// `bpf_testmod` kfunc takes `sk` as a socket and answers it as a
+    /// non-null pointer to `struct sock`, whose loads the kernel translates
+    /// to probe loads.
+    safe fn bpf_kfunc_call_test3(sk: *const u8) -> *const u8;
+
+    /// `int bpf_kfunc_call_test5(__u8 a, __u16 b, __u32 c)`: the
+    /// `bpf_testmod` kfunc reads each argument per its BTF type and answers
+    /// 0 where `a`, `b` and `c` match the bits the caller zero-extends.
+    safe fn bpf_kfunc_call_test5(a: u8, b: u16, c: u32) -> i32;
+
+    /// `void bpf_kfunc_call_test_pass1(struct prog_test_pass1 *p)`: the
+    /// `bpf_testmod` kfunc takes `p` as the 16 bytes of `struct
+    /// prog_test_pass1`.
+    safe fn bpf_kfunc_call_test_pass1(p: *mut u8);
+
+    /// `void bpf_kfunc_call_test_pass2(struct prog_test_pass2 *p)`: the
+    /// `bpf_testmod` kfunc takes `p` as the 88 bytes of `struct
+    /// prog_test_pass2`.
+    safe fn bpf_kfunc_call_test_pass2(p: *mut u8);
+
+    /// `void bpf_kfunc_call_test_mem_len_fail2(__u64 *mem, int len)`: the
+    /// `bpf_testmod` kfunc takes `mem` as 8 bytes and `len` as a scalar, the
+    /// parameter name carrying no `__sz`.
+    safe fn bpf_kfunc_call_test_mem_len_fail2(mem: *mut u64, len: i32);
+
+    /// `u32 bpf_kfunc_call_test_static_unused_arg(u32 arg, u32 unused)`: the
+    /// `bpf_testmod` kfunc answers `arg`.
+    safe fn bpf_kfunc_call_test_static_unused_arg(arg: u32, unused: u32)
+    -> u32;
+
+    /// `struct bpf_testmod_ctx *bpf_testmod_ctx_create(int *err)`: the
+    /// kfunc (`KF_ACQUIRE | KF_RET_NULL`) writes 0 or an error number
+    /// through `err` and answers null or a reference to a new `struct
+    /// bpf_testmod_ctx`, which the program releases or moves into a kptr
+    /// field.
+    safe fn bpf_testmod_ctx_create(err: *mut i32) -> *mut u8;
+
+    /// `void bpf_testmod_ctx_release(struct bpf_testmod_ctx *ctx)`: the
+    /// releasing kfunc (`KF_RELEASE`) of [`bpf_testmod_ctx_create`].
+    safe fn bpf_testmod_ctx_release(ctx: *mut u8);
+
+    /// `void bpf_kfunc_call_test_destructive(void)`: the `bpf_testmod` kfunc
+    /// registered with `KF_DESTRUCTIVE`, which the kernel admits for a
+    /// loader holding `CAP_SYS_BOOT` alone (`destructive kfunc calls require
+    /// CAP_SYS_BOOT capability`).
+    safe fn bpf_kfunc_call_test_destructive();
+
+    /// `void *bpf_cgrp_storage_get(struct bpf_map *map, struct cgroup
+    /// *cgroup, void *value, u64 flags)`: the kernel takes `map` as a
+    /// `BPF_MAP_TYPE_CGRP_STORAGE` map, `cgroup` as a trusted or RCU
+    /// `struct cgroup` (`ARG_PTR_TO_BTF_ID_OR_NULL`, `R2 type=...
+    /// expected=ptr_, trusted_ptr_, rcu_ptr_`) and `value` as null or the
+    /// initial value, and answers null or the storage of the cgroup, created
+    /// where `flags` holds `BPF_LOCAL_STORAGE_GET_F_CREATE` (1).
+    safe fn bpf_cgrp_storage_get(
+        map: *const u8,
+        cgroup: *mut u8,
+        value: *mut u8,
+        flags: u64,
+    ) -> *mut u8;
+
+    /// `long bpf_cgrp_storage_delete(struct bpf_map *map, struct cgroup
+    /// *cgroup)`: the kernel takes `map` as a cgroup storage map and `cgroup`
+    /// as a `struct cgroup` pointer (`ARG_PTR_TO_BTF_ID_OR_NULL`), and
+    /// deletes the storage of the cgroup, answering 0 or `-ENOENT`.
+    safe fn bpf_cgrp_storage_delete(map: *const u8, cgroup: *mut u8) -> i64;
+
+    /// `struct cgroup *bpf_task_get_cgroup1(struct task_struct *task, int
+    /// hierarchy_id)`: the kfunc (`KF_ACQUIRE | KF_RET_NULL | KF_RCU`)
+    /// answers null or a reference to the cgroup of `task` in the cgroup v1
+    /// hierarchy `hierarchy_id`, which the program releases through
+    /// [`bpf_cgroup_release`].
+    safe fn bpf_task_get_cgroup1(
+        task: &TaskStruct,
+        hierarchy_id: i32,
+    ) -> *mut u8;
+
+    /// `long bpf_clone_redirect(struct sk_buff *skb, u32 ifindex, u64
+    /// flags)`: the kernel takes `skb` as the context (`ARG_PTR_TO_CTX`),
+    /// redirects a clone of the packet to `ifindex` (ingress for
+    /// `BPF_F_INGRESS`) and ends every packet pointer of the program
+    /// (`bpf_helper_changes_pkt_data`).
+    safe fn bpf_clone_redirect(skb: *const u8, ifindex: u32, flags: u64)
+    -> i64;
+
+    /// `long bpf_skb_adjust_room(struct sk_buff *skb, s32 len_diff, u32 mode,
+    /// u64 flags)`: the kernel takes `skb` as the context, grows or shrinks
+    /// the room at the layer `mode` names by `len_diff` bytes and ends every
+    /// packet pointer of the program.
+    safe fn bpf_skb_adjust_room(
+        skb: *const u8,
+        len_diff: i32,
+        mode: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `u64 bpf_get_func_arg_cnt(void *ctx)`: the kernel takes `ctx` as the
+    /// context of a tracing program and answers the count of arguments of
+    /// the traced function, an inline load of the trampoline frame.
+    safe fn bpf_get_func_arg_cnt(ctx: *const u8) -> u64;
+
+    /// `long bpf_get_func_arg(void *ctx, u32 n, u64 *value)`: the kernel
+    /// takes `ctx` as the context of a tracing program and `value` as 8
+    /// writable aligned bytes (`ARG_PTR_TO_FIXED_SIZE_MEM | MEM_UNINIT |
+    /// MEM_WRITE | MEM_ALIGNED`), writes the argument `n` into it and answers
+    /// 0, or `-EINVAL` for `n` at or past the count of arguments.
+    safe fn bpf_get_func_arg(ctx: *const u8, n: u32, value: *mut u64) -> i64;
+
+    /// `long bpf_get_func_ret(void *ctx, u64 *value)`: the kernel takes
+    /// `ctx` and `value` the way [`bpf_get_func_arg`] takes them, writes the
+    /// return value of the traced function into `value` and answers 0, or
+    /// `-EOPNOTSUPP` (-95) in an `fentry` program.
+    safe fn bpf_get_func_ret(ctx: *const u8, value: *mut u64) -> i64;
+
+    /// `u64 bpf_get_func_ip(void *ctx)`: the kernel takes `ctx` as the
+    /// context of a tracing, `kprobe` or `uprobe` program and answers the
+    /// address of the traced function.
+    safe fn bpf_get_func_ip(ctx: *const u8) -> u64;
+
+    /// `u64 bpf_get_current_cgroup_id(void)`: the kernel answers the id of
+    /// the cgroup v2 of the running task.
+    safe fn bpf_get_current_cgroup_id() -> u64;
+
+    /// `u64 bpf_ktime_get_tai_ns(void)`: the kernel answers the TAI clock in
+    /// nanoseconds.
+    safe fn bpf_ktime_get_tai_ns() -> u64;
+
+    /// `long bpf_redirect_map(struct bpf_map *map, u64 key, u64 flags)`: the
+    /// kernel takes `map` as a device, CPU, socket or redirect map
+    /// (`ARG_CONST_MAP_PTR`) and answers the action of the redirect,
+    /// `XDP_REDIRECT` or the action the low bits of `flags` name.
+    safe fn bpf_redirect_map(map: *const u8, key: u64, flags: u64) -> i64;
+
+    /// `long bpf_override_return(struct pt_regs *regs, u64 rc)`: the kernel
+    /// takes `regs` as the context of a `kprobe` program on a function that
+    /// admits error injection and makes the probed function return `rc`.
+    safe fn bpf_override_return(regs: *const u8, rc: u64) -> i64;
+
+    /// `u64 bpf_get_attach_cookie(void *ctx)`: the kernel takes `ctx` as the
+    /// context of a tracing, `kprobe`, `uprobe`, tracepoint, `perf_event` or
+    /// `lsm` program and answers the cookie its link carries.
+    safe fn bpf_get_attach_cookie(ctx: *const u8) -> u64;
+
+    /// `__u64 *bpf_session_cookie(void *ctx)`: the kfunc answers the non-null
+    /// address of the 8-byte cookie the entry and the return of one
+    /// `fsession` or session `kprobe` call share.
+    safe fn bpf_session_cookie(ctx: *const u8) -> *mut u64;
+
+    /// `bool bpf_session_is_return(void *ctx)`: the kfunc answers whether an
+    /// `fsession` or session `kprobe` program runs at the return of the
+    /// traced function.
+    safe fn bpf_session_is_return(ctx: *const u8) -> bool;
+
+    /// `u64 bpf_xdp_get_buff_len(struct xdp_buff *xdp_md)`: the kernel takes
+    /// `xdp_md` as the context and answers the length of the packet with
+    /// its fragments.
+    safe fn bpf_xdp_get_buff_len(xdp_md: *const u8) -> u64;
+
+    /// `long bpf_xdp_adjust_tail(struct xdp_buff *xdp_md, int delta)`: the
+    /// kernel takes `xdp_md` as the unmoved context, moves `data_end` by
+    /// `delta` and ends every packet pointer the program holds.
+    safe fn bpf_xdp_adjust_tail(xdp_md: *const u8, delta: i32) -> i64;
+
+    /// `long bpf_xdp_load_bytes(struct xdp_buff *xdp_md, u32 offset, void
+    /// *buf, u32 len)`: the kernel takes `xdp_md` as the unmoved context and
+    /// `buf` as writable memory of `len` bytes (`ARG_PTR_TO_UNINIT_MEM`,
+    /// `ARG_CONST_SIZE`), and copies the packet bytes at `offset` into it.
+    safe fn bpf_xdp_load_bytes(
+        xdp_md: *const u8,
+        offset: u32,
+        buf: *mut u8,
+        len: u32,
+    ) -> i64;
+
+    /// `long bpf_map_push_elem(struct bpf_map *map, const void *value, u64
+    /// flags)`: the kernel takes `map` as a queue, stack or bloom filter map
+    /// (`ARG_CONST_MAP_PTR`), `value` as readable memory of the value size of
+    /// the map (`ARG_PTR_TO_MAP_VALUE`) and `flags` as any value, and pushes
+    /// the value.
+    safe fn bpf_map_push_elem(
+        map: *const u8,
+        value: *const u8,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_map_pop_elem(struct bpf_map *map, void *value)`: the kernel
+    /// takes `map` as a queue or stack map and `value` as writable memory of
+    /// the value size of the map (`ARG_PTR_TO_MAP_VALUE | MEM_UNINIT |
+    /// MEM_WRITE`), and moves the head element into it.
+    safe fn bpf_map_pop_elem(map: *const u8, value: *mut u8) -> i64;
+
+    /// `long bpf_map_peek_elem(struct bpf_map *map, void *value)`: the kernel
+    /// takes `map` and `value` the way [`bpf_map_pop_elem`] takes them, and
+    /// copies the head element into `value`, or for a bloom filter map
+    /// answers 0 where the filter may hold the value `value` points to.
+    safe fn bpf_map_peek_elem(map: *const u8, value: *mut u8) -> i64;
+
+    /// `long bpf_perf_event_read_value(struct bpf_map *map, u64 flags, struct
+    /// bpf_perf_event_value *buf, u32 buf_size)`: the kernel takes `map` as a
+    /// perf event array map, `flags` as any value, `buf` as writable memory
+    /// of `buf_size` bytes (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE`), and
+    /// writes the 24 bytes of the counter at the index `flags` names.
+    safe fn bpf_perf_event_read_value(
+        map: *const u8,
+        flags: u64,
+        buf: *mut u8,
+        buf_size: u32,
+    ) -> i64;
+
+    /// `s64 bpf_map_sum_elem_count(const struct bpf_map *map)`: the kfunc of
+    /// every program type takes `map` as a pointer to a map (a map pointer
+    /// or the trusted `map` of an `iter/bpf_map` context) and answers the
+    /// sum of its per-CPU element counters, 0 for a map that keeps none.
+    safe fn bpf_map_sum_elem_count(map: *const u8) -> i64;
+
+    /// `long bpf_trace_vprintk(const char *fmt, u32 fmt_size, const void
+    /// *data, u32 data_len)`: the kernel takes `fmt` as readable memory of
+    /// `fmt_size` bytes (`ARG_PTR_TO_MEM | MEM_RDONLY`, `ARG_MEM_SIZE`) and
+    /// `data` as null or readable memory of `data_len` bytes, 0 and above,
+    /// and prints the format over the `u64` arguments of `data` to the trace
+    /// pipe, answering an error where the format and the arguments disagree.
+    safe fn bpf_trace_vprintk(
+        fmt: *const u8,
+        fmt_size: u32,
+        data: *const u64,
+        data_len: u32,
+    ) -> i64;
+
+    /// `long bpf_get_stackid(void *ctx, struct bpf_map *map, u64 flags)`:
+    /// the kernel takes `ctx` as the unmoved context (`ARG_PTR_TO_CTX`),
+    /// `map` as a stack trace map and `flags` as any value, and answers the
+    /// index of the stack the map stores, or an error.
+    safe fn bpf_get_stackid(ctx: *const u8, map: *const u8, flags: u64) -> i64;
+
+    /// `long bpf_probe_read_user_str(void *dst, u32 size, const void
+    /// *unsafe_ptr)`: the kernel takes `dst` as writable memory of `size`
+    /// bytes (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE_OR_ZERO`) and
+    /// `unsafe_ptr` as any value, copies the user string at `unsafe_ptr`
+    /// into `dst` and answers its length with the zero byte, at most `size`,
+    /// or an error.
+    safe fn bpf_probe_read_user_str(
+        dst: *mut u8,
+        size: u32,
+        unsafe_ptr: *const u8,
+    ) -> i64;
+
+    /// `long bpf_probe_write_user(void *dst, const void *src, u32 len)`: the
+    /// kernel takes `dst` as any value, `src` as readable memory of `len`
+    /// bytes (`ARG_PTR_TO_MEM | MEM_RDONLY`, `ARG_MEM_SIZE`), and copies
+    /// `src` to the user address `dst`.
+    safe fn bpf_probe_write_user(dst: *mut u8, src: *const u8, len: u32)
+    -> i64;
+
+    /// `long bpf_read_branch_records(struct bpf_perf_event_data *ctx, void
+    /// *buf, u32 size, u64 flags)`: the kernel takes `ctx` as the unmoved
+    /// context of a `perf_event` program, `buf` as null or writable memory of
+    /// `size` bytes (`ARG_PTR_TO_MEM_OR_NULL | MEM_WRITE`,
+    /// `ARG_MEM_SIZE_OR_ZERO`) and `flags` as any value, and copies the
+    /// branch records of the event into `buf`, or answers their size under
+    /// `BPF_F_GET_BRANCH_RECORDS_SIZE`.
+    safe fn bpf_read_branch_records(
+        ctx: *const u8,
+        buf: *mut u8,
+        size: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_get_branch_snapshot(void *entries, u32 size, u64 flags)`:
+    /// the kernel takes `entries` as writable memory of `size` bytes
+    /// (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE_OR_ZERO`) and copies the last
+    /// branch records of the CPU into it, answering the bytes it writes.
+    safe fn bpf_get_branch_snapshot(
+        entries: *mut u8,
+        size: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_get_ns_current_pid_tgid(u64 dev, u64 ino, struct
+    /// bpf_pidns_info *nsdata, u32 size)`: the kernel takes `dev` and `ino`
+    /// as any values and `nsdata` as writable memory of `size` bytes
+    /// (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE`), and writes the `pid` and
+    /// `tgid` of the current task in the namespace `dev` and `ino` name.
+    safe fn bpf_get_ns_current_pid_tgid(
+        dev: u64,
+        ino: u64,
+        nsdata: *mut u8,
+        size: u32,
+    ) -> i64;
+
+    /// `long bpf_task_pt_regs(struct task_struct *task)`: the kernel takes
+    /// `task` as a pointer to a task (`ARG_PTR_TO_BTF_ID`) and answers its
+    /// `struct pt_regs` as a BTF pointer, whose loads the kernel translates
+    /// to probe loads.
+    safe fn bpf_task_pt_regs(task: &TaskStruct) -> *const u8;
+
+    /// `long bpf_send_signal(u32 sig)`: the kernel takes `sig` as any value
+    /// and sends the signal to the process of the current task.
+    safe fn bpf_send_signal(sig: u32) -> i64;
+
+    /// `long bpf_send_signal_thread(u32 sig)`: the kernel takes `sig` as any
+    /// value and sends the signal to the current thread.
+    safe fn bpf_send_signal_thread(sig: u32) -> i64;
+
+    /// `int bpf_send_signal_task(struct task_struct *task, int sig, enum
+    /// pid_type type, u64 value)`: the kfunc takes `task` as a trusted task
+    /// and sends the signal with `value` to the thread or the process of
+    /// `task` that `type` names.
+    safe fn bpf_send_signal_task(
+        task: *mut TaskStruct,
+        sig: i32,
+        r#type: u32,
+        value: u64,
+    ) -> i32;
+
+    /// `long bpf_probe_read(void *dst, u32 size, const void *unsafe_ptr)`:
+    /// the helper the x86-64 kernel keeps for tracing programs, taking `dst`,
+    /// `size` and `unsafe_ptr` the way [`bpf_probe_read_kernel`] takes them
+    /// and copying user or kernel memory at `unsafe_ptr` into `dst`.
+    safe fn bpf_probe_read(
+        dst: *mut u8,
+        size: u32,
+        unsafe_ptr: *const u8,
+    ) -> i64;
+
+    /// `long bpf_probe_read_str(void *dst, u32 size, const void
+    /// *unsafe_ptr)`: the string form of [`bpf_probe_read`], taking its
+    /// arguments the way [`bpf_probe_read_user_str`] takes them.
+    safe fn bpf_probe_read_str(
+        dst: *mut u8,
+        size: u32,
+        unsafe_ptr: *const u8,
+    ) -> i64;
+
+    /// `int bpf_copy_from_user_task_str(void *dst, u32 dst__sz, const void
+    /// __user *unsafe_ptr__ign, struct task_struct *tsk, u64 flags)`: the
+    /// kfunc (`KF_SLEEPABLE`) takes `dst` as writable memory of `dst__sz`
+    /// bytes and `tsk` as a trusted task, and copies the user string of
+    /// `tsk` at `unsafe_ptr` into `dst`.
+    safe fn bpf_copy_from_user_task_str(
+        dst: *mut u8,
+        dst_sz: u32,
+        unsafe_ptr: *const u8,
+        tsk: &TaskStruct,
+        flags: u64,
+    ) -> i32;
+
+    /// `u64 bpf_ringbuf_query(void *ringbuf, u64 flags)`: the kernel takes
+    /// `ringbuf` as a ring buffer map and `flags` as any value, and answers
+    /// the property `flags` names (`BPF_RB_AVAIL_DATA` 0, `BPF_RB_RING_SIZE`
+    /// 1, `BPF_RB_CONS_POS` 2, `BPF_RB_PROD_POS` 3, `BPF_RB_OVERWRITE_POS`
+    /// 4).
+    safe fn bpf_ringbuf_query(ringbuf: *const u8, flags: u64) -> u64;
+
+    /// `long bpf_redirect(u32 ifindex, u64 flags)`: the kernel takes
+    /// `ifindex` and `flags` as any values and answers the action that
+    /// redirects the packet to the device `ifindex` names (`TC_ACT_REDIRECT`
+    /// or `XDP_REDIRECT`), or the action that drops it for flags it leaves
+    /// out.
+    safe fn bpf_redirect(ifindex: u32, flags: u64) -> i64;
+
+    /// `long bpf_sk_redirect_map(struct sk_buff *skb, struct bpf_map *map,
+    /// u32 key, u64 flags)`: the kernel takes `skb` as the unmoved context of
+    /// an `sk_skb` program, `map` as a socket map and `key` and `flags` as
+    /// any values, and answers `SK_PASS` where it redirects the packet to the
+    /// socket at `key`, `SK_DROP` otherwise.
+    safe fn bpf_sk_redirect_map(
+        skb: *const u8,
+        map: *const u8,
+        key: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_sk_redirect_hash(struct sk_buff *skb, struct bpf_map *map,
+    /// void *key, u64 flags)`: the form of [`bpf_sk_redirect_map`] on a
+    /// socket hash, taking `key` as readable memory of the key size of the
+    /// map (`ARG_PTR_TO_MAP_KEY`).
+    safe fn bpf_sk_redirect_hash(
+        skb: *const u8,
+        map: *const u8,
+        key: *const u8,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_msg_redirect_map(struct sk_msg_buff *msg, struct bpf_map
+    /// *map, u32 key, u64 flags)`: the form of [`bpf_sk_redirect_map`] on
+    /// the unmoved context of an `sk_msg` program.
+    safe fn bpf_msg_redirect_map(
+        msg: *const u8,
+        map: *const u8,
+        key: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_msg_redirect_hash(struct sk_msg_buff *msg, struct bpf_map
+    /// *map, void *key, u64 flags)`: the form of [`bpf_sk_redirect_hash`] on
+    /// the unmoved context of an `sk_msg` program.
+    safe fn bpf_msg_redirect_hash(
+        msg: *const u8,
+        map: *const u8,
+        key: *const u8,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_msg_apply_bytes(struct sk_msg_buff *msg, u32 bytes)`: the
+    /// kernel takes `msg` as the unmoved context of an `sk_msg` program and
+    /// `bytes` as any value, and applies the verdict to the next `bytes`.
+    safe fn bpf_msg_apply_bytes(msg: *const u8, bytes: u32) -> i64;
+
+    /// `long bpf_msg_cork_bytes(struct sk_msg_buff *msg, u32 bytes)`: the
+    /// kernel takes `msg` and `bytes` the way [`bpf_msg_apply_bytes`] takes
+    /// them, and holds the verdict until `bytes` arrive.
+    safe fn bpf_msg_cork_bytes(msg: *const u8, bytes: u32) -> i64;
+
+    /// `long bpf_msg_pull_data(struct sk_msg_buff *msg, u32 start, u32 end,
+    /// u64 flags)`: the kernel takes `msg` as the unmoved context of an
+    /// `sk_msg` program and the rest as any values, makes the bytes from
+    /// `start` to `end` linear and ends every packet pointer the program
+    /// holds.
+    safe fn bpf_msg_pull_data(
+        msg: *const u8,
+        start: u32,
+        end: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_msg_push_data(struct sk_msg_buff *msg, u32 start, u32 len,
+    /// u64 flags)`: the kernel takes its arguments the way
+    /// [`bpf_msg_pull_data`] takes them, inserts `len` bytes at `start` and
+    /// ends every packet pointer the program holds.
+    safe fn bpf_msg_push_data(
+        msg: *const u8,
+        start: u32,
+        len: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_msg_pop_data(struct sk_msg_buff *msg, u32 start, u32 len,
+    /// u64 flags)`: the kernel takes its arguments the way
+    /// [`bpf_msg_pull_data`] takes them, removes `len` bytes at `start` and
+    /// ends every packet pointer the program holds.
+    safe fn bpf_msg_pop_data(
+        msg: *const u8,
+        start: u32,
+        len: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_skb_change_tail(struct sk_buff *skb, u32 len, u64 flags)`:
+    /// the kernel takes `skb` as the unmoved context and `len` and `flags`
+    /// as any values, trims or grows the packet to `len` bytes and ends
+    /// every packet pointer the program holds.
+    safe fn bpf_skb_change_tail(skb: *const u8, len: u32, flags: u64) -> i64;
+
+    /// `long bpf_sk_storage_delete(struct bpf_map *map, void *sk)`: the
+    /// kernel takes `map` as a socket storage map and `sk` as a socket
+    /// (`ARG_PTR_TO_BTF_ID_SOCK_COMMON`), and deletes the storage of `sk`.
+    safe fn bpf_sk_storage_delete(map: *const u8, sk: *const u8) -> i64;
+
+    /// `long bpf_setsockopt(void *bpf_socket, int level, int optname, void
+    /// *optval, int optlen)`: the kernel takes `bpf_socket` as the unmoved
+    /// context (`ARG_PTR_TO_CTX`) of a program type and attach type that
+    /// admit the helper, `optval` as readable memory of `optlen` bytes
+    /// (`ARG_PTR_TO_MEM | MEM_RDONLY`, `ARG_CONST_SIZE`), and sets the
+    /// option on the socket of the context.
+    safe fn bpf_setsockopt(
+        bpf_socket: *const u8,
+        level: i32,
+        optname: i32,
+        optval: *const u8,
+        optlen: i32,
+    ) -> i64;
+
+    /// `long bpf_bind(struct bpf_sock_addr *ctx, struct sockaddr *addr, int
+    /// addr_len)`: the helper of the `cgroup/connect4` and `cgroup/connect6`
+    /// programs alone; the kernel takes `ctx` as the unmoved context and
+    /// `addr` as readable memory of `addr_len` bytes (`ARG_PTR_TO_MEM |
+    /// MEM_RDONLY`, `ARG_CONST_SIZE`), and binds the socket to `addr`.
+    safe fn bpf_bind(ctx: *const u8, addr: *const u8, addr_len: i32) -> i64;
+
+    /// `struct bpf_sock *bpf_sk_lookup_udp(void *ctx, struct bpf_sock_tuple
+    /// *tuple, u32 tuple_size, u64 netns, u64 flags)`: the kernel takes its
+    /// arguments the way [`bpf_sk_lookup_tcp`] takes them and answers null
+    /// or a full UDP socket the program holds a reference to, which the
+    /// program releases through [`bpf_sk_release`] on every path.
+    safe fn bpf_sk_lookup_udp(
+        ctx: *const u8,
+        tuple: *const u8,
+        tuple_size: u32,
+        netns: u64,
+        flags: u64,
+    ) -> *const u8;
+
+    /// `int bpf_sock_addr_set_sun_path(struct bpf_sock_addr_kern *sa_kern,
+    /// const u8 *sun_path, u32 sun_path__sz)`: the kfunc of the
+    /// `cgroup/*_unix` programs takes `sa_kern` as the trusted pointer
+    /// [`bpf_cast_to_kern_ctx`] answers and `sun_path` as readable memory of
+    /// `sun_path__sz` bytes, and writes the path into the address of the
+    /// socket call (`struct bpf_sock_addr_kern`: `uaddr` 8, `uaddrlen` 32).
+    safe fn bpf_sock_addr_set_sun_path(
+        sa_kern: *const u8,
+        sun_path: *const u8,
+        sun_path_sz: u32,
+    ) -> i32;
+
+    /// `int bpf_kfunc_init_sock(struct init_sock_args *args)`: the
+    /// `bpf_testmod` kfunc of the `syscall` programs takes `args` as
+    /// readable memory of `struct init_sock_args` (8 bytes: `af`, `type`)
+    /// and opens the kernel socket the `bpf_kfunc_call_kernel_*` kfuncs use.
+    safe fn bpf_kfunc_init_sock(args: *mut u8) -> i32;
+
+    /// `void bpf_kfunc_close_sock(void)`: the `bpf_testmod` kfunc closes the
+    /// kernel socket [`bpf_kfunc_init_sock`] opens.
+    safe fn bpf_kfunc_close_sock();
+
+    /// `int bpf_kfunc_call_kernel_connect(struct addr_args *args)`: the
+    /// `bpf_testmod` kfunc takes `args` as memory of `struct addr_args` (132
+    /// bytes: `addr` 0, the 128 bytes of a `struct __kernel_sockaddr_storage`,
+    /// and `addrlen` 128) and connects the kernel socket to `addr`.
+    safe fn bpf_kfunc_call_kernel_connect(args: *mut u8) -> i32;
+
+    /// `int bpf_kfunc_call_kernel_bind(struct addr_args *args)`: the kfunc
+    /// takes `args` the way [`bpf_kfunc_call_kernel_connect`] takes it and
+    /// binds the kernel socket to `addr`.
+    safe fn bpf_kfunc_call_kernel_bind(args: *mut u8) -> i32;
+
+    /// `int bpf_kfunc_call_kernel_listen(void)`: the kfunc puts the kernel
+    /// socket into the listening state.
+    safe fn bpf_kfunc_call_kernel_listen() -> i32;
+
+    /// `int bpf_kfunc_call_kernel_sendmsg(struct sendmsg_args *args)`: the
+    /// kfunc takes `args` as memory of `struct sendmsg_args` (148 bytes:
+    /// `addr` 0, `msg` 132, `msglen` 144) and sends `msg` through
+    /// `kernel_sendmsg`.
+    safe fn bpf_kfunc_call_kernel_sendmsg(args: *mut u8) -> i32;
+
+    /// `int bpf_kfunc_call_sock_sendmsg(struct sendmsg_args *args)`: the kfunc
+    /// takes `args` the way [`bpf_kfunc_call_kernel_sendmsg`] takes it and
+    /// sends `msg` through `sock_sendmsg`.
+    safe fn bpf_kfunc_call_sock_sendmsg(args: *mut u8) -> i32;
+
+    /// `int bpf_kfunc_call_kernel_getsockname(struct addr_args *args)`: the
+    /// kfunc takes `args` the way [`bpf_kfunc_call_kernel_connect`] takes it
+    /// and writes the local address of the kernel socket into it.
+    safe fn bpf_kfunc_call_kernel_getsockname(args: *mut u8) -> i32;
+
+    /// `int bpf_kfunc_call_kernel_getpeername(struct addr_args *args)`: the
+    /// kfunc takes `args` the way [`bpf_kfunc_call_kernel_connect`] takes it
+    /// and writes the peer address of the kernel socket into it.
+    safe fn bpf_kfunc_call_kernel_getpeername(args: *mut u8) -> i32;
+
+    /// `long bpf_sock_ops_cb_flags_set(struct bpf_sock_ops *bpf_sock, int
+    /// argval)`: the kernel takes `bpf_sock` as the unmoved context of a
+    /// `sockops` program and `argval` as any value, sets the callback flags
+    /// of the socket and answers the flags it leaves unset.
+    safe fn bpf_sock_ops_cb_flags_set(bpf_sock: *const u8, argval: i32) -> i64;
+
+    /// `long bpf_load_hdr_opt(struct bpf_sock_ops *skops, void *searchby_res,
+    /// u32 len, u64 flags)`: the kernel takes `skops` as the unmoved context
+    /// of a `sockops` program (`ARG_PTR_TO_CTX`), `searchby_res` as writable
+    /// memory of `len` bytes (`ARG_PTR_TO_MEM | MEM_WRITE`, `ARG_MEM_SIZE`)
+    /// whose first bytes name the option to search, and `flags` as any value,
+    /// and copies the option it finds into `searchby_res`, answering its
+    /// length or a negative error.
+    safe fn bpf_load_hdr_opt(
+        skops: *const u8,
+        searchby_res: *mut u8,
+        len: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_store_hdr_opt(struct bpf_sock_ops *skops, const void *from,
+    /// u32 len, u64 flags)`: the kernel takes `skops` as the unmoved context,
+    /// `from` as readable memory of `len` bytes (`ARG_PTR_TO_MEM |
+    /// MEM_RDONLY`, `ARG_MEM_SIZE`) and `flags` as any value, and writes the
+    /// option into the space the program reserved in the TCP header.
+    safe fn bpf_store_hdr_opt(
+        skops: *const u8,
+        from: *const u8,
+        len: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_reserve_hdr_opt(struct bpf_sock_ops *skops, u32 len, u64
+    /// flags)`: the kernel takes `skops` as the unmoved context and `len` and
+    /// `flags` as any values, and reserves `len` bytes of option space in the
+    /// TCP header.
+    safe fn bpf_reserve_hdr_opt(skops: *const u8, len: u32, flags: u64) -> i64;
+
+    /// `int bpf_sock_ops_enable_tx_tstamp(struct bpf_sock_ops_kern *skops,
+    /// u64 flags)`: the kfunc of the `sockops` programs takes `skops` as the
+    /// trusted kernel context `bpf_cast_to_kern_ctx` answers and `flags` as
+    /// any value, and turns on the transmit timestamp of the packet of a
+    /// `BPF_SOCK_OPS_TSTAMP_SENDMSG_CB` callback.
+    safe fn bpf_sock_ops_enable_tx_tstamp(skops: *const u8, flags: u64) -> i32;
+
+    /// `int bpf_sk_assign_tcp_reqsk(struct __sk_buff *s, struct sock *sk,
+    /// struct bpf_tcp_req_attrs *attrs, int attrs__sz)`: the kfunc of the
+    /// `tc` programs takes `s` as the unmoved context, `sk` as a listening
+    /// socket (`bpf_skc_to_tcp_sock`), `attrs` as memory of `attrs__sz`
+    /// bytes, and assigns a request socket of those attributes to the
+    /// packet, answering 0 or a negative error (`-EINVAL` where `attrs__sz`
+    /// differs from the 20 bytes of `struct bpf_tcp_req_attrs`).
+    safe fn bpf_sk_assign_tcp_reqsk(
+        s: *const u8,
+        sk: *const u8,
+        attrs: *mut u8,
+        attrs_sz: i32,
+    ) -> i32;
+
+    /// `long bpf_get_retval(void)`: the helper of the cgroup hooks whose
+    /// attach type admits it (`cgroup_current_func_proto`), answering the
+    /// value the hook returns to the caller of the socket call.
+    safe fn bpf_get_retval() -> i32;
+
+    /// `long bpf_sk_assign(void *ctx, struct bpf_sock *sk, u64 flags)`: in an
+    /// `sk_lookup` program the kernel takes `ctx` as the unmoved context, `sk`
+    /// as null or a full socket (`ARG_PTR_TO_SOCKET_OR_NULL`) and `flags` as
+    /// any value, and selects `sk` for the lookup, which `ctx->sk` then
+    /// answers (`BPF_SK_LOOKUP_F_REPLACE` 1, `BPF_SK_LOOKUP_F_NO_REUSEPORT`
+    /// 2); in a `tc` program it takes `sk` as a non-null socket
+    /// (`ARG_PTR_TO_BTF_ID_SOCK_COMMON`) and assigns it to the packet.
+    safe fn bpf_sk_assign(ctx: *const u8, sk: *const u8, flags: u64) -> i64;
+
+    /// `u64 bpf_skb_cgroup_id(struct sk_buff *skb)`: the kernel takes `skb`
+    /// as the unmoved context and answers the cgroup id of its socket.
+    safe fn bpf_skb_cgroup_id(skb: *const u8) -> u64;
+
+    /// `u64 bpf_skb_ancestor_cgroup_id(struct sk_buff *skb, int
+    /// ancestor_level)`: the kernel takes `skb` as the unmoved context and
+    /// answers the id of the ancestor cgroup at `ancestor_level`.
+    safe fn bpf_skb_ancestor_cgroup_id(
+        skb: *const u8,
+        ancestor_level: i32,
+    ) -> u64;
+
+    /// `u64 bpf_sk_cgroup_id(void *sk)`: the kernel takes `sk` as a non-null
+    /// socket (`ARG_PTR_TO_BTF_ID_SOCK_COMMON`) and answers its cgroup id.
+    safe fn bpf_sk_cgroup_id(sk: *const u8) -> u64;
+
+    /// `u64 bpf_sk_ancestor_cgroup_id(void *sk, int ancestor_level)`: the
+    /// kernel takes `sk` as [`bpf_sk_cgroup_id`] takes it and answers the id
+    /// of the ancestor cgroup at `ancestor_level`.
+    safe fn bpf_sk_ancestor_cgroup_id(
+        sk: *const u8,
+        ancestor_level: i32,
+    ) -> u64;
+
+    /// `long bpf_skb_change_proto(struct sk_buff *skb, __be16 proto, u64
+    /// flags)`: the kernel takes `skb` as the unmoved context and the rest
+    /// as any values, changes the protocol of the packet and ends every
+    /// packet pointer the program holds, in a local function as in its
+    /// callers.
+    safe fn bpf_skb_change_proto(skb: *const u8, proto: u16, flags: u64)
+    -> i64;
+
+    /// `long bpf_redirect_peer(u32 ifindex, u64 flags)`: the `tc` helper
+    /// takes any values and redirects the packet to the peer of `ifindex`.
+    safe fn bpf_redirect_peer(ifindex: u32, flags: u64) -> i64;
+
+    /// `long bpf_xdp_output(void *ctx, struct bpf_map *map, u64 flags, void
+    /// *data, u64 size)`: the tracing helper takes `ctx` as a `struct
+    /// xdp_buff` pointer (`ARG_PTR_TO_BTF_ID`), `map` as a perf event array
+    /// and `data` as readable memory of `size` bytes, and outputs the bytes
+    /// with the low 32 bits of `flags` the CPU and the high 32 bits the
+    /// length of the packet appended.
+    safe fn bpf_xdp_output(
+        ctx: *const u8,
+        map: *const u8,
+        flags: u64,
+        data: *const u8,
+        size: u64,
+    ) -> i64;
+
+    /// `int bpf_xdp_metadata_rx_hash(const struct xdp_md *ctx, u32 *hash,
+    /// enum xdp_rss_hash_type *rss_type)`: the XDP metadata kfunc takes `ctx`
+    /// as the unmoved context and `hash` and `rss_type` as 4 writable bytes
+    /// each, and writes the receive hash of the packet.
+    safe fn bpf_xdp_metadata_rx_hash(
+        ctx: *const u8,
+        hash: *mut u32,
+        rss_type: *mut u32,
+    ) -> i32;
+
+    /// `int bpf_skb_set_xfrm_info(struct __sk_buff *skb_ctx, const struct
+    /// bpf_xfrm_info *from)`: the `tc` kfunc takes `skb_ctx` as the unmoved
+    /// context and `from` as 8 readable bytes (`if_id` 0, `link` 4).
+    safe fn bpf_skb_set_xfrm_info(skb_ctx: *const u8, from: *const u8) -> i32;
+
+    /// `int bpf_skb_get_xfrm_info(struct __sk_buff *skb_ctx, struct
+    /// bpf_xfrm_info *to)`: the `tc` kfunc takes `skb_ctx` as the unmoved
+    /// context and `to` as 8 writable bytes.
+    safe fn bpf_skb_get_xfrm_info(skb_ctx: *const u8, to: *mut u8) -> i32;
+
+    /// `long bpf_skb_ecn_set_ce(struct sk_buff *skb)`: the kernel takes `skb`
+    /// as the unmoved context and sets the congestion mark of the packet.
+    safe fn bpf_skb_ecn_set_ce(skb: *const u8) -> i64;
+
+    /// `long bpf_skb_change_type(struct sk_buff *skb, u32 type)`: the kernel
+    /// takes `skb` as the unmoved context and `type` as any value, and sets
+    /// the packet type of the packet.
+    safe fn bpf_skb_change_type(skb: *const u8, ty: u32) -> i64;
+
+    /// `struct flow_offload_tuple_rhash *bpf_xdp_flow_lookup(struct xdp_md
+    /// *ctx, struct bpf_fib_lookup *fib_tuple, struct bpf_flowtable_opts
+    /// *opts, u32 opts_len)`: the XDP kfunc takes `ctx` as the unmoved
+    /// context, `fib_tuple` as the 64 bytes of `struct bpf_fib_lookup` and
+    /// `opts` as `opts_len` writable bytes (`error` 0), and answers null or
+    /// the flowtable entry of the tuple.
+    safe fn bpf_xdp_flow_lookup(
+        ctx: *const u8,
+        fib_tuple: *mut u8,
+        opts: *mut u8,
+        opts_len: u32,
+    ) -> *const u8;
+
+    /// `long bpf_redirect_neigh(u32 ifindex, struct bpf_redir_neigh *params,
+    /// int plen, u64 flags)`: the `tc` helper takes `params` as null or
+    /// readable memory of `plen` bytes (`ARG_PTR_TO_MEM_OR_NULL | MEM_RDONLY`,
+    /// `ARG_CONST_SIZE_OR_ZERO`) and redirects the packet through the
+    /// neighbour of `ifindex`.
+    safe fn bpf_redirect_neigh(
+        ifindex: u32,
+        params: *const u8,
+        plen: i32,
+        flags: u64,
+    ) -> i64;
+
+    /// `int bpf_icmp_send(struct __sk_buff *skb_ctx, int type, int code)`:
+    /// the kfunc of the `cgroup_skb` programs takes `skb_ctx` as the unmoved
+    /// context and sends the ICMP error `type`/`code` for the packet.
+    safe fn bpf_icmp_send(skb_ctx: *const u8, ty: i32, code: i32) -> i32;
+
+    /// `int bpf_xdp_metadata_rx_timestamp(const struct xdp_md *ctx, __u64
+    /// *timestamp)`: the XDP metadata kfunc takes `ctx` as the unmoved
+    /// context and `timestamp` as 8 writable bytes, and writes the receive
+    /// timestamp of the packet.
+    safe fn bpf_xdp_metadata_rx_timestamp(
+        ctx: *const u8,
+        timestamp: *mut u64,
+    ) -> i32;
+
+    /// `int bpf_xdp_metadata_rx_vlan_tag(const struct xdp_md *ctx, __be16
+    /// *vlan_proto, __u16 *vlan_tci)`: the XDP metadata kfunc takes `ctx` as
+    /// the unmoved context and `vlan_proto` and `vlan_tci` as 2 writable
+    /// bytes each, and writes the VLAN tag of the packet.
+    safe fn bpf_xdp_metadata_rx_vlan_tag(
+        ctx: *const u8,
+        vlan_proto: *mut u16,
+        vlan_tci: *mut u16,
+    ) -> i32;
+
+    /// `long bpf_lwt_seg6_store_bytes(struct sk_buff *skb, u32 offset, const
+    /// void *from, u32 len)`: the kernel takes `skb` as the unmoved context
+    /// and `from` as readable memory of `len` bytes (`ARG_PTR_TO_MEM |
+    /// MEM_RDONLY`, `ARG_MEM_SIZE`), writes the bytes into the flags, the tag
+    /// or the TLVs of the segment routing header at `offset`, and ends every
+    /// packet pointer the program holds.
+    safe fn bpf_lwt_seg6_store_bytes(
+        skb: *const u8,
+        offset: u32,
+        from: *const u8,
+        len: u32,
+    ) -> i64;
+
+    /// `long bpf_lwt_seg6_adjust_srh(struct sk_buff *skb, u32 offset, s32
+    /// delta)`: the kernel takes `skb` as the unmoved context, grows or
+    /// shrinks the TLV area of the segment routing header by `delta` bytes at
+    /// `offset`, and ends every packet pointer the program holds.
+    safe fn bpf_lwt_seg6_adjust_srh(
+        skb: *const u8,
+        offset: u32,
+        delta: i32,
+    ) -> i64;
+
+    /// `long bpf_lwt_seg6_action(struct sk_buff *skb, u32 action, void
+    /// *param, u32 param_len)`: the kernel takes `skb` as the unmoved context
+    /// and `param` as readable memory of `param_len` bytes (`ARG_PTR_TO_MEM |
+    /// MEM_RDONLY`, `ARG_MEM_SIZE`), applies the `seg6local` action, and ends
+    /// every packet pointer the program holds.
+    safe fn bpf_lwt_seg6_action(
+        skb: *const u8,
+        action: u32,
+        param: *const u8,
+        param_len: u32,
+    ) -> i64;
+
+    /// `long bpf_skb_set_tstamp(struct __sk_buff *skb, __u64 tstamp, __u32
+    /// tstamp_type)`: the kernel takes `skb` as the unmoved context and sets
+    /// `skb->tstamp` and `skb->tstamp_type`, answering 0 or `-EINVAL` for a
+    /// type the kernel leaves out.
+    safe fn bpf_skb_set_tstamp(
+        skb: *const u8,
+        tstamp: u64,
+        tstamp_type: u32,
+    ) -> i64;
+
+    /// `long bpf_skb_set_tunnel_key(struct sk_buff *skb, struct
+    /// bpf_tunnel_key *key, u32 size, u64 flags)`: the kernel takes `skb` as
+    /// the unmoved context and `key` as readable memory of `size` bytes
+    /// (`ARG_PTR_TO_MEM | MEM_RDONLY`, `ARG_MEM_SIZE`), and sets the tunnel
+    /// metadata of the packet, answering 0 or a negative error.
+    safe fn bpf_skb_set_tunnel_key(
+        skb: *const u8,
+        key: *const u8,
+        size: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `s64 bpf_tcp_raw_gen_syncookie_ipv4(struct iphdr *iph, struct tcphdr
+    /// *th, u32 th_len)`: the kernel takes `iph` as 20 readable bytes
+    /// (`ARG_PTR_TO_FIXED_SIZE_MEM | MEM_RDONLY`, `sizeof(struct iphdr)`) and
+    /// `th` as readable memory of `th_len` bytes (`ARG_PTR_TO_MEM |
+    /// MEM_RDONLY`, `ARG_MEM_SIZE_OR_ZERO`), and answers the SYN cookie in
+    /// the low 32 bits and the MSS in the high bits, or a negative error.
+    safe fn bpf_tcp_raw_gen_syncookie_ipv4(
+        iph: *const u8,
+        th: *const u8,
+        th_len: u32,
+    ) -> i64;
+
+    /// `s64 bpf_tcp_raw_gen_syncookie_ipv6(struct ipv6hdr *iph, struct tcphdr
+    /// *th, u32 th_len)`: the kernel takes `iph` as 40 readable bytes
+    /// (`sizeof(struct ipv6hdr)`) and `th` as readable memory of `th_len`
+    /// bytes, and answers the SYN cookie or a negative error.
+    safe fn bpf_tcp_raw_gen_syncookie_ipv6(
+        iph: *const u8,
+        th: *const u8,
+        th_len: u32,
+    ) -> i64;
+
+    /// `long bpf_tcp_raw_check_syncookie_ipv6(struct ipv6hdr *iph, struct
+    /// tcphdr *th)`: the kernel takes `iph` as 40 readable bytes and `th` as
+    /// 20 readable bytes (`ARG_PTR_TO_FIXED_SIZE_MEM | MEM_RDONLY`), and
+    /// answers 0 for a valid cookie of the ACK and a negative error otherwise.
+    safe fn bpf_tcp_raw_check_syncookie_ipv6(
+        iph: *const u8,
+        th: *const u8,
+    ) -> i64;
+
+    /// `long bpf_skb_get_tunnel_key(struct sk_buff *skb, struct
+    /// bpf_tunnel_key *key, u32 size, u64 flags)`: the kernel takes `skb` as
+    /// the unmoved context and `key` as `size` bytes it writes
+    /// (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE`), and fills the tunnel
+    /// metadata of the packet, answering 0 or a negative error.
+    safe fn bpf_skb_get_tunnel_key(
+        skb: *const u8,
+        key: *mut u8,
+        size: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `long bpf_skb_set_tunnel_opt(struct sk_buff *skb, void *opt, u32
+    /// size)`: the kernel takes `skb` as the unmoved context and `opt` as
+    /// readable memory of `size` bytes (`ARG_PTR_TO_MEM | MEM_RDONLY`,
+    /// `ARG_MEM_SIZE`), and sets the tunnel options of the packet.
+    safe fn bpf_skb_set_tunnel_opt(
+        skb: *const u8,
+        opt: *const u8,
+        size: u32,
+    ) -> i64;
+
+    /// `long bpf_skb_get_tunnel_opt(struct sk_buff *skb, void *opt, u32
+    /// size)`: the kernel takes `skb` as the unmoved context and `opt` as
+    /// `size` bytes it writes (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE`), and
+    /// answers the length of the options or a negative error.
+    safe fn bpf_skb_get_tunnel_opt(
+        skb: *const u8,
+        opt: *mut u8,
+        size: u32,
+    ) -> i64;
+
+    /// `long bpf_l3_csum_replace(struct sk_buff *skb, u32 offset, u64 from,
+    /// u64 to, u64 size)`: the kernel takes `skb` as the unmoved context,
+    /// rewrites the layer 3 checksum at `offset`, and ends every packet
+    /// pointer the program holds.
+    safe fn bpf_l3_csum_replace(
+        skb: *const u8,
+        offset: u32,
+        from: u64,
+        to: u64,
+        size: u64,
+    ) -> i64;
+
+    /// `long bpf_skb_get_xfrm_state(struct sk_buff *skb, u32 index, struct
+    /// bpf_xfrm_state *xfrm_state, u32 size, u64 flags)`: the kernel takes
+    /// `skb` as the unmoved context and `xfrm_state` as `size` bytes it
+    /// writes (`ARG_PTR_TO_UNINIT_MEM`, `ARG_MEM_SIZE`), answering 0 or a
+    /// negative error.
+    safe fn bpf_skb_get_xfrm_state(
+        skb: *const u8,
+        index: u32,
+        xfrm_state: *mut u8,
+        size: u32,
+        flags: u64,
+    ) -> i64;
+
+    /// `int bpf_skb_set_fou_encap(struct __sk_buff *skb_ctx, struct
+    /// bpf_fou_encap *encap, int type)`: the kfunc takes `skb_ctx` as the
+    /// context and `encap` as the 4 readable bytes of `struct bpf_fou_encap`,
+    /// and sets the FOU or GUE encapsulation of the tunnel.
+    safe fn bpf_skb_set_fou_encap(
+        skb_ctx: *const u8,
+        encap: *mut u8,
+        r#type: i32,
+    ) -> i32;
+
+    /// `int bpf_skb_get_fou_encap(struct __sk_buff *skb_ctx, struct
+    /// bpf_fou_encap *encap)`: the kfunc takes `skb_ctx` as the context and
+    /// `encap` as the 4 bytes of `struct bpf_fou_encap` it writes.
+    safe fn bpf_skb_get_fou_encap(skb_ctx: *const u8, encap: *mut u8) -> i32;
+
+    /// `struct xfrm_state *bpf_xdp_get_xfrm_state(struct xdp_md *ctx, struct
+    /// bpf_xfrm_state_opts *opts, u32 opts__sz)`: the kfunc takes `opts` as
+    /// `opts__sz` readable bytes and answers a referenced `struct xfrm_state`
+    /// or null (`KF_RET_NULL | KF_ACQUIRE`), which the program releases.
+    safe fn bpf_xdp_get_xfrm_state(
+        ctx: *const u8,
+        opts: *mut u8,
+        opts__sz: u32,
+    ) -> *mut u8;
+
+    /// `void bpf_xdp_xfrm_state_release(struct xfrm_state *x)`: the kfunc
+    /// releases the reference `bpf_xdp_get_xfrm_state` answers
+    /// (`KF_RELEASE`).
+    safe fn bpf_xdp_xfrm_state_release(x: *mut u8);
+
+    /// `long bpf_csum_level(struct sk_buff *skb, u64 level)`: the kernel
+    /// takes `skb` as the unmoved context and raises, lowers, resets or
+    /// answers the checksum level of the packet.
+    safe fn bpf_csum_level(skb: *const u8, level: u64) -> i64;
+
+    /// `long bpf_tcp_check_syncookie(void *sk, void *iph, u32 iph_len, struct
+    /// tcphdr *th, u32 th_len)`: the kernel takes `sk` as a socket
+    /// (`ARG_PTR_TO_BTF_ID_SOCK_COMMON`), `iph` and `th` as readable memory of
+    /// `iph_len` and `th_len` bytes (`ARG_PTR_TO_MEM | MEM_RDONLY`,
+    /// `ARG_MEM_SIZE`), and answers 0 for a valid SYN cookie of the ACK.
+    safe fn bpf_tcp_check_syncookie(
+        sk: *const u8,
+        iph: *const u8,
+        iph_len: u32,
+        th: *const u8,
+        th_len: u32,
+    ) -> i64;
+
+    /// `s64 bpf_tcp_gen_syncookie(void *sk, void *iph, u32 iph_len, struct
+    /// tcphdr *th, u32 th_len)`: the kernel takes its arguments the way
+    /// [`bpf_tcp_check_syncookie`] takes them (`ARG_PTR_TO_BTF_ID_SOCK_COMMON`,
+    /// `ARG_PTR_TO_MEM | MEM_RDONLY` with `ARG_MEM_SIZE` twice), and answers
+    /// the SYN cookie of the SYN in the low 32 bits and its MSS in the high 16
+    /// bits, or a negative error (`-ENOENT` where the listener sends no
+    /// cookie).
+    safe fn bpf_tcp_gen_syncookie(
+        sk: *const u8,
+        iph: *const u8,
+        iph_len: u32,
+        th: *const u8,
+        th_len: u32,
+    ) -> i64;
+
+    /// `int bpf_crypto_encrypt(struct bpf_crypto_ctx *ctx, const struct
+    /// bpf_dynptr *src, const struct bpf_dynptr *dst, const struct bpf_dynptr
+    /// *siv__nullable)`: the kernel takes `ctx` as a trusted crypto context
+    /// (a kptr the program loads inside its RCU region counts), `src` and
+    /// `dst` as initialized dynptrs and `siv` as null or one, and the kfunc
+    /// encrypts `src` into `dst`, answering `-EINVAL` where `dst` holds fewer
+    /// bytes than `src`.
+    safe fn bpf_crypto_encrypt(
+        ctx: *mut u8,
+        src: *const u8,
+        dst: *const u8,
+        siv: *const u8,
+    ) -> i32;
+
+    /// `int bpf_crypto_decrypt(struct bpf_crypto_ctx *ctx, const struct
+    /// bpf_dynptr *src, const struct bpf_dynptr *dst, const struct bpf_dynptr
+    /// *siv__nullable)`: the form of [`bpf_crypto_encrypt`] that decrypts,
+    /// under the same terms.
+    safe fn bpf_crypto_decrypt(
+        ctx: *mut u8,
+        src: *const u8,
+        dst: *const u8,
+        siv: *const u8,
+    ) -> i32;
+
+    /// `int bpf_get_file_xattr(struct file *file, const char *name__str,
+    /// struct bpf_dynptr *value_p)`: the sleepable kfunc of `lsm.s`
+    /// programs takes `file` as a trusted file, `name` as a constant string
+    /// and `value_p` as an initialized dynptr, and reads the extended
+    /// attribute `name` into it, answering its length or a negative error.
+    safe fn bpf_get_file_xattr(
+        file: *const u8,
+        name: *const u8,
+        value_p: *mut u8,
+    ) -> i32;
+
+    /// `int bpf_get_dentry_xattr(struct dentry *dentry, const char
+    /// *name__str, struct bpf_dynptr *value_p)`: the form of
+    /// [`bpf_get_file_xattr`] over a trusted dentry.
+    safe fn bpf_get_dentry_xattr(
+        dentry: *const u8,
+        name: *const u8,
+        value_p: *mut u8,
+    ) -> i32;
+
+    /// `int bpf_set_dentry_xattr(struct dentry *dentry, const char
+    /// *name__str, const struct bpf_dynptr *value_p, int flags)`: the
+    /// sleepable kfunc takes `dentry` as a trusted dentry, `name` as a
+    /// constant string and `value_p` as an initialized dynptr, and writes the
+    /// attribute `name` of the `security.bpf.` namespace, answering a
+    /// negative error for every other name; the kernel turns it into its
+    /// `_locked` form inside the `inode_setxattr` and `inode_removexattr`
+    /// hooks.
+    safe fn bpf_set_dentry_xattr(
+        dentry: *const u8,
+        name: *const u8,
+        value_p: *const u8,
+        flags: i32,
+    ) -> i32;
+
+    /// `int bpf_remove_dentry_xattr(struct dentry *dentry, const char
+    /// *name__str)`: the form of [`bpf_set_dentry_xattr`] that removes the
+    /// attribute, under the same terms.
+    safe fn bpf_remove_dentry_xattr(dentry: *const u8, name: *const u8) -> i32;
+
+    /// `int bpf_get_fsverity_digest(struct file *file, struct bpf_dynptr
+    /// *digest_p)`: the kfunc takes `file` as a trusted file and `digest_p`
+    /// as an initialized dynptr, and writes the `struct fsverity_digest` of
+    /// the file into it, answering its length or a negative error.
+    safe fn bpf_get_fsverity_digest(file: *const u8, digest_p: *mut u8) -> i32;
+
+    /// `long bpf_task_under_cgroup(struct task_struct *task, struct cgroup
+    /// *ancestor)`: the kfunc (`KF_RCU`) takes `task` and `ancestor` as
+    /// trusted or RCU pointers and answers whether `task` runs in `ancestor`
+    /// or below it.
+    safe fn bpf_task_under_cgroup(task: &TaskStruct, ancestor: *mut u8) -> i64;
+
+    /// `struct nf_conn___init *bpf_xdp_ct_alloc(struct xdp_md *xdp_ctx,
+    /// struct bpf_sock_tuple *bpf_tuple, u32 tuple__sz, struct bpf_ct_opts
+    /// *opts, u32 opts__sz)`: the XDP form of [`bpf_skb_ct_alloc`], with the
+    /// same terms.
+    safe fn bpf_xdp_ct_alloc(
+        xdp_ctx: *const u8,
+        bpf_tuple: *mut u8,
+        tuple_sz: u32,
+        opts: *mut u8,
+        opts_sz: u32,
+    ) -> *mut u8;
+
+    /// `void bpf_ct_set_timeout(struct nf_conn___init *nfct, u32 timeout)`:
+    /// the kernel takes `nfct` as a reference to an allocated `struct
+    /// nf_conn___init`, and the kfunc sets its timeout.
+    safe fn bpf_ct_set_timeout(nfct: *mut u8, timeout: u32);
+
+    /// `int bpf_ct_change_timeout(struct nf_conn *nfct, u32 timeout)`: the
+    /// kernel takes `nfct` as a reference to an inserted `struct nf_conn`,
+    /// and the kfunc changes its timeout.
+    safe fn bpf_ct_change_timeout(nfct: *mut u8, timeout: u32) -> i32;
+
+    /// `int bpf_ct_change_status(struct nf_conn *nfct, u32 status)`: the
+    /// kernel takes `nfct` as a reference to an inserted `struct nf_conn`,
+    /// and the kfunc changes its status bits.
+    safe fn bpf_ct_change_status(nfct: *mut u8, status: u32) -> i32;
+
+    /// `int bpf_ct_set_nat_info(struct nf_conn___init *nfct, union
+    /// nf_inet_addr *addr, int port, enum nf_nat_manip_type manip)`: the
+    /// kernel takes `nfct` as a reference to an allocated `struct
+    /// nf_conn___init` and `addr` as the 16 readable bytes of the address,
+    /// and the kfunc sets the source or destination translation.
+    safe fn bpf_ct_set_nat_info(
+        nfct: *mut u8,
+        addr: *const u8,
+        port: i32,
+        manip: u32,
+    ) -> i32;
+
+    /// `void css_rstat_updated(struct cgroup_subsys_state *css, int cpu)`:
+    /// the kfunc takes `css` as a trusted cgroup state and marks its
+    /// statistics of `cpu` for the next flush.
+    safe fn css_rstat_updated(css: *mut u8, cpu: i32);
+
+    /// `void css_rstat_flush(struct cgroup_subsys_state *css)`: the sleepable
+    /// kfunc takes `css` as a trusted cgroup state and flushes the
+    /// statistics of its subtree.
+    safe fn css_rstat_flush(css: *mut u8);
+
+    /// `void tcp_reno_cong_avoid(struct sock *sk, u32 ack, u32 acked)`: a
+    /// kfunc of the `tcp_congestion_ops` programs, which takes `sk` as the
+    /// trusted socket of the operator and grows the window the Reno way.
+    safe fn tcp_reno_cong_avoid(sk: *mut u8, ack: u32, acked: u32);
+
+    /// `u32 tcp_reno_undo_cwnd(struct sock *sk)`: a kfunc of the
+    /// `tcp_congestion_ops` programs, which answers the window to restore.
+    safe fn tcp_reno_undo_cwnd(sk: *mut u8) -> u32;
+
+    /// `u32 tcp_slow_start(struct tcp_sock *tp, u32 acked)`: a kfunc of the
+    /// `tcp_congestion_ops` programs, which grows the window by `acked` up to
+    /// the slow start threshold and answers the packets left over.
+    safe fn tcp_slow_start(tp: *mut u8, acked: u32) -> u32;
+
+    /// `void tcp_cong_avoid_ai(struct tcp_sock *tp, u32 w, u32 acked)`: a
+    /// kfunc of the `tcp_congestion_ops` programs, which grows the window by
+    /// one for every `w` acknowledged packets.
+    safe fn tcp_cong_avoid_ai(tp: *mut u8, w: u32, acked: u32);
+
+    /// `long bpf_tcp_send_ack(void *tp, u32 rcv_nxt)`: a helper of the
+    /// `tcp_congestion_ops` programs, which takes `tp` as a `struct
+    /// tcp_sock` (`ARG_PTR_TO_BTF_ID`) and sends an acknowledgement of
+    /// `rcv_nxt`.
+    safe fn bpf_tcp_send_ack(tp: *mut u8, rcv_nxt: u32) -> i64;
+
+    /// `void bbr_init(struct sock *sk)`: the BBR operator, a kfunc of the
+    /// `tcp_congestion_ops` programs.
+    safe fn bbr_init(sk: *mut u8);
+
+    /// `void bbr_main(struct sock *sk, u32 ack, int flag, const struct
+    /// rate_sample *rs)`: the BBR operator, a kfunc of the
+    /// `tcp_congestion_ops` programs.
+    safe fn bbr_main(sk: *mut u8, ack: u32, flag: i32, rs: *const u8);
+
+    /// `u32 bbr_sndbuf_expand(struct sock *sk)`: the BBR operator.
+    safe fn bbr_sndbuf_expand(sk: *mut u8) -> u32;
+
+    /// `u32 bbr_undo_cwnd(struct sock *sk)`: the BBR operator.
+    safe fn bbr_undo_cwnd(sk: *mut u8) -> u32;
+
+    /// `void bbr_cwnd_event_tx_start(struct sock *sk)`: the BBR operator.
+    safe fn bbr_cwnd_event_tx_start(sk: *mut u8);
+
+    /// `u32 bbr_ssthresh(struct sock *sk)`: the BBR operator.
+    safe fn bbr_ssthresh(sk: *mut u8) -> u32;
+
+    /// `u32 bbr_min_tso_segs(struct sock *sk)`: the BBR operator.
+    safe fn bbr_min_tso_segs(sk: *mut u8) -> u32;
+
+    /// `void bbr_set_state(struct sock *sk, u8 new_state)`: the BBR operator.
+    safe fn bbr_set_state(sk: *mut u8, new_state: u8);
+
+    /// `void dctcp_init(struct sock *sk)`: the DCTCP operator, a kfunc of the
+    /// `tcp_congestion_ops` programs.
+    safe fn dctcp_init(sk: *mut u8);
+
+    /// `void dctcp_update_alpha(struct sock *sk, u32 flags)`: the DCTCP
+    /// operator.
+    safe fn dctcp_update_alpha(sk: *mut u8, flags: u32);
+
+    /// `void dctcp_cwnd_event(struct sock *sk, enum tcp_ca_event ev)`: the
+    /// DCTCP operator.
+    safe fn dctcp_cwnd_event(sk: *mut u8, ev: u32);
+
+    /// `void dctcp_cwnd_event_tx_start(struct sock *sk)`: the DCTCP
+    /// operator.
+    safe fn dctcp_cwnd_event_tx_start(sk: *mut u8);
+
+    /// `u32 dctcp_ssthresh(struct sock *sk)`: the DCTCP operator.
+    safe fn dctcp_ssthresh(sk: *mut u8) -> u32;
+
+    /// `u32 dctcp_cwnd_undo(struct sock *sk)`: the DCTCP operator.
+    safe fn dctcp_cwnd_undo(sk: *mut u8) -> u32;
+
+    /// `void dctcp_state(struct sock *sk, u8 new_state)`: the DCTCP operator.
+    safe fn dctcp_state(sk: *mut u8, new_state: u8);
+
+    /// `void cubictcp_init(struct sock *sk)`: the CUBIC operator, a kfunc of
+    /// the `tcp_congestion_ops` programs.
+    safe fn cubictcp_init(sk: *mut u8);
+
+    /// `u32 cubictcp_recalc_ssthresh(struct sock *sk)`: the CUBIC operator.
+    safe fn cubictcp_recalc_ssthresh(sk: *mut u8) -> u32;
+
+    /// `void cubictcp_cong_avoid(struct sock *sk, u32 ack, u32 acked)`: the
+    /// CUBIC operator.
+    safe fn cubictcp_cong_avoid(sk: *mut u8, ack: u32, acked: u32);
+
+    /// `void cubictcp_state(struct sock *sk, u8 new_state)`: the CUBIC
+    /// operator.
+    safe fn cubictcp_state(sk: *mut u8, new_state: u8);
+
+    /// `void cubictcp_cwnd_event_tx_start(struct sock *sk)`: the CUBIC
+    /// operator.
+    safe fn cubictcp_cwnd_event_tx_start(sk: *mut u8);
+
+    /// `void cubictcp_acked(struct sock *sk, const struct ack_sample
+    /// *sample)`: the CUBIC operator.
+    safe fn cubictcp_acked(sk: *mut u8, sample: *const u8);
+
+    /// `void bpf_qdisc_bstats_update(struct Qdisc *sch, const struct sk_buff
+    /// *skb)`: a kfunc of the `Qdisc_ops` programs, which adds `skb` to the
+    /// byte and packet counters of `sch`.
+    safe fn bpf_qdisc_bstats_update(sch: *mut u8, skb: *const u8);
+
+    /// `void bpf_qdisc_watchdog_schedule(struct Qdisc *sch, u64 expire, u64
+    /// delta_ns)`: a kfunc of the `Qdisc_ops` programs, which schedules the
+    /// watchdog of `sch` at `expire`.
+    safe fn bpf_qdisc_watchdog_schedule(
+        sch: *mut u8,
+        expire: u64,
+        delta_ns: u64,
+    );
+
+    /// `u32 bpf_skb_get_hash(struct sk_buff *skb)`: a kfunc of the
+    /// `Qdisc_ops` programs, which answers the flow key of `skb`
+    /// (`skb->hash`).
+    safe fn bpf_skb_get_hash(skb: *mut u8) -> u32;
+
+    /// `struct mptcp_sock *bpf_skc_to_mptcp_sock(void *sk)`: the kernel takes
+    /// `sk` the way [`bpf_skc_to_tcp_sock`] takes it and answers null or the
+    /// `struct mptcp_sock` of `sk`.
+    safe fn bpf_skc_to_mptcp_sock(sk: *const u8) -> *const u8;
+
+    /// `struct unix_sock *bpf_skc_to_unix_sock(void *sk)`: the kernel takes
+    /// `sk` the way [`bpf_skc_to_tcp_sock`] takes it and answers null or the
+    /// `struct unix_sock` of `sk`.
+    safe fn bpf_skc_to_unix_sock(sk: *const u8) -> *const u8;
+
+    /// `void *bpf_percpu_obj_new_impl(u64 local_type_id__k, void
+    /// *meta__ign)`: the form of [`bpf_percpu_obj_new`] the program spells
+    /// with `NULL` for `meta`, which the kernel fills.
+    safe fn bpf_percpu_obj_new_impl(
+        local_type_id: u64,
+        meta: *mut u8,
+    ) -> *mut u8;
 }
 
 /// The fields of `struct task_struct` the programs read, each in its kernel

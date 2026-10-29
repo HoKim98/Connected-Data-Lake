@@ -162,6 +162,12 @@ fn owner(settings: &Settings) -> Result<&Owner> {
 }
 
 pub(crate) async fn snapshot(settings: &Settings) -> Result<Snapshot> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(native) = &settings.native {
+        return native
+            .call(crate::implementation::Operation::Snapshot)
+            .await;
+    }
     owner(settings)?
         .request(|reply| Command::Snapshot(Box::new(settings.clone()), reply))
         .await
@@ -173,6 +179,16 @@ pub(crate) async fn lease(
     kind: &str,
     id: &str,
 ) -> Result<()> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(native) = &settings.native {
+        return native
+            .call(crate::implementation::Operation::Lease {
+                subject: subject.into(),
+                kind: kind.into(),
+                id: id.into(),
+            })
+            .await;
+    }
     owner(settings)?
         .request(|reply| {
             Command::Lease(subject.into(), kind.into(), id.into(), reply)
@@ -198,6 +214,15 @@ pub(crate) async fn poll(
     subject: &str,
     previous: Option<&str>,
 ) -> Result<Value> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(native) = &settings.native {
+        return native
+            .call(crate::implementation::Operation::Poll {
+                subject: subject.into(),
+                previous: previous.map(String::from),
+            })
+            .await;
+    }
     owner(settings)?
         .request(|reply| {
             Command::Poll(
@@ -218,6 +243,16 @@ pub(crate) async fn set(
     previous: Option<&str>,
     value: Clipboard,
 ) -> Result<Option<String>> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(native) = &settings.native {
+        return native
+            .call(crate::implementation::Operation::Set {
+                subject: subject.into(),
+                previous: previous.map(String::from),
+                value,
+            })
+            .await;
+    }
     owner(settings)?
         .request(|reply| {
             Command::Set(
@@ -241,6 +276,7 @@ struct Watcher {
     native: crate::desktop::input::ClipboardWatch,
     nonce: String,
 }
+#[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct Snapshot {
     pub value: Option<Clipboard>,
     pub version: String,
@@ -579,6 +615,16 @@ pub(crate) async fn export(
     id: &str,
     destination: Filesystem,
 ) -> Result<String> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(native) = &settings.native {
+        return native
+            .call(crate::implementation::Operation::Export {
+                subject: owner.into(),
+                id: id.into(),
+                root: destination.root().into(),
+            })
+            .await;
+    }
     let offer = self::owner(settings)?
         .request(|reply| Command::Resolve(owner.into(), id.into(), reply))
         .await?;

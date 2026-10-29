@@ -15,6 +15,10 @@
 //! - `progs/verifier_ldsx.c`, the frame programs: `ldsx_s8`, `ldsx_s16`,
 //!   `ldsx_s32`, `ldsx_s8_range_priv`, `ldsx_s16_range`, `ldsx_s32_range` and
 //!   the `dummy_test` of compilers without the cpuv4 instructions.
+//! - `progs/test_ldsx_insn.c`, with the verdicts `prog_tests/test_ldsx_insn.c`
+//!   states on `test_ldsx_insn__load` for each program it switches on:
+//!   `rdonly_map_prog`, `map_val_prog`, `test_ptr_struct_arg`, `_getsockopt`,
+//!   `_tc`.
 
 use super::*;
 
@@ -388,4 +392,121 @@ const _: () = {
     holds!(ldsx_s8_range_priv, ldsx_s16_range, ldsx_s32_range => [
         LinuxSafe, XDP,
     ]);
+};
+
+/// `progs/test_ldsx_insn.c:23` and `:37`, `rdonly_map_prog` and
+/// `map_val_prog`: each returns 0 where its global `done1` (`done2`) stands
+/// set, sets it, and sets `ret1` (`ret2`) to 1 where the `short` global
+/// `val1` (`val3`), sign-extended, equals the `int` global `val2` (`val4`),
+/// all four holding -1; `val1` and `val2` stand in the frozen `.rodata`,
+/// `val3` and `val4` in `.data`. `prog_tests/test_ldsx_insn.c` switches
+/// both on and states `ASSERT_OK(err, "test_ldsx_insn__load")`, then
+/// `ASSERT_EQ(skel->bss->ret1, 1, "ret1")` and `ASSERT_EQ(skel->bss->ret2,
+/// 1, "ret2")`: the kernel loads both programs.
+const _: () = {
+    const VAL1: i16 = -1;
+    const VAL2: i32 = -1;
+
+    #[inline(never)]
+    fn rdonly_map_prog(done1: &mut i32, ret1: &mut i32) -> u64 {
+        if *done1 != 0 {
+            return 0;
+        }
+        *done1 = 1;
+        if i32::from(VAL1) == VAL2 {
+            *ret1 = 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn map_val_prog(
+        val3: &i16,
+        val4: &i32,
+        done2: &mut i32,
+        ret2: &mut i32,
+    ) -> u64 {
+        if *done2 != 0 {
+            return 0;
+        }
+        *done2 = 1;
+        if i32::from(*val3) == *val4 {
+            *ret2 = 1;
+        }
+        0
+    }
+
+    holds!(rdonly_map_prog, map_val_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_ldsx_insn.c:57`, `test_ptr_struct_arg`: the `fentry` program
+/// of `bpf_testmod_test_arg_ptr_to_struct` stores `p->a`, the `int` field 0
+/// of `struct bpf_testmod_struct_arg_1` that the BTF pointer `p` reaches,
+/// sign-extended into the `long long` global `int_member`, the sign-extending
+/// probe load of a BTF pointer, and returns 0. `prog_tests/test_ldsx_insn.c`
+/// states `ASSERT_OK(err, "test_ldsx_insn__load")` and
+/// `ASSERT_EQ(skel->bss->int_member, -1, "int_member")`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    fn test_ptr_struct_arg(p: *const u8, int_member: &mut i64) -> u64 {
+        let mut a = 0_i32;
+        bpf_probe_read_kernel((&raw mut a).cast(), 4, p);
+        *int_member = i64::from(a);
+        0
+    }
+
+    holds!(test_ptr_struct_arg => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_ldsx_insn.c:67`, `_getsockopt`: the `cgroup/getsockopt`
+/// program keeps `optlen` (32) and `retval` (36) of `struct bpf_sockopt`,
+/// stores -1 into both, loads both sign-extended into the `long long`
+/// globals `set_optlen` and `set_retval`, writes the kept values back and
+/// returns 0. `prog_tests/test_ldsx_insn.c` states `ASSERT_OK(err,
+/// "test_ldsx_insn__load")`, then `ASSERT_EQ(skel->bss->set_optlen, -1,
+/// "optlen")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn _getsockopt(
+        context: &mut [u8; 40],
+        set_optlen: &mut i64,
+        set_retval: &mut i64,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let old_optlen = load32(ctx, 32);
+        let old_retval = load32(ctx, 36);
+        store32(ctx, 32, i64::from(-1_i32).cast_unsigned());
+        store32(ctx, 36, i64::from(-1_i32).cast_unsigned());
+        *set_optlen = i64::from(low32(load32(ctx, 32)).cast_signed());
+        *set_retval = i64::from(low32(load32(ctx, 36)).cast_signed());
+        store32(ctx, 32, old_optlen);
+        store32(ctx, 36, old_retval);
+        0
+    }
+
+    holds!(_getsockopt => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_ldsx_insn.c:90`, `_tc`: the `tc` program keeps `mark` (8) of
+/// `struct __sk_buff`, stores `0xf6fe` into it, loads its low byte
+/// sign-extended (`r1 = *(s8 *)(ctx + offsetof(struct __sk_buff, mark))`, the
+/// narrow load the little-endian kernel admits at the start of the field)
+/// into the `long long` global `set_mark`, writes the kept `mark` back and
+/// returns 0. `prog_tests/test_ldsx_insn.c` states `ASSERT_OK(err,
+/// "test_ldsx_insn__load")` and `ASSERT_EQ(skel->bss->set_mark, -2,
+/// "set_mark")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn _tc(context: &mut [u8; 192], set_mark: &mut i64) -> u64 {
+        let skb = context.as_mut_ptr();
+        let old_mark = load32(skb, 8);
+        store32(skb, 8, 0xf6fe);
+        let r1 = i64::from(low8(load8(skb, 8)).cast_signed()).cast_unsigned();
+        *set_mark = r1.cast_signed();
+        store32(skb, 8, old_mark);
+        0
+    }
+
+    holds!(_tc => [LinuxSafe, XDP]);
 };

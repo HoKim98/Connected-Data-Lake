@@ -51,7 +51,13 @@
 //!   `store_release_leak_pointer_to_stack`,
 //!   `store_release_leak_pointer_to_map`, `store_release_with_invalid_reg`,
 //!   `dummy_test`.
+//! - `progs/atomics.c`, with the verdict `prog_tests/atomics.c` states on
+//!   `atomics_lskel__load`: `add`, `sub`, `and`, `or`, `xor`, `cmpxchg`,
+//!   `xchg`.
+//! - `progs/atomic_bounds.c`, with the verdict `prog_tests/atomic_bounds.c`
+//!   states on `atomic_bounds__open_and_load`: `sub`.
 
+use core::sync::atomic::{AtomicI32, AtomicI64};
 use core::{
     convert::identity,
     sync::atomic::{
@@ -1314,6 +1320,221 @@ const _: () = {
 
     holds!(store_release_leak_pointer_to_stack => [LinuxSafe, XDP]);
     breaks!(store_release_leak_pointer_to_map => [LinuxSafe, XDP]);
+};
+
+/// `progs/atomics.c:23` and `:49`, `add` and `sub`: each `raw_tp/sys_enter`
+/// program returns 0 where the global `pid` differs from the upper half of
+/// `bpf_get_current_pid_tgid()`, then fetches and adds 2 to (subtracts 2
+/// from) the 64-bit global `add64_value` (`sub64_value`), the 32-bit global
+/// `add32_value` (`sub32_value`) and the frame slot `add_stack_value`
+/// (`sub_stack_value`) holding 1, storing each old value into its `_result`
+/// global and the slot into `add_stack_value_copy` (`sub_stack_value_copy`),
+/// and adds 2 to (subtracts 2 from) `add_noreturn_value`
+/// (`sub_noreturn_value`) with the plain atomic, returning 0. The globals of
+/// `__sync_fetch_and_sub` hold `__s64` and `__s32`. `prog_tests/atomics.c`
+/// states `ASSERT_OK(err, "atomics skeleton load")` on
+/// `atomics_lskel__load`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn add(
+        pid: &u32,
+        pid_tgid: u64,
+        add64_value: &AtomicU64,
+        add64_result: &mut u64,
+        add32_value: &AtomicU32,
+        add32_result: &mut u32,
+        add_stack_value_copy: &mut u64,
+        add_stack_result: &mut u64,
+        add_noreturn_value: &AtomicU64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        let add_stack_value = AtomicU64::new(1);
+        *add64_result = add64_value.fetch_add(2, SeqCst);
+        *add32_result = add32_value.fetch_add(2, SeqCst);
+        *add_stack_result = add_stack_value.fetch_add(2, SeqCst);
+        *add_stack_value_copy = add_stack_value.load(Relaxed);
+        add_noreturn_value.fetch_add(2, Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    fn sub(
+        pid: &u32,
+        pid_tgid: u64,
+        sub64_value: &AtomicI64,
+        sub64_result: &mut i64,
+        sub32_value: &AtomicI32,
+        sub32_result: &mut i32,
+        sub_stack_value_copy: &mut i64,
+        sub_stack_result: &mut i64,
+        sub_noreturn_value: &AtomicI64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        let sub_stack_value = AtomicI64::new(1);
+        *sub64_result = sub64_value.fetch_sub(2, SeqCst);
+        *sub32_result = sub32_value.fetch_sub(2, SeqCst);
+        *sub_stack_result = sub_stack_value.fetch_sub(2, SeqCst);
+        *sub_stack_value_copy = sub_stack_value.load(Relaxed);
+        sub_noreturn_value.fetch_sub(2, Relaxed);
+        0
+    }
+
+    holds!(add, sub => [LinuxSafe, XDP]);
+};
+
+/// `progs/atomics.c:73`, `:94` and `:114`, `and`, `or` and `xor`: each
+/// `raw_tp/sys_enter` program returns 0 where the global `pid` differs from
+/// the upper half of `bpf_get_current_pid_tgid()`, then applies `&`, `|` or
+/// `^` with `0x011ull << 32` to the 64-bit global holding `0x110ull << 32`
+/// and with `0x011` to the 32-bit global holding `0x110`, storing each old
+/// value into its `_result` global, and applies the plain atomic with `0x011ull
+/// << 32` to the `_noreturn_value` global, returning 0.
+/// `prog_tests/atomics.c` states `ASSERT_OK(err, "atomics skeleton load")`
+/// on `atomics_lskel__load`: the kernel loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn and(
+        pid: &u32,
+        pid_tgid: u64,
+        and64_value: &AtomicU64,
+        and64_result: &mut u64,
+        and32_value: &AtomicU32,
+        and32_result: &mut u32,
+        and_noreturn_value: &AtomicU64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        *and64_result = and64_value.fetch_and(0x011 << 32, SeqCst);
+        *and32_result = and32_value.fetch_and(0x011, SeqCst);
+        and_noreturn_value.fetch_and(0x011 << 32, Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    fn or(
+        pid: &u32,
+        pid_tgid: u64,
+        or64_value: &AtomicU64,
+        or64_result: &mut u64,
+        or32_value: &AtomicU32,
+        or32_result: &mut u32,
+        or_noreturn_value: &AtomicU64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        *or64_result = or64_value.fetch_or(0x011 << 32, SeqCst);
+        *or32_result = or32_value.fetch_or(0x011, SeqCst);
+        or_noreturn_value.fetch_or(0x011 << 32, Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    fn xor(
+        pid: &u32,
+        pid_tgid: u64,
+        xor64_value: &AtomicU64,
+        xor64_result: &mut u64,
+        xor32_value: &AtomicU32,
+        xor32_result: &mut u32,
+        xor_noreturn_value: &AtomicU64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        *xor64_result = xor64_value.fetch_xor(0x011 << 32, SeqCst);
+        *xor32_result = xor32_value.fetch_xor(0x011, SeqCst);
+        xor_noreturn_value.fetch_xor(0x011 << 32, Relaxed);
+        0
+    }
+
+    holds!(and, or, xor => [LinuxSafe, XDP]);
+};
+
+/// `progs/atomics.c:135` and `:156`, `cmpxchg` and `xchg`: each
+/// `raw_tp/sys_enter` program returns 0 where the global `pid` differs from
+/// the upper half of `bpf_get_current_pid_tgid()`; `cmpxchg` compares the
+/// 64-bit and the 32-bit global holding 1 with 0 (exchanging 3) and then
+/// with 1 (exchanging 2), storing each old value into `_result_fail` and
+/// `_result_succeed`, and `xchg` exchanges the frame values `val64` and
+/// `val32`, both 2, into the globals holding 1, storing the old values into
+/// `xchg64_result` and `xchg32_result`, each returning 0.
+/// `prog_tests/atomics.c` states `ASSERT_OK(err, "atomics skeleton load")`
+/// on `atomics_lskel__load`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn cmpxchg(
+        pid: &u32,
+        pid_tgid: u64,
+        cmpxchg64_value: &AtomicU64,
+        cmpxchg64_result_fail: &mut u64,
+        cmpxchg64_result_succeed: &mut u64,
+        cmpxchg32_value: &AtomicU32,
+        cmpxchg32_result_fail: &mut u32,
+        cmpxchg32_result_succeed: &mut u32,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        *cmpxchg64_result_fail = cmpxchg64_value
+            .compare_exchange(0, 3, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        *cmpxchg64_result_succeed = cmpxchg64_value
+            .compare_exchange(1, 2, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        *cmpxchg32_result_fail = cmpxchg32_value
+            .compare_exchange(0, 3, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        *cmpxchg32_result_succeed = cmpxchg32_value
+            .compare_exchange(1, 2, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        0
+    }
+
+    #[inline(never)]
+    fn xchg(
+        pid: &u32,
+        pid_tgid: u64,
+        xchg64_value: &AtomicU64,
+        xchg64_result: &mut u64,
+        xchg32_value: &AtomicU32,
+        xchg32_result: &mut u32,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        let val64: u64 = 2;
+        let val32: u32 = 2;
+        *xchg64_result = xchg64_value.swap(val64, SeqCst);
+        *xchg32_result = xchg32_value.swap(val32, SeqCst);
+        0
+    }
+
+    holds!(cmpxchg, xchg => [LinuxSafe, XDP]);
+};
+
+/// `progs/atomic_bounds.c:13`, `sub`: the `fentry` program of
+/// `bpf_fentry_test1` fetches and adds 1 to the 4-byte frame slot `a`
+/// holding 0, and loops on the answer `b` (`while (b) continue;`), which
+/// the kernel tracks as 0, so the loop stands on a dead path; it returns 0.
+/// `prog_tests/atomic_bounds.c` states `CHECK(!skel, "skel_load", "couldn't
+/// load program\n")` on `atomic_bounds__open_and_load()`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    fn sub() -> u64 {
+        let a = AtomicI32::new(0);
+        let b = a.fetch_add(1, SeqCst);
+        while b != 0 {}
+        0
+    }
+
+    holds!(sub => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_load_acquire.c:268` and

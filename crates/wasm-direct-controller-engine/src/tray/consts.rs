@@ -2,8 +2,7 @@
 // 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
 pub(super) const MESSAGES: usize = 128;
 pub(super) const SYSTEM_PATH_UNITS: usize = 32768;
-pub(super) const URL_PROGRAM: &str = "rundll32.exe";
-pub(super) const URL_ARGUMENT: &str = "url.dll,FileProtocolHandler";
+pub(super) const URL_PROGRAM: &str = "explorer.exe";
 pub(super) const PROCESS_RUNNING: i32 = -1;
 pub(super) const POLL_MILLISECONDS: u64 = 50;
 // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을

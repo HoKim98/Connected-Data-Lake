@@ -25,6 +25,36 @@
 //! - `progs/tailcall_fail.c`: `reject_tail_call_spin_lock`,
 //!   `reject_tail_call_rcu_lock`, `reject_tail_call_preempt_lock`,
 //!   `reject_tail_call_ref`.
+//! - `progs/tailcall1.c` to `progs/tailcall6.c`, with the verdicts
+//!   `prog_tests/tailcalls.c` states on their `bpf_prog_test_load`:
+//!   `classifier_0` to `classifier_2` and `entry` of `tailcall1.c`,
+//!   `tailcall4.c` and `tailcall5.c`; `classifier_0` to `classifier_4` and
+//!   `entry` of `tailcall2.c`; `classifier_0` and `entry` of `tailcall3.c` and
+//!   `tailcall6.c`.
+//! - `progs/tailcall_bpf2bpf1.c`, `progs/tailcall_bpf2bpf2.c`,
+//!   `progs/tailcall_bpf2bpf3.c`, `progs/tailcall_bpf2bpf4.c`,
+//!   `progs/tailcall_bpf2bpf6.c`, `progs/tailcall_bpf2bpf_fentry.c`,
+//!   `progs/tailcall_bpf2bpf_fexit.c`, `progs/tailcall_bpf2bpf_hierarchy1.c`,
+//!   `progs/tailcall_bpf2bpf_hierarchy_fentry.c`,
+//!   `progs/tailcall_cgrp_storage_owner.c`, `progs/tailcall_cgrp_storage.c`,
+//!   `progs/tailcall_cgrp_storage_no_storage.c`, `progs/tailcall_freplace.c`,
+//!   `progs/tailcall_poke.c` and `progs/tailcall_sleepable.c`, with the
+//!   verdicts `prog_tests/tailcalls.c` states on their loads: `classifier_0`,
+//!   `classifier_1`, `entry`; `classifier_0`, `entry`; `classifier_0`,
+//!   `classifier_1`, `entry`; `classifier_1`, `classifier_2`, `classifier_0`,
+//!   `entry`; `classifier_0`, `entry`; `fentry`; `fexit`; `entry`; `fentry`;
+//!   `prog_array_owner`; `caller_prog`, `callee_prog`,
+//!   `tailcall_cgrp_storage_diff_storage`; `caller_prog`, `leaf_prog`,
+//!   `tailcall_cgrp_storage_no_storage`,
+//!   `tailcall_cgrp_storage_no_storage_bridge`; `entry_freplace`; `test`,
+//!   `call1`, `call2`; `uprobe_normal`, `uprobe_sleepable_1`,
+//!   `uprobe_sleepable_1_beside_uprobe_normal`, `uprobe_sleepable_2`.
+//! - `progs/lsm_tailcall.c` and `progs/epilogue_tailcall.c`, with the verdicts
+//!   `prog_tests/test_lsm.c` and `prog_tests/pro_epilogue.c` state on their
+//!   `__open_and_load`: `lsm_file_permission_prog`,
+//!   `lsm_kernfs_init_security_prog`, `lsm_kernfs_init_security_entry`;
+//!   `test_epilogue_subprog`, `test_epilogue_tailcall`,
+//!   `syscall_epilogue_tailcall`.
 //!
 //! The programs a source marks `__auxiliary` (the programs the maps hold)
 //! stand outside the family: they carry no verdict of their own.
@@ -393,6 +423,975 @@ const _: () = {
         reject_tail_call_rcu_lock,
         reject_tail_call_preempt_lock,
         reject_tail_call_ref,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/tailcall1.c:13` to `:35`, `classifier_0` to `classifier_2` and
+/// `entry`: each `TAIL_FUNC(x)` program returns `x`, and `entry`
+/// tail-calls the slots 0, 1 and 2 of the 3-slot program array `jmp_table`
+/// four times each and returns 3. `prog_tests/tailcalls.c` states
+/// `CHECK_FAIL(err)` on `bpf_prog_test_load` of `tailcall1.bpf.o`: the
+/// kernel loads the four programs.
+const _: () = {
+    #[inline(never)]
+    fn classifier_0() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn classifier_1() -> u64 {
+        1
+    }
+
+    #[inline(never)]
+    fn classifier_2() -> u64 {
+        2
+    }
+
+    #[inline(never)]
+    fn entry(context: *const u8, jmp_table: *const u8) -> u64 {
+        for slot in [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2] {
+            bpf_tail_call(context, jmp_table, slot);
+        }
+        3
+    }
+
+    holds!(classifier_0, classifier_1, classifier_2, entry => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/tailcall2.c:7` to `:45`, `classifier_0` to `classifier_4` and
+/// `entry`: `classifier_0` tail-calls the slot 1 and returns 0,
+/// `classifier_1` the slot 2 and returns 1, `classifier_2` returns 2,
+/// `classifier_3` tail-calls the slot 4 and returns 3, `classifier_4` the
+/// slot 3 and returns 4, and `entry` tail-calls the slots 0, 2 and 3 and
+/// returns 3, over the 5-slot `jmp_table`. `prog_tests/tailcalls.c` states
+/// `CHECK_FAIL(err)` on `bpf_prog_test_load` of `tailcall2.bpf.o`: the
+/// kernel loads the six programs.
+const _: () = {
+    #[inline(never)]
+    fn classifier_0(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 1);
+        0
+    }
+
+    #[inline(never)]
+    fn classifier_1(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 2);
+        1
+    }
+
+    #[inline(never)]
+    fn classifier_2() -> u64 {
+        2
+    }
+
+    #[inline(never)]
+    fn classifier_3(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 4);
+        3
+    }
+
+    #[inline(never)]
+    fn classifier_4(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 3);
+        4
+    }
+
+    #[inline(never)]
+    fn entry(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 0);
+        bpf_tail_call(context, jmp_table, 2);
+        bpf_tail_call(context, jmp_table, 3);
+        3
+    }
+
+    holds!(
+        classifier_0,
+        classifier_1,
+        classifier_2,
+        classifier_3,
+        classifier_4,
+        entry,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/tailcall3.c:8` and `:16`, `classifier_0` and `entry`, and
+/// `progs/tailcall6.c:8` and `:17`, `classifier_0` and `entry`: in
+/// `tailcall3.c` `classifier_0` adds 1 to the global `count`, tail-calls
+/// the slot 0 of the 2-slot `jmp_table` and returns 1, and `entry`
+/// tail-calls the empty slot 1 and the slot 0 and returns 0; in
+/// `tailcall6.c` both programs tail-call the slot the global `which` names
+/// in the 1-slot `jmp_table`, `classifier_0` after adding 1 to `count`,
+/// returning 1 and 0. `prog_tests/tailcalls.c` states `CHECK_FAIL(err)` on
+/// `bpf_prog_test_load` of both objects through `test_tailcall_count`: the
+/// kernel loads the four programs.
+const _: () = {
+    #[inline(never)]
+    fn classifier_0(
+        context: *const u8,
+        jmp_table: *const u8,
+        count: &mut i32,
+    ) -> u64 {
+        *count = count.wrapping_add(1);
+        bpf_tail_call(context, jmp_table, 0);
+        1
+    }
+
+    #[inline(never)]
+    fn entry(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 1);
+        bpf_tail_call(context, jmp_table, 0);
+        0
+    }
+
+    holds!(classifier_0, entry => [LinuxSafe, XDP]);
+};
+
+const _: () = {
+    #[inline(never)]
+    fn classifier_0(
+        context: *const u8,
+        jmp_table: *const u8,
+        count: &mut i32,
+        which: &i32,
+    ) -> u64 {
+        *count = count.wrapping_add(1);
+        bpf_tail_call(context, jmp_table, which.cast_unsigned());
+        1
+    }
+
+    #[inline(never)]
+    fn entry(context: *const u8, jmp_table: *const u8, which: &i32) -> u64 {
+        bpf_tail_call(context, jmp_table, which.cast_unsigned());
+        0
+    }
+
+    holds!(classifier_0, entry => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall4.c:14` to `:22` and `progs/tailcall5.c:14` to `:27`,
+/// `classifier_0` to `classifier_2` and `entry` of each: each `TAIL_FUNC(x)`
+/// program returns `x`; `entry` of `tailcall4.c` tail-calls the slot the
+/// global `selector` names and `entry` of `tailcall5.c` the slot 1 where
+/// `selector` equals 1234, 2 where it equals 5678 and 0 otherwise, each
+/// returning 3 past the call. `prog_tests/tailcalls.c` states
+/// `CHECK_FAIL(err)` on `bpf_prog_test_load` of both objects: the kernel
+/// loads the eight programs.
+const _: () = {
+    #[inline(never)]
+    fn classifier_0() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn classifier_1() -> u64 {
+        1
+    }
+
+    #[inline(never)]
+    fn classifier_2() -> u64 {
+        2
+    }
+
+    #[inline(never)]
+    fn entry(context: *const u8, jmp_table: *const u8, selector: &i32) -> u64 {
+        bpf_tail_call(context, jmp_table, selector.cast_unsigned());
+        3
+    }
+
+    holds!(classifier_0, classifier_1, classifier_2, entry => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+const _: () = {
+    #[inline(never)]
+    fn classifier_0() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn classifier_1() -> u64 {
+        1
+    }
+
+    #[inline(never)]
+    fn classifier_2() -> u64 {
+        2
+    }
+
+    #[inline(never)]
+    fn entry(context: *const u8, jmp_table: *const u8, selector: &i32) -> u64 {
+        let mut idx: i32 = 0;
+        if *selector == 1234 {
+            idx = 1;
+        } else if *selector == 5678 {
+            idx = 2;
+        }
+        bpf_tail_call(context, jmp_table, idx.cast_unsigned());
+        3
+    }
+
+    holds!(classifier_0, classifier_1, classifier_2, entry => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/tailcall_bpf2bpf1.c:13` to `:31`, `classifier_0`, `classifier_1`
+/// and `entry`: each `TAIL_FUNC(x)` program returns `x`; the `__noinline`
+/// `static` `subprog_tail` tail-calls the slot 0 of the 2-slot program array
+/// `jmp_table` and returns `skb->len * 2`, and `entry` tail-calls the slot 1
+/// and returns `subprog_tail(skb)`. `prog_tests/tailcalls.c`
+/// (`tailcall_bpf2bpf_1`) states `CHECK_FAIL(err)` on `bpf_prog_test_load`
+/// of `tailcall_bpf2bpf1.bpf.o`: the kernel loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn classifier_0() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn classifier_1() -> u64 {
+        1
+    }
+
+    #[inline(never)]
+    fn subprog_tail(
+        skb: &[u8; 192],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> i32 {
+        bpf_tail_call(skb.as_ptr(), jmp_table, 0);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        low32(load32(skb.as_ptr(), 0)).wrapping_mul(2).cast_signed()
+    }
+
+    #[inline(never)]
+    fn entry(
+        skb: &[u8; 192],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> u64 {
+        bpf_tail_call(skb.as_ptr(), jmp_table, 1);
+        i64::from(subprog_tail(skb, jmp_table, landed)).cast_unsigned()
+    }
+
+    holds!(classifier_0, classifier_1, entry => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_bpf2bpf2.c:13` to `:45`, `classifier_0` and `entry`: the
+/// `__noinline` `static` `subprog_tail` sets `ret = 1`, tail-calls the slot
+/// 1 of the 1-slot `jmp_table` where `load_byte(skb, 0)` (`LD_ABS`) answers
+/// nonzero and the slot 0 otherwise, and returns `ret` (`barrier_var`);
+/// `classifier_0` adds 1 to the global `count` and returns
+/// `subprog_tail(skb)`; `entry` tail-calls the slot 0 and returns 0.
+/// `prog_tests/tailcalls.c` states `CHECK_FAIL(err)` and `ASSERT_OK(err,
+/// "load obj")` on each `bpf_prog_test_load` of `tailcall_bpf2bpf2.bpf.o`
+/// (`tailcall_bpf2bpf_2`, the `fentry` and `fexit` rows of
+/// `test_tailcall_count`, `tailcall_bpf2bpf_fentry_entry`): the kernel loads
+/// both programs.
+const _: () = {
+    #[inline(never)]
+    fn subprog_tail(
+        skb: &[u8; 192],
+        packet: &[u8],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> i32 {
+        let ret: i32 = 1;
+        let Some(byte) = legacy_load::<1>(packet, 0) else {
+            return 0;
+        };
+        if byte != 0 {
+            bpf_tail_call(skb.as_ptr(), jmp_table, 1);
+        } else {
+            bpf_tail_call(skb.as_ptr(), jmp_table, 0);
+        }
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        ret
+    }
+
+    #[inline(never)]
+    fn classifier_0(
+        skb: &[u8; 192],
+        packet: &[u8],
+        jmp_table: *const u8,
+        count: &mut i32,
+        landed: Option<u64>,
+    ) -> u64 {
+        *count = count.wrapping_add(1);
+        i64::from(subprog_tail(skb, packet, jmp_table, landed)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn entry(skb: &[u8; 192], jmp_table: *const u8) -> u64 {
+        bpf_tail_call(skb.as_ptr(), jmp_table, 0);
+        0
+    }
+
+    holds!(classifier_0, entry => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_bpf2bpf3.c:13` to `:62`, `classifier_0`, `classifier_1`
+/// and `entry`, each holding a zeroed 128-byte `volatile` array whose last
+/// byte it keeps (`__sink`): the global `subprog_tail2` (a zeroed 64-byte
+/// array) tail-calls the slot 10 of the 2-slot `jmp_table` where
+/// `load_word(skb, 0)` or `load_half(skb, 0)` answers nonzero and the slot 1
+/// otherwise, and returns `skb->len`; the `static` `subprog_tail` (a zeroed
+/// 64-byte array) tail-calls the slot 0 and returns `skb->len * 2`;
+/// `classifier_0` returns `subprog_tail2(skb)`, `classifier_1` returns
+/// `skb->len * 3` and `entry` returns `subprog_tail(skb)`.
+/// `prog_tests/tailcalls.c` (`tailcall_bpf2bpf_3`) states `CHECK_FAIL(err)`
+/// on `bpf_prog_test_load` of `tailcall_bpf2bpf3.bpf.o`: the kernel loads the
+/// three programs.
+const _: () = {
+    #[inline(never)]
+    fn subprog_tail2(
+        jmp_table: *const u8,
+        skb: &[u8; 192],
+        packet: &[u8],
+        landed: Option<u64>,
+    ) -> i32 {
+        let arr = [0_u8; 64];
+        let Some(word) = legacy_load::<4>(packet, 0) else {
+            return 0;
+        };
+        let taken = if word != 0 {
+            true
+        } else {
+            let Some(half) = legacy_load::<2>(packet, 0) else {
+                return 0;
+            };
+            half != 0
+        };
+        if taken {
+            bpf_tail_call(skb.as_ptr(), jmp_table, 10);
+        } else {
+            bpf_tail_call(skb.as_ptr(), jmp_table, 1);
+        }
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        let _sink = arr[63];
+        low32(load32(skb.as_ptr(), 0)).cast_signed()
+    }
+
+    #[inline(never)]
+    fn subprog_tail(
+        skb: &[u8; 192],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> i32 {
+        let arr = [0_u8; 64];
+        bpf_tail_call(skb.as_ptr(), jmp_table, 0);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        let _sink = arr[63];
+        low32(load32(skb.as_ptr(), 0)).wrapping_mul(2).cast_signed()
+    }
+
+    #[inline(never)]
+    fn classifier_0(
+        skb: &[u8; 192],
+        packet: &[u8],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> u64 {
+        let arr = [0_u8; 128];
+        let _sink = arr[127];
+        i64::from(subprog_tail2(jmp_table, skb, packet, landed)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn classifier_1(skb: &[u8; 192]) -> u64 {
+        let arr = [0_u8; 128];
+        let _sink = arr[127];
+        u64::from(low32(load32(skb.as_ptr(), 0)).wrapping_mul(3))
+    }
+
+    #[inline(never)]
+    fn entry(
+        skb: &[u8; 192],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> u64 {
+        let arr = [0_u8; 128];
+        let _sink = arr[127];
+        i64::from(subprog_tail(skb, jmp_table, landed)).cast_unsigned()
+    }
+
+    holds!(classifier_0, classifier_1, entry => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_bpf2bpf4.c:7` to `:76`, `classifier_1`, `classifier_2`,
+/// `classifier_0` and `entry`, over the array `nop_table` and the 3-slot
+/// `jmp_table`: the global `subprog_tail_2` looks up the key 0 of
+/// `nop_table` (the inlined `subprog_noise`) where the global `noise` holds
+/// nonzero, tail-calls the slot 2 and returns `skb->len * 3`; the global
+/// `subprog_tail_1` tail-calls the slot 1 and returns `skb->len * 2`; the
+/// global `subprog_tail` tail-calls the slot 0 and returns `skb->len`.
+/// `classifier_1` returns `subprog_tail_2(skb)`, `classifier_2` adds 1 to the
+/// global `count` and returns `subprog_tail_2(skb)`, `classifier_0` returns
+/// `subprog_tail_1(skb)` and `entry` returns `subprog_tail(skb)`.
+/// `prog_tests/tailcalls.c` (`tailcall_bpf2bpf_4` and `tailcall_bpf2bpf_5`)
+/// states `CHECK_FAIL(err)` on `bpf_prog_test_load` of
+/// `tailcall_bpf2bpf4.bpf.o`: the kernel loads the four programs.
+const _: () = {
+    static mut NOISE: i32 = 0;
+
+    #[inline(never)]
+    fn subprog_tail_2(
+        nop_table: *const u8,
+        jmp_table: *const u8,
+        skb: &[u8; 192],
+        landed: Option<u64>,
+    ) -> i32 {
+        // SAFETY: the global `noise` the loader keeps in `.bss`.
+        if unsafe { (&raw const NOISE).read() } != 0 {
+            let key: u32 = 0;
+            bpf_map_lookup_elem(nop_table, ptr::from_ref(&key).cast());
+        }
+        bpf_tail_call(skb.as_ptr(), jmp_table, 2);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        low32(load32(skb.as_ptr(), 0)).wrapping_mul(3).cast_signed()
+    }
+
+    #[inline(never)]
+    fn subprog_tail_1(
+        jmp_table: *const u8,
+        skb: &[u8; 192],
+        landed: Option<u64>,
+    ) -> i32 {
+        bpf_tail_call(skb.as_ptr(), jmp_table, 1);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        low32(load32(skb.as_ptr(), 0)).wrapping_mul(2).cast_signed()
+    }
+
+    #[inline(never)]
+    fn subprog_tail(
+        jmp_table: *const u8,
+        skb: &[u8; 192],
+        landed: Option<u64>,
+    ) -> i32 {
+        bpf_tail_call(skb.as_ptr(), jmp_table, 0);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        low32(load32(skb.as_ptr(), 0)).cast_signed()
+    }
+
+    #[inline(never)]
+    fn classifier_1(
+        skb: &[u8; 192],
+        nop_table: *const u8,
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> u64 {
+        i64::from(subprog_tail_2(nop_table, jmp_table, skb, landed))
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn classifier_2(
+        skb: &[u8; 192],
+        nop_table: *const u8,
+        jmp_table: *const u8,
+        count: &mut i32,
+        landed: Option<u64>,
+    ) -> u64 {
+        *count = count.wrapping_add(1);
+        i64::from(subprog_tail_2(nop_table, jmp_table, skb, landed))
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn classifier_0(
+        skb: &[u8; 192],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> u64 {
+        i64::from(subprog_tail_1(jmp_table, skb, landed)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn entry(
+        skb: &[u8; 192],
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> u64 {
+        i64::from(subprog_tail(jmp_table, skb, landed)).cast_unsigned()
+    }
+
+    holds!(
+        classifier_1,
+        classifier_2,
+        classifier_0,
+        entry,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/tailcall_bpf2bpf6.c:14` to `:38`, `classifier_0` and `entry`:
+/// `classifier_0` sets the global `done` to 1 and returns 0; the
+/// `__noinline` `static` `subprog_tail` sets the `volatile int ret = 1`,
+/// tail-calls the slot 0 of `jmp_table` and returns `ret`; `entry` keeps the
+/// one byte of a zeroed `volatile char arr[1]` (`__sink`) and returns
+/// `subprog_tail(skb)`. `prog_tests/tailcalls.c` (`tailcall_bpf2bpf_6`)
+/// states `ASSERT_OK_PTR(obj, "open and load")` on
+/// `tailcall_bpf2bpf6__open_and_load`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn classifier_0(done: &mut i32) -> u64 {
+        *done = 1;
+        0
+    }
+
+    #[inline(never)]
+    fn subprog_tail(
+        skb: *const u8,
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> i32 {
+        let ret: i32 = 1;
+        bpf_tail_call(skb, jmp_table, 0);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        ret
+    }
+
+    #[inline(never)]
+    fn entry(skb: *const u8, jmp_table: *const u8, landed: Option<u64>) -> u64 {
+        let arr = [0_u8; 1];
+        let _sink = arr[0];
+        i64::from(subprog_tail(skb, jmp_table, landed)).cast_unsigned()
+    }
+
+    holds!(classifier_0, entry => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_bpf2bpf_fentry.c:9` and `progs/tailcall_bpf2bpf_fexit.c:9`,
+/// `fentry` and `fexit` on the local function `subprog_tail` of the `tc`
+/// program `prog_tests/tailcalls.c` loads first, and
+/// `progs/tailcall_bpf2bpf_hierarchy_fentry.c:22`, `fentry` on its `entry`:
+/// the first two add 1 to the global `count` and return 0; the third keeps
+/// `clobber_regs_stack()`, adds 1 to `count`, calls the `__noinline`
+/// `static` `subprog_tail(ctx)` twice, which tail-calls the slot 0 of the
+/// 1-slot `jmp_table` with the tracing context and returns 0 where the call
+/// falls through (`barrier_var(ret)`), keeps both answers and returns 0.
+/// `prog_tests/tailcalls.c` states `ASSERT_OK(err, "load fentry_obj")` and
+/// `ASSERT_OK(err, "load fexit_obj")` on each load against its target: the
+/// kernel loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn fentry(context: &[u8; 8], count: &mut i32) -> u64 {
+        let _ = context;
+        *count = count.wrapping_add(1);
+        0
+    }
+
+    #[inline(never)]
+    fn fexit(context: &[u8; 16], count: &mut i32) -> u64 {
+        let _ = context;
+        *count = count.wrapping_add(1);
+        0
+    }
+
+    holds!(fentry, fexit => [LinuxSafe, XDP]);
+};
+
+/// The `fentry` program of `progs/tailcall_bpf2bpf_hierarchy_fentry.c:22`,
+/// which the block above names.
+const _: () = {
+    #[inline(never)]
+    fn subprog_tail(
+        ctx: *const u8,
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> i32 {
+        let ret: i32 = 0;
+        bpf_tail_call(ctx, jmp_table, 0);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        ret
+    }
+
+    #[inline(never)]
+    fn fentry(
+        context: &[u8; 8],
+        jmp_table: *const u8,
+        count: &mut i32,
+        landed: Option<u64>,
+    ) -> u64 {
+        clobber_regs_stack();
+        *count = count.wrapping_add(1);
+        let _ret1 = subprog_tail(context.as_ptr(), jmp_table, landed);
+        let _ret2 = subprog_tail(context.as_ptr(), jmp_table, landed);
+        0
+    }
+
+    holds!(fentry => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_bpf2bpf_hierarchy1.c:22`, `entry`: the program sets `ret
+/// = 1`, keeps `clobber_regs_stack()`, adds 1 to the global `count`, calls
+/// the `__noinline` `static` `subprog_tail(skb)` twice, which tail-calls the
+/// slot 0 of the 1-slot `jmp_table` and returns 0 where the call falls
+/// through, keeps both answers and returns `ret`. `prog_tests/tailcalls.c`
+/// (`tailcall_bpf2bpf_hierarchy_1` and the `fentry`, `fexit` and `entry`
+/// rows of `test_tailcall_hierarchy_count`) states `ASSERT_OK(err, "load
+/// obj")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn subprog_tail(
+        skb: *const u8,
+        jmp_table: *const u8,
+        landed: Option<u64>,
+    ) -> i32 {
+        let ret: i32 = 0;
+        bpf_tail_call(skb, jmp_table, 0);
+        if let Some(r0) = landed {
+            return low32(r0).cast_signed();
+        }
+        ret
+    }
+
+    #[inline(never)]
+    fn entry(
+        skb: *const u8,
+        jmp_table: *const u8,
+        count: &mut i32,
+        landed: Option<u64>,
+    ) -> u64 {
+        let ret: i32 = 1;
+        clobber_regs_stack();
+        *count = count.wrapping_add(1);
+        let _ret1 = subprog_tail(skb, jmp_table, landed);
+        let _ret2 = subprog_tail(skb, jmp_table, landed);
+        i64::from(ret).cast_unsigned()
+    }
+
+    holds!(entry => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_cgrp_storage_owner.c:19`, `prog_array_owner`;
+/// `progs/tailcall_cgrp_storage.c:19` and `:32`, `caller_prog` and
+/// `callee_prog`; `progs/tailcall_cgrp_storage_no_storage.c:13` and `:20`,
+/// `caller_prog` and `leaf_prog`, `cgroup_skb/egress` programs. The owner
+/// and `caller_prog` of `tailcall_cgrp_storage.c` store 1 into the `__u64`
+/// `bpf_get_local_storage(&storage_map, 0)` answers (a per-CPU cgroup
+/// storage) where it answers a value, tail-call the slot 0 of `prog_array`
+/// and return 1; `callee_prog` stores 1 the same way and returns 1; the
+/// `caller_prog` of the storage-free object tail-calls the slot 0 and returns
+/// 1, and `leaf_prog` returns 1. The kernel fixes the attributes of a program
+/// array at its first program (`bpf_check_tail_call` past the walk) and ends
+/// the load of a program that tail-calls through it with another cgroup
+/// storage, or with none where the owner holds one. `prog_tests/tailcalls.c`
+/// states `ASSERT_OK_PTR(owner_skel, "owner_open_and_load")` on the owner;
+/// `ASSERT_OK(err, "tailcall_cgrp_storage__load")` on `caller_prog` and
+/// `callee_prog` sharing its `prog_array` and `storage_map`
+/// (`tailcall_cgrp_storage`) and on `callee_prog` alone
+/// (`tailcall_cgrp_storage_no_storage_bridge`); `ASSERT_OK_PTR(skel,
+/// "tailcall_cgrp_storage_no_storage__open_and_load")` on the storage-free
+/// object over its own `prog_array` (`tailcall_cgrp_storage_no_storage_leaf`);
+/// and `ASSERT_ERR` on `caller_prog` of `tailcall_cgrp_storage.c` over the
+/// owner's `prog_array` with its own storage
+/// (`tailcall_cgrp_storage_diff_storage`) and on `caller_prog` of the
+/// storage-free object over the owner's `prog_array`
+/// (`tailcall_cgrp_storage_no_storage`,
+/// `tailcall_cgrp_storage_no_storage_bridge`): the kernel loads the owner and
+/// the four programs of the first settings and ends the three loads of the
+/// other settings.
+const _: () = {
+    #[inline(never)]
+    fn prog_array_owner(
+        skb: *const u8,
+        storage_map: *const u8,
+        prog_array: *const u8,
+    ) -> u64 {
+        let storage = bpf_get_local_storage(storage_map, 0);
+        if !storage.is_null() {
+            store64(storage, 0, 1);
+        }
+        bpf_tail_call(skb, prog_array, 0);
+        1
+    }
+
+    holds!(prog_array_owner => [LinuxSafe, XDP]);
+};
+
+/// The programs of `progs/tailcall_cgrp_storage.c`, which the block above
+/// names.
+const _: () = {
+    #[inline(never)]
+    fn caller_prog(
+        skb: *const u8,
+        storage_map: *const u8,
+        prog_array: *const u8,
+    ) -> u64 {
+        let storage = bpf_get_local_storage(storage_map, 0);
+        if !storage.is_null() {
+            store64(storage, 0, 1);
+        }
+        bpf_tail_call(skb, prog_array, 0);
+        1
+    }
+
+    #[inline(never)]
+    fn callee_prog(storage_map: *const u8) -> u64 {
+        let storage = bpf_get_local_storage(storage_map, 0);
+        if !storage.is_null() {
+            store64(storage, 0, 1);
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn tailcall_cgrp_storage_diff_storage() -> u64 {
+        ended()
+    }
+
+    holds!(caller_prog, callee_prog => [LinuxSafe, XDP]);
+    breaks!(tailcall_cgrp_storage_diff_storage => [LinuxSafe, XDP]);
+};
+
+/// The programs of `progs/tailcall_cgrp_storage_no_storage.c`, which the
+/// block above names.
+const _: () = {
+    #[inline(never)]
+    fn caller_prog(skb: *const u8, prog_array: *const u8) -> u64 {
+        bpf_tail_call(skb, prog_array, 0);
+        1
+    }
+
+    #[inline(never)]
+    fn leaf_prog(skb: *const u8) -> u64 {
+        let _ = skb;
+        1
+    }
+
+    #[inline(never)]
+    fn tailcall_cgrp_storage_no_storage() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn tailcall_cgrp_storage_no_storage_bridge() -> u64 {
+        ended()
+    }
+
+    holds!(caller_prog, leaf_prog => [LinuxSafe, XDP]);
+    breaks!(
+        tailcall_cgrp_storage_no_storage,
+        tailcall_cgrp_storage_no_storage_bridge,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/tailcall_freplace.c:15`, `entry_freplace`: the `freplace` program,
+/// which `prog_tests/tailcalls.c` targets at the global `subprog_tc` of
+/// `progs/tc_bpf2bpf.c`, adds 1 to the global `count`, tail-calls the slot
+/// 0 of the 1-slot `jmp_table` and returns `count`. `ASSERT_OK(err,
+/// "tailcall_freplace__load")` in `tailcall_freplace` and
+/// `tailcall_bpf2bpf_freplace`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn entry_freplace(
+        skb: *const u8,
+        jmp_table: *const u8,
+        count: &mut i32,
+    ) -> u64 {
+        *count = count.wrapping_add(1);
+        bpf_tail_call(skb, jmp_table, 0);
+        i64::from(*count).cast_unsigned()
+    }
+
+    holds!(entry_freplace => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_poke.c:15` to `:32`, `test`, `call1` and `call2`,
+/// `fentry` programs on `bpf_fentry_test1`: `test` tail-calls the slot 0 of
+/// the 1-slot `jmp_table` with the tracing context and returns 0, `call1`
+/// and `call2` return 0. `prog_tests/tailcalls.c` (`tailcall_poke`) states
+/// `ASSERT_OK_PTR(call, "tailcall_poke__open")` on
+/// `tailcall_poke__open_and_load` (`call1`, `call2`) and `ASSERT_OK(err,
+/// "tailcall_poke__load")` on each load of `test` alone over the pinned
+/// `jmp_table`: the kernel loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn test(context: &[u8; 8], jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context.as_ptr(), jmp_table, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn call1(context: &[u8; 8]) -> u64 {
+        let _ = context;
+        0
+    }
+
+    #[inline(never)]
+    fn call2(context: &[u8; 8]) -> u64 {
+        let _ = context;
+        0
+    }
+
+    holds!(test, call1, call2 => [LinuxSafe, XDP]);
+};
+
+/// `progs/tailcall_sleepable.c:14` to `:41`, `uprobe_normal`,
+/// `uprobe_sleepable_1` and `uprobe_sleepable_2`: the first two tail-call
+/// the slot 0 of the 1-slot `jmp_table` and return 0; `uprobe_sleepable_2`
+/// returns 0 where the upper half of `bpf_get_current_pid_tgid()` differs
+/// from the global `my_pid`, and otherwise adds 1 to the global `executed`
+/// and returns 0. `prog_tests/tailcalls.c` (`tailcall_sleepable`) states
+/// `ASSERT_ERR(err, "tailcall_sleepable__load")` on `uprobe_normal` with
+/// `uprobe_sleepable_1`: `uprobe_normal` fixes `jmp_table` to non-sleepable
+/// programs and `bpf_check_tail_call` ends the sleepable
+/// `uprobe_sleepable_1` past the walk (the row
+/// `uprobe_sleepable_1_beside_uprobe_normal`); and `ASSERT_OK(err,
+/// "tailcall_sleepable__load")` on `uprobe_sleepable_1` with
+/// `uprobe_sleepable_2`: the kernel loads `uprobe_normal` and the two
+/// sleepable programs of the second load and ends the first load of
+/// `uprobe_sleepable_1`.
+const _: () = {
+    #[inline(never)]
+    fn uprobe_normal(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn uprobe_sleepable_1(context: *const u8, jmp_table: *const u8) -> u64 {
+        bpf_tail_call(context, jmp_table, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn uprobe_sleepable_1_beside_uprobe_normal() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn uprobe_sleepable_2(
+        pid_tgid: u64,
+        my_pid: &i32,
+        executed: &mut i32,
+    ) -> u64 {
+        let pid = low32(pid_tgid >> 32).cast_signed();
+        if pid != *my_pid {
+            return 0;
+        }
+        *executed = executed.wrapping_add(1);
+        0
+    }
+
+    holds!(
+        uprobe_normal,
+        uprobe_sleepable_1,
+        uprobe_sleepable_2,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(uprobe_sleepable_1_beside_uprobe_normal => [LinuxSafe, XDP]);
+};
+
+/// `progs/lsm_tailcall.c:17` to `:34`, `lsm_file_permission_prog`,
+/// `lsm_kernfs_init_security_prog` and `lsm_kernfs_init_security_entry`:
+/// the first two return 0; the third tail-calls the slot 0 of the 1-slot
+/// `jmp_table` with its context and returns 0. `prog_tests/test_lsm.c`
+/// states `ASSERT_OK_PTR(skel, "lsm_tailcall__skel_load")` on
+/// `lsm_tailcall__open_and_load`: the kernel loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn lsm_file_permission_prog(context: *const u8) -> u64 {
+        let _ = context;
+        0
+    }
+
+    #[inline(never)]
+    fn lsm_kernfs_init_security_prog(context: *const u8) -> u64 {
+        let _ = context;
+        0
+    }
+
+    #[inline(never)]
+    fn lsm_kernfs_init_security_entry(
+        context: *const u8,
+        jmp_table: *const u8,
+    ) -> u64 {
+        bpf_tail_call(context, jmp_table, 0);
+        0
+    }
+
+    holds!(
+        lsm_file_permission_prog,
+        lsm_kernfs_init_security_prog,
+        lsm_kernfs_init_security_entry,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/epilogue_tailcall.c:12` to `:58`, `test_epilogue_subprog`,
+/// `test_epilogue_tailcall` and `syscall_epilogue_tailcall`: the
+/// `__noinline` `static` `subprog` adds 1 to `args->a` (the `int` at 0 of
+/// `struct st_ops_args`) and returns it; `test_epilogue_subprog`, a
+/// `struct_ops` program of `bpf_testmod_st_ops`, calls `subprog(args)` and
+/// returns `args->a`; `test_epilogue_tailcall` tail-calls the slot 0 of
+/// `epilogue_map`, which holds `test_epilogue_subprog`, and returns 0; the
+/// `syscall` program returns `bpf_kfunc_st_ops_test_epilogue(args)`.
+/// `prog_tests/pro_epilogue.c` states `ASSERT_OK_PTR(skel,
+/// "epilogue_tailcall__open_and_load")`: the kernel loads the three
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn subprog(args: *mut u8) -> i32 {
+        store32(args, 0, u64::from(low32(load32(args, 0)).wrapping_add(1)));
+        low32(load32(args, 0)).cast_signed()
+    }
+
+    #[inline(never)]
+    fn test_epilogue_subprog(context: &[u8; 8]) -> u64 {
+        let args: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            context.as_ptr(),
+            0,
+        )));
+        subprog(args);
+        u64::from(low32(load32(args, 0)))
+    }
+
+    #[inline(never)]
+    fn test_epilogue_tailcall(
+        context: &[u8; 8],
+        epilogue_map: *const u8,
+    ) -> u64 {
+        bpf_tail_call(context.as_ptr(), epilogue_map, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn syscall_epilogue_tailcall(args: &mut [u8; 65535]) -> u64 {
+        i64::from(bpf_kfunc_st_ops_test_epilogue(args.as_mut_ptr()))
+            .cast_unsigned()
+    }
+
+    holds!(
+        test_epilogue_subprog,
+        test_epilogue_tailcall,
+        syscall_epilogue_tailcall,
         => [LinuxSafe, XDP]
     );
 };

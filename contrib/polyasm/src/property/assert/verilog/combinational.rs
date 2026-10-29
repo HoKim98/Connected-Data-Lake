@@ -54,12 +54,59 @@
 //! - `various/countbits.ys` (`countbits.sv`): `top`.
 //! - `various/constmsk_test.ys` (`constmsk_test.v`, `constmsk_testmap.v`):
 //!   `test` and its techmapped copy.
+//! - `hana/test_simulation_and.v`, `hana/test_simulation_or.v`,
+//!   `hana/test_simulation_nand.v`, `hana/test_simulation_nor.v`,
+//!   `hana/test_simulation_xor.v`, `hana/test_simulation_xnor.v`,
+//!   `hana/test_simulation_buffer.v`, `hana/test_simulation_inc.v`,
+//!   `hana/test_simulation_shifter.v`, `hana/test_simulation_sop.v`: every
+//!   module of each file, `f1_test` and on.
+//! - `hana/test_simulation_techmap_tech.v`: its 33 cells, `f1_TECH_AND18` to
+//!   `f15_TECH_XOR2`.
+//! - `hana/test_intermout.v`: `f12_test` to `f15_test`, `f14_mybuf`,
+//!   `f15_mybuf`, `f16_test` to `f28_test`, `f19_buffer`, `f29_Reduction`,
+//!   `f30_test` to `f33_test` (its processes `f1_test` to `f11_test` standing
+//!   in `register`).
+//! - `hana/test_parse2synthtrans.v`: `f1_test`, `f3_test` to `f8_test` (the
+//!   flip-flop `f9_test` standing in `register`).
+//! - `hana/test_parser.v`: `f1_test` to `f3_test`, `f4_ahmad`, `f5_test`,
+//!   `f5_ternaryop`, `f5_fulladd4`, `f6_adder` (the flip-flop `f7_test`
+//!   standing in `register`).
+//! - `asicworld/code_hdl_models_decoder_2to4_gates.v`,
+//!   `code_hdl_models_encoder_4to2_gates.v`,
+//!   `code_hdl_models_half_adder_gates.v`,
+//!   `code_hdl_models_full_adder_gates.v`,
+//!   `code_hdl_models_full_subtracter_gates.v`: the gate-level models.
+//! - `asicworld/code_hdl_models_parity_using_assign.v`,
+//!   `code_hdl_models_parity_using_bitwise.v`,
+//!   `code_hdl_models_parity_using_function.v`,
+//!   `code_verilog_tutorial_parity.v`: the parities.
+//! - `asicworld/code_tidbits_wire_example.v`,
+//!   `code_tidbits_reg_combo_example.v`, `code_verilog_tutorial_addbit.v`,
+//!   `code_verilog_tutorial_bus_con.v`, `code_verilog_tutorial_multiply.v`,
+//!   `code_verilog_tutorial_tri_buf.v`, `code_verilog_tutorial_comment.v`,
+//!   `code_verilog_tutorial_good_code.v`, `code_verilog_tutorial_escape_id.v`,
+//!   `code_verilog_tutorial_n_out_primitive.v`,
+//!   `code_verilog_tutorial_simple_function.v`,
+//!   `code_verilog_tutorial_task_global.v`, `code_verilog_tutorial_v2k_reg.v`:
+//!   the combinational tutorial modules, with the functions and the task they
+//!   declare.
+//! - `verilog/string-literals.ys`: its eleven designs `top`.
+//! - `verilog/dynamic_range_lhs.sh` (`dynamic_range_lhs.v`): `gate` and `gold`
+//!   at its 504 points, `a0_s1_lm4_rm7` to `a1_s4_l4_r7`.
+//! - `various/bug1710.ys`: `Example`; `various/bug1876.ys`: `expression_00032`,
+//!   `expression_00057`, `expression_00354`; `various/primitives.ys`: `top`;
+//!   `various/sformatf.ys`: `top`; `various/constcomment.ys`: `top1`, its
+//!   `top2` standing in the `error` family.
 //!
-//! Each design of `simple` takes the verdict `autotest.sh` gives it: Yosys
-//! reads it (`read_verilog -noblackbox`), synthesizes it through both of its
-//! flows and the netlist simulates as the source does under Icarus Verilog,
-//! and the machine admits the body that spells it. Each script takes the
-//! verdict of the checks it runs.
+//! Each design of `simple`, `hana` and `asicworld` takes the verdict
+//! `autotest.sh` gives it: Yosys reads it (`read_verilog -noblackbox`),
+//! synthesizes it through both of its flows and the netlist simulates as the
+//! source does under Icarus Verilog, and the machine admits the body that
+//! spells it. `hana/generate_mk.py` reads `hana/hana_vlib.v` beside each
+//! design and simulates 300 vectors (`-l hana_vlib.v -n 300 -e`), and
+//! `asicworld/generate_mk.py` simulates each design against the stimulus of
+//! the `*_tb.v` file beside it, `autotest.sh` reading each `*_tb.v` file as
+//! stimulus alone. Each script takes the verdict of the checks it runs.
 
 use super::*;
 
@@ -2651,4 +2698,2355 @@ const _: () = {
     }
 
     holds!(reset_auto_counter => [Verilog]);
+};
+
+/// `hana/test_simulation_and.v`, the conjunctions of the hana suite, which
+/// `hana/generate_mk.py` runs through `autotest.sh -l hana_vlib.v -n 300 -e`:
+/// `f1_test` to `f6_test` (`test_simulation_and_1_test.v` to `_6_test.v`)
+/// join two, three and four bits of `in` with `&` and with `&&`, and
+/// `f7_test` (`_7_test.v`) with the gate primitive `and myand(out, in[0],
+/// in[1], in[2], in[3])`. Yosys synthesizes each module and the netlist
+/// simulates as the source does over 300 vectors: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) & (r#in & 2 != 0)
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8) -> bool {
+        r#in & 1 != 0 && r#in & 2 != 0
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) & (r#in & 2 != 0) & (r#in & 4 != 0)
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u8) -> bool {
+        r#in & 1 != 0 && r#in & 2 != 0 && r#in & 4 != 0
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) & (r#in & 2 != 0) & (r#in & 4 != 0) & (r#in & 8 != 0)
+    }
+
+    #[inline(never)]
+    fn f6_test(r#in: u8) -> bool {
+        r#in & 1 != 0 && r#in & 2 != 0 && r#in & 4 != 0 && r#in & 8 != 0
+    }
+
+    #[inline(never)]
+    fn f7_test(r#in: u8) -> bool {
+        r#in & 0xF == 0xF
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_test, f5_test, f6_test, f7_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_or.v`, the disjunctions: `f1_test` to `f6_test`
+/// (`test_simulation_or_1_test.v` to `_6_test.v`) join two, three and four
+/// bits of `in` with `|` and with `||`. Yosys synthesizes each module and
+/// the netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) | (r#in & 2 != 0)
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8) -> bool {
+        r#in & 1 != 0 || r#in & 2 != 0
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) | (r#in & 2 != 0) | (r#in & 4 != 0)
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u8) -> bool {
+        r#in & 1 != 0 || r#in & 2 != 0 || r#in & 4 != 0
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) | (r#in & 2 != 0) | (r#in & 4 != 0) | (r#in & 8 != 0)
+    }
+
+    #[inline(never)]
+    fn f6_test(r#in: u8) -> bool {
+        r#in & 1 != 0 || r#in & 2 != 0 || r#in & 4 != 0 || r#in & 8 != 0
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_test, f5_test, f6_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_nand.v`, the negated conjunctions: `f1_test`
+/// (`test_simulation_nand_1_test.v`, `~(in[0] & in[1])`), `f2_test` and
+/// `f4_test` (`_3_test.v`, `_5_test.v`, `!` over three and four bits joined
+/// with `&`), `f3_test` (`_4_test.v`, `~` over three bits joined with `&&`)
+/// and `f5_test` (`_6_test.v`, `!` over four bits joined with `&&`). Yosys
+/// synthesizes each module and the netlist simulates as the source does:
+/// each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) & (r#in & 2 != 0))
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) & (r#in & 2 != 0) & (r#in & 4 != 0))
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8) -> bool {
+        !(r#in & 1 != 0 && r#in & 2 != 0 && r#in & 4 != 0)
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) & (r#in & 2 != 0) & (r#in & 4 != 0) & (r#in & 8 != 0))
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: u8) -> bool {
+        !(r#in & 1 != 0 && r#in & 2 != 0 && r#in & 4 != 0 && r#in & 8 != 0)
+    }
+
+    holds!(f1_test, f2_test, f3_test, f4_test, f5_test => [Verilog]);
+};
+
+/// `hana/test_simulation_nor.v`, the negated disjunctions: `f1_test` to
+/// `f3_test` (`test_simulation_nor_1_test.v` to `_3_test.v`, `~` over two,
+/// three and four bits joined with `|`) and `f4_test` (`_4_test.v`, the gate
+/// primitive `nor mynor(out, in[0], in[1], in[2], in[3])`). Yosys synthesizes
+/// each module and the netlist simulates as the source does: each design
+/// holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) | (r#in & 2 != 0))
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) | (r#in & 2 != 0) | (r#in & 4 != 0))
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) | (r#in & 2 != 0) | (r#in & 4 != 0) | (r#in & 8 != 0))
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u8) -> bool {
+        r#in & 0xF == 0
+    }
+
+    holds!(f1_test, f2_test, f3_test, f4_test => [Verilog]);
+};
+
+/// `hana/test_simulation_xor.v` and `hana/test_simulation_xnor.v`, the
+/// parities: `f1_test` to `f3_test` of each file
+/// (`test_simulation_xor_1_test.v` to `_3_test.v` and
+/// `test_simulation_xnor_1_test.v` to `_3_test.v`) join two, three and four
+/// bits of `in` with `^`, negated with `~` in the second file, and `f4_test`
+/// of each (`_4_test.v`) with the gate primitives `xor myxor(out, in[0],
+/// in[1], in[2], in[3])` and `xnor myxnor(out, in[0], in[1], in[2], in[3])`.
+/// The two files share their module names, so the bodies carry the name of
+/// the file before the name of the module. Yosys synthesizes each module and
+/// the netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn xor_f1_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) ^ (r#in & 2 != 0)
+    }
+
+    #[inline(never)]
+    fn xor_f2_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) ^ (r#in & 2 != 0) ^ (r#in & 4 != 0)
+    }
+
+    #[inline(never)]
+    fn xor_f3_test(r#in: u8) -> bool {
+        (r#in & 1 != 0) ^ (r#in & 2 != 0) ^ (r#in & 4 != 0) ^ (r#in & 8 != 0)
+    }
+
+    #[inline(never)]
+    fn xor_f4_test(r#in: u8) -> bool {
+        (r#in & 0xF).count_ones() % 2 == 1
+    }
+
+    #[inline(never)]
+    fn xnor_f1_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) ^ (r#in & 2 != 0))
+    }
+
+    #[inline(never)]
+    fn xnor_f2_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) ^ (r#in & 2 != 0) ^ (r#in & 4 != 0))
+    }
+
+    #[inline(never)]
+    fn xnor_f3_test(r#in: u8) -> bool {
+        !((r#in & 1 != 0) ^ (r#in & 2 != 0) ^ (r#in & 4 != 0) ^ (r#in & 8 != 0))
+    }
+
+    #[inline(never)]
+    fn xnor_f4_test(r#in: u8) -> bool {
+        (r#in & 0xF).count_ones() % 2 == 0
+    }
+
+    holds!(
+        xor_f1_test,
+        xor_f2_test,
+        xor_f3_test,
+        xor_f4_test,
+        xnor_f1_test,
+        xnor_f2_test,
+        xnor_f3_test,
+        xnor_f4_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_buffer.v`, the buffers: `f1_test`
+/// (`test_simulation_buffer_1_test.v`, `out = in`), `f2_test` (`_2_test.v`,
+/// two bits assigned one by one) and `f3_test` (`_3_test.v`, one bit driving
+/// both bits of `out`). Yosys synthesizes each module and the netlist
+/// simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: bool) -> bool {
+        r#in
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8) -> u8 {
+        (r#in & 1) | (r#in & 2)
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: bool) -> u8 {
+        u8::from(r#in) | u8::from(r#in) << 1
+    }
+
+    holds!(f1_test, f2_test, f3_test => [Verilog]);
+};
+
+/// `hana/test_simulation_inc.v`, the negations `out = -in` at 16, 1, 2, 32,
+/// 4 and 8 bits: `f1_test` (`test_simulation_inc_16_test.v`), `f2_test`
+/// (`_1_test.v`), `f3_test` (`_2_test.v`), `f4_test` (`_32_test.v`),
+/// `f5_test` (`_4_test.v`) and `f6_test` (`_8_test.v`); at one bit `-in`
+/// answers `in`. Yosys synthesizes each module and the netlist simulates as
+/// the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u16) -> u16 {
+        r#in.wrapping_neg()
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: bool) -> bool {
+        u8::from(r#in).wrapping_neg() & 1 != 0
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8) -> u8 {
+        (r#in & 3).wrapping_neg() & 3
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u32) -> u32 {
+        r#in.wrapping_neg()
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: u8) -> u8 {
+        (r#in & 0xF).wrapping_neg() & 0xF
+    }
+
+    #[inline(never)]
+    fn f6_test(r#in: u8) -> u8 {
+        r#in.wrapping_neg()
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_test, f5_test, f6_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_shifter.v`, the shifts by a runtime amount:
+/// `f1_test` to `f5_test` (`test_simulation_shifter_left_16_test.v`,
+/// `_left_32_test.v`, `_left_4_test.v`, `_left_64_test.v`,
+/// `_left_8_test.v`) shift `IN` of 16, 32, 4, 64 and 8 bits left by `SHIFT`
+/// of 5, 6, 3, 7 and 4 bits, and `f6_test` to `f10_test` (`_right_16_test.v`
+/// to `_right_8_test.v`) right by the same amounts; every amount reaches
+/// past the width (31 for 16 bits, 127 for 64 bits), where the shift answers
+/// zero. Yosys synthesizes each module and the netlist simulates as the
+/// source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(input: u16, shift: u8) -> u16 {
+        input.checked_shl(u32::from(shift & 0x1F)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f2_test(input: u32, shift: u8) -> u32 {
+        input.checked_shl(u32::from(shift & 0x3F)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f3_test(input: u8, shift: u8) -> u8 {
+        (input & 0xF).checked_shl(u32::from(shift & 7)).unwrap_or(0) & 0xF
+    }
+
+    #[inline(never)]
+    fn f4_test(input: u64, shift: u8) -> u64 {
+        input.checked_shl(u32::from(shift & 0x7F)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f5_test(input: u8, shift: u8) -> u8 {
+        input.checked_shl(u32::from(shift & 0xF)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f6_test(input: u16, shift: u8) -> u16 {
+        input.checked_shr(u32::from(shift & 0x1F)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f7_test(input: u32, shift: u8) -> u32 {
+        input.checked_shr(u32::from(shift & 0x3F)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f8_test(input: u8, shift: u8) -> u8 {
+        (input & 0xF).checked_shr(u32::from(shift & 7)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f9_test(input: u64, shift: u8) -> u64 {
+        input.checked_shr(u32::from(shift & 0x7F)).unwrap_or(0)
+    }
+
+    #[inline(never)]
+    fn f10_test(input: u8, shift: u8) -> u8 {
+        input.checked_shr(u32::from(shift & 0xF)).unwrap_or(0)
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_test, f5_test, f6_test, f7_test,
+        f8_test, f9_test, f10_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_sop.v`, the sums of products: `f1_test` to
+/// `f3_test` (`test_simulation_sop_basic_10_test.v`, `_11_test.v`,
+/// `_12_test.v`) select one bit of `in` by a `case` over `select` of 1, 2
+/// and 3 bits, `f4_test` (`_18_test.v`) answers the reduction `~^in` over 8
+/// bits, `f5_test` and `f8_test` (`_3_test.v`, `_9_test.v`) invert `in`,
+/// `f6_test` (`_7_test.v`) passes it, and `f7_test` (`_8_test.v`), whose one
+/// port is an output, drives `1'b0`. Yosys synthesizes each module and the
+/// netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u8, select: bool) -> bool {
+        match select {
+            false => r#in & 1 != 0,
+            true => r#in & 2 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8, select: u8) -> bool {
+        match select & 3 {
+            0 => r#in & 1 != 0,
+            1 => r#in & 2 != 0,
+            2 => r#in & 4 != 0,
+            _ => r#in & 8 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8, select: u8) -> bool {
+        match select & 7 {
+            0 => r#in & 1 != 0,
+            1 => r#in & 2 != 0,
+            2 => r#in & 4 != 0,
+            3 => r#in & 8 != 0,
+            4 => r#in & 0x10 != 0,
+            5 => r#in & 0x20 != 0,
+            6 => r#in & 0x40 != 0,
+            _ => r#in & 0x80 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u8) -> bool {
+        r#in.count_ones() % 2 == 0
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: bool) -> bool {
+        !r#in
+    }
+
+    #[inline(never)]
+    fn f6_test(r#in: bool) -> bool {
+        r#in
+    }
+
+    #[inline(never)]
+    fn f7_test() -> bool {
+        false
+    }
+
+    #[inline(never)]
+    fn f8_test(r#in: bool) -> bool {
+        !r#in
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_test, f5_test, f6_test, f7_test, f8_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_techmap_tech.v`, the cells of the technology
+/// libraries the hana techmap runs map onto: the reductions `&in` of 18, 4
+/// and 5 bits (`f1_TECH_AND18`, `f1_TECH_AND4`, `f2_TECH_AND5`), `~(&in)` of
+/// 18, 4 and 2 bits (`f3_TECH_NAND18` to `f5_TECH_NAND2`), `~(|in)` of 18, 4
+/// and 2 bits (`f6_TECH_NOR18` to `f8_TECH_NOR2`), `|in` of 18, 4 and 5 bits
+/// (`f9_TECH_OR18`, `f9_TECH_OR4`, `f10_TECH_OR5`) and the parities of 5 and
+/// 2 bits written bit by bit with `^` (`f11_TECH_XOR5` to `f15_TECH_XOR2`).
+/// Yosys synthesizes each module and the netlist simulates as the source
+/// does: each design holds.
+const _: () = {
+    #[inline(always)]
+    fn all(value: u32, ones: u32) -> bool {
+        value & ones == ones
+    }
+
+    #[inline(always)]
+    fn any(value: u32, ones: u32) -> bool {
+        value & ones != 0
+    }
+
+    #[inline(always)]
+    fn xor5(r#in: u8) -> bool {
+        (r#in & 1 != 0)
+            ^ (r#in & 2 != 0)
+            ^ (r#in & 4 != 0)
+            ^ (r#in & 8 != 0)
+            ^ (r#in & 0x10 != 0)
+    }
+
+    #[inline(always)]
+    fn xor2(r#in: u8) -> bool {
+        (r#in & 1 != 0) ^ (r#in & 2 != 0)
+    }
+
+    #[inline(never)]
+    fn f1_tech_and18(r#in: u32) -> bool {
+        all(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f1_tech_and4(r#in: u8) -> bool {
+        all(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f2_tech_and5(r#in: u8) -> bool {
+        all(u32::from(r#in), 0x1F)
+    }
+
+    #[inline(never)]
+    fn f3_tech_nand18(r#in: u32) -> bool {
+        !all(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f3_tech_nand4(r#in: u8) -> bool {
+        !all(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f3_tech_nand2(r#in: u8) -> bool {
+        !all(u32::from(r#in), 3)
+    }
+
+    #[inline(never)]
+    fn f4_tech_nand18(r#in: u32) -> bool {
+        !all(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f4_tech_nand4(r#in: u8) -> bool {
+        !all(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f4_tech_nand2(r#in: u8) -> bool {
+        !all(u32::from(r#in), 3)
+    }
+
+    #[inline(never)]
+    fn f5_tech_nand18(r#in: u32) -> bool {
+        !all(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f5_tech_nand4(r#in: u8) -> bool {
+        !all(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f5_tech_nand2(r#in: u8) -> bool {
+        !all(u32::from(r#in), 3)
+    }
+
+    #[inline(never)]
+    fn f6_tech_nor18(r#in: u32) -> bool {
+        !any(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f6_tech_nor4(r#in: u8) -> bool {
+        !any(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f6_tech_nor2(r#in: u8) -> bool {
+        !any(u32::from(r#in), 3)
+    }
+
+    #[inline(never)]
+    fn f7_tech_nor18(r#in: u32) -> bool {
+        !any(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f7_tech_nor4(r#in: u8) -> bool {
+        !any(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f7_tech_nor2(r#in: u8) -> bool {
+        !any(u32::from(r#in), 3)
+    }
+
+    #[inline(never)]
+    fn f8_tech_nor18(r#in: u32) -> bool {
+        !any(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f8_tech_nor4(r#in: u8) -> bool {
+        !any(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f8_tech_nor2(r#in: u8) -> bool {
+        !any(u32::from(r#in), 3)
+    }
+
+    #[inline(never)]
+    fn f9_tech_or18(r#in: u32) -> bool {
+        any(r#in, 0x3_FFFF)
+    }
+
+    #[inline(never)]
+    fn f9_tech_or4(r#in: u8) -> bool {
+        any(u32::from(r#in), 0xF)
+    }
+
+    #[inline(never)]
+    fn f10_tech_or5(r#in: u8) -> bool {
+        any(u32::from(r#in), 0x1F)
+    }
+
+    #[inline(never)]
+    fn f11_tech_xor5(r#in: u8) -> bool {
+        xor5(r#in)
+    }
+
+    #[inline(never)]
+    fn f11_tech_xor2(r#in: u8) -> bool {
+        xor2(r#in)
+    }
+
+    #[inline(never)]
+    fn f12_tech_xor5(r#in: u8) -> bool {
+        xor5(r#in)
+    }
+
+    #[inline(never)]
+    fn f12_tech_xor2(r#in: u8) -> bool {
+        xor2(r#in)
+    }
+
+    #[inline(never)]
+    fn f13_tech_xor2(r#in: u8) -> bool {
+        xor2(r#in)
+    }
+
+    #[inline(never)]
+    fn f14_tech_xor5(r#in: u8) -> bool {
+        xor5(r#in)
+    }
+
+    #[inline(never)]
+    fn f14_tech_xor2(r#in: u8) -> bool {
+        xor2(r#in)
+    }
+
+    #[inline(never)]
+    fn f15_tech_xor5(r#in: u8) -> bool {
+        xor5(r#in)
+    }
+
+    #[inline(never)]
+    fn f15_tech_xor2(r#in: u8) -> bool {
+        xor2(r#in)
+    }
+
+    holds!(
+        f1_tech_and18,
+        f1_tech_and4,
+        f2_tech_and5,
+        f3_tech_nand18,
+        f3_tech_nand4,
+        f3_tech_nand2,
+        f4_tech_nand18,
+        f4_tech_nand4,
+        f4_tech_nand2,
+        f5_tech_nand18,
+        f5_tech_nand4,
+        f5_tech_nand2,
+        f6_tech_nor18,
+        f6_tech_nor4,
+        f6_tech_nor2,
+        f7_tech_nor18,
+        f7_tech_nor4,
+        f7_tech_nor2,
+        f8_tech_nor18,
+        f8_tech_nor4,
+        f8_tech_nor2,
+        f9_tech_or18,
+        f9_tech_or4,
+        f10_tech_or5,
+        f11_tech_xor5,
+        f11_tech_xor2,
+        f12_tech_xor5,
+        f12_tech_xor2,
+        f13_tech_xor2,
+        f14_tech_xor5,
+        f14_tech_xor2,
+        f15_tech_xor5,
+        f15_tech_xor2
+        => [Verilog]
+    );
+};
+
+/// `hana/test_intermout.v`, the buffer removal and the expressions the hana
+/// suite checks on the intermediate netlist: `f12_test` to `f15_test`
+/// (`test_intermout_bufrm_1_test.v` to `_7_test.v`) pass `in` through chains
+/// of wires and of the buffer modules `f14_mybuf` and `f15_mybuf`, the last
+/// driving `w4` from two buffers (`_f15_mybuf1` from `in1` and `_f15_mybuf3`
+/// from `in2`), so `w4` takes the value both drivers agree on; `f16_test` to
+/// `f33_test` (`test_intermout_exprs_*_test.v`) answer `+`, `&&`, `||`, `~`,
+/// a buffer, `?:`, `?:` with `1'bz`, the constant shifts, the constants `1'b1`
+/// and 9, `/`, `!`, `%`, `*`, `&`, the six reductions of `f29_Reduction`, `-`,
+/// the unary `-` and `+`, and the shifts of `f33_test` over the undriven
+/// `vout0`, each at the width of its target. Yosys synthesizes each module
+/// and the netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f12_test(r#in: bool) -> bool {
+        r#in
+    }
+
+    #[inline(never)]
+    fn f13_test(r#in: bool) -> bool {
+        let w1 = r#in;
+        let w2 = w1;
+        w2
+    }
+
+    #[inline(never)]
+    fn f14_mybuf(r#in: bool) -> bool {
+        let w1 = r#in;
+        let w2 = w1;
+        w2
+    }
+
+    #[inline(never)]
+    fn f14_test(r#in: bool) -> bool {
+        let w1 = r#in;
+        let w2 = w1;
+        let w3 = f14_mybuf(w2);
+        let w4 = w3;
+        w4
+    }
+
+    #[inline(never)]
+    fn f15_mybuf(r#in: bool) -> bool {
+        let w1 = r#in;
+        let w2 = w1;
+        w2
+    }
+
+    #[inline(never)]
+    fn f15_test(in1: bool, in2: bool) -> bool {
+        let w1 = in1;
+        let w2 = w1;
+        let w5 = in2;
+        let w6 = w5;
+        let w3 = f15_mybuf(w2);
+        let w7 = f15_mybuf(w6);
+        let from_w3 = f15_mybuf(w3);
+        let from_w7 = f15_mybuf(w7);
+        let w4 = from_w3 & from_w7;
+        let w8 = f15_mybuf(w4);
+        let w9 = f15_mybuf(w8);
+        let w10 = w9;
+        w10
+    }
+
+    #[inline(never)]
+    fn f16_test(in1: bool, in2: bool, vin1: u8, vin2: u8) -> (bool, u8) {
+        (in1 ^ in2, (vin1 & 3).wrapping_add(vin2 & 7) & 0xF)
+    }
+
+    #[inline(never)]
+    fn f17_test(
+        in1: bool,
+        in2: bool,
+        vin1: u8,
+        vin2: u8,
+        vin3: u8,
+        vin4: u8,
+    ) -> (bool, bool, bool) {
+        let out = in1 && in2;
+        let vout = vin1 & 3 != 0 && vin2 & 0xF != 0;
+        let vout1 = vin3 & 3 != 0 || vin4 & 0xF != 0;
+        (out, vout, vout1)
+    }
+
+    #[inline(never)]
+    fn f18_test(r#in: bool, vin: u8) -> (bool, u8) {
+        (!r#in, !vin & 3)
+    }
+
+    #[inline(never)]
+    fn f19_buffer(r#in: bool, vin: u8) -> (bool, u8) {
+        (r#in, vin & 3)
+    }
+
+    #[inline(never)]
+    fn f20_test(
+        in1: bool,
+        in2: bool,
+        [vin1, vin2, vin3, vin4]: [u8; 4],
+        en1: bool,
+        ven1: bool,
+        ven2: u8,
+    ) -> (bool, u8, u8) {
+        let out = if en1 { in1 } else { in2 };
+        let vout1 = if ven1 { vin1 & 3 } else { vin2 & 3 };
+        let vout2 = if ven2 & 3 != 0 { vin3 & 3 } else { vin4 & 3 };
+        (out, vout1, vout2)
+    }
+
+    #[inline(never)]
+    fn f21_test(r#in: bool, en: bool, vin1: u8, en1: bool) -> (bool, u8) {
+        let out = if en { r#in } else { false };
+        let vout1 = if en1 { vin1 & 3 } else { 0 };
+        (out, vout1)
+    }
+
+    #[inline(never)]
+    fn f22_test(r#in: bool, vin: u8, vin1: u8, vin2: u8) -> (bool, u8, u8, u8) {
+        let out = (u8::from(r#in) << 1) & 1 != 0;
+        let vout = (vin << 2) & 0xF;
+        let vout1 = (vin1 & 0xF) >> 2;
+        let vout2 = (vin2 & 0xF) >> 2;
+        (out, vout, vout1, vout2)
+    }
+
+    #[inline(never)]
+    fn f23_test() -> (bool, u8) {
+        (true, 9)
+    }
+
+    #[inline(never)]
+    fn f24_test(in1: bool, in2: bool, vin1: u8, vin2: u8) -> (bool, u8) {
+        let out = u8::from(in1).checked_div(u8::from(in2)).unwrap_or(0) != 0;
+        let vout1 = (vin1 & 3).checked_div(vin2 & 7).unwrap_or(0);
+        (out, vout1)
+    }
+
+    #[inline(never)]
+    fn f25_test(r#in: bool, vin: u8) -> (bool, bool) {
+        (!r#in, vin & 0xF == 0)
+    }
+
+    #[inline(never)]
+    fn f26_test(in1: bool, in2: bool, vin1: u8, vin2: u8) -> (bool, u8) {
+        let out = u8::from(in1).checked_rem(u8::from(in2)).unwrap_or(0) != 0;
+        let vout1 = (vin1 & 3).checked_rem(vin2 & 7).unwrap_or(0);
+        (out, vout1)
+    }
+
+    #[inline(never)]
+    fn f27_test(in1: bool, in2: bool, vin1: u8, vin2: u8) -> (bool, u8) {
+        (in1 & in2, (vin1 & 3).wrapping_mul(vin2 & 7) & 0xF)
+    }
+
+    #[inline(never)]
+    fn f28_test(vin: u8, vin1: u8) -> (bool, bool) {
+        (vin & 3 == 3, vin1 & 0xF == 0xF)
+    }
+
+    #[inline(never)]
+    fn f29_reduction(
+        [a1, a2, a3, a4, a5, a6]: [u8; 6],
+    ) -> (bool, bool, bool, bool, bool, bool) {
+        let y1 = a1 & 3 == 3;
+        let y2 = a2 & 3 != 0;
+        let y3 = a3 & 3 != 3;
+        let y4 = a4 & 3 == 0;
+        let y5 = (a5 & 3).count_ones() % 2 == 1;
+        let y6 = (a6 & 3).count_ones() % 2 == 0;
+        (y1, y2, y3, y4, y5, y6)
+    }
+
+    #[inline(never)]
+    fn f30_test(in1: bool, in2: bool, vin1: u8, vin2: u8) -> (bool, u8) {
+        (in1 ^ in2, (vin1 & 3).wrapping_sub(vin2 & 7) & 0xF)
+    }
+
+    #[inline(never)]
+    fn f31_test(r#in: bool, vin: u32) -> (bool, u32) {
+        (u8::from(r#in).wrapping_neg() & 1 != 0, vin.wrapping_neg())
+    }
+
+    #[inline(never)]
+    fn f32_test(r#in: bool) -> bool {
+        r#in
+    }
+
+    #[inline(never)]
+    fn f33_test(vin0: u8) -> u8 {
+        let vout0 = 0_u8;
+        let _myreg0 = vout0.checked_shl(u32::from(vin0 & 7)).unwrap_or(0);
+        vout0
+    }
+
+    holds!(
+        f12_test,
+        f13_test,
+        f14_test,
+        f15_test,
+        f16_test,
+        f17_test,
+        f18_test,
+        f19_buffer,
+        f20_test,
+        f21_test,
+        f22_test,
+        f23_test,
+        f24_test,
+        f25_test,
+        f26_test,
+        f27_test,
+        f28_test,
+        f29_reduction,
+        f30_test,
+        f31_test,
+        f32_test,
+        f33_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_parse2synthtrans.v`, the constructs the hana suite carries
+/// from the parser to the synthesized netlist: `f1_test`
+/// (`test_parse2synthtrans_behavopt_1_test.v`), whose process over `clk`
+/// and `reset` computes the signed `a = -4`, `b = 2`, `c = a + b` and the
+/// unsigned `d` and `e` of 6 bits and leaves the output `out` undriven;
+/// `f3_test` (`_contassign_1_test.v`), whose two continuous assignments drive
+/// the one bit of `out` with `in + in` and with 74, both 0 at that bit;
+/// `f4_test` (`_module_basic0_test.v`), a module of zero ports; `f5_test`
+/// (`_operators_1_test.v`), whose four continuous assignments drive `out` with
+/// `+p1`, `-p2`, `p1 + p2` and `p1 - p2` (10 and 5), the first 0 and the
+/// others 1 at that bit, so `out` reads `x`; `f6_test` (`_param_1_test.v`),
+/// `out = p` with `p = 10`; and `f7_test` and `f8_test`
+/// (`_port_scalar_1_test.v`, `_port_vector_1_test.v`), whose outputs stay
+/// undriven beside their `inout` ports. Yosys synthesizes each module and the
+/// netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(_in: bool, _clk: bool, _reset: bool) -> bool {
+        let a = -4_i8;
+        let b = 2_i8;
+        let c = a.wrapping_add(b);
+        let mut d = a.wrapping_add(b).wrapping_add(c).cast_unsigned() & 0x3F;
+        d = d.wrapping_mul(d) & 0x3F;
+        let _e = if b != 0 {
+            d.wrapping_mul(d) & 0x3F
+        } else {
+            d.wrapping_add(d) & 0x3F
+        };
+        false
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: bool) -> bool {
+        let first = u8::from(r#in).wrapping_add(u8::from(r#in)) & 1;
+        let second = 74_u8 & 1;
+        first & second != 0
+    }
+
+    #[inline(never)]
+    fn f4_test() {}
+
+    #[inline(never)]
+    fn f5_test(_in: bool) -> bool {
+        const P1: i32 = 10;
+        const P2: i32 = 5;
+        let drivers = [P1, P2.wrapping_neg(), P1 + P2, P1 - P2];
+        let first = drivers[0] & 1;
+        let agree = drivers[1] & 1 == first
+            && drivers[2] & 1 == first
+            && drivers[3] & 1 == first;
+        agree && first != 0
+    }
+
+    #[inline(never)]
+    fn f6_test(_in: bool) -> bool {
+        const P: u32 = 10;
+        P & 1 != 0
+    }
+
+    #[inline(never)]
+    fn f7_test(_in: bool, _io: bool) -> bool {
+        false
+    }
+
+    #[inline(never)]
+    fn f8_test(_in1: u8, _in2: u8, _io1: u8, _io2: u8) -> (u8, u8) {
+        (0, 0)
+    }
+
+    holds!(f1_test, f3_test, f4_test, f5_test, f6_test, f7_test, f8_test => [Verilog]);
+};
+
+/// `hana/test_parser.v`, the constructs of the hana parser runs: `f1_test`
+/// (`test_parser_constructs_module_basic1_test.v`), a module of zero ports;
+/// `f2_test` and `f3_test` (`_param_basic0_test.v`, `_port_basic0_test.v`),
+/// whose outputs stay undriven beside their `inout` ports, `vout` of
+/// `v2kparam + 1` (6) bits in the first; `f4_ahmad`
+/// (`test_parser_directives_define_simpledef_test.v`), the module the macro
+/// `parvez` names `f4_ahmad`, which drives its one wire with `` `TEN``
+/// (10); `f5_test`, `f5_ternaryop` and `f5_fulladd4`
+/// (`test_parser_misc_operators_test.v`), a four-way select spelled as a sum
+/// of products and as nested `?:`, and the 4-bit adder `{c_out, sum} = a + b +
+/// c_in`; and `f6_adder` (`test_parser_v2k_comb_port_data_type_test.v`),
+/// whose outputs stay undriven. Yosys synthesizes each module and the
+/// netlist simulates as the source does: each design holds.
+const _: () = {
+    const TEN: u32 = 10;
+
+    #[inline(never)]
+    fn f1_test() {}
+
+    #[inline(never)]
+    fn f2_test(_in: bool, _io: bool, _vin: u8, _vio: u8) -> (bool, u8) {
+        (false, 0)
+    }
+
+    #[inline(never)]
+    fn f3_test(_in: bool, _io: bool, _vin: u8, _vio: u8) -> (bool, u8) {
+        (false, 0)
+    }
+
+    #[inline(never)]
+    fn f4_ahmad() {
+        let _w = TEN & 1 != 0;
+    }
+
+    #[inline(never)]
+    fn f5_test(
+        i0: bool,
+        i1: bool,
+        i2: bool,
+        i3: bool,
+        s1: bool,
+        s0: bool,
+    ) -> bool {
+        (!s1 & s0 & i0) | (!s1 & s0 & i1) | (s1 & !s0 & i2) | (s1 & s0 & i3)
+    }
+
+    #[inline(never)]
+    fn f5_ternaryop(
+        i0: bool,
+        i1: bool,
+        i2: bool,
+        i3: bool,
+        s1: bool,
+        s0: bool,
+    ) -> bool {
+        if s1 {
+            if s0 { i3 } else { i2 }
+        } else if s0 {
+            i1
+        } else {
+            i0
+        }
+    }
+
+    #[inline(never)]
+    fn f5_fulladd4(a: u8, b: u8, c_in: bool) -> (u8, bool) {
+        let total =
+            (a & 0xF).wrapping_add(b & 0xF).wrapping_add(u8::from(c_in));
+        (total & 0xF, total & 0x10 != 0)
+    }
+
+    #[inline(never)]
+    fn f6_adder(_a: u32, _b: u32, _ci: bool) -> (u32, bool) {
+        (0, false)
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_ahmad, f5_test, f5_ternaryop,
+        f5_fulladd4, f6_adder
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_hdl_models_decoder_2to4_gates.v`, `decoder_2to4_gates`,
+/// `asicworld/code_hdl_models_encoder_4to2_gates.v`, `encoder_4to2_gates`,
+/// `asicworld/code_hdl_models_half_adder_gates.v`, `half_adder_gates`,
+/// `asicworld/code_hdl_models_full_adder_gates.v`, `full_adder_gates`, and
+/// `asicworld/code_hdl_models_full_subtracter_gates.v`,
+/// `full_subtracter_gates`: the gate-level models of the asic-world
+/// examples, which `asicworld/generate_mk.py` runs through `autotest.sh -e`,
+/// written with the primitives `not`, `and`, `or` and `xor`. The last one
+/// joins the implicit wire `borrows`, which nothing drives, into
+/// `difference` and leaves `borrow` undriven, both read as zero. Yosys
+/// synthesizes each module and the netlist simulates as the source does:
+/// each design holds.
+const _: () = {
+    #[inline(never)]
+    fn decoder_2to4_gates(x: bool, y: bool) -> (bool, bool, bool, bool) {
+        let n1 = !x;
+        let n2 = !y;
+        (n1 & n2, n1 & y, x & n2, x & y)
+    }
+
+    #[inline(never)]
+    fn encoder_4to2_gates(_i0: bool, i1: bool, i2: bool, i3: bool) -> u8 {
+        u8::from(i1 | i3) | u8::from(i2 | i3) << 1
+    }
+
+    #[inline(never)]
+    fn half_adder_gates(x: bool, y: bool) -> (bool, bool) {
+        (x ^ y, x & y)
+    }
+
+    #[inline(never)]
+    fn full_adder_gates(x: bool, y: bool, z: bool) -> (bool, bool) {
+        let and1 = x & y;
+        let and2 = x & z;
+        let and3 = y & z;
+        (x ^ y ^ z, and1 | and2 | and3)
+    }
+
+    #[inline(never)]
+    fn full_subtracter_gates(x: bool, y: bool, z: bool) -> (bool, bool) {
+        let inv_x = !x;
+        let borrow1 = inv_x & y;
+        let borrow2 = inv_x & z;
+        let _borrow3 = y & z;
+        let borrows = false;
+        (borrow1 ^ borrow2 ^ borrows, false)
+    }
+
+    holds!(
+        decoder_2to4_gates,
+        encoder_4to2_gates,
+        half_adder_gates,
+        full_adder_gates,
+        full_subtracter_gates
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_hdl_models_parity_using_assign.v`,
+/// `parity_using_assign`, `asicworld/code_hdl_models_parity_using_bitwise.v`,
+/// `parity_using_bitwise`, `asicworld/code_hdl_models_parity_using_function.v`,
+/// `parity_using_function`, and `asicworld/code_verilog_tutorial_parity.v`,
+/// `parity`: the parity of 8 bits written as a tree of `^`, as the reduction
+/// `^data_in`, as the function `parity`, whose body reads the module port
+/// `data_in` in place of its 32-bit argument `data`, and the parity of four
+/// bits through three `xor` primitives. Yosys synthesizes each module and the
+/// netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(always)]
+    fn bit(value: u8, index: u32) -> bool {
+        value >> index & 1 != 0
+    }
+
+    #[inline(never)]
+    fn parity_using_assign(data_in: u8) -> bool {
+        (bit(data_in, 0) ^ bit(data_in, 1))
+            ^ (bit(data_in, 2) ^ bit(data_in, 3))
+            ^ (bit(data_in, 4) ^ bit(data_in, 5))
+            ^ (bit(data_in, 6) ^ bit(data_in, 7))
+    }
+
+    #[inline(never)]
+    fn parity_using_bitwise(data_in: u8) -> bool {
+        data_in.count_ones() % 2 == 1
+    }
+
+    #[inline(never)]
+    fn parity_using_function(data_in: u8) -> bool {
+        #[inline(always)]
+        fn parity(data_in: u8, _data: u32) -> bool {
+            (bit(data_in, 0) ^ bit(data_in, 1))
+                ^ (bit(data_in, 2) ^ bit(data_in, 3))
+                ^ (bit(data_in, 4) ^ bit(data_in, 5))
+                ^ (bit(data_in, 6) ^ bit(data_in, 7))
+        }
+        parity(data_in, u32::from(data_in))
+    }
+
+    #[inline(never)]
+    fn parity(a: bool, b: bool, c: bool, d: bool) -> bool {
+        let out_0 = a ^ b;
+        let out_1 = c ^ d;
+        out_0 ^ out_1
+    }
+
+    holds!(
+        parity_using_assign,
+        parity_using_bitwise,
+        parity_using_function,
+        parity
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_tidbits_wire_example.v`, `wire_example`,
+/// `asicworld/code_tidbits_reg_combo_example.v`, `reg_combo_example`,
+/// `asicworld/code_verilog_tutorial_addbit.v`, `addbit` (read under the name
+/// of its file, `code_verilog_tutorial_addbit`, since three files name a module
+/// `addbit`),
+/// `asicworld/code_verilog_tutorial_bus_con.v`, `bus_con`,
+/// `asicworld/code_verilog_tutorial_multiply.v`, `muliply`, and
+/// `asicworld/code_verilog_tutorial_tri_buf.v`, `tri_buf`: `y = a & b` as a
+/// continuous assignment and as a process, the one-bit adder `{co,sum} = a +
+/// b + ci`, the concatenation `{a,b}` of two 4-bit values, `a << 1` into 5
+/// bits, and the tristate buffer `enable ? a : 1'bz`, whose `z` reads as
+/// zero. Yosys synthesizes each module and the netlist simulates as the
+/// source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn wire_example(a: bool, b: bool) -> bool {
+        a & b
+    }
+
+    #[inline(never)]
+    fn reg_combo_example(a: bool, b: bool) -> bool {
+        a & b
+    }
+
+    #[inline(never)]
+    fn code_verilog_tutorial_addbit(
+        a: bool,
+        b: bool,
+        ci: bool,
+    ) -> (bool, bool) {
+        let total = u8::from(a)
+            .wrapping_add(u8::from(b))
+            .wrapping_add(u8::from(ci));
+        (total & 1 != 0, total & 2 != 0)
+    }
+
+    #[inline(never)]
+    fn bus_con(a: u8, b: u8) -> u8 {
+        (a & 0xF) << 4 | (b & 0xF)
+    }
+
+    #[inline(never)]
+    fn muliply(a: u8) -> u8 {
+        ((a & 0xF) << 1) & 0x1F
+    }
+
+    #[inline(never)]
+    fn tri_buf(a: bool, enable: bool) -> bool {
+        if enable { a } else { false }
+    }
+
+    holds!(
+        wire_example,
+        reg_combo_example,
+        code_verilog_tutorial_addbit,
+        bus_con,
+        muliply,
+        tri_buf
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_verilog_tutorial_comment.v` and
+/// `asicworld/code_verilog_tutorial_good_code.v`, `addbit`, read under the
+/// names of their files, which declare the ports and the wires of the one-bit
+/// adder and leave `sum` and `co` undriven;
+/// `asicworld/code_verilog_tutorial_escape_id.v`, `\1dff`, whose escaped names
+/// `\1dff`, `\q~`, `cl$k` and `\reset*` read as `_1dff`, `q_`, `cl_k` and
+/// `reset_`, and whose outputs stay undriven; and
+/// `asicworld/code_verilog_tutorial_n_out_primitive.v`, `n_out_primitive`, a
+/// module of zero ports whose `buf` and `not` primitives drive several
+/// outputs each from the undriven `in`. Yosys synthesizes each module and the
+/// netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn code_verilog_tutorial_comment(
+        _a: bool,
+        _b: bool,
+        _ci: bool,
+    ) -> (bool, bool) {
+        (false, false)
+    }
+
+    #[inline(never)]
+    fn code_verilog_tutorial_good_code(
+        _a: bool,
+        _b: bool,
+        _ci: bool,
+    ) -> (bool, bool) {
+        (false, false)
+    }
+
+    #[inline(never)]
+    fn _1dff(_d: bool, _cl_k: bool, _reset_: bool) -> (bool, bool) {
+        (false, false)
+    }
+
+    #[inline(never)]
+    fn n_out_primitive() {
+        let r#in = false;
+        let _out = r#in;
+        let (_out_0, _out_1, _out_2, _out_3) = (r#in, r#in, r#in, r#in);
+        let (_out_a, _out_b, _out_c) = (!r#in, !r#in, !r#in);
+    }
+
+    holds!(
+        code_verilog_tutorial_comment,
+        code_verilog_tutorial_good_code,
+        _1dff,
+        n_out_primitive
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_verilog_tutorial_simple_function.v`, `simple_function`,
+/// `asicworld/code_verilog_tutorial_task_global.v`, `task_global`, and
+/// `asicworld/code_verilog_tutorial_v2k_reg.v`, `v2k_reg`: modules of zero
+/// ports that declare a function or a task and call neither: `myfunction`
+/// answers the low bit of `(a+b) + (c-d)`, `convert` writes `(9/5) * (temp_in
+/// + 32)` into the 8-bit `temp_out`, `9/5` answering 1, and `adder` answers
+/// the signed 8-bit sum of three unsigned bits and `data_in`, which the
+/// unsigned operands read unsigned; `v2k_reg` declares `a`, `d` and the
+/// signed `data` with the initial values 0, 0 and `8'shF0`. Yosys
+/// synthesizes each module and the netlist simulates as the source does:
+/// each design holds, and each function and task reads as a body the
+/// machine admits.
+const _: () = {
+    #[inline(never)]
+    fn myfunction(a: bool, b: bool, c: bool, d: bool) -> bool {
+        let sum = u8::from(a)
+            .wrapping_add(u8::from(b))
+            .wrapping_add(u8::from(c).wrapping_sub(u8::from(d)));
+        sum & 1 != 0
+    }
+
+    #[inline(never)]
+    fn simple_function() {}
+
+    #[inline(never)]
+    fn convert(temp_in: u8) -> u8 {
+        (9_u32 / 5).wrapping_mul(u32::from(temp_in).wrapping_add(32)) as u8
+    }
+
+    #[inline(never)]
+    fn task_global() {}
+
+    #[inline(never)]
+    fn adder(a_in: bool, b_in: bool, c_in: bool, data_in: u8) -> u8 {
+        u8::from(a_in)
+            .wrapping_add(u8::from(b_in))
+            .wrapping_add(u8::from(c_in))
+            .wrapping_add(data_in)
+    }
+
+    #[inline(never)]
+    fn v2k_reg() {
+        let _a = false;
+        let _d = false;
+        let _data = 0xF0_u8;
+    }
+
+    holds!(
+        myfunction,
+        simple_function,
+        convert,
+        task_global,
+        adder,
+        v2k_reg
+        => [Verilog]
+    );
+};
+
+/// `verilog/string-literals.ys`, its first design `top`: the wires `sp` to
+/// `ti` of 8 bits each take a string of one escape, `"\ "` to `"\~"`, beside
+/// a wire of the
+/// value the escape names: an escaped character of plain meaning names
+/// itself (`"\8"` and `"\9"` among them, which name `'8'` and `'9'` as plain
+/// characters), `"\012"` names 10 in octal, `"\x2A"` 42 in hexadecimal, and
+/// `"\a"`, `"\f"`, `"\n"`, `"\r"`, `"\t"` and `"\v"` name 7, 12, 10, 13, 9
+/// and 11, and the wire `do` carries two drivers, `"\$"` and `"\."`, as its
+/// value wire `doval` carries 36 and 46; `logger -expect-no-warnings` reads
+/// the design and the six `sat -prove ... -verify` runs prove every pair
+/// equal, the drivers of `do` resolving alike on both sides: the design
+/// holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        asserted(b' ' == 32); // sp = "\ "
+        asserted(b'!' == 33); // ex = "\!"
+        asserted(b'"' == 34); // dq = "\""
+        asserted(b'#' == 35); // ha = "\#"
+        // `do` and `doval` carry two drivers each, `"\$"` and `"\."` against
+        // 36 and 46, and resolve bit by bit alike on both sides
+        let do_ = b'$' & !(b'$' ^ b'.');
+        let doval = 36_u8 & !(36_u8 ^ 46);
+        asserted(do_ == doval);
+        asserted(b'%' == 37); // pc = "\%"
+        asserted(b'&' == 38); // am = "\&"
+        asserted(b'\'' == 39); // sq = "\'"
+        asserted(b'(' == 40); // op = "\("
+        asserted(b')' == 41); // cp = "\)"
+        asserted(b'*' == 42); // as = "\*"
+        asserted(b'+' == 43); // pl = "\+"
+        asserted(b',' == 44); // co = "\,"
+        asserted(b'-' == 45); // mi = "\-"
+        asserted(b'/' == 47); // sl = "\/"
+        asserted(0o12_u8 == 10); // dig0 = "\012"
+        asserted(b'8' == 56); // dig8 = "\8"
+        asserted(b'9' == 57); // dig9 = "\9"
+        asserted(b':' == 58); // cl = "\:"
+        asserted(b';' == 59); // sc = "\;"
+        asserted(b'<' == 60); // lt = "\<"
+        asserted(b'=' == 61); // eq = "\="
+        asserted(b'>' == 62); // gt = "\>"
+        asserted(b'?' == 63); // qu = "\?"
+        asserted(b'@' == 64); // at = "\@"
+        asserted(b'A' == 65); // A = "\A"
+        asserted(b'[' == 91); // os = "\["
+        asserted(b'\\' == 92); // bs = "\\"
+        asserted(b']' == 93); // cs = "\]"
+        asserted(b'^' == 94); // ca = "\^"
+        asserted(b'_' == 95); // us = "\_"
+        asserted(b'`' == 96); // bq = "\`"
+        asserted(7_u8 == 7); // a = "\a"
+        asserted(b'b' == 98); // b = "\b"
+        asserted(b'c' == 99); // c = "\c"
+        asserted(b'd' == 100); // d = "\d"
+        asserted(b'e' == 101); // e = "\e"
+        asserted(12_u8 == 12); // f = "\f"
+        asserted(b'g' == 103); // g = "\g"
+        asserted(b'h' == 104); // h = "\h"
+        asserted(b'i' == 105); // i = "\i"
+        asserted(b'j' == 106); // j = "\j"
+        asserted(b'k' == 107); // k = "\k"
+        asserted(b'l' == 108); // l = "\l"
+        asserted(b'm' == 109); // m = "\m"
+        asserted(b'\n' == 10); // n = "\n"
+        asserted(b'o' == 111); // o = "\o"
+        asserted(b'p' == 112); // p = "\p"
+        asserted(b'q' == 113); // q = "\q"
+        asserted(b'\r' == 13); // r = "\r"
+        asserted(b's' == 115); // s = "\s"
+        asserted(b'\t' == 9); // t = "\t"
+        asserted(b'u' == 117); // u = "\u"
+        asserted(11_u8 == 11); // v = "\v"
+        asserted(b'w' == 119); // w = "\w"
+        asserted(0x2A_u8 == 42); // x = "\x2A"
+        asserted(b'y' == 121); // y = "\y"
+        asserted(b'z' == 122); // z = "\z"
+        asserted(b'{' == 123); // ob = "\{"
+        asserted(b'|' == 124); // vb = "\|"
+        asserted(b'}' == 125); // cb = "\}"
+        asserted(b'~' == 126); // ti = "\~"
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, its multi-line string `"A` and `BC"` of 32
+/// bits beside `xval = 32'h410A4243`, which `read_verilog` reads under the
+/// one warning `Multi-line string literals should be triple-quoted or
+/// escaped` (`logger -expect warning`, `logger -check-expected`): the design
+/// holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let _x: u32 = 0x410A_4243;
+        let _xval: u32 = 0x410A_4243;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, its triple-quoted string `"""A` and `BC"""` of
+/// 32 bits, read with zero warnings; `sat -prove x xval -verify` proves the
+/// wire equal to `xval`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let x: u32 = 0x410A_4243;
+        let xval: u32 = 0x410A_4243;
+        asserted(x == xval);
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, its escaped line break `"AB\` and `CD"` of 32
+/// bits, which leaves the line break out; `sat -prove x xval -verify` proves
+/// the wire equal to `xval`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let x: u32 = 0x4142_4344;
+        let xval: u32 = 0x4142_4344;
+        asserted(x == xval);
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, its octal escape `"AB\234C"` of 32 bits; `sat
+/// -prove x xval -verify` proves the wire equal to `xval`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let x: u32 = 0x4142_9C43;
+        let xval: u32 = 0x4142_9C43;
+        asserted(x == xval);
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, its hexadecimal escape `"A\xBCDE"` of 32 bits;
+/// `sat -prove x xval -verify` proves the wire equal to `xval`: the design
+/// holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let x: u32 = 0x41BC_4445;
+        let xval: u32 = 0x41BC_4445;
+        asserted(x == xval);
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, the design `top` of the 8-bit wire `x =
+/// "\400"`, which `read_verilog` reads under the one warning `octal escape
+/// exceeds \\377` (`logger -expect warning`, `logger -check-expected`), the low
+/// byte of the string the escape leaves standing as `x`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let _x = 0x00_u8;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, the design `top` of the 8-bit wire `x =
+/// "\0?"`, which `read_verilog` reads under the one warning `'?' not a valid
+/// digit in octal escape sequence` (`logger -expect warning`, `logger
+/// -check-expected`), the low byte of the string the escape leaves standing as
+/// `x`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let _x = 0x3f_u8;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, the design `top` of the 8-bit wire `x =
+/// "\x0X"`, which `read_verilog` reads under the one warning `'X' not a valid
+/// digit in hex escape sequence` (`logger -expect warning`, `logger
+/// -check-expected`), the low byte of the string the escape leaves standing as
+/// `x`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let _x = 0x58_u8;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, the design `top` of the 8-bit wire `x =
+/// "\xy"`, which `read_verilog` reads under the one warning `ignoring invalid
+/// hex escape` (`logger -expect warning`, `logger -check-expected`), the low
+/// byte of the string the escape leaves standing as `x`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let _x = 0x79_u8;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/string-literals.ys`, the design `top` of the 8-bit wire `x =
+/// "\x"`, which `read_verilog` reads under the one warning `ignoring invalid
+/// hex escape` (`logger -expect warning`, `logger -check-expected`), the low
+/// byte of the string the escape leaves standing as `x`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let _x = 0x78_u8;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/dynamic_range_lhs.sh` over `verilog/dynamic_range_lhs.v`, its
+/// 504 points `a=$alt s=$span l=$left r=$right`: `ALT` 0 and 1, `SPAN` 1 to
+/// 4, `LEFT` -4 to 4 and `RIGHT` from `LEFT - 3` to `LEFT + 3`, each point a
+/// body named `a<ALT>_s<SPAN>_l<LEFT>_r<RIGHT>` with `m` for a minus sign.
+/// `gate` writes `data` into the indexed part selects
+/// `out_u[sel1*sel2+:SPAN]` and `out_s[$signed(sel1*sel2)+:SPAN]` of two
+/// outputs declared `[LEFT:RIGHT]` after `out_u = 'x` and `out_s = 'x`, the
+/// attribute `nowrshmsk = ALT` picking the shift-and-mask lowering or the
+/// lowering of one arm per index, and `gold` writes the same bits one index
+/// at a time through its task `set`, which writes an index within `LOW` to
+/// `HIGH` alone. The base `sel1*sel2` stands at its own 2 bits, `$signed`
+/// reads it as -2 to 1, a vector declared `[LEFT:RIGHT]` holds index `i` at
+/// bit `i - RIGHT` where `LEFT > RIGHT` and at bit `RIGHT - i` elsewhere, and
+/// an index outside the range keeps the vector as it stands. The attribute
+/// reads as nothing, so the two points of one `SPAN`, `LEFT` and `RIGHT` read
+/// one body under two names. `proc`, `equiv_make gold gate equiv`,
+/// `equiv_simple -undef` and `equiv_status -assert` prove the two modules
+/// equal at every point, the script ending at the first point it leaves
+/// unproven: each point holds.
+const _: () = {
+    /// `out[index] = data` on a vector declared `[left:right]`: the bit of
+    /// `index` takes `data`, and an index outside `left` to `right` keeps
+    /// `out` as it stands.
+    #[inline(always)]
+    fn put(out: u8, index: i32, left: i32, right: i32, data: bool) -> u8 {
+        let low = if left > right { right } else { left };
+        let high = if left > right { left } else { right };
+        if low <= index && index <= high {
+            let position = if left > right {
+                index.wrapping_sub(right)
+            } else {
+                right.wrapping_sub(index)
+            };
+            let bit = 1_u8.wrapping_shl(position.cast_unsigned());
+            if data { out | bit } else { out & !bit }
+        } else {
+            out
+        }
+    }
+
+    /// `gate`: `case (SPAN)` writes `SPAN` copies of `data` from the base
+    /// `sel1*sel2` and from the base `$signed(sel1*sel2)`, over `'x`, which
+    /// reads zero.
+    #[inline(always)]
+    fn gate(
+        span: i32,
+        left: i32,
+        right: i32,
+        data: bool,
+        sel1: u8,
+        sel2: u8,
+    ) -> (u8, u8) {
+        let product = sel1.wrapping_mul(sel2) & 0b11;
+        let base_u = i32::from(product);
+        let base_s = i32::from((product << 6).cast_signed() >> 6);
+        let width = match span {
+            1..=4 => span,
+            _ => 0,
+        };
+        let mut out_u = 0;
+        let mut out_s = 0;
+        let mut offset = 0_i32;
+        while offset < width {
+            out_u = put(out_u, base_u.wrapping_add(offset), left, right, data);
+            out_s = put(out_s, base_s.wrapping_add(offset), left, right, data);
+            offset = offset.wrapping_add(1);
+        }
+        (out_u, out_s)
+    }
+
+    /// The task `set(a, b)` of `gold`: `out_u[a]` and `out_s[b]` take `data`
+    /// where the index stands within `LOW` to `HIGH`.
+    #[inline(always)]
+    fn set(
+        out: (u8, u8),
+        (a, b): (i32, i32),
+        left: i32,
+        right: i32,
+        data: bool,
+    ) -> (u8, u8) {
+        (
+            put(out.0, a, left, right, data),
+            put(out.1, b, left, right, data),
+        )
+    }
+
+    /// `gold`: one `case (sel1*sel2)` for each index of the part select,
+    /// over `'x`, which reads zero.
+    #[inline(always)]
+    fn gold(
+        span: i32,
+        left: i32,
+        right: i32,
+        data: bool,
+        sel1: u8,
+        sel2: u8,
+    ) -> (u8, u8) {
+        let product = sel1.wrapping_mul(sel2) & 0b11;
+        let mut out = (0, 0);
+        let first = match product {
+            0b00 => (0, 0),
+            0b01 => (1, 1),
+            0b10 => (2, -2),
+            _ => (3, -1),
+        };
+        out = set(out, first, left, right, data);
+        if span >= 2 {
+            let second = match product {
+                0b00 => (1, 1),
+                0b01 => (2, 2),
+                0b10 => (3, -1),
+                _ => (4, 0),
+            };
+            out = set(out, second, left, right, data);
+        }
+        if span >= 3 {
+            let third = match product {
+                0b00 => (2, 2),
+                0b01 => (3, 3),
+                0b10 => (4, 0),
+                _ => (5, 1),
+            };
+            out = set(out, third, left, right, data);
+        }
+        if span >= 4 {
+            let fourth = match product {
+                0b00 => (3, 3),
+                0b01 => (4, 4),
+                0b10 => (5, 1),
+                _ => (6, 2),
+            };
+            out = set(out, fourth, left, right, data);
+        }
+        out
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro points(
+        $($name:ident => ($span:literal, $left:literal, $right:literal)),+
+        $(,)?
+    ) {
+        $(
+            #[inline(never)]
+            fn $name(data: bool, sel1: u8, sel2: u8) {
+                let (sel1, sel2) = (sel1 & 0b11, sel2 & 0b11);
+                asserted(
+                    gold($span, $left, $right, data, sel1, sel2)
+                        == gate($span, $left, $right, data, sel1, sel2),
+                );
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    points!(
+        a0_s1_lm4_rm7 => (1, -4, -7),
+        a0_s1_lm4_rm6 => (1, -4, -6),
+        a0_s1_lm4_rm5 => (1, -4, -5),
+        a0_s1_lm4_rm4 => (1, -4, -4),
+        a0_s1_lm4_rm3 => (1, -4, -3),
+        a0_s1_lm4_rm2 => (1, -4, -2),
+        a0_s1_lm4_rm1 => (1, -4, -1),
+        a0_s1_lm3_rm6 => (1, -3, -6),
+        a0_s1_lm3_rm5 => (1, -3, -5),
+        a0_s1_lm3_rm4 => (1, -3, -4),
+        a0_s1_lm3_rm3 => (1, -3, -3),
+        a0_s1_lm3_rm2 => (1, -3, -2),
+        a0_s1_lm3_rm1 => (1, -3, -1),
+        a0_s1_lm3_r0 => (1, -3, 0),
+        a0_s1_lm2_rm5 => (1, -2, -5),
+        a0_s1_lm2_rm4 => (1, -2, -4),
+        a0_s1_lm2_rm3 => (1, -2, -3),
+        a0_s1_lm2_rm2 => (1, -2, -2),
+        a0_s1_lm2_rm1 => (1, -2, -1),
+        a0_s1_lm2_r0 => (1, -2, 0),
+        a0_s1_lm2_r1 => (1, -2, 1),
+        a0_s1_lm1_rm4 => (1, -1, -4),
+        a0_s1_lm1_rm3 => (1, -1, -3),
+        a0_s1_lm1_rm2 => (1, -1, -2),
+        a0_s1_lm1_rm1 => (1, -1, -1),
+        a0_s1_lm1_r0 => (1, -1, 0),
+        a0_s1_lm1_r1 => (1, -1, 1),
+        a0_s1_lm1_r2 => (1, -1, 2),
+        a0_s1_l0_rm3 => (1, 0, -3),
+        a0_s1_l0_rm2 => (1, 0, -2),
+        a0_s1_l0_rm1 => (1, 0, -1),
+        a0_s1_l0_r0 => (1, 0, 0),
+        a0_s1_l0_r1 => (1, 0, 1),
+        a0_s1_l0_r2 => (1, 0, 2),
+        a0_s1_l0_r3 => (1, 0, 3),
+        a0_s1_l1_rm2 => (1, 1, -2),
+        a0_s1_l1_rm1 => (1, 1, -1),
+        a0_s1_l1_r0 => (1, 1, 0),
+        a0_s1_l1_r1 => (1, 1, 1),
+        a0_s1_l1_r2 => (1, 1, 2),
+        a0_s1_l1_r3 => (1, 1, 3),
+        a0_s1_l1_r4 => (1, 1, 4),
+        a0_s1_l2_rm1 => (1, 2, -1),
+        a0_s1_l2_r0 => (1, 2, 0),
+        a0_s1_l2_r1 => (1, 2, 1),
+        a0_s1_l2_r2 => (1, 2, 2),
+        a0_s1_l2_r3 => (1, 2, 3),
+        a0_s1_l2_r4 => (1, 2, 4),
+        a0_s1_l2_r5 => (1, 2, 5),
+        a0_s1_l3_r0 => (1, 3, 0),
+        a0_s1_l3_r1 => (1, 3, 1),
+        a0_s1_l3_r2 => (1, 3, 2),
+        a0_s1_l3_r3 => (1, 3, 3),
+        a0_s1_l3_r4 => (1, 3, 4),
+        a0_s1_l3_r5 => (1, 3, 5),
+        a0_s1_l3_r6 => (1, 3, 6),
+        a0_s1_l4_r1 => (1, 4, 1),
+        a0_s1_l4_r2 => (1, 4, 2),
+        a0_s1_l4_r3 => (1, 4, 3),
+        a0_s1_l4_r4 => (1, 4, 4),
+        a0_s1_l4_r5 => (1, 4, 5),
+        a0_s1_l4_r6 => (1, 4, 6),
+        a0_s1_l4_r7 => (1, 4, 7),
+        a0_s2_lm4_rm7 => (2, -4, -7),
+        a0_s2_lm4_rm6 => (2, -4, -6),
+        a0_s2_lm4_rm5 => (2, -4, -5),
+        a0_s2_lm4_rm4 => (2, -4, -4),
+        a0_s2_lm4_rm3 => (2, -4, -3),
+        a0_s2_lm4_rm2 => (2, -4, -2),
+        a0_s2_lm4_rm1 => (2, -4, -1),
+        a0_s2_lm3_rm6 => (2, -3, -6),
+        a0_s2_lm3_rm5 => (2, -3, -5),
+        a0_s2_lm3_rm4 => (2, -3, -4),
+        a0_s2_lm3_rm3 => (2, -3, -3),
+        a0_s2_lm3_rm2 => (2, -3, -2),
+        a0_s2_lm3_rm1 => (2, -3, -1),
+        a0_s2_lm3_r0 => (2, -3, 0),
+        a0_s2_lm2_rm5 => (2, -2, -5),
+        a0_s2_lm2_rm4 => (2, -2, -4),
+        a0_s2_lm2_rm3 => (2, -2, -3),
+        a0_s2_lm2_rm2 => (2, -2, -2),
+        a0_s2_lm2_rm1 => (2, -2, -1),
+        a0_s2_lm2_r0 => (2, -2, 0),
+        a0_s2_lm2_r1 => (2, -2, 1),
+        a0_s2_lm1_rm4 => (2, -1, -4),
+        a0_s2_lm1_rm3 => (2, -1, -3),
+        a0_s2_lm1_rm2 => (2, -1, -2),
+        a0_s2_lm1_rm1 => (2, -1, -1),
+        a0_s2_lm1_r0 => (2, -1, 0),
+        a0_s2_lm1_r1 => (2, -1, 1),
+        a0_s2_lm1_r2 => (2, -1, 2),
+        a0_s2_l0_rm3 => (2, 0, -3),
+        a0_s2_l0_rm2 => (2, 0, -2),
+        a0_s2_l0_rm1 => (2, 0, -1),
+        a0_s2_l0_r0 => (2, 0, 0),
+        a0_s2_l0_r1 => (2, 0, 1),
+        a0_s2_l0_r2 => (2, 0, 2),
+        a0_s2_l0_r3 => (2, 0, 3),
+        a0_s2_l1_rm2 => (2, 1, -2),
+        a0_s2_l1_rm1 => (2, 1, -1),
+        a0_s2_l1_r0 => (2, 1, 0),
+        a0_s2_l1_r1 => (2, 1, 1),
+        a0_s2_l1_r2 => (2, 1, 2),
+        a0_s2_l1_r3 => (2, 1, 3),
+        a0_s2_l1_r4 => (2, 1, 4),
+        a0_s2_l2_rm1 => (2, 2, -1),
+        a0_s2_l2_r0 => (2, 2, 0),
+        a0_s2_l2_r1 => (2, 2, 1),
+        a0_s2_l2_r2 => (2, 2, 2),
+        a0_s2_l2_r3 => (2, 2, 3),
+        a0_s2_l2_r4 => (2, 2, 4),
+        a0_s2_l2_r5 => (2, 2, 5),
+        a0_s2_l3_r0 => (2, 3, 0),
+        a0_s2_l3_r1 => (2, 3, 1),
+        a0_s2_l3_r2 => (2, 3, 2),
+        a0_s2_l3_r3 => (2, 3, 3),
+        a0_s2_l3_r4 => (2, 3, 4),
+        a0_s2_l3_r5 => (2, 3, 5),
+        a0_s2_l3_r6 => (2, 3, 6),
+        a0_s2_l4_r1 => (2, 4, 1),
+        a0_s2_l4_r2 => (2, 4, 2),
+        a0_s2_l4_r3 => (2, 4, 3),
+        a0_s2_l4_r4 => (2, 4, 4),
+        a0_s2_l4_r5 => (2, 4, 5),
+        a0_s2_l4_r6 => (2, 4, 6),
+        a0_s2_l4_r7 => (2, 4, 7),
+        a0_s3_lm4_rm7 => (3, -4, -7),
+        a0_s3_lm4_rm6 => (3, -4, -6),
+        a0_s3_lm4_rm5 => (3, -4, -5),
+        a0_s3_lm4_rm4 => (3, -4, -4),
+        a0_s3_lm4_rm3 => (3, -4, -3),
+        a0_s3_lm4_rm2 => (3, -4, -2),
+        a0_s3_lm4_rm1 => (3, -4, -1),
+        a0_s3_lm3_rm6 => (3, -3, -6),
+        a0_s3_lm3_rm5 => (3, -3, -5),
+        a0_s3_lm3_rm4 => (3, -3, -4),
+        a0_s3_lm3_rm3 => (3, -3, -3),
+        a0_s3_lm3_rm2 => (3, -3, -2),
+        a0_s3_lm3_rm1 => (3, -3, -1),
+        a0_s3_lm3_r0 => (3, -3, 0),
+        a0_s3_lm2_rm5 => (3, -2, -5),
+        a0_s3_lm2_rm4 => (3, -2, -4),
+        a0_s3_lm2_rm3 => (3, -2, -3),
+        a0_s3_lm2_rm2 => (3, -2, -2),
+        a0_s3_lm2_rm1 => (3, -2, -1),
+        a0_s3_lm2_r0 => (3, -2, 0),
+        a0_s3_lm2_r1 => (3, -2, 1),
+        a0_s3_lm1_rm4 => (3, -1, -4),
+        a0_s3_lm1_rm3 => (3, -1, -3),
+        a0_s3_lm1_rm2 => (3, -1, -2),
+        a0_s3_lm1_rm1 => (3, -1, -1),
+        a0_s3_lm1_r0 => (3, -1, 0),
+        a0_s3_lm1_r1 => (3, -1, 1),
+        a0_s3_lm1_r2 => (3, -1, 2),
+        a0_s3_l0_rm3 => (3, 0, -3),
+        a0_s3_l0_rm2 => (3, 0, -2),
+        a0_s3_l0_rm1 => (3, 0, -1),
+        a0_s3_l0_r0 => (3, 0, 0),
+        a0_s3_l0_r1 => (3, 0, 1),
+        a0_s3_l0_r2 => (3, 0, 2),
+        a0_s3_l0_r3 => (3, 0, 3),
+        a0_s3_l1_rm2 => (3, 1, -2),
+        a0_s3_l1_rm1 => (3, 1, -1),
+        a0_s3_l1_r0 => (3, 1, 0),
+        a0_s3_l1_r1 => (3, 1, 1),
+        a0_s3_l1_r2 => (3, 1, 2),
+        a0_s3_l1_r3 => (3, 1, 3),
+        a0_s3_l1_r4 => (3, 1, 4),
+        a0_s3_l2_rm1 => (3, 2, -1),
+        a0_s3_l2_r0 => (3, 2, 0),
+        a0_s3_l2_r1 => (3, 2, 1),
+        a0_s3_l2_r2 => (3, 2, 2),
+        a0_s3_l2_r3 => (3, 2, 3),
+        a0_s3_l2_r4 => (3, 2, 4),
+        a0_s3_l2_r5 => (3, 2, 5),
+        a0_s3_l3_r0 => (3, 3, 0),
+        a0_s3_l3_r1 => (3, 3, 1),
+        a0_s3_l3_r2 => (3, 3, 2),
+        a0_s3_l3_r3 => (3, 3, 3),
+        a0_s3_l3_r4 => (3, 3, 4),
+        a0_s3_l3_r5 => (3, 3, 5),
+        a0_s3_l3_r6 => (3, 3, 6),
+        a0_s3_l4_r1 => (3, 4, 1),
+        a0_s3_l4_r2 => (3, 4, 2),
+        a0_s3_l4_r3 => (3, 4, 3),
+        a0_s3_l4_r4 => (3, 4, 4),
+        a0_s3_l4_r5 => (3, 4, 5),
+        a0_s3_l4_r6 => (3, 4, 6),
+        a0_s3_l4_r7 => (3, 4, 7),
+        a0_s4_lm4_rm7 => (4, -4, -7),
+        a0_s4_lm4_rm6 => (4, -4, -6),
+        a0_s4_lm4_rm5 => (4, -4, -5),
+        a0_s4_lm4_rm4 => (4, -4, -4),
+        a0_s4_lm4_rm3 => (4, -4, -3),
+        a0_s4_lm4_rm2 => (4, -4, -2),
+        a0_s4_lm4_rm1 => (4, -4, -1),
+        a0_s4_lm3_rm6 => (4, -3, -6),
+        a0_s4_lm3_rm5 => (4, -3, -5),
+        a0_s4_lm3_rm4 => (4, -3, -4),
+        a0_s4_lm3_rm3 => (4, -3, -3),
+        a0_s4_lm3_rm2 => (4, -3, -2),
+        a0_s4_lm3_rm1 => (4, -3, -1),
+        a0_s4_lm3_r0 => (4, -3, 0),
+        a0_s4_lm2_rm5 => (4, -2, -5),
+        a0_s4_lm2_rm4 => (4, -2, -4),
+        a0_s4_lm2_rm3 => (4, -2, -3),
+        a0_s4_lm2_rm2 => (4, -2, -2),
+        a0_s4_lm2_rm1 => (4, -2, -1),
+        a0_s4_lm2_r0 => (4, -2, 0),
+        a0_s4_lm2_r1 => (4, -2, 1),
+        a0_s4_lm1_rm4 => (4, -1, -4),
+        a0_s4_lm1_rm3 => (4, -1, -3),
+        a0_s4_lm1_rm2 => (4, -1, -2),
+        a0_s4_lm1_rm1 => (4, -1, -1),
+        a0_s4_lm1_r0 => (4, -1, 0),
+        a0_s4_lm1_r1 => (4, -1, 1),
+        a0_s4_lm1_r2 => (4, -1, 2),
+        a0_s4_l0_rm3 => (4, 0, -3),
+        a0_s4_l0_rm2 => (4, 0, -2),
+        a0_s4_l0_rm1 => (4, 0, -1),
+        a0_s4_l0_r0 => (4, 0, 0),
+        a0_s4_l0_r1 => (4, 0, 1),
+        a0_s4_l0_r2 => (4, 0, 2),
+        a0_s4_l0_r3 => (4, 0, 3),
+        a0_s4_l1_rm2 => (4, 1, -2),
+        a0_s4_l1_rm1 => (4, 1, -1),
+        a0_s4_l1_r0 => (4, 1, 0),
+        a0_s4_l1_r1 => (4, 1, 1),
+        a0_s4_l1_r2 => (4, 1, 2),
+        a0_s4_l1_r3 => (4, 1, 3),
+        a0_s4_l1_r4 => (4, 1, 4),
+        a0_s4_l2_rm1 => (4, 2, -1),
+        a0_s4_l2_r0 => (4, 2, 0),
+        a0_s4_l2_r1 => (4, 2, 1),
+        a0_s4_l2_r2 => (4, 2, 2),
+        a0_s4_l2_r3 => (4, 2, 3),
+        a0_s4_l2_r4 => (4, 2, 4),
+        a0_s4_l2_r5 => (4, 2, 5),
+        a0_s4_l3_r0 => (4, 3, 0),
+        a0_s4_l3_r1 => (4, 3, 1),
+        a0_s4_l3_r2 => (4, 3, 2),
+        a0_s4_l3_r3 => (4, 3, 3),
+        a0_s4_l3_r4 => (4, 3, 4),
+        a0_s4_l3_r5 => (4, 3, 5),
+        a0_s4_l3_r6 => (4, 3, 6),
+        a0_s4_l4_r1 => (4, 4, 1),
+        a0_s4_l4_r2 => (4, 4, 2),
+        a0_s4_l4_r3 => (4, 4, 3),
+        a0_s4_l4_r4 => (4, 4, 4),
+        a0_s4_l4_r5 => (4, 4, 5),
+        a0_s4_l4_r6 => (4, 4, 6),
+        a0_s4_l4_r7 => (4, 4, 7),
+    );
+
+    points!(
+        a1_s1_lm4_rm7 => (1, -4, -7),
+        a1_s1_lm4_rm6 => (1, -4, -6),
+        a1_s1_lm4_rm5 => (1, -4, -5),
+        a1_s1_lm4_rm4 => (1, -4, -4),
+        a1_s1_lm4_rm3 => (1, -4, -3),
+        a1_s1_lm4_rm2 => (1, -4, -2),
+        a1_s1_lm4_rm1 => (1, -4, -1),
+        a1_s1_lm3_rm6 => (1, -3, -6),
+        a1_s1_lm3_rm5 => (1, -3, -5),
+        a1_s1_lm3_rm4 => (1, -3, -4),
+        a1_s1_lm3_rm3 => (1, -3, -3),
+        a1_s1_lm3_rm2 => (1, -3, -2),
+        a1_s1_lm3_rm1 => (1, -3, -1),
+        a1_s1_lm3_r0 => (1, -3, 0),
+        a1_s1_lm2_rm5 => (1, -2, -5),
+        a1_s1_lm2_rm4 => (1, -2, -4),
+        a1_s1_lm2_rm3 => (1, -2, -3),
+        a1_s1_lm2_rm2 => (1, -2, -2),
+        a1_s1_lm2_rm1 => (1, -2, -1),
+        a1_s1_lm2_r0 => (1, -2, 0),
+        a1_s1_lm2_r1 => (1, -2, 1),
+        a1_s1_lm1_rm4 => (1, -1, -4),
+        a1_s1_lm1_rm3 => (1, -1, -3),
+        a1_s1_lm1_rm2 => (1, -1, -2),
+        a1_s1_lm1_rm1 => (1, -1, -1),
+        a1_s1_lm1_r0 => (1, -1, 0),
+        a1_s1_lm1_r1 => (1, -1, 1),
+        a1_s1_lm1_r2 => (1, -1, 2),
+        a1_s1_l0_rm3 => (1, 0, -3),
+        a1_s1_l0_rm2 => (1, 0, -2),
+        a1_s1_l0_rm1 => (1, 0, -1),
+        a1_s1_l0_r0 => (1, 0, 0),
+        a1_s1_l0_r1 => (1, 0, 1),
+        a1_s1_l0_r2 => (1, 0, 2),
+        a1_s1_l0_r3 => (1, 0, 3),
+        a1_s1_l1_rm2 => (1, 1, -2),
+        a1_s1_l1_rm1 => (1, 1, -1),
+        a1_s1_l1_r0 => (1, 1, 0),
+        a1_s1_l1_r1 => (1, 1, 1),
+        a1_s1_l1_r2 => (1, 1, 2),
+        a1_s1_l1_r3 => (1, 1, 3),
+        a1_s1_l1_r4 => (1, 1, 4),
+        a1_s1_l2_rm1 => (1, 2, -1),
+        a1_s1_l2_r0 => (1, 2, 0),
+        a1_s1_l2_r1 => (1, 2, 1),
+        a1_s1_l2_r2 => (1, 2, 2),
+        a1_s1_l2_r3 => (1, 2, 3),
+        a1_s1_l2_r4 => (1, 2, 4),
+        a1_s1_l2_r5 => (1, 2, 5),
+        a1_s1_l3_r0 => (1, 3, 0),
+        a1_s1_l3_r1 => (1, 3, 1),
+        a1_s1_l3_r2 => (1, 3, 2),
+        a1_s1_l3_r3 => (1, 3, 3),
+        a1_s1_l3_r4 => (1, 3, 4),
+        a1_s1_l3_r5 => (1, 3, 5),
+        a1_s1_l3_r6 => (1, 3, 6),
+        a1_s1_l4_r1 => (1, 4, 1),
+        a1_s1_l4_r2 => (1, 4, 2),
+        a1_s1_l4_r3 => (1, 4, 3),
+        a1_s1_l4_r4 => (1, 4, 4),
+        a1_s1_l4_r5 => (1, 4, 5),
+        a1_s1_l4_r6 => (1, 4, 6),
+        a1_s1_l4_r7 => (1, 4, 7),
+        a1_s2_lm4_rm7 => (2, -4, -7),
+        a1_s2_lm4_rm6 => (2, -4, -6),
+        a1_s2_lm4_rm5 => (2, -4, -5),
+        a1_s2_lm4_rm4 => (2, -4, -4),
+        a1_s2_lm4_rm3 => (2, -4, -3),
+        a1_s2_lm4_rm2 => (2, -4, -2),
+        a1_s2_lm4_rm1 => (2, -4, -1),
+        a1_s2_lm3_rm6 => (2, -3, -6),
+        a1_s2_lm3_rm5 => (2, -3, -5),
+        a1_s2_lm3_rm4 => (2, -3, -4),
+        a1_s2_lm3_rm3 => (2, -3, -3),
+        a1_s2_lm3_rm2 => (2, -3, -2),
+        a1_s2_lm3_rm1 => (2, -3, -1),
+        a1_s2_lm3_r0 => (2, -3, 0),
+        a1_s2_lm2_rm5 => (2, -2, -5),
+        a1_s2_lm2_rm4 => (2, -2, -4),
+        a1_s2_lm2_rm3 => (2, -2, -3),
+        a1_s2_lm2_rm2 => (2, -2, -2),
+        a1_s2_lm2_rm1 => (2, -2, -1),
+        a1_s2_lm2_r0 => (2, -2, 0),
+        a1_s2_lm2_r1 => (2, -2, 1),
+        a1_s2_lm1_rm4 => (2, -1, -4),
+        a1_s2_lm1_rm3 => (2, -1, -3),
+        a1_s2_lm1_rm2 => (2, -1, -2),
+        a1_s2_lm1_rm1 => (2, -1, -1),
+        a1_s2_lm1_r0 => (2, -1, 0),
+        a1_s2_lm1_r1 => (2, -1, 1),
+        a1_s2_lm1_r2 => (2, -1, 2),
+        a1_s2_l0_rm3 => (2, 0, -3),
+        a1_s2_l0_rm2 => (2, 0, -2),
+        a1_s2_l0_rm1 => (2, 0, -1),
+        a1_s2_l0_r0 => (2, 0, 0),
+        a1_s2_l0_r1 => (2, 0, 1),
+        a1_s2_l0_r2 => (2, 0, 2),
+        a1_s2_l0_r3 => (2, 0, 3),
+        a1_s2_l1_rm2 => (2, 1, -2),
+        a1_s2_l1_rm1 => (2, 1, -1),
+        a1_s2_l1_r0 => (2, 1, 0),
+        a1_s2_l1_r1 => (2, 1, 1),
+        a1_s2_l1_r2 => (2, 1, 2),
+        a1_s2_l1_r3 => (2, 1, 3),
+        a1_s2_l1_r4 => (2, 1, 4),
+        a1_s2_l2_rm1 => (2, 2, -1),
+        a1_s2_l2_r0 => (2, 2, 0),
+        a1_s2_l2_r1 => (2, 2, 1),
+        a1_s2_l2_r2 => (2, 2, 2),
+        a1_s2_l2_r3 => (2, 2, 3),
+        a1_s2_l2_r4 => (2, 2, 4),
+        a1_s2_l2_r5 => (2, 2, 5),
+        a1_s2_l3_r0 => (2, 3, 0),
+        a1_s2_l3_r1 => (2, 3, 1),
+        a1_s2_l3_r2 => (2, 3, 2),
+        a1_s2_l3_r3 => (2, 3, 3),
+        a1_s2_l3_r4 => (2, 3, 4),
+        a1_s2_l3_r5 => (2, 3, 5),
+        a1_s2_l3_r6 => (2, 3, 6),
+        a1_s2_l4_r1 => (2, 4, 1),
+        a1_s2_l4_r2 => (2, 4, 2),
+        a1_s2_l4_r3 => (2, 4, 3),
+        a1_s2_l4_r4 => (2, 4, 4),
+        a1_s2_l4_r5 => (2, 4, 5),
+        a1_s2_l4_r6 => (2, 4, 6),
+        a1_s2_l4_r7 => (2, 4, 7),
+        a1_s3_lm4_rm7 => (3, -4, -7),
+        a1_s3_lm4_rm6 => (3, -4, -6),
+        a1_s3_lm4_rm5 => (3, -4, -5),
+        a1_s3_lm4_rm4 => (3, -4, -4),
+        a1_s3_lm4_rm3 => (3, -4, -3),
+        a1_s3_lm4_rm2 => (3, -4, -2),
+        a1_s3_lm4_rm1 => (3, -4, -1),
+        a1_s3_lm3_rm6 => (3, -3, -6),
+        a1_s3_lm3_rm5 => (3, -3, -5),
+        a1_s3_lm3_rm4 => (3, -3, -4),
+        a1_s3_lm3_rm3 => (3, -3, -3),
+        a1_s3_lm3_rm2 => (3, -3, -2),
+        a1_s3_lm3_rm1 => (3, -3, -1),
+        a1_s3_lm3_r0 => (3, -3, 0),
+        a1_s3_lm2_rm5 => (3, -2, -5),
+        a1_s3_lm2_rm4 => (3, -2, -4),
+        a1_s3_lm2_rm3 => (3, -2, -3),
+        a1_s3_lm2_rm2 => (3, -2, -2),
+        a1_s3_lm2_rm1 => (3, -2, -1),
+        a1_s3_lm2_r0 => (3, -2, 0),
+        a1_s3_lm2_r1 => (3, -2, 1),
+        a1_s3_lm1_rm4 => (3, -1, -4),
+        a1_s3_lm1_rm3 => (3, -1, -3),
+        a1_s3_lm1_rm2 => (3, -1, -2),
+        a1_s3_lm1_rm1 => (3, -1, -1),
+        a1_s3_lm1_r0 => (3, -1, 0),
+        a1_s3_lm1_r1 => (3, -1, 1),
+        a1_s3_lm1_r2 => (3, -1, 2),
+        a1_s3_l0_rm3 => (3, 0, -3),
+        a1_s3_l0_rm2 => (3, 0, -2),
+        a1_s3_l0_rm1 => (3, 0, -1),
+        a1_s3_l0_r0 => (3, 0, 0),
+        a1_s3_l0_r1 => (3, 0, 1),
+        a1_s3_l0_r2 => (3, 0, 2),
+        a1_s3_l0_r3 => (3, 0, 3),
+        a1_s3_l1_rm2 => (3, 1, -2),
+        a1_s3_l1_rm1 => (3, 1, -1),
+        a1_s3_l1_r0 => (3, 1, 0),
+        a1_s3_l1_r1 => (3, 1, 1),
+        a1_s3_l1_r2 => (3, 1, 2),
+        a1_s3_l1_r3 => (3, 1, 3),
+        a1_s3_l1_r4 => (3, 1, 4),
+        a1_s3_l2_rm1 => (3, 2, -1),
+        a1_s3_l2_r0 => (3, 2, 0),
+        a1_s3_l2_r1 => (3, 2, 1),
+        a1_s3_l2_r2 => (3, 2, 2),
+        a1_s3_l2_r3 => (3, 2, 3),
+        a1_s3_l2_r4 => (3, 2, 4),
+        a1_s3_l2_r5 => (3, 2, 5),
+        a1_s3_l3_r0 => (3, 3, 0),
+        a1_s3_l3_r1 => (3, 3, 1),
+        a1_s3_l3_r2 => (3, 3, 2),
+        a1_s3_l3_r3 => (3, 3, 3),
+        a1_s3_l3_r4 => (3, 3, 4),
+        a1_s3_l3_r5 => (3, 3, 5),
+        a1_s3_l3_r6 => (3, 3, 6),
+        a1_s3_l4_r1 => (3, 4, 1),
+        a1_s3_l4_r2 => (3, 4, 2),
+        a1_s3_l4_r3 => (3, 4, 3),
+        a1_s3_l4_r4 => (3, 4, 4),
+        a1_s3_l4_r5 => (3, 4, 5),
+        a1_s3_l4_r6 => (3, 4, 6),
+        a1_s3_l4_r7 => (3, 4, 7),
+        a1_s4_lm4_rm7 => (4, -4, -7),
+        a1_s4_lm4_rm6 => (4, -4, -6),
+        a1_s4_lm4_rm5 => (4, -4, -5),
+        a1_s4_lm4_rm4 => (4, -4, -4),
+        a1_s4_lm4_rm3 => (4, -4, -3),
+        a1_s4_lm4_rm2 => (4, -4, -2),
+        a1_s4_lm4_rm1 => (4, -4, -1),
+        a1_s4_lm3_rm6 => (4, -3, -6),
+        a1_s4_lm3_rm5 => (4, -3, -5),
+        a1_s4_lm3_rm4 => (4, -3, -4),
+        a1_s4_lm3_rm3 => (4, -3, -3),
+        a1_s4_lm3_rm2 => (4, -3, -2),
+        a1_s4_lm3_rm1 => (4, -3, -1),
+        a1_s4_lm3_r0 => (4, -3, 0),
+        a1_s4_lm2_rm5 => (4, -2, -5),
+        a1_s4_lm2_rm4 => (4, -2, -4),
+        a1_s4_lm2_rm3 => (4, -2, -3),
+        a1_s4_lm2_rm2 => (4, -2, -2),
+        a1_s4_lm2_rm1 => (4, -2, -1),
+        a1_s4_lm2_r0 => (4, -2, 0),
+        a1_s4_lm2_r1 => (4, -2, 1),
+        a1_s4_lm1_rm4 => (4, -1, -4),
+        a1_s4_lm1_rm3 => (4, -1, -3),
+        a1_s4_lm1_rm2 => (4, -1, -2),
+        a1_s4_lm1_rm1 => (4, -1, -1),
+        a1_s4_lm1_r0 => (4, -1, 0),
+        a1_s4_lm1_r1 => (4, -1, 1),
+        a1_s4_lm1_r2 => (4, -1, 2),
+        a1_s4_l0_rm3 => (4, 0, -3),
+        a1_s4_l0_rm2 => (4, 0, -2),
+        a1_s4_l0_rm1 => (4, 0, -1),
+        a1_s4_l0_r0 => (4, 0, 0),
+        a1_s4_l0_r1 => (4, 0, 1),
+        a1_s4_l0_r2 => (4, 0, 2),
+        a1_s4_l0_r3 => (4, 0, 3),
+        a1_s4_l1_rm2 => (4, 1, -2),
+        a1_s4_l1_rm1 => (4, 1, -1),
+        a1_s4_l1_r0 => (4, 1, 0),
+        a1_s4_l1_r1 => (4, 1, 1),
+        a1_s4_l1_r2 => (4, 1, 2),
+        a1_s4_l1_r3 => (4, 1, 3),
+        a1_s4_l1_r4 => (4, 1, 4),
+        a1_s4_l2_rm1 => (4, 2, -1),
+        a1_s4_l2_r0 => (4, 2, 0),
+        a1_s4_l2_r1 => (4, 2, 1),
+        a1_s4_l2_r2 => (4, 2, 2),
+        a1_s4_l2_r3 => (4, 2, 3),
+        a1_s4_l2_r4 => (4, 2, 4),
+        a1_s4_l2_r5 => (4, 2, 5),
+        a1_s4_l3_r0 => (4, 3, 0),
+        a1_s4_l3_r1 => (4, 3, 1),
+        a1_s4_l3_r2 => (4, 3, 2),
+        a1_s4_l3_r3 => (4, 3, 3),
+        a1_s4_l3_r4 => (4, 3, 4),
+        a1_s4_l3_r5 => (4, 3, 5),
+        a1_s4_l3_r6 => (4, 3, 6),
+        a1_s4_l4_r1 => (4, 4, 1),
+        a1_s4_l4_r2 => (4, 4, 2),
+        a1_s4_l4_r3 => (4, 4, 3),
+        a1_s4_l4_r4 => (4, 4, 4),
+        a1_s4_l4_r5 => (4, 4, 5),
+        a1_s4_l4_r6 => (4, 4, 6),
+        a1_s4_l4_r7 => (4, 4, 7),
+    );
+};
+
+/// `various/bug1710.ys`, the design `Example` of `FLAG = 1`, no port: `out1`
+/// to `out4` each take `&inp[2:0]` of the undriven 4-bit `inp`, through `?:`,
+/// `if`, a continuous `?:` and a generate `if`, the branch `&inp[4:0]` past
+/// the end of `inp` standing in the branch `FLAG` leaves out. `read_verilog`
+/// under `logger -werror "out of bounds"` reads it without that warning: the
+/// design holds.
+const _: () = {
+    const FLAG: u32 = 1;
+
+    #[inline(never)]
+    fn example() {
+        let inp = 0_u8;
+        let reduced = if FLAG != 0 {
+            inp & 0b111 == 0b111
+        } else {
+            inp & 0x1F == 0x1F
+        };
+        let _out = (reduced, reduced, reduced, reduced);
+    }
+
+    holds!(example => [Verilog]);
+};
+
+/// `various/bug1876.ys`, the design `expression_00032`: `y15 = (0 ? b5 : b5) >
+/// 0` of the signed 6-bit `b5`, a signed comparison with the signed integer
+/// `0`, extended with zeros into the 4 bits of `y15`. `read_verilog` reads
+/// it: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn expression_00032(b5: u8) -> u8 {
+        let selected = sext(u64::from(b5), 6).cast_signed();
+        u8::from(selected > 0)
+    }
+
+    holds!(expression_00032 => [Verilog]);
+};
+
+/// `various/bug1876.ys`, the design `expression_00057`: `p4 =
+/// ((2'd3)||(-4'sd1))`, 1, and `p9 =
+/// {3{(((2'sd0)^~(5'd20))>((-3'sd0)>>(4'sd2)))}}`, `4'sb0111`, so `y8 =
+/// (-(!($signed({3{p9}})<(p4?b4:b5))))` compares the signed 12-bit `12'h777`
+/// with the signed 6-bit `b4` and negates the 1-bit result at the 6 bits of
+/// `y8`. `read_verilog` reads it: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn expression_00057(b4: u8, b5: u8) -> u8 {
+        let p4 =
+            u64::from((low(3, 2) != 0) || (low(1_u64.wrapping_neg(), 4) != 0));
+        let xnor = !(sext(0, 2) ^ 20) & 0x1F;
+        let p9 = if xnor
+            > low(1_u64.wrapping_neg().wrapping_add(1), 3).wrapping_shr(2)
+        {
+            0b0111
+        } else {
+            0
+        };
+        let replicated = (p9 << 8) | (p9 << 4) | p9;
+        let selected = if p4 != 0 {
+            sext(u64::from(b4), 5)
+        } else {
+            sext(u64::from(b5), 6)
+        };
+        let lt = sext(replicated, 12).cast_signed() < selected.cast_signed();
+        low(u64::from(!lt).wrapping_neg(), 6) as u8
+    }
+
+    holds!(expression_00057 => [Verilog]);
+};
+
+/// `various/bug1876.ys`, the design `expression_00354`: `p10 =
+/// ((3'd0)?(2'd1):(-2'sd1))`, the unsigned 2-bit `2'b11` held in the signed
+/// 5 bits of `p10`, and the signed 5-bit `y4 = ((p10?a4:b4)&$signed(b3))`,
+/// `b3` extended with its sign. `read_verilog` reads it: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn expression_00354(a4: u8, b4: u8, b3: u8) -> u8 {
+        let p10 = low(1_u64.wrapping_neg(), 2);
+        let selected = if p10 != 0 { a4 } else { b4 };
+        low(u64::from(selected) & sext(u64::from(b3), 4), 5) as u8
+    }
+
+    holds!(expression_00354 => [Verilog]);
+};
+
+/// `various/primitives.ys`, the design `top`: the gate primitives `and`,
+/// `nand`, `or`, `nor`, `xor` and `xnor` over `a` and `b` drive `y[0]` to
+/// `y[5]`. `read_verilog` turns each into one `$and`, `$or` or `$xor` (with a
+/// `$not` for the negated three) carrying the `src` of its primitive: the
+/// design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, b: bool) -> u8 {
+        let gates = [a & b, !(a & b), a | b, !(a | b), a ^ b, !(a ^ b)];
+        let mut y = 0_u8;
+        let mut index = 0;
+        while index < 6 {
+            y |= u8::from(gates[index]).wrapping_shl(index as u32);
+            index = index.wrapping_add(1);
+        }
+        y
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `various/sformatf.ys`, the design `top`, no port: `a = $sformatf("0x%x",
+/// 8'h5A)` and `b = $sformatf("%d", 4'b011)` give `"0x5a"` and `" 3"`, so
+/// neither `$error` of the generate `if` stands: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let a = *b"0x5a";
+        let b = *b" 3";
+        asserted(a == *b"0x5a");
+        asserted(b == *b" 3");
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `various/constcomment.ys`, the design `top1`, no port: `a = 8 /*foo*/ 'h
+/// ab` and `b = 8 'h /*foo*/ cd`, comments inside the constants, give
+/// `8'b10101011` and `8'b11001101`, so neither `$error` stands: the design
+/// holds.
+const _: () = {
+    #[inline(never)]
+    fn top1() {
+        let a = 0xAB_u8;
+        let b = 0xCD_u8;
+        asserted(a == 0b10101011);
+        asserted(b == 0b11001101);
+    }
+
+    holds!(top1 => [Verilog]);
 };

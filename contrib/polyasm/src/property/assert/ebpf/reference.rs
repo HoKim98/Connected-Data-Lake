@@ -48,6 +48,12 @@
 //! - `progs/cb_refs.c`, with the verdicts and log lines of the `cb_refs_tests`
 //!   table of `prog_tests/cb_refs.c`: `underflow_prog`, `leak_prog`,
 //!   `nested_cb`, `non_cb_transfer_ref`.
+//! - `progs/test_sk_lookup_kern.c`, with the verdicts
+//!   `prog_tests/reference_tracking.c` states on each program alone:
+//!   `sk_lookup_success`, `sk_lookup_success_simple`, `err_use_after_free`,
+//!   `err_modify_sk_pointer`, `err_modify_sk_or_null_pointer`,
+//!   `err_no_release`, `err_release_twice`, `err_release_unchecked`,
+//!   `err_no_release_subcall`.
 //!
 //! The context of a `tc` program reads as a raw pointer, its packet as the
 //! slice the caller passes, and `struct bpf_sock_tuple` as its 36 bytes.
@@ -1495,6 +1501,206 @@ const _: () = {
         leak_prog,
         nested_cb,
         non_cb_transfer_ref,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_sk_lookup_kern.c:22` to `:180`, the nine `?tc` programs of
+/// the object `ref_track`: `get_tuple` (static) reads the IPv4 header at
+/// `data + nh_off` (20 bytes, `ihl * 4`, `protocol` 9, the tuple at `saddr`
+/// 12) or the IPv6 header (40 bytes, `nexthdr` 6, the tuple at `saddr` 8),
+/// setting `*ipv4` to true in both branches as the source does, and answers
+/// null where the header passes `data_end`, where `data + nh_off + ihl_len`
+/// passes it or where the protocol differs from `IPPROTO_TCP`;
+/// `sk_lookup_success` returns `TC_ACT_SHOT` (2) where the 14-byte Ethernet
+/// header passes `data_end`, where `get_tuple` answers null or where `tuple +
+/// sizeof *tuple` (36 tuples of 36 bytes past it) passes `data_end`, looks up
+/// `tuple_len` bytes (12 for IPv4, 36 otherwise), prints `"sk=%d\n"`,
+/// releases a non-null socket and returns `TC_ACT_OK` (0) or
+/// `TC_ACT_UNSPEC` (-1); `sk_lookup_success_simple` looks up the zeroed
+/// 36-byte tuple and releases a non-null socket; `err_use_after_free` loads
+/// `sk->family` past the release, `err_modify_sk_pointer` and
+/// `err_modify_sk_or_null_pointer` add `sizeof(struct bpf_sock)` (80) to the
+/// socket before and after its null check, `err_no_release` drops the
+/// socket, `err_release_twice` and `err_release_unchecked` release the
+/// unchecked socket, and `err_no_release_subcall` calls the global
+/// `lookup_no_release`, which drops it. `prog_tests/reference_tracking.c`
+/// loads each program alone through `bpf_program__set_autoload` and states
+/// `ASSERT_OK(err, name)` on `bpf_object__load` for a name without `err_`
+/// and on its failure for a name with `err_`: the kernel loads
+/// `sk_lookup_success` and `sk_lookup_success_simple` and ends the load of
+/// the seven `err_` programs (`R1 invalid mem access 'scalar'`, `R1
+/// pointer arithmetic on sock prohibited`, `R1 pointer arithmetic on
+/// sock_or_null prohibited, null-check it first`, `Unreleased reference`,
+/// `R1 type=sock_or_null expected=sock`).
+const _: () = {
+    #[inline(always)]
+    fn get_tuple(
+        data: *const u8,
+        nh_off: usize,
+        data_end: *const u8,
+        eth_proto: u64,
+        ipv4: &mut bool,
+    ) -> *const u8 {
+        let mut result: *const u8 = ptr::null();
+        let mut ihl_len: usize = 0;
+        let mut proto: u64 = 0;
+        if eth_proto == u64::from(0x0800_u16.to_be()) {
+            let iph = data.wrapping_add(nh_off);
+            if iph.wrapping_add(20) > data_end {
+                return ptr::null();
+            }
+            ihl_len = offset((load8(iph, 0) & 0xf) * 4);
+            proto = load8(iph, 9);
+            *ipv4 = true;
+            result = iph.wrapping_add(12);
+        } else if eth_proto == u64::from(0x86DD_u16.to_be()) {
+            let ip6h = data.wrapping_add(nh_off);
+            if ip6h.wrapping_add(40) > data_end {
+                return ptr::null();
+            }
+            ihl_len = 40;
+            proto = load8(ip6h, 6);
+            *ipv4 = true;
+            result = ip6h.wrapping_add(8);
+        }
+        if data.wrapping_add(nh_off).wrapping_add(ihl_len) > data_end
+            || proto != 6
+        {
+            return ptr::null();
+        }
+        result
+    }
+
+    #[inline(always)]
+    fn lookup(skb: *const u8, tuple: &[u8; 36]) -> *const u8 {
+        bpf_sk_lookup_tcp(skb, tuple.as_ptr(), 36, (-1_i64).cast_unsigned(), 0)
+    }
+
+    #[inline(never)]
+    fn sk_lookup_success(context: *const u8, packet: &[u8]) -> u64 {
+        let range = packet.as_ptr_range();
+        let data_end = range.end;
+        let data = range.start;
+        let eth = data;
+        if eth.wrapping_add(14) > data_end {
+            return 2;
+        }
+        let mut ipv4 = false;
+        let tuple = get_tuple(data, 14, data_end, load16(eth, 12), &mut ipv4);
+        if tuple.is_null() || tuple.wrapping_add(36 * 36) > data_end {
+            return 2;
+        }
+        let tuple_len: u32 = if ipv4 { 12 } else { 36 };
+        let sk = bpf_sk_lookup_tcp(
+            context,
+            tuple,
+            tuple_len,
+            (-1_i64).cast_unsigned(),
+            0,
+        );
+        let fmt = b"sk=%d\n\0";
+        bpf_trace_printk(fmt.as_ptr(), 7);
+        if !sk.is_null() {
+            bpf_sk_release(sk);
+        }
+        if sk.is_null() {
+            i64::from(-1_i32).cast_unsigned()
+        } else {
+            0
+        }
+    }
+
+    #[inline(never)]
+    fn sk_lookup_success_simple(context: *const u8) -> u64 {
+        let tuple = [0_u8; 36];
+        let sk = lookup(context, &tuple);
+        if !sk.is_null() {
+            bpf_sk_release(sk);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn err_use_after_free(context: *const u8) -> u64 {
+        let tuple = [0_u8; 36];
+        let mut family: u64 = 0;
+        let sk = lookup(context, &tuple);
+        if !sk.is_null() {
+            bpf_sk_release(sk);
+            family = load32(sk, 4);
+        }
+        family
+    }
+
+    #[inline(never)]
+    fn err_modify_sk_pointer(context: *const u8) -> u64 {
+        let tuple = [0_u8; 36];
+        let mut sk = lookup(context, &tuple);
+        if !sk.is_null() {
+            sk = sk.wrapping_add(80);
+            bpf_sk_release(sk);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn err_modify_sk_or_null_pointer(context: *const u8) -> u64 {
+        let tuple = [0_u8; 36];
+        let mut sk = lookup(context, &tuple);
+        sk = sk.wrapping_add(80);
+        if !sk.is_null() {
+            bpf_sk_release(sk);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn err_no_release(context: *const u8) -> u64 {
+        let tuple = [0_u8; 36];
+        lookup(context, &tuple);
+        0
+    }
+
+    #[inline(never)]
+    fn err_release_twice(context: *const u8) -> u64 {
+        let tuple = [0_u8; 36];
+        let sk = lookup(context, &tuple);
+        bpf_sk_release(sk);
+        bpf_sk_release(sk);
+        0
+    }
+
+    #[inline(never)]
+    fn err_release_unchecked(context: *const u8) -> u64 {
+        let tuple = [0_u8; 36];
+        let sk = lookup(context, &tuple);
+        bpf_sk_release(sk);
+        0
+    }
+
+    #[inline(never)]
+    fn lookup_no_release(context: *const u8) {
+        let tuple = [0_u8; 36];
+        lookup(context, &tuple);
+    }
+
+    #[inline(never)]
+    fn err_no_release_subcall(context: *const u8) -> u64 {
+        lookup_no_release(context);
+        0
+    }
+
+    holds!(sk_lookup_success, sk_lookup_success_simple => [LinuxSafe, XDP]);
+
+    breaks!(
+        err_use_after_free,
+        err_modify_sk_pointer,
+        err_modify_sk_or_null_pointer,
+        err_no_release,
+        err_release_twice,
+        err_release_unchecked,
+        err_no_release_subcall,
         => [LinuxSafe, XDP]
     );
 };

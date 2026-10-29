@@ -232,35 +232,56 @@ async fn process(
     stop: &control::Signal,
 ) -> Result<Option<u64>> {
     let args = gstreamer::arguments(program, args).await?;
-    builtins::fs::mkdir(
-        &crate::platform::native_path(&settings.state.join("proc"))?,
-        0o700,
-        true,
-    )
-    .await?;
     if stopping(settings, stop).await? {
         return Ok(None);
     }
-    let out = settings
-        .state
-        .join("proc")
-        .join(format!("desktop-{name}.out"));
-    let err = out.with_extension("err");
-    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
-    // 없도록 하라."
-    // eDMA owns the windowless child directly through its final exit.
-    settings
-        .processes
-        .spawn(
-            program,
-            &args,
-            &settings.state.to_string_lossy(),
-            &out.to_string_lossy(),
-            &err.to_string_lossy(),
+    #[cfg(windows)]
+    {
+        // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+        // 로그 파일은 하나 뿐이다."
+        // A named capture selects the eDMA memory output owner.
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        return settings
+            .processes
+            .spawn(
+                program,
+                &args,
+                &settings.state.to_string_lossy(),
+                name,
+                name,
+            )
+            .await
+            .map(Some);
+    }
+    #[cfg(not(windows))]
+    {
+        builtins::fs::mkdir(
+            &crate::platform::native_path(&settings.state.join("proc"))?,
+            0o700,
+            true,
         )
-        .await
-        .map(Some)
+        .await?;
+        let out = settings
+            .state
+            .join("proc")
+            .join(format!("desktop-{name}.out"));
+        let err = out.with_extension("err");
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
+        // 없도록 하라."
+        // eDMA owns the windowless child directly through its final exit.
+        settings
+            .processes
+            .spawn(
+                program,
+                &args,
+                &settings.state.to_string_lossy(),
+                &out.to_string_lossy(),
+                &err.to_string_lossy(),
+            )
+            .await
+            .map(Some)
+    }
 }
 async fn send_json(
     sender: &wasm_direct_tls::websocket::Sender<'_>,

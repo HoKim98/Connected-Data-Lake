@@ -251,6 +251,12 @@ async fn run(options: Options) -> Result<()> {
     let config = options.config.unwrap_or_else(|| state.join(consts::CONFIG));
     let loaded = configuration::load(&platform::native_path(&config)?).await?;
     let settings = Settings {
+        #[cfg(all(
+            windows,
+            feature = "lifecycle",
+            any(feature = "filesystem", feature = "desktop")
+        ))]
+        native: None,
         processes: wasm_direct_controller::process::Processes::default(),
         #[cfg(all(windows, feature = "inventory"))]
         probes: None,

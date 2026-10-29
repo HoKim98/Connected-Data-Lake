@@ -42,7 +42,11 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             for c in &rule.conditions[..wide(rule.condition_count)] {
                 for i in 0..64 {
                     if (c.mask >> i) & 1 != 0 {
-                        let bit = self.arguments[wide(c.argument)].bits[i];
+                        let bit = if c.argument == 5 {
+                            output.bits[i]
+                        } else {
+                            self.arguments[wide(c.argument)].bits[i]
+                        };
                         let selected = if (c.value >> i) & 1 == 0 {
                             self.invert(bit)
                         } else {
@@ -78,15 +82,24 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 return;
             }
         }
-        self.covered = self.apply(OR, self.covered, path);
+        let first = self.covered == 0;
         if self.output.is_some() {
+            let outside = if first { 0 } else { self.invert(path) };
             for bit in 0..64 {
                 let previous = self.output.as_ref().unwrap()[bit];
+                if first || previous == output.bits[bit] {
+                    self.output.as_mut().unwrap()[bit] = output.bits[bit];
+                    continue;
+                }
+                // The total-coverage check closes the remaining input domain;
+                // merging only replaces values selected by this return path.
+                let kept = self.apply(AND, outside, previous);
                 let taken = self.apply(AND, path, output.bits[bit]);
-                let combined = self.apply(OR, previous, taken);
+                let combined = self.apply(OR, kept, taken);
                 self.output.as_mut().unwrap()[bit] = combined;
             }
         }
+        self.covered = self.apply(OR, self.covered, path);
     }
 
     pub(crate) fn circuit(

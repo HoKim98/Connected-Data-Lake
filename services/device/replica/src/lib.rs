@@ -14,10 +14,12 @@ use wasm_direct_service_device_smartssd::{
     kernel::attach,
     subring::{Activity, Arena, Client, Driver, Frame, Reply, Target, rdma::{Address, Queue}},
 };
-
-const LANES: usize = 8;
-const CHUNK: u64 = 1 << 20;
-const REGION: usize = 64 << 20;
+mod relations;
+mod transition;
+mod flow;
+use flow::{Extent, LANES};
+const CHUNK: u64 = 256 << 10;
+const REGION: usize = 16 << 20;
 const NETWORK: u32 = 10_000;
 
 #[repr(C)]
@@ -43,18 +45,14 @@ fn arena() -> io::Result<Arena> {
     };
     if pointer == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
     let owner = Rc::new(Region(pointer.cast()));
-    unsafe { Arena::format_region(0x54494b56534e4150, owner.0.cast(), REGION, 8192, 16, owner.clone()) }
+    unsafe { Arena::format_region(0x54494b56534e4150, owner.0.cast(), REGION, 2048, 16, owner.clone()) }
         .map_err(|e| io::Error::other(format!("replica arena: {e:?}")))
 }
 
 fn native([state, ready, bytes, expected, ticket]: [u64; 5], generation: u64) -> u64 {
-    if state & 1 != 0 && ready & 1 == 0 { state }
-    else if ready != 1 || bytes != expected || state & !7 != ticket
-        || generation >= 2 && bytes > CHUNK { state | (1u64 << 63) }
-    else {
-        let phase = state & 7;
-        (state & !7) | match phase { 1 => 3, 3 => 5, 5 => 1, _ => 7 }
-    }
+    let args = [state, ready, bytes, expected, ticket];
+    if generation >= 2 { transition::transition::<4>(args) }
+    else { transition::transition::<8>(args) }
 }
 
 struct Policy {
@@ -73,13 +71,7 @@ impl Policy {
             .ok_or_else(|| io::Error::other("SIGBPF_TIKV_POLICY"))?);
         let directory = if generation >= 2 { directory.join("bounded") } else { directory };
         let device = attach::Device::open(Path::new("/dev/sigbpf"))?;
-        let mut declarations = [0; 176];
-        for (offset, value) in [(0, 1u64), (8, 1), (24, 1), (96, u64::MAX), (112, u64::MAX)] {
-            declarations[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-        }
-        for (offset, value) in [(40, 1u32), (104, 5), (168, 2), (172, 2)] {
-            declarations[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        }
+        let declarations = relations::declarations(if generation >= 2 { 4 } else { 8 });
         let program = fs::read(directory.join("program.bpf"))?;
         let circuit = fs::read(directory.join("program.circuit"))?;
         let mut seed = [0; 4];
@@ -88,7 +80,7 @@ impl Policy {
         let mut log = vec![0; 1 << 20];
         for attempt in 0..64 {
             let channel = (start + attempt) % 60_000 + 1024;
-            match attach::attach_circuit(&device, &program, &circuit, 0, channel, &declarations, &mut log) {
+            match attach::attach_circuit(&device, &program, &circuit, 2, channel, &declarations, &mut log) {
                 Ok(link) => return Ok(Self { device: Some(device), link: Some(link), channel, generation }),
                 Err(e) if matches!(e.raw_os_error(), Some(libc::EEXIST | libc::EBUSY)) => continue,
                 Err(e) => return Err(io::Error::other(format!("sigBPF admission: {e}: {}", String::from_utf8_lossy(&log).trim_end_matches('\0')))),
@@ -98,7 +90,7 @@ impl Policy {
     }
 
     fn step(&self, args: [u64; 5]) -> io::Result<u64> {
-        self.device.as_ref().map_or_else(|| Ok(native(args, self.generation)), |device| attach::invoke(device, 0, self.channel, args))
+        self.device.as_ref().map_or_else(|| Ok(native(args, self.generation)), |device| attach::invoke(device, 2, self.channel, args))
     }
 }
 
@@ -122,8 +114,11 @@ fn policy(generation: u64) -> io::Result<Arc<Policy>> {
 
 fn event(kind: &str, generation: u64, channel: u32, amount: u64) -> io::Result<()> {
     if let Some(path) = env::var_os("SIGBPF_TIKV_EVENTS") {
+        static OUTPUT: Mutex<()> = Mutex::new(());
+        let _owner = OUTPUT.lock().map_err(|_| io::Error::other("replica event owner"))?;
         let mut output = fs::OpenOptions::new().create(true).append(true).open(path)?;
-        writeln!(output, "{{\"kind\":\"{kind}\",\"pid\":{},\"generation\":{generation},\"channel\":{channel},\"amount\":{amount}}}", std::process::id())?;
+        let row = format!("{{\"kind\":\"{kind}\",\"pid\":{},\"generation\":{generation},\"channel\":{channel},\"amount\":{amount}}}\n", std::process::id());
+        output.write_all(row.as_bytes())?;
     }
     Ok(())
 }
@@ -156,131 +151,101 @@ fn exchange(stream: &mut TcpStream, local: Address) -> io::Result<Address> {
         lid: u16::from_le_bytes(bytes[28..30].try_into().unwrap()) })
 }
 
-#[derive(Copy, Clone)]
-struct Extent { file: u32, offset: u64, logical: u32, padded: u32 }
-struct Lane {
-    extent: usize,
-    offset: u32,
-    index: u64,
-    pointer: usize,
-    held: Option<(u64, Reply)>,
-    reported_hold: bool,
+struct ActiveImage {
+    policy: Arc<Policy>,
+    profile: bool,
+    elapsed: std::cell::Cell<u64>,
 }
+
+impl flow::Image for ActiveImage {
+    fn generation(&self) -> u64 { self.policy.generation }
+    fn step(&self, input: [u64; 5]) -> Result<u64, i32> {
+        let sampled = self.profile.then(Instant::now);
+        let result = self.policy.step(input).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+        if let Some(sampled) = sampled {
+            self.elapsed.set(self.elapsed.get() + sampled.elapsed().as_nanos() as u64);
+        }
+        result
+    }
+}
+
+impl flow::Receipt for Reply {
+    fn completion(&self) -> flow::Completion {
+        flow::Completion { request: self.request, status: self.status, bytes: self.result,
+            allocation: self.frame.index(), address: self.frame.payload().as_ptr() as usize }
+    }
+    fn length(&self) -> usize { self.frame.payload().len() }
+    fn word(&self, offset: usize) -> u64 {
+        u64::from_le_bytes(self.frame.payload()[offset..offset + 8].try_into().unwrap())
+    }
+    fn put_word(&mut self, offset: usize, value: u64) {
+        self.frame.payload_mut()[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    fn clear(&mut self, start: usize, end: usize) { self.frame.payload_mut()[start..end].fill(0); }
+}
+
+struct NativePort<'a> {
+    client: &'a Client,
+    record: Record,
+    context: *mut libc::c_void,
+    generation: u64,
+    channel: u32,
+}
+
+impl flow::Port<Reply> for NativePort<'_> {
+    fn forward(&mut self, owner: Reply, command: [u32; 16], request: u64)
+        -> Result<(), (i32, Reply)> {
+        self.client.forward(owner, &command, request).map_err(|owner| (libc::ENOSPC, owner))
+    }
+    fn record(&mut self, owner: &Reply, offset: usize, bytes: usize) -> Result<(), i32> {
+        let data = &owner.frame.payload()[offset..offset + bytes];
+        let result = unsafe { (self.record)(self.context, data.as_ptr(), data.len()) };
+        if result == 0 { Ok(()) } else { Err(result.checked_abs().unwrap_or(libc::EIO)) }
+    }
+    fn event(&mut self, kind: &'static str, amount: u64) -> Result<(), i32> {
+        event(kind, self.generation, self.channel, amount).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
+    }
+}
+
+fn flow_error((code, _owner): (i32, Reply)) -> io::Error { io::Error::from_raw_os_error(code) }
 
 struct Transfer {
     client: Client,
     driver: Driver,
-    lanes: Vec<Lane>,
-    extents: Vec<Extent>,
-    sending: bool,
-    committed: usize,
-    completed: usize,
-    policy: Arc<Policy>,
-    profile: bool,
-    policy_ns: u64,
-    words: [u64; 24],
+    flow: flow::Flow<Reply, ActiveImage, Vec<Extent>>,
 }
 
 impl Transfer {
-    fn command(&self, lane: usize, phase: u64) -> [u32; 16] {
-        let owner = &self.lanes[lane];
-        let extent = self.extents[owner.extent];
-        let disk = if self.sending { phase == 1 } else { phase == 3 };
-        let mut words = [0; 16];
-        words[0] = if self.sending { if phase == 3 { 1 } else { 2 } }
-            else if phase == 1 { 2 } else { 1 };
-        words[1] = if disk { extent.file } else { NETWORK + lane as u32 };
-        words[2] = owner.offset;
-        words[3] = if phase == 5 { 8 } else { extent.padded };
-        if disk { words[10] = extent.offset as u32; words[11] = (extent.offset >> 32) as u32; }
-        words
+    fn start(&mut self, lane: usize, owner: Reply, record: Record, context: *mut libc::c_void)
+        -> io::Result<()> {
+        let image = &self.flow.image().policy;
+        let mut port = NativePort { client: &self.client, record, context,
+            generation: image.generation, channel: image.channel };
+        self.flow.start(lane, owner, &mut port).map(|_| ()).map_err(flow_error)
     }
 
-    fn submit(&self, lane: usize, phase: u64, reply: Reply) -> io::Result<()> {
-        self.client.forward(reply, &self.command(lane, phase), (phase << 32) | lane as u64)
-            .map_err(|_| io::Error::other("replica submission capacity"))
+    fn complete(&mut self, owner: Reply, credit: usize, record: Record, context: *mut libc::c_void)
+        -> io::Result<bool> {
+        let image = &self.flow.image().policy;
+        let mut port = NativePort { client: &self.client, record, context,
+            generation: image.generation, channel: image.channel };
+        self.flow.complete(owner, credit, &mut port).map_err(flow_error)
     }
 
-    fn ticket(&self, lane: usize) -> u64 {
-        (self.policy.generation << 32) | (self.lanes[lane].extent as u64 + 1)
+    fn resume(&mut self, credit: usize, record: Record, context: *mut libc::c_void)
+        -> io::Result<bool> {
+        let image = &self.flow.image().policy;
+        let mut port = NativePort { client: &self.client, record, context,
+            generation: image.generation, channel: image.channel };
+        self.flow.resume(credit, &mut port).map_err(flow_error)
     }
+}
 
-    fn progress(&mut self, lane: usize, phase: u64, mut reply: Reply, credit: usize,
-        record: Record, context: *mut libc::c_void) -> io::Result<()> {
-        let owner = &self.lanes[lane];
-        if reply.status != 0 { return Err(io::Error::from_raw_os_error(-reply.status)); }
-        if reply.frame.index() != owner.index || reply.frame.payload().as_ptr() as usize != owner.pointer {
-            return Err(io::Error::other("replica allocation owner"));
-        }
-        let extent = self.extents[owner.extent];
-        let expected = if phase == 5 { 8 } else if self.sending && phase == 1 {
-            u64::from(extent.logical)
-        } else { u64::from(extent.padded) };
-        let finished_lane = phase == 5 && owner.extent + LANES >= self.extents.len();
-        let ready = if phase == 3 && !self.sending { owner.extent == self.committed }
-            else if phase == 5 { finished_lane || !self.sending || lane < credit }
-            else { true };
-        if !ready && owner.reported_hold {
-            self.lanes[lane].held = Some((phase, reply));
-            return Ok(());
-        }
-        let ticket = self.ticket(lane);
-        let state = (ticket << 8) | phase;
-        let sampled = self.profile.then(Instant::now);
-        let next = self.policy.step([state, u64::from(ready), reply.result, expected, ticket << 8])?;
-        if let Some(sampled) = sampled { self.policy_ns += sampled.elapsed().as_nanos() as u64; }
-        self.words[10] += 1;
-        if next == state {
-            if self.sending && phase == 5 && !self.lanes[lane].reported_hold {
-                event("paused", self.policy.generation, self.policy.channel, lane as u64)?;
-            }
-            self.words[11] += 1;
-            self.lanes[lane].reported_hold = true;
-            self.lanes[lane].held = Some((phase, reply));
-            return Ok(());
-        }
-        if next >> 63 != 0 || next & !7 != ticket << 8 {
-            return Err(io::Error::other("replica transition rejected"));
-        }
-        if self.lanes[lane].reported_hold {
-            self.words[12] += 1;
-            if self.sending && phase == 5 {
-                event("resumed", self.policy.generation, self.policy.channel, lane as u64)?;
-            }
-        }
-        self.lanes[lane].reported_hold = false;
-        let next_phase = next & 7;
-        if !matches!((phase, next_phase), (1, 3) | (3, 5) | (5, 1)) {
-            return Err(io::Error::other("replica transition edge"));
-        }
-        let offset = self.lanes[lane].offset as usize;
-        // The admitted output selects the operation; ownership stays in reply.
-        match next_phase {
-            1 => {
-                if self.sending && u64::from_le_bytes(reply.frame.payload()[offset..offset + 8].try_into().unwrap()) != ticket {
-                    return Err(io::Error::other("replica completion ticket"));
-                }
-                self.completed += 1;
-                self.lanes[lane].extent += LANES;
-                if self.lanes[lane].extent >= self.extents.len() { return Ok(()); }
-            }
-            3 => {
-                if self.sending && extent.logical < extent.padded {
-                    reply.frame.payload_mut()[offset + extent.logical as usize..offset + extent.padded as usize].fill(0);
-                }
-            }
-            5 => {
-                if !self.sending {
-                    let data = &reply.frame.payload()[offset..offset + extent.logical as usize];
-                    let result = unsafe { record(context, data.as_ptr(), data.len()) };
-                    if result != 0 { return Err(io::Error::from_raw_os_error(result.abs())); }
-                    self.committed += 1;
-                    reply.frame.payload_mut()[offset..offset + 8].copy_from_slice(&ticket.to_le_bytes());
-                }
-            }
-            _ => return Err(io::Error::other("replica operation selector")),
-        }
-        self.submit(lane, next_phase, reply)
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        self.flow.cancel();
+        for lane in 0..LANES { drop(self.flow.take_retained(lane)); }
+        // Completed held replies return here; Driver drop joins pending native use.
     }
 }
 
@@ -340,40 +305,39 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
     let device = env::var("SIGBPF_TIKV_RDMA").unwrap_or_else(|_| "bnxt_re0".into());
     let gid = env::var("SIGBPF_TIKV_GID").unwrap_or_else(|_| "3".into())
         .parse().map_err(io::Error::other)?;
-    for lane in 0..LANES {
-        let mut queue = Queue::open(arena.clone(), &device, 1, gid, 32)?;
+    let active_lanes = LANES.min(extents.len());
+    let mut queues = Vec::with_capacity(active_lanes);
+    queues.push(Queue::open(arena.clone(), &device, 1, gid, 32)?);
+    for _ in 1..active_lanes { queues.push(queues[0].sibling(32)?); }
+    for (lane, mut queue) in queues.into_iter().enumerate() {
         let remote = exchange(stream, queue.address())?;
         queue.connect(remote)?;
         targets.push((NETWORK + lane as u32, Target::Rdma(queue)));
     }
     let mut driver = unsafe { Driver::with_targets(arena.clone(), ring, targets) }?;
     driver.pin_arena()?;
-    let mut lanes = Vec::new();
     let mut initial = Vec::new();
-    for index in 0..LANES.min(extents.len()) {
-        let frame = Frame::new(&arena, &[0; 16], CHUNK as usize + 4095)
-            .map_err(|e| io::Error::other(format!("{e:?}")))?;
-        lanes.push(Lane { extent: index, offset: frame.payload().as_ptr().align_offset(4096) as u32,
-            index: frame.index(), pointer: frame.payload().as_ptr() as usize,
-            held: None, reported_hold: false });
-        initial.push(frame);
+    for _ in 0..LANES.min(extents.len()) {
+        initial.push(Frame::new(&arena, &[0; 16], CHUNK as usize + 4095)
+            .map_err(|e| io::Error::other(format!("{e:?}")))?);
     }
-    let mut transfer = Transfer { client, driver, lanes, extents, sending, committed: 0,
-        completed: 0, policy: image, profile: env::var_os("SIGBPF_TIKV_PROFILE").is_some(),
-        policy_ns: 0, words: [0; 24] };
+    let flow = flow::Flow::new(ActiveImage { policy: image,
+        profile: env::var_os("SIGBPF_TIKV_PROFILE").is_some(), elapsed: std::cell::Cell::new(0) },
+        extents, sending).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut transfer = Transfer { client, driver, flow };
     for (lane, frame) in initial.into_iter().enumerate() {
-        transfer.submit(lane, 1, Reply { request: 0, status: 0, result: 0, frame })?;
+        transfer.start(lane, Reply { request: 0, status: 0, result: 0, frame }, record, context)?;
     }
     transfer.driver.progress(false)?;
     stream.write_all(&[1])?;
     let mut ready = [0]; stream.read_exact(&mut ready)?;
     if ready != [1] { return Err(io::ErrorKind::InvalidData.into()); }
     let setup_ns = started.elapsed().as_nanos() as u64;
-    event("active", transfer.policy.generation, transfer.policy.channel,
+    event("active", transfer.flow.image().policy.generation, transfer.flow.image().policy.channel,
         files.iter().map(|(_, length)| *length).sum())?;
     let mut refreshed = Instant::now();
-    let mut idle = 0u32;
-    while transfer.completed < transfer.extents.len() {
+    let mut catalog_changes = 0u64;
+    while transfer.flow.completed() < transfer.flow.count() {
         if started.elapsed() >= Duration::from_secs(600) {
             return Err(io::ErrorKind::TimedOut.into());
         }
@@ -384,9 +348,9 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
                 // Publication replaces the catalog image. The command's Arc
                 // keeps its own registered channel alive through every CQE.
                 let _published = policy(current.1)?;
-                event("published", _published.generation, _published.channel, transfer.policy.channel as u64)?;
+                event("published", _published.generation, _published.channel, transfer.flow.image().policy.channel as u64)?;
                 generation = current.1;
-                transfer.words[20] += 1;
+                catalog_changes += 1;
             }
             let mut closed = [0];
             stream.set_nonblocking(true)?;
@@ -399,30 +363,18 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
         let mut moved = false;
         while let Some(reply) = transfer.client.completion()
             .map_err(|e| io::Error::other(format!("{e:?}")))? {
-            let lane = reply.request as u32 as usize;
-            let phase = reply.request >> 32;
-            if lane >= transfer.lanes.len() { return Err(io::ErrorKind::InvalidData.into()); }
-            transfer.progress(lane, phase, reply, credit, record, context)?;
+            transfer.complete(reply, credit, record, context)?;
             moved = true;
         }
-        for lane in 0..transfer.lanes.len() {
-            if let Some((phase, reply)) = transfer.lanes[lane].held.take() {
-                let before = transfer.words[10];
-                transfer.progress(lane, phase, reply, credit, record, context)?;
-                moved |= transfer.words[10] != before;
-            }
-        }
-        if moved { idle = 0; } else {
-            idle += 1;
-            if idle > 100 { std::thread::sleep(Duration::from_micros(20)); }
-            else { std::hint::spin_loop(); }
-        }
+        moved |= transfer.resume(credit, record, context)?;
+        if !moved { transfer.driver.wait_ready(5)?; }
     }
     if !sending {
         for (file, (_, bytes)) in retained.iter().zip(files) { file.set_len(*bytes)?; }
     }
     let a: Activity = transfer.driver.activity();
-    let mut result = transfer.words;
+    let mut result = transfer.flow.words();
+    result[20] = catalog_changes;
     result[0] = started.elapsed().as_nanos() as u64;
     result[1] = files.iter().map(|(_, bytes)| *bytes).sum();
     result[2] = a.submitted;
@@ -431,14 +383,14 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
     result[5] = a.rdma_send_bytes;
     result[6] = a.rdma_receive_bytes;
     result[7] = a.rdma_completed;
-    result[8] = transfer.extents.len() as u64;
+    result[8] = transfer.flow.count() as u64;
     result[9] = a.peak as u64;
-    result[13] = transfer.policy.generation;
-    result[14] = u64::from(transfer.policy.channel);
+    result[13] = transfer.flow.image().policy.generation;
+    result[14] = u64::from(transfer.flow.image().policy.channel);
     result[15] = u64::from(sending);
-    result[16] = u64::from(transfer.policy.device.is_some());
-    result[17] = transfer.completed as u64;
-    result[18] = transfer.committed as u64;
+    result[16] = u64::from(transfer.flow.image().policy.device.is_some());
+    result[17] = transfer.flow.completed() as u64;
+    result[18] = transfer.flow.committed() as u64;
     result[19] = REGION as u64;
     result[21] = generation;
     result[22] = admission_ns;
@@ -446,10 +398,21 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
     stream.write_all(&[2])?;
     stream.read_exact(&mut ready)?;
     if ready != [2] { return Err(io::ErrorKind::InvalidData.into()); }
-    if transfer.profile {
-        event("execution_ns", transfer.policy.generation, transfer.policy.channel, transfer.policy_ns)?;
+    if transfer.flow.image().profile {
+        event("execution_ns", transfer.flow.image().policy.generation, transfer.flow.image().policy.channel, transfer.flow.image().elapsed.get())?;
     }
+    event("policy_limited", transfer.flow.image().policy.generation, transfer.flow.image().policy.channel, transfer.flow.limited())?;
     Ok(result)
+}
+
+/// The caller supplies an exclusive output region of `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_replica_declarations(generation: u64, output: *mut u8, capacity: usize) -> usize {
+    let bytes = relations::declarations(if generation >= 2 { 4 } else { 8 });
+    if !output.is_null() && capacity >= bytes.len() {
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()); }
+    }
+    bytes.len()
 }
 
 #[unsafe(no_mangle)]

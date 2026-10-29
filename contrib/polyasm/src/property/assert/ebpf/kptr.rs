@@ -64,6 +64,67 @@
 //!   `rbtree_sleepable_rcu_no_explicit_rcu_lock`, `percpu_hash_refcount_leak`,
 //!   `clear_percpu_hash_kptr`, `check_percpu_hash_refcount`; a program without
 //!   a verdict annotation takes the success the loader takes by default.
+//! - `progs/map_kptr.c`, with the verdict `prog_tests/map_kptr.c` states on its
+//!   `__open_and_load`: `test_map_kptr`, `test_cgrp_map_kptr`,
+//!   `test_task_map_kptr`, `test_inode_map_kptr`, `test_sk_map_kptr`,
+//!   `test_map_in_map_kptr`, `test_map_kptr_ref1` to `test_map_kptr_ref3`,
+//!   `count_ref`, `test_array_map_update_kptr`, `test_hash_map_update_kptr`,
+//!   `test_hash_malloc_map_update_kptr`, `test_ls_map_kptr_ref1`,
+//!   `test_ls_map_kptr_ref2`, `test_ls_map_kptr_ref_del`.
+//! - `progs/local_kptr_stash.c`, with the verdict
+//!   `prog_tests/local_kptr_stash.c` states on its `__open_and_load`:
+//!   `stash_rb_nodes`, `stash_plain`, `stash_local_with_root`,
+//!   `unstash_rb_node`, `stash_test_ref_kfunc`,
+//!   `refcount_acquire_without_unstash`, `stash_refcounted_node`.
+//! - `progs/kptr_xchg_inline.c`, with the verdict
+//!   `prog_tests/kptr_xchg_inline.c` states on its `__open_and_load`:
+//!   `kptr_xchg_inline`.
+//! - `progs/map_kptr_race.c`, with the verdict `prog_tests/map_kptr_race.c`
+//!   states on its loads: `test_htab_leak`, `test_percpu_htab_leak`,
+//!   `test_sk_ls_leak`, `map_put`, `htab_map_free`, `sk_map_free`, `count_ref`.
+//! - `progs/percpu_alloc_array.c` and
+//!   `progs/percpu_alloc_cgrp_local_storage.c`, with the verdicts
+//!   `prog_tests/percpu_alloc.c` states on their loads: `test_array_map_1` to
+//!   `test_array_map_4`, `test_array_map_10`, `cgroup_egress`;
+//!   `test_cgrp_local_storage_1` to `test_cgrp_local_storage_3`.
+//! - `progs/task_ls_uptr.c` and `progs/uptr_update_failure.c`, with the
+//!   verdicts `prog_tests/task_local_storage.c` states on their
+//!   `__open_and_load`: `on_enter`; `not_used`. `progs/uptr_map_failure.c`
+//!   holds maps alone, whose creation the same file ends at `bpf_map_create`.
+//! - `progs/local_storage.c`, with the verdict
+//!   `prog_tests/test_local_storage.c` states on its `__open_and_load`:
+//!   `unlink_hook`, `inode_rename`, `socket_bind`, `socket_post_create`,
+//!   `exec`.
+//! - `progs/task_local_storage.c`, `progs/task_local_storage_exit_creds.c`,
+//!   `progs/task_ls_recursion.c` and `progs/task_storage_nodeadlock.c`, with
+//!   the verdicts `prog_tests/task_local_storage.c` states on their
+//!   `__open_and_load`: `on_enter`, `on_exit`, `fexit_update`,
+//!   `trace_exit_creds`, `on_update`, `on_enter`, `socket_post_create`.
+//! - `progs/cgrp_ls_attach_cgroup.c`, `progs/cgrp_ls_recursion.c` and
+//!   `progs/cgrp_ls_tp_btf.c`, with the verdicts
+//!   `prog_tests/cgrp_local_storage.c` states on their `__open_and_load`:
+//!   `set_cookie`, `update_cookie_sockops`, `update_cookie_tracing`,
+//!   `on_update`, `on_enter`, `on_enter`, `on_exit`.
+//! - `progs/sk_storage_omem_uncharge.c`, `progs/bench_local_storage_create.c`,
+//!   `progs/local_storage_rcu_tasks_trace_bench.c` and
+//!   `progs/rcu_tasks_trace_gp.c`, with the verdicts
+//!   `prog_tests/sk_storage_omem_uncharge.c`, `prog_tests/map_kptr.c`,
+//!   `benchs/bench_local_storage_create.c` and
+//!   `benchs/bench_local_storage_rcu_tasks_trace.c` state on their
+//!   `__open_and_load`: `bpf_sk_storage_free`, `inet6_sock_destruct`,
+//!   `sched_process_fork`, `socket_post_create`, `get_local`, `pregp_step`,
+//!   `postgp`, `call_rcu_tasks_trace`.
+//! - `progs/preempted_bpf_ma_op.c` and `progs/bpf_ma_ttrace.c`, with the
+//!   verdicts `prog_tests/preempted_bpf_ma_op.c` and
+//!   `prog_tests/bpf_ma_ttrace.c` state on their `__open_and_load`: `test0` to
+//!   `test3`, `check_ttrace`.
+//! - `progs/test_bpf_ma.c`, with the verdict `prog_tests/test_bpf_ma.c` states
+//!   on `test_bpf_ma__load` for each autoloaded program:
+//!   `test_batch_alloc_free`, `test_free_through_map_free`,
+//!   `test_batch_percpu_alloc_free`, `test_percpu_free_through_map_free`.
+//! - `progs/test_task_local_data.c` with `progs/task_local_data.bpf.h`, with
+//!   the verdict `prog_tests/test_task_local_data.c` states on its
+//!   `__open_and_load`: `task_main`.
 //!
 //! The value of `array_map` of `progs/map_kptr_fail.c` reads as the 32 bytes
 //! of its `struct map_value` (`buf` 0, `unref_ptr` 8, `ref_ptr` 16,
@@ -74,7 +135,7 @@
 //! functions look a map up reads each lookup as the foreign
 //! [`bpf_map_lookup_elem`] on the map and the key the program writes.
 
-use core::ptr;
+use core::{mem::MaybeUninit, ptr};
 
 use super::*;
 
@@ -2566,4 +2627,3063 @@ const _: () = {
         check_percpu_hash_refcount,
         => [LinuxSafe, XDP]
     );
+};
+
+/// `progs/map_kptr.c:136` to `:651`, the programs `map_kptr__open_and_load`
+/// loads together over the 16-byte `struct map_value` (`unref_ptr` 0, a
+/// `__kptr_untrusted` field, and `ref_ptr` 8, a `__kptr` field) of its
+/// array, hash, LRU, per-CPU, local storage and map-in-map maps, and the
+/// `.data` global `ref` (1). The `static` `test_kptr` stores the loaded
+/// `unref_ptr` back, checks `a + b` of it (`a` 0 and `b` 4 of `struct
+/// prog_test_ref_kfunc`, probe loads), and walks `ref_ptr` through
+/// `bpf_kfunc_call_test_ref`, `bpf_kptr_xchg` and
+/// `bpf_kfunc_call_test_acquire`, storing each pointer into `unref_ptr`; the
+/// `__always_inline` `test_map_kptr_ref_pre` and `test_map_kptr_ref_post`
+/// exchange an acquired object into `ref_ptr` and out of it, comparing
+/// `cnt` (24) of `p->next` (16) with `ref`; `read_ref_count`,
+/// `stash_ref_ptr` and `check_refs` count and stash references for the
+/// `syscall` programs. `test_map_kptr`, `test_sk_map_kptr`,
+/// `test_map_in_map_kptr` and `test_map_kptr_ref1` to `test_map_kptr_ref3`
+/// are `tc` programs; `test_cgrp_map_kptr` a `tp_btf/cgroup_mkdir` program;
+/// `test_task_map_kptr` and `test_inode_map_kptr` `lsm/inode_unlink`
+/// programs; the others `syscall` programs. Each lookup reads as the
+/// foreign [`bpf_map_lookup_elem`] (or [`bpf_map_lookup_percpu_elem`] on CPU
+/// 0) on the map and the key 0 the program writes. `prog_tests/map_kptr.c`
+/// states `ASSERT_OK_PTR(skel, "map_kptr__open_and_load")`: the kernel
+/// loads the sixteen programs.
+const _: () = {
+    #[inline(always)]
+    fn probe_ptr(pointer: *const u8, off: isize) -> *const u8 {
+        ptr::with_exposed_provenance(offset(probe64(pointer, off)))
+    }
+
+    #[inline(always)]
+    fn sum_over_100(p: *const u8) -> bool {
+        low32(probe32(p, 0))
+            .cast_signed()
+            .wrapping_add(low32(probe32(p, 4)).cast_signed())
+            > 100
+    }
+
+    #[inline(always)]
+    fn test_kptr_unref(v: *mut u8) {
+        let p = load_kptr(v, 0);
+        store64(v, 0, address(p));
+        if p.is_null() {
+            return;
+        }
+        if sum_over_100(p) {
+            return;
+        }
+        store64(v, 0, address(p));
+        store64(v, 0, 0);
+    }
+
+    #[inline(always)]
+    fn test_kptr_ref(v: *mut u8) {
+        let p = load_kptr(v, 8);
+        store64(v, 0, address(p));
+        if p.is_null() {
+            return;
+        }
+        bpf_kfunc_call_test_ref(p);
+        if sum_over_100(p) {
+            return;
+        }
+        let p = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
+        if p.is_null() {
+            return;
+        }
+        bpf_kfunc_call_test_ref(p);
+        if sum_over_100(p) {
+            bpf_kfunc_call_test_release(p);
+            return;
+        }
+        store64(v, 0, address(p));
+        bpf_kfunc_call_test_release(p);
+        let mut arg: u64 = 0;
+        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
+        if p.is_null() {
+            return;
+        }
+        let p = bpf_kptr_xchg(v.wrapping_add(8), p);
+        if p.is_null() {
+            return;
+        }
+        if sum_over_100(p) {
+            bpf_kfunc_call_test_release(p);
+            return;
+        }
+        bpf_kfunc_call_test_release(p);
+    }
+
+    #[inline(always)]
+    fn test_kptr(v: *mut u8) {
+        test_kptr_unref(v);
+        test_kptr_ref(v);
+    }
+
+    #[inline(always)]
+    fn lookup(map: *const u8) -> *mut u8 {
+        let key: i32 = 0;
+        bpf_map_lookup_elem(map, (&raw const key).cast())
+    }
+
+    #[inline(always)]
+    fn lookup_percpu(map: *const u8) -> *mut u8 {
+        let key: i32 = 0;
+        bpf_map_lookup_percpu_elem(map, (&raw const key).cast(), 0)
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro test($($map:ident),+ => $miss:expr; $body:ident) {
+        $(
+            let v = lookup($map);
+            if v.is_null() {
+                return $miss;
+            }
+            $body(v);
+        )+
+    }
+
+    #[inline(never)]
+    fn test_map_kptr(
+        array_map: *const u8,
+        hash_map: *const u8,
+        hash_malloc_map: *const u8,
+        lru_hash_map: *const u8,
+        pcpu_array_map: *const u8,
+        pcpu_hash_map: *const u8,
+    ) -> u64 {
+        test!(
+            array_map,
+            hash_map,
+            hash_malloc_map,
+            lru_hash_map,
+            pcpu_array_map,
+            pcpu_hash_map
+            => 0; test_kptr
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test_cgrp_map_kptr(context: &[u8; 16], cgrp_ls_map: *const u8) -> u64 {
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            context.as_ptr(),
+            0,
+        )));
+        let v = bpf_cgrp_storage_get(cgrp_ls_map, cgrp, ptr::null_mut(), 1);
+        if !v.is_null() {
+            test_kptr(v);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_task_map_kptr(task_ls_map: *const u8) -> u64 {
+        let task = bpf_get_current_task_btf();
+        let v = bpf_task_storage_get(task_ls_map, task, ptr::null_mut(), 1);
+        if !v.is_null() {
+            test_kptr(v);
+        }
+        bounded(0, -4095, 0)
+    }
+
+    #[inline(never)]
+    fn test_inode_map_kptr(context: &[u8; 16], inode_ls_map: *const u8) -> u64 {
+        let inode: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let v = bpf_inode_storage_get(inode_ls_map, inode, ptr::null_mut(), 1);
+        if !v.is_null() {
+            test_kptr(v);
+        }
+        bounded(0, -4095, 0)
+    }
+
+    #[inline(never)]
+    fn test_sk_map_kptr(sk: *const u8, sk_ls_map: *const u8) -> u64 {
+        if sk.is_null() {
+            return 0;
+        }
+        let v = bpf_sk_storage_get(sk_ls_map, sk, ptr::null_mut(), 1);
+        if !v.is_null() {
+            test_kptr(v);
+        }
+        0
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro test_in_map($($map_in_map:ident),+) {
+        $(
+            let map = lookup($map_in_map);
+            if map.is_null() {
+                return 0;
+            }
+            let v = lookup(map);
+            if v.is_null() {
+                return 0;
+            }
+            test_kptr(v);
+        )+
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn test_map_in_map_kptr(
+        array_of_array_maps: *const u8,
+        array_of_hash_maps: *const u8,
+        array_of_hash_malloc_maps: *const u8,
+        array_of_lru_hash_maps: *const u8,
+        array_of_pcpu_array_maps: *const u8,
+        array_of_pcpu_hash_maps: *const u8,
+        hash_of_array_maps: *const u8,
+        hash_of_hash_maps: *const u8,
+        hash_of_hash_malloc_maps: *const u8,
+        hash_of_lru_hash_maps: *const u8,
+        hash_of_pcpu_array_maps: *const u8,
+        hash_of_pcpu_hash_maps: *const u8,
+    ) -> u64 {
+        test_in_map!(
+            array_of_array_maps,
+            array_of_hash_maps,
+            array_of_hash_malloc_maps,
+            array_of_lru_hash_maps,
+            array_of_pcpu_array_maps,
+            array_of_pcpu_hash_maps,
+            hash_of_array_maps,
+            hash_of_hash_maps,
+            hash_of_hash_malloc_maps,
+            hash_of_lru_hash_maps,
+            hash_of_pcpu_array_maps,
+            hash_of_pcpu_hash_maps
+        );
+        0
+    }
+
+    #[inline(always)]
+    fn test_map_kptr_ref_pre(v: *mut u8, r#ref: &mut i32) -> i32 {
+        let mut arg: u64 = 0;
+        let ret;
+        let mut p = bpf_kfunc_call_test_acquire(&raw mut arg);
+        if p.is_null() {
+            return 1;
+        }
+        *r#ref += 1;
+        let p_st = probe_ptr(p, 16);
+        'end: {
+            if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
+                ret = 2;
+                break 'end;
+            }
+            p = bpf_kptr_xchg(v.wrapping_add(8), p);
+            if !p.is_null() {
+                ret = 3;
+                break 'end;
+            }
+            if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
+                return 4;
+            }
+            p = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
+            if p.is_null() {
+                return 5;
+            }
+            bpf_kfunc_call_test_release(p);
+            *r#ref -= 1;
+            if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
+                return 6;
+            }
+            p = bpf_kfunc_call_test_acquire(&raw mut arg);
+            if p.is_null() {
+                return 7;
+            }
+            *r#ref += 1;
+            p = bpf_kptr_xchg(v.wrapping_add(8), p);
+            if !p.is_null() {
+                ret = 8;
+                break 'end;
+            }
+            if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
+                return 9;
+            }
+            return 0;
+        }
+        *r#ref -= 1;
+        bpf_kfunc_call_test_release(p);
+        ret
+    }
+
+    #[inline(always)]
+    fn test_map_kptr_ref_post(v: *mut u8, r#ref: &i32) -> i32 {
+        let p_st = load_kptr(v, 8);
+        if p_st.is_null() || low32(probe32(p_st, 24)).cast_signed() != *r#ref {
+            return 1;
+        }
+        let p = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
+        if p.is_null() {
+            return 2;
+        }
+        if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
+            bpf_kfunc_call_test_release(p);
+            return 3;
+        }
+        let p = bpf_kptr_xchg(v.wrapping_add(8), p);
+        if !p.is_null() {
+            bpf_kfunc_call_test_release(p);
+            return 4;
+        }
+        if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
+            return 5;
+        }
+        0
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro test_ref($lookup:ident: $($map:ident),+ => $body:ident($ref:expr)) {
+        $(
+            let v = $lookup($map);
+            if v.is_null() {
+                return u64::MAX;
+            }
+            let ret = $body(v, $ref);
+            if ret != 0 {
+                return i64::from(ret).cast_unsigned();
+            }
+        )+
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn test_map_kptr_ref1(
+        array_map: *const u8,
+        hash_map: *const u8,
+        hash_malloc_map: *const u8,
+        lru_hash_map: *const u8,
+        pcpu_array_map: *const u8,
+        pcpu_hash_map: *const u8,
+        pcpu_hash_malloc_map: *const u8,
+        lru_pcpu_hash_map: *const u8,
+        r#ref: &mut i32,
+    ) -> u64 {
+        let val = [0_u8; 16];
+        let key: i32 = 0;
+        bpf_map_update_elem(hash_map, (&raw const key).cast(), val.as_ptr(), 0);
+        bpf_map_update_elem(
+            hash_malloc_map,
+            (&raw const key).cast(),
+            val.as_ptr(),
+            0,
+        );
+        bpf_map_update_elem(
+            lru_hash_map,
+            (&raw const key).cast(),
+            val.as_ptr(),
+            0,
+        );
+        bpf_map_update_elem(
+            pcpu_hash_map,
+            (&raw const key).cast(),
+            val.as_ptr(),
+            0,
+        );
+        bpf_map_update_elem(
+            pcpu_hash_malloc_map,
+            (&raw const key).cast(),
+            val.as_ptr(),
+            0,
+        );
+        bpf_map_update_elem(
+            lru_pcpu_hash_map,
+            (&raw const key).cast(),
+            val.as_ptr(),
+            0,
+        );
+        test_ref!(lookup: array_map, hash_map, hash_malloc_map, lru_hash_map => test_map_kptr_ref_pre(r#ref));
+        test_ref!(
+            lookup_percpu: pcpu_array_map, pcpu_hash_map, pcpu_hash_malloc_map, lru_pcpu_hash_map
+            => test_map_kptr_ref_pre(r#ref)
+        );
+        0
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn test_map_kptr_ref2(
+        array_map: *const u8,
+        hash_map: *const u8,
+        hash_malloc_map: *const u8,
+        lru_hash_map: *const u8,
+        pcpu_array_map: *const u8,
+        pcpu_hash_map: *const u8,
+        pcpu_hash_malloc_map: *const u8,
+        lru_pcpu_hash_map: *const u8,
+        r#ref: &i32,
+    ) -> u64 {
+        test_ref!(lookup: array_map, hash_map, hash_malloc_map, lru_hash_map => test_map_kptr_ref_post(r#ref));
+        test_ref!(
+            lookup_percpu: pcpu_array_map, pcpu_hash_map, pcpu_hash_malloc_map, lru_pcpu_hash_map
+            => test_map_kptr_ref_post(r#ref)
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test_map_kptr_ref3(r#ref: &mut i32) -> u64 {
+        let mut sp: u64 = 0;
+        let p = bpf_kfunc_call_test_acquire(&raw mut sp);
+        if p.is_null() {
+            return 1;
+        }
+        *r#ref += 1;
+        if low32(load32(p, 24)).cast_signed() != *r#ref {
+            bpf_kfunc_call_test_release(p);
+            return 2;
+        }
+        bpf_kfunc_call_test_release(p);
+        *r#ref -= 1;
+        0
+    }
+
+    #[inline(always)]
+    fn read_ref_count(num_of_refs: &mut i32) -> i32 {
+        let mut arg: u64 = 0;
+        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
+        if p.is_null() {
+            return 1;
+        }
+        *num_of_refs = low32(load32(p, 24)).cast_signed();
+        bpf_kfunc_call_test_release(p);
+        0
+    }
+
+    #[inline(never)]
+    fn count_ref(num_of_refs: &mut i32) -> u64 {
+        i64::from(read_ref_count(num_of_refs)).cast_unsigned()
+    }
+
+    #[inline(always)]
+    fn stash_ref_ptr(v: *mut u8) -> i32 {
+        let mut arg: u64 = 0;
+        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
+        if p.is_null() {
+            return 1;
+        }
+        let old = bpf_kptr_xchg(v.wrapping_add(8), p);
+        if !old.is_null() {
+            bpf_kfunc_call_test_release(old);
+            let old = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
+            if !old.is_null() {
+                bpf_kfunc_call_test_release(old);
+            }
+            return 2;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn check_refs(expected: i32, num_of_refs: &mut i32) -> i32 {
+        let ret = read_ref_count(num_of_refs);
+        if ret != 0 {
+            return ret;
+        }
+        if *num_of_refs == expected { 0 } else { 3 }
+    }
+
+    #[inline(never)]
+    fn test_array_map_update_kptr(
+        array_map: *const u8,
+        num_of_refs: &mut i32,
+    ) -> u64 {
+        let init = [0_u8; 16];
+        let key: i32 = 0;
+        let v = lookup(array_map);
+        if v.is_null() {
+            return 1;
+        }
+        let ret = stash_ref_ptr(v);
+        if ret != 0 {
+            return i64::from(ret).cast_unsigned();
+        }
+        let ret = check_refs(3, num_of_refs);
+        if ret != 0 {
+            return i64::from(ret).cast_unsigned();
+        }
+        if bpf_map_update_elem(
+            array_map,
+            (&raw const key).cast(),
+            init.as_ptr(),
+            2,
+        ) != 0
+        {
+            return 4;
+        }
+        i64::from(check_refs(3, num_of_refs)).cast_unsigned()
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro hash_update_kptr($($name:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name(map: *const u8, num_of_refs: &mut i32) -> u64 {
+                let init = [0_u8; 16];
+                let key: i32 = 0;
+                if bpf_map_update_elem(map, (&raw const key).cast(), init.as_ptr(), 1) != 0 {
+                    return 1;
+                }
+                let v = lookup(map);
+                if v.is_null() {
+                    return 2;
+                }
+                let ret = stash_ref_ptr(v);
+                if ret != 0 {
+                    return i64::from(ret).cast_unsigned();
+                }
+                let ret = check_refs(3, num_of_refs);
+                if ret != 0 {
+                    return i64::from(ret).cast_unsigned();
+                }
+                if bpf_map_update_elem(map, (&raw const key).cast(), init.as_ptr(), 2) != 0 {
+                    return 4;
+                }
+                i64::from(check_refs(3, num_of_refs)).cast_unsigned()
+            }
+        )+
+    }
+
+    hash_update_kptr! {
+        test_hash_map_update_kptr;
+        test_hash_malloc_map_update_kptr;
+    }
+
+    #[inline(never)]
+    fn test_ls_map_kptr_ref1(task_ls_map: *const u8, r#ref: &mut i32) -> u64 {
+        let current = bpf_get_current_task_btf();
+        let v = bpf_task_storage_get(task_ls_map, current, ptr::null_mut(), 0);
+        if !v.is_null() {
+            return 150;
+        }
+        let v = bpf_task_storage_get(task_ls_map, current, ptr::null_mut(), 1);
+        if v.is_null() {
+            return 200;
+        }
+        i64::from(test_map_kptr_ref_pre(v, r#ref)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test_ls_map_kptr_ref2(task_ls_map: *const u8, r#ref: &i32) -> u64 {
+        let current = bpf_get_current_task_btf();
+        let v = bpf_task_storage_get(task_ls_map, current, ptr::null_mut(), 0);
+        if v.is_null() {
+            return 200;
+        }
+        i64::from(test_map_kptr_ref_post(v, r#ref)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test_ls_map_kptr_ref_del(task_ls_map: *const u8) -> u64 {
+        let current = bpf_get_current_task_btf();
+        let v = bpf_task_storage_get(task_ls_map, current, ptr::null_mut(), 0);
+        if v.is_null() {
+            return 200;
+        }
+        if load_kptr(v, 8).is_null() {
+            return 300;
+        }
+        bpf_task_storage_delete(task_ls_map, current).cast_unsigned()
+    }
+
+    holds!(
+        test_map_kptr,
+        test_cgrp_map_kptr,
+        test_task_map_kptr,
+        test_inode_map_kptr,
+        test_sk_map_kptr,
+        test_map_in_map_kptr,
+        test_map_kptr_ref1,
+        test_map_kptr_ref2,
+        test_map_kptr_ref3,
+        count_ref,
+        test_array_map_update_kptr,
+        test_hash_map_update_kptr,
+        test_hash_malloc_map_update_kptr,
+        test_ls_map_kptr_ref1,
+        test_ls_map_kptr_ref2,
+        test_ls_map_kptr_ref_del,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/local_kptr_stash.c:78` to `:283`, the `tc` programs
+/// `local_kptr_stash__open_and_load` loads together over `some_nodes` (two
+/// 40-byte `struct map_value`: `not_kptr` 0, the `__kptr` fields `val` 8,
+/// `node` 16, `plain` 24 and `local_root` 32) and `refcounted_node_stash`
+/// (ten 16-byte `struct stash`: `l` 0, the `__kptr` `stashed` 8), with the
+/// allocated types `struct node_data` (`key` 0, `data` 8, the `__kptr`
+/// `stashed_in_local_kptr` 16, `node` 24), `struct plain_local` (`key` 0,
+/// `data` 8), `struct local_with_root` (`key` 0, `l` 8, `r` 16) and `struct
+/// refcounted_node` (`data` 0, `rb_node` 8, `refcount` 40), each
+/// `bpf_core_type_id_local` the loader writes an argument `<type>_id`: the
+/// static `create_and_stash(idx, val)` stashes a `plain_local` into a new
+/// `node_data` of key `val` and the node into `some_nodes[idx]`;
+/// `stash_rb_nodes` runs it for 0 and 1; `stash_plain` stashes a
+/// `plain_local` of key 41; `stash_local_with_root` adds a new `node_data`
+/// into the tree of a new `local_with_root` under its lock (`less` compares
+/// the keys of `container_of` the nodes) and stashes the root;
+/// `unstash_rb_node` takes the node of `some_nodes[1]` and its inner
+/// `plain_local` and returns the key; `stash_test_ref_kfunc` releases the
+/// object it takes out of `val`; `refcount_acquire_without_unstash` takes
+/// one more reference to the stashed `refcounted_node` and returns its
+/// `data`; and `stash_refcounted_node` stashes a new `refcounted_node` of
+/// `data` 42. `prog_tests/local_kptr_stash.c` states `ASSERT_OK_PTR(skel,
+/// "local_kptr_stash__open_and_load")`: the kernel loads the seven programs.
+const _: () = {
+    extern "C" fn less(a: *mut u8, b: *const u8) -> bool {
+        let node_a = a.wrapping_sub(24);
+        let node_b = b.wrapping_sub(24);
+        load64(node_a, 0).cast_signed() < load64(node_b, 0).cast_signed()
+    }
+
+    #[inline(never)]
+    fn create_and_stash(
+        some_nodes: *const u8,
+        idx: i32,
+        val: i32,
+        plain_local_id: u64,
+        node_data_id: u64,
+    ) -> i32 {
+        let mapval = bpf_map_lookup_elem(some_nodes, (&raw const idx).cast());
+        if mapval.is_null() {
+            return 1;
+        }
+        let inner_local_kptr = bpf_obj_new(plain_local_id);
+        if inner_local_kptr.is_null() {
+            return 2;
+        }
+        let res = bpf_obj_new(node_data_id);
+        if res.is_null() {
+            bpf_obj_drop(inner_local_kptr);
+            return 3;
+        }
+        store64(res, 0, i64::from(val).cast_unsigned());
+        let inner_local_kptr =
+            bpf_kptr_xchg(res.wrapping_add(16), inner_local_kptr);
+        if !inner_local_kptr.is_null() {
+            bpf_obj_drop(inner_local_kptr);
+            bpf_obj_drop(res);
+            return 4;
+        }
+        let res = bpf_kptr_xchg(mapval.wrapping_add(16), res);
+        if !res.is_null() {
+            bpf_obj_drop(res);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn stash_rb_nodes(
+        some_nodes: *const u8,
+        plain_local_id: u64,
+        node_data_id: u64,
+    ) -> u64 {
+        let ret =
+            create_and_stash(some_nodes, 0, 41, plain_local_id, node_data_id);
+        if ret != 0 {
+            return i64::from(ret).cast_unsigned();
+        }
+        i64::from(create_and_stash(
+            some_nodes,
+            1,
+            42,
+            plain_local_id,
+            node_data_id,
+        ))
+        .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn stash_plain(mapval: Option<&mut [u8; 40]>, plain_local_id: u64) -> u64 {
+        let _idx: i32 = 0;
+        let Some(mapval) = mapval else {
+            return 1;
+        };
+        let res = bpf_obj_new(plain_local_id);
+        if res.is_null() {
+            return 1;
+        }
+        store64(res, 0, 41);
+        let res = bpf_kptr_xchg(mapval.as_mut_ptr().wrapping_add(24), res);
+        if !res.is_null() {
+            bpf_obj_drop(res);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn stash_local_with_root(
+        mapval: Option<&mut [u8; 40]>,
+        local_with_root_id: u64,
+        node_data_id: u64,
+    ) -> u64 {
+        let _idx: i32 = 0;
+        let Some(mapval) = mapval else {
+            return 1;
+        };
+        let res = bpf_obj_new(local_with_root_id);
+        if res.is_null() {
+            return 2;
+        }
+        store64(res, 0, 41);
+        let n = bpf_obj_new(node_data_id);
+        if n.is_null() {
+            bpf_obj_drop(res);
+            return 3;
+        }
+        bpf_spin_lock(res.wrapping_add(8));
+        bpf_rbtree_add(res.wrapping_add(16), n.wrapping_add(24), less);
+        bpf_spin_unlock(res.wrapping_add(8));
+        let res = bpf_kptr_xchg(mapval.as_mut_ptr().wrapping_add(32), res);
+        if !res.is_null() {
+            bpf_obj_drop(res);
+            return 4;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn unstash_rb_node(mapval: Option<&mut [u8; 40]>) -> u64 {
+        let mut inner_local_kptr: *mut u8 = ptr::null_mut();
+        let _key: i32 = 1;
+        let Some(mapval) = mapval else {
+            return 1;
+        };
+        let res = bpf_kptr_xchg(
+            mapval.as_mut_ptr().wrapping_add(16),
+            ptr::null_mut(),
+        );
+        if !res.is_null() {
+            inner_local_kptr =
+                bpf_kptr_xchg(res.wrapping_add(16), inner_local_kptr);
+            if inner_local_kptr.is_null() {
+                bpf_obj_drop(res);
+                return 1;
+            }
+            bpf_obj_drop(inner_local_kptr);
+            let retval = load64(res, 0);
+            bpf_obj_drop(res);
+            return retval;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn stash_test_ref_kfunc(mapval: Option<&mut [u8; 40]>) -> u64 {
+        let _key: i32 = 0;
+        let Some(mapval) = mapval else {
+            return 1;
+        };
+        let res =
+            bpf_kptr_xchg(mapval.as_mut_ptr().wrapping_add(8), ptr::null_mut());
+        if !res.is_null() {
+            bpf_kfunc_call_test_release(res);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn refcount_acquire_without_unstash(s: Option<&mut [u8; 16]>) -> u64 {
+        let Some(s) = s else {
+            return 1;
+        };
+        if load_kptr(s.as_ptr(), 8).is_null() {
+            return 2;
+        }
+        let p = bpf_refcount_acquire(load_kptr(s.as_ptr(), 8));
+        if p.is_null() {
+            return 3;
+        }
+        let ret: i32 = if load_kptr(s.as_ptr(), 8).is_null() {
+            -1
+        } else {
+            low32(load64(load_kptr(s.as_ptr(), 8), 0)).cast_signed()
+        };
+        bpf_obj_drop(p);
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn stash_refcounted_node(
+        s: Option<&mut [u8; 16]>,
+        refcounted_node_id: u64,
+    ) -> u64 {
+        let _key: i32 = 0;
+        let Some(s) = s else {
+            return 1;
+        };
+        let p = bpf_obj_new(refcounted_node_id);
+        if p.is_null() {
+            return 2;
+        }
+        store64(p, 0, 42);
+        let p = bpf_kptr_xchg(s.as_mut_ptr().wrapping_add(8), p);
+        if !p.is_null() {
+            bpf_obj_drop(p);
+            return 3;
+        }
+        0
+    }
+
+    holds!(
+        stash_rb_nodes,
+        stash_plain,
+        stash_local_with_root,
+        unstash_rb_node,
+        stash_test_ref_kfunc,
+        refcount_acquire_without_unstash,
+        stash_refcounted_node,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/kptr_xchg_inline.c:18` to `:38`, `kptr_xchg_inline`: a `tc`
+/// program that exchanges null into the `.bss.kptr` global `ptr` (a
+/// `__kptr` to the 32-byte `struct bin_data`) and drops the object it takes
+/// out through `bpf_obj_drop_impl(r0, 0)`, returning 0.
+/// `prog_tests/kptr_xchg_inline.c` states `ASSERT_OK_PTR(skel, "open_load")`
+/// on `kptr_xchg_inline__open_and_load()`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn kptr_xchg_inline(ptr: &mut [u8; 8]) -> u64 {
+        let r0 = bpf_kptr_xchg(ptr.as_mut_ptr(), core::ptr::null_mut());
+        if !r0.is_null() {
+            bpf_obj_drop_impl(r0, core::ptr::null_mut());
+        }
+        0
+    }
+
+    holds!(kptr_xchg_inline => [LinuxSafe, XDP]);
+};
+
+/// `bpf_for(i, start, end) body`: a `bpf_iter_num` iterator over `start` to
+/// `end`, each step answering the next number, checked against the range.
+#[rustc_macro_transparency = "semiopaque"]
+macro bpf_for($i:ident in $start:expr, $end:expr => $body:block) {{
+    let mut it = core::mem::MaybeUninit::<u64>::uninit();
+    let it = it.as_mut_ptr().cast::<u8>();
+    bpf_iter_num_new(it, $start, $end);
+    loop {
+        let t = bpf_iter_num_next(it);
+        if t.is_null() {
+            break;
+        }
+        let $i = low32(load32(t, 0)).cast_signed();
+        if !($start..$end).contains(&$i) {
+            break;
+        }
+        $body
+    }
+    bpf_iter_num_destroy(it);
+}}
+
+/// `progs/map_kptr_race.c:41` to `:195`, the programs over the `__kptr`
+/// `ref_ptr` (0) of the 8-byte `struct map_value` of `race_hash_map`,
+/// `race_percpu_hash_map` and `race_sk_ls_map`: `test_htab_leak` and
+/// `test_sk_ls_leak` (a `tc` and a `tp_btf/inet_sock_set_state` program)
+/// stash an acquired object into the value, delete the element and stash
+/// another into the value they still hold; `test_percpu_htab_leak` gathers
+/// the per-CPU values of the key 0 for `i` below the `.rodata` `nr_cpus`
+/// into the 16 slots of a frame array, deletes the element and fills each
+/// through the static `fill_percpu_kptr`; `map_put`, `htab_map_free` and
+/// `sk_map_free` (`fentry/bpf_map_put` and two `fexit` programs) record the
+/// map of `target_map_id` (`id` 92 of `struct bpf_map`) and its free; and
+/// `count_ref` reads `cnt` (24) of an acquired object into `num_of_refs`.
+/// `prog_tests/map_kptr_race.c` states `ASSERT_OK_PTR(skel, "open_and_load")`
+/// on `map_kptr_race__open_and_load()` (`nr_cpus` 0) and `ASSERT_OK(ret,
+/// "load")` on the load that freezes `nr_cpus` at
+/// `libbpf_num_possible_cpus()` capped at 16, which the body takes as
+/// `nr_cpus.clamp(0, 16)`: the kernel loads the seven programs.
+const _: () = {
+    #[inline(always)]
+    fn stash_acquired(v: *mut u8) -> bool {
+        let mut arg: u64 = 0;
+        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
+        if p.is_null() {
+            return false;
+        }
+        let old = bpf_kptr_xchg(v, p);
+        if !old.is_null() {
+            bpf_kfunc_call_test_release(old);
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn test_htab_leak(
+        race_hash_map: *const u8,
+        v: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        let val = [0_u8; 8];
+        let key: i32 = 0;
+        if bpf_map_update_elem(
+            race_hash_map,
+            (&raw const key).cast(),
+            val.as_ptr(),
+            0,
+        ) != 0
+        {
+            return 1;
+        }
+        let Some(v) = v else {
+            return 2;
+        };
+        if !stash_acquired(v.as_mut_ptr()) {
+            return 3;
+        }
+        bpf_map_delete_elem(race_hash_map, (&raw const key).cast());
+        if !stash_acquired(v.as_mut_ptr()) {
+            return 4;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn fill_percpu_kptr(v: *mut u8) -> i32 {
+        if !stash_acquired(v) {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_percpu_htab_leak(
+        race_percpu_hash_map: *const u8,
+        nr_cpus: i32,
+    ) -> u64 {
+        let nr_cpus = nr_cpus.clamp(0, 16);
+        let mut arr: [*mut u8; 16] = [ptr::null_mut(); 16];
+        let val = [0_u8; 8];
+        let key: i32 = 0;
+        if bpf_map_update_elem(
+            race_percpu_hash_map,
+            (&raw const key).cast(),
+            val.as_ptr(),
+            0,
+        ) != 0
+        {
+            return 1;
+        }
+        let mut i: i32 = 0;
+        while i < nr_cpus {
+            let v = bpf_map_lookup_percpu_elem(
+                race_percpu_hash_map,
+                (&raw const key).cast(),
+                i.cast_unsigned(),
+            );
+            if v.is_null() {
+                return 2;
+            }
+            arr[offset(i64::from(i).cast_unsigned())] = v;
+            i += 1;
+        }
+        bpf_map_delete_elem(race_percpu_hash_map, (&raw const key).cast());
+        let mut i: i32 = 0;
+        while i < nr_cpus {
+            let v = arr[offset(i64::from(i).cast_unsigned())];
+            if fill_percpu_kptr(v) != 0 {
+                return 3;
+            }
+            i += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_sk_ls_leak(
+        context: &[u8; 24],
+        race_sk_ls_map: *const u8,
+        sk_ls_leak_done: &mut i32,
+    ) -> u64 {
+        let sk: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let newstate = low32(load64(context.as_ptr(), 16)).cast_signed();
+        if newstate != 2 {
+            return 0;
+        }
+        if *sk_ls_leak_done != 0 {
+            return 0;
+        }
+        let v = bpf_sk_storage_get(race_sk_ls_map, sk, ptr::null_mut(), 1);
+        if v.is_null() {
+            return 0;
+        }
+        if !stash_acquired(v) {
+            return 0;
+        }
+        bpf_sk_storage_delete(race_sk_ls_map, sk);
+        if !stash_acquired(v) {
+            return 0;
+        }
+        *sk_ls_leak_done = 1;
+        0
+    }
+
+    #[inline(never)]
+    fn map_put(
+        map: *const u8,
+        target_map_id: &i32,
+        target_map_ptr: &mut i64,
+    ) -> u64 {
+        if *target_map_id != 0
+            && low32(probe32(map, 92)) == target_map_id.cast_unsigned()
+        {
+            *target_map_ptr = address(map).cast_signed();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn htab_map_free(
+        map: *const u8,
+        target_map_ptr: &i64,
+        map_freed: &mut i32,
+    ) -> u64 {
+        if *target_map_ptr != 0 && address(map).cast_signed() == *target_map_ptr
+        {
+            *map_freed = 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn sk_map_free(
+        map: *const u8,
+        target_map_ptr: &i64,
+        map_freed: &mut i32,
+    ) -> u64 {
+        if *target_map_ptr != 0 && address(map).cast_signed() == *target_map_ptr
+        {
+            *map_freed = 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn count_ref(num_of_refs: &mut i32) -> u64 {
+        let mut arg: u64 = 0;
+        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
+        if p.is_null() {
+            return 1;
+        }
+        *num_of_refs = low32(load32(p, 24)).cast_signed();
+        bpf_kfunc_call_test_release(p);
+        0
+    }
+
+    holds!(
+        test_htab_leak,
+        test_percpu_htab_leak,
+        test_sk_ls_leak,
+        map_put,
+        htab_map_free,
+        sk_map_free,
+        count_ref,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/percpu_alloc_array.c:24` to `:220` over `array` (one 16-byte
+/// `struct elem`: `sum` 0, the `__percpu_kptr` `pc` 8 to the 24-byte `struct
+/// val_t`: `b` 0, `c` 8, `d` 16) and the `.rodata` `nr_cpus`:
+/// `test_array_map_1` stashes a new per-CPU object into `pc`;
+/// `test_array_map_2` stores `c = 1` and `d = 2` into the CPU 0 copy of
+/// `pc` that `bpf_per_cpu_ptr` answers; `test_array_map_3` sums `c` of every
+/// copy and keeps `d` of CPU 0 for the task of `my_pid`; `test_array_map_4`
+/// drops the object it exchanges out of `pc`; `test_array_map_10`, an
+/// `fentry.s` program, does all of it inside an RCU read region; and
+/// `cgroup_egress`, a `cgroup_skb/egress` program, stores 1 into the
+/// `bpf_get_local_storage` of `percpu_cgroup_storage` and returns 1.
+/// `prog_tests/percpu_alloc.c` states `ASSERT_OK(err,
+/// "percpu_alloc_array__load")` on the load of `test_array_map_1` to
+/// `test_array_map_4` and on the load of `test_array_map_10` (each beside
+/// `cgroup_egress`, with `nr_cpus` at `libbpf_num_possible_cpus()`, an
+/// argument of the body), and `ASSERT_OK_PTR(skel,
+/// "percpu_alloc_array__open_and_load")`: the kernel loads the six
+/// programs. `test_percpu_array` (`?fentry`) stays outside every load of the
+/// selftests.
+const _: () = {
+    #[inline(never)]
+    fn test_array_map_1(e: Option<&mut [u8; 16]>, val_t_id: u64) -> u64 {
+        let _index: i32 = 0;
+        let Some(e) = e else {
+            return 0;
+        };
+        let p = bpf_percpu_obj_new(val_t_id);
+        if p.is_null() {
+            return 0;
+        }
+        let p = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), p);
+        if !p.is_null() {
+            bpf_percpu_obj_drop(p);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_array_map_2(e: Option<&mut [u8; 16]>) -> u64 {
+        let _index: i32 = 0;
+        let Some(e) = e else {
+            return 0;
+        };
+        let p = load_kptr(e.as_ptr(), 8);
+        if p.is_null() {
+            return 0;
+        }
+        let v = bpf_per_cpu_ptr(p, 0);
+        if v.is_null() {
+            return 0;
+        }
+        store64(v, 8, 1);
+        store64(v, 16, 2);
+        0
+    }
+
+    #[inline(always)]
+    fn summarize(
+        p: *const u8,
+        nr_cpus: i32,
+        cpu0_field_d: &mut i32,
+        sum_field_c: &mut i32,
+    ) {
+        bpf_for!(i in 0, nr_cpus => {
+            let v = bpf_per_cpu_ptr(p, i.cast_unsigned());
+            if !v.is_null() {
+                if i == 0 {
+                    *cpu0_field_d = low32(load64(v, 16)).cast_signed();
+                }
+                *sum_field_c = sum_field_c.wrapping_add(low32(load64(v, 8)).cast_signed());
+            }
+        });
+    }
+
+    #[inline(never)]
+    fn test_array_map_3(
+        pid_tgid: u64,
+        my_pid: &i32,
+        e: Option<&mut [u8; 16]>,
+        nr_cpus: i32,
+        cpu0_field_d: &mut i32,
+        sum_field_c: &mut i32,
+    ) -> u64 {
+        let _index: i32 = 0;
+        if pid_tgid >> 32 != i64::from(*my_pid).cast_unsigned() {
+            return 0;
+        }
+        let Some(e) = e else {
+            return 0;
+        };
+        let p = load_kptr(e.as_ptr(), 8);
+        if p.is_null() {
+            return 0;
+        }
+        summarize(p, nr_cpus, cpu0_field_d, sum_field_c);
+        0
+    }
+
+    #[inline(never)]
+    fn test_array_map_4(e: Option<&mut [u8; 16]>) -> u64 {
+        let _index: i32 = 0;
+        let Some(e) = e else {
+            return 0;
+        };
+        let p = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), ptr::null_mut());
+        if !p.is_null() {
+            bpf_percpu_obj_drop(p);
+        }
+        0
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn test_array_map_10(
+        pid_tgid: u64,
+        my_pid: &i32,
+        e: Option<&mut [u8; 16]>,
+        val_t_id: u64,
+        nr_cpus: i32,
+        cpu0_field_d: &mut i32,
+        sum_field_c: &mut i32,
+    ) -> u64 {
+        let _index: i32 = 0;
+        if pid_tgid >> 32 != i64::from(*my_pid).cast_unsigned() {
+            return 0;
+        }
+        let Some(e) = e else {
+            return 0;
+        };
+        bpf_rcu_read_lock();
+        'out: {
+            let mut p = load_kptr(e.as_ptr(), 8);
+            if p.is_null() {
+                p = bpf_percpu_obj_new(val_t_id);
+                if p.is_null() {
+                    break 'out;
+                }
+                let p1 = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), p);
+                if !p1.is_null() {
+                    bpf_percpu_obj_drop(p1);
+                }
+            }
+            let v = bpf_this_cpu_ptr(p);
+            store64(v, 8, 3);
+            let v = bpf_this_cpu_ptr(p);
+            store64(v, 8, 0);
+            let v = bpf_per_cpu_ptr(p, 0);
+            if v.is_null() {
+                break 'out;
+            }
+            store64(v, 8, 1);
+            store64(v, 16, 2);
+            let p1 =
+                bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), ptr::null_mut());
+            if p1.is_null() {
+                break 'out;
+            }
+            summarize(p, nr_cpus, cpu0_field_d, sum_field_c);
+            bpf_percpu_obj_drop(p1);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn cgroup_egress(percpu_cgroup_storage: *const u8) -> u64 {
+        let val = bpf_get_local_storage(percpu_cgroup_storage, 0);
+        store32(val, 0, 1);
+        bounded(1, 0, 1)
+    }
+
+    holds!(
+        test_array_map_1,
+        test_array_map_2,
+        test_array_map_3,
+        test_array_map_4,
+        test_array_map_10,
+        cgroup_egress,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/percpu_alloc_cgrp_local_storage.c:21` to `:107`, the `fentry`
+/// programs over the cgroup storage `cgrp` (16-byte `struct elem`, `pc` 8)
+/// of `task->cgroups->dfl_cgrp` (`cgroups` 3984 of `struct task_struct`, a
+/// raw pointer argument, `dfl_cgrp` 136 of `struct css_set`):
+/// `test_cgrp_local_storage_1` stashes a new per-CPU `struct val_t` into
+/// `pc` of the storage it creates, `test_cgrp_local_storage_2` stores `c =
+/// 1` and `d = 2` into the CPU 0 copy, and `test_cgrp_local_storage_3` sums
+/// `c` of every copy below the `.rodata` `nr_cpus` and keeps `d` of CPU 0
+/// for the task of `my_pid`. `prog_tests/percpu_alloc.c` states
+/// `ASSERT_OK(err, "percpu_alloc_cgrp_local_storage__load")`: the kernel
+/// loads the three programs.
+const _: () = {
+    #[inline(always)]
+    fn probe_ptr(pointer: *const u8, off: isize) -> *mut u8 {
+        ptr::with_exposed_provenance_mut(offset(probe64(pointer, off)))
+    }
+
+    #[inline(never)]
+    fn test_cgrp_local_storage_1(
+        cgrp: *const u8,
+        cgroups: *const u8,
+        val_t_id: u64,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        let e = bpf_cgrp_storage_get(
+            cgrp,
+            probe_ptr(cgroups, 136),
+            ptr::null_mut(),
+            1,
+        );
+        if e.is_null() {
+            return 0;
+        }
+        let p = bpf_percpu_obj_new(val_t_id);
+        if p.is_null() {
+            return 0;
+        }
+        let p = bpf_kptr_xchg(e.wrapping_add(8), p);
+        if !p.is_null() {
+            bpf_percpu_obj_drop(p);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_cgrp_local_storage_2(cgrp: *const u8, cgroups: *const u8) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        let e = bpf_cgrp_storage_get(
+            cgrp,
+            probe_ptr(cgroups, 136),
+            ptr::null_mut(),
+            0,
+        );
+        if e.is_null() {
+            return 0;
+        }
+        let p = load_kptr(e, 8);
+        if p.is_null() {
+            return 0;
+        }
+        let v = bpf_per_cpu_ptr(p, 0);
+        if v.is_null() {
+            return 0;
+        }
+        store64(v, 8, 1);
+        store64(v, 16, 2);
+        0
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn test_cgrp_local_storage_3(
+        pid_tgid: u64,
+        my_pid: &i32,
+        cgrp: *const u8,
+        cgroups: *const u8,
+        nr_cpus: i32,
+        cpu0_field_d: &mut i32,
+        sum_field_c: &mut i32,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*my_pid).cast_unsigned() {
+            return 0;
+        }
+        let _task = bpf_get_current_task_btf();
+        let e = bpf_cgrp_storage_get(
+            cgrp,
+            probe_ptr(cgroups, 136),
+            ptr::null_mut(),
+            0,
+        );
+        if e.is_null() {
+            return 0;
+        }
+        let p = load_kptr(e, 8);
+        if p.is_null() {
+            return 0;
+        }
+        bpf_for!(i in 0, nr_cpus => {
+            let v = bpf_per_cpu_ptr(p, i.cast_unsigned());
+            if !v.is_null() {
+                if i == 0 {
+                    *cpu0_field_d = low32(load64(v, 16)).cast_signed();
+                }
+                *sum_field_c = sum_field_c.wrapping_add(low32(load64(v, 8)).cast_signed());
+            }
+        });
+        0
+    }
+
+    holds!(
+        test_cgrp_local_storage_1,
+        test_cgrp_local_storage_2,
+        test_cgrp_local_storage_3,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/task_ls_uptr.c:22` to `:61`, `on_enter`: a `tp_btf/sys_enter`
+/// program that, for the task of the `.bss` `target_pid`, looks up the task
+/// storage `datamap` (24-byte `struct value_type`: the `__uptr` `udata` 0,
+/// the `__kptr` `cgrp` 8, `nested.udata` 16) of
+/// `bpf_task_from_pid(parent_pid)`, returns `cgrp->level` (216 of `struct
+/// cgroup`) of the cgroup it exchanges out of `cgrp`, and otherwise stores
+/// `MAGIC_VALUE + a + b` (`0xabcd1234`; `a` 0, `b` 4, `result` 8,
+/// `nested_result` 12 of `struct user_data`) into `result` of `udata` where it
+/// stands 0, and `result` into `nested_result` of `nested.udata`.
+/// `prog_tests/task_local_storage.c` states `ASSERT_OK_PTR(skel,
+/// "skel_open_and_load")` on `task_ls_uptr__open_and_load()`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    fn on_enter(datamap: *const u8, target_pid: &i32, parent_pid: &i32) -> u64 {
+        let task = bpf_get_current_task_btf();
+        if task.pid != *target_pid {
+            return 0;
+        }
+        let data_task = bpf_task_from_pid(*parent_pid);
+        if data_task.is_null() {
+            return 0;
+        }
+        // SAFETY: `data_task` names the task `bpf_task_from_pid` answers,
+        // past its null check, a reference the program holds.
+        let ptr = bpf_task_storage_get(
+            datamap,
+            unsafe { &*data_task },
+            ptr::null_mut(),
+            0,
+        );
+        bpf_task_release(data_task);
+        if ptr.is_null() {
+            return 0;
+        }
+        let cgrp = bpf_kptr_xchg(ptr.wrapping_add(8), ptr::null_mut());
+        if !cgrp.is_null() {
+            let lvl = low32(load32(cgrp, 216)).cast_signed();
+            bpf_cgroup_release(cgrp);
+            return i64::from(lvl).cast_unsigned();
+        }
+        let udata = load_kptr(ptr, 0);
+        if udata.is_null() || load32(udata, 8) != 0 {
+            return 0;
+        }
+        let result = 0xabcd_1234_u32
+            .wrapping_add(low32(load32(udata, 0)))
+            .wrapping_add(low32(load32(udata, 4)));
+        store32(udata, 8, u64::from(result));
+        let udata = load_kptr(ptr, 16);
+        if !udata.is_null() && load32(udata, 12) == 0 {
+            store32(udata, 12, load32(udata, 8));
+        }
+        0
+    }
+
+    holds!(on_enter => [LinuxSafe, XDP]);
+};
+
+/// `progs/uptr_update_failure.c:16` to `:40`, `not_used`: a `syscall`
+/// program that, under the lock (8) of the task storage `datamap` (16-byte
+/// `struct value_lock_type`, the `__uptr` `udata` 0) of the current task,
+/// stores `MAGIC_VALUE + a + b` into `result` of a non-null `udata`.
+/// `prog_tests/task_local_storage.c` states `ASSERT_OK_PTR(skel,
+/// "skel_open_and_load")` on `uptr_update_failure__open_and_load()`: the
+/// kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn not_used(datamap: *const u8) -> u64 {
+        let task = bpf_get_current_task_btf();
+        let ptr = bpf_task_storage_get(datamap, task, ptr::null_mut(), 0);
+        if ptr.is_null() {
+            return 0;
+        }
+        bpf_spin_lock(ptr.wrapping_add(8));
+        let udata = load_kptr(ptr, 0);
+        if udata.is_null() {
+            bpf_spin_unlock(ptr.wrapping_add(8));
+            return 0;
+        }
+        let result = 0xabcd_1234_u32
+            .wrapping_add(low32(load32(udata, 0)))
+            .wrapping_add(low32(load32(udata, 4)));
+        store32(udata, 8, u64::from(result));
+        bpf_spin_unlock(ptr.wrapping_add(8));
+        0
+    }
+
+    holds!(not_used => [LinuxSafe, XDP]);
+};
+
+/// `progs/local_storage.c:58` to `:213`, the inode, socket and task storages
+/// of the 16-byte `struct local_storage` (`exec_inode` 0, `value` 8):
+/// `unlink_hook` (`lsm/inode_unlink`) returns 0 for a pid other than
+/// `monitored_pid`, sets `task_storage_result` to -1, takes the storage of
+/// `task_storage_map` for `bpf_get_current_task_btf()` (non-null for the
+/// kernel), compares its `exec_inode` with `victim->d_inode` (48 of `struct
+/// dentry`), takes the storage of `task_storage_map2` with
+/// `BPF_LOCAL_STORAGE_GET_F_CREATE` (1), returns 0 at null, at a nonzero
+/// `value` and where either `bpf_task_storage_delete` fails, and otherwise
+/// clears `task_storage_result` and returns `-EPERM` for an executable that
+/// unlinks itself and 0 otherwise; `inode_rename` (`lsm.s/inode_rename`)
+/// creates the inode storage of `new_dentry->d_inode` (null or an inode),
+/// takes that of `old_dentry->d_inode`, returns 0 at null, sets
+/// `inode_storage_result` to -1 where `value` differs from
+/// `DUMMY_STORAGE_VALUE` (`0xdeadbeef`) and to 0 where
+/// `bpf_inode_storage_delete` succeeds; `socket_bind` (`lsm.s/socket_bind`)
+/// returns 0 for another pid or a null `sock->sk` (24 of `struct socket`),
+/// takes the storage of `sk_storage_map`, sets `sk_storage_result` to -1,
+/// returns 0 where `value` differs from the dummy, creates the storage of
+/// `sk_storage_map2`, deletes both and clears the result; `socket_post_create`
+/// (`lsm.s/socket_post_create`) creates the storage of `sk_storage_map` and
+/// stores the dummy into `value`; `exec` (`lsm.s/bprm_committed_creds`, a
+/// `void` hook) creates the task storage, stores `bprm->file->f_inode` (64
+/// of `struct linux_binprm`, 32 of `struct file`) into `exec_inode`, creates
+/// the inode storage of that inode and stores the dummy into `value`. The
+/// fields stand at the offsets of the x86-64 kernel BTF, each load a probe
+/// load; the hooks return inside their `[-4095, 0]`.
+/// `prog_tests/test_local_storage.c` states `ASSERT_OK_PTR(skel,
+/// "skel_load")` on `local_storage__open_and_load`: the kernel loads the
+/// five programs.
+const _: () = {
+    #[repr(C)]
+    struct Maps {
+        inode_storage_map: *const u8,
+        sk_storage_map: *const u8,
+        sk_storage_map2: *const u8,
+        task_storage_map: *const u8,
+        task_storage_map2: *const u8,
+    }
+
+    #[repr(C)]
+    struct Bss {
+        monitored_pid: u32,
+        inode_storage_result: i32,
+        sk_storage_result: i32,
+        task_storage_result: i32,
+    }
+
+    /// A load of `size` bytes at `base + off` through a BTF pointer, the
+    /// probe load the kernel translates it to.
+    #[inline(always)]
+    fn btf_load(base: *const u8, off: usize, size: u32) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            size,
+            base.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(always)]
+    fn btf_pointer(value: u64) -> *const u8 {
+        ptr::with_exposed_provenance(offset(value))
+    }
+
+    #[inline(never)]
+    fn unlink_hook(
+        _dir: *const u8,
+        victim: *const u8,
+        maps: &Maps,
+        bss: &mut Bss,
+        pid_tgid: u64,
+    ) -> u64 {
+        let pid = low32(pid_tgid >> 32);
+        if pid != bss.monitored_pid {
+            return bounded(0, -4095, 0);
+        }
+        let task = bpf_get_current_task_btf();
+        bss.task_storage_result = -1;
+        let storage = bpf_task_storage_get(
+            maps.task_storage_map,
+            task,
+            ptr::null_mut(),
+            0,
+        );
+        if storage.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        let is_self_unlink = load64(storage, 0) == btf_load(victim, 48, 8);
+        let storage = bpf_task_storage_get(
+            maps.task_storage_map2,
+            task,
+            ptr::null_mut(),
+            1,
+        );
+        if storage.is_null() || load32(storage, 8) != 0 {
+            return bounded(0, -4095, 0);
+        }
+        if bpf_task_storage_delete(maps.task_storage_map2, task) != 0 {
+            return bounded(0, -4095, 0);
+        }
+        if bpf_task_storage_delete(maps.task_storage_map, task) != 0 {
+            return bounded(0, -4095, 0);
+        }
+        bss.task_storage_result = 0;
+        let ret: i64 = if is_self_unlink { -1 } else { 0 };
+        bounded(ret.cast_unsigned(), -4095, 0)
+    }
+
+    #[inline(never)]
+    fn inode_rename(
+        _old_dir: *const u8,
+        old_dentry: *const u8,
+        _new_dir: *const u8,
+        new_dentry: *const u8,
+        _flags: u32,
+        maps: &Maps,
+        bss: &mut Bss,
+    ) -> u64 {
+        bpf_inode_storage_get(
+            maps.inode_storage_map,
+            btf_pointer(btf_load(new_dentry, 48, 8)),
+            ptr::null_mut(),
+            1,
+        );
+        let storage = bpf_inode_storage_get(
+            maps.inode_storage_map,
+            btf_pointer(btf_load(old_dentry, 48, 8)),
+            ptr::null_mut(),
+            0,
+        );
+        if storage.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        if load32(storage, 8) != 0xdeadbeef {
+            bss.inode_storage_result = -1;
+        }
+        let err = bpf_inode_storage_delete(
+            maps.inode_storage_map,
+            btf_pointer(btf_load(old_dentry, 48, 8)),
+        );
+        if err == 0 {
+            bss.inode_storage_result = 0;
+        }
+        bounded(0, -4095, 0)
+    }
+
+    #[inline(never)]
+    fn socket_bind(
+        sock: *const u8,
+        _address: *const u8,
+        _addrlen: i32,
+        maps: &Maps,
+        bss: &mut Bss,
+        pid_tgid: u64,
+    ) -> u64 {
+        let pid = low32(pid_tgid >> 32);
+        let sk = btf_pointer(btf_load(sock, 24, 8));
+        if pid != bss.monitored_pid || sk.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        let storage =
+            bpf_sk_storage_get(maps.sk_storage_map, sk, ptr::null_mut(), 0);
+        if storage.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        bss.sk_storage_result = -1;
+        if load32(storage, 8) != 0xdeadbeef {
+            return bounded(0, -4095, 0);
+        }
+        let storage =
+            bpf_sk_storage_get(maps.sk_storage_map2, sk, ptr::null_mut(), 1);
+        if storage.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        if bpf_sk_storage_delete(maps.sk_storage_map2, sk) != 0 {
+            return bounded(0, -4095, 0);
+        }
+        if bpf_sk_storage_delete(maps.sk_storage_map, sk) != 0 {
+            return bounded(0, -4095, 0);
+        }
+        bss.sk_storage_result = 0;
+        bounded(0, -4095, 0)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn socket_post_create(
+        sock: *const u8,
+        _family: i32,
+        _type: i32,
+        _protocol: i32,
+        _kern: i32,
+        maps: &Maps,
+        bss: &Bss,
+        pid_tgid: u64,
+    ) -> u64 {
+        let pid = low32(pid_tgid >> 32);
+        let sk = btf_pointer(btf_load(sock, 24, 8));
+        if pid != bss.monitored_pid || sk.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        let storage =
+            bpf_sk_storage_get(maps.sk_storage_map, sk, ptr::null_mut(), 1);
+        if storage.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        store32(storage, 8, 0xdeadbeef);
+        bounded(0, -4095, 0)
+    }
+
+    #[inline(never)]
+    fn exec(bprm: *const u8, maps: &Maps, bss: &Bss, pid_tgid: u64) -> u64 {
+        let pid = low32(pid_tgid >> 32);
+        if pid != bss.monitored_pid {
+            return 0;
+        }
+        let storage = bpf_task_storage_get(
+            maps.task_storage_map,
+            bpf_get_current_task_btf(),
+            ptr::null_mut(),
+            1,
+        );
+        if !storage.is_null() {
+            let file = btf_pointer(btf_load(bprm, 64, 8));
+            store64(storage, 0, btf_load(file, 32, 8));
+        }
+        let file = btf_pointer(btf_load(bprm, 64, 8));
+        let storage = bpf_inode_storage_get(
+            maps.inode_storage_map,
+            btf_pointer(btf_load(file, 32, 8)),
+            ptr::null_mut(),
+            1,
+        );
+        if storage.is_null() {
+            return 0;
+        }
+        store32(storage, 8, 0xdeadbeef);
+        0
+    }
+
+    holds!(unlink_hook, inode_rename, socket_bind, socket_post_create, exec => [LinuxSafe, XDP]);
+};
+
+/// `progs/task_local_storage.c:21` to `:69`,
+/// `progs/task_local_storage_exit_creds.c:19`, `progs/task_ls_recursion.c:28`
+/// to `:80` and `progs/task_storage_nodeadlock.c:20`, the task storages of
+/// `long` and `int` values: `on_enter` and `on_exit` (`tp_btf/sys_enter`,
+/// `tp_btf/sys_exit`) return 0 for a task whose `pid` differs from
+/// `target_pid`, create the storage of `enter_id` for
+/// `bpf_get_current_task_btf()` with `BPF_LOCAL_STORAGE_GET_F_CREATE` (1),
+/// and past its null check add 1 to `enter_cnt` (`__sync_fetch_and_add`) and
+/// store `MAGIC_VALUE + enter_cnt` (`0xabcd1234`), or add 1 to `exit_cnt`
+/// and add 1 to `mismatch_cnt` where the storage differs from `MAGIC_VALUE +
+/// exit_cnt`; `fexit_update` (`fexit/bpf_local_storage_update`) stores
+/// `PTR_ERR(ret)` into `update_err` where the returned pointer is an error
+/// value (at `-MAX_ERRNO`, -4095, and above as an unsigned number) for that
+/// task; `trace_exit_creds` (`fentry/exit_creds`) creates the storage of
+/// `task_storage` for its trusted `task` argument and adds 1 to
+/// `valid_ptr_count` or `null_ptr_count` and to `run_count`; `on_update`
+/// (`fentry/bpf_local_storage_update`) and `on_enter` of the recursion
+/// object return 0 where `test_pid` stands 0 or differs from the `pid` of
+/// the task, then create the storages of `map_a` and `map_b`: `on_update`
+/// adds 1 to each, deleting the storage of `map_a` and adding 1 to
+/// `nr_del_errs` at `-EBUSY` (-16), and `on_enter` stores 200 and 100 into
+/// them where they stand zero; `socket_post_create`
+/// (`lsm.s/socket_post_create`) returns 0 without `CONFIG_PREEMPTION` (set
+/// on this kernel), creates the storage of `task_storage` from the frame
+/// `zero`, adds 1 to `nr_get_errs` at null, deletes it and adds 1 to
+/// `nr_del_errs` at `-EDEADLK` (-35) or `-ETIMEDOUT` (-110). Each returns 0.
+/// `prog_tests/task_local_storage.c` states `ASSERT_OK_PTR(skel,
+/// "skel_open_and_load")` on `task_local_storage__open_and_load`,
+/// `task_local_storage_exit_creds__open_and_load` and
+/// `task_ls_recursion__open_and_load`, and `ASSERT_OK_PTR(skel,
+/// "open_and_load")` on `task_storage_nodeadlock__open_and_load`: the kernel
+/// loads the seven programs.
+const _: () = {
+    use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
+
+    const CONFIG_PREEMPTION: bool = true;
+
+    #[inline(always)]
+    fn sync_add(global: &mut i32, value: i32) {
+        // SAFETY: the atomic adds to the 4 bytes of the global.
+        unsafe { AtomicI32::from_ptr(ptr::from_mut(global)) }
+            .fetch_add(value, Relaxed);
+    }
+
+    #[inline(never)]
+    fn on_enter(
+        _regs: *const u8,
+        _id: i64,
+        enter_id: *const u8,
+        target_pid: &i32,
+        enter_cnt: &mut i32,
+    ) -> u64 {
+        let task = bpf_get_current_task_btf();
+        if task.pid != *target_pid {
+            return 0;
+        }
+        let ptr = bpf_task_storage_get(enter_id, task, ptr::null_mut(), 1);
+        if ptr.is_null() {
+            return 0;
+        }
+        sync_add(enter_cnt, 1);
+        store64(
+            ptr,
+            0,
+            0xabcd1234_i64
+                .wrapping_add(i64::from(*enter_cnt))
+                .cast_unsigned(),
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn on_exit(
+        _regs: *const u8,
+        _id: i64,
+        enter_id: *const u8,
+        target_pid: &i32,
+        exit_cnt: &mut i32,
+        mismatch_cnt: &mut i32,
+    ) -> u64 {
+        let task = bpf_get_current_task_btf();
+        if task.pid != *target_pid {
+            return 0;
+        }
+        let ptr = bpf_task_storage_get(enter_id, task, ptr::null_mut(), 1);
+        if ptr.is_null() {
+            return 0;
+        }
+        sync_add(exit_cnt, 1);
+        if load64(ptr, 0).cast_signed()
+            != 0xabcd1234_i64.wrapping_add(i64::from(*exit_cnt))
+        {
+            sync_add(mismatch_cnt, 1);
+        }
+        0
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn fexit_update(
+        _owner: *const u8,
+        _smap: *const u8,
+        _value: *const u8,
+        _map_flags: u64,
+        _swap_uptrs: bool,
+        ret: *const u8,
+        target_pid: &i32,
+        update_err: &mut i64,
+    ) -> u64 {
+        let task = bpf_get_current_task_btf();
+        if task.pid != *target_pid {
+            return 0;
+        }
+        if address(ret) >= (-4095_i64).cast_unsigned() {
+            *update_err = address(ret).cast_signed();
+        }
+        0
+    }
+
+    holds!(on_enter, on_exit, fexit_update => [LinuxSafe, XDP]);
+
+    #[inline(never)]
+    fn trace_exit_creds(
+        task: &TaskStruct,
+        task_storage: *const u8,
+        run_count: &mut i32,
+        valid_ptr_count: &mut i32,
+        null_ptr_count: &mut i32,
+    ) -> u64 {
+        let ptr = bpf_task_storage_get(task_storage, task, ptr::null_mut(), 1);
+        if ptr.is_null() {
+            sync_add(null_ptr_count, 1);
+        } else {
+            sync_add(valid_ptr_count, 1);
+        }
+        sync_add(run_count, 1);
+        0
+    }
+
+    holds!(trace_exit_creds => [LinuxSafe, XDP]);
+
+    const _: () = {
+        #[inline(never)]
+        fn on_update(
+            map_a: *const u8,
+            map_b: *const u8,
+            test_pid: &i32,
+            nr_del_errs: &mut i32,
+        ) -> u64 {
+            let task = bpf_get_current_task_btf();
+            if *test_pid == 0 || task.pid != *test_pid {
+                return 0;
+            }
+            let ptr = bpf_task_storage_get(map_a, task, ptr::null_mut(), 1);
+            if !ptr.is_null() {
+                store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
+                let err =
+                    low32(bpf_task_storage_delete(map_a, task).cast_unsigned())
+                        .cast_signed();
+                if err == -16 {
+                    *nr_del_errs = nr_del_errs.wrapping_add(1);
+                }
+            }
+            let ptr = bpf_task_storage_get(map_b, task, ptr::null_mut(), 1);
+            if !ptr.is_null() {
+                store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
+            }
+            0
+        }
+
+        #[inline(never)]
+        fn on_enter(
+            _regs: *const u8,
+            _id: i64,
+            map_a: *const u8,
+            map_b: *const u8,
+            test_pid: &i32,
+        ) -> u64 {
+            let task = bpf_get_current_task_btf();
+            if *test_pid == 0 || task.pid != *test_pid {
+                return 0;
+            }
+            let ptr = bpf_task_storage_get(map_a, task, ptr::null_mut(), 1);
+            if !ptr.is_null() && load64(ptr, 0) == 0 {
+                store64(ptr, 0, 200);
+            }
+            let ptr = bpf_task_storage_get(map_b, task, ptr::null_mut(), 1);
+            if !ptr.is_null() && load64(ptr, 0) == 0 {
+                store64(ptr, 0, 100);
+            }
+            0
+        }
+
+        holds!(on_update, on_enter => [LinuxSafe, XDP]);
+    };
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn socket_post_create(
+        _sock: *const u8,
+        _family: i32,
+        _type: i32,
+        _protocol: i32,
+        _kern: i32,
+        task_storage: *const u8,
+        nr_get_errs: &mut i32,
+        nr_del_errs: &mut i32,
+    ) -> u64 {
+        let mut zero: i32 = 0;
+        if !CONFIG_PREEMPTION {
+            return bounded(0, -4095, 0);
+        }
+        let task = bpf_get_current_task_btf();
+        let value =
+            bpf_task_storage_get(task_storage, task, (&raw mut zero).cast(), 1);
+        if value.is_null() {
+            sync_add(nr_get_errs, 1);
+        }
+        let ret = low32(
+            bpf_task_storage_delete(task_storage, bpf_get_current_task_btf())
+                .cast_unsigned(),
+        )
+        .cast_signed();
+        if ret == -35 || ret == -110 {
+            sync_add(nr_del_errs, 1);
+        }
+        bounded(0, -4095, 0)
+    }
+
+    holds!(socket_post_create => [LinuxSafe, XDP]);
+};
+
+/// `progs/cgrp_ls_attach_cgroup.c:21` to `:100`,
+/// `progs/cgrp_ls_recursion.c:28` to `:94` and `progs/cgrp_ls_tp_btf.c:27`
+/// to `:126`, the cgroup storages: `set_cookie` (`cgroup/connect6`) returns
+/// 1 unless `family` and `user_family` (28, 0 of the 72-byte `struct
+/// bpf_sock_addr`) are `AF_INET6` (10), `ctx->sk` (64) stands non-null and
+/// `bpf_skc_to_tcp_sock` answers a socket, then creates the 16-byte `struct
+/// socket_cookie` of `socket_cookies` (`BPF_MAP_TYPE_CGRP_STORAGE`) for the
+/// cgroup at `sk_cgrp_data.cgroup` of the socket (696 of `struct sock` on
+/// the x86-64 kernel BTF), stores 0xF into `cookie_value` (8) and the
+/// socket cookie into `cookie_key` (0); `update_cookie_sockops` (`sockops`)
+/// does so for `family` 10 and `op` (20, 0 of the 224-byte `struct
+/// bpf_sock_ops`) `BPF_SOCK_OPS_TCP_CONNECT_CB` (3), `sk` at 184, without
+/// creating the storage, and ors `local_port << 8` (68) into `cookie_value`
+/// where the key matches; `update_cookie_tracing`
+/// (`fexit/inet_stream_connect`) returns 0 where `uaddr->sa_family` differs
+/// from 10, and ors 0xF0 into the storage of the cgroup of `sock->sk` (24
+/// of `struct socket`) where its key equals the cookie of that socket; each
+/// returns 1, 1 and 0. The recursion and `tp_btf` objects take the cgroup
+/// `bpf_task_get_cgroup1(task, target_hid)` acquires (released past use,
+/// returning 0 at null) where the global `is_cgroup1` holds, and
+/// `task->cgroups->dfl_cgrp` (3984 of `struct task_struct`, 136 of `struct
+/// css_set`) otherwise; `on_update` (`fentry/bpf_local_storage_update`) adds
+/// 1 to the `long` storages of `map_a` and `map_b`, and `on_enter`
+/// (`tp_btf/sys_enter`) stores 200 and 100 into them, creating each; the
+/// `tp_btf` object's `on_enter`, for the task of `target_pid`, creates the
+/// storage of `map_a`, deletes it, returns where a plain lookup still
+/// answers it, creates it again, adds 1 to `enter_cnt` and stores
+/// `MAGIC_VALUE + enter_cnt` (`0xabcd1234`), and its `on_exit` adds 1 to
+/// `exit_cnt` and to `mismatch_cnt` where the storage differs from
+/// `MAGIC_VALUE + exit_cnt`. `prog_tests/cgrp_local_storage.c` states
+/// `ASSERT_OK_PTR(skel, ...)` on `cgrp_ls_attach_cgroup__open_and_load`,
+/// `cgrp_ls_recursion__open_and_load` and `cgrp_ls_tp_btf__open_and_load`:
+/// the kernel loads the seven programs.
+const _: () = {
+    use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
+
+    #[inline(always)]
+    fn btf_load(base: *const u8, off: usize, size: u32) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            size,
+            base.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(always)]
+    fn btf_pointer(value: u64) -> *mut u8 {
+        ptr::with_exposed_provenance_mut(offset(value))
+    }
+
+    #[inline(always)]
+    fn sync_add(global: &mut i32, value: i32) {
+        // SAFETY: the atomic adds to the 4 bytes of the global.
+        unsafe { AtomicI32::from_ptr(ptr::from_mut(global)) }
+            .fetch_add(value, Relaxed);
+    }
+
+    #[inline(never)]
+    fn set_cookie(ctx: &[u8; 72], socket_cookies: *const u8) -> u64 {
+        let context = ctx.as_ptr();
+        if load32(context, 28) != 10 || load32(context, 0) != 10 {
+            return bounded(1, 0, 1);
+        }
+        let sk: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 64)));
+        if sk.is_null() {
+            return bounded(1, 0, 1);
+        }
+        let tcp_sk = bpf_skc_to_tcp_sock(sk);
+        if tcp_sk.is_null() {
+            return bounded(1, 0, 1);
+        }
+        let p = bpf_cgrp_storage_get(
+            socket_cookies,
+            btf_pointer(btf_load(tcp_sk, 696, 8)),
+            ptr::null_mut(),
+            1,
+        );
+        if p.is_null() {
+            return bounded(1, 0, 1);
+        }
+        store64(p, 8, 0xF);
+        store64(p, 0, bpf_get_socket_cookie(context));
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn update_cookie_sockops(
+        ctx: &[u8; 224],
+        socket_cookies: *const u8,
+    ) -> u64 {
+        let context = ctx.as_ptr();
+        if load32(context, 20) != 10 || load32(context, 0) != 3 {
+            return 1;
+        }
+        let sk: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 184)));
+        if sk.is_null() {
+            return 1;
+        }
+        let tcp_sk = bpf_skc_to_tcp_sock(sk);
+        if tcp_sk.is_null() {
+            return 1;
+        }
+        let p = bpf_cgrp_storage_get(
+            socket_cookies,
+            btf_pointer(btf_load(tcp_sk, 696, 8)),
+            ptr::null_mut(),
+            0,
+        );
+        if p.is_null() {
+            return 1;
+        }
+        if load64(p, 0) != bpf_get_socket_cookie(context) {
+            return 1;
+        }
+        store64(p, 8, load64(p, 8) | (load32(context, 68) << 8));
+        1
+    }
+
+    #[inline(never)]
+    fn update_cookie_tracing(
+        sock: *const u8,
+        uaddr: *const u8,
+        _addr_len: i32,
+        _flags: i32,
+        socket_cookies: *const u8,
+    ) -> u64 {
+        if btf_load(uaddr, 0, 2) != 10 {
+            return 0;
+        }
+        let sk = btf_pointer(btf_load(sock, 24, 8));
+        let p = bpf_cgrp_storage_get(
+            socket_cookies,
+            btf_pointer(btf_load(sk, 696, 8)),
+            ptr::null_mut(),
+            0,
+        );
+        if p.is_null() {
+            return 0;
+        }
+        if load64(p, 0)
+            != bpf_get_socket_cookie(btf_pointer(btf_load(sock, 24, 8)))
+        {
+            return 0;
+        }
+        store64(p, 8, load64(p, 8) | 0xF0);
+        0
+    }
+
+    holds!(set_cookie, update_cookie_sockops, update_cookie_tracing => [LinuxSafe, XDP]);
+
+    const _: () = {
+        #[inline(always)]
+        fn __on_update(cgrp: *mut u8, map_a: *const u8, map_b: *const u8) {
+            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            if !ptr.is_null() {
+                store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
+            }
+            let ptr = bpf_cgrp_storage_get(map_b, cgrp, ptr::null_mut(), 1);
+            if !ptr.is_null() {
+                store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
+            }
+        }
+
+        #[inline(always)]
+        fn __on_enter(cgrp: *mut u8, map_a: *const u8, map_b: *const u8) {
+            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            if !ptr.is_null() {
+                store64(ptr, 0, 200);
+            }
+            let ptr = bpf_cgrp_storage_get(map_b, cgrp, ptr::null_mut(), 1);
+            if !ptr.is_null() {
+                store64(ptr, 0, 100);
+            }
+        }
+
+        #[inline(never)]
+        fn on_update(
+            map_a: *const u8,
+            map_b: *const u8,
+            target_hid: &i32,
+            is_cgroup1: &bool,
+            cgroups: *const u8,
+        ) -> u64 {
+            let task = bpf_get_current_task_btf();
+            if *is_cgroup1 {
+                let cgrp = bpf_task_get_cgroup1(task, *target_hid);
+                if cgrp.is_null() {
+                    return 0;
+                }
+                __on_update(cgrp, map_a, map_b);
+                bpf_cgroup_release(cgrp);
+                return 0;
+            }
+            __on_update(btf_pointer(btf_load(cgroups, 136, 8)), map_a, map_b);
+            0
+        }
+
+        #[inline(never)]
+        #[allow(clippy::too_many_arguments)]
+        fn on_enter(
+            _regs: *const u8,
+            _id: i64,
+            map_a: *const u8,
+            map_b: *const u8,
+            target_hid: &i32,
+            is_cgroup1: &bool,
+            cgroups: *const u8,
+        ) -> u64 {
+            let task = bpf_get_current_task_btf();
+            if *is_cgroup1 {
+                let cgrp = bpf_task_get_cgroup1(task, *target_hid);
+                if cgrp.is_null() {
+                    return 0;
+                }
+                __on_enter(cgrp, map_a, map_b);
+                bpf_cgroup_release(cgrp);
+                return 0;
+            }
+            __on_enter(btf_pointer(btf_load(cgroups, 136, 8)), map_a, map_b);
+            0
+        }
+
+        holds!(on_update, on_enter => [LinuxSafe, XDP]);
+    };
+
+    const _: () = {
+        #[repr(C)]
+        struct Bss {
+            target_pid: i32,
+            mismatch_cnt: i32,
+            enter_cnt: i32,
+            exit_cnt: i32,
+            target_hid: i32,
+            is_cgroup1: bool,
+        }
+
+        #[inline(always)]
+        fn __on_enter(cgrp: *mut u8, map_a: *const u8, bss: &mut Bss) {
+            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            if ptr.is_null() {
+                return;
+            }
+            let err =
+                low32(bpf_cgrp_storage_delete(map_a, cgrp).cast_unsigned());
+            if err != 0 {
+                return;
+            }
+            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 0);
+            if !ptr.is_null() {
+                return;
+            }
+            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            if ptr.is_null() {
+                return;
+            }
+            sync_add(&mut bss.enter_cnt, 1);
+            store64(
+                ptr,
+                0,
+                0xabcd1234_i64
+                    .wrapping_add(i64::from(bss.enter_cnt))
+                    .cast_unsigned(),
+            );
+        }
+
+        #[inline(always)]
+        fn __on_exit(cgrp: *mut u8, map_a: *const u8, bss: &mut Bss) {
+            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            if ptr.is_null() {
+                return;
+            }
+            sync_add(&mut bss.exit_cnt, 1);
+            if load64(ptr, 0).cast_signed()
+                != 0xabcd1234_i64.wrapping_add(i64::from(bss.exit_cnt))
+            {
+                sync_add(&mut bss.mismatch_cnt, 1);
+            }
+        }
+
+        #[inline(never)]
+        fn on_enter(
+            _regs: *const u8,
+            _id: i64,
+            map_a: *const u8,
+            bss: &mut Bss,
+            cgroups: *const u8,
+        ) -> u64 {
+            let task = bpf_get_current_task_btf();
+            if task.pid != bss.target_pid {
+                return 0;
+            }
+            if bss.is_cgroup1 {
+                let cgrp = bpf_task_get_cgroup1(task, bss.target_hid);
+                if cgrp.is_null() {
+                    return 0;
+                }
+                __on_enter(cgrp, map_a, bss);
+                bpf_cgroup_release(cgrp);
+                return 0;
+            }
+            __on_enter(btf_pointer(btf_load(cgroups, 136, 8)), map_a, bss);
+            0
+        }
+
+        #[inline(never)]
+        fn on_exit(
+            _regs: *const u8,
+            _id: i64,
+            map_a: *const u8,
+            bss: &mut Bss,
+            cgroups: *const u8,
+        ) -> u64 {
+            let task = bpf_get_current_task_btf();
+            if task.pid != bss.target_pid {
+                return 0;
+            }
+            if bss.is_cgroup1 {
+                let cgrp = bpf_task_get_cgroup1(task, bss.target_hid);
+                if cgrp.is_null() {
+                    return 0;
+                }
+                __on_exit(cgrp, map_a, bss);
+                bpf_cgroup_release(cgrp);
+                return 0;
+            }
+            __on_exit(btf_pointer(btf_load(cgroups, 136, 8)), map_a, bss);
+            0
+        }
+
+        holds!(on_enter, on_exit => [LinuxSafe, XDP]);
+    };
+};
+
+/// `progs/sk_storage_omem_uncharge.c:21` to `:53`,
+/// `progs/bench_local_storage_create.c:28` to `:72`,
+/// `progs/local_storage_rcu_tasks_trace_bench.c:24` to `:67` and
+/// `progs/rcu_tasks_trace_gp.c:9`: `bpf_sk_storage_free`
+/// (`fexit/bpf_sk_storage_free`) returns 0 where its `sk` differs from the
+/// global `sk_ptr` or `sk_cookie` (88 of `struct sock`, `skc_cookie` of
+/// `struct sock_common`) from `cookie`, and otherwise adds 1 to
+/// `cookie_found` and stores `sk_omem_alloc` (376) into `omem`;
+/// `inet6_sock_destruct` (`fentry`) returns 0 for a zero `cookie` or another
+/// socket cookie, and adds 1 to `cookie_found` and stores `sk` into `sk_ptr`
+/// where the `int` storage of `sk_storage` holds `0xdeadbeef`;
+/// `sched_process_fork` (`tp_btf`) returns 0 where `parent->tgid` differs
+/// from `bench_pid`, creates the 64-byte storage of `task_storage_map` for
+/// `child` with `BPF_LOCAL_STORAGE_GET_F_CREATE` (1) and adds 1 to
+/// `create_cnts` or `create_errs`; `socket_post_create`
+/// (`lsm.s/socket_post_create`) does so with the socket storage of
+/// `sk_storage_map` for `sock->sk` (24 of `struct socket`) for the pid of
+/// `bench_pid` and a non-null socket; `get_local` (`fentry/sys_getpgid`)
+/// creates the `int` task storage of `task_storage` from the frame `idx = 0`,
+/// stores 3, deletes it and adds 1 to `hits`; `pregp_step` stores
+/// `bpf_ktime_get_ns()` into `current_gp_start`; `postgp` adds 1 to
+/// `unexpected` where `current_gp_start` stands 0 and `postgp_seen` holds,
+/// and otherwise adds the elapsed time to `gp_times` and 1 to `gp_hits`,
+/// clears `current_gp_start` and sets `postgp_seen`; `call_rcu_tasks_trace`
+/// (`syscall`) returns `bpf_kfunc_call_test_call_rcu_tasks_trace(&done)`.
+/// The fields stand at the offsets of the x86-64 kernel BTF, each load a
+/// probe load. `prog_tests/sk_storage_omem_uncharge.c` and
+/// `prog_tests/map_kptr.c` state `ASSERT_OK_PTR(skel, ...)` on
+/// `sk_storage_omem_uncharge__open_and_load` and
+/// `rcu_tasks_trace_gp__open_and_load`, and
+/// `benchs/bench_local_storage_create.c` and `benchs/
+/// bench_local_storage_rcu_tasks_trace.c` call `exit(1)` past a
+/// failing `__open_and_load`: the kernel loads the eight programs.
+const _: () = {
+    use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+    #[inline(always)]
+    fn btf_load(base: *const u8, off: usize, size: u32) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            size,
+            base.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(always)]
+    fn sync_add(global: &mut i64, value: i64) {
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicI64::from_ptr(ptr::from_mut(global)) }
+            .fetch_add(value, Relaxed);
+    }
+
+    #[inline(never)]
+    fn bpf_sk_storage_free(
+        sk: *const u8,
+        sk_ptr: &u64,
+        cookie: &u64,
+        cookie_found: &mut i32,
+        omem: &mut u32,
+    ) -> u64 {
+        if *sk_ptr != address(sk) {
+            return 0;
+        }
+        if btf_load(sk, 88, 8) != *cookie {
+            return 0;
+        }
+        *cookie_found = cookie_found.wrapping_add(1);
+        *omem = low32(btf_load(sk, 376, 4));
+        0
+    }
+
+    #[inline(never)]
+    fn inet6_sock_destruct(
+        sk: *const u8,
+        sk_storage: *const u8,
+        sk_ptr: &mut u64,
+        cookie: &u64,
+        cookie_found: &mut i32,
+    ) -> u64 {
+        if *cookie == 0 || btf_load(sk, 88, 8) != *cookie {
+            return 0;
+        }
+        let value = bpf_sk_storage_get(sk_storage, sk, ptr::null_mut(), 0);
+        if !value.is_null() && load32(value, 0) == 0xdeadbeef {
+            *cookie_found = cookie_found.wrapping_add(1);
+            *sk_ptr = address(sk);
+        }
+        0
+    }
+
+    holds!(bpf_sk_storage_free, inet6_sock_destruct => [LinuxSafe, XDP]);
+
+    #[inline(never)]
+    fn sched_process_fork(
+        parent: &TaskStruct,
+        child: &TaskStruct,
+        task_storage_map: *const u8,
+        bench_pid: &u32,
+        create_cnts: &mut i64,
+        create_errs: &mut i64,
+    ) -> u64 {
+        if parent.tgid.cast_unsigned() != *bench_pid {
+            return 0;
+        }
+        let stg =
+            bpf_task_storage_get(task_storage_map, child, ptr::null_mut(), 1);
+        if stg.is_null() {
+            sync_add(create_errs, 1);
+        } else {
+            sync_add(create_cnts, 1);
+        }
+        0
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn socket_post_create(
+        sock: *const u8,
+        _family: i32,
+        sk_storage_map: *const u8,
+        bench_pid: &u32,
+        create_cnts: &mut i64,
+        create_errs: &mut i64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let sk: *const u8 =
+            ptr::with_exposed_provenance(offset(btf_load(sock, 24, 8)));
+        let pid = low32(pid_tgid >> 32);
+        if pid != *bench_pid || sk.is_null() {
+            return bounded(0, -4095, 0);
+        }
+        let stg = bpf_sk_storage_get(sk_storage_map, sk, ptr::null_mut(), 1);
+        if stg.is_null() {
+            sync_add(create_errs, 1);
+        } else {
+            sync_add(create_cnts, 1);
+        }
+        bounded(0, -4095, 0)
+    }
+
+    holds!(sched_process_fork, socket_post_create => [LinuxSafe, XDP]);
+
+    #[repr(C)]
+    struct Bss {
+        hits: i64,
+        gp_hits: i64,
+        gp_times: i64,
+        current_gp_start: i64,
+        unexpected: i64,
+        postgp_seen: bool,
+    }
+
+    #[inline(never)]
+    fn get_local(
+        _ctx: *const u8,
+        task_storage: *const u8,
+        bss: &mut Bss,
+    ) -> u64 {
+        let mut idx: i32 = 0;
+        let task = bpf_get_current_task_btf();
+        let s =
+            bpf_task_storage_get(task_storage, task, (&raw mut idx).cast(), 1);
+        if s.is_null() {
+            return 0;
+        }
+        store32(s, 0, 3);
+        bpf_task_storage_delete(task_storage, task);
+        sync_add(&mut bss.hits, 1);
+        0
+    }
+
+    #[inline(never)]
+    fn pregp_step(_ctx: *const u8, bss: &mut Bss, now: u64) -> u64 {
+        bss.current_gp_start = now.cast_signed();
+        0
+    }
+
+    #[inline(never)]
+    fn postgp(_ctx: *const u8, bss: &mut Bss, now: u64) -> u64 {
+        if bss.current_gp_start == 0 && bss.postgp_seen {
+            sync_add(&mut bss.unexpected, 1);
+            return 0;
+        }
+        let elapsed = now.cast_signed().wrapping_sub(bss.current_gp_start);
+        sync_add(&mut bss.gp_times, elapsed);
+        sync_add(&mut bss.gp_hits, 1);
+        bss.current_gp_start = 0;
+        bss.postgp_seen = true;
+        0
+    }
+
+    #[inline(never)]
+    fn call_rcu_tasks_trace(_ctx: *const u8, done: &mut i32) -> u64 {
+        i64::from(bpf_kfunc_call_test_call_rcu_tasks_trace(ptr::from_mut(
+            done,
+        )))
+        .cast_unsigned()
+    }
+
+    holds!(get_local, pregp_step, postgp, call_rcu_tasks_trace => [LinuxSafe, XDP]);
+};
+
+/// `progs/preempted_bpf_ma_op.c:29` to `:106`: the `bpf_loop` callbacks
+/// `del_array` and `add_array` take the value of `array` (2048 entries, the
+/// 8-byte `struct map_value` whose `__kptr` field `data` stands at 0) at the
+/// frame `int` the loop context points to, returning 1 at null;
+/// `del_array` swaps null into `data` and drops the old object
+/// (`bpf_obj_drop`), `add_array` allocates a `struct bin_data` (256 bytes of
+/// `data` and a `struct bpf_spin_lock` at 256) through `bpf_obj_new`, sets
+/// the global `nomem_err` and returns 1 at null, swaps it into `data` and
+/// drops the old object; each adds 1 to the index and returns 0.
+/// `del_then_add_array(from)` runs `bpf_loop(512, del_array, &i, 0)` and
+/// `bpf_loop(512, add_array, &i, 0)` from `i = from`; `test0` to `test3`
+/// (`fentry/bpf_fentry_test1` to `4`, `BPF_PROG2`) run it from 0, 512,
+/// 1024 and 1536 and return 0. The map and the local type id the loader
+/// writes (`bpf_core_type_id_local(struct bin_data)`), which the callbacks
+/// reach with no parameter, read as `static` items of the block.
+/// `prog_tests/preempted_bpf_ma_op.c` states `ASSERT_OK_PTR(skel,
+/// "open_and_load")`: the kernel loads the four programs.
+const _: () = {
+    static ARRAY: u8 = 0;
+    static mut BIN_DATA_ID: u64 = 0;
+    static mut NOMEM_ERR: bool = false;
+
+    #[inline(never)]
+    extern "C" fn del_array(_i: u64, from: *mut u8) -> i64 {
+        let value = bpf_map_lookup_elem(&raw const ARRAY, from);
+        if value.is_null() {
+            return 1;
+        }
+        let old = bpf_kptr_xchg(value, ptr::null_mut());
+        if !old.is_null() {
+            bpf_obj_drop(old);
+        }
+        store32(from, 0, load32(from, 0).wrapping_add(1));
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn add_array(_i: u64, from: *mut u8) -> i64 {
+        let value = bpf_map_lookup_elem(&raw const ARRAY, from);
+        if value.is_null() {
+            return 1;
+        }
+        // SAFETY: the loader writes the local type id before the run, and
+        // the program reads it alone.
+        let new = bpf_obj_new(unsafe { *(&raw const BIN_DATA_ID) });
+        if new.is_null() {
+            // SAFETY: the program writes the global `nomem_err` alone.
+            unsafe { *(&raw mut NOMEM_ERR) = true };
+            return 1;
+        }
+        let old = bpf_kptr_xchg(value, new);
+        if !old.is_null() {
+            bpf_obj_drop(old);
+        }
+        store32(from, 0, load32(from, 0).wrapping_add(1));
+        0
+    }
+
+    #[inline(always)]
+    fn del_then_add_array(from: i32) {
+        let mut i = from;
+        bpf_loop(512, del_array, (&raw mut i).cast(), 0);
+        i = from;
+        bpf_loop(512, add_array, (&raw mut i).cast(), 0);
+    }
+
+    #[inline(never)]
+    fn test0(_a: i32) -> u64 {
+        del_then_add_array(0);
+        0
+    }
+
+    #[inline(never)]
+    fn test1(_a: i32, _b: u64) -> u64 {
+        del_then_add_array(512);
+        0
+    }
+
+    #[inline(never)]
+    fn test2(_a: i8, _b: i32, _c: u64) -> u64 {
+        del_then_add_array(1024);
+        0
+    }
+
+    #[inline(never)]
+    fn test3(_a: *const u8, _b: i8, _c: i32, _d: u64) -> u64 {
+        del_then_add_array(1536);
+        0
+    }
+
+    holds!(test0, test1, test2, test3 => [LinuxSafe, XDP]);
+};
+
+/// `progs/bpf_ma_ttrace.c:24`, `check_ttrace`: the `syscall` program casts
+/// the address of `htab` to `struct bpf_htab` through `bpf_core_cast`
+/// (`bpf_rdonly_cast` with the kernel type id the loader writes, read
+/// through probe loads), reads `ma.cache` (304) through `BPF_CORE_READ`,
+/// zeroes the globals `nr_caches`, `in_progress` and `not_freed`, and for
+/// each `cpu` of `bpf_for(cpu, 0, nr_cpus)` returns -1 where
+/// `bpf_probe_read_kernel` of the per-CPU offset at `&__per_cpu_offset +
+/// cpu` (the typeless ksym, an argument of the body) fails, casts `cache +
+/// off` to `struct bpf_mem_cache`, and adds 1 to `nr_caches` for a nonzero
+/// `unit_size` (64), to `in_progress` for a nonzero
+/// `call_rcu_ttrace_in_progress` (216) and to `not_freed` where
+/// `free_by_rcu_ttrace.first` (184) or `waiting_for_gp_ttrace.first` (192)
+/// stands non-null; it returns 0. The fields stand at the offsets of the
+/// x86-64 kernel BTF. `prog_tests/bpf_ma_ttrace.c` states
+/// `ASSERT_OK_PTR(skel, "open_and_load")`: the kernel loads the program.
+const _: () = {
+    use core::mem::MaybeUninit;
+
+    #[repr(C)]
+    struct Bss {
+        nr_cpus: i32,
+        nr_caches: i32,
+        in_progress: i32,
+        not_freed: i32,
+    }
+
+    #[inline(always)]
+    fn probe_load(base: *const u8, off: usize, size: u32) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            size,
+            base.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(never)]
+    fn check_ttrace(
+        _ctx: *const u8,
+        htab: *const u8,
+        per_cpu_offset: *const u8,
+        bpf_htab_id: u32,
+        bpf_mem_cache_id: u32,
+        bss: &mut Bss,
+    ) -> u64 {
+        let h = bpf_rdonly_cast(htab, bpf_htab_id);
+        let cache = probe_load(h, 304, 8);
+        let offsets = per_cpu_offset;
+        let mut off: u64 = 0;
+        bss.nr_caches = 0;
+        bss.in_progress = 0;
+        bss.not_freed = 0;
+        let nr_cpus = bss.nr_cpus;
+        let mut it = MaybeUninit::<u64>::uninit();
+        let it = it.as_mut_ptr().cast::<u8>();
+        bpf_iter_num_new(it, 0, nr_cpus);
+        loop {
+            let t = bpf_iter_num_next(it);
+            if t.is_null() {
+                break;
+            }
+            let cpu = low32(load32(t, 0)).cast_signed();
+            if !(0..nr_cpus).contains(&cpu) {
+                break;
+            }
+            let entry = offsets
+                .wrapping_add(8 * offset(i64::from(cpu).cast_unsigned()));
+            if bpf_probe_read_kernel((&raw mut off).cast(), 8, entry) != 0 {
+                bpf_iter_num_destroy(it);
+                return (-1_i64).cast_unsigned();
+            }
+            let c = bpf_rdonly_cast(
+                ptr::with_exposed_provenance(offset(cache.wrapping_add(off))),
+                bpf_mem_cache_id,
+            );
+            if probe_load(c, 64, 4) != 0 {
+                bss.nr_caches = bss.nr_caches.wrapping_add(1);
+            }
+            if probe_load(c, 216, 4) != 0 {
+                bss.in_progress = bss.in_progress.wrapping_add(1);
+            }
+            if probe_load(c, 184, 8) != 0 || probe_load(c, 192, 8) != 0 {
+                bss.not_freed = bss.not_freed.wrapping_add(1);
+            }
+        }
+        bpf_iter_num_destroy(it);
+        0
+    }
+
+    holds!(check_ttrace => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_bpf_ma.c:10` to `:285`: four `?fentry` programs on
+/// `sys_nanosleep`, each returning 0 for a thread whose low 32 bits of
+/// `bpf_get_current_pid_tgid()` stand apart from the global `pid`:
+/// `test_batch_alloc_free` and `test_free_through_map_free`, which for each
+/// of the eleven sizes `data_sizes` (16 to 4096) take the `batch` (128, 64
+/// for 512, 32 for 1024, 16 for 2048, 8 for 4096) keys of `array_<size>`
+/// (array of 128 values holding a kptr at 0), allocate an object of the BTF
+/// id `data_btf_ids[idx]` (the `const volatile` the loader writes) through
+/// `bpf_obj_new_impl`, exchange it into the kptr and set `err` to 1, 2 or 3
+/// and return at a null value, a null object or an old object it drops; the
+/// first then exchanges each object out again and drops it (`err` 4 and 5);
+/// and `test_batch_percpu_alloc_free` and `test_percpu_free_through_map_free`,
+/// which do the same with the nine per-CPU sizes (8 to 512) through
+/// `bpf_percpu_obj_new_impl` and `bpf_percpu_obj_drop`, skipping a null
+/// object or a null old object. "batch_alloc_free" to
+/// "percpu_free_through_map_free" of `prog_tests/test_bpf_ma.c` state
+/// `ASSERT_OK(err, "load")` on `test_bpf_ma__load` with each program
+/// autoloaded: the kernel loads the four programs.
+const _: () = {
+    const BATCH: [u32; 11] = [128, 128, 128, 128, 128, 128, 128, 64, 32, 16, 8];
+    const PERCPU_BATCH: [u32; 9] = [128, 128, 128, 128, 128, 128, 128, 128, 64];
+
+    #[inline(always)]
+    fn batch_alloc(
+        map: *const u8,
+        batch: u32,
+        idx: usize,
+        data_btf_ids: &[u32; 11],
+        err: &mut i32,
+    ) {
+        let mut i: u32 = 0;
+        while i < batch {
+            let key = i;
+            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+            if value.is_null() {
+                *err = 1;
+                return;
+            }
+            let new =
+                bpf_obj_new_impl(u64::from(data_btf_ids[idx]), ptr::null_mut());
+            if new.is_null() {
+                *err = 2;
+                return;
+            }
+            let old = bpf_kptr_xchg(value, new);
+            if !old.is_null() {
+                bpf_obj_drop(old);
+                *err = 3;
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn batch_free(map: *const u8, batch: u32, err: &mut i32) {
+        let mut i: u32 = 0;
+        while i < batch {
+            let key = i;
+            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+            if value.is_null() {
+                *err = 4;
+                return;
+            }
+            let old = bpf_kptr_xchg(value, ptr::null_mut());
+            if old.is_null() {
+                *err = 5;
+                return;
+            }
+            bpf_obj_drop(old);
+            i += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn batch_percpu_alloc(
+        map: *const u8,
+        batch: u32,
+        idx: usize,
+        percpu_data_btf_ids: &[u32; 11],
+        err: &mut i32,
+    ) {
+        let mut i: u32 = 0;
+        while i < batch {
+            let key = i;
+            i += 1;
+            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+            if value.is_null() {
+                *err = 1;
+                return;
+            }
+            let new = bpf_percpu_obj_new_impl(
+                u64::from(percpu_data_btf_ids[idx]),
+                ptr::null_mut(),
+            );
+            if new.is_null() {
+                continue;
+            }
+            let old = bpf_kptr_xchg(value, new);
+            if !old.is_null() {
+                bpf_percpu_obj_drop(old);
+                *err = 2;
+                return;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn batch_percpu_free(map: *const u8, batch: u32, err: &mut i32) {
+        let mut i: u32 = 0;
+        while i < batch {
+            let key = i;
+            i += 1;
+            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+            if value.is_null() {
+                *err = 3;
+                return;
+            }
+            let old = bpf_kptr_xchg(value, ptr::null_mut());
+            if old.is_null() {
+                continue;
+            }
+            bpf_percpu_obj_drop(old);
+        }
+    }
+
+    #[inline(never)]
+    fn test_batch_alloc_free(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        arrays: &[*const u8; 11],
+        data_btf_ids: &[u32; 11],
+        err: &mut i32,
+    ) -> u64 {
+        if low32(pid_tgid) != *pid {
+            return 0;
+        }
+        let mut idx = 0;
+        while idx < 11 {
+            batch_alloc(arrays[idx], BATCH[idx], idx, data_btf_ids, err);
+            batch_free(arrays[idx], BATCH[idx], err);
+            idx += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_free_through_map_free(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        arrays: &[*const u8; 11],
+        data_btf_ids: &[u32; 11],
+        err: &mut i32,
+    ) -> u64 {
+        if low32(pid_tgid) != *pid {
+            return 0;
+        }
+        let mut idx = 0;
+        while idx < 11 {
+            batch_alloc(arrays[idx], BATCH[idx], idx, data_btf_ids, err);
+            idx += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_batch_percpu_alloc_free(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        arrays: &[*const u8; 9],
+        percpu_data_btf_ids: &[u32; 11],
+        err: &mut i32,
+    ) -> u64 {
+        if low32(pid_tgid) != *pid {
+            return 0;
+        }
+        let mut idx = 0;
+        while idx < 9 {
+            batch_percpu_alloc(
+                arrays[idx],
+                PERCPU_BATCH[idx],
+                idx,
+                percpu_data_btf_ids,
+                err,
+            );
+            batch_percpu_free(arrays[idx], PERCPU_BATCH[idx], err);
+            idx += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_percpu_free_through_map_free(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        arrays: &[*const u8; 9],
+        percpu_data_btf_ids: &[u32; 11],
+        err: &mut i32,
+    ) -> u64 {
+        if low32(pid_tgid) != *pid {
+            return 0;
+        }
+        let mut idx = 0;
+        while idx < 9 {
+            batch_percpu_alloc(
+                arrays[idx],
+                PERCPU_BATCH[idx],
+                idx,
+                percpu_data_btf_ids,
+                err,
+            );
+            idx += 1;
+        }
+        0
+    }
+
+    holds!(
+        test_batch_alloc_free,
+        test_free_through_map_free,
+        test_batch_percpu_alloc_free,
+        test_percpu_free_through_map_free,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_task_local_data.c:9` to `:63` with
+/// `progs/task_local_data.bpf.h`, `task_main`: a `syscall` program that
+/// initializes a `struct tld_object` for the current task (the task storage
+/// `tld_data_map` without creation, `-ENODATA` (-61) at null, returning 1;
+/// `tld_key_map` with `BPF_LOCAL_STORAGE_GET_F_CREATE` (1) up to
+/// `TLD_KEY_MAP_CREATE_RETRY` (10) times through `bpf_for`, `-ENOMEM` (-12)
+/// at null) and reads `value0`, `value1` and `value2` through
+/// `tld_get_data`: the `__uptr` page `data` (0 of `struct tld_map_value`,
+/// 4096 bytes), the key offset `key.off` (an `s16` at 0, 2 and 4 of `struct
+/// tld_keys`) taken where it stands positive and below `__PAGE_SIZE - size`,
+/// or otherwise, for a count `-off` below `meta->cnt` (the `__uptr` page
+/// `meta` 8, `start` 16), the offset `__tld_fetch_key` finds by walking the
+/// 64-byte `struct tld_metadata` entries (`name` of `TLD_NAME_LEN` 62,
+/// `size` at 62) through `bpf_for` up to `TLD_MAX_DATA_CNT` (63), comparing
+/// names through `bpf_strncmp` and adding `TLD_ROUND_UP(size, 8)` up to
+/// `TLD_DATA_SIZE` (4088), written back into the key; it stores the two
+/// `int`s and the 32-byte struct into the globals and returns 2, 3 or 4 at
+/// a null answer, 5 where `value_not_exist` answers, and 0.
+/// `prog_tests/test_task_local_data.c` states `ASSERT_OK_PTR(skel,
+/// "skel_open_and_load")` on `test_task_local_data__open_and_load()`: the
+/// kernel loads the program.
+const _: () = {
+    #[inline(always)]
+    fn tld_fetch_key(data_map: *mut u8, name: *const u8, i_start: i32) -> i32 {
+        let mut off: i32 = 0;
+        if data_map.is_null()
+            || load_kptr(data_map, 0).is_null()
+            || load_kptr(data_map, 8).is_null()
+        {
+            return 0;
+        }
+        let start = i32::from(low16(load16(data_map, 16)));
+        let meta = load_kptr(data_map, 8);
+        let cnt = i32::from(low16(load16(meta, 0)));
+        let metadata = meta.wrapping_add(4);
+        let mut it = MaybeUninit::<u64>::uninit();
+        let it = it.as_mut_ptr().cast::<u8>();
+        bpf_iter_num_new(it, 0, cnt);
+        loop {
+            let t = bpf_iter_num_next(it);
+            if t.is_null() {
+                break;
+            }
+            let i = low32(load32(t, 0)).cast_signed();
+            if !(0..cnt).contains(&i) {
+                break;
+            }
+            if i >= 63 {
+                break;
+            }
+            let entry = metadata
+                .wrapping_add(offset(u64::from(i.cast_unsigned())) * 64);
+            if i >= i_start && bpf_strncmp(entry, 62, name) == 0 {
+                bpf_iter_num_destroy(it);
+                return start.wrapping_add(off);
+            }
+            let size = i32::from(low16(load16(entry, 62)));
+            off = off.wrapping_add(((size - 1) | (8 - 1)) + 1);
+            if off > 4096 - 8 {
+                break;
+            }
+        }
+        bpf_iter_num_destroy(it);
+        cnt.wrapping_neg()
+    }
+
+    #[inline(always)]
+    fn tld_get_data(
+        data_map: *mut u8,
+        key_map: *mut u8,
+        key: isize,
+        name: *const u8,
+        size: i64,
+    ) -> *mut u8 {
+        let mut data = ptr::null_mut::<u8>();
+        let base = load_kptr(data_map, 0);
+        let mut off = i64::from(low16(load16(key_map, key)).cast_signed());
+        if !base.is_null() {
+            if off > 0 {
+                if off < 4096 - size {
+                    data = base.wrapping_add(offset(off.cast_unsigned()));
+                }
+            } else {
+                let cnt = off.wrapping_neg();
+                let meta = load_kptr(data_map, 8);
+                if !meta.is_null() && cnt < i64::from(low16(load16(meta, 0))) {
+                    off = i64::from(tld_fetch_key(
+                        data_map,
+                        name,
+                        low32(cnt.cast_unsigned()).cast_signed(),
+                    ));
+                    store16(key_map, key, off.cast_unsigned());
+                    if off < 4096 - size && off > 0 {
+                        data = base.wrapping_add(offset(off.cast_unsigned()));
+                    }
+                }
+            }
+        }
+        data
+    }
+
+    #[inline(never)]
+    fn task_main(
+        _ctx: *const u8,
+        tld_data_map: *const u8,
+        tld_key_map: *const u8,
+        test_value0: &mut i32,
+        test_value1: &mut i32,
+        test_value2: &mut [u64; 4],
+    ) -> u64 {
+        let task = bpf_get_current_task_btf();
+        let data_map =
+            bpf_task_storage_get(tld_data_map, task, ptr::null_mut(), 0);
+        if data_map.is_null() {
+            return 1;
+        }
+        let mut key_map = ptr::null_mut::<u8>();
+        let mut it = MaybeUninit::<u64>::uninit();
+        let it = it.as_mut_ptr().cast::<u8>();
+        bpf_iter_num_new(it, 0, 10);
+        loop {
+            let t = bpf_iter_num_next(it);
+            if t.is_null() {
+                break;
+            }
+            let i = low32(load32(t, 0)).cast_signed();
+            if !(0..10).contains(&i) {
+                break;
+            }
+            key_map =
+                bpf_task_storage_get(tld_key_map, task, ptr::null_mut(), 1);
+            if !key_map.is_null() {
+                break;
+            }
+        }
+        bpf_iter_num_destroy(it);
+        if key_map.is_null() {
+            return 1;
+        }
+        let int_p = tld_get_data(data_map, key_map, 0, b"value0\0".as_ptr(), 4);
+        if int_p.is_null() {
+            return 2;
+        }
+        *test_value0 = low32(load32(int_p, 0)).cast_signed();
+        let int_p = tld_get_data(data_map, key_map, 2, b"value1\0".as_ptr(), 4);
+        if int_p.is_null() {
+            return 3;
+        }
+        *test_value1 = low32(load32(int_p, 0)).cast_signed();
+        let struct_p =
+            tld_get_data(data_map, key_map, 4, b"value2\0".as_ptr(), 32);
+        if struct_p.is_null() {
+            return 4;
+        }
+        let mut i = 0;
+        while i < 4 {
+            test_value2[i] = load64(struct_p, (i * 8).cast_signed());
+            i += 1;
+        }
+        let int_p = tld_get_data(
+            data_map,
+            key_map,
+            6,
+            b"value_not_exist\0".as_ptr(),
+            4,
+        );
+        if !int_p.is_null() {
+            return 5;
+        }
+        0
+    }
+
+    holds!(task_main => [LinuxSafe, XDP]);
 };

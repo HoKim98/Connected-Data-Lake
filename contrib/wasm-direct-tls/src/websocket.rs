@@ -3,7 +3,7 @@
 //! The record exchange follows `client`; frame lengths and masking follow
 //! `examples/web/converged-nvme-websocket/guest/src/protocol.rs`.
 
-use alloc::{format, vec::Vec};
+use alloc::{format, rc::Rc, vec::Vec};
 use core::{
     cell::RefCell,
     net::{Ipv4Addr, SocketAddr},
@@ -254,27 +254,27 @@ impl Reader {
 /// A client connection, or the message layer of an accepted HTTP upgrade.
 pub struct Client {
     socket: Option<OwnedFd>,
-    reader: Reader,
-    writer: Lock<Writer>,
+    reader: Option<Reader>,
+    writer: Rc<Lock<Writer>>,
 }
 
 impl Client {
     fn new(fd: RawFd, masked: bool) -> Self {
         Self {
             socket: None,
-            reader: Reader {
+            reader: Some(Reader {
                 fd,
                 protection: None,
                 pending: Vec::new(),
                 offset: 0,
                 handshake: Vec::new(),
                 masked: !masked,
-            },
-            writer: Lock::new(Writer {
+            }),
+            writer: Rc::new(Lock::new(Writer {
                 fd,
                 protection: None,
                 masked,
-            }),
+            })),
         }
     }
 
@@ -282,6 +282,34 @@ impl Client {
     /// The HTTP owner sends its closing frame and releases the connection.
     pub fn accepted(fd: RawFd) -> Self {
         Self::new(fd, false)
+    }
+
+    // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
+    // An owned upgrade closes its socket before pending reader work drops.
+    pub fn accepted_owned(socket: OwnedFd) -> Self {
+        let mut client = Self::accepted(socket.as_raw_fd());
+        client.socket = Some(socket);
+        client
+    }
+
+    // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
+    // The session closes its transport before retiring pending receive work.
+    pub fn take_socket(&mut self) -> Option<OwnedFd> {
+        self.socket.take()
+    }
+
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다." A receive owner keeps control-frame writes
+    // progressing independently of the application's outgoing messages.
+    pub fn take_receiver(&mut self) -> Result<OwnedReceiver> {
+        Ok(OwnedReceiver {
+            reader: self.reader.take().ok_or(ErrorKind::NotConnected)?,
+            writer: self.writer.clone(),
+        })
+    }
+
+    pub fn sender(&self) -> Sender<'_> {
+        Sender { writer: &self.writer }
     }
 
     /// Opens a WebSocket anchored in the system trust bundle.
@@ -324,8 +352,8 @@ impl Client {
         let answer = async {
             if secure {
                 let session = handshake::connect(fd, host, credentials).await?;
-                connection.reader.protection = Some(session.server);
-                connection.writer.value.get_mut().as_mut().unwrap().protection = Some(session.client);
+                connection.reader.as_mut().unwrap().protection = Some(session.server);
+                Rc::get_mut(&mut connection.writer).unwrap().value.get_mut().as_mut().unwrap().protection = Some(session.client);
             }
             let mut nonce = [0; 16];
             builtins::clock::fill_random(&mut nonce).await?;
@@ -334,7 +362,8 @@ impl Client {
             let request = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n");
             connection.writer.lock().await.write(request.as_bytes()).await?;
             loop {
-                let pending = &connection.reader.pending;
+                let reader = connection.reader.as_mut().unwrap();
+                let pending = &reader.pending;
                 if let Some(end) = pending.windows(4).position(|part| part == b"\r\n\r\n") {
                     if end > 16384 { bail!(InvalidData, "the WebSocket response head exceeds its bound"); }
                     let head = core::str::from_utf8(&pending[..end])?;
@@ -351,11 +380,11 @@ impl Client {
                         if name.eq_ignore_ascii_case("sec-websocket-extensions") || name.eq_ignore_ascii_case("sec-websocket-protocol") { valid = false; }
                     }
                     if !(valid && upgraded && connected && accepted) { bail!(InvalidData, "the peer rejected the WebSocket upgrade"); }
-                    connection.reader.offset = end + 4;
+                    reader.offset = end + 4;
                     return Ok(());
                 }
                 if pending.len() > 16384 { bail!(InvalidData, "the WebSocket response head exceeds its bound"); }
-                if !connection.reader.fill(pending.len() + 1, &connection.writer).await? { bail!(UnexpectedEof, "the peer closed during its WebSocket upgrade"); }
+                if !reader.fill(pending.len() + 1, &connection.writer).await? { bail!(UnexpectedEof, "the peer closed during its WebSocket upgrade"); }
             }
         }.await;
         match answer {
@@ -374,7 +403,7 @@ impl Client {
         };
         (
             Receiver {
-                reader: &mut self.reader,
+                reader: self.reader.as_mut().unwrap(),
                 sender,
             },
             sender,
@@ -413,6 +442,23 @@ impl Sender<'_> {
 pub struct Receiver<'a> {
     reader: &'a mut Reader,
     sender: Sender<'a>,
+}
+
+/// A receive direction that can belong to a dedicated local task.
+pub struct OwnedReceiver {
+    reader: Reader,
+    writer: Rc<Lock<Writer>>,
+}
+
+impl OwnedReceiver {
+    pub async fn recv_limit(&mut self, limit: usize) -> Result<Option<Message>> {
+        Receiver {
+            reader: &mut self.reader,
+            sender: Sender { writer: &self.writer },
+        }
+        .recv_limit(limit)
+        .await
+    }
 }
 
 impl Receiver<'_> {

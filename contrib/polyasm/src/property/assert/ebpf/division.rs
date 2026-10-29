@@ -26,6 +26,8 @@
 //! - `progs/verifier_div_mod_bounds.c`: the 50 range programs
 //!   (`udiv32_pos_divisor` to `smod64_overflow_2`).
 //! - `verifier/jit.c`: "jit: various div tests".
+//! - `progs/twfw.c`, with the verdict `prog_tests/bpf_verif_scale.c` states
+//!   through `scale_test`: `twfw_verifier`.
 
 use super::*;
 
@@ -1361,3 +1363,36 @@ macro divisor64 {
         $immediate
     },
 }
+
+/// `progs/twfw.c:10` to `:58`, `twfw_verifier` (`cgroup_skb/ingress`): the
+/// value of `tiers` (`struct twfw_tier_value`, `unsigned long mask[1]`) and
+/// of `rules` (`struct rule`, `uint8_t seqnum`) at the key 0, each
+/// returning 1 at a null answer; for `seqnum < TWFW_MAX_TIERS` (64) it
+/// reads `tier->mask[rule->seqnum / 64]`, the index the kernel bounds to 0
+/// from the division, and returns 0 for a nonzero mask, 1 otherwise.
+/// `prog_tests/bpf_verif_scale.c` states `scale_test("twfw.bpf.o",
+/// BPF_PROG_TYPE_CGROUP_SKB, false)`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn twfw_verifier(
+        _skb: *const u8,
+        tier: Option<&[u64; 1]>,
+        rule: Option<&[u8; 1]>,
+    ) -> u64 {
+        let Some(tier) = tier else {
+            return bounded(1, 0, 1);
+        };
+        let Some(rule) = rule else {
+            return bounded(1, 0, 1);
+        };
+        if rule[0] < 64 {
+            let mask = tier[offset(div64(u64::from(rule[0]), 64))];
+            if mask != 0 {
+                return bounded(0, 0, 1);
+            }
+        }
+        bounded(1, 0, 1)
+    }
+
+    holds!(twfw_verifier => [LinuxSafe, XDP]);
+};

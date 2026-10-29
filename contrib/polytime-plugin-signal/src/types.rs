@@ -6,6 +6,7 @@
 pub(crate) struct Condition {
     pub(crate) mask: u64,
     pub(crate) value: u64,
+    /// Inputs occupy 0..5; 5 selects the returned signal word.
     pub(crate) argument: u32,
     pub(crate) reserved: u32,
 }

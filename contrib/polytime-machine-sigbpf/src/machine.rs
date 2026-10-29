@@ -1208,9 +1208,12 @@ impl Emitter for SigBpfMachine {
             if outcome.status != 0 {
                 bail!(
                     Unsupported,
-                    "sigBPF emission status {} instruction {}",
+                    "sigBPF emission status {} instruction {} nodes {} paths {} steps {}",
                     outcome.status,
-                    outcome.instruction
+                    outcome.instruction,
+                    outcome.nodes,
+                    outcome.paths,
+                    outcome.steps
                 )
             }
             let mut length = length.ok_or_else(|| {

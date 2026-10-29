@@ -35,13 +35,14 @@
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
   <Applications>
+    <!-- 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다." -->
     <!-- 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다." -->
     <Application
       Id="DataPond"
       Executable="wasm-direct-controller.exe"
       uap10:RuntimeBehavior="packagedClassicApp"
       uap10:TrustLevel="mediumIL"
-      uap10:Parameters="--subsystem lifecycle,inventory,filesystem,desktop,vpn,relay activate">
+      uap10:Parameters="--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay activate">
       <uap:VisualElements
         DisplayName="Data Pond"
         Description="Control your files, devices and remote desktops from the console."
@@ -54,7 +55,7 @@
           Category="windows.startupTask"
           Executable="wasm-direct-controller.exe"
           EntryPoint="Windows.FullTrustApplication"
-          uap10:Parameters="--subsystem lifecycle,inventory,filesystem,desktop,vpn,relay daemon">
+          uap10:Parameters="--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay daemon">
           <desktop:StartupTask
             TaskId="DataPond"
             Enabled="true"

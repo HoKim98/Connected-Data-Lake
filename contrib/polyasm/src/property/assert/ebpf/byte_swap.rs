@@ -10,6 +10,8 @@
 //!   `le32_range`, `le64_range`), `bswap_reset_reg_id` and the `dummy_test` of
 //!   compilers without the cpuv4 instructions.
 //! - `verifier/basic_instr.c`: "invalid 64-bit BPF_END with BPF_TO_BE".
+//! - `progs/test_endian.c`, with the verdict `prog_tests/endian.c` states on
+//!   `test_endian__open_and_load`: `sys_enter`.
 
 use super::*;
 
@@ -243,4 +245,38 @@ const _: () = {
     }
 
     breaks!(invalid_64_bit_bpf_end_with_bpf_to_be => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_endian.c:24`, `sys_enter`: `__builtin_bswap16`,
+/// `__builtin_bswap32` and `__builtin_bswap64` of the globals `in16`, `in32`
+/// and `in64` into `out16`, `out32` and `out64`, and `___bpf_swab16`,
+/// `___bpf_swab32` and `___bpf_swab64` of `IN16` (`0x1234`), `IN32`
+/// (`0x12345678U`) and `IN64` (`0x123456789abcdef0ULL`) into `const16`,
+/// `const32` and `const64`, returning 0. `prog_tests/endian.c` states
+/// `CHECK(!skel, "skel_open", "failed to open skeleton\n")` on
+/// `test_endian__open_and_load()` and reads `0x3412`, `0x78563412` and
+/// `0xf0debc9a78563412` from every output: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn sys_enter(
+        in16: &u16,
+        in32: &u32,
+        in64: &u64,
+        out16: &mut u16,
+        out32: &mut u32,
+        out64: &mut u64,
+        const16: &mut u16,
+        const32: &mut u32,
+        const64: &mut u64,
+    ) -> u64 {
+        *out16 = in16.swap_bytes();
+        *out32 = in32.swap_bytes();
+        *out64 = in64.swap_bytes();
+        *const16 = 0x1234_u16.swap_bytes();
+        *const32 = 0x12345678_u32.swap_bytes();
+        *const64 = 0x123456789abcdef0_u64.swap_bytes();
+        0
+    }
+
+    holds!(sys_enter => [LinuxSafe, XDP]);
 };

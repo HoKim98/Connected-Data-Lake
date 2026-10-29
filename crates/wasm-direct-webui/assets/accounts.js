@@ -89,8 +89,11 @@ export class AccountWorkspace {
   }
 
   // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
-  async share(origin, id) {
-    const link = await this.json(`${origin}/v1/accounts/providers/${encodeURIComponent(id)}/share`, "POST", {});
+  // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포 시의 환경변수로 강제하는 하드리밋으로 구분한다."
+  async share(origin, id, form) {
+    const lifetime = form.get("ttlSeconds").trim();
+    const input = lifetime ? {ttlSeconds: Number(lifetime)} : {};
+    const link = await this.json(`${origin}/v1/accounts/providers/${encodeURIComponent(id)}/share`, "POST", input);
     this.shares.set(id, link);
     return link;
   }
@@ -106,7 +109,7 @@ export class AccountWorkspace {
     const {escape, icon} = this;
     const providers = this.providers.map(provider => {
       const invitation = this.shares.get(provider.providerId);
-      return `<article class="account-card"><div class="account-card-title">${icon("shield-check")}<strong>${escape(new URL(provider.issuer).hostname)}</strong></div><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><div class="actions"><button class="button small" data-action="account-share" data-id="${escape(provider.providerId)}">Share invitation</button></div>${invitation ? `<div class="account-invitation"><input aria-label="Invitation link" readonly value="${escape(invitation.url)}"><button class="button icon-button" data-action="account-copy" data-id="${escape(provider.providerId)}" aria-label="Copy invitation">${icon("copy")}</button></div>` : ""}</article>`;
+      return `<article class="account-card"><div class="account-card-title">${icon("shield-check")}<strong>${escape(new URL(provider.issuer).hostname)}</strong></div><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><form id="account-share-${escape(provider.providerId)}" class="account-share-form" data-provider="${escape(provider.providerId)}"><label>Link lifetime (seconds)<input type="number" name="ttlSeconds" min="1" step="1" placeholder="Deployment limit"></label><button class="button small" type="submit">Share invitation</button></form>${invitation ? `<div class="account-invitation"><input aria-label="Invitation link" readonly value="${escape(invitation.url)}"><button class="button icon-button" data-action="account-copy" data-id="${escape(provider.providerId)}" aria-label="Copy invitation">${icon("copy")}</button></div>` : ""}</article>`;
     }).join("");
     const connected = this.links.length ? this.links : session?.provider ? [{provider: session.provider, user: session.user}] : [];
     const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p></article>`).join("");

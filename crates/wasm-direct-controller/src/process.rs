@@ -25,6 +25,16 @@ impl fmt::Debug for Processes {
 
 impl Processes {
     #[cfg(all(windows, feature = "lifecycle"))]
+    pub(crate) async fn generation(
+        &self,
+    ) -> Result<Option<alloc::sync::Arc<crate::engine::Generation>>> {
+        match &self.updates {
+            Some(updates) => updates.acquire().await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    #[cfg(all(windows, feature = "lifecycle"))]
     pub(crate) fn follow(&mut self, updates: Option<crate::update::Updates>) {
         self.updates = updates;
     }

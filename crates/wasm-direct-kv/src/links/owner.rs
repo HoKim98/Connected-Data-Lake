@@ -1,6 +1,6 @@
 //! The gateway's resident guest work owns a shard and its eDMA requests.
 
-use alloc::{boxed::Box, format};
+use alloc::{boxed::Box, format, vec};
 use core::{future::Future, pin::Pin, time::Duration};
 use wasm_direct_core::{
     builtins,
@@ -24,7 +24,7 @@ enum Command {
     Accepted(OwnedFd),
     Client(Client, ClientReply),
     Raft(Rpc, OwnedFd),
-    Received(usize, Option<Rpc>),
+    Received(usize, Result<Rpc>),
 }
 
 type Work = Pin<Box<dyn Future<Output = Option<Command>>>>;
@@ -92,6 +92,14 @@ pub async fn run(config: Config, listener: Listener) -> Result<()> {
 
 async fn serve(config: Config, listener: &OwnedFd) -> Result<()> {
     let interval = config.heartbeat_ms;
+    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+    let _ = wasm_direct_core::print::STDERR
+        .write_str(&format!(
+            "KV guest owner {}/{} started\n",
+            config.shard, config.member
+        ))
+        .await;
+    let mut failed = vec![false; config.peers.len()];
     let mut node = Node::new(config, transport::now().await?).await?;
     let mut accepted =
         builtins::socket_stream::accept_multishot(listener.as_raw_fd()).await?;
@@ -140,8 +148,20 @@ async fn serve(config: Config, listener: &OwnedFd) -> Result<()> {
             }
             Some(Command::Received(peer, response)) => {
                 node.busy[peer] = false;
-                if let Some(response) = response {
-                    node.received(peer, response, now).await?;
+                match response {
+                    Ok(response) => {
+                        failed[peer] = false;
+                        node.received(peer, response, now).await?;
+                    }
+                    Err(error) if !failed[peer] => {
+                        failed[peer] = true;
+                        let _ = wasm_direct_core::print::STDERR
+                            .write_str(&format!(
+                                "KV guest peer {peer}: {error}\n"
+                            ))
+                            .await;
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -150,8 +170,7 @@ async fn serve(config: Config, listener: &OwnedFd) -> Result<()> {
                 format!("{}{}", node.config.peers[peer], consts::RPC_ROUTE);
             let deadline = now + node.config.election_ms;
             workers.push(Box::pin(async move {
-                let response =
-                    transport::post(&url, &request, deadline).await.ok();
+                let response = transport::post(&url, &request, deadline).await;
                 Some(Command::Received(peer, response))
             }));
         }

@@ -19,6 +19,39 @@
 //! - `prog_tests/signed_loader.c`: `signed_no_fd_array` (`signed`, `tampered`),
 //!   `signed_map_by_fd_rejected`, `signed_sparse_fd_array_rejected`,
 //!   `signed_module_kfunc_rejected`.
+//! - `progs/test_custom_sec_handlers.c`, with the verdict
+//!   `prog_tests/custom_sec_handlers.c` states on
+//!   `test_custom_sec_handlers__load`: `abc1`, `abc2`, `custom1`, `custom2`,
+//!   `kprobe1`, `xyz`.
+//! - `progs/token_lsm.c`, `progs/priv_prog.c`, `progs/priv_freplace_prog.c`,
+//!   `progs/token_kallsyms.c` and the loads of `progs/dummy_st_ops_success.c`
+//!   under the BPF FS delegations of `prog_tests/token.c`: `token_capable`,
+//!   `token_cmd`; the subtests `obj_priv_prog` (`obj_tokenless_load`,
+//!   `obj_token_path_load`, `obj_token_lsm_reject_cap_load`,
+//!   `obj_token_lsm_reject_cmd_load`), `obj_priv_freplace_prog` and
+//!   `obj_priv_freplace_prog_fail` (`priv_prog__load`,
+//!   `priv_freplace_prog__load`), `obj_priv_btf_fail`, `obj_priv_btf_success`
+//!   (`obj_token_path_load`), `obj_priv_implicit_token` (`obj_tokenless_load`,
+//!   `obj_token_envvar_disabled_load`, `obj_implicit_token_load`,
+//!   `obj_empty_token_path_load`), `obj_priv_implicit_token_envvar`
+//!   (`obj_tokenless_load`, `obj_tokenless_load2`, `obj_implicit_token_load`,
+//!   `obj_empty_token_path_load`) and `obj_priv_prog_kallsyms`
+//!   (`token_kallsyms__load`), each load under the name of its subtest and
+//!   label, joined by `_`, with the program name where the object holds more
+//!   than one program.
+//! - `progs/test_unpriv_bpf_disabled.c` and
+//!   `progs/test_libbpf_get_fd_by_id_opts.c`, with the verdicts
+//!   `prog_tests/unpriv_bpf_disabled.c` and
+//!   `prog_tests/libbpf_get_fd_by_id_opts.c` state on their `__open_and_load`:
+//!   `sys_nanosleep_enter`, `handle_perf_event`; `check_access`.
+//! - `progs/test_signed_loader.c`, `progs/test_signed_loader_data.c`,
+//!   `progs/test_signed_loader_map.c` and `progs/test_signed_loader_lsm.c`,
+//!   with the verdicts `prog_tests/signed_loader.c` states on the loaders that
+//!   load them and on `test_signed_loader_lsm__open_and_load`: `probe` of each
+//!   of the first three, `inspect_prog_load`.
+//! - `progs/syscall.c`, with the verdicts `prog_tests/syscall.c` states:
+//!   `load_prog`, `update_outer_map` and the program `insns` that `load_prog`
+//!   loads (`load_prog_insns`).
 
 use super::*;
 
@@ -288,4 +321,581 @@ const _: () = {
         signed_loader_signed_module_kfunc_rejected,
         => [LinuxSafe, XDP]
     );
+};
+
+/// `progs/test_custom_sec_handlers.c:7` to `:63`, programs whose sections
+/// the custom handlers of `prog_tests/custom_sec_handlers.c` resolve:
+/// `abc1` (`abc`), `abc2` (`abc/whatever`), `custom1` (`custom`), `custom2`
+/// (`custom/something`) and `kprobe1` (`kprobe`) each write `true` into
+/// their `.bss` flag and return 0; `xyz` (`xyz/blah`, a `syscall` program
+/// the handler marks sleepable) copies 4 bytes from the user address `NULL`
+/// with the sleepable `bpf_copy_from_user` before writing its flag.
+/// `prog_tests/custom_sec_handlers.c` states `ASSERT_OK(err, "skel_load")`
+/// on `test_custom_sec_handlers__load`: the kernel loads the six programs.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro called($($name:ident),+) {
+        $(
+            #[inline(never)]
+            fn $name(_ctx: *const u8, called: &mut bool) -> u64 {
+                *called = true;
+                0
+            }
+        )+
+    }
+
+    called!(abc1, abc2, custom1, custom2, kprobe1);
+
+    #[inline(never)]
+    fn xyz(_ctx: *const u8, xyz_called: &mut bool) -> u64 {
+        let mut whatever = core::mem::MaybeUninit::<i32>::uninit();
+        bpf_copy_from_user(whatever.as_mut_ptr().cast(), 4, core::ptr::null());
+        *xyz_called = true;
+        0
+    }
+
+    holds!(abc1, abc2, custom1, custom2, kprobe1, xyz, => [LinuxSafe, XDP]);
+};
+
+/// `progs/token_lsm.c:7` to `:32`: `token_capable`
+/// (`lsm/bpf_token_capable`) and `token_cmd` (`lsm/bpf_token_cmd`) return
+/// 0 unless the `.bss` `my_pid` reads nonzero and equals the upper half of
+/// `bpf_get_current_pid_tgid()`, and then `-1` where `reject_capable` or
+/// `reject_cmd` holds. `prog_tests/token.c` states `ASSERT_OK_PTR(lsm_skel,
+/// "lsm_skel_load")` on `token_lsm__open_and_load`: the kernel loads both
+/// programs, each exit inside `[-4095, 0]`.
+const _: () = {
+    #[inline(never)]
+    fn token_capable(my_pid: &i32, reject_capable: &i32, pid_tgid: u64) -> u64 {
+        if *my_pid == 0 || i64::from(*my_pid).cast_unsigned() != pid_tgid >> 32
+        {
+            return bounded(0, -4095, 0);
+        }
+        if *reject_capable != 0 {
+            return bounded((-1_i64).cast_unsigned(), -4095, 0);
+        }
+        bounded(0, -4095, 0)
+    }
+
+    #[inline(never)]
+    fn token_cmd(my_pid: &i32, reject_cmd: &i32, pid_tgid: u64) -> u64 {
+        if *my_pid == 0 || i64::from(*my_pid).cast_unsigned() != pid_tgid >> 32
+        {
+            return bounded(0, -4095, 0);
+        }
+        if *reject_cmd != 0 {
+            return bounded((-1_i64).cast_unsigned(), -4095, 0);
+        }
+        bounded(0, -4095, 0)
+    }
+
+    holds!(token_capable, token_cmd, => [LinuxSafe, XDP]);
+};
+
+/// `progs/priv_prog.c:7` to `:13` (`xdp_prog1`, an `xdp` program returning
+/// `XDP_DROP`, 1), `progs/priv_freplace_prog.c:7` to `:13` (`new_xdp_prog2`,
+/// a `freplace/xdp_prog1` program returning `XDP_DROP`) and
+/// `progs/token_kallsyms.c:7` to `:19` (`xdp_main`, returning the weak
+/// global `token_ksym_subprog()`, 0), loaded inside a user namespace whose
+/// BPF FS delegates `BPF_PROG_LOAD` of `XDP` programs. `prog_tests/token.c`
+/// states, in `obj_priv_prog`, `ASSERT_ERR_PTR(skel, "obj_tokenless_load")`
+/// on `priv_prog__open_and_load` without a token, `ASSERT_OK(err,
+/// "obj_token_path_load")` with the token of `bpf_token_path`, and
+/// `ASSERT_ERR(err, "obj_token_lsm_reject_cap_load")` and `ASSERT_ERR(err,
+/// "obj_token_lsm_reject_cmd_load")` with the token where `token_lsm`
+/// answers `-1` from `bpf_token_capable` or `bpf_token_cmd`; in
+/// `obj_priv_freplace_prog` and `obj_priv_freplace_prog_fail`
+/// `ASSERT_OK(err, "priv_prog__load")`, and in the first `ASSERT_OK(err,
+/// "priv_freplace_prog__load")`; in `obj_priv_prog_kallsyms` `ASSERT_OK(err,
+/// "token_kallsyms__load")`. The kernel ends the three loads without the
+/// capability the program type asks for before it walks the program, and
+/// loads the other five.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro xdp_drop($($name:ident),+) {
+        $(
+            #[inline(never)]
+            fn $name(_xdp: *const u8) -> u64 {
+                1
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro capability_ended($($name:ident),+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+        )+
+
+        breaks!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    xdp_drop!(
+        obj_priv_prog_obj_token_path_load,
+        obj_priv_freplace_prog_priv_prog_load,
+        obj_priv_freplace_prog_priv_freplace_prog_load,
+        obj_priv_freplace_prog_fail_priv_prog_load
+    );
+
+    capability_ended!(
+        obj_priv_prog_obj_tokenless_load,
+        obj_priv_prog_obj_token_lsm_reject_cap_load,
+        obj_priv_prog_obj_token_lsm_reject_cmd_load
+    );
+
+    #[inline(never)]
+    fn token_ksym_subprog() -> i32 {
+        0
+    }
+
+    #[inline(never)]
+    fn obj_priv_prog_kallsyms_token_kallsyms_load(_xdp: *const u8) -> u64 {
+        u64::from(token_ksym_subprog().cast_unsigned())
+    }
+
+    holds!(obj_priv_prog_kallsyms_token_kallsyms_load => [LinuxSafe, XDP]);
+};
+
+/// The loads of `progs/dummy_st_ops_success.c` (`test_1`, `test_2`,
+/// `test_sleepable`, the programs [`struct_ops`](super::struct_ops) spells)
+/// under the BPF FS delegations of `prog_tests/token.c`: in
+/// `obj_priv_btf_fail` and `obj_priv_btf_success`, through the token of
+/// `bpf_token_path` from a BPF FS that leaves out and that delegates
+/// `BPF_BTF_LOAD` (`ASSERT_ERR(err, "obj_token_path_load")`,
+/// `ASSERT_OK(err, "obj_token_path_load")`); in `obj_priv_implicit_token`,
+/// without a token (`ASSERT_ERR_PTR(skel, "obj_tokenless_load")`), with
+/// the implicit token turned off by an empty `LIBBPF_BPF_TOKEN_PATH`
+/// (`ASSERT_ERR_PTR(skel, "obj_token_envvar_disabled_load")`), with the
+/// implicit token of `/sys/fs/bpf` (`ASSERT_OK_PTR(skel,
+/// "obj_implicit_token_load")`) and with an empty `bpf_token_path`
+/// (`ASSERT_ERR(err, "obj_empty_token_path_load")`); in
+/// `obj_priv_implicit_token_envvar`, without a token twice
+/// (`obj_tokenless_load`, `obj_tokenless_load2`), with the token
+/// `LIBBPF_BPF_TOKEN_PATH` names (`obj_implicit_token_load`) and with an
+/// empty `bpf_token_path` (`obj_empty_token_path_load`). The kernel ends the
+/// seven loads that lack the token the BTF and the `struct_ops` programs
+/// ask for before it walks a program, and loads the programs of the other
+/// three.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro token_ended($($name:ident),+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+        )+
+
+        breaks!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro admitted($($test_1:ident, $test_2:ident, $test_sleepable:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $test_1(state: *mut u8) -> u64 {
+                if state.is_null() {
+                    return i64::from(0xf2f3_f4f5_u32.cast_signed()).cast_unsigned();
+                }
+                let ret = low32(load32(state, 0)).cast_signed();
+                store32(state, 0, 0x5a);
+                i64::from(ret).cast_unsigned()
+            }
+
+            #[inline(never)]
+            fn $test_2(
+                state: *const u8,
+                a1: i32,
+                a2: u16,
+                a3: i8,
+                a4: u64,
+                test_2_args: &mut [u64; 5],
+            ) -> u64 {
+                test_2_args[0] = i64::from(low32(load32(state, 0)).cast_signed()).cast_unsigned();
+                test_2_args[1] = i64::from(a1).cast_unsigned();
+                test_2_args[2] = u64::from(a2);
+                test_2_args[3] = i64::from(a3).cast_unsigned();
+                test_2_args[4] = a4;
+                0
+            }
+
+            #[inline(never)]
+            fn $test_sleepable(_state: *const u8) -> u64 {
+                0
+            }
+
+            holds!($test_1, $test_2, $test_sleepable, => [LinuxSafe, XDP]);
+        )+
+    }
+
+    token_ended!(
+        obj_priv_btf_fail_obj_token_path_load,
+        obj_priv_implicit_token_obj_tokenless_load,
+        obj_priv_implicit_token_obj_token_envvar_disabled_load,
+        obj_priv_implicit_token_obj_empty_token_path_load,
+        obj_priv_implicit_token_envvar_obj_tokenless_load,
+        obj_priv_implicit_token_envvar_obj_tokenless_load2,
+        obj_priv_implicit_token_envvar_obj_empty_token_path_load
+    );
+
+    admitted!(
+        obj_priv_btf_success_obj_token_path_load_test_1,
+        obj_priv_btf_success_obj_token_path_load_test_2,
+        obj_priv_btf_success_obj_token_path_load_test_sleepable;
+        obj_priv_implicit_token_obj_implicit_token_load_test_1,
+        obj_priv_implicit_token_obj_implicit_token_load_test_2,
+        obj_priv_implicit_token_obj_implicit_token_load_test_sleepable;
+        obj_priv_implicit_token_envvar_obj_implicit_token_load_test_1,
+        obj_priv_implicit_token_envvar_obj_implicit_token_load_test_2,
+        obj_priv_implicit_token_envvar_obj_implicit_token_load_test_sleepable;
+    );
+};
+
+/// `progs/test_unpriv_bpf_disabled.c:8` to `:83`: `sys_nanosleep_enter`
+/// (`fentry/` `sys_nanosleep`) returns 0 for a process other than the
+/// `.bss` `test_pid` and otherwise writes the 4 bytes of `perfbuf_val` into
+/// `perfbuf` with `BPF_F_CURRENT_CPU` and those of `ringbuf_val` into
+/// `ringbuf`; `handle_perf_event` (`perf_event`) returns 0.
+/// `prog_tests/unpriv_bpf_disabled.c` states `ASSERT_OK_PTR(skel,
+/// "skel_open")` on `test_unpriv_bpf_disabled__open_and_load`, loaded with
+/// the capabilities of the test: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn sys_nanosleep_enter(
+        ctx: *const u8,
+        perfbuf: *const u8,
+        ringbuf: *const u8,
+        test_pid: &i32,
+        perfbuf_val: &u32,
+        ringbuf_val: &u32,
+        pid_tgid: u64,
+    ) -> u64 {
+        let cur_pid = low32(pid_tgid >> 32).cast_signed();
+        if cur_pid != *test_pid {
+            return 0;
+        }
+        bpf_perf_event_output(
+            ctx,
+            perfbuf,
+            0xffffffff,
+            core::ptr::from_ref(perfbuf_val).cast(),
+            4,
+        );
+        bpf_ringbuf_output(
+            ringbuf,
+            core::ptr::from_ref(ringbuf_val).cast(),
+            4,
+            0,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn handle_perf_event(_ctx: *const u8) -> u64 {
+        0
+    }
+
+    holds!(sys_nanosleep_enter, handle_perf_event, => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_libbpf_get_fd_by_id_opts.c:9` to `:37`, `check_access`
+/// (`lsm/bpf_map`): it returns 0 for a map other than `data_input`, and
+/// `-EACCES` (`-13`) where `fmode` holds `FMODE_WRITE` (`0x2`), 0 otherwise.
+/// `prog_tests/libbpf_get_fd_by_id_opts.c` states `ASSERT_OK_PTR(skel,
+/// "test_libbpf_get_fd_by_id_opts__open_and_load")`: the kernel loads the
+/// program, each exit inside `[-4095, 0]`.
+const _: () = {
+    #[inline(never)]
+    fn check_access(map: *const u8, fmode: u32, data_input: *const u8) -> u64 {
+        if !core::ptr::eq(map, data_input) {
+            return bounded(0, -4095, 0);
+        }
+        if fmode & 0x2 != 0 {
+            return bounded((-13_i64).cast_unsigned(), -4095, 0);
+        }
+        bounded(0, -4095, 0)
+    }
+
+    holds!(check_access => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_signed_loader.c:13` to `:17`, `probe`: a map-less `socket`
+/// program that returns 0, which `prog_tests/signed_loader.c` drives through
+/// the light-skeleton loader `bpf_object__gen_loader` generates with
+/// `gen_hash`. `ASSERT_EQ(r, 0, "honest loader retval")` of
+/// `loadtime_no_map`, `ASSERT_EQ(r, 0, "valid signature accepted")` of
+/// `signature_authenticates_insns` and `signature_authenticates_metadata`,
+/// and `ASSERT_EQ(r, 0, "loader installed its target")`: the loader the
+/// kernel loads loads the program.
+const _: () = {
+    #[inline(never)]
+    fn probe(_ctx: *const u8) -> u64 {
+        0
+    }
+
+    holds!(probe => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_signed_loader_data.c:31` to `:37`, `probe`: a `socket`
+/// program that returns the low 32 bits of the initialized `.data` global
+/// `magic` (`0x5eed1234abad1deaULL`), sign-extended from the `int`.
+/// `metadata_ctx_initial_value_ignored` of `prog_tests/signed_loader.c`
+/// states `ASSERT_EQ(r, 0, "loader retval")` on the loader that loads it:
+/// the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn probe(_ctx: *const u8, magic: &u64) -> u64 {
+        i64::from(low32(*magic).cast_signed()).cast_unsigned()
+    }
+
+    holds!(probe => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_signed_loader_map.c:81` to `:95`, `probe`: a `socket` program
+/// that looks up `amap` (array, four 8-byte values) at the key 0 and returns
+/// the low 32 bits of the value, sign-extended, or 0 at a null answer.
+/// `metadata_ctx_max_entries_ignored` of `prog_tests/signed_loader.c` states
+/// `ASSERT_EQ(r, 0, "loader retval")` on the loader that loads it: the
+/// kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn probe(_ctx: *const u8, val: Option<&[u8; 8]>) -> u64 {
+        match val {
+            Some(val) => {
+                i64::from(low32(load64(val.as_ptr(), 0)).cast_signed())
+                    .cast_unsigned()
+            }
+            None => 0,
+        }
+    }
+
+    holds!(probe => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_signed_loader_lsm.c:55` to `:69`, `inspect_prog_load`: an
+/// `lsm/bpf_prog_load` program that returns 0 for a thread other than the
+/// global `monitored_tid` (the low 32 bits of `bpf_get_current_pid_tgid()`)
+/// and otherwise adds 1 to `seen` and stores `prog->aux->sig.keyring_serial`,
+/// `keyring_type` and `verdict` into globals, the probe loads of `aux` (80
+/// of `struct bpf_prog`) and of the three `int` fields of `sig` in `struct
+/// bpf_prog_aux` at the offsets the loader relocates them to.
+/// `lsm_signature_verdict` of `prog_tests/signed_loader.c` states
+/// `ASSERT_OK_PTR(lsm, "lsm_skel_load")` on
+/// `test_signed_loader_lsm__open_and_load()`: the kernel loads the program.
+const _: () = {
+    #[repr(C)]
+    struct Bss {
+        monitored_tid: u32,
+        sig_keyring_serial: i32,
+        sig_keyring_type: i32,
+        sig_verdict: i32,
+        seen: i32,
+    }
+
+    #[inline(always)]
+    fn probe32(pointer: *const u8, off: isize) -> i32 {
+        let mut word = 0_i32;
+        bpf_probe_read_kernel(
+            (&raw mut word).cast(),
+            4,
+            pointer.wrapping_offset(off),
+        );
+        word
+    }
+
+    #[inline(never)]
+    fn inspect_prog_load(
+        prog: *const u8,
+        _attr: *const u8,
+        _token: *const u8,
+        _kernel: bool,
+        pid_tgid: u64,
+        sig_keyring_serial_off: isize,
+        bss: &mut Bss,
+    ) -> u64 {
+        let tid = low32(pid_tgid & 0xffffffff);
+        if bss.monitored_tid == 0 || tid != bss.monitored_tid {
+            return 0;
+        }
+        bss.seen = bss.seen.wrapping_add(1);
+        let mut aux = 0_u64;
+        bpf_probe_read_kernel((&raw mut aux).cast(), 8, prog.wrapping_add(80));
+        let aux: *const u8 = core::ptr::with_exposed_provenance(offset(aux));
+        bss.sig_keyring_serial = probe32(aux, sig_keyring_serial_off);
+        bss.sig_keyring_type = probe32(aux, sig_keyring_serial_off + 4);
+        bss.sig_verdict = probe32(aux, sig_keyring_serial_off + 8);
+        0
+    }
+
+    holds!(inspect_prog_load => [LinuxSafe, XDP]);
+};
+
+/// `progs/syscall.c:63` to `:208`: `load_prog`, a `syscall` program whose
+/// `btf_load` loads a 24-byte BTF header with the two 64-bit integer types
+/// (`BTF_MAGIC` 0xeB9F, `BTF_VERSION` 1) through `bpf_sys_bpf(BPF_BTF_LOAD
+/// (18), ...)`, returns its answer where it lies at or below 0, creates a
+/// `BPF_MAP_TYPE_HASH` map (`BPF_MAP_CREATE` 0, key and value of 8 bytes, the
+/// BTF types 1 and 2) of `ctx->max_entries`, writes the map fd into
+/// `insns[3].imm` and `ctx->map_fd`, updates the key 12 to 34
+/// (`BPF_MAP_UPDATE_ELEM` 2) and loads the seven instructions `insns` as an XDP
+/// program (`BPF_PROG_LOAD` 5, `log_level` 1), returning 1 with the fd in
+/// `ctx->prog_fd`; `update_outer_map`, a `syscall` program that looks up
+/// `bpf_attr_array` (array, one `union bpf_attr`) at 0, zeroes the attribute
+/// and gets the fd of `outer_array_map` by the `id` of the map
+/// (`BPF_MAP_GET_FD_BY_ID` 14), creates an array of one 4-byte value, stores it
+/// into the outer map at 0 and deletes it again (`BPF_MAP_DELETE_ELEM` 3),
+/// closing both fds through `bpf_sys_close` and returning 1 past the four
+/// calls; and the program `insns` of `load_prog`, `*(u64 *)(r10 - 8) = 0; r2 =
+/// r10; r2 += -8; r1 = map ll; call bpf_map_lookup_elem; r0 = 0; exit`, read as
+/// `load_prog_insns`. `prog_tests/syscall.c` states `ASSERT_OK_PTR(skel,
+/// "skel_load")` on `syscall__open_and_load()`, `ASSERT_EQ(tattr.retval, 1)`
+/// and `ASSERT_GT(ctx.prog_fd, 0)` with `"processed"` at the start of the
+/// log: the kernel loads the three programs.
+const _: () = {
+    #[inline(always)]
+    fn btf_load() -> i64 {
+        let mut raw_btf = [0_u32; 6 + 8 + 1];
+        raw_btf[0] = 0xeB9F | (1 << 16);
+        raw_btf[1] = 24;
+        raw_btf[2] = 0;
+        raw_btf[3] = 32;
+        raw_btf[4] = 32;
+        raw_btf[5] = 4;
+        raw_btf[6] = 0;
+        raw_btf[7] = 1 << 24;
+        raw_btf[8] = 8;
+        raw_btf[9] = (1 << 24) | 64;
+        raw_btf[10] = 0;
+        raw_btf[11] = 1 << 24;
+        raw_btf[12] = 8;
+        raw_btf[13] = 64;
+        let mut btf_load_attr = [0_u64; 18];
+        store64(
+            btf_load_attr.as_mut_ptr().cast(),
+            0,
+            address(raw_btf.as_ptr()),
+        );
+        store32(btf_load_attr.as_mut_ptr().cast(), 16, 60);
+        bpf_sys_bpf(18, btf_load_attr.as_mut_ptr().cast(), 144)
+    }
+
+    #[inline(never)]
+    fn load_prog(ctx: &mut [u8; 32], insns: &mut [u64; 7]) -> u64 {
+        let license = *b"GPL\0";
+        let mut map_create_attr = [0_u64; 18];
+        let mut map_update_attr = [0_u64; 18];
+        let mut prog_load_attr = [0_u64; 18];
+        let key: u64 = 12;
+        let value: u64 = 34;
+        let ret = btf_load();
+        if ret <= 0 {
+            return ret.cast_unsigned();
+        }
+        let ctx = ctx.as_mut_ptr();
+        store32(ctx, 24, ret.cast_unsigned());
+        let create = map_create_attr.as_mut_ptr().cast::<u8>();
+        store32(create, 0, 1);
+        store32(create, 4, 8);
+        store32(create, 8, 8);
+        store32(create, 12, load32(ctx, 12));
+        store32(create, 48, ret.cast_unsigned());
+        store32(create, 52, 1);
+        store32(create, 56, 2);
+        let load = prog_load_attr.as_mut_ptr().cast::<u8>();
+        store32(load, 0, 6);
+        store32(load, 4, 7);
+        store64(load, 16, address(license.as_ptr()));
+        store64(load, 8, address(insns.as_ptr()));
+        store64(load, 32, load64(ctx, 0));
+        store32(load, 28, load32(ctx, 8));
+        store32(load, 24, 1);
+        let ret = bpf_sys_bpf(0, create, 144);
+        if ret <= 0 {
+            return ret.cast_unsigned();
+        }
+        store32(ctx, 16, ret.cast_unsigned());
+        store32(insns.as_mut_ptr().cast(), 3 * 8 + 4, ret.cast_unsigned());
+        let update = map_update_attr.as_mut_ptr().cast::<u8>();
+        store32(update, 0, ret.cast_unsigned());
+        store64(update, 8, address(&raw const key));
+        store64(update, 16, address(&raw const value));
+        let ret = bpf_sys_bpf(2, update, 144);
+        if ret < 0 {
+            return ret.cast_unsigned();
+        }
+        let ret = bpf_sys_bpf(5, load, 144);
+        if ret <= 0 {
+            return ret.cast_unsigned();
+        }
+        store32(ctx, 20, ret.cast_unsigned());
+        1
+    }
+
+    #[inline(never)]
+    fn update_outer_map(
+        attr: Option<&mut [u8; 144]>,
+        outer_map_id: u32,
+    ) -> u64 {
+        let zero: i32 = 0;
+        let mut ret: u64 = 0;
+        let mut outer_fd: i64 = -1;
+        let mut inner_fd: i64 = -1;
+        'out: {
+            let Some(attr) = attr else {
+                break 'out;
+            };
+            let a = attr.as_mut_ptr();
+            *attr = [0; 144];
+            store32(a, 0, u64::from(outer_map_id));
+            outer_fd = bpf_sys_bpf(14, a, 144);
+            if outer_fd < 0 {
+                break 'out;
+            }
+            *attr = [0; 144];
+            store32(a, 0, 2);
+            store32(a, 4, 4);
+            store32(a, 8, 4);
+            store32(a, 12, 1);
+            inner_fd = bpf_sys_bpf(0, a, 144);
+            if inner_fd < 0 {
+                break 'out;
+            }
+            let inner = low32(inner_fd.cast_unsigned());
+            *attr = [0; 144];
+            store32(a, 0, outer_fd.cast_unsigned());
+            store64(a, 8, address(&raw const zero));
+            store64(a, 16, address(&raw const inner));
+            if bpf_sys_bpf(2, a, 144) != 0 {
+                break 'out;
+            }
+            *attr = [0; 144];
+            store32(a, 0, outer_fd.cast_unsigned());
+            store64(a, 8, address(&raw const zero));
+            if bpf_sys_bpf(3, a, 144) != 0 {
+                break 'out;
+            }
+            ret = 1;
+        }
+        if inner_fd >= 0 {
+            bpf_sys_close(low32(inner_fd.cast_unsigned()));
+        }
+        if outer_fd >= 0 {
+            bpf_sys_close(low32(outer_fd.cast_unsigned()));
+        }
+        ret
+    }
+
+    #[inline(never)]
+    fn load_prog_insns(_ctx: *const u8, map: *const u8) -> u64 {
+        let slot: u64 = 0;
+        bpf_map_lookup_elem(map, (&raw const slot).cast());
+        0
+    }
+
+    holds!(load_prog, update_outer_map, load_prog_insns => [LinuxSafe, XDP]);
 };

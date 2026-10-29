@@ -8,10 +8,17 @@ use clap::Parser;
 struct Options {
     #[arg(env = consts::TARGET_ENV)]
     target: String,
+    #[arg(env = consts::ICON_ENV)]
+    windows_icon: Option<String>,
 }
 
 fn main() {
-    if Options::parse().target == consts::MSVC {
+    let options = Options::parse();
+    println!("cargo:rerun-if-env-changed={}", consts::ICON_ENV);
+    if options.target == consts::MSVC {
+        let icon = options.windows_icon.expect(consts::ICON_REQUIRED);
+        println!("cargo:rerun-if-changed={icon}");
+        println!("cargo:rustc-link-arg-bin=wasm-direct-controller={icon}");
         for argument in consts::LINK_ARGUMENTS {
             println!(
                 "cargo:rustc-link-arg-bin=wasm-direct-controller={argument}"

@@ -16,6 +16,8 @@
 //!   `lsm_cgroup_set_retval_positive_invalid`, `cgroup_dev_set_retval_0`,
 //!   `cgroup_dev_set_retval_neg_maxerrno`, `cgroup_dev_set_retval_1`,
 //!   `cgroup_dev_set_retval_neg_4096`, `cgroup_dev_set_retval_pruning_bypass`.
+//! - `progs/lsm_cgroup_nonvoid.c`, with the verdict `prog_tests/lsm_cgroup.c`
+//!   states on its `__open_and_load`: `nonvoid_socket_clone`.
 //!
 //! A `cgroup/sock`, `cgroup/dev`, `lsm_cgroup` and `netfilter` program
 //! returns 0 or 1. The context of a `cgroup/sock` program is the 80 bytes of
@@ -253,4 +255,19 @@ const _: () = {
     }
 
     breaks!(cgroup_dev_set_retval_pruning_bypass => [LinuxSafe, XDP]);
+};
+
+/// `progs/lsm_cgroup_nonvoid.c`, `nonvoid_socket_clone`: an
+/// `lsm_cgroup/inet_csk_clone` program returns 0 from a hook that returns
+/// `void`, whose programs the kernel bounds to return 1. "nonvoid" of
+/// `prog_tests/lsm_cgroup.c` states
+/// `ASSERT_NULL(lsm_cgroup_nonvoid__open_and_load(), "open succeeds")`: the
+/// kernel ends the load at the exit.
+const _: () = {
+    #[inline(never)]
+    fn nonvoid_socket_clone(_newsk: *const u8, _req: *const u8) -> u64 {
+        bounded(0, 1, 1)
+    }
+
+    breaks!(nonvoid_socket_clone => [LinuxSafe, XDP]);
 };

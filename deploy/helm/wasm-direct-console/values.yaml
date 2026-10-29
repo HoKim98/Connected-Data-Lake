@@ -9,7 +9,8 @@ anonymousLinks:
   consoleOrigin: https://console.mobilex.kr
   shards: 2
   members: 3
-  ttlSeconds: 900
+  # 교시: "환경변수가 불가능하면 다른 방법도 좋다."
+  # Mounted guest configuration supplies the deployment hard limit.
   maximumTtlSeconds: 86400
   capacity: 16384
   memoryBytes: 4194304
@@ -17,10 +18,12 @@ anonymousLinks:
   electionMilliseconds: 1200
   requestMilliseconds: 6000
   image: harbor.mobilex.kr/library/wasm-direct-console-gateway:20261021-runtime-public-volume
-  guestImage: harbor.mobilex.kr/library/wasm-direct-kv-guest:anonymous-links-1
+  guestImage: harbor.mobilex.kr/library/wasm-direct-kv-guest:ttl-hard-limit-1
   imagePullPolicy: IfNotPresent
   workers: 4
   gatewayClassName: cilium
+  gatewayInfrastructureLabels: {}
+  clusterDomain: cluster.local
   ingress:
     enabled: true
     className: mobilex.kr

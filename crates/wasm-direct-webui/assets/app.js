@@ -6,7 +6,6 @@ import { DashboardStudio } from "/assets/dashboard.js";
 import { ModecWorkspace } from "/assets/modec.js";
 import * as presentation from "/assets/presentation.js";
 import { residentRequest } from "/assets/requests.js";
-import { FileWork, FILE_WORK_CHUNK } from "/assets/file-work.js";
 import { editor } from "/assets/editor.js";
 const {icon, status, stateOf, capacity, aggregate, gauge, platformName} = presentation;
 const $ = (selector) => document.querySelector(selector);
@@ -183,7 +182,6 @@ function stopDesktop() {
 }
 let fileLocation, fileDirectoryLocation, fileDirectory={path:"",entries:[]}, fileLoading=false, fileError=false, directoryRequest=0, fileCatalogJob;
 // 교시: "상단에 \"원격으로 실행\" 옵션을 기본값으로 활성화해"
-let fileRemoteExecution=true;
 let fileTransfer, remoteClipboard, fileSyncJob, fileSyncTimer, fileCatalogAt=0;
 let fileSort={key:"name",direction:1}, fileSelection, fileDrag, filePreview, fileInspector=0;
 const fileCollator=new Intl.Collator("en",{numeric:true,sensitivity:"base"});
@@ -367,7 +365,11 @@ function graphData(compact=false) {
 }
 
 async function loadWorkspace() {
-  loadingWorkspace ??= request("/api/workspace").then(result=>{
+  const origin=backendBase;
+  if(loadingWorkspace?.origin===origin)return loadingWorkspace;
+  const loading=request("/api/workspace").then(result=>{
+    // 교시: "로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
+    if(origin!==backendBase)return loadWorkspace();
     user=result.user;profile=result.profile;doc=workspaceInventory.update(result.document);
     for(const [id,preview] of pendingSnapshots) {
       if(!record(id) || record(id).snapshot.revision>=preview.revision) pendingSnapshots.delete(id);
@@ -384,8 +386,9 @@ async function loadWorkspace() {
     // Discover screen settings with the workspace, before its first click.
     if(subsystem("desktop"))for(const item of devices().filter(item=>online(item.info.id)))desktopCapability(item.info.id).catch(()=>{});
     return result;
-  }).finally(()=>loadingWorkspace=undefined);
-  return loadingWorkspace;
+  }).finally(()=>{if(loadingWorkspace===loading)loadingWorkspace=undefined;});
+  loading.origin=origin;loadingWorkspace=loading;
+  return loading;
 }
 async function remoteRequest(id,path,method,body) {
   // 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
@@ -505,8 +508,10 @@ async function access(minimumLifetime=30000) {
       await renewal;return tokens.access_token;
     }
     if(config.accounts) {
-      renewal ??= accounts.renew(tokens,controller&&!relayMachine?backendBase:"")
-        .then(next=>remember({...tokens,...next})).finally(()=>renewal=undefined);
+      // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+      const session=tokens;
+      renewal ??= accounts.renew(session,controller&&!relayMachine?backendBase:"")
+        .then(next=>{if(tokens===session)remember({...session,...next});}).finally(()=>renewal=undefined);
       await renewal;return tokens.access_token;
     }
     const proxySession = !tokens.refresh_token && config.authProxyLogin;
@@ -682,25 +687,44 @@ async function logout() {releaseFilePreview();modec.clearFiles();
 // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
 const browserPlatform = () => /Windows/i.test(navigator.userAgent)?"windows":/Mac/i.test(navigator.userAgent)?"macos":"linux";
 async function detect() {
-  detecting ??= (async()=>{
-    const previous=localId;
-    let available=false;
-    let base=config.controllerUrl,machine="";
-    try {
-      // 교시: "로컬 컨트롤러가 있으면 이를 항상 우선한다."
-      const probe=async origin=>{
-        const response=await fetch(origin+"/v1/info",{signal:AbortSignal.timeout(3500)});
-        if(!response.ok)throw response.status;
-        const info=await response.json();
-        if(info.controller!==true)throw new Error("Checking the controller connection.");
-        return {origin,info};
-      };
-      const current=controller && !relayMachine?backendBase:"";
-      const found=current?await probe(current).catch(()=>Promise.any(config.controllerOrigins.filter(origin=>origin!==current).map(probe))):await Promise.any(config.controllerOrigins.map(probe));
-      base=found.origin;localInfo=found.info;localId=localInfo.controllerId;available=true;
-    } catch { /* Automatic discovery retains the last inventory. */ }
+  if(detecting)return detecting.ready;
+  let ready,failed;
+  const attempt={ready:new Promise((resolve,reject)=>{ready=resolve;failed=reject;}),local:false,found:false};
+  detecting=attempt;
+  const started=performance.now(),account=tokens?.user?.sub;
+  const select=found=>{
+    if(!found || attempt.local || detecting!==attempt || account!==tokens?.user?.sub)return;
+    const previous=localId,replaced=controller && relayMachine && !found.machine;
+    localInfo=found.info;localId=localInfo.controllerId;
+    backendBase=found.origin;relayMachine=found.machine || "";controller=true;
+    attempt.found=true;attempt.local=!relayMachine;
+    if(previous!==localId){local=undefined;localTelemetry=undefined;relayAccount="";}
+    if(installRedirected){installRedirected=false;view="overview";writeRoute(routeURL(view,""),true);}
+    const indicator=$("#controller-indicator");
+    indicator.className="connection connected";
+    indicator.lastElementChild.textContent=relayMachine?"Connected":"Connected to this device";
+    performance.measure(relayMachine?"relay-controller-selected":"local-controller-selected",{start:started,end:performance.now()});
+    ready();
+    // 교시: "릴레이 접근이 먼저 성공해 원격 컨트롤러에 접속했더라도 로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
+    if(replaced && user) {
+      const origin=backendBase;
+      Promise.resolve(config.accounts && tokens?accounts.link(origin,tokens):undefined)
+        .then(()=>origin===backendBase?loadWorkspace():undefined)
+        .then(()=>{if(origin===backendBase)render();}).catch(error=>notice(error.message,true));
+    }
+  };
+  const probe=async(origin,machine="",authorization="")=>{
+    const response=await fetch(origin+"/v1/info",{headers:authorization?{Authorization:`Bearer ${authorization}`}:{},signal:AbortSignal.timeout(3500)});
+    if(!response.ok)throw new Error("Connecting to the controller.");
+    const info=await response.json();
+    if(info.controller!==true)throw new Error("Connecting to the controller.");
+    return {origin,info,machine};
+  };
+  // 교시: "로그인한 사용자는 릴레이와 로컬 컨트롤러를 동시에 조회한다. 로컬 컨트롤러는 릴레이보다 우선권이 높으며"
+  const localDiscovery=Promise.any(config.controllerOrigins.map(origin=>probe(origin))).then(select);
+  const relayDiscovery=(async()=>{
     // 교시: "GET 으로 현재 사용자의 살아있는 컨트롤러를 조회한 다음, 그 중 하나를 활용하고, 하나도 없으면 설치 안내 페이지로 리디렉션한다."
-    if(!available && tokens) {
+    if(tokens) {
       const authorization=await access();
       const response=await fetch("/relay",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(10000)});
       if(!response.ok) {
@@ -708,29 +732,23 @@ async function detect() {
       }
       const controllers=await response.json();
       if(!Array.isArray(controllers))throw new Error("Loading the controller connections.");
-      const candidates=[...controllers.filter(item=>item.machine===relayMachine),...controllers.filter(item=>item.machine!==relayMachine)];
-      for(const remote of candidates) {
-        if(typeof remote.machine!=="string" || !remote.machine)continue;
-        const target=location.origin+"/relay/"+encodeURIComponent(remote.machine);
-        const infoResponse=await fetch(target+"/v1/info",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(5000)}).catch(()=>undefined);
-        if(!infoResponse?.ok)continue;
-        const info=await infoResponse.json().catch(()=>undefined);
-        if(info?.controller!==true)continue;
-        localInfo=info;localId=info.controllerId;base=target;machine=remote.machine;available=true;break;
-      }
-      if(!available && controllers.length)throw new Error("Connecting to the registered controller.");
+      if(!controllers.length)return;
+      const candidates=controllers.filter(remote=>typeof remote.machine==="string" && remote.machine);
+      if(!candidates.length)throw new Error("Connecting to the registered controller.");
+      select(await Promise.any(candidates.map(remote=>probe(location.origin+"/relay/"+encodeURIComponent(remote.machine),remote.machine,authorization))));
     }
-    if(!available) {localInfo=undefined;localId="";relayAccount="";}
-    if(previous!==localId) {local=undefined;localTelemetry=undefined;relayAccount="";}
-    backendBase=base;relayMachine=machine;
-    controller=available;
-    if(controller && installRedirected) {installRedirected=false;view="overview";writeRoute(routeURL(view,""),true);}
-    if(!controller && user) {installRedirected=true;view="installation";writeRoute(routeURL(view,""),true);}
+  })();
+  Promise.allSettled([localDiscovery,relayDiscovery]).then(([,remote])=>{
+    if(attempt.found)return;
+    if(remote.status==="rejected"){failed(remote.reason);return;}
+    localInfo=undefined;localId="";relayAccount="";local=undefined;localTelemetry=undefined;
+    backendBase=config.controllerUrl;relayMachine="";controller=false;
+    if(user){installRedirected=true;view="installation";writeRoute(routeURL(view,""),true);}
     const indicator=$("#controller-indicator");
-    indicator.className=`connection${controller?" connected":""}`;
-    indicator.lastElementChild.textContent=controller?(relayMachine?"Connected":"Connected to this device"):"This device";
-  })().finally(()=>detecting=undefined);
-  return detecting;
+    indicator.className="connection";indicator.lastElementChild.textContent="This device";
+    ready();
+  }).finally(()=>{if(detecting===attempt)detecting=undefined;});
+  return attempt.ready;
 }
 async function readLocalTelemetry() {
   if(!controller || !user || !localInfo?.capabilities?.includes("telemetry"))return false;
@@ -787,6 +805,7 @@ function introduction() {
   return `<section class="installation"><header class="installation-intro">${icon("data-pond")}<h1>Data Pond</h1><p>Access your device's files and resources from the web.</p></header><ul class="installation-features">${features.map(([symbol,title,description])=>`<li>${icon(symbol)}<div><h2>${title}</h2><p>${description}</p></div></li>`).join("")}</ul><div class="installation-platforms" role="group" aria-label="Operating system">${["windows","macos","linux"].map(os=>`<button class="button" data-action="installation-platform" data-id="${os}" aria-pressed="${os===platform}"><img src="/assets/os-${os}.svg" alt="">${platformName(os)}</button>`).join("")}</div><div class="installation-download"><img class="installation-os" src="/assets/os-${platform}.svg" alt="${platformName(platform)}"><h2>${platformName(platform)} controller</h2><p>${guidance}</p>${native}${shell}<div class="installation-packages">${downloads}</div>${availability}</div></section>`;
 }
 
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 async function readInstallationPackages() {
   const catalog=new URL("installers.tsv",config.releaseManifest);
   const response=await fetch(catalog,{cache:"no-cache",credentials:"omit"});
@@ -797,7 +816,8 @@ async function readInstallationPackages() {
     const columns=line.split("\t");
     if(columns.length!==7)throw Error("The installer list is invalid.");
     const [platform,distribution,release,arch,format,,file]=columns;
-    const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg"],windows:["msix","winget"]};
+    // 교시: "Windows 에서 무서명 MSIX 을 Winget 으로 설치하는 것이 원천 불가능하면, msix 대신 exe 설치 파일로 구성한다."
+    const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg"],windows:["exe","msix","winget"]};
     if(!formats[platform]?.includes(format) || !file.match(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/))throw Error("The installer list is invalid.");
     const key=[platform,distribution,release,arch,format].join("/");
     if(seen.has(key))throw Error("The installer list is invalid.");
@@ -806,7 +826,7 @@ async function readInstallationPackages() {
   }
   installationPackages=packages;
   installationCatalog="ready";
-  if(user && view==="installation")render();
+  if($(".installation"))render();
 }
 
 function overview() {
@@ -915,7 +935,7 @@ function filesView() {
     fileRows=entries;
     const column=(key,label)=>fileColumn(fileSort,key,label);
     return heading(escape(fileLocation.name),"",button("file-benchmark","Benchmark","small"))+
-      `<section class="panel file-browser" aria-busy="${fileLoading}" data-folder="${escape(fileDirectory.path)}"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}<span aria-hidden="true">›</span>${crumb(fileLocation.name,"",!parts.length)}${parts.map((part,index)=>`<span aria-hidden="true">›</span>${crumb(part,parts.slice(0,index+1).join("/"),index===parts.length-1)}`).join("")}</nav><div class="actions"><label class="file-execution"><input id="file-remote-execution" type="checkbox" ${fileRemoteExecution?"checked":""}>Run remotely</label>${button("file-mkdir",`${icon("folder-plus")}New folder`,"small",`${controlAttributes(fileLocation.controller)}${writable?"":" disabled"}`)}<label class="button small upload-button">${icon("file-up")}Upload files<input type="file" id="file-upload" multiple hidden ${writable?"":"disabled"}></label><label class="button small upload-button">${icon("upload")}Upload folder<input type="file" id="directory-upload" multiple webkitdirectory hidden ${writable?"":"disabled"}></label></div><div class="file-drop-hint" aria-live="polite" hidden></div></div><div class="table-wrap"><table class="file-table" aria-rowcount="${(fileDirectory.total ?? entries.length)+1}"><thead><tr>${column("name","Name")}${column("modified","Date modified")}${column("size","Size")}${column("type","Type")}</tr></thead><tbody id="file-rows"></tbody></table></div>${!fileLoading&&!fileError&&!entries.length?empty("Empty folder","Drop files or folders here."):""}${fileError?`<div class="file-retry">${status("red")}</div>`:""}${fileDirectory.next!==null && fileDirectory.next!==undefined?`<div class="panel-foot">${button("file-more","More","",`${controlAttributes(fileLocation.controller)}${fileLoading?" disabled":""}`)}</div>`:""}</section>`;
+      `<section class="panel file-browser" aria-busy="${fileLoading}" data-folder="${escape(fileDirectory.path)}"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}<span aria-hidden="true">›</span>${crumb(fileLocation.name,"",!parts.length)}${parts.map((part,index)=>`<span aria-hidden="true">›</span>${crumb(part,parts.slice(0,index+1).join("/"),index===parts.length-1)}`).join("")}</nav><div class="actions">${button("file-mkdir",`${icon("folder-plus")}New folder`,"small",`${controlAttributes(fileLocation.controller)}${writable?"":" disabled"}`)}<label class="button small upload-button">${icon("file-up")}Upload files<input type="file" id="file-upload" multiple hidden ${writable?"":"disabled"}></label><label class="button small upload-button">${icon("upload")}Upload folder<input type="file" id="directory-upload" multiple webkitdirectory hidden ${writable?"":"disabled"}></label></div><div class="file-drop-hint" aria-live="polite" hidden></div></div><div class="table-wrap"><table class="file-table" aria-rowcount="${(fileDirectory.total ?? entries.length)+1}"><thead><tr>${column("name","Name")}${column("modified","Date modified")}${column("size","Size")}${column("type","Type")}</tr></thead><tbody id="file-rows"></tbody></table></div>${!fileLoading&&!fileError&&!entries.length?empty("Empty folder","Drop files or folders here."):""}${fileError?`<div class="file-retry">${status("red")}</div>`:""}${fileDirectory.next!==null && fileDirectory.next!==undefined?`<div class="panel-foot">${button("file-more","More","",`${controlAttributes(fileLocation.controller)}${fileLoading?" disabled":""}`)}</div>`:""}</section>`;
   }
   if(fileRoute || fileRouteError) return heading("Filesystems","Manage files and folders.")+
     `<section class="panel file-browser" aria-busy="${fileLoading}"><nav class="file-toolbar file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}${fileRoute?.path.split("/").filter(Boolean).map((part,index,parts)=>`<span aria-hidden="true">›</span>${button("file-route-path",escape(part),"small",`data-id="${escape(parts.slice(0,index+1).join("/"))}"`)}`).join("") || ""}</nav>${fileRouteError?`<div class="file-retry">${status("red","")}<span>${escape(fileRouteError)}</span></div>`:""}</section>`;
@@ -1092,68 +1112,18 @@ function fileDialog(title,text,fields,submit) {
     if(message)notice(message);
   });
 }
-async function moveFile(path,directory,location=fileLocation,copy=false,entry=fileEntry(path),remote=fileRemoteExecution) {
+// 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
+async function moveFile(path,directory,location=fileLocation,copy=false) {
   const destination=[directory,path.split("/").at(-1)].filter(Boolean).join("/");
   if(destination===path)return;
   if(directory===path || directory.startsWith(path+"/"))throw Error("A folder stays outside itself.");
-  // 교시: "브라우저에서 실행 시, 즉 \"원격으로 실행\" 옵션을 비활성화하면
-  // 동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
-  if(copy&&!remote)await copyFileInBrowser(path,destination,entry.directory,location);
-  else await fileCommand(copy?"copy":"rename",{path,destination},undefined,location);
+  await fileCommand(copy?"copy":"rename",{path,destination},undefined,location);
   if(fileLocation===location){closeDrawer();await openDirectory(fileDirectory.path);}
   notice(copy?"File copied.":"File moved.");
 }
 
-// 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이 가능해야 하며"
-// The worker owns the copied bytes; file queues publish them to the same store.
-async function copyFileInBrowser(path,destination,directory,location) {
-  if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
-  const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
-  const work=new FileWork(),pending=[{path,destination,directory}];
-  const entries=async function*(path){
-    let offset=0;
-    do {const page=await command("list",{path,offset});yield* page.entries;offset=page.next;}while(offset!==null&&offset!==undefined);
-  };
-  const current=()=>{if(fileTransfer.cancelled)throw Error("File transfer cancelled.");};
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)}, Copy`);
-  try {
-    for await(const entry of entries(destination.split('/').slice(0,-1).join('/')))if(entry.name===destination.split('/').at(-1))throw Error("A file or folder with the same name exists.");
-    while(pending.length) {
-      current();const item=pending.pop();
-      if(item.directory) {
-        await command("mkdir",{path:item.destination});
-        for await(const entry of entries(item.path))pending.push({path:`${item.path}/${entry.name}`,destination:`${item.destination}/${entry.name}`,directory:entry.directory});
-      } else {
-        let input,output;
-        try {
-          input=await command("download",{path:item.path});
-          output=await command("upload",{path:item.destination,size:input.size,overwrite:false});
-          for(let offset=0;offset<input.size;) {
-            current();const part=await command("read",{transfer:input.transfer,offset});
-            if(part.offset!==offset||part.data.length!==Math.min(input.partSize,input.size-offset))throw Error("The file transfer content is invalid.");
-            for(let start=0;start<part.data.length;start+=FILE_WORK_CHUNK) {
-              current();const data=await work.copy(part.data.subarray(start,start+FILE_WORK_CHUNK));
-              await command("write",{transfer:output.transfer,offset:offset+start},data);
-            }
-            offset+=part.data.length;activity(`${item.path.split('/').at(-1)}, ${bytes(offset)} / ${bytes(input.size)}`,false);
-          }
-          current();await command("finish",{transfer:output.transfer});output=undefined;
-        } finally {
-          if(input)await command("cancel",{transfer:input.transfer}).catch(()=>{});
-          if(output)await command("cancel",{transfer:output.transfer}).catch(()=>{});
-        }
-      }
-      if(location.extendedMetadata) {
-        const source=await command("metadata",{path:item.path});
-        let target=await command("metadata",{path:item.destination});
-        for(const [key,value] of Object.entries(source.attributes))target=await command("metadata-update",{path:item.destination,key,value,revision:target.revision});
-      }
-    }
-  } finally {work.close();fileTransfer=undefined;busy=false;activity("");releaseFileSessions();}
-}
-
 async function movePicker(path,copy=false) {
-  const location=fileLocation,entry=fileEntry(path),remote=fileRemoteExecution;let directory=fileDirectory.path,sequence=0,ready=false,entries=[],offset,container,submit;
+  const location=fileLocation;let directory=fileDirectory.path,sequence=0,ready=false,entries=[],offset,container,submit;
   const draw=(next,confirmed,more=false,scroll=0)=>{
     const parts=next.split("/").filter(Boolean),folders=entries.filter(entry=>entry.directory);
     container.innerHTML=`<nav class="file-breadcrumb" aria-label="Destination folder path"><button type="button" class="button small" data-move-folder="">/</button>${parts.map((part,i)=>`<span aria-hidden="true">›</span><button type="button" class="button small" data-move-folder="${escape(parts.slice(0,i+1).join("/"))}"${i===parts.length-1?' aria-current="location"':""}>${escape(part)}</button>`).join("")}</nav><div class="folder-picker">${folders.map(entry=>{const target=[next,entry.name].filter(Boolean).join("/");return `<button type="button" class="folder-choice" data-move-folder="${escape(target)}"${target===path||target.startsWith(path+"/")?" disabled":""}><span aria-hidden="true">📁</span><span>${escape(entry.name)}</span>${icon("chevron-right")}</button>`;}).join("")}${confirmed&&!folders.length?'<p class="folder-empty">No subfolders.</p>':""}${offset!==null&&offset!==undefined?'<button type="button" class="button small folder-more" data-move-more>More</button>':""}</div>`;
@@ -1179,57 +1149,15 @@ async function movePicker(path,copy=false) {
       notice(error.message,true);
     }
   };
-  dialog(copy?"Copy to":"Move to",escape(path.split("/").at(-1)),`<div id="move-folders"></div>`,()=>{if(ready)return moveFile(path,directory,location,copy,entry,remote);});
+  dialog(copy?"Copy to":"Move to",escape(path.split("/").at(-1)),`<div id="move-folders"></div>`,()=>{if(ready)return moveFile(path,directory,location,copy);});
   container=$("#move-folders");submit=$('#dialog-form [type="submit"]');await paint(directory);
 }
 
-// 교시: "브라우저에서 실행 시, 즉 \"원격으로 실행\" 옵션을 비활성화하면
-// 동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
-async function extractFileInBrowser(path,destination,location) {
-  if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
-  const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
-  const work=new FileWork();let input,output;
-  const current=()=>{if(fileTransfer.cancelled)throw Error("File transfer cancelled.");};
-  fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)}, Extract`);
-  try {
-    input=await command("download",{path});
-    output=await command("upload",{path:destination,extract:true,source:path});
-    let written=0;
-    const zipped=/\.zip$/i.test(path),tared=/\.tar$/i.test(path),format=/\.bz2$/i.test(path)?'bzip2':/\.xz$/i.test(path)?'xz':'gzip';
-    if(zipped) {
-      for await(const data of work.unzip(input.size,async(offset,length)=>{
-        current();const part=await command("read",{transfer:input.transfer,offset,length});
-        if(part.offset!==offset)throw Error("The file transfer content is invalid.");return part.data;
-      })) {
-        current();await command("write",{transfer:output.transfer,offset:written},data);written+=data.length;
-        activity(`${input.name}, ${bytes(written)}`,false);
-      }
-    } else for(let offset=0;offset<input.size;) {
-      current();const part=await command("read",{transfer:input.transfer,offset});
-      if(part.offset!==offset||part.data.length!==Math.min(input.partSize,input.size-offset))throw Error("The file transfer content is invalid.");
-      for(let start=0;start<part.data.length;start+=FILE_WORK_CHUNK) {
-        const bytes=part.data.subarray(start,start+FILE_WORK_CHUNK);
-        for await(const data of tared?[await work.copy(bytes)]:work.decompress(bytes,format)) {
-          current();await command("write",{transfer:output.transfer,offset:written},data);written+=data.length;
-        }
-      }
-      offset+=part.data.length;activity(`${input.name}, ${bytes(offset)} / ${bytes(input.size)}`,false);
-    }
-    if(!zipped&&!tared)await work.finishDecompression();current();
-    await command("finish",{transfer:output.transfer});
-  } finally {
-    if(input)await command("cancel",{transfer:input.transfer}).catch(()=>{});
-    if(output)await command("cancel",{transfer:output.transfer}).catch(()=>{});
-    work.close();fileTransfer=undefined;busy=false;activity("");releaseFileSessions();
-  }
-}
-
+// 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
 function extractFile(path) {
-  const location=fileLocation,remote=fileRemoteExecution;
   return fileDialog("Extract","Creates a new folder in the same location.",`<label>Folder name<input name="name" required value="${escape(path.split("/").at(-1).replace(/\.(tar\.gz|tar\.bz2|tar\.xz|tgz|zip|tar|7z|gz|bz2|xz)$/i,""))}"></label>`,async(data,command)=>{
     const destination=[...path.split("/").slice(0,-1),data.get("name")].join("/");
-    if(!remote&&/\.(gz|tgz|zip|tar|bz2|xz)$/i.test(path))await extractFileInBrowser(path,destination,location);
-    else await command("extract",{path,destination});
+    await command("extract",{path,destination});
     return "Extracted.";
   });
 }
@@ -1351,7 +1279,8 @@ async function fileCommand(operation,values={},data,location=fileLocation) {
   const key=`${location.controller}/${location.id}`;
   let session=fileSessions.get(key);
   if(!session || session.closed){
-    session=new FilesystemSession({request:controllerSessionRequest(),token:()=>tokens.access_token,controller:location.controller,location:location.id});fileSessions.set(key,session);
+    // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+    session=new FilesystemSession({request:controllerSessionRequest(),token:()=>tokens?.access_token || "",controller:location.controller,location:location.id});fileSessions.set(key,session);
   }
   try {
     const result=await session.call(operation,values,data);
@@ -1437,14 +1366,12 @@ async function downloadFile(path,compress=false,location=fileLocation) {
   // 교시: "물론 감히 내 화면에 창 띄우지 마라고 했다."
   // Browser downloads consume the queue with bounded stream backpressure.
   fileTransfer={cancelled:false};busy=true;activity(`${path.split('/').at(-1)}, ${compress?"Archive":"Download"}`);
-  let writer,transfer,work,name;
+  let writer,transfer,name;
   try {
-    // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
-    const browser=compress&&!fileRemoteExecution;
-    if(browser)work=new FileWork();
-    transfer=await command(compress?(browser?"archive":"compress"):"download",{path});
-    name=browser?transfer.name+".gz":transfer.name;
-    writer=await DownloadStream.open(name,browser?undefined:transfer.size);
+    // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
+    transfer=await command(compress?"compress":"download",{path});
+    name=transfer.name;
+    writer=await DownloadStream.open(name,transfer.size);
     const partSize=1024*1024;
     for(let offset=0;offset<transfer.size;) {
       if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
@@ -1454,16 +1381,14 @@ async function downloadFile(path,compress=false,location=fileLocation) {
         const data=part.data;
         if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
         if(part.offset!==offset || data.length!==Math.min(partSize,transfer.size-offset))throw Error("The file transfer content is invalid.");
-        if(work){
-          for(let start=0;start<data.length;start+=FILE_WORK_CHUNK)await writer.write(await work.compress(data.subarray(start,start+FILE_WORK_CHUNK)));
-        }else await writer.write(data);
+        await writer.write(data);
         offset+=data.length;activity(`${transfer.name}, ${bytes(offset)} / ${bytes(transfer.size)}`,false);
       }
     }
     await writer.close();
     notice(`Downloaded ${name}.`);
   } catch(error){await writer?.abort(error).catch(()=>{});throw error;}
-  finally {work?.close();if(transfer)await command("cancel",{transfer:transfer.transfer}).catch(()=>{});fileTransfer=undefined;busy=false;activity("");releaseFileSessions();}
+  finally {if(transfer)await command("cancel",{transfer:transfer.transfer}).catch(()=>{});fileTransfer=undefined;busy=false;activity("");releaseFileSessions();}
 }
 async function uploadFiles(files,location=fileLocation,directory=fileDirectory.path,folders=[],announce=true) {
   if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
@@ -1590,7 +1515,8 @@ async function startDesktop(id,options) {
   if(sequence!==routeRequest || view!=="desktop" || desktopTarget!==id)return;
   // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
   // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
-  const session=new DesktopSession({request:controllerSessionRequest(),token:()=>tokens.access_token,notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
+  // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+  const session=new DesktopSession({request:controllerSessionRequest(),token:()=>tokens?.access_token || "",notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
     if(session!==desktopSession)return;
     if(state.state==="clipboard-local")return controller&&localId&&localId!==id?fileCommand("clipboard-poll",{version:state.version},undefined,{id:"clipboard",controller:localId}):null;
     if(state.state==="clipboard-send")return sendDesktopFiles(id,state.offer);
@@ -2029,10 +1955,14 @@ async function updateAfterOperation(id,value) {
   await loadWorkspace();render();
 }
 async function action(name,id) {
-  // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
-  if(name==="account-share") {
-    await accounts.share(backendBase,id);render();return;
+  // 교시: "컨트롤러 없는 콘솔에 들어가봐라. 설치 명령어 복사하기 버튼이나 다른 운영체제 설치법 버튼 눌러봐라."
+  if(name==="installation-platform" && ["windows","macos","linux"].includes(id)){installationPlatform=id;render();return;}
+  if(name==="installation-copy"){
+    // 교시: "curl | sh 대신 winget 설치 명령어를 노출하며, winget 다운로드 링크도 제거한다."
+    await navigator.clipboard.writeText($(".installation-command code").textContent);
+    notice("Installation command copied.");return;
   }
+  // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
   if(name==="account-copy") {
     await navigator.clipboard.writeText(accounts.shares.get(id).url);
     notice("Invitation copied.");return;
@@ -2043,12 +1973,6 @@ async function action(name,id) {
   if(name.startsWith("modec-"))return modec.action(name,id);
   if(name==="resources") return navigate("resources","");
   if(name==="controller-install")return navigate("installation","");
-  if(name==="installation-platform" && ["windows","macos","linux"].includes(id)){installationPlatform=id;render();return;}
-  if(name==="installation-copy"){
-    // 교시: "curl | sh 대신 winget 설치 명령어를 노출하며, winget 다운로드 링크도 제거한다."
-    await navigator.clipboard.writeText($(".installation-command code").textContent);
-    notice("Installation command copied.");return;
-  }
   if(["files","topology","desktop"].includes(name))return navigate(name,"");
   if(name==="notifications")return notificationPanel();
   if(name==="older-notifications")return notificationPanel(true);
@@ -2161,7 +2085,7 @@ document.addEventListener("paste",event=>{
   if(entries.length||direct.length){event.preventDefault();droppedFiles(entries,direct).then(({files,folders})=>uploadFiles(files,destination,directory,folders)).catch(error=>notice(error.message,true));}
   else if(remoteClipboard){event.preventDefault();copyClipboardFiles(remoteClipboard,destination,directory).then(async()=>{if(view==="files"&&fileLocation===destination)await openDirectory(directory);notice("Files pasted.");}).catch(error=>notice(error.message,true));}
 });
-document.addEventListener("change",event=>{if(event.target.id==="file-remote-execution")fileRemoteExecution=event.target.checked;if(["file-upload","directory-upload"].includes(event.target.id))uploadFiles([...event.target.files]).catch(error=>notice(error.message,true));});
+document.addEventListener("change",event=>{if(["file-upload","directory-upload"].includes(event.target.id))uploadFiles([...event.target.files]).catch(error=>notice(error.message,true));});
 $("#cancel").onclick=() => $("#dialog").close();
 document.addEventListener("input",event => {
   if(event.target.id === "search") {
@@ -2171,6 +2095,13 @@ document.addEventListener("input",event => {
 });
 document.addEventListener("change",event => {if(event.target.id === "group-by"){groupBy=event.target.value;writeRoute(routeURL(),true);render();}});
 document.addEventListener("submit",async event => {
+  // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포 시의 환경변수로 강제하는 하드리밋으로 구분한다."
+  if(event.target.classList.contains("account-share-form")) {
+    event.preventDefault();const submit=event.target.querySelector('[type="submit"]');submit.disabled=true;
+    try {await accounts.share(backendBase,event.target.dataset.provider,new FormData(event.target));render();}
+    catch(error){notice(error.message,true);}finally{submit.disabled=false;}
+    return;
+  }
   // 교시: "Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을 등록한다."
   if(event.target.id==="account-provider-form") {
     event.preventDefault();const submit=event.target.querySelector('[type="submit"]');submit.disabled=true;
@@ -2264,14 +2195,21 @@ async function start() {
     config=await response.json();
   }
   config.releaseManifest ??= new URL("manifest.json",config.downloads?.["windows-submission"] || config.downloads?.windows || "https://get.mobilex.kr/downloads/").href;
-  readInstallationPackages().catch(()=>{installationCatalog="failed";if(user && view==="installation")render();});
+  // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+  readInstallationPackages().catch(()=>{installationCatalog="failed";if($(".installation"))render();});
   await callback();
   if(!editor.active)tokens ??= JSON.parse(sessionStorage.getItem(config.accounts?"cdl-accounts":"cdl-session") || "null");
+  if(config.accounts && tokens)user=tokens.user;
   // 교시: "오직 로컬 컨트롤러 제어만 가능하다." "익명링크로 접속한다."
   if(config.accounts) {
     const invitation=new URLSearchParams(location.search).get("invite");
-    if(invitation)await accounts.open(invitation);
+    // 교시: "이미 같은 계정 공급자의 로그인이 되어있으면 로그인 창을 띄우지 않고 홈 화면으로 이동한다."
+    if(invitation && tokens?.invite===invitation) {
+      await access();accounts.invitation=undefined;writeRoute("/",true);routeState();
+    } else if(invitation)await accounts.open(invitation);
     if(accounts.invitation && !accounts.signedIn(tokens)){render();return;}
+    // 교시: "계정연동 초대링크로 접속했을 때, 이미 같은 계정 공급자의 로그인이 되어있으면 로그인 창을 띄우지 않고 홈 화면으로 이동한다."
+    if(invitation && accounts.signedIn(tokens)) {await access();writeRoute("/",true);routeState();}
   }
   if (!editor.active && !tokens && config.authProxyLogin) {
     const session=await fetch("/api/auth/session");
@@ -2324,6 +2262,13 @@ async function start() {
   if(user)refreshNotifications().catch(()=>{});
   clearInterval(fileSyncTimer);fileSyncTimer=setInterval(refreshFiles,2000);
   setInterval(async()=>{
+    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+    // Renew with half of the credential lifetime remaining, including
+    // background tabs whose resource views wait for visibility.
+    if(config.accounts && tokens) {
+      try {await access(tokens.expires_in*1000/2);}
+      catch { /* The same account can resume when its provider reconnects. */ }
+    }
     if(!user || busy || dashboards.draft || dashboards.saving || document.hidden || historical)return;
     // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
     if(subsystem("inventory")) {

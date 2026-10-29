@@ -6,6 +6,7 @@
 pub struct Condition {
     pub mask: u64,
     pub value: u64,
+    /// Inputs occupy 0..5; 5 selects the returned signal word.
     pub argument: u32,
     pub reserved: u32,
 }

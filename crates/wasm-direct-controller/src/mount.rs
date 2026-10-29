@@ -274,13 +274,7 @@ async fn start_with(
     // cache error file; standard streams go to the null device.
     let process = settings
         .processes
-        .spawn(
-            &program,
-            &argv,
-            &settings.state.to_string_lossy(),
-            "",
-            "",
-        )
+        .spawn(&program, &argv, &settings.state.to_string_lossy(), "", "")
         .await;
     let process = match process {
         Ok(process) => process,
@@ -456,8 +450,7 @@ pub async fn release(
 ) -> Result<()> {
     settings.processes.release(process).await?;
     live.process = None;
-    match builtins::fs::unlink(&PathBuf::try_from(live.control.as_str())?)
-        .await
+    match builtins::fs::unlink(&PathBuf::try_from(live.control.as_str())?).await
     {
         Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),
         result => result,

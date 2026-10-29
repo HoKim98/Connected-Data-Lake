@@ -212,15 +212,21 @@ The following implementation notes describe the package source. Their executable
 
 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
 
-`wasm-direct-controller-engine`은 상주 실행파일이 제공하는 eDMA ABI를 가져오는 DLL이다. [엔진 빌드](../../hack/controller/build-engine-windows.sh)의 `--resident`에 해당 실행파일을 전달한다. API 명령과 네이티브 패키지 배포를 동일 프로세스에서 수행하고, 호출자가 해당 엔진의 수명을 소유한다. 호스트와 DLL 사이의 요청·응답 JSON은 바이트로 전달하며 JSON 컨테이너의 생성과 해석은 각 모듈 내부에서 수행한다.
+Windows 구현 DLL은 `wasm-direct-controller` 라이브러리에서 만든다. HTTP 응답 구성, 계정 처리, 파일 작업, API 명령과 네이티브 패키지 배포를 동일 프로세스에서 수행한다. [상주 빌드](../../hack/controller/build-resident-windows.sh)는 원본 소스를 읽기 전용으로 연결하고 상주 EXE와 구현 DLL이 하나의 설치된 core DLL을 가져오도록 구성한다. core DLL은 Rust 표준 라이브러리를 포함하며, core의 소스와 매니페스트는 읽기 전용 입력으로 유지한다. MSIX의 `--controller-runtime` 입력은 공유 런타임을 컨트롤러 곁에 배치하고, WinGet 설치 EXE는 독립 실행형으로 만든다.
+
+호스트와 구현 사이의 요청·응답은 바이트로 전달하고, JSON 컨테이너와 설정 모델은 각 모듈 내부에서 생성한다. 기존 설정·클립보드·파일 루트는 상주 코드의 전용 core task와 pipe2 요청으로 접근한다. 계정 작업자는 인증 캐시와 제공자 설정 값을 전달하고 계산 결과를 같은 소유 큐에 반영한다. 각 요청은 선택한 구현을 완료까지 보유하며, 마운트·VPN·화면·소켓과 네이티브 파일 큐의 소유자는 상주 프로세스에 유지한다.
+
+HTTP 진입점은 요청 경로·인증·계정 호출·정보 응답을 구현 DLL에서 처리한다. 일반 자원 요청의 `Call::Execute`는 상주 `State::execute`와 자원 소유 작업으로 전달한다. 전체 네이티브 요청 처리와 VPN peer 연결을 포함한 갱신 범위는 `STATUS.md`에서 별도로 관리한다.
 
 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
 
 트레이 창의 생성·메시지 처리는 같은 컨트롤러의 전용 core 작업자가 소유한다. 창과 아이콘의 수명은 상주 프로세스에 연결하고, 네이티브 메시지 처리와 콘솔 열기 구현은 엔진 DLL에 둔다. 자동 업데이트 담당 task는 새 엔진을 구독자의 eDMA pipe로 전달한다. 트레이 입력과 콘솔 열기 요청은 각각의 task가 처리하며, 진행 중인 요청은 자신이 시작한 엔진을 완료까지 보유한다. 이 경로의 실행 완료 상태는 `STATUS.md`에서 관리한다.
 
+About는 Windows 메시지 창의 레이아웃을 사용한다. 엔진은 설치 앱의 Shell 아이콘을 받아 현재 트레이 스레드의 창 활성화 훅에서 큰 아이콘과 작은 아이콘을 지정한다. 제목 표시줄과 Alt-Tab은 같은 투명 Data Pond 심볼을 표시한다. 컨트롤러와 설치 EXE는 [네이티브 아이콘 리소스](../../hack/controller/icon-windows.sh)를 연결한다. PE 아이콘을 포함한 패키지 준비와 상주 실행파일의 활성화는 각각의 배포 상태로 관리한다.
+
 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
 
-MSIX 배포는 실행 중인 패키지의 등록 교체를 보류하고 상주 프로세스의 연결을 유지한다. `/healthz`의 `release.version`은 실행 중인 명령 엔진, `residentVersion`은 상주 실행파일, `packageVersion`은 배포 준비한 패키지를 식별한다. 준비한 패키지와 실행 중인 네이티브 구현의 활성화 범위를 구분한다. 화면 클라이언트는 프레임 도착 간격과 WebSocket 수명을 분리하며, 열린 연결에서 heartbeat를 지속한다.
+MSIX 배포는 실행 중인 패키지의 등록 교체를 보류하고 상주 프로세스의 연결을 유지한다. `/healthz`의 `release.version`과 `implementationVersion`은 명령 엔진을 포함한 활성 구현, `residentVersion`은 자원을 소유한 상주 실행파일을 식별한다. `residentPackageVersion`, `implementationPackageVersion`, `stagedPackageVersion`은 각각 상주 실행파일, 선택된 구현, 준비된 설치 패키지의 실제 출처를 나타낸다. 구현 선택은 설치 DLL의 로딩과 진입점 준비를 마친 뒤 교체하며, 완료 중인 요청은 자신이 보유한 DLL에서 계속 실행한다. 화면 클라이언트는 프레임 도착 간격과 WebSocket 수명을 분리하며, 열린 연결에서 heartbeat를 지속한다.
 
 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
 

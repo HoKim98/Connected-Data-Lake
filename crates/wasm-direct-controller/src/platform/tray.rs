@@ -19,8 +19,7 @@ use wasm_direct_core::{
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM},
     System::{
-        LibraryLoader::GetModuleHandleW,
-        RemoteDesktop::ProcessIdToSessionId,
+        LibraryLoader::GetModuleHandleW, RemoteDesktop::ProcessIdToSessionId,
         Threading::GetCurrentProcessId,
     },
     UI::{

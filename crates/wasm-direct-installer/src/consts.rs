@@ -24,6 +24,7 @@ pub const MSI_PROPERTIES: &str =
 pub const REBOOT_REQUIRED: u32 = 3010;
 pub const ARGUMENTS: [&str; 3] = [
     "--subsystem",
-    "lifecycle,inventory,filesystem,desktop,vpn,relay",
+    // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
+    "accounts,lifecycle,inventory,filesystem,desktop,vpn,relay",
     "daemon",
 ];

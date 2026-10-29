@@ -60,10 +60,17 @@ enum Event {
 pub(crate) struct Release {
     pub updated: bool,
     pub version: String,
+    pub implementation_version: String,
     pub resident_version: String,
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub package_version: Option<String>,
+    pub resident_package_version: Option<String>,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implementation_package_version: Option<String>,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub staged_package_version: Option<String>,
     #[serde(skip)]
     pub drivers: Vec<Driver>,
 }
@@ -74,12 +81,20 @@ struct State {
     followers: BTreeMap<RawFd, TypedTx<Arc<Generation>>>,
     diagnostics: Option<crate::platform::Diagnostics>,
     resident: String,
+    // 교시: "실제 상주 컨트롤러 기능을 교체하도록 구현한다."
+    // Package preparation, native ownership and selected application code each
+    // retain their own identity. Staging alone never advances active code.
+    #[cfg(windows)]
+    resident_package: Option<String>,
+    #[cfg(windows)]
+    implementation_package: Option<String>,
     #[cfg(windows)]
     package: Option<String>,
     drivers: Vec<Driver>,
     // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
-    // 버전을 확인해 무중단 롤아웃을 한다." The resident interval poll reads the
-    // manifest URL and the Clap-sourced cadence from these owned settings.
+    // 버전을 확인해 무중단 롤아웃을 한다." The resident interval poll reads
+    // the manifest URL and the Clap-sourced cadence from these owned
+    // settings.
     settings: Settings,
     work: Option<Preparation>,
     replies: Vec<Reply<Release>>,
@@ -101,6 +116,9 @@ impl Updates {
         let current =
             wasm_direct_fs::hex(&Sha256::digest(io::read(&executable).await?));
         let process = Generation::resident(current.clone());
+        #[cfg(windows)]
+        let package = crate::platform::package::Package::current()?
+            .map(|package| package.full_name);
         let commands = builtins::pipe::pipe2(COMMANDS).await?;
         let owner = Self {
             commands: commands.tx.detach(),
@@ -113,8 +131,11 @@ impl Updates {
                 diagnostics: settings.diagnostics.clone(),
                 resident: current,
                 #[cfg(windows)]
-                package: crate::platform::package::Package::current()?
-                    .map(|package| package.full_name),
+                resident_package: package.clone(),
+                #[cfg(windows)]
+                implementation_package: package.clone(),
+                #[cfg(windows)]
+                package,
                 drivers: settings.config.drivers.clone(),
                 settings: settings.clone(),
                 work: None,
@@ -495,6 +516,10 @@ impl State {
             let retired =
                 core::mem::replace(&mut self.process, Arc::new(process));
             self.retired.push(retired);
+            #[cfg(windows)]
+            {
+                self.implementation_package = prepared.package.clone();
+            }
             for sender in self.followers.values() {
                 sender.send(self.process.clone()).await?;
             }
@@ -516,9 +541,14 @@ impl State {
         Release {
             updated,
             version: self.process.sha256.clone(),
+            implementation_version: self.process.sha256.clone(),
             resident_version: self.resident.clone(),
             #[cfg(windows)]
-            package_version: self.package.clone(),
+            resident_package_version: self.resident_package.clone(),
+            #[cfg(windows)]
+            implementation_package_version: self.implementation_package.clone(),
+            #[cfg(windows)]
+            staged_package_version: self.package.clone(),
             drivers: self.drivers.clone(),
         }
     }

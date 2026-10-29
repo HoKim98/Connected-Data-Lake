@@ -2801,6 +2801,8 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         } else if output.defined_scalar() && rules.iter().all(|rule| {
                             rule.projections[..wide(rule.projection_count)].iter().all(|projection| {
                                 projection.value != 5 || (output.open >> projection.shift) & projection.mask == 0
+                            }) && rule.conditions[..wide(rule.condition_count)].iter().all(|condition| {
+                                condition.argument != 5 || output.open & condition.mask == 0
                             })
                         }) {
                             let mut known = output.word;

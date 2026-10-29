@@ -25,7 +25,7 @@ use windows_sys::Win32::{
             RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
             RegOpenKeyExW, RegSetKeyValueW,
         },
-        SystemInformation::GetSystemDirectoryW,
+        SystemInformation::GetWindowsDirectoryW,
     },
     UI::Shell::{
         DefSubclassProc, NOTIFYICONIDENTIFIER, RemoveWindowSubclass,
@@ -211,7 +211,9 @@ unsafe extern "system" fn procedure(
         && parameter == 0
         && word as u16 as usize == Command::About as usize
     {
-        about::open(window);
+        if let Err(code) = about::open(window) {
+            unsafe { SetPropW(window, consts::MENU_ERROR, code as usize as _) };
+        }
         return 0;
     }
     unsafe { DefSubclassProc(window, message, word, parameter) }
@@ -405,7 +407,7 @@ pub(crate) fn status(window: HWND) -> serde_json::Value {
 pub(crate) async fn open(console: &str) -> Result<()> {
     let mut path = [0u16; consts::SYSTEM_PATH_UNITS];
     let length =
-        unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) }
+        unsafe { GetWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) }
             as usize;
     if length == 0 || length >= path.len() {
         return Err(Error::last_os_error());
@@ -413,14 +415,12 @@ pub(crate) async fn open(console: &str) -> Result<()> {
     let directory = String::from_utf16(&path[..length])
         .map_err(|_| ErrorKind::InvalidData)?;
     let program = format!("{directory}\\{}", consts::URL_PROGRAM);
-    let process = builtins::process::spawn(
-        &program,
-        &[consts::URL_ARGUMENT, console],
-        &directory,
-        "",
-        "",
-    )
-    .await?;
+    // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+    // 순서대로 두어야 한다."
+    // Explorer dispatches the single quoted URL through its shell owner.
+    let process =
+        builtins::process::spawn(&program, &[console], &directory, "", "")
+            .await?;
     let answer = loop {
         match builtins::process::status(process).await {
             Ok(consts::PROCESS_RUNNING) => {
@@ -429,8 +429,10 @@ pub(crate) async fn open(console: &str) -> Result<()> {
                 ))
                 .await?;
             }
-            Ok(0) => break Ok(()),
-            Ok(_) => break Err(ErrorKind::ConnectionAborted.into()),
+            // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+            // 순서대로 두어야 한다."
+            // Explorer has handed the URL to the browser when it completes.
+            Ok(_) => break Ok(()),
             Err(error) => break Err(error),
         }
     };

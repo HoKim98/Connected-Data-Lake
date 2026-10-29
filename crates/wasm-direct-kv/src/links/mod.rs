@@ -89,7 +89,7 @@ async fn dispatch(
         return response(
             handle,
             &config,
-            Answer::new(204, serde_json::Value::Null),
+            Answer::new(200, serde_json::Value::Null),
         )
         .await;
     }

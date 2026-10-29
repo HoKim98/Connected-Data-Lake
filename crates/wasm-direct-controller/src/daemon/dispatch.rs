@@ -1,0 +1,386 @@
+//! Application routing belongs to the selected implementation generation.
+
+use super::{State, consts::dispatch as consts};
+use crate::engine::{Answer, Host};
+use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use wasm_direct_console::User;
+use wasm_direct_core::{error::ErrorKind, result::Result};
+
+#[derive(Deserialize, Serialize)]
+struct Request {
+    path: String,
+    method: String,
+    token: String,
+    body: Vec<u8>,
+    local: bool,
+    accounts: bool,
+    controller: String,
+}
+
+#[derive(Deserialize, Serialize)]
+enum Call {
+    Info,
+    Principal {
+        token: String,
+        local: bool,
+    },
+    #[cfg(feature = "accounts")]
+    Accounts {
+        user: User,
+        local: bool,
+        path: String,
+        method: String,
+        body: Vec<u8>,
+    },
+    Activate(User),
+    Bind {
+        user: User,
+        token: String,
+    },
+    Begin {
+        user: User,
+        token: String,
+        discover: bool,
+    },
+    Wake,
+    Login(User),
+    Identity(User),
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+    Drag {
+        user: User,
+        token: String,
+        body: Vec<u8>,
+    },
+    Enrollment(String),
+    Logout(String),
+    Execute {
+        user: User,
+        path: String,
+        method: String,
+        token: String,
+        body: Vec<u8>,
+    },
+}
+
+struct Local<'a>(&'a Rc<State>);
+
+impl Host for Local<'_> {
+    fn call(&mut self, request: Vec<u8>) -> Answer<'_> {
+        Box::pin(async move {
+            let state = self.0;
+            let value = match serde_json::from_slice(&request)? {
+                Call::Info => {
+                    #[cfg(feature = "desktop")]
+                    let drag = match &state.exports {
+                        Some(exports) => exports.available().await?,
+                        None => false,
+                    };
+                    #[cfg(not(feature = "desktop"))]
+                    let drag = false;
+                    let release = match &state.updates {
+                        Some(updates) => {
+                            serde_json::to_value(updates.read().await?)?
+                        }
+                        None => Value::Null,
+                    };
+                    json!({"nativeFileDrag":drag,"release":release,
+                        "requestHandoff":super::handoff::info(),
+                        "subsystems":state.settings.subsystems,
+                        "capabilities":state.settings.subsystems.capabilities()})
+                }
+                Call::Principal { token, local } => {
+                    serde_json::to_value(state.principal(&token, local).await?)?
+                }
+                #[cfg(feature = "accounts")]
+                Call::Accounts {
+                    user,
+                    local,
+                    path,
+                    method,
+                    body,
+                } => {
+                    state
+                        .accounts
+                        .as_ref()
+                        .ok_or(ErrorKind::NotFound)?
+                        .request(local, &user, &path, &method, &body)
+                        .await?
+                }
+                Call::Activate(user) => {
+                    state
+                        .ledger
+                        .change(move |ledger| {
+                            let changed = ledger.activate(&user);
+                            let discover =
+                                ledger.document(&user).resources.is_empty();
+                            Ok((json!(discover), changed))
+                        })
+                        .await?
+                }
+                Call::Bind { user, token } => {
+                    #[cfg(feature = "relay")]
+                    if let Some(tunnels) = &state.tunnels {
+                        tunnels.bind(user, token).await?;
+                    }
+                    Value::Null
+                }
+                Call::Begin {
+                    user,
+                    token,
+                    discover,
+                } => {
+                    state.enrollments.begin(user, token, discover).await?;
+                    Value::Null
+                }
+                Call::Wake => {
+                    state.wake.notify().await?;
+                    Value::Null
+                }
+                Call::Login(user) => {
+                    let document = state.ledger.document(&user).await?;
+                    let subject = user.sub;
+                    state.ledger.read(move |ledger| Ok(json!({
+                        "document":document,
+                        "registered":ledger.relay_bindings.contains_key(&subject),
+                        "linked":ledger.cloud_links.contains_key(&subject),
+                    }))).await?
+                }
+                Call::Identity(user) => {
+                    let registered = state
+                        .ledger
+                        .read(move |ledger| {
+                            Ok(ledger.relay_bindings.contains_key(&user.sub))
+                        })
+                        .await?;
+                    if !registered {
+                        return Err(ErrorKind::NotFound.into());
+                    }
+                    serde_json::to_value(state.identity.info().await)?
+                }
+                #[cfg(all(
+                    feature = "desktop",
+                    any(target_os = "linux", windows)
+                ))]
+                Call::Drag { user, token, body } => {
+                    let document = state.ledger.document(&user).await?;
+                    state
+                        .exports
+                        .as_ref()
+                        .ok_or(ErrorKind::NotFound)?
+                        .copy(
+                            &user,
+                            &document,
+                            &state.identity.id,
+                            &token,
+                            serde_json::from_slice(&body)?,
+                        )
+                        .await?
+                }
+                Call::Enrollment(subject) => {
+                    state.enrollments.read(subject).await?
+                }
+                Call::Logout(subject) => {
+                    state
+                        .ledger
+                        .change(move |ledger| {
+                            let changed = ledger
+                                .active
+                                .as_ref()
+                                .is_some_and(|user| user.sub == subject);
+                            if changed {
+                                ledger.active = None;
+                            }
+                            Ok(((), changed))
+                        })
+                        .await?;
+                    Value::Null
+                }
+                Call::Execute {
+                    user,
+                    path,
+                    method,
+                    token,
+                    body,
+                } => {
+                    state
+                        .execute(&user, &path, &method, Some(&token), &body)
+                        .await?
+                }
+            };
+            Ok(serde_json::to_vec(&value)?)
+        })
+    }
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+// 끊기지 않게 하는 것을 포함한다."
+// The opaque Host calls its own resident code. This boundary never exposes
+// State or a settings layout to a separately compiled implementation.
+pub(super) async fn execute(
+    state: &Rc<State>,
+    path: &str,
+    method: &str,
+    token: &str,
+    body: &[u8],
+    local: bool,
+) -> Result<Value> {
+    let request = serde_json::to_vec(&Request {
+        path: path.into(),
+        method: method.into(),
+        token: token.into(),
+        body: body.into(),
+        local,
+        accounts: state.settings.subsystems.accounts(),
+        controller: state.identity.id.clone(),
+    })?;
+    let mut host = Local(state);
+    let response = match &state.updates {
+        Some(updates) => {
+            let generation = updates.acquire().await?;
+            generation.dispatch(&mut host, request).await?
+        }
+        None => wasm_direct_controller_dispatch(&mut host, request).await?,
+    };
+    Ok(serde_json::from_slice(&response)?)
+}
+
+async fn call(host: &mut dyn Host, call: Call) -> Result<Value> {
+    let bytes = host.call(serde_json::to_vec(&call)?).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[unsafe(no_mangle)]
+pub fn wasm_direct_controller_dispatch(
+    host: &mut dyn Host,
+    request: Vec<u8>,
+) -> Answer<'_> {
+    Box::pin(async move {
+        let request: Request = serde_json::from_slice(&request)?;
+        // 교시: "자동 업데이트 기능으로 컨트롤러를 무중단 배포하라."
+        // The application response is formed by the selected DLL; the host
+        // supplies only its live owner values.
+        if request.method == consts::GET
+            && matches!(request.path.as_str(), consts::INFO | consts::HEALTH)
+        {
+            let mut value = call(host, Call::Info).await?;
+            value["controller"] = json!(true);
+            value["version"] = json!(env!("CARGO_PKG_VERSION"));
+            value["platform"] = json!(crate::platform::OS);
+            value["arch"] = json!(crate::platform::ARCH);
+            value["controllerId"] = json!(request.controller);
+            return Ok(serde_json::to_vec(&value)?);
+        }
+        let user: User = serde_json::from_value(
+            call(
+                host,
+                Call::Principal {
+                    token: request.token.clone(),
+                    local: request.local,
+                },
+            )
+            .await?,
+        )?;
+        let value = route(host, request, user).await?;
+        Ok(serde_json::to_vec(&value)?)
+    })
+}
+
+async fn route(
+    host: &mut dyn Host,
+    request: Request,
+    user: User,
+) -> Result<Value> {
+    #[cfg(feature = "accounts")]
+    if request.path == crate::accounts::PATH
+        || request.path.starts_with(crate::accounts::PREFIX)
+    {
+        return call(
+            host,
+            Call::Accounts {
+                user,
+                local: request.local,
+                path: request.path,
+                method: request.method,
+                body: request.body,
+            },
+        )
+        .await;
+    }
+    #[cfg(feature = "relay")]
+    if request.method == consts::GET
+        && request.path == wasm_direct_console_relay::consts::IDENTITY_PATH
+    {
+        return call(host, Call::Identity(user)).await;
+    }
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+    if request.method == consts::POST && request.path == consts::FILE_DRAG {
+        return call(
+            host,
+            Call::Drag {
+                user,
+                token: request.token,
+                body: request.body,
+            },
+        )
+        .await;
+    }
+    if request.path == consts::LOGIN {
+        if request.method == consts::POST {
+            let discover = call(host, Call::Activate(user.clone()))
+                .await?
+                .as_bool()
+                .ok_or(ErrorKind::InvalidData)?;
+            if !request.accounts || !request.token.is_empty() {
+                call(
+                    host,
+                    Call::Bind {
+                        user: user.clone(),
+                        token: request.token.clone(),
+                    },
+                )
+                .await?;
+            }
+            // 교시: "로그인한 계정의 릴레이 연결과 자동 리소스 조사를 비동기로
+            // 시작하고 로그인 응답을 즉시 반환한다."
+            call(
+                host,
+                Call::Begin {
+                    user: user.clone(),
+                    token: request.token,
+                    discover,
+                },
+            )
+            .await?;
+            call(host, Call::Wake).await?;
+        } else if request.method != consts::GET {
+            return Err(ErrorKind::NotFound.into());
+        } else if !request.accounts {
+            return call(host, Call::Enrollment(user.sub)).await;
+        }
+        let value = call(host, Call::Login(user.clone())).await?;
+        return Ok(if request.accounts {
+            json!({"user":user,"document":value["document"],"controllerId":request.controller,
+                "local":request.local,"remoteRegistered":value["registered"]})
+        } else {
+            json!({"user":user,"document":value["document"],"controllerId":request.controller,
+                "remoteRegistered":value["linked"],"completion":consts::LOGIN})
+        });
+    }
+    if request.method == consts::POST && request.path == consts::LOGOUT {
+        call(host, Call::Logout(user.sub)).await?;
+        return Ok(json!({"ok":true}));
+    }
+    call(
+        host,
+        Call::Execute {
+            user,
+            path: request.path,
+            method: request.method,
+            token: request.token,
+            body: request.body,
+        },
+    )
+    .await
+}

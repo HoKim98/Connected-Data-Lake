@@ -237,6 +237,15 @@ impl Node {
         self.recovery.clear();
         self.follow(term + 1, now).await?;
         self.apply(now).await;
+        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+        let _ = wasm_direct_core::print::STDERR
+            .write_str(&alloc::format!(
+                "KV guest {}/{} recovered term {}\n",
+                self.config.shard,
+                self.config.member,
+                self.term
+            ))
+            .await;
         Ok(())
     }
 
@@ -253,6 +262,14 @@ impl Node {
         self.matched[self.config.member] = self.last_index();
         self.heartbeat = now;
         self.advance(now).await;
+        let _ = wasm_direct_core::print::STDERR
+            .write_str(&alloc::format!(
+                "KV guest {}/{} leads term {}\n",
+                self.config.shard,
+                self.config.member,
+                self.term
+            ))
+            .await;
     }
 
     pub async fn incoming(&mut self, rpc: Rpc, now: u64) -> Result<Rpc> {

@@ -5,3 +5,16 @@ pub(super) const TICK: core::time::Duration =
     core::time::Duration::from_millis(100);
 pub(super) const REPORT_TICKS: usize = 10;
 pub(super) const COMMAND_TICKS: usize = 30;
+
+// 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+#[cfg(all(windows, feature = "lifecycle"))]
+pub(super) mod dispatch {
+    pub(crate) const GET: &str = "GET";
+    pub(crate) const POST: &str = "POST";
+    pub(crate) const INFO: &str = "/v1/info";
+    pub(crate) const HEALTH: &str = "/healthz";
+    pub(crate) const LOGIN: &str = "/v1/login";
+    pub(crate) const LOGOUT: &str = "/v1/logout";
+    #[cfg(feature = "desktop")]
+    pub(crate) const FILE_DRAG: &str = "/v1/files/drag";
+}

@@ -823,6 +823,33 @@ impl Driver {
         }
     }
 
+    /// Sleep until a native CQ becomes ready, with a bound for control changes.
+    pub fn wait_ready(&mut self, milliseconds: i32) -> io::Result<()> {
+        if milliseconds < 0 { return Err(io::ErrorKind::InvalidInput.into()); }
+        let before = self.activity.completed;
+        let mut descriptors = Vec::with_capacity(self.devices.len() + 1);
+        descriptors.push(libc::pollfd { fd: self.io.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        #[cfg(feature = "rdma")]
+        for target in self.devices.values_mut() {
+            if let Target::Rdma(queue) = target {
+                descriptors.push(libc::pollfd { fd: queue.notification()?, events: libc::POLLIN, revents: 0 });
+            }
+        }
+        self.progress(false)?;
+        if self.activity.completed != before || !self.ready.is_empty() { return Ok(()); }
+        // Every fd stays owned by this driver throughout the bounded wait.
+        let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), descriptors.len() as libc::nfds_t, milliseconds) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
+        }
+        if descriptors.iter().any(|descriptor| descriptor.revents & (libc::POLLERR | libc::POLLNVAL) != 0) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.progress(false)?;
+        Ok(())
+    }
+
     /// Advance bounded admission and publish native completions. With `wait`,
     /// io_uring supplies the wakeup while it owns every pending operation.
     /// Pending RDMA operations use bounded CQ polling; the caller's event loop

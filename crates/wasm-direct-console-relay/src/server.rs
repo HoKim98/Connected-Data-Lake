@@ -14,7 +14,7 @@ use wasm_direct_console::{Config, auth, control::ControllerInfo};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::{AsRawFd, RawFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     future::spawn_local,
     futures::{self, StreamExt, TryStreamExt, stream::FuturesUnordered},
     pipe::TypedTx,
@@ -193,10 +193,14 @@ async fn session(
     config: &Config,
     key: &[u8],
     registry: Registry,
-    fd: RawFd,
+    connection: &mut Option<OwnedFd>,
     head: &Head,
     started: &mut bool,
 ) -> Result<()> {
+    let fd = connection
+        .as_ref()
+        .ok_or(ErrorKind::NotConnected)?
+        .as_raw_fd();
     let nonce = head
         .header("Sec-WebSocket-Key")
         .ok_or(ErrorKind::InvalidInput)?;
@@ -229,7 +233,9 @@ async fn session(
     );
     *started = true;
     builtins::socket::send_exact(upgraded.as_bytes(), fd).await?;
-    let mut client = Client::accepted(fd);
+    let mut client = Client::accepted_owned(
+        connection.take().ok_or(ErrorKind::NotConnected)?,
+    );
     let (mut receiver, _) = client.split();
     let message = crate::session::deadline(
         receiver.recv_limit(consts::REGISTER_BYTES),
@@ -404,9 +410,13 @@ async fn handle(
     config: &Config,
     key: &[u8],
     registry: Registry,
-    fd: RawFd,
+    connection: &mut Option<OwnedFd>,
     started: &mut bool,
 ) -> Result<()> {
+    let fd = connection
+        .as_ref()
+        .ok_or(ErrorKind::NotConnected)?
+        .as_raw_fd();
     let head =
         crate::session::deadline(Head::read(fd), consts::REGISTER_SECONDS)
             .await?;
@@ -415,7 +425,8 @@ async fn handle(
         return http::response(fd, 200, b"{}").await;
     }
     if head.path == consts::SESSION_PATH && head.method == "GET" {
-        return session(config, key, registry, fd, &head, started).await;
+        return session(config, key, registry, connection, &head, started)
+            .await;
     }
     if head.path == consts::LIST_PATH && head.method == "GET" {
         let authorization = head
@@ -426,7 +437,10 @@ async fn handle(
         let mut failed = false;
         let mut pending = FuturesUnordered::new();
         for live in registry.find(owner, None).await? {
-            pending.push(async move { identify(&live, authorization).await });
+            let authorization = authorization.to_owned();
+            pending.push(crate::session::task(async move {
+                identify(&live, &authorization).await
+            }));
         }
         while let Some(result) = pending.next().await {
             match result {
@@ -476,9 +490,13 @@ async fn handle(
     let upgraded = head
         .header("Upgrade")
         .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
-    let result = channel.respond(fd, &head.method, upgraded).await;
-    let _ = channel.close().await;
-    result
+    channel
+        .respond(
+            connection.take().ok_or(ErrorKind::NotConnected)?,
+            &head,
+            upgraded,
+        )
+        .await
 }
 
 pub async fn serve(
@@ -513,8 +531,10 @@ pub async fn serve(
                 let config = config.clone();
                 let key = key.clone();
                 workers.push(spawn_local(async move {
+                    let fd = connection.as_raw_fd();
+                    let mut connection = Some(connection);
                     let mut started = false;
-                    if let Err(error) = handle(&config, &key, registry, connection.as_raw_fd(), &mut started).await {
+                    if let Err(error) = handle(&config, &key, registry, &mut connection, &mut started).await {
                         if !started {
                             let (status, body): (_, &[u8]) = match error.kind() {
                                 ErrorKind::PermissionDenied => (401, b"{\"error\":\"authentication_required\"}"),
@@ -523,12 +543,14 @@ pub async fn serve(
                                 ErrorKind::TimedOut => (504, b"{\"error\":\"controller_timeout\"}"),
                                 _ => (502, b"{\"error\":\"controller_unavailable\"}"),
                             };
-                            let _ = http::response(connection.as_raw_fd(), status, body).await;
+                            let _ = http::response(fd, status, body).await;
                         }
                         let message = format!("relay connection: {error:?}\n");
                         let _ = builtins::pipe::write(message.as_bytes(), 2, message.len() as u64, false).await;
                     }
-                    let _ = connection.close().await;
+                    if let Some(connection) = connection {
+                        let _ = connection.close().await;
+                    }
                 }));
             },
             _ = done => (),

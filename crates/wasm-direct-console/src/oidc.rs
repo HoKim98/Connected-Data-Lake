@@ -264,14 +264,23 @@ async fn get(url: &str) -> Result<Vec<u8>> {
 }
 
 // 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록 구현한다."
-pub async fn share(origin: &str, provider: &Provider) -> Result<Value> {
+pub async fn share(
+    origin: &str,
+    provider: &Provider,
+    ttl_seconds: Option<u64>,
+) -> Result<Value> {
     provider.check()?;
     if !crate::config::https_origin(origin) {
         return Err(ErrorKind::InvalidInput.into());
     }
     let url = format!("{origin}{}", consts::LINKS);
-    let body =
-        serde_json::to_vec(&json!({"kind":consts::OIDC,"payload":provider}))?;
+    // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과
+    // 배포 시의 환경변수로 강제하는 하드리밋으로 구분한다."
+    let mut link = json!({"kind":consts::OIDC,"payload":provider});
+    if let Some(ttl_seconds) = ttl_seconds {
+        link["ttlSeconds"] = ttl_seconds.into();
+    }
+    let body = serde_json::to_vec(&link)?;
     let response = wasm_direct_tls::request(Request {
         method: "POST",
         url: &url,

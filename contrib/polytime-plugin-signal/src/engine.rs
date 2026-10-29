@@ -341,7 +341,7 @@ pub(crate) fn parameters(rules: &[Rule], options: Options) -> bool {
             && rule.conditions[..wide(rule.condition_count)]
                 .iter()
                 .all(|c| {
-                    c.argument < 5 && c.reserved == 0 && c.value & !c.mask == 0
+                    c.argument <= 5 && c.reserved == 0 && c.value & !c.mask == 0
                 })
             && rule.projections[..wide(rule.projection_count)]
                 .iter()

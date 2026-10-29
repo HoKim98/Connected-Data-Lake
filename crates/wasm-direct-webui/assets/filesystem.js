@@ -283,11 +283,11 @@ class Queue {
 }
 
 export class FilesystemSession {
-  constructor({request,token,controller,location}) {Object.assign(this,{request,token,controller,location});this.queues=[];this.next=0;this.closed=false;this.active=0;this.transfers=new Set();this.downloads=new Map();}
+  constructor({request,token,controller,location}) {Object.assign(this,{request,token,controller,location});this.queues=[];this.next=0;this.closed=false;this.active=0;this.transfers=new Set();this.downloads=new Map();this.uploads=new Map();}
   // 교시: "모든 기능이 바로 수행되고"
   // A queue remains owned between transfer chunks and until every submitted
   // command completes. Leaving a page can release only an unowned session.
-  get idle() {return !this.active && !this.transfers.size;}
+  get idle() {return !this.active && !this.transfers.size && !this.uploads.size;}
   queue() {
     const queue=new Queue(this.session,this.queues.length+1,this.token,error=>this.close(error));
     queue.inflight=0;this.queues.push(queue);
@@ -313,19 +313,51 @@ export class FilesystemSession {
       // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
       // Read cursors belong to this browser session. The controller reads
       // the selected file through its existing FS-over-WebSocket owner.
-      const download=this.downloads.get(values.transfer);
+      const download=this.downloads.get(values.transfer),upload=this.uploads.get(values.transfer);
       if(operation==='cancel' && download){this.downloads.delete(values.transfer);return {cancelled:true};}
       if(!this.opening)this.opening=this.open().catch(error=>{this.close(error);throw error;});
       await this.opening;
       if(this.closed)throw Error('The file connection closed. Open the filesystem again.');
       const connected=this.queues.filter(queue=>queue.connected && !queue.closed);
-      let queue=connected[this.next++%connected.length];
-      for(const candidate of connected)if(candidate.inflight<queue.inflight)queue=candidate;
-      if(queue.inflight && this.queues.length<this.session.queues)queue=this.queue();
+      let queue=upload?.queue || connected[this.next++%connected.length];
+      if(!upload){
+        for(const candidate of connected)if(candidate.inflight<queue.inflight)queue=candidate;
+        if(queue.inflight && this.queues.length<this.session.queues)queue=this.queue();
+      }
       queue.inflight++;
       try {
         let result;
-        if(operation==='download') {
+        // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
+        // The source filesystem owns uploaded bytes. This browser retains
+        // only the cursor and its queue until the native file is published.
+        if(operation==='upload' && !values.extract) {
+          if(!values.overwrite)await this.unoccupied(queue,values.path);
+          const transfer=crypto.randomUUID(),parts=values.path.split('/');parts.pop();
+          for(let end=1;end<=parts.length;end++){
+            const path=parts.slice(0,end).join('/');
+            try{await queue.submit({command:'stat',path});}
+            catch(error){if(error.status!==0xe02)throw error;await queue.submit({command:'mkdir',path});}
+          }
+          const staged=[...parts,`.wasm-direct-${transfer}.tmp`].join('/');
+          await queue.submit({command:'create',path:staged});
+          this.uploads.set(transfer,{queue,path:values.path,staged,overwrite:values.overwrite,received:0});
+          result={transfer,size:values.size,partSize:MAX_DATA,name:values.path.split('/').at(-1)};
+        } else if(upload && operation==='write') {
+          const part=await queue.submit({command:'write',path:upload.staged,options:{offset:values.offset}},data);
+          upload.received=values.offset+part.written;
+          result={received:upload.received};
+        } else if(upload && (operation==='finish' || operation==='cancel')) {
+          await queue.submit({command:'sync'});
+          if(operation==='finish'){
+            if(!upload.overwrite)await this.unoccupied(queue,upload.path);
+            await queue.submit({command:'rename',path:upload.staged,destination:upload.path});
+            result={complete:true,size:upload.received};
+          }else{
+            await queue.submit({command:'remove',path:upload.staged,directory:false});
+            result={cancelled:true};
+          }
+          this.uploads.delete(values.transfer);
+        } else if(operation==='download') {
           const metadata=await queue.submit({command:'stat',path:values.path});
           if(metadata.directory)throw Error('Select a file to download.');
           const transfer=crypto.randomUUID();
@@ -345,6 +377,13 @@ export class FilesystemSession {
       } finally {queue.inflight--;}
     } finally {if(operation==='finish' || operation==='cancel')this.transfers.delete(values.transfer);this.active--;}
   }
+  // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며"
+  // Keep the caller's existing overwrite choice while publishing the file.
+  async unoccupied(queue,path) {
+    try{await queue.submit({command:'stat',path});}
+    catch(error){if(error.status===0xe02)return;throw error;}
+    throw Error('A file or folder with the same name exists.');
+  }
   // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
   // Directory links are removed as entries; their targets keep their files.
   async remove(queue,path,metadata) {
@@ -358,5 +397,5 @@ export class FilesystemSession {
     }
     await queue.submit({command:'remove',path,directory:metadata.directory});
   }
-  close(error=Error('File connection closed.')) {if(this.closed)return;this.closed=true;this.downloads.clear();this.transfers.clear();for(const queue of this.queues)queue.fail(error);}
+  close(error=Error('File connection closed.')) {if(this.closed)return;this.closed=true;this.downloads.clear();this.uploads.clear();this.transfers.clear();for(const queue of this.queues)queue.fail(error);}
 }

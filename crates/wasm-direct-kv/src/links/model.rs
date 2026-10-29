@@ -14,7 +14,9 @@ pub struct Config {
     pub shard: usize,
     pub member: usize,
     pub peers: Vec<String>,
-    pub ttl_seconds: u64,
+    // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포 시의
+    // 환경변수로 강제하는 하드리밋으로 구분한다. 환경변수가 불가능하면 다른
+    // 방법도 좋다."
     pub maximum_ttl_seconds: u64,
     pub capacity: usize,
     pub memory_bytes: usize,
@@ -29,8 +31,7 @@ impl Config {
             || self.member >= self.peers.len()
             || self.peers.is_empty()
             || self.peers.len() % 2 == 0
-            || self.ttl_seconds == 0
-            || self.maximum_ttl_seconds < self.ttl_seconds
+            || self.maximum_ttl_seconds == 0
             || self.capacity == 0
             || self.memory_bytes == 0
             || self.memory_bytes > consts::FRAME_BYTES / 2

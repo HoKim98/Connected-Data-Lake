@@ -26,6 +26,12 @@ pub mod files;
 #[cfg(feature = "filesystem")]
 pub mod filesystem;
 mod http;
+#[cfg(all(
+    windows,
+    feature = "lifecycle",
+    any(feature = "filesystem", feature = "desktop")
+))]
+pub mod implementation;
 pub mod ledger;
 #[cfg(feature = "modec")]
 pub mod modec;
@@ -54,6 +60,14 @@ use wasm_direct_core::{RuntimeBuilder, result::Result};
 
 #[derive(Clone)]
 pub struct Settings {
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    #[cfg(all(
+        windows,
+        feature = "lifecycle",
+        any(feature = "filesystem", feature = "desktop")
+    ))]
+    pub native: Option<implementation::Native>,
     pub processes: process::Processes,
     #[cfg(all(windows, feature = "inventory"))]
     pub probes: Option<tool::Probes>,

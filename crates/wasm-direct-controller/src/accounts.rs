@@ -1,5 +1,7 @@
 //! One eDMA owner serves local provider registration and federated accounts.
 mod consts;
+#[cfg(all(windows, feature = "lifecycle"))]
+pub(crate) mod implementation;
 
 use crate::{Settings, configuration};
 use alloc::{
@@ -62,12 +64,20 @@ enum Command {
     Close(TypedTx<bool>),
 }
 
-struct Owner {
-    preferences: configuration::Owner,
+struct Owner<P = configuration::Owner> {
+    preferences: P,
     controller: String,
     origin: String,
     keys: BTreeMap<String, (i64, Vec<auth::Key>)>,
     sessions: BTreeMap<String, (i64, User)>,
+}
+
+// 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포 시의
+// 환경변수로 강제하는 하드리밋으로 구분한다."
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Share {
+    ttl_seconds: Option<u64>,
 }
 
 impl Accounts {
@@ -90,7 +100,10 @@ impl Accounts {
         let accounts = Self {
             commands: commands.tx.detach(),
         };
-        Ok((accounts, spawn_local(run(owner, commands))))
+        Ok((
+            accounts,
+            spawn_local(run(owner, commands, settings.processes.clone())),
+        ))
     }
 
     async fn submit<T: Send + Unpin>(
@@ -140,7 +153,46 @@ impl Accounts {
     }
 }
 
-impl Owner {
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+// 끊기지 않게 하는 것을 포함한다."
+// Account algorithms also run over an owned snapshot inside the selected DLL.
+trait Preferences {
+    async fn read<T: Send + Unpin + 'static>(
+        &self,
+        function: impl FnOnce(&configuration::Resident) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T>;
+
+    async fn change<T: Send + Unpin + 'static>(
+        &mut self,
+        function: impl FnOnce(&mut configuration::Resident) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T>;
+}
+
+impl Preferences for configuration::Owner {
+    async fn read<T: Send + Unpin + 'static>(
+        &self,
+        function: impl FnOnce(&configuration::Resident) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T> {
+        configuration::Owner::read(self, function).await
+    }
+
+    async fn change<T: Send + Unpin + 'static>(
+        &mut self,
+        function: impl FnOnce(&mut configuration::Resident) -> Result<T>
+        + Send
+        + 'static,
+    ) -> Result<T> {
+        configuration::Owner::change(self, function).await
+    }
+}
+
+impl<P: Preferences> Owner<P> {
     async fn account(
         &mut self,
         provider: &Provider,
@@ -296,6 +348,7 @@ impl Owner {
                 .strip_prefix(consts::PROVIDER)
                 .and_then(|value| value.strip_suffix(consts::SHARE))
         {
+            let input: Share = serde_json::from_slice(body)?;
             let id = id.to_string();
             let controller = self.controller.clone();
             let provider = self
@@ -313,7 +366,8 @@ impl Owner {
                         .ok_or_else(|| ErrorKind::NotFound.into())
                 })
                 .await?;
-            return oidc::share(&self.origin, &provider).await;
+            return oidc::share(&self.origin, &provider, input.ttl_seconds)
+                .await;
         }
         if path == consts::LINKS && method == "POST" {
             let input: Value = serde_json::from_slice(body)?;
@@ -354,12 +408,28 @@ async fn answer<T: Send + Unpin>(reply: TypedTx<T>, value: T) {
     let _ = reply.close().await;
 }
 
-async fn run(mut owner: Owner, commands: TypedPipe2<Command>) -> Result<()> {
+async fn run(
+    mut owner: Owner,
+    commands: TypedPipe2<Command>,
+    _processes: crate::process::Processes,
+) -> Result<()> {
     let result = async {
         loop {
             match commands.rx.next().await? {
                 Command::Authenticate(token, reply) => {
-                    answer(reply, owner.authenticate(&token).await).await
+                    #[cfg(all(windows, feature = "lifecycle"))]
+                    let result = implementation::invoke(
+                        &mut owner,
+                        &_processes,
+                        implementation::Operation::Authenticate(token),
+                    )
+                    .await
+                    .and_then(|value| {
+                        serde_json::from_value(value).map_err(Into::into)
+                    });
+                    #[cfg(not(all(windows, feature = "lifecycle")))]
+                    let result = owner.authenticate(&token).await;
+                    answer(reply, result).await
                 }
                 Command::Request {
                     local,
@@ -369,11 +439,23 @@ async fn run(mut owner: Owner, commands: TypedPipe2<Command>) -> Result<()> {
                     body,
                     reply,
                 } => {
-                    answer(
-                        reply,
-                        owner.request(local, user, &path, &method, &body).await,
+                    #[cfg(all(windows, feature = "lifecycle"))]
+                    let result = implementation::invoke(
+                        &mut owner,
+                        &_processes,
+                        implementation::Operation::Request {
+                            local,
+                            user,
+                            path,
+                            method,
+                            body,
+                        },
                     )
                     .await;
+                    #[cfg(not(all(windows, feature = "lifecycle")))]
+                    let result =
+                        owner.request(local, user, &path, &method, &body).await;
+                    answer(reply, result).await;
                 }
                 Command::Close(reply) => {
                     answer(reply, true).await;

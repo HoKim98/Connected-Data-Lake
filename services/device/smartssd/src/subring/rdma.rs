@@ -1,7 +1,7 @@
 //! Reliable connected SEND/RECV queues retaining the shared arena's pages.
 
 use super::Arena;
-use alloc::boxed::Box;
+use alloc::{boxed::Box, rc::Rc};
 use core::{mem, ptr};
 use std::{
     ffi::{CStr, CString},
@@ -28,13 +28,23 @@ pub struct Address {
     pub lid: u16,
 }
 
-struct State {
+struct Registered {
     context: *mut abi::ibv_context,
     domain: *mut abi::ibv_pd,
-    completion: *mut abi::ibv_cq,
-    queue: *mut abi::ibv_qp,
     memory: *mut abi::ibv_mr,
     arena: Arena,
+    address: Address,
+    port: u8,
+    gid_index: u8,
+}
+
+struct Registration(Option<Box<Registered>>);
+
+struct State {
+    registered: Rc<Registration>,
+    completion: *mut abi::ibv_cq,
+    channel: *mut abi::ibv_comp_channel,
+    queue: *mut abi::ibv_qp,
     address: Address,
     port: u8,
     gid_index: u8,
@@ -70,28 +80,12 @@ fn present<T>(pointer: *mut T) -> io::Result<*mut T> {
     }
 }
 
-impl State {
-    fn stop(&mut self) -> io::Result<()> {
-        if !self.queue.is_null() {
-            // SAFETY: Queue destruction joins the device's access before the
-            // caller returns any outstanding frame to the shared allocator.
-            result(unsafe { abi::ibv_destroy_qp(self.queue) })?;
-            self.queue = ptr::null_mut();
-        }
-        self.connected = false;
-        Ok(())
-    }
-
+impl Registered {
     fn release(&mut self) -> io::Result<()> {
-        self.stop()?;
         unsafe {
             if !self.memory.is_null() {
                 result(abi::ibv_dereg_mr(self.memory))?;
                 self.memory = ptr::null_mut();
-            }
-            if !self.completion.is_null() {
-                result(abi::ibv_destroy_cq(self.completion))?;
-                self.completion = ptr::null_mut();
             }
             if !self.domain.is_null() {
                 result(abi::ibv_dealloc_pd(self.domain))?;
@@ -106,6 +100,114 @@ impl State {
     }
 }
 
+impl Registration {
+    fn get(&self) -> &Registered {
+        self.0.as_ref().unwrap()
+    }
+
+    fn open(arena: Arena, device: &str, port: u8, gid_index: u8) -> io::Result<Rc<Self>> {
+        let (base, length) = arena.region().ok_or(io::ErrorKind::InvalidInput)?;
+        if port == 0 || length == 0 { return Err(io::ErrorKind::InvalidInput.into()); }
+        let name = CString::new(device)?;
+        let mut owner = Self(Some(Box::new(Registered {
+            context: ptr::null_mut(), domain: ptr::null_mut(), memory: ptr::null_mut(), arena,
+            address: Address { gid: [0; 16], queue: 0, sequence: 0, mtu: 0, lid: 0 },
+            port, gid_index,
+        })));
+        let state = owner.0.as_mut().unwrap();
+        // SAFETY: The registration retains the arena and every acquired verbs
+        // resource. Queues borrow it until their native owners have joined.
+        unsafe {
+            let mut count = 0;
+            let devices = present(abi::ibv_get_device_list(&mut count))?;
+            for index in 0..count {
+                let device = *devices.add(index as usize);
+                if CStr::from_ptr(abi::ibv_get_device_name(device)) == name.as_c_str() {
+                    state.context = abi::ibv_open_device(device);
+                    break;
+                }
+            }
+            abi::ibv_free_device_list(devices);
+            if state.context.is_null() { return Err(io::ErrorKind::NotFound.into()); }
+            let mut attributes: abi::ibv_port_attr = mem::zeroed();
+            result(abi::ibv_query_port(state.context, port,
+                (&mut attributes as *mut abi::ibv_port_attr).cast()))?;
+            if attributes.state != abi::IBV_PORT_ACTIVE || i32::from(gid_index) >= attributes.gid_tbl_len {
+                return Err(io::ErrorKind::NotConnected.into());
+            }
+            let mut gid: abi::ibv_gid = mem::zeroed();
+            result(abi::ibv_query_gid(state.context, port, i32::from(gid_index), &mut gid))?;
+            state.address.gid = gid.raw;
+            state.address.mtu = attributes.active_mtu;
+            state.address.lid = attributes.lid;
+            state.domain = present(abi::ibv_alloc_pd(state.context))?;
+            state.memory = present(abi::ibv_reg_mr(state.domain, base.cast(), length,
+                abi::IBV_ACCESS_LOCAL_WRITE as i32))?;
+        }
+        Ok(Rc::new(owner))
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(mut state) = self.0.take() {
+            if state.release().is_err() {
+                // A retained native registration keeps the complete arena.
+                mem::forget(state);
+            }
+        }
+    }
+}
+
+impl State {
+    fn drain_events(&mut self) -> io::Result<()> {
+        if self.channel.is_null() { return Ok(()); }
+        loop {
+            let mut queue = ptr::null_mut();
+            let mut context = ptr::null_mut();
+            // SAFETY: This private nonblocking channel belongs to this CQ.
+            if unsafe { abi::ibv_get_cq_event(self.channel, &mut queue, &mut context) } == 0 {
+                unsafe { abi::ibv_ack_cq_events(queue, 1); }
+                if queue != self.completion { return Err(io::ErrorKind::InvalidData.into()); }
+                continue;
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::WouldBlock => return Ok(()),
+                io::ErrorKind::Interrupted => continue,
+                _ => return Err(error),
+            }
+        }
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        if !self.queue.is_null() {
+            // SAFETY: Queue destruction joins the device's access before the
+            // caller returns any outstanding frame to the shared allocator.
+            result(unsafe { abi::ibv_destroy_qp(self.queue) })?;
+            self.queue = ptr::null_mut();
+        }
+        self.connected = false;
+        Ok(())
+    }
+
+    fn release(&mut self) -> io::Result<()> {
+        self.stop()?;
+        self.drain_events()?;
+        unsafe {
+            if !self.completion.is_null() {
+                result(abi::ibv_destroy_cq(self.completion))?;
+                self.completion = ptr::null_mut();
+            }
+            if !self.channel.is_null() {
+                result(abi::ibv_destroy_comp_channel(self.channel))?;
+                self.channel = ptr::null_mut();
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Queue {
     pub fn open(
         arena: Arena,
@@ -114,32 +216,36 @@ impl Queue {
         gid_index: u8,
         capacity: u32,
     ) -> io::Result<Self> {
-        let (base, length) =
-            arena.region().ok_or(io::ErrorKind::InvalidInput)?;
+        Self::from_registration(Registration::open(arena, device, port, gid_index)?, capacity)
+    }
+
+    /// Creates an independent SQ/CQ over the same retained arena registration.
+    pub fn sibling(&self, capacity: u32) -> io::Result<Self> {
+        Self::from_registration(self.state.as_ref().unwrap().registered.clone(), capacity)
+    }
+
+    fn from_registration(registered: Rc<Registration>, capacity: u32) -> io::Result<Self> {
         let entries = capacity
             .checked_mul(2)
             .filter(|value| *value <= i32::MAX as u32)
             .ok_or(io::ErrorKind::InvalidInput)?;
-        if port == 0 || capacity == 0 || length == 0 {
+        if capacity == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let name = CString::new(device)?;
         let mut sequence = [0u8; 4];
         File::open("/dev/urandom")?.read_exact(&mut sequence)?;
+        let address = registered.get().address;
+        let port = registered.get().port;
+        let gid_index = registered.get().gid_index;
         let mut owner = Self {
             state: Some(Box::new(State {
-                context: ptr::null_mut(),
-                domain: ptr::null_mut(),
+                registered,
                 completion: ptr::null_mut(),
+                channel: ptr::null_mut(),
                 queue: ptr::null_mut(),
-                memory: ptr::null_mut(),
-                arena,
                 address: Address {
-                    gid: [0; 16],
-                    queue: 0,
                     sequence: u32::from_ne_bytes(sequence) & 0xff_ffff,
-                    mtu: 0,
-                    lid: 0,
+                    ..address
                 },
                 port,
                 gid_index,
@@ -150,55 +256,20 @@ impl Queue {
         // SAFETY: Each newly acquired resource immediately belongs to owner.
         // Public verbs declarations and layouts come from the selected ABI.
         unsafe {
-            let mut count = 0;
-            let devices = present(abi::ibv_get_device_list(&mut count))?;
-            for index in 0..count {
-                let device = *devices.add(index as usize);
-                if CStr::from_ptr(abi::ibv_get_device_name(device))
-                    == name.as_c_str()
-                {
-                    state.context = abi::ibv_open_device(device);
-                    break;
-                }
+            let context = state.registered.get().context;
+            let domain = state.registered.get().domain;
+            state.channel = present(abi::ibv_create_comp_channel(context))?;
+            let descriptor = (*state.channel).fd;
+            let flags = libc::fcntl(descriptor, libc::F_GETFL);
+            if flags < 0 || libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error());
             }
-            abi::ibv_free_device_list(devices);
-            if state.context.is_null() {
-                return Err(io::ErrorKind::NotFound.into());
-            }
-            let mut attributes: abi::ibv_port_attr = mem::zeroed();
-            result(abi::ibv_query_port(
-                state.context,
-                port,
-                (&mut attributes as *mut abi::ibv_port_attr).cast(),
-            ))?;
-            if attributes.state != abi::IBV_PORT_ACTIVE
-                || i32::from(gid_index) >= attributes.gid_tbl_len
-            {
-                return Err(io::ErrorKind::NotConnected.into());
-            }
-            let mut gid: abi::ibv_gid = mem::zeroed();
-            result(abi::ibv_query_gid(
-                state.context,
-                port,
-                i32::from(gid_index),
-                &mut gid,
-            ))?;
-            state.address.gid = gid.raw;
-            state.address.mtu = attributes.active_mtu;
-            state.address.lid = attributes.lid;
-            state.domain = present(abi::ibv_alloc_pd(state.context))?;
             state.completion = present(abi::ibv_create_cq(
-                state.context,
+                context,
                 entries as i32,
                 ptr::null_mut(),
-                ptr::null_mut(),
+                state.channel,
                 0,
-            ))?;
-            state.memory = present(abi::ibv_reg_mr(
-                state.domain,
-                base.cast(),
-                length,
-                abi::IBV_ACCESS_LOCAL_WRITE as i32,
             ))?;
             let mut init: abi::ibv_qp_init_attr = mem::zeroed();
             init.send_cq = state.completion;
@@ -208,7 +279,7 @@ impl Queue {
             init.cap.max_recv_wr = capacity;
             init.cap.max_send_sge = 1;
             init.cap.max_recv_sge = 1;
-            state.queue = present(abi::ibv_create_qp(state.domain, &mut init))?;
+            state.queue = present(abi::ibv_create_qp(domain, &mut init))?;
             state.address.queue = (*state.queue).qp_num;
             let mut attr: abi::ibv_qp_attr = mem::zeroed();
             attr.qp_state = abi::IBV_QPS_INIT;
@@ -286,7 +357,8 @@ impl Queue {
 
     pub(super) fn belongs_to(&self, arena: &Arena) -> bool {
         let state = self.state.as_ref().unwrap();
-        state.arena.id() == arena.id() && state.arena.region() == arena.region()
+        let retained = &state.registered.get().arena;
+        retained.id() == arena.id() && retained.region() == arena.region()
     }
 
     pub(super) unsafe fn post(
@@ -300,7 +372,7 @@ impl Queue {
         if !state.connected {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        let (base, bytes) = state.arena.region().unwrap();
+        let (base, bytes) = state.registered.get().arena.region().unwrap();
         let offset = address
             .addr()
             .checked_sub(base.addr())
@@ -317,7 +389,7 @@ impl Queue {
             let mut data = abi::ibv_sge {
                 addr: address.expose_provenance() as u64,
                 length,
-                lkey: (*state.memory).lkey,
+                lkey: (*state.registered.get().memory).lkey,
             };
             if receive {
                 let mut wr: abi::ibv_recv_wr = mem::zeroed();
@@ -325,7 +397,7 @@ impl Queue {
                 wr.sg_list = &mut data;
                 wr.num_sge = 1;
                 let mut failed = ptr::null_mut();
-                let post = (*state.context)
+                let post = (*state.registered.get().context)
                     .ops
                     .post_recv
                     .ok_or(io::ErrorKind::Unsupported)?;
@@ -338,7 +410,7 @@ impl Queue {
                 wr.opcode = abi::IBV_WR_SEND;
                 wr.send_flags = abi::IBV_SEND_SIGNALED;
                 let mut failed = ptr::null_mut();
-                let post = (*state.context)
+                let post = (*state.registered.get().context)
                     .ops
                     .post_send
                     .ok_or(io::ErrorKind::Unsupported)?;
@@ -351,7 +423,7 @@ impl Queue {
         let state = self.state.as_mut().unwrap();
         unsafe {
             let mut wc: abi::ibv_wc = mem::zeroed();
-            let poll = (*state.context)
+            let poll = (*state.registered.get().context)
                 .ops
                 .poll_cq
                 .ok_or(io::ErrorKind::Unsupported)?;
@@ -365,6 +437,18 @@ impl Queue {
                 })),
                 _ => Err(io::Error::other("RNIC completion queue")),
             }
+        }
+    }
+
+    pub(super) fn notification(&mut self) -> io::Result<std::os::fd::RawFd> {
+        let state = self.state.as_mut().unwrap();
+        state.drain_events()?;
+        // Arm before the caller polls again, closing the completion/wait race.
+        unsafe {
+            let arm = (*state.registered.get().context).ops.req_notify_cq
+                .ok_or(io::ErrorKind::Unsupported)?;
+            result(arm(state.completion, 0))?;
+            Ok((*state.channel).fd)
         }
     }
 

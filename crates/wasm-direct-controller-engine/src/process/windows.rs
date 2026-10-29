@@ -1,9 +1,9 @@
 //! One invocation owns a batch; the resident owns each native process handle.
 
-use super::{Batch, Exit, Request, Run, consts};
+use super::{Batch, Exit, Request, Run, consts, output::Output, owner};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{future::poll_fn, pin::Pin, task::Poll, time::Duration};
-use wasm_direct_core::{builtins, fs, path::PathBuf, result::Result};
+use wasm_direct_core::{builtins, path::PathBuf, result::Result};
 
 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
 // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
@@ -19,18 +19,33 @@ pub(crate) async fn execute(request: Request) -> Result<Vec<u8>> {
         } => {
             let arguments =
                 arguments.iter().map(String::as_str).collect::<Vec<_>>();
-            let process = builtins::process::spawn(
-                &program, &arguments, &directory, &stdout, &stderr,
-            )
-            .await?;
+            // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+            // 로그 파일은 하나 뿐이다."
+            let process = if stdout.is_empty() && stderr.is_empty() {
+                builtins::process::spawn(
+                    &program, &arguments, &directory, "", "",
+                )
+                .await?
+            } else {
+                owner::spawn(&program, &arguments, &directory).await?
+            };
             Ok(serde_json::to_vec(&process)?)
+        }
+        Request::Status(process) if owner::owns(process) => {
+            owner::execute(process, consts::STATUS).await
         }
         Request::Status(process) => Ok(serde_json::to_vec(
             &builtins::process::status(process).await?,
         )?),
+        Request::Terminate(process) if owner::owns(process) => {
+            owner::execute(process, consts::TERMINATE).await
+        }
         Request::Terminate(process) => {
             builtins::process::terminate(process).await?;
             Ok(serde_json::to_vec(&())?)
+        }
+        Request::Release(process) if owner::owns(process) => {
+            owner::execute(process, consts::RELEASE).await
         }
         Request::Release(process) => {
             builtins::process::release(process).await?;
@@ -44,16 +59,6 @@ async fn now_ms() -> u64 {
         .await
         .map(|now| u64::try_from(now.as_millisecond()).unwrap_or(0))
         .unwrap_or(0)
-}
-
-async fn output(path: &str) -> Result<Vec<u8>> {
-    fs::read(&PathBuf::try_from(path)?).await
-}
-
-async fn unlink(path: &str) {
-    if let Ok(path) = PathBuf::try_from(path) {
-        let _ = builtins::fs::unlink(&path).await;
-    }
 }
 
 async fn wait(process: u64, start: u64, batch: &Batch) -> Result<i32> {
@@ -93,38 +98,71 @@ async fn run_one(run: &Run, batch: &Batch) -> Exit {
     };
     let arguments = run.job.args.iter().map(String::as_str).collect::<Vec<_>>();
     let start = now_ms().await;
-    let mut random = [0; consts::RANDOM_BYTES];
-    if let Err(error) = builtins::clock::fill_random(&mut random).await {
-        exit.stderr = format!("process output: {error}");
-        return exit;
-    }
-    let stem = format!("{:032x}", u128::from_le_bytes(random));
-    let stdout = format!("{}/{stem}.out", batch.directory);
-    let stderr = format!("{}/{stem}.err", batch.directory);
+    let stdout = match Output::open().await {
+        Ok(output) => output,
+        Err(error) => {
+            exit.stderr = format!("process output: {error}");
+            return exit;
+        }
+    };
+    let stderr = match Output::open().await {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = stdout.close().await;
+            exit.stderr = format!("process output: {error}");
+            return exit;
+        }
+    };
     // 교시: "wasm-direct-core 는 절대적인 성역으로 절대 수정할 수 없다."
     // Process creation uses the existing eDMA interface.
     let process = match builtins::process::spawn(
         program,
         &arguments,
         &batch.directory,
-        &stdout,
-        &stderr,
+        &stdout.path,
+        &stderr.path,
     )
     .await
     {
         Ok(child) => child,
         Err(error) => {
-            unlink(&stdout).await;
-            unlink(&stderr).await;
+            let _ = stdout.close().await;
+            let _ = stderr.close().await;
             exit.stderr = format!("spawn: {error}");
             return exit;
         }
     };
-    let status = wait(process, start, batch).await;
-    let out = output(&stdout).await;
-    let err = output(&stderr).await;
-    unlink(&stdout).await;
-    unlink(&stderr).await;
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며"
+    // Drain both streams while the process runs, using the same native task
+    // waker as its completion wait. Pipe capacity never delays process exit.
+    let mut status = core::pin::pin!(wait(process, start, batch));
+    let mut stdout = core::pin::pin!(stdout.collect(None));
+    let mut stderr = core::pin::pin!(stderr.collect(None));
+    let (mut code, mut out, mut err) = (None, None, None);
+    poll_fn(|cx| {
+        if code.is_none() {
+            if let Poll::Ready(value) = status.as_mut().poll(cx) {
+                code = Some(value);
+            }
+        }
+        if out.is_none() {
+            if let Poll::Ready(value) = stdout.as_mut().poll(cx) {
+                out = Some(value);
+            }
+        }
+        if err.is_none() {
+            if let Poll::Ready(value) = stderr.as_mut().poll(cx) {
+                err = Some(value);
+            }
+        }
+        if code.is_some() && out.is_some() && err.is_some() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    let (status, out, err) = (code.unwrap(), out.unwrap(), err.unwrap());
     if let Ok(out) = &out {
         exit.stdout = String::from_utf8_lossy(out).into_owned();
     }
@@ -140,9 +178,11 @@ async fn run_one(run: &Run, batch: &Batch) -> Exit {
         }
     };
     let release = builtins::process::release(process).await;
-    for (stream, result) in
-        [("stdout", out.map(drop)), ("stderr", err.map(drop)), ("release", release)]
-    {
+    for (stream, result) in [
+        ("stdout", out.map(drop)),
+        ("stderr", err.map(drop)),
+        ("release", release),
+    ] {
         if let Err(error) = result {
             exit.code = consts::FAILED;
             exit.stderr.push_str(&format!("\n{stream}: {error}"));
@@ -157,7 +197,8 @@ async fn run(batch: Batch) -> Result<Vec<Exit>> {
         &PathBuf::try_from(batch.directory.as_str())?,
         consts::DIRECTORY_MODE,
         true,
-    ).await?;
+    )
+    .await?;
     let mut exits: Vec<Option<Exit>> =
         batch.jobs.iter().map(|_| None).collect();
     let mut running: Vec<(usize, Pin<Box<dyn Future<Output = Exit> + '_>>)> =

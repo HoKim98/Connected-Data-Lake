@@ -228,10 +228,12 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며"
         let releases = config.release_manifest.split('/').take(3)
             .collect::<Vec<_>>().join("/");
+        // 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록 구현한다."
+        let links = &config.anonymous_link_origin;
         // 교시: "extension 형태의 콘솔 제어는 console.mobilex.kr 화면을
         // webview 형태로 띄우는 것을 기본으로 하고"
         let editors = super::consts::EDITOR_ANCESTORS;
-        response.append_header("Content-Security-Policy", &format!("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' {controllers} {releases}; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors {editors}; base-uri 'none'; form-action 'self'"));
+        response.append_header("Content-Security-Policy", &format!("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' {controllers} {releases} {links}; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors {editors}; base-uri 'none'; form-action 'self'"));
         return response.body(bytes).await;
     }
     // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이

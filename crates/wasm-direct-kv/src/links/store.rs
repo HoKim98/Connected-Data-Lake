@@ -57,10 +57,12 @@ impl Store {
     }
 
     pub fn link(config: &Config, create: Create, now: u64) -> Link {
+        // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포
+        // 시의 환경변수로 강제하는 하드리밋으로 구분한다."
         let ttl = create
             .ttl_seconds
-            .unwrap_or(config.ttl_seconds)
-            .clamp(1, config.maximum_ttl_seconds);
+            .unwrap_or(config.maximum_ttl_seconds)
+            .min(config.maximum_ttl_seconds);
         Link {
             kind: create.kind,
             payload: create.payload,

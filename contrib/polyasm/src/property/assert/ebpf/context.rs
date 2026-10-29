@@ -99,6 +99,164 @@
 //!   to "bpf_strtol overflow, ERANGE" (37 instruction arrays) and "C prog: deny
 //!   all writes", "C prog: deny access by name", "C prog: read tcp_mem", the
 //!   three loads of `sysctl_tcp_mem` of `progs/test_sysctl_prog.c`.
+//! - `progs/test_xdp_devmap_helpers.c`, with the verdict
+//!   `prog_tests/xdp_devmap_attach.c` states on its `__open_and_load`:
+//!   `xdpdm_devlog`.
+//! - `progs/test_pkt_md_access.c`, with the verdict
+//!   `prog_tests/pkt_md_access.c` states on its load: `test_pkt_md_access`.
+//! - `progs/test_skb_ctx.c`, with the verdict `prog_tests/skb_ctx.c` states on
+//!   its load: `process`.
+//! - `progs/cgroup_skb_direct_packet_access.c`, with the verdict
+//!   `prog_tests/cgroup_skb_direct_packet_access.c` states on its
+//!   `__open_and_load`: `direct_packet_access`.
+//! - `progs/fentry_test.c` and `progs/fexit_test.c`, with the verdicts
+//!   `prog_tests/fentry_test.c` and `prog_tests/fexit_test.c` state on their
+//!   `__load`: `test1` to `test8` of each.
+//! - `progs/fentry_many_args.c` and `progs/fexit_many_args.c`, with the
+//!   verdicts `prog_tests/fentry_test.c` and `prog_tests/fexit_test.c` state on
+//!   their `__open_and_load`: `test1` to `test3` of each.
+//! - `progs/get_func_args_test.c` and `progs/get_func_args_fsession_test.c`,
+//!   with the verdicts `prog_tests/get_func_args_test.c` states on their
+//!   `__open_and_load`: `test1`, `test2`, `fmod_ret_test`, `fexit_test`,
+//!   `tp_test1`, `tp_test2`; `test1`.
+//! - `progs/get_func_ip_test.c`, `progs/get_func_ip_uprobe_test.c` and
+//!   `progs/get_func_ip_fsession_test.c`, with the verdicts
+//!   `prog_tests/get_func_ip_test.c` states on their loads: `test1` to `test8`;
+//!   `test1`; `test1`.
+//! - `progs/tracing_struct.c`, `progs/tracing_struct_many_args.c` and
+//!   `progs/tracing_struct_int128.c`, with the verdicts
+//!   `prog_tests/tracing_struct.c` states on their `__open_and_load`:
+//!   `test_struct_arg_1` to `test_struct_arg_11`, `test_union_arg_1`,
+//!   `test_union_arg_2`; `test_struct_many_args_1` to
+//!   `test_struct_many_args_6`; `test_int128_arg_fexit`.
+//! - `progs/test_vmlinux.c`, with the verdict `prog_tests/vmlinux.c` states on
+//!   `test_vmlinux__load`: `handle__tp`, `handle__raw_tp`, `handle__tp_btf`,
+//!   `handle__kprobe`, `handle__fentry`.
+//! - `progs/modify_return.c`, with the verdict `prog_tests/modify_return.c`
+//!   states on its `__open_and_load`: `fentry_test`, `fmod_ret_test`,
+//!   `fexit_test`, `fentry_test2`, `fmod_ret_test2`, `fexit_test2`.
+//! - `progs/test_overhead.c`, with the verdict `prog_tests/test_overhead.c`
+//!   states on `bpf_object__load`: `prog1` to `prog5`.
+//! - `progs/test_trampoline_count.c`, with the verdict
+//!   `prog_tests/trampoline_count.c` states on `bpf_object__load`:
+//!   `fentry_test`, `fmod_ret_test`, `fexit_test`.
+//! - `progs/test_bpf_cookie.c`, with the verdict `prog_tests/bpf_cookie.c`
+//!   states on its `__open_and_load`: `handle_kprobe`, `handle_kretprobe`,
+//!   `handle_uprobe`, `handle_uretprobe`, `handle_tp1`, `handle_tp2`,
+//!   `handle_tp3`, `handle_pe`, `handle_raw_tp`, `handle_tp_btf`,
+//!   `fentry_test1`, `fexit_test1`, `fmod_ret_test`, `test_int_hook`.
+//! - `progs/fsession_test.c`, with the verdict `prog_tests/fsession_test.c`
+//!   states on `fsession_test__load`: `test1` to `test11`.
+//! - `progs/kprobe_multi.c`, with the verdicts `prog_tests/kprobe_multi_test.c`
+//!   and `prog_tests/kprobe_multi_testmod_test.c` state on its
+//!   `__open_and_load`: `trigger`, `test_kprobe`, `test_kretprobe`,
+//!   `test_kprobe_manual`, `test_kretprobe_manual`, `test_kprobe_testmod`,
+//!   `test_kretprobe_testmod`.
+//! - `progs/kprobe_multi_empty.c`, `progs/kprobe_multi_override.c`,
+//!   `progs/kprobe_multi_session.c`, `progs/kprobe_multi_session_cookie.c` and
+//!   `progs/kprobe_multi_sleepable.c`, with the verdicts
+//!   `prog_tests/kprobe_multi_test.c` states on their loads:
+//!   `test_kprobe_empty`; `test_override`, `test_kprobe_override`; `trigger`,
+//!   `test_kprobe`, `test_kprobe_syms`; `trigger`, `test_kprobe_1` to
+//!   `test_kprobe_3`; `handle_kprobe_multi_sleepable`, `fentry`.
+//! - `progs/test_raw_tp_test_run.c`, `progs/test_perf_link.c`,
+//!   `progs/test_perf_skip.c`, `progs/test_tracepoint.c`,
+//!   `progs/test_tc_bpf.c`, `progs/test_link_pinning.c`,
+//!   `progs/test_autoattach.c`, `progs/get_smp_processor_id.c`,
+//!   `progs/get_cgroup_id_kern.c`, `progs/test_enable_stats.c` and
+//!   `progs/test_time_tai.c`, with the verdicts `prog_tests/raw_tp_test_run.c`,
+//!   `prog_tests/perf_link.c`, `prog_tests/perf_skip.c`,
+//!   `prog_tests/task_fd_query_tp.c`, `prog_tests/tc_bpf.c`,
+//!   `prog_tests/link_pinning.c`, `prog_tests/autoattach.c`,
+//!   `prog_tests/get_smp_processor_id.c`,
+//!   `prog_tests/cgroup_get_current_cgroup_id.c`, `prog_tests/enable_stats.c`
+//!   and `prog_tests/time_tai.c` state on their loads: `rename`; `handler`;
+//!   `handler`; `oncpu`; `cls`, `pkt_ptr`; `raw_tp_prog`, `tp_btf_prog`;
+//!   `prog1`, `prog2`; `call_bpf_get_smp_processor_id`; `trace`;
+//!   `test_enable_stats`; `time_tai`.
+//! - `progs/bind4_prog.c`, `progs/bind6_prog.c`, `progs/connect4_prog.c`,
+//!   `progs/connect6_prog.c`, `progs/connect_unix_prog.c`,
+//!   `progs/sendmsg4_prog.c`, `progs/sendmsg6_prog.c`,
+//!   `progs/sendmsg_unix_prog.c`, `progs/recvmsg4_prog.c`,
+//!   `progs/recvmsg6_prog.c`, `progs/recvmsg_unix_prog.c`,
+//!   `progs/getsockname4_prog.c`, `progs/getsockname6_prog.c`,
+//!   `progs/getsockname_unix_prog.c`, `progs/getpeername4_prog.c`,
+//!   `progs/getpeername6_prog.c`, `progs/getpeername_unix_prog.c` and
+//!   `progs/sock_addr_kern.c`, with the verdicts `prog_tests/sock_addr.c`
+//!   states through `BPF_SKEL_FUNCS`, `BPF_SKEL_FUNCS_RAW` and
+//!   `sock_addr_kern__open_and_load`: `bind_v4_prog`, `bind_v4_deny_prog`;
+//!   `bind_v6_prog`, `bind_v6_deny_prog`; `connect_v4_prog` with the global
+//!   `do_bind`, `connect_v4_deny_prog`; `connect_v6_prog`,
+//!   `connect_v6_deny_prog`; `connect_unix_prog`, `connect_unix_deny_prog`,
+//!   `sendmsg_unix_prog`, `sendmsg_unix_deny_prog`, `recvmsg_unix_prog`,
+//!   `getsockname_unix_prog`, `getpeername_unix_prog`; `sendmsg_v4_prog`,
+//!   `sendmsg_v4_deny_prog`; `sendmsg_v6_prog`, `sendmsg_v6_v4mapped_prog`,
+//!   `sendmsg_v6_wildcard_prog`, `sendmsg_v6_preserve_dst_prog`,
+//!   `sendmsg_v6_deny_prog`; `recvmsg4_prog`, `recvmsg6_prog`;
+//!   `getsockname_v4_prog`, `getsockname_v6_prog`, `getpeername_v4_prog`,
+//!   `getpeername_v6_prog`; `init_sock`, `close_sock`, `kernel_connect`,
+//!   `kernel_bind`, `kernel_listen`, `kernel_sendmsg`, `sock_sendmsg`,
+//!   `kernel_getsockname`, `kernel_getpeername`; and the six "load prog with
+//!   wrong expected attach type" loads of `bind_v4_prog`, `bind_v6_prog`,
+//!   `connect_v4_prog`, `connect_v6_prog`, `sendmsg_v4_prog` and
+//!   `sendmsg_v6_prog` (`LOAD_REJECT`).
+//! - `progs/bind_perm.c`, `progs/connect4_dropper.c`,
+//!   `progs/connect_force_port4.c`, `progs/connect_force_port6.c` and
+//!   `progs/connect_ping.c`, with the verdicts `prog_tests/bind_perm.c`,
+//!   `prog_tests/cgroup_v1v2.c`, `prog_tests/connect_force_port.c` and
+//!   `prog_tests/connect_ping.c` state on their loads: `bind_v4_prog`,
+//!   `bind_v6_prog`; `connect_v4_dropper`; `connect4`, `getsockname4`,
+//!   `getpeername4`; `connect6`, `getsockname6`, `getpeername6`;
+//!   `connect_v4_prog`, `connect_v6_prog`.
+//! - `progs/sockopt_inherit.c`, `progs/sockopt_multi.c`,
+//!   `progs/sockopt_qos_to_cc.c`, `progs/sockopt_sk.c`,
+//!   `progs/setget_sockopt.c`, `progs/cgroup_getset_retval_getsockopt.c` and
+//!   `progs/cgroup_getset_retval_setsockopt.c`, with the verdicts
+//!   `prog_tests/sockopt_inherit.c`, `prog_tests/sockopt_multi.c`,
+//!   `prog_tests/sockopt_qos_to_cc.c`, `prog_tests/sockopt_sk.c`,
+//!   `prog_tests/setget_sockopt.c` and `prog_tests/cgroup_getset_retval.c`
+//!   state on their loads: `_getsockopt`, `_setsockopt`; `_getsockopt_child`,
+//!   `_getsockopt_parent`, `_setsockopt`; `sockopt_qos_to_cc`; `_getsockopt`,
+//!   `_setsockopt`; `socket_post_create`, `_getsockopt`, `skops_sockopt`;
+//!   `get_retval`, `set_eisconn`, `clear_retval`; `get_retval`, `set_eunatch`,
+//!   `set_eisconn`, `legacy_eperm`.
+//! - `progs/cgroup_getset_retval_hooks.c`, with the verdicts
+//!   `test_exposed_hooks` of `prog_tests/cgroup_getset_retval.c` states on each
+//!   program alone: the 14 loads `sock_create` to `sock_release` and the 9
+//!   `-EINVAL` loads `ingress`, `egress`, `sock_ops`, `recvmsg4`, `recvmsg6`,
+//!   `getpeername4`, `getpeername6`, `getsockname4`, `getsockname6`.
+//! - `progs/tcp_rtt.c`, `progs/test_tcpnotify_kern.c`, `progs/netcnt_prog.c`,
+//!   `progs/sock_ops_get_sk.c` and `progs/test_tcpbpf_kern.c`, with the
+//!   verdicts `prog_tests/tcp_rtt.c`, `test_tcpnotify_user.c`,
+//!   `prog_tests/netcnt.c`, `prog_tests/sock_ops_get_sk.c` and
+//!   `prog_tests/tcpbpf_user.c` state on their loads: `_sockops`; `bpf_testcb`;
+//!   `bpf_nextcnt`; `sock_ops_get_sk_same_reg`, `sock_ops_get_field_same_reg`,
+//!   `sock_ops_get_sk_diff_reg`; `bpf_testcb`.
+//! - `progs/kprobe_write_ctx.c`, with the verdicts `prog_tests/attach_probe.c`
+//!   states on `kprobe_write_ctx__open_and_load` and on the two
+//!   `kprobe_write_ctx__load` of `test_freplace_kprobe_write_ctx`:
+//!   `kprobe_write_ctx`, `kprobe_multi_write_ctx`, `kprobe_dummy`, `fentry`,
+//!   `freplace_kprobe`.
+//! - `progs/test_lirc_mode2_kern.c`, with the verdict `test_lirc_mode2_user.c`
+//!   states on `bpf_prog_test_load`: `bpf_decoder`.
+//! - `progs/dev_cgroup.c`, `progs/cgroup_ancestor.c`, `progs/cgroup_mprog.c`,
+//!   `progs/cgroup_preorder.c`, `progs/prepare.c`, `progs/test_cgroup_link.c`
+//!   and `progs/test_netfilter_link_attach.c`, with the verdicts
+//!   `prog_tests/cgroup_dev.c`, `prog_tests/cgroup_ancestor.c`,
+//!   `prog_tests/cgroup_mprog_opts.c`, `prog_tests/cgroup_preorder.c`,
+//!   `prog_tests/prepare.c`, `prog_tests/cgroup_link.c` and
+//!   `prog_tests/netfilter_link_attach.c` state on their loads: `bpf_prog1`;
+//!   `log_cgroup_id`; `getsockopt_1` to `getsockopt_4`; `child`, `child_2`,
+//!   `parent`, `parent_2`; `program`; `egress`, `egress_alt`;
+//!   `nf_link_attach_test`.
+//! - `progs/bpf_syscall_macro.c`, with the verdict
+//!   `prog_tests/test_bpf_syscall_macro.c` states on `bpf_syscall_macro__load`:
+//!   `handle_sys_prctl`, `prctl_enter`, `splice_enter`.
+//! - `progs/net_timestamping.c`, `progs/test_misc_tcp_hdr_options.c` and
+//!   `progs/test_tcp_hdr_options.c` with `test_tcp_hdr_options.h`, with the
+//!   verdicts `prog_tests/net_timestamping.c` and
+//!   `prog_tests/tcp_hdr_options.c` state on their `__open_and_load`:
+//!   `trace_tcp_sendmsg_locked`, `skops_sockopt`; `misc_estab`; `estab`.
 //!
 //! The offsets stand as the uapi header lays the structs out: `struct
 //! __sk_buff` holds 192 bytes (`len` 0, `pkt_type` 4, `mark` 8,
@@ -115,11 +273,17 @@
 //! `struct bpf_sk_lookup` 72 bytes (`sk` 0, `family` 8, `protocol` 12,
 //! `remote_ip4` 16, `remote_ip6` 20, `remote_port` 36, `local_ip4` 40,
 //! `local_ip6` 44, `local_port` 60, `ingress_ifindex` 64); `struct
-//! bpf_sock_addr` 72 bytes (`user_ip6` 8, `msg_src_ip6` 44, `sk` 64);
-//! `struct bpf_sockopt` 40 bytes (`sk` 0, `optval` 8, `optval_end` 16);
+//! bpf_sock_addr` 72 bytes (`user_family` 0, `user_ip4` 4, `user_ip6` 8,
+//! `user_port` 24, `family` 28, `type` 32, `protocol` 36, `msg_src_ip4` 40,
+//! `msg_src_ip6` 44, `sk` 64); `struct bpf_sockopt` 40 bytes (`sk` 0,
+//! `optval` 8, `optval_end` 16, `level` 24, `optname` 28, `optlen` 32,
+//! `retval` 36);
 //! `struct bpf_sysctl` 8 bytes (`write` 0, `file_pos` 4);
-//! `struct bpf_sock_ops` 224 bytes (`sk` 184, `skb_data` 192,
-//! `skb_data_end` 200, `skb_hwtstamp` 216); `struct bpf_sock` 80 bytes
+//! `struct bpf_sock_ops` 224 bytes (`op` 0, `args` 4, `local_port` 68,
+//! `bpf_sock_ops_cb_flags` 84, `sk` 184, `skb_data` 192, `skb_data_end`
+//! 200, `skb_len` 208, `skb_tcp_flags` 212, `skb_hwtstamp` 216), whose
+//! TCP header bytes from `skb_data` to `skb_data_end` read as the packet
+//! slice the caller passes (`packet: &[u8]`); `struct bpf_sock` 80 bytes
 //! (`dst_port` 48); `struct sk_reuseport_md` 56 bytes (`hash` 32); `struct
 //! xdp_md` 24 bytes (`data` 0, `data_end` 4, `data_meta` 8); `struct
 //! bpf_nf_ctx` 16 bytes (`state` 0, `skb` 8); `struct bpf_cgroup_dev_ctx`
@@ -5482,4 +5646,7525 @@ const _: () = {
         sysctl_c_prog_deny_access_by_name,
         sysctl_c_prog_read_tcp_mem,
     );
+};
+
+/// `progs/test_xdp_devmap_helpers.c`, `xdpdm_devlog`: an `xdp` program,
+/// loaded without the `BPF_XDP_DEVMAP` attach type, prints the 42 bytes of
+/// `"devmap redirect: dev %u -> dev %u len %u\n"` with `ingress_ifindex`
+/// (12 of `struct xdp_md`), `egress_ifindex` (24) and `data_end - data`,
+/// returning `XDP_PASS` (2). "neg_xdp_devmap_helpers" of
+/// `prog_tests/xdp_devmap_attach.c` states `ASSERT_EQ(skel, NULL, "Load of
+/// XDP program accessing egress ifindex without attach type")`: the kernel
+/// ends the load, the field `egress_ifindex` standing outside the accesses
+/// of the attach type (`invalid bpf_context access`).
+const _: () = {
+    #[inline(never)]
+    fn xdpdm_devlog(context: &[u8; 24], packet: &[u8]) -> u64 {
+        let fmt = *b"devmap redirect: dev %u -> dev %u len %u\n\0";
+        let _len = packet.len();
+        let _ingress_ifindex = load32(context.as_ptr(), 12);
+        ended();
+        bpf_trace_printk(fmt.as_ptr(), 42);
+        2
+    }
+
+    breaks!(xdpdm_devlog => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_pkt_md_access.c:19`, `test_pkt_md_access`: the `tc` program
+/// reads `len` (0) of `struct __sk_buff` through a 1-, 2- and 4-byte load,
+/// `protocol` (16) through a 2- and 4-byte load and `hash` (68) through a
+/// 1-, 2- and 4-byte load (`TEST_FIELD`, the narrow loads at the start of
+/// each field on the little-endian kernel), returning `TC_ACT_SHOT` (2)
+/// where a narrow load differs from the 4-byte load masked with `0xFF`,
+/// `0xFFFF` or `0xFFFFFFFF`, and `TC_ACT_OK` (0) after the eight checks.
+/// `prog_tests/pkt_md_access.c` states `CHECK_FAIL(err)` on
+/// `bpf_prog_test_load` of `test_pkt_md_access.bpf.o`: the kernel loads the
+/// program.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro test_field($skb:ident, $load:ident, $field:expr, $mask:expr) {
+        if $load($skb, $field) != load32($skb, $field) & $mask {
+            return 2;
+        }
+    }
+
+    #[inline(never)]
+    fn test_pkt_md_access(context: &[u8; 192]) -> u64 {
+        let skb = context.as_ptr();
+        test_field!(skb, load8, 0, 0xFF);
+        test_field!(skb, load16, 0, 0xFFFF);
+        test_field!(skb, load32, 0, 0xFFFFFFFF);
+        test_field!(skb, load16, 16, 0xFFFF);
+        test_field!(skb, load32, 16, 0xFFFFFFFF);
+        test_field!(skb, load8, 68, 0xFF);
+        test_field!(skb, load16, 68, 0xFFFF);
+        test_field!(skb, load32, 68, 0xFFFFFFFF);
+        0
+    }
+
+    holds!(test_pkt_md_access => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_skb_ctx.c:10`, `process`: the `tc` program returns 1 where
+/// `cb[i]` (48 + 4 * `i`) differs from `i + 1` for `i` from 0 to 4,
+/// adding 1 to each `cb[i]` it passes, then adds 1 to `priority` (32),
+/// `tstamp` (152, 8 bytes) and `mark` (8), and returns 1 where `wire_len`
+/// (160) differs from 100, `gso_segs` (164) from 8, `gso_size` (176) from
+/// 10, `ingress_ifindex` (36) from 11, `ifindex` (40) from 1 or `hwtstamp`
+/// (184, 8 bytes) from 11, returning 0 otherwise. `prog_tests/skb_ctx.c`
+/// states `ASSERT_OK(err, "load")` on `bpf_prog_test_load` of
+/// `test_skb_ctx.bpf.o`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn process(context: &mut [u8; 192]) -> u64 {
+        let skb = context.as_mut_ptr();
+        for i in 0..5_u8 {
+            let off = 48 + 4 * isize::from(i);
+            if load32(skb, off) != u64::from(i) + 1 {
+                return 1;
+            }
+            store32(skb, off, load32(skb, off).wrapping_add(1));
+        }
+        store32(skb, 32, load32(skb, 32).wrapping_add(1));
+        store64(skb, 152, load64(skb, 152).wrapping_add(1));
+        store32(skb, 8, load32(skb, 8).wrapping_add(1));
+        if load32(skb, 160) != 100 {
+            return 1;
+        }
+        if load32(skb, 164) != 8 {
+            return 1;
+        }
+        if load32(skb, 176) != 10 {
+            return 1;
+        }
+        if load32(skb, 36) != 11 {
+            return 1;
+        }
+        if load32(skb, 40) != 1 {
+            return 1;
+        }
+        if load64(skb, 184) != 11 {
+            return 1;
+        }
+        0
+    }
+
+    holds!(process => [LinuxSafe, XDP]);
+};
+
+/// `progs/cgroup_skb_direct_packet_access.c:9`, `direct_packet_access`:
+/// the `cgroup_skb/ingress` program stores `data_end` (80) of `struct
+/// __sk_buff`, a field the kernel admits to the privileged loader of a
+/// `cgroup_skb` program, into the global `data_end` and returns 1.
+/// `prog_tests/cgroup_skb_direct_packet_access.c` states
+/// `ASSERT_OK_PTR(skel, "cgroup_skb_direct_packet_access__open_and_load")`:
+/// the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn direct_packet_access(packet: &[u8], data_end: &mut u32) -> u64 {
+        *data_end = low32(address(packet.as_ptr_range().end));
+        bounded(1, 0, 1)
+    }
+
+    holds!(direct_packet_access => [LinuxSafe, XDP]);
+};
+
+/// `progs/fentry_test.c:8` to `:69`, `test1` to `test8`: the `fentry`
+/// programs of `bpf_fentry_test1` to `bpf_fentry_test8` read their
+/// arguments from the 8-byte slots of the argument array (`BPF_PROG`, each
+/// slot narrowed to the type of its argument: `int` to its low 32 bits,
+/// `char` and `short` to their low 8 and 16 bits, signed) and store 1 into
+/// the global `testN_result` where every argument equals the value the test
+/// function passes (1; 2, 3; 4, 5, 6; 7, 8, 9, 10; 11 to 15; 16 to 21),
+/// 0 otherwise; `test7` stores 1 where its pointer argument stands null and
+/// `test8` where the field `a` (0) of the `struct bpf_fentry_test_t` its
+/// argument points to holds null, a probe load of a BTF pointer; each
+/// returns 0. `prog_tests/fentry_test.c` states `ASSERT_OK(err,
+/// "fentry_skel_load")` on `fentry_test_lskel__load`: the kernel loads the
+/// eight programs.
+const _: () = {
+    #[inline(always)]
+    fn arg<const N: usize>(context: &[u8; N], i: isize) -> u64 {
+        load64(context.as_ptr(), 8 * i)
+    }
+
+    #[inline(never)]
+    fn test1(context: &[u8; 8], test1_result: &mut u64) -> u64 {
+        *test1_result = u64::from(low32(arg(context, 0)).cast_signed() == 1);
+        0
+    }
+
+    #[inline(never)]
+    fn test2(context: &[u8; 16], test2_result: &mut u64) -> u64 {
+        *test2_result = u64::from(
+            low32(arg(context, 0)).cast_signed() == 2 && arg(context, 1) == 3,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test3(context: &[u8; 24], test3_result: &mut u64) -> u64 {
+        *test3_result = u64::from(
+            low8(arg(context, 0)).cast_signed() == 4
+                && low32(arg(context, 1)).cast_signed() == 5
+                && arg(context, 2) == 6,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test4(context: &[u8; 32], test4_result: &mut u64) -> u64 {
+        *test4_result = u64::from(
+            arg(context, 0) == 7
+                && low8(arg(context, 1)).cast_signed() == 8
+                && low32(arg(context, 2)).cast_signed() == 9
+                && arg(context, 3) == 10,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test5(context: &[u8; 40], test5_result: &mut u64) -> u64 {
+        *test5_result = u64::from(
+            arg(context, 0) == 11
+                && arg(context, 1) == 12
+                && low16(arg(context, 2)).cast_signed() == 13
+                && low32(arg(context, 3)).cast_signed() == 14
+                && arg(context, 4) == 15,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test6(context: &[u8; 48], test6_result: &mut u64) -> u64 {
+        *test6_result = u64::from(
+            arg(context, 0) == 16
+                && arg(context, 1) == 17
+                && low16(arg(context, 2)).cast_signed() == 18
+                && low32(arg(context, 3)).cast_signed() == 19
+                && arg(context, 4) == 20
+                && arg(context, 5) == 21,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test7(context: &[u8; 8], test7_result: &mut u64) -> u64 {
+        if arg(context, 0) == 0 {
+            *test7_result = 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test8(context: &[u8; 8], test8_result: &mut u64) -> u64 {
+        let arg: *const u8 =
+            ptr::with_exposed_provenance(offset(arg(context, 0)));
+        let mut a = 0_u64;
+        bpf_probe_read_kernel((&raw mut a).cast(), 8, arg);
+        if a == 0 {
+            *test8_result = 1;
+        }
+        0
+    }
+
+    holds!(test1, test2, test3, test4, test5, test6, test7, test8 => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/fexit_test.c:8` to `:70`, `test1` to `test8`: the `fexit`
+/// programs of `bpf_fentry_test1` to `bpf_fentry_test8` read the arguments
+/// the way the `fentry` programs above read them, and the `int` return value
+/// from the slot past them, and store 1 into `testN_result` where the
+/// arguments and the return value (2, 5, 15, 34, 65, 111) match, 0
+/// otherwise; `test7` stores 1 where its pointer argument stands null and
+/// `test8` where the field `a` of its argument holds null; each returns 0.
+/// `prog_tests/fexit_test.c` states `ASSERT_OK(err, "fexit_skel_load")` on
+/// `fexit_test_lskel__load`: the kernel loads the eight programs.
+const _: () = {
+    #[inline(always)]
+    fn arg<const N: usize>(context: &[u8; N], i: isize) -> u64 {
+        load64(context.as_ptr(), 8 * i)
+    }
+
+    #[inline(never)]
+    fn test1(context: &[u8; 16], test1_result: &mut u64) -> u64 {
+        *test1_result = u64::from(
+            low32(arg(context, 0)).cast_signed() == 1
+                && low32(arg(context, 1)).cast_signed() == 2,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test2(context: &[u8; 24], test2_result: &mut u64) -> u64 {
+        *test2_result = u64::from(
+            low32(arg(context, 0)).cast_signed() == 2
+                && arg(context, 1) == 3
+                && low32(arg(context, 2)).cast_signed() == 5,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test3(context: &[u8; 32], test3_result: &mut u64) -> u64 {
+        *test3_result = u64::from(
+            low8(arg(context, 0)).cast_signed() == 4
+                && low32(arg(context, 1)).cast_signed() == 5
+                && arg(context, 2) == 6
+                && low32(arg(context, 3)).cast_signed() == 15,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test4(context: &[u8; 40], test4_result: &mut u64) -> u64 {
+        *test4_result = u64::from(
+            arg(context, 0) == 7
+                && low8(arg(context, 1)).cast_signed() == 8
+                && low32(arg(context, 2)).cast_signed() == 9
+                && arg(context, 3) == 10
+                && low32(arg(context, 4)).cast_signed() == 34,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test5(context: &[u8; 48], test5_result: &mut u64) -> u64 {
+        *test5_result = u64::from(
+            arg(context, 0) == 11
+                && arg(context, 1) == 12
+                && low16(arg(context, 2)).cast_signed() == 13
+                && low32(arg(context, 3)).cast_signed() == 14
+                && arg(context, 4) == 15
+                && low32(arg(context, 5)).cast_signed() == 65,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test6(context: &[u8; 56], test6_result: &mut u64) -> u64 {
+        *test6_result = u64::from(
+            arg(context, 0) == 16
+                && arg(context, 1) == 17
+                && low16(arg(context, 2)).cast_signed() == 18
+                && low32(arg(context, 3)).cast_signed() == 19
+                && arg(context, 4) == 20
+                && arg(context, 5) == 21
+                && low32(arg(context, 6)).cast_signed() == 111,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test7(context: &[u8; 16], test7_result: &mut u64) -> u64 {
+        if arg(context, 0) == 0 {
+            *test7_result = 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test8(context: &[u8; 16], test8_result: &mut u64) -> u64 {
+        let arg: *const u8 =
+            ptr::with_exposed_provenance(offset(arg(context, 0)));
+        let mut a = 0_u64;
+        bpf_probe_read_kernel((&raw mut a).cast(), 8, arg);
+        if a == 0 {
+            *test8_result = 1;
+        }
+        0
+    }
+
+    holds!(test1, test2, test3, test4, test5, test6, test7, test8 => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/fentry_many_args.c:8` to `:36` and `progs/fexit_many_args.c:8` to
+/// `:38`, `test1` to `test3` of each: the `fentry` and `fexit` programs of
+/// `bpf_testmod_fentry_test7` (7 arguments) and `bpf_testmod_fentry_test11`
+/// (11 arguments, read as their declared types by `test2` and as `__u64`
+/// by `test3`) store 1 into `testN_result` where the arguments equal 16 to
+/// 26 in order and, for `fexit`, the return value equals 133 or 231, 0
+/// otherwise, each returning 0. `prog_tests/fentry_test.c` and
+/// `prog_tests/fexit_test.c` state `ASSERT_OK_PTR(fentry_skel,
+/// "fentry_many_args_skel_load")` and `ASSERT_OK_PTR(fexit_skel,
+/// "fexit_many_args_skel_load")` on their `__open_and_load`: the kernel loads
+/// the six programs.
+const _: () = {
+    #[inline(always)]
+    fn arg<const N: usize>(context: &[u8; N], i: isize) -> u64 {
+        load64(context.as_ptr(), 8 * i)
+    }
+
+    #[inline(always)]
+    fn seven<const N: usize>(context: &[u8; N]) -> bool {
+        arg(context, 0) == 16
+            && arg(context, 1) == 17
+            && low16(arg(context, 2)).cast_signed() == 18
+            && low32(arg(context, 3)).cast_signed() == 19
+            && arg(context, 4) == 20
+            && low8(arg(context, 5)).cast_signed() == 21
+            && low32(arg(context, 6)).cast_signed() == 22
+    }
+
+    #[inline(always)]
+    fn eleven<const N: usize>(context: &[u8; N]) -> bool {
+        seven(context)
+            && low32(arg(context, 7)) == 23
+            && arg(context, 8).cast_signed() == 24
+            && arg(context, 9) == 25
+            && arg(context, 10) == 26
+    }
+
+    #[inline(always)]
+    fn eleven_u64<const N: usize>(context: &[u8; N]) -> bool {
+        arg(context, 0) == 16
+            && arg(context, 1) == 17
+            && arg(context, 2) == 18
+            && arg(context, 3) == 19
+            && arg(context, 4) == 20
+            && arg(context, 5) == 21
+            && arg(context, 6) == 22
+            && arg(context, 7) == 23
+            && arg(context, 8) == 24
+            && arg(context, 9) == 25
+            && arg(context, 10) == 26
+    }
+
+    #[inline(never)]
+    fn test1(context: &[u8; 56], test1_result: &mut u64) -> u64 {
+        *test1_result = u64::from(seven(context));
+        0
+    }
+
+    #[inline(never)]
+    fn test2(context: &[u8; 88], test2_result: &mut u64) -> u64 {
+        *test2_result = u64::from(eleven(context));
+        0
+    }
+
+    #[inline(never)]
+    fn test3(context: &[u8; 88], test3_result: &mut u64) -> u64 {
+        *test3_result = u64::from(eleven_u64(context));
+        0
+    }
+
+    holds!(test1, test2, test3 => [LinuxSafe, XDP]);
+};
+
+const _: () = {
+    #[inline(always)]
+    fn arg<const N: usize>(context: &[u8; N], i: isize) -> u64 {
+        load64(context.as_ptr(), 8 * i)
+    }
+
+    #[inline(always)]
+    fn seven<const N: usize>(context: &[u8; N]) -> bool {
+        arg(context, 0) == 16
+            && arg(context, 1) == 17
+            && low16(arg(context, 2)).cast_signed() == 18
+            && low32(arg(context, 3)).cast_signed() == 19
+            && arg(context, 4) == 20
+            && low8(arg(context, 5)).cast_signed() == 21
+            && low32(arg(context, 6)).cast_signed() == 22
+    }
+
+    #[inline(always)]
+    fn eleven<const N: usize>(context: &[u8; N]) -> bool {
+        seven(context)
+            && low32(arg(context, 7)) == 23
+            && arg(context, 8).cast_signed() == 24
+            && arg(context, 9) == 25
+            && arg(context, 10) == 26
+    }
+
+    #[inline(never)]
+    fn test1(context: &[u8; 64], test1_result: &mut u64) -> u64 {
+        *test1_result = u64::from(
+            seven(context) && low32(arg(context, 7)).cast_signed() == 133,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test2(context: &[u8; 96], test2_result: &mut u64) -> u64 {
+        *test2_result = u64::from(
+            eleven(context) && low32(arg(context, 11)).cast_signed() == 231,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test3(context: &[u8; 96], test3_result: &mut u64) -> u64 {
+        *test3_result = u64::from(
+            arg(context, 0) == 16
+                && arg(context, 1) == 17
+                && arg(context, 2) == 18
+                && arg(context, 3) == 19
+                && arg(context, 4) == 20
+                && arg(context, 5) == 21
+                && arg(context, 6) == 22
+                && arg(context, 7) == 23
+                && arg(context, 8) == 24
+                && arg(context, 9) == 25
+                && arg(context, 10) == 26
+                && arg(context, 11) == 231,
+        );
+        0
+    }
+
+    holds!(test1, test2, test3 => [LinuxSafe, XDP]);
+};
+
+/// `progs/get_func_args_test.c:8` to `:131`, `test1`, `test2`,
+/// `fmod_ret_test`, `fexit_test`, `tp_test1` and `tp_test2`, and
+/// `progs/get_func_args_fsession_test.c:8`, `test1`: each program stores
+/// into its global `testN_result` whether `bpf_get_func_arg_cnt(ctx)`
+/// answers the count of arguments of the traced function (1, 2, 2, 2, 1,
+/// 2), `bpf_get_func_arg(ctx, i, &v)` answers 0 with the argument value for
+/// each argument (the `int` 1 or 2 through its low 32 bits, the `__u64` 3,
+/// the pointer `_b` of `bpf_modify_return_test`) and `-EINVAL` (-22) for the
+/// index past them, and `bpf_get_func_ret(ctx, &ret)` answers
+/// `-EOPNOTSUPP` (-95) in `fentry`, 0 with 5 in `fexit` of
+/// `bpf_fentry_test2`, 0 with 0 in `fmod_ret`, 0 with 1234 in `fexit` of
+/// `bpf_modify_return_test` and 0 with 2 or 0 at the return or the entry of
+/// the `fsession` program, each `&=` onto the result; `fmod_ret_test`
+/// returns 1234 and the others 0. `prog_tests/get_func_args_test.c` states
+/// `ASSERT_OK_PTR(skel, "get_func_args_test__open_and_load")` and
+/// `ASSERT_OK_PTR(skel, "get_func_args_fsession_test__open_and_load")`: the
+/// kernel loads the seven programs.
+const _: () = {
+    #[inline(always)]
+    fn get(ctx: *const u8, n: u32) -> (i64, u64) {
+        let mut value: u64 = 0;
+        let err = bpf_get_func_arg(ctx, n, &raw mut value);
+        (err, value)
+    }
+
+    #[inline(always)]
+    fn ret(ctx: *const u8) -> (i64, u64) {
+        let mut value: u64 = 0;
+        let err = bpf_get_func_ret(ctx, &raw mut value);
+        (err, value)
+    }
+
+    #[inline(never)]
+    fn test1(context: &[u8; 8], test1_result: &mut u64) -> u64 {
+        let ctx = context.as_ptr();
+        let cnt = bpf_get_func_arg_cnt(ctx);
+        *test1_result = u64::from(cnt == 1);
+        let (err, a) = get(ctx, 0);
+        *test1_result &= u64::from(err == 0 && low32(a).cast_signed() == 1);
+        let (err, _z) = get(ctx, 1);
+        *test1_result &= u64::from(err == -22);
+        let (err, _ret) = ret(ctx);
+        *test1_result &= u64::from(err == -95);
+        0
+    }
+
+    #[inline(never)]
+    fn test2(context: &[u8; 24], test2_result: &mut u64) -> u64 {
+        let ctx = context.as_ptr();
+        let cnt = bpf_get_func_arg_cnt(ctx);
+        *test2_result = u64::from(cnt == 2);
+        let (err, a) = get(ctx, 0);
+        *test2_result &= u64::from(err == 0 && low32(a).cast_signed() == 2);
+        let (err, b) = get(ctx, 1);
+        *test2_result &= u64::from(err == 0 && b == 3);
+        let (err, _z) = get(ctx, 2);
+        *test2_result &= u64::from(err == -22);
+        let (err, ret) = ret(ctx);
+        *test2_result &= u64::from(err == 0 && ret == 5);
+        0
+    }
+
+    #[inline(never)]
+    fn fmod_ret_test(context: &[u8; 24], test3_result: &mut u64) -> u64 {
+        let ctx = context.as_ptr();
+        let b_arg = load64(ctx, 8);
+        let cnt = bpf_get_func_arg_cnt(ctx);
+        *test3_result = u64::from(cnt == 2);
+        let (err, a) = get(ctx, 0);
+        *test3_result &= u64::from(err == 0 && low32(a).cast_signed() == 1);
+        let (err, b) = get(ctx, 1);
+        *test3_result &= u64::from(err == 0 && b == b_arg);
+        let (err, _z) = get(ctx, 2);
+        *test3_result &= u64::from(err == -22);
+        let (err, ret) = ret(ctx);
+        *test3_result &= u64::from(err == 0 && ret == 0);
+        1234
+    }
+
+    #[inline(never)]
+    fn fexit_test(context: &[u8; 24], test4_result: &mut u64) -> u64 {
+        let ctx = context.as_ptr();
+        let b_arg = load64(ctx, 8);
+        let cnt = bpf_get_func_arg_cnt(ctx);
+        *test4_result = u64::from(cnt == 2);
+        let (err, a) = get(ctx, 0);
+        *test4_result &= u64::from(err == 0 && low32(a).cast_signed() == 1);
+        let (err, b) = get(ctx, 1);
+        *test4_result &= u64::from(err == 0 && b == b_arg);
+        let (err, _z) = get(ctx, 2);
+        *test4_result &= u64::from(err == -22);
+        let (err, ret) = ret(ctx);
+        *test4_result &= u64::from(err == 0 && ret == 1234);
+        0
+    }
+
+    #[inline(never)]
+    fn tp_test1(context: &[u8; 8], test5_result: &mut u64) -> u64 {
+        let ctx = context.as_ptr();
+        let cnt = bpf_get_func_arg_cnt(ctx);
+        *test5_result = u64::from(cnt == 1);
+        let (err, a) = get(ctx, 0);
+        *test5_result &= u64::from(err == 0 && low32(a).cast_signed() == 1);
+        let (err, _z) = get(ctx, 1);
+        *test5_result &= u64::from(err == -22);
+        0
+    }
+
+    #[inline(never)]
+    fn tp_test2(context: &[u8; 16], test6_result: &mut u64) -> u64 {
+        let ctx = context.as_ptr();
+        let cnt = bpf_get_func_arg_cnt(ctx);
+        *test6_result = u64::from(cnt == 2);
+        let (err, a) = get(ctx, 0);
+        *test6_result &= u64::from(err == 0 && low32(a).cast_signed() == 2);
+        let (err, b) = get(ctx, 1);
+        *test6_result &= u64::from(err == 0 && b == 3);
+        let (err, _z) = get(ctx, 2);
+        *test6_result &= u64::from(err == -22);
+        0
+    }
+
+    holds!(test1, test2, fmod_ret_test, fexit_test, tp_test1, tp_test2 => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+const _: () = {
+    #[inline(never)]
+    fn test1(context: &[u8; 16], test1_result: &mut u64) -> u64 {
+        let ctx = context.as_ptr();
+        let mut a: u64 = 0;
+        let mut z: u64 = 0;
+        let mut ret: u64 = 0;
+        let cnt = bpf_get_func_arg_cnt(ctx);
+        *test1_result = u64::from(cnt == 1);
+        let err = bpf_get_func_arg(ctx, 0, &raw mut a);
+        *test1_result &= u64::from(err == 0 && low32(a).cast_signed() == 1);
+        let err = bpf_get_func_arg(ctx, 1, &raw mut z);
+        *test1_result &= u64::from(err == -22);
+        if bpf_session_is_return(ctx) {
+            let err = bpf_get_func_ret(ctx, &raw mut ret);
+            *test1_result &= u64::from(err == 0 && ret == 2);
+        } else {
+            let err = bpf_get_func_ret(ctx, &raw mut ret);
+            *test1_result &= u64::from(err == 0 && ret == 0);
+        }
+        0
+    }
+
+    holds!(test1 => [LinuxSafe, XDP]);
+};
+
+/// `progs/get_func_ip_test.c:15` to `:78`, `test1` to `test8`,
+/// `progs/get_func_ip_uprobe_test.c:4`, `test1`, and
+/// `progs/get_func_ip_fsession_test.c:4`, `test1`: each program stores into
+/// its global `testN_result` whether `bpf_get_func_ip(ctx)` answers the
+/// address of the traced function, the `__ksym` address of
+/// `bpf_fentry_test1` to `bpf_fentry_test4` and `bpf_modify_return_test`
+/// for the `fentry`, `fexit`, `kprobe`, `kretprobe` and `fmod_ret`
+/// programs, 0 for the `kprobe` at an offset (`test6`), the global
+/// `uprobe_trigger` for the `uprobe` and `uretprobe` programs and
+/// `uprobe_trigger_body + 1` for the `uprobe` at that offset; the
+/// `fsession` program stores it into `test1_exit_result` or
+/// `test1_entry_result` as `bpf_session_is_return(ctx)` answers. `test5`
+/// returns its `int` argument `ret`, the others 0. The global function
+/// `unused` stays outside every program. `prog_tests/get_func_ip_test.c`
+/// states `ASSERT_OK(err, "get_func_ip_test__load")` (with `test6` switched
+/// on in its second load), `ASSERT_OK_PTR(skel,
+/// "get_func_ip_uprobe_test__open_and_load")` and `ASSERT_OK_PTR(skel,
+/// "get_func_ip_fsession_test__open_and_load")`: the kernel loads the ten
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn test1(
+        context: &[u8; 8],
+        bpf_fentry_test1: *const u8,
+        test1_result: &mut u64,
+    ) -> u64 {
+        let addr = bpf_get_func_ip(context.as_ptr());
+        *test1_result = u64::from(addr == address(bpf_fentry_test1));
+        0
+    }
+
+    #[inline(never)]
+    fn test2(
+        context: &[u8; 16],
+        bpf_fentry_test2: *const u8,
+        test2_result: &mut u64,
+    ) -> u64 {
+        let addr = bpf_get_func_ip(context.as_ptr());
+        *test2_result = u64::from(addr == address(bpf_fentry_test2));
+        0
+    }
+
+    #[inline(never)]
+    fn test3(
+        context: *const u8,
+        bpf_fentry_test3: *const u8,
+        test3_result: &mut u64,
+    ) -> u64 {
+        let addr = bpf_get_func_ip(context);
+        *test3_result = u64::from(addr == address(bpf_fentry_test3));
+        0
+    }
+
+    #[inline(never)]
+    fn test4(
+        context: *const u8,
+        bpf_fentry_test4: *const u8,
+        test4_result: &mut u64,
+    ) -> u64 {
+        let addr = bpf_get_func_ip(context);
+        *test4_result = u64::from(addr == address(bpf_fentry_test4));
+        0
+    }
+
+    #[inline(never)]
+    fn test5(
+        context: &[u8; 24],
+        bpf_modify_return_test: *const u8,
+        test5_result: &mut u64,
+    ) -> u64 {
+        let ret = low32(load64(context.as_ptr(), 16)).cast_signed();
+        let addr = bpf_get_func_ip(context.as_ptr());
+        *test5_result = u64::from(addr == address(bpf_modify_return_test));
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test6(context: *const u8, test6_result: &mut u64) -> u64 {
+        let addr = bpf_get_func_ip(context);
+        *test6_result = u64::from(addr == 0);
+        0
+    }
+
+    #[inline(never)]
+    fn test7(
+        context: *const u8,
+        uprobe_trigger: &u64,
+        test7_result: &mut u64,
+    ) -> u64 {
+        let addr = bpf_get_func_ip(context);
+        *test7_result = u64::from(addr == *uprobe_trigger);
+        0
+    }
+
+    #[inline(never)]
+    fn test8(
+        context: *const u8,
+        uprobe_trigger: &u64,
+        test8_result: &mut u64,
+    ) -> u64 {
+        let addr = bpf_get_func_ip(context);
+        *test8_result = u64::from(addr == *uprobe_trigger);
+        0
+    }
+
+    holds!(test1, test2, test3, test4, test5, test6, test7, test8 => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+const _: () = {
+    #[inline(never)]
+    fn test1(
+        context: *const u8,
+        uprobe_trigger_body: &u64,
+        test1_result: &mut u64,
+    ) -> u64 {
+        let addr = bpf_get_func_ip(context);
+        *test1_result = u64::from(addr == uprobe_trigger_body.wrapping_add(1));
+        0
+    }
+
+    holds!(test1 => [LinuxSafe, XDP]);
+};
+
+const _: () = {
+    #[inline(never)]
+    fn test1(
+        context: &[u8; 8],
+        bpf_fentry_test1: *const u8,
+        test1_entry_result: &mut u64,
+        test1_exit_result: &mut u64,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        let addr = bpf_get_func_ip(ctx);
+        if bpf_session_is_return(ctx) {
+            *test1_exit_result = u64::from(addr == address(bpf_fentry_test1));
+        } else {
+            *test1_entry_result = u64::from(addr == address(bpf_fentry_test1));
+        }
+        0
+    }
+
+    holds!(test1 => [LinuxSafe, XDP]);
+};
+
+/// `progs/tracing_struct.c:31` to `:138`, `test_struct_arg_1` to
+/// `test_struct_arg_11`, `test_union_arg_1` and `test_union_arg_2`: the
+/// `fentry` and `fexit` programs of the `bpf_testmod_test_struct_arg_*` and
+/// `bpf_testmod_test_union_arg_*` functions read struct and union arguments
+/// passed by value from the slots of the argument array (`BPF_PROG2`: the
+/// 16-byte `struct bpf_testmod_struct_arg_2` and `union
+/// bpf_testmod_union_arg_2` take two slots, the 4-byte `struct
+/// bpf_testmod_struct_arg_1` and `union bpf_testmod_union_arg_1` one, an
+/// `fexit` return value the slot past the arguments) and store each field,
+/// argument and return value, sign-extended, into its `long` global;
+/// `test_struct_arg_2` stores the count of `bpf_get_func_arg_cnt` into
+/// `t1_nregs` and the four slots of `bpf_get_func_arg` into `t1_reg0` to
+/// `t1_reg3`, the last two narrowed to `int`; `test_struct_arg_11` stores
+/// `a->b[0]`, the first `int` of the flexible array at 4 of the `struct
+/// bpf_testmod_struct_arg_3` its argument points to, a probe load of a BTF
+/// pointer, into the `int` global `t6`; each returns 0.
+/// `prog_tests/tracing_struct.c` states `ASSERT_OK_PTR(skel,
+/// "tracing_struct__open_and_load")`: the kernel loads the thirteen
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn slot<const N: usize>(context: &[u8; N], i: isize) -> u64 {
+        load64(context.as_ptr(), 8 * i)
+    }
+
+    #[inline(always)]
+    fn int(value: u64) -> i64 {
+        i64::from(low32(value).cast_signed())
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_1(
+        context: &[u8; 32],
+        t1_a_a: &mut i64,
+        t1_a_b: &mut i64,
+        t1_b: &mut i64,
+        t1_c: &mut i64,
+    ) -> u64 {
+        *t1_a_a = slot(context, 0).cast_signed();
+        *t1_a_b = slot(context, 1).cast_signed();
+        *t1_b = int(slot(context, 2));
+        *t1_c = int(slot(context, 3));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_2(
+        context: &[u8; 40],
+        t1_nregs: &mut i64,
+        t1_reg0: &mut u64,
+        t1_reg1: &mut u64,
+        t1_reg2: &mut u64,
+        t1_reg3: &mut u64,
+        t1_ret: &mut i64,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        *t1_nregs = bpf_get_func_arg_cnt(ctx).cast_signed();
+        bpf_get_func_arg(ctx, 0, t1_reg0);
+        bpf_get_func_arg(ctx, 1, t1_reg1);
+        bpf_get_func_arg(ctx, 2, t1_reg2);
+        *t1_reg2 = int(*t1_reg2).cast_unsigned();
+        bpf_get_func_arg(ctx, 3, t1_reg3);
+        *t1_reg3 = int(*t1_reg3).cast_unsigned();
+        *t1_ret = int(slot(context, 4));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_3(
+        context: &[u8; 32],
+        t2_a: &mut i64,
+        t2_b_a: &mut i64,
+        t2_b_b: &mut i64,
+        t2_c: &mut i64,
+    ) -> u64 {
+        *t2_a = int(slot(context, 0));
+        *t2_b_a = slot(context, 1).cast_signed();
+        *t2_b_b = slot(context, 2).cast_signed();
+        *t2_c = int(slot(context, 3));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_4(context: &[u8; 40], t2_ret: &mut i64) -> u64 {
+        *t2_ret = int(slot(context, 4));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_5(
+        context: &[u8; 32],
+        t3_a: &mut i64,
+        t3_b: &mut i64,
+        t3_c_a: &mut i64,
+        t3_c_b: &mut i64,
+    ) -> u64 {
+        *t3_a = int(slot(context, 0));
+        *t3_b = int(slot(context, 1));
+        *t3_c_a = slot(context, 2).cast_signed();
+        *t3_c_b = slot(context, 3).cast_signed();
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_6(context: &[u8; 40], t3_ret: &mut i64) -> u64 {
+        *t3_ret = int(slot(context, 4));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_7(
+        context: &[u8; 48],
+        t4_a_a: &mut i64,
+        t4_b: &mut i64,
+        t4_c: &mut i64,
+        t4_d: &mut i64,
+        t4_e_a: &mut i64,
+        t4_e_b: &mut i64,
+    ) -> u64 {
+        *t4_a_a = int(slot(context, 0));
+        *t4_b = int(slot(context, 1));
+        *t4_c = int(slot(context, 2));
+        *t4_d = int(slot(context, 3));
+        *t4_e_a = slot(context, 4).cast_signed();
+        *t4_e_b = slot(context, 5).cast_signed();
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_8(context: &[u8; 56], t4_ret: &mut i64) -> u64 {
+        *t4_ret = int(slot(context, 6));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_9() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_10(context: &[u8; 8], t5_ret: &mut i64) -> u64 {
+        *t5_ret = int(slot(context, 0));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_arg_11(context: &[u8; 8], t6: &mut i32) -> u64 {
+        let a: *const u8 =
+            ptr::with_exposed_provenance(offset(slot(context, 0)));
+        let mut b0 = 0_i32;
+        bpf_probe_read_kernel((&raw mut b0).cast(), 4, a.wrapping_add(4));
+        *t6 = b0;
+        0
+    }
+
+    #[inline(never)]
+    fn test_union_arg_1(
+        context: &[u8; 32],
+        ut1_a_a: &mut i64,
+        ut1_b: &mut i64,
+        ut1_c: &mut i64,
+    ) -> u64 {
+        *ut1_a_a = int(slot(context, 0));
+        *ut1_b = int(slot(context, 1));
+        *ut1_c = int(slot(context, 2));
+        0
+    }
+
+    #[inline(never)]
+    fn test_union_arg_2(
+        context: &[u8; 32],
+        ut2_a: &mut i64,
+        ut2_b_a: &mut i64,
+        ut2_b_b: &mut i64,
+    ) -> u64 {
+        *ut2_a = int(slot(context, 0));
+        *ut2_b_a = slot(context, 1).cast_signed();
+        *ut2_b_b = slot(context, 2).cast_signed();
+        0
+    }
+
+    holds!(
+        test_struct_arg_1,
+        test_struct_arg_2,
+        test_struct_arg_3,
+        test_struct_arg_4,
+        test_struct_arg_5,
+        test_struct_arg_6,
+        test_struct_arg_7,
+        test_struct_arg_8,
+        test_struct_arg_9,
+        test_struct_arg_10,
+        test_struct_arg_11,
+        test_union_arg_1,
+        test_union_arg_2,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/tracing_struct_many_args.c:14` to `:80`,
+/// `test_struct_many_args_1` to `test_struct_many_args_6`: the `fentry`
+/// and `fexit` programs of `bpf_testmod_test_struct_arg_7` to
+/// `bpf_testmod_test_struct_arg_9` store each argument (the `__u64`, the
+/// pointers, the `short`, `int` and `char` narrowed and sign-extended), each
+/// field of the 16-byte by-value `struct bpf_testmod_struct_arg_4` (`a` 0,
+/// `b` 8) and `struct bpf_testmod_struct_arg_5` (`a` 0, `b` 2, `c` 4, `d` 8),
+/// two slots each, and the `int` return value into their `long` globals,
+/// returning 0; the arguments past the sixth reach the program through the
+/// slots the trampoline copies from the stack of the traced function.
+/// `prog_tests/tracing_struct.c` states `ASSERT_OK_PTR(skel,
+/// "tracing_struct_many_args__open_and_load")`: the kernel loads the six
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn slot<const N: usize>(context: &[u8; N], i: isize) -> u64 {
+        load64(context.as_ptr(), 8 * i)
+    }
+
+    #[inline(always)]
+    fn int(value: u64) -> i64 {
+        i64::from(low32(value).cast_signed())
+    }
+
+    #[inline(always)]
+    fn short(value: u64) -> i64 {
+        i64::from(low16(value).cast_signed())
+    }
+
+    #[inline(always)]
+    fn signed_char(value: u64) -> i64 {
+        i64::from(low8(value).cast_signed())
+    }
+
+    #[inline(never)]
+    fn test_struct_many_args_1(context: &[u8; 56], t7: [&mut i64; 7]) -> u64 {
+        let [t7_a, t7_b, t7_c, t7_d, t7_e, t7_f_a, t7_f_b] = t7;
+        *t7_a = slot(context, 0).cast_signed();
+        *t7_b = slot(context, 1).cast_signed();
+        *t7_c = short(slot(context, 2));
+        *t7_d = int(slot(context, 3));
+        *t7_e = slot(context, 4).cast_signed();
+        *t7_f_a = slot(context, 5).cast_signed();
+        *t7_f_b = int(slot(context, 6));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_many_args_2(context: &[u8; 64], t7_ret: &mut i64) -> u64 {
+        *t7_ret = int(slot(context, 7));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_many_args_3(context: &[u8; 64], t8: [&mut i64; 8]) -> u64 {
+        let [t8_a, t8_b, t8_c, t8_d, t8_e, t8_f_a, t8_f_b, t8_g] = t8;
+        *t8_a = slot(context, 0).cast_signed();
+        *t8_b = slot(context, 1).cast_signed();
+        *t8_c = short(slot(context, 2));
+        *t8_d = int(slot(context, 3));
+        *t8_e = slot(context, 4).cast_signed();
+        *t8_f_a = slot(context, 5).cast_signed();
+        *t8_f_b = int(slot(context, 6));
+        *t8_g = int(slot(context, 7));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_many_args_4(context: &[u8; 72], t8_ret: &mut i64) -> u64 {
+        *t8_ret = int(slot(context, 8));
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_many_args_5(context: &[u8; 80], t9: [&mut i64; 12]) -> u64 {
+        let [
+            t9_a,
+            t9_b,
+            t9_c,
+            t9_d,
+            t9_e,
+            t9_f,
+            t9_g,
+            t9_h_a,
+            t9_h_b,
+            t9_h_c,
+            t9_h_d,
+            t9_i,
+        ] = t9;
+        *t9_a = slot(context, 0).cast_signed();
+        *t9_b = slot(context, 1).cast_signed();
+        *t9_c = short(slot(context, 2));
+        *t9_d = int(slot(context, 3));
+        *t9_e = slot(context, 4).cast_signed();
+        *t9_f = signed_char(slot(context, 5));
+        *t9_g = short(slot(context, 6));
+        *t9_h_a = signed_char(load8(context.as_ptr(), 56));
+        *t9_h_b = short(load16(context.as_ptr(), 58));
+        *t9_h_c = int(load32(context.as_ptr(), 60));
+        *t9_h_d = slot(context, 8).cast_signed();
+        *t9_i = slot(context, 9).cast_signed();
+        0
+    }
+
+    #[inline(never)]
+    fn test_struct_many_args_6(context: &[u8; 88], t9_ret: &mut i64) -> u64 {
+        *t9_ret = int(slot(context, 10));
+        0
+    }
+
+    holds!(
+        test_struct_many_args_1,
+        test_struct_many_args_2,
+        test_struct_many_args_3,
+        test_struct_many_args_4,
+        test_struct_many_args_5,
+        test_struct_many_args_6,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/tracing_struct_int128.c:9`, `test_int128_arg_fexit`: the `fexit`
+/// program of `bpf_testmod_test_int128_arg` reads the slots of the argument
+/// array as `unsigned long long ctx[]` and stores `(int)ctx[2]`,
+/// `(long)ctx[3]` and the return value `(long)ctx[4]` into the `long`
+/// globals `t_b`, `t_c` and `t_ret`, returning 0; the `__int128` first
+/// argument takes the slots 0 and 1. `prog_tests/tracing_struct.c` states
+/// `ASSERT_OK_PTR(skel, "tracing_struct_int128__open_and_load")`: the kernel
+/// loads the program.
+const _: () = {
+    #[inline(never)]
+    fn test_int128_arg_fexit(
+        context: &[u8; 40],
+        t_b: &mut i64,
+        t_c: &mut i64,
+        t_ret: &mut i64,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        *t_b = i64::from(low32(load64(ctx, 16)).cast_signed());
+        *t_c = load64(ctx, 24).cast_signed();
+        *t_ret = load64(ctx, 32).cast_signed();
+        0
+    }
+
+    holds!(test_int128_arg_fexit => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_vmlinux.c:7` to `:64`, `handle__tp`, `handle__raw_tp`,
+/// `handle__tp_btf`, `handle__kprobe` and `handle__fentry`: the first three
+/// return 0 where the syscall number (`nr` at 8 of `struct
+/// syscall_trace_enter`, or the `long id` argument) differs from
+/// `__NR_nanosleep` (35 on x86-64), take the `struct __kernel_timespec`
+/// pointer `ts` (`args[0]` at 16, or `regs->di` at 112 of the `struct
+/// pt_regs` the first argument points to, a probe load), copy `ts->tv_nsec`
+/// (8) through `bpf_probe_read_user` and set their `bool` global where the
+/// copy answers 0 and the value equals `MY_TV_NSEC` (1337); the `kprobe`
+/// and `fentry` programs of the hrtimer function set theirs where the
+/// `ktime_t` argument `tim` (`regs->si` at 104, or the slot 1) equals 1337;
+/// each returns 0. `prog_tests/vmlinux.c` states `ASSERT_OK(err,
+/// "test_vmlinux__load")`: the kernel loads the five programs.
+const _: () = {
+    #[inline(never)]
+    fn handle__tp(context: &[u8; 64], tp_called: &mut bool) -> u64 {
+        let args = context.as_ptr();
+        if load64(args, 8).cast_signed() != 35 {
+            return 0;
+        }
+        let ts: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(args, 16)));
+        let mut tv_nsec = 0_i64;
+        if bpf_probe_read_user((&raw mut tv_nsec).cast(), 8, ts.wrapping_add(8))
+            != 0
+            || tv_nsec != 1337
+        {
+            return 0;
+        }
+        *tp_called = true;
+        0
+    }
+
+    #[inline(never)]
+    fn handle__raw_tp(context: &[u8; 16], raw_tp_called: &mut bool) -> u64 {
+        let regs: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        if load64(context.as_ptr(), 8).cast_signed() != 35 {
+            return 0;
+        }
+        let mut di = 0_u64;
+        bpf_probe_read_kernel((&raw mut di).cast(), 8, regs.wrapping_add(112));
+        let ts: *const u8 = ptr::with_exposed_provenance(offset(di));
+        let mut tv_nsec = 0_i64;
+        if bpf_probe_read_user((&raw mut tv_nsec).cast(), 8, ts.wrapping_add(8))
+            != 0
+            || tv_nsec != 1337
+        {
+            return 0;
+        }
+        *raw_tp_called = true;
+        0
+    }
+
+    #[inline(never)]
+    fn handle__tp_btf(context: &[u8; 16], tp_btf_called: &mut bool) -> u64 {
+        let regs: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        if load64(context.as_ptr(), 8).cast_signed() != 35 {
+            return 0;
+        }
+        let mut di = 0_u64;
+        bpf_probe_read_kernel((&raw mut di).cast(), 8, regs.wrapping_add(112));
+        let ts: *const u8 = ptr::with_exposed_provenance(offset(di));
+        let mut tv_nsec = 0_i64;
+        if bpf_probe_read_user((&raw mut tv_nsec).cast(), 8, ts.wrapping_add(8))
+            != 0
+            || tv_nsec != 1337
+        {
+            return 0;
+        }
+        *tp_btf_called = true;
+        0
+    }
+
+    #[inline(never)]
+    fn handle__kprobe(context: &[u8; 168], kprobe_called: &mut bool) -> u64 {
+        if load64(context.as_ptr(), 104).cast_signed() == 1337 {
+            *kprobe_called = true;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn handle__fentry(context: &[u8; 32], fentry_called: &mut bool) -> u64 {
+        if load64(context.as_ptr(), 8).cast_signed() == 1337 {
+            *fentry_called = true;
+        }
+        0
+    }
+
+    holds!(
+        handle__tp,
+        handle__raw_tp,
+        handle__tp_btf,
+        handle__kprobe,
+        handle__fentry,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/modify_return.c:8` to `:84`, `fentry_test`, `fmod_ret_test`,
+/// `fexit_test`, `fentry_test2`, `fmod_ret_test2` and `fexit_test2`: each
+/// program returns where the upper half of `bpf_get_current_pid_tgid()`
+/// differs from the global `test_pid` (0, or the `int` return value `ret`
+/// of the `fmod_ret` programs), adds 1 to the `static` global `sequence`
+/// (`sequence2`), and stores into its `__u64` global whether `sequence`
+/// stands at 1, at 2 with `ret` 0, or at 3 with `ret` equal to the global
+/// `input_retval` where it stands nonzero and to 4 (29 for the second
+/// function) otherwise; the `fmod_ret` programs return `input_retval`, the
+/// others 0. `prog_tests/modify_return.c` states `ASSERT_OK_PTR(skel,
+/// "skel_load")` on `modify_return__open_and_load()`: the kernel loads the
+/// six programs.
+const _: () = {
+    #[inline(never)]
+    fn fentry_test(
+        test_pid: &u32,
+        sequence: &mut i32,
+        fentry_result: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        if pid_tgid >> 32 != u64::from(*test_pid) {
+            return 0;
+        }
+        *sequence = sequence.wrapping_add(1);
+        *fentry_result = u64::from(*sequence == 1);
+        0
+    }
+
+    #[inline(never)]
+    fn fmod_ret_test(
+        context: &[u8; 24],
+        test_pid: &u32,
+        input_retval: &i32,
+        sequence: &mut i32,
+        fmod_ret_result: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let ret = low32(load64(context.as_ptr(), 16)).cast_signed();
+        if pid_tgid >> 32 != u64::from(*test_pid) {
+            return i64::from(ret).cast_unsigned();
+        }
+        *sequence = sequence.wrapping_add(1);
+        *fmod_ret_result = u64::from(*sequence == 2 && ret == 0);
+        i64::from(*input_retval).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn fexit_test(
+        context: &[u8; 24],
+        test_pid: &u32,
+        input_retval: &i32,
+        sequence: &mut i32,
+        fexit_result: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let ret = low32(load64(context.as_ptr(), 16)).cast_signed();
+        if pid_tgid >> 32 != u64::from(*test_pid) {
+            return 0;
+        }
+        *sequence = sequence.wrapping_add(1);
+        if *input_retval != 0 {
+            *fexit_result = u64::from(*sequence == 3 && ret == *input_retval);
+        } else {
+            *fexit_result = u64::from(*sequence == 3 && ret == 4);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn fentry_test2(
+        test_pid: &u32,
+        sequence2: &mut i32,
+        fentry_result2: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        if pid_tgid >> 32 != u64::from(*test_pid) {
+            return 0;
+        }
+        *sequence2 = sequence2.wrapping_add(1);
+        *fentry_result2 = u64::from(*sequence2 == 1);
+        0
+    }
+
+    #[inline(never)]
+    fn fmod_ret_test2(
+        context: &[u8; 64],
+        test_pid: &u32,
+        input_retval: &i32,
+        sequence2: &mut i32,
+        fmod_ret_result2: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let ret = low32(load64(context.as_ptr(), 56)).cast_signed();
+        if pid_tgid >> 32 != u64::from(*test_pid) {
+            return i64::from(ret).cast_unsigned();
+        }
+        *sequence2 = sequence2.wrapping_add(1);
+        *fmod_ret_result2 = u64::from(*sequence2 == 2 && ret == 0);
+        i64::from(*input_retval).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn fexit_test2(
+        context: &[u8; 64],
+        test_pid: &u32,
+        input_retval: &i32,
+        sequence2: &mut i32,
+        fexit_result2: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let ret = low32(load64(context.as_ptr(), 56)).cast_signed();
+        if pid_tgid >> 32 != u64::from(*test_pid) {
+            return 0;
+        }
+        *sequence2 = sequence2.wrapping_add(1);
+        if *input_retval != 0 {
+            *fexit_result2 = u64::from(*sequence2 == 3 && ret == *input_retval);
+        } else {
+            *fexit_result2 = u64::from(*sequence2 == 3 && ret == 29);
+        }
+        0
+    }
+
+    holds!(
+        fentry_test,
+        fmod_ret_test,
+        fexit_test,
+        fentry_test2,
+        fmod_ret_test2,
+        fexit_test2,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_overhead.c:7` to `:30`, `prog1` to `prog5`: the `kprobe`
+/// program of `__set_task_comm` returns whether its first argument
+/// (`regs->di` at 112 of `struct pt_regs`) stands null, the `kretprobe`
+/// returns the `int` return value (`regs->ax` at 80), the `raw_tp` program
+/// of `task_rename` returns whether `ctx->args[0]` stands null, and the
+/// `fentry` and `fexit` programs return 0. `prog_tests/test_overhead.c`
+/// states `CHECK(err, "obj_load", "err %d\n", err)` on `bpf_object__load`:
+/// the kernel loads the five programs.
+const _: () = {
+    #[inline(never)]
+    fn prog1(context: &[u8; 168]) -> u64 {
+        u64::from(load64(context.as_ptr(), 112) == 0)
+    }
+
+    #[inline(never)]
+    fn prog2(context: &[u8; 168]) -> u64 {
+        i64::from(low32(load64(context.as_ptr(), 80)).cast_signed())
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn prog3(context: &[u8; 8]) -> u64 {
+        u64::from(load64(context.as_ptr(), 0) == 0)
+    }
+
+    #[inline(never)]
+    fn prog4() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn prog5() -> u64 {
+        0
+    }
+
+    holds!(prog1, prog2, prog3, prog4, prog5 => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_trampoline_count.c:7` to `:21`, `fentry_test`,
+/// `fmod_ret_test` and `fexit_test`: the `fentry`, `fmod_ret` and `fexit`
+/// programs of `bpf_testmod_trampoline_count_test` return 0.
+/// `prog_tests/trampoline_count.c` states `ASSERT_OK(err, "obj_load")` on
+/// `bpf_object__load` for each program it loads: the kernel loads the three
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn fentry_test() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn fmod_ret_test() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn fexit_test() -> u64 {
+        0
+    }
+
+    holds!(fentry_test, fmod_ret_test, fexit_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_bpf_cookie.c:21` to `:112`, `handle_kprobe`,
+/// `handle_kretprobe`, `handle_uprobe`, `handle_uretprobe`, `handle_tp1`,
+/// `handle_tp2`, `handle_tp3`, `handle_pe`, `handle_raw_tp`,
+/// `handle_tp_btf`, `fentry_test1`, `fexit_test1`, `fmod_ret_test` and
+/// `test_int_hook`: each program hands its context and its `__u64` global
+/// to the `static` function `update`, which returns where the global
+/// `my_tid` differs from the low half of `bpf_get_current_pid_tgid()` and
+/// otherwise ors `bpf_get_attach_cookie(ctx)` into the global; `handle_tp3`
+/// returns 1, `fmod_ret_test` 1234, and the `lsm/file_mprotect` program
+/// `test_int_hook` returns its `int` argument `ret` (slot 3) where `my_tid`
+/// differs and `-EPERM` (-1) after `update`; the others return 0.
+/// `prog_tests/bpf_cookie.c` states `ASSERT_OK_PTR(skel, "skel_open")` on
+/// `test_bpf_cookie__open_and_load()`: the kernel loads the fourteen
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn update(ctx: *const u8, my_tid: &i32, res: &mut u64, pid_tgid: u64) {
+        if my_tid.cast_unsigned() != low32(pid_tgid) {
+            return;
+        }
+        *res |= bpf_get_attach_cookie(ctx);
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro handle($($name:ident($res:ident) => $ret:expr;)+) {
+        $(
+            #[inline(never)]
+            fn $name(
+                context: *const u8,
+                my_tid: &i32,
+                $res: &mut u64,
+                pid_tgid: u64,
+            ) -> u64 {
+                update(context, my_tid, $res, pid_tgid);
+                $ret
+            }
+        )+
+    }
+
+    handle!(
+        handle_kprobe(kprobe_res) => 0;
+        handle_kretprobe(kretprobe_res) => 0;
+        handle_uprobe(uprobe_res) => 0;
+        handle_uretprobe(uretprobe_res) => 0;
+        handle_tp1(tp_res) => 0;
+        handle_tp2(tp_res) => 0;
+        handle_tp3(tp_res) => 1;
+        handle_pe(pe_res) => 0;
+        handle_raw_tp(raw_tp_res) => 0;
+        handle_tp_btf(tp_btf_res) => 0;
+        fentry_test1(fentry_res) => 0;
+        fexit_test1(fexit_res) => 0;
+        fmod_ret_test(fmod_ret_res) => 1234;
+    );
+
+    #[inline(never)]
+    fn test_int_hook(
+        context: &[u8; 32],
+        my_tid: &i32,
+        lsm_res: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        let ret = low32(load64(context.as_ptr(), 24)).cast_signed();
+        if my_tid.cast_unsigned() != low32(pid_tgid) {
+            return i64::from(ret).cast_unsigned();
+        }
+        update(context.as_ptr(), my_tid, lsm_res, pid_tgid);
+        i64::from(-1_i32).cast_unsigned()
+    }
+
+    holds!(
+        handle_kprobe,
+        handle_kretprobe,
+        handle_uprobe,
+        handle_uretprobe,
+        handle_tp1,
+        handle_tp2,
+        handle_tp3,
+        handle_pe,
+        handle_raw_tp,
+        handle_tp_btf,
+        fentry_test1,
+        fexit_test1,
+        fmod_ret_test,
+        test_int_hook,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/fsession_test.c:4` to `:137`, `test1` to `test11`: the
+/// `fsession` programs `test1` to `test5` of `bpf_fentry_test1`,
+/// `bpf_fentry_test3`, `bpf_fentry_test4`, `bpf_fentry_test5` and
+/// `bpf_fentry_test7` read their arguments and the `int` return value from
+/// the slot past them (0 at the entry), and store whether they match the
+/// values the test function passes into `testN_entry_result` where
+/// `bpf_session_is_return(ctx)` answers false and into `testN_exit_result`
+/// otherwise (`test5` where its pointer argument stands null); `test6`
+/// stores whether `bpf_get_func_ip(ctx)` answers the `__ksym` address of
+/// `bpf_fentry_test1`; `test7` and `test8` write `0xAAAABBBBCCCCDDDD` and
+/// `0x1111222233334444` into the 8 bytes `bpf_session_cookie(ctx)` answers
+/// at the entry and store whether the cookie holds them at the entry and the
+/// return; `test9` writes `0x123456` at the entry and checks it at the
+/// return; the `fexit` program `test10` and the `fentry` program `test11`
+/// store whether `a` and `ret` match; each returns 0.
+/// `prog_tests/fsession_test.c` states `ASSERT_OK(err,
+/// "fsession_test__load")` past the skip for `-EOPNOTSUPP`: the kernel loads
+/// the eleven programs.
+const _: () = {
+    #[inline(always)]
+    fn slot<const N: usize>(context: &[u8; N], i: isize) -> u64 {
+        load64(context.as_ptr(), 8 * i)
+    }
+
+    #[inline(always)]
+    fn int(value: u64) -> i32 {
+        low32(value).cast_signed()
+    }
+
+    #[inline(never)]
+    fn test1(
+        context: &[u8; 16],
+        test1_entry_result: &mut u64,
+        test1_exit_result: &mut u64,
+    ) -> u64 {
+        let a = int(slot(context, 0));
+        let ret = int(slot(context, 1));
+        let is_exit = bpf_session_is_return(context.as_ptr());
+        if !is_exit {
+            *test1_entry_result = u64::from(a == 1 && ret == 0);
+            return 0;
+        }
+        *test1_exit_result = u64::from(a == 1 && ret == 2);
+        0
+    }
+
+    #[inline(never)]
+    fn test2(
+        context: &[u8; 32],
+        test2_entry_result: &mut u64,
+        test2_exit_result: &mut u64,
+    ) -> u64 {
+        let a = low8(slot(context, 0)).cast_signed();
+        let b = int(slot(context, 1));
+        let c = slot(context, 2);
+        let ret = int(slot(context, 3));
+        let is_exit = bpf_session_is_return(context.as_ptr());
+        if !is_exit {
+            *test2_entry_result =
+                u64::from(a == 4 && b == 5 && c == 6 && ret == 0);
+            return 0;
+        }
+        *test2_exit_result = u64::from(a == 4 && b == 5 && c == 6 && ret == 15);
+        0
+    }
+
+    #[inline(never)]
+    fn test3(
+        context: &[u8; 40],
+        test3_entry_result: &mut u64,
+        test3_exit_result: &mut u64,
+    ) -> u64 {
+        let a = slot(context, 0);
+        let b = low8(slot(context, 1)).cast_signed();
+        let c = int(slot(context, 2));
+        let d = slot(context, 3);
+        let ret = int(slot(context, 4));
+        let is_exit = bpf_session_is_return(context.as_ptr());
+        if !is_exit {
+            *test3_entry_result =
+                u64::from(a == 7 && b == 8 && c == 9 && d == 10 && ret == 0);
+            return 0;
+        }
+        *test3_exit_result =
+            u64::from(a == 7 && b == 8 && c == 9 && d == 10 && ret == 34);
+        0
+    }
+
+    #[inline(never)]
+    fn test4(
+        context: &[u8; 48],
+        test4_entry_result: &mut u64,
+        test4_exit_result: &mut u64,
+    ) -> u64 {
+        let a = slot(context, 0);
+        let b = slot(context, 1);
+        let c = low16(slot(context, 2)).cast_signed();
+        let d = int(slot(context, 3));
+        let e = slot(context, 4);
+        let ret = int(slot(context, 5));
+        let is_exit = bpf_session_is_return(context.as_ptr());
+        if !is_exit {
+            *test4_entry_result = u64::from(
+                a == 11 && b == 12 && c == 13 && d == 14 && e == 15 && ret == 0,
+            );
+            return 0;
+        }
+        *test4_exit_result = u64::from(
+            a == 11 && b == 12 && c == 13 && d == 14 && e == 15 && ret == 65,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test5(
+        context: &[u8; 16],
+        test5_entry_result: &mut u64,
+        test5_exit_result: &mut u64,
+    ) -> u64 {
+        let arg = slot(context, 0);
+        let ret = int(slot(context, 1));
+        let is_exit = bpf_session_is_return(context.as_ptr());
+        if !is_exit {
+            if arg == 0 {
+                *test5_entry_result = u64::from(ret == 0);
+            }
+            return 0;
+        }
+        if arg == 0 {
+            *test5_exit_result = 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test6(
+        context: &[u8; 8],
+        bpf_fentry_test1: *const u8,
+        test6_entry_result: &mut u64,
+        test6_exit_result: &mut u64,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        let addr = bpf_get_func_ip(ctx);
+        if bpf_session_is_return(ctx) {
+            *test6_exit_result = u64::from(addr == address(bpf_fentry_test1));
+        } else {
+            *test6_entry_result = u64::from(addr == address(bpf_fentry_test1));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test7(
+        context: &[u8; 8],
+        test7_entry_ok: &mut u64,
+        test7_exit_ok: &mut u64,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        let cookie = bpf_session_cookie(ctx).cast::<u8>();
+        if !bpf_session_is_return(ctx) {
+            store64(cookie, 0, 0xAAAABBBBCCCCDDDD);
+            *test7_entry_ok =
+                u64::from(load64(cookie, 0) == 0xAAAABBBBCCCCDDDD);
+            return 0;
+        }
+        *test7_exit_ok = u64::from(load64(cookie, 0) == 0xAAAABBBBCCCCDDDD);
+        0
+    }
+
+    #[inline(never)]
+    fn test8(
+        context: &[u8; 8],
+        test8_entry_ok: &mut u64,
+        test8_exit_ok: &mut u64,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        let cookie = bpf_session_cookie(ctx).cast::<u8>();
+        if !bpf_session_is_return(ctx) {
+            store64(cookie, 0, 0x1111222233334444);
+            *test8_entry_ok =
+                u64::from(load64(cookie, 0) == 0x1111222233334444);
+            return 0;
+        }
+        *test8_exit_ok = u64::from(load64(cookie, 0) == 0x1111222233334444);
+        0
+    }
+
+    #[inline(never)]
+    fn test9(
+        context: &[u8; 16],
+        test9_entry_result: &mut u64,
+        test9_exit_result: &mut u64,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        let a = int(slot(context, 0));
+        let ret = int(slot(context, 1));
+        let cookie = bpf_session_cookie(ctx).cast::<u8>();
+        if !bpf_session_is_return(ctx) {
+            *test9_entry_result = u64::from(a == 1 && ret == 0);
+            store64(cookie, 0, 0x123456);
+            return 0;
+        }
+        *test9_exit_result =
+            u64::from(a == 1 && ret == 2 && load64(cookie, 0) == 0x123456);
+        0
+    }
+
+    #[inline(never)]
+    fn test10(context: &[u8; 16], test10_result: &mut u64) -> u64 {
+        *test10_result =
+            u64::from(int(slot(context, 0)) == 1 && int(slot(context, 1)) == 2);
+        0
+    }
+
+    #[inline(never)]
+    fn test11(context: &[u8; 8], test11_result: &mut u64) -> u64 {
+        *test11_result = u64::from(int(slot(context, 0)) == 1);
+        0
+    }
+
+    holds!(
+        test1, test2, test3, test4, test5, test6, test7, test8, test9, test10,
+        test11,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/kprobe_multi.c:63` to `:133`, `trigger`, `test_kprobe`,
+/// `test_kretprobe`, `test_kprobe_manual`, `test_kretprobe_manual`,
+/// `test_kprobe_testmod` and `test_kretprobe_testmod`: `trigger` returns 0;
+/// the `kprobe.multi` and `kretprobe.multi` programs hand their context to
+/// the `static` function `kprobe_multi_check` (`kprobe_multi_testmod_check`),
+/// which returns where the upper half of `bpf_get_current_pid_tgid()`
+/// differs from the global `pid`, takes the cookie of
+/// `bpf_get_attach_cookie(ctx)` where the global `test_cookie` stands set
+/// (0 otherwise) and the address of `bpf_get_func_ip(ctx)`, and sets the
+/// `kprobe_testN_result` or `kretprobe_testN_result` global of the
+/// `__ksym` function `bpf_fentry_testN` (`bpf_testmod_fentry_testN`) the
+/// address names, where `test_cookie` stands clear or the cookie matches
+/// (1, 7, 2, 3, 4, 5, 6, 8 at the entry and 8, 2, 7, 6, 5, 4, 3, 1 at the
+/// return); each returns 0. `prog_tests/kprobe_multi_test.c` and
+/// `prog_tests/kprobe_multi_testmod_test.c` state `ASSERT_OK_PTR(skel,
+/// "kprobe_multi__open_and_load")` and `ASSERT_OK_PTR(skel,
+/// "fentry_raw_skel_load")` on `kprobe_multi__open_and_load()`: the kernel
+/// loads the seven programs.
+const _: () = {
+    const ENTRY: [u64; 8] = [1, 7, 2, 3, 4, 5, 6, 8];
+    const RETURN: [u64; 8] = [8, 2, 7, 6, 5, 4, 3, 1];
+
+    #[inline(always)]
+    fn kprobe_multi_check(
+        ctx: *const u8,
+        is_return: bool,
+        pid: &i32,
+        test_cookie: &bool,
+        bpf_fentry_test: [*const u8; 8],
+        kprobe_test_result: [&mut u64; 8],
+        kretprobe_test_result: [&mut u64; 8],
+        pid_tgid: u64,
+    ) {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return;
+        }
+        let cookie = if *test_cookie {
+            bpf_get_attach_cookie(ctx)
+        } else {
+            0
+        };
+        let addr = bpf_get_func_ip(ctx);
+        let (results, cookies) = if is_return {
+            (kretprobe_test_result, RETURN)
+        } else {
+            (kprobe_test_result, ENTRY)
+        };
+        for ((result, function), expected) in
+            results.into_iter().zip(bpf_fentry_test).zip(cookies)
+        {
+            if addr == address(function)
+                && (!*test_cookie || cookie == expected)
+            {
+                *result = 1;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn kprobe_multi_testmod_check(
+        ctx: *const u8,
+        is_return: bool,
+        pid: &i32,
+        bpf_testmod_fentry_test: [*const u8; 3],
+        kprobe_testmod_test_result: [&mut u64; 3],
+        kretprobe_testmod_test_result: [&mut u64; 3],
+        pid_tgid: u64,
+    ) {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return;
+        }
+        let addr = bpf_get_func_ip(ctx);
+        let results = if is_return {
+            kretprobe_testmod_test_result
+        } else {
+            kprobe_testmod_test_result
+        };
+        for (result, function) in
+            results.into_iter().zip(bpf_testmod_fentry_test)
+        {
+            if addr == address(function) {
+                *result = 1;
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn trigger() -> u64 {
+        0
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro multi($($name:ident => $is_return:literal;)+) {
+        $(
+            #[inline(never)]
+            fn $name(
+                context: *const u8,
+                pid: &i32,
+                test_cookie: &bool,
+                bpf_fentry_test: [*const u8; 8],
+                kprobe_test_result: [&mut u64; 8],
+                kretprobe_test_result: [&mut u64; 8],
+                pid_tgid: u64,
+            ) -> u64 {
+                kprobe_multi_check(
+                    context,
+                    $is_return,
+                    pid,
+                    test_cookie,
+                    bpf_fentry_test,
+                    kprobe_test_result,
+                    kretprobe_test_result,
+                    pid_tgid,
+                );
+                0
+            }
+        )+
+    }
+
+    multi!(
+        test_kprobe => false;
+        test_kretprobe => true;
+        test_kprobe_manual => false;
+        test_kretprobe_manual => true;
+    );
+
+    #[inline(never)]
+    fn test_kprobe_testmod(
+        context: *const u8,
+        pid: &i32,
+        bpf_testmod_fentry_test: [*const u8; 3],
+        kprobe_testmod_test_result: [&mut u64; 3],
+        kretprobe_testmod_test_result: [&mut u64; 3],
+        pid_tgid: u64,
+    ) -> u64 {
+        kprobe_multi_testmod_check(
+            context,
+            false,
+            pid,
+            bpf_testmod_fentry_test,
+            kprobe_testmod_test_result,
+            kretprobe_testmod_test_result,
+            pid_tgid,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn test_kretprobe_testmod(
+        context: *const u8,
+        pid: &i32,
+        bpf_testmod_fentry_test: [*const u8; 3],
+        kprobe_testmod_test_result: [&mut u64; 3],
+        kretprobe_testmod_test_result: [&mut u64; 3],
+        pid_tgid: u64,
+    ) -> u64 {
+        kprobe_multi_testmod_check(
+            context,
+            true,
+            pid,
+            bpf_testmod_fentry_test,
+            kprobe_testmod_test_result,
+            kretprobe_testmod_test_result,
+            pid_tgid,
+        );
+        0
+    }
+
+    holds!(
+        trigger,
+        test_kprobe,
+        test_kretprobe,
+        test_kprobe_manual,
+        test_kretprobe_manual,
+        test_kprobe_testmod,
+        test_kretprobe_testmod,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/kprobe_multi_empty.c:9`, `test_kprobe_empty`, and
+/// `progs/kprobe_multi_override.c:9` and `:18`, `test_override` and
+/// `test_kprobe_override`: the empty `kprobe.multi` program returns 0; the
+/// `kprobe.multi` and `kprobe` programs return 0 where the upper half of
+/// `bpf_get_current_pid_tgid()` differs from the global `pid` and otherwise
+/// call `bpf_override_return(ctx, 123)` and return 0.
+/// `prog_tests/kprobe_multi_test.c` states `ASSERT_OK_PTR(skel,
+/// "kprobe_multi_empty__open_and_load")` on
+/// `kprobe_multi_empty__open_and_load()` and on
+/// `kprobe_multi_override__open_and_load()`: the kernel loads the three
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn test_kprobe_empty() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn test_override(context: *const u8, pid: &i32, pid_tgid: u64) -> u64 {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 0;
+        }
+        bpf_override_return(context, 123);
+        0
+    }
+
+    #[inline(never)]
+    fn test_kprobe_override(
+        context: *const u8,
+        pid: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 0;
+        }
+        bpf_override_return(context, 123);
+        0
+    }
+
+    holds!(test_kprobe_empty, test_override, test_kprobe_override => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/kprobe_multi_session.c:49` to `:67`, `trigger`, `test_kprobe` and
+/// `test_kprobe_syms`: `trigger` returns 0; the `kprobe.session` programs
+/// return through the `static` function `session_check`, which returns 1
+/// where the upper half of `bpf_get_current_pid_tgid()` differs from the
+/// global `pid`, adds 1 to the element of the global `__u64
+/// kprobe_session_result[8]` whose `__ksym` function `bpf_fentry_test1` to
+/// `bpf_fentry_test8` (a frame array of the eight addresses) equals the
+/// address of `bpf_get_func_ip(ctx)`, and returns 1 for the addresses of
+/// `bpf_fentry_test5` to `bpf_fentry_test8` and 0 otherwise.
+/// `prog_tests/kprobe_multi_test.c` states `ASSERT_OK_PTR(skel,
+/// "kprobe_multi_session__open_and_load")`: the kernel loads the three
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn session_check(
+        ctx: *const u8,
+        pid: &i32,
+        kfuncs: [*const u8; 8],
+        kprobe_session_result: &mut [u64; 8],
+        pid_tgid: u64,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 1;
+        }
+        let addr = bpf_get_func_ip(ctx);
+        let mut i: u32 = 0;
+        while i < 8 {
+            if address(kfuncs[offset(u64::from(i))]) == addr {
+                kprobe_session_result[offset(u64::from(i))] += 1;
+                break;
+            }
+            i += 1;
+        }
+        if addr == address(kfuncs[4])
+            || addr == address(kfuncs[5])
+            || addr == address(kfuncs[6])
+            || addr == address(kfuncs[7])
+        {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn trigger() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn test_kprobe(
+        context: *const u8,
+        pid: &i32,
+        kfuncs: [*const u8; 8],
+        kprobe_session_result: &mut [u64; 8],
+        pid_tgid: u64,
+    ) -> u64 {
+        session_check(context, pid, kfuncs, kprobe_session_result, pid_tgid)
+    }
+
+    #[inline(never)]
+    fn test_kprobe_syms(
+        context: *const u8,
+        pid: &i32,
+        kfuncs: [*const u8; 8],
+        kprobe_session_result: &mut [u64; 8],
+        pid_tgid: u64,
+    ) -> u64 {
+        session_check(context, pid, kfuncs, kprobe_session_result, pid_tgid)
+    }
+
+    holds!(trigger, test_kprobe, test_kprobe_syms => [LinuxSafe, XDP]);
+};
+
+/// `progs/kprobe_multi_session_cookie.c:9` to `:40`, `trigger` and
+/// `test_kprobe_1` to `test_kprobe_3`: `trigger` returns 0; each
+/// `kprobe.session` program of `bpf_fentry_test1` returns through the
+/// `static` function `check_cookie` with its value 1, 2 or 3, which returns
+/// 1 where the upper half of `bpf_get_current_pid_tgid()` differs from the
+/// global `pid`, and otherwise stores the value into the 8 bytes
+/// `bpf_session_cookie(ctx)` answers at the entry and, at the return, stores
+/// into its `test_kprobe_N_result` global the value where the cookie holds
+/// it and 0 otherwise, returning 0. `prog_tests/kprobe_multi_test.c`
+/// states `ASSERT_OK_PTR(skel, "fentry_raw_skel_load")` on
+/// `kprobe_multi_session_cookie__open_and_load()`: the kernel loads the four
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn check_cookie(
+        ctx: *const u8,
+        val: u64,
+        result: &mut u64,
+        pid: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
+            return 1;
+        }
+        let cookie = bpf_session_cookie(ctx).cast::<u8>();
+        if bpf_session_is_return(ctx) {
+            *result = if load64(cookie, 0) == val { val } else { 0 };
+        } else {
+            store64(cookie, 0, val);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn trigger() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn test_kprobe_1(
+        context: *const u8,
+        pid: &i32,
+        test_kprobe_1_result: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        check_cookie(context, 1, test_kprobe_1_result, pid, pid_tgid)
+    }
+
+    #[inline(never)]
+    fn test_kprobe_2(
+        context: *const u8,
+        pid: &i32,
+        test_kprobe_2_result: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        check_cookie(context, 2, test_kprobe_2_result, pid, pid_tgid)
+    }
+
+    #[inline(never)]
+    fn test_kprobe_3(
+        context: *const u8,
+        pid: &i32,
+        test_kprobe_3_result: &mut u64,
+        pid_tgid: u64,
+    ) -> u64 {
+        check_cookie(context, 3, test_kprobe_3_result, pid, pid_tgid)
+    }
+
+    holds!(trigger, test_kprobe_1, test_kprobe_2, test_kprobe_3 => [
+        LinuxSafe, XDP,
+    ]);
+};
+
+/// `progs/kprobe_multi_sleepable.c:10` and `:21`,
+/// `handle_kprobe_multi_sleepable` and `fentry`: the `kprobe.multi`
+/// program, which the loader marks `BPF_F_SLEEPABLE`, copies 4 bytes from
+/// the global user pointer `user_ptr` into the frame `int a` through
+/// `bpf_copy_from_user` and returns the answer; the `fentry` program returns
+/// 0. `prog_tests/kprobe_multi_test.c` states `ASSERT_OK(err,
+/// "sleep_skel_load")` on `kprobe_multi_sleepable__load` (the sleepable
+/// `kprobe.multi` program then fails at attach, `fail_9`): the kernel loads
+/// both programs.
+const _: () = {
+    #[inline(never)]
+    fn handle_kprobe_multi_sleepable(user_ptr: &u64) -> u64 {
+        let mut a = MaybeUninit::<i32>::uninit();
+        let err = bpf_copy_from_user(
+            a.as_mut_ptr().cast(),
+            4,
+            ptr::with_exposed_provenance(offset(*user_ptr)),
+        );
+        i64::from(low32(err.cast_unsigned()).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn fentry() -> u64 {
+        0
+    }
+
+    holds!(handle_kprobe_multi_sleepable, fentry => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_raw_tp_test_run.c:9`, `rename`: the `raw_tp/task_rename`
+/// program adds 1 to the global `count` and, where its arguments `task`
+/// (slot 0) and `comm` (slot 1) equal `0x1234` and `0x5678`, stores
+/// `bpf_get_smp_processor_id()` into the global `on_cpu` and returns their
+/// sum, returning 0 otherwise. `prog_tests/raw_tp_test_run.c` states
+/// `ASSERT_OK_PTR(skel, "skel_open")` on
+/// `test_raw_tp_test_run__open_and_load()`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn rename(context: &[u8; 16], count: &mut u32, on_cpu: &mut u32) -> u64 {
+        let task = load64(context.as_ptr(), 0);
+        let comm = load64(context.as_ptr(), 8);
+        *count = count.wrapping_add(1);
+        if task == 0x1234 && comm == 0x5678 {
+            *on_cpu = bpf_get_smp_processor_id();
+            return i64::from(low32(task.wrapping_add(comm)).cast_signed())
+                .cast_unsigned();
+        }
+        0
+    }
+
+    holds!(rename => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_perf_link.c:10` and `progs/test_perf_skip.c:9`, `handler` of
+/// each: the first `perf_event` program adds 1 to the global `run_cnt`
+/// with the plain atomic and returns 0; the second returns whether the
+/// global `ip` differs from `PT_REGS_IP(&data->regs)` (`ip` at 128 of the
+/// `struct pt_regs` at 0 of `struct bpf_perf_event_data`).
+/// `prog_tests/perf_link.c` and `prog_tests/perf_skip.c` state
+/// `ASSERT_OK_PTR(skel, "skel_load")` on their `__open_and_load`: the
+/// kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn handler(run_cnt: &AtomicU32) -> u64 {
+        run_cnt.fetch_add(1, Relaxed);
+        0
+    }
+
+    holds!(handler => [LinuxSafe, XDP]);
+};
+
+const _: () = {
+    #[inline(never)]
+    fn handler(context: &[u8; 184], ip: &u64) -> u64 {
+        u64::from(*ip != load64(context.as_ptr(), 128))
+    }
+
+    holds!(handler => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_tracepoint.c:24`, `oncpu`: the
+/// `tracepoint/sched/sched_switch` program returns 0.
+/// `prog_tests/task_fd_query_tp.c` states `CHECK(err, "bpf_prog_test_load",
+/// "err %d errno %d\n", err, errno)` on `bpf_prog_test_load` of
+/// `test_tracepoint.bpf.o`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn oncpu() -> u64 {
+        0
+    }
+
+    holds!(oncpu => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_tc_bpf.c:10` and `:16`, `cls` and `pkt_ptr`: the `tc`
+/// program returns 0; the `tcx/ingress` program takes the IPv4 header at
+/// `data + sizeof(struct ethhdr)` (14) and returns 1 where its end
+/// (`iph + 1`, 20 bytes on) passes `data_end`, 0 otherwise.
+/// `prog_tests/tc_bpf.c` states `ASSERT_OK_PTR(skel,
+/// "test_tc_bpf__open_and_load")`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn cls() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn pkt_ptr(packet: &[u8]) -> u64 {
+        let packet = packet.as_ptr_range();
+        let iph = packet.start.wrapping_add(14);
+        if address(iph.wrapping_add(20)).cast_signed()
+            > address(packet.end).cast_signed()
+        {
+            return 1;
+        }
+        0
+    }
+
+    holds!(cls, pkt_ptr => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_link_pinning.c:9` and `:16`, `raw_tp_prog` and `tp_btf_prog`,
+/// and `progs/test_autoattach.c:9` and `:16`, `prog1` and `prog2`: the
+/// `raw_tp/sys_enter` and `tp_btf/sys_enter` programs store the global
+/// `in` into the global `out`, and the `raw_tp` programs of `sys_enter`
+/// and `sys_exit` set the `bool` globals `prog1_called` and `prog2_called`,
+/// each returning 0. `prog_tests/link_pinning.c` loads
+/// `test_link_pinning__open_and_load()` and `prog_tests/autoattach.c`
+/// states `ASSERT_OK_PTR(skel, "skel_open_and_load")` on
+/// `test_autoattach__open_and_load()`: the kernel loads the four programs.
+const _: () = {
+    #[inline(never)]
+    fn raw_tp_prog(input: &i32, out: &mut i32) -> u64 {
+        *out = *input;
+        0
+    }
+
+    #[inline(never)]
+    fn tp_btf_prog(input: &i32, out: &mut i32) -> u64 {
+        *out = *input;
+        0
+    }
+
+    #[inline(never)]
+    fn prog1(prog1_called: &mut bool) -> u64 {
+        *prog1_called = true;
+        0
+    }
+
+    #[inline(never)]
+    fn prog2(prog2_called: &mut bool) -> u64 {
+        *prog2_called = true;
+        0
+    }
+
+    holds!(raw_tp_prog, tp_btf_prog, prog1, prog2 => [LinuxSafe, XDP]);
+};
+
+/// `progs/get_smp_processor_id.c:8`, `call_bpf_get_smp_processor_id`, and
+/// `progs/get_cgroup_id_kern.c:11`, `trace`: the `raw_tp` program calls
+/// `bpf_get_smp_processor_id` with `r0` preset to -1 and stores `r0` into
+/// the global `cpu_nr_result`, its exit returning `r0`; the
+/// `tracepoint/syscalls/sys_enter_nanosleep` program stores
+/// `bpf_get_current_cgroup_id()` into the global `cg_id` where the global
+/// `expected_pid` equals the low half of `bpf_get_current_pid_tgid()`,
+/// returning 0. `prog_tests/get_smp_processor_id.c` states
+/// `ASSERT_OK_PTR(skel, "get_smp_processor_id__open_and_load")` and
+/// `prog_tests/cgroup_get_current_cgroup_id.c` states `ASSERT_OK_PTR(skel,
+/// "load program")`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn call_bpf_get_smp_processor_id(cpu_nr_result: &mut u64) -> u64 {
+        let _r0 = i64::from(-1_i32).cast_unsigned();
+        let r0 = u64::from(bpf_get_smp_processor_id());
+        *cpu_nr_result = r0;
+        r0
+    }
+
+    #[inline(never)]
+    fn trace(cg_id: &mut u64, expected_pid: &u64, pid_tgid: u64) -> u64 {
+        let pid = low32(pid_tgid);
+        if *expected_pid == u64::from(pid) {
+            *cg_id = bpf_get_current_cgroup_id();
+        }
+        0
+    }
+
+    holds!(call_bpf_get_smp_processor_id, trace => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_enable_stats.c:9`, `test_enable_stats`, and
+/// `progs/test_time_tai.c:9`, `time_tai`: the `raw_tracepoint/sys_enter`
+/// program adds 1 to the global `count` with the plain atomic and returns 0;
+/// the `tc` program takes two `bpf_ktime_get_tai_ns()` readings, stores the
+/// first into `tstamp` (152 of `struct __sk_buff`) and the low and high
+/// halves of the second into `cb[0]` (48) and `cb[1]` (52), returning 0.
+/// `prog_tests/enable_stats.c` states `CHECK(!skel, "skel_open_and_load",
+/// "skeleton open/load failed\n")` and `prog_tests/time_tai.c` states
+/// `ASSERT_OK_PTR(skel, "tai_open")` on their `__open_and_load`: the kernel
+/// loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn test_enable_stats(count: &AtomicU64) -> u64 {
+        count.fetch_add(1, Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    fn time_tai(context: &mut [u8; 192]) -> u64 {
+        let skb = context.as_mut_ptr();
+        let ts1 = bpf_ktime_get_tai_ns();
+        let ts2 = bpf_ktime_get_tai_ns();
+        store64(skb, 152, ts1);
+        store32(skb, 48, ts2 & 0xffffffff);
+        store32(skb, 52, ts2 >> 32);
+        0
+    }
+
+    holds!(test_enable_stats, time_tai => [LinuxSafe, XDP]);
+};
+
+/// The static helpers `bind_to_device`, `bind_reuseport` and `misc_opts` of
+/// `progs/bind4_prog.c:26` to `:97` and `progs/bind6_prog.c:39` to `:110`,
+/// spelled once for both objects: `bind_to_device` sets `SO_BINDTODEVICE`
+/// (`SOL_SOCKET` 1, 25) to the 16-byte names `"test_sock_addr1"` and
+/// `"test_sock_addr2"`, reads `SO_BINDTOIFINDEX` (62) after each into a
+/// 4-byte local, sets `"nonexistent_dev"` expecting `-ENODEV` (-19), sets
+/// `SO_BINDTOIFINDEX` back to the first index and sets the empty name;
+/// `bind_reuseport` sets, reads, clears and reads `SO_REUSEPORT` (15);
+/// `misc_opts` reads the option `opt` into `old`, sets `0xeb9f`, reads it
+/// back into `tmp` and sets `old` again. Each answers 1 at the first call
+/// that fails and 0 at the end.
+#[rustc_macro_transparency = "semiopaque"]
+macro bind_options() {
+    #[inline(always)]
+    fn bind_to_device(ctx: *const u8) -> i32 {
+        let veth1: [u8; 16] = *b"test_sock_addr1\0";
+        let veth2: [u8; 16] = *b"test_sock_addr2\0";
+        let missing: [u8; 16] = *b"nonexistent_dev\0";
+        let del_bind = [0_u8; 16];
+        let mut veth1_idx = 0_i32;
+        let mut veth2_idx = 0_i32;
+        if bpf_setsockopt(ctx, 1, 25, veth1.as_ptr(), 16) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, 1, 62, (&raw mut veth1_idx).cast(), 4) != 0
+            || veth1_idx == 0
+        {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, 25, veth2.as_ptr(), 16) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, 1, 62, (&raw mut veth2_idx).cast(), 4) != 0
+            || veth2_idx == 0
+            || veth1_idx == veth2_idx
+        {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, 25, missing.as_ptr(), 16) != -19 {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, 62, (&raw const veth1_idx).cast(), 4) != 0 {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, 25, del_bind.as_ptr(), 16) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn bind_reuseport(ctx: *const u8) -> i32 {
+        let mut val: i32 = 1;
+        if bpf_setsockopt(ctx, 1, 15, (&raw const val).cast(), 4) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, 1, 15, (&raw mut val).cast(), 4) != 0 || val == 0
+        {
+            return 1;
+        }
+        val = 0;
+        if bpf_setsockopt(ctx, 1, 15, (&raw const val).cast(), 4) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, 1, 15, (&raw mut val).cast(), 4) != 0 || val != 0
+        {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn misc_opts(ctx: *const u8, opt: i32) -> i32 {
+        let mut old = 0_i32;
+        let mut tmp = 0_i32;
+        let new: i32 = 0xeb9f;
+        if bpf_getsockopt(ctx, 1, opt, (&raw mut old).cast(), 4) != 0
+            || old == new
+        {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, opt, (&raw const new).cast(), 4) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, 1, opt, (&raw mut tmp).cast(), 4) != 0
+            || tmp != new
+        {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, opt, (&raw const old).cast(), 4) != 0 {
+            return 1;
+        }
+        0
+    }
+}
+
+/// `get_set_sk_priority` of `bpf_sockopt_helpers.h:12`, the function the
+/// compiler inlines into each program that calls it: reads `SO_PRIORITY`
+/// (`SOL_SOCKET` 1, 12) into the 4-byte local `prio` and sets it back,
+/// answering 0 at a failed call and 1 otherwise.
+#[inline(always)]
+fn get_set_sk_priority(ctx: *const u8) -> i32 {
+    let mut prio = 0_i32;
+    if bpf_getsockopt(ctx, 1, 12, (&raw mut prio).cast(), 4) != 0 {
+        return 0;
+    }
+    if bpf_setsockopt(ctx, 1, 12, (&raw const prio).cast(), 4) != 0 {
+        return 0;
+    }
+    1
+}
+
+/// `progs/bind4_prog.c:99` to `:164`, `bind_v4_prog` and
+/// `bind_v4_deny_prog`: the `cgroup/bind4` program returns 0 where
+/// `ctx->sk` is null, where `sk->family` (4 of `struct bpf_sock`) differs
+/// from `AF_INET` (2), where `ctx->type` (32) is neither `SOCK_STREAM` (1)
+/// nor `SOCK_DGRAM` (2), and where `user_ip4` (4) or `user_port` (24)
+/// differs from `bpf_htonl(SERV4_IP)` (`0xc0a801fe`) or
+/// `bpf_htons(SERV4_PORT)` (4040); it rebuilds `user_ip4` from its four
+/// 1-byte loads (`load_byte` of `bind_prog.h`, each shifted by `8 * b`) and
+/// `user_port` from its two, and `user_ip4` again from its two 2-byte loads
+/// (`load_word`, shifted by `16 * w`), returning 0 at a mismatch; it returns 0
+/// where `bind_to_device`, `misc_opts(ctx, SO_MARK)` (36), `misc_opts(ctx,
+/// SO_PRIORITY)` (12) or `bind_reuseport` answers nonzero, and otherwise
+/// stores `bpf_htonl(SERV4_REWRITE_IP)` (`0x7f000001`) and
+/// `bpf_htons(SERV4_REWRITE_PORT)` (4444) and returns 1. The deny program
+/// returns 0. A `bind4` exit lies in `[0, 3]`. `prog_tests/sock_addr.c`
+/// loads each through `BPF_SKEL_FUNCS` with `expected_attach_type`
+/// `BPF_CGROUP_INET4_BIND` and ends the run of the row where `bind4_prog__load`
+/// fails (`ASSERT_TRUE(expect_reject, "unexpected rejection")`), and
+/// `prog_tests/bind_perm.c` and `prog_tests/sock_addr.c` (the
+/// `BPF_SKEL_FUNCS_RAW` loads) load the object the same way: the kernel
+/// loads both programs.
+const _: () = {
+    bind_options!();
+
+    #[inline(never)]
+    fn bind_v4_prog(context: &mut [u8; 72], sk: *const u8) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            if sk.is_null() {
+                break 'exit 0;
+            }
+            if load32(sk, 4) != 2 {
+                break 'exit 0;
+            }
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit 0;
+            }
+            if load32(ctx, 4) != u64::from(0xc0a801fe_u32.to_be())
+                || load32(ctx, 24) != u64::from(4040_u16.to_be())
+            {
+                break 'exit 0;
+            }
+            let mut user_ip4: u64 = 0;
+            user_ip4 |= load8(ctx, 4);
+            user_ip4 |= load8(ctx, 5) << 8;
+            user_ip4 |= load8(ctx, 6) << 16;
+            user_ip4 |= load8(ctx, 7) << 24;
+            if load32(ctx, 4) != user_ip4 {
+                break 'exit 0;
+            }
+            let mut user_port: u64 = 0;
+            user_port |= load8(ctx, 24);
+            user_port |= load8(ctx, 25) << 8;
+            if load32(ctx, 24) != user_port & 0xffff {
+                break 'exit 0;
+            }
+            user_ip4 = 0;
+            user_ip4 |= load16(ctx, 4);
+            user_ip4 |= load16(ctx, 6) << 16;
+            if load32(ctx, 4) != user_ip4 {
+                break 'exit 0;
+            }
+            if bind_to_device(ctx) != 0 {
+                break 'exit 0;
+            }
+            if misc_opts(ctx, 36) != 0 || misc_opts(ctx, 12) != 0 {
+                break 'exit 0;
+            }
+            if bind_reuseport(ctx) != 0 {
+                break 'exit 0;
+            }
+            store32(ctx, 4, u64::from(0x7f000001_u32.to_be()));
+            store32(ctx, 24, u64::from(4444_u16.to_be()));
+            1
+        };
+        bounded(r0, 0, 3)
+    }
+
+    #[inline(never)]
+    fn bind_v4_deny_prog() -> u64 {
+        bounded(0, 0, 3)
+    }
+
+    holds!(bind_v4_prog, bind_v4_deny_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/bind4_prog.c:99`, `bind_v4_prog` as "bind4: load prog with wrong
+/// expected attach type" of `prog_tests/sock_addr.c:554` loads it, with
+/// `expected_attach_type` `BPF_CGROUP_INET6_BIND`: `sock_addr_is_valid_access`
+/// admits `user_ip4` for the `INET4` attach types alone, so the load of
+/// `ctx->user_ip4` past the checks of `sk`, `family` and `type` reads as
+/// [`ended`] (`invalid bpf_context access`). `.expected_result =
+/// LOAD_REJECT` (`ASSERT_FALSE(expect_reject, "expected rejection")` past a
+/// load that succeeds): the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn bind_v4_prog(context: &[u8; 72], sk: *const u8) -> u64 {
+        let ctx = context.as_ptr();
+        if sk.is_null() {
+            return bounded(0, 0, 3);
+        }
+        if load32(sk, 4) != 2 {
+            return bounded(0, 0, 3);
+        }
+        let ty = load32(ctx, 32);
+        if ty != 1 && ty != 2 {
+            return bounded(0, 0, 3);
+        }
+        ended()
+    }
+
+    breaks!(bind_v4_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/bind6_prog.c:112` to `:181`, `bind_v6_prog` and
+/// `bind_v6_deny_prog`: the `cgroup/bind6` program returns 0 where
+/// `ctx->sk` is null, where `sk->family` differs from `AF_INET6` (10), where
+/// `ctx->type` is neither `SOCK_STREAM` nor `SOCK_DGRAM`, and where
+/// `user_ip6[0]` to `user_ip6[3]` (8 to 20) or `user_port` differ from
+/// `bpf_htonl` of `0xfaceb00c`, `0x12345678`, `0x00000000`, `0x0000abcd` or
+/// `bpf_htons(SERV6_PORT)` (6060); for `i` from 0 to 3 it rebuilds
+/// `user_ip6[i]` from its four 1-byte loads, then `user_port` from its two,
+/// then for `i` from 0 to 3 `user_ip6[i]` from its two 2-byte loads,
+/// returning 0 at a mismatch; it returns 0 where `bind_to_device`,
+/// `misc_opts(ctx, SO_MARK)`, `misc_opts(ctx, SO_PRIORITY)` or
+/// `bind_reuseport` answers nonzero, and otherwise stores `bpf_htonl` of 0,
+/// 0, 0 and 1 into `user_ip6[0]` to `user_ip6[3]` and `bpf_htons(6666)` into
+/// `user_port` and returns 1. The deny program returns 0.
+/// `prog_tests/sock_addr.c` and `prog_tests/bind_perm.c` load the object
+/// with `expected_attach_type` `BPF_CGROUP_INET6_BIND`: the kernel loads
+/// both programs.
+const _: () = {
+    bind_options!();
+
+    #[inline(never)]
+    fn bind_v6_prog(context: &mut [u8; 72], sk: *const u8) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            if sk.is_null() {
+                break 'exit 0;
+            }
+            if load32(sk, 4) != 10 {
+                break 'exit 0;
+            }
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit 0;
+            }
+            if load32(ctx, 8) != u64::from(0xfaceb00c_u32.to_be())
+                || load32(ctx, 12) != u64::from(0x12345678_u32.to_be())
+                || load32(ctx, 16) != u64::from(0x00000000_u32.to_be())
+                || load32(ctx, 20) != u64::from(0x0000abcd_u32.to_be())
+                || load32(ctx, 24) != u64::from(6060_u16.to_be())
+            {
+                break 'exit 0;
+            }
+            for i in 0..4_isize {
+                let field = 8 + 4 * i;
+                let mut user_ip6: u64 = 0;
+                user_ip6 |= load8(ctx, field);
+                user_ip6 |= load8(ctx, field + 1) << 8;
+                user_ip6 |= load8(ctx, field + 2) << 16;
+                user_ip6 |= load8(ctx, field + 3) << 24;
+                if load32(ctx, field) != user_ip6 {
+                    break 'exit 0;
+                }
+            }
+            let mut user_port: u64 = 0;
+            user_port |= load8(ctx, 24);
+            user_port |= load8(ctx, 25) << 8;
+            if load32(ctx, 24) != user_port & 0xffff {
+                break 'exit 0;
+            }
+            for i in 0..4_isize {
+                let field = 8 + 4 * i;
+                let mut user_ip6: u64 = 0;
+                user_ip6 |= load16(ctx, field);
+                user_ip6 |= load16(ctx, field + 2) << 16;
+                if load32(ctx, field) != user_ip6 {
+                    break 'exit 0;
+                }
+            }
+            if bind_to_device(ctx) != 0 {
+                break 'exit 0;
+            }
+            if misc_opts(ctx, 36) != 0 || misc_opts(ctx, 12) != 0 {
+                break 'exit 0;
+            }
+            if bind_reuseport(ctx) != 0 {
+                break 'exit 0;
+            }
+            store32(ctx, 8, u64::from(0x00000000_u32.to_be()));
+            store32(ctx, 12, u64::from(0x00000000_u32.to_be()));
+            store32(ctx, 16, u64::from(0x00000000_u32.to_be()));
+            store32(ctx, 20, u64::from(0x00000001_u32.to_be()));
+            store32(ctx, 24, u64::from(6666_u16.to_be()));
+            1
+        };
+        bounded(r0, 0, 3)
+    }
+
+    #[inline(never)]
+    fn bind_v6_deny_prog() -> u64 {
+        bounded(0, 0, 3)
+    }
+
+    holds!(bind_v6_prog, bind_v6_deny_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/bind6_prog.c:112`, `bind_v6_prog` as "bind6: load prog with wrong
+/// expected attach type" of `prog_tests/sock_addr.c:650` loads it, with
+/// `expected_attach_type` `BPF_CGROUP_INET4_BIND`: the load of
+/// `ctx->user_ip6[0]` past the checks of `sk`, `family` and `type` reads as
+/// [`ended`] (`invalid bpf_context access`, `user_ip6` belonging to the
+/// `INET6` attach types). `.expected_result = LOAD_REJECT`: the kernel ends
+/// the load.
+const _: () = {
+    #[inline(never)]
+    fn bind_v6_prog(context: &[u8; 72], sk: *const u8) -> u64 {
+        let ctx = context.as_ptr();
+        if sk.is_null() {
+            return bounded(0, 0, 3);
+        }
+        if load32(sk, 4) != 10 {
+            return bounded(0, 0, 3);
+        }
+        let ty = load32(ctx, 32);
+        if ty != 1 && ty != 2 {
+            return bounded(0, 0, 3);
+        }
+        ended()
+    }
+
+    breaks!(bind_v6_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/bind_perm.c:13` to `:44`, `bind_v4_prog` and `bind_v6_prog`: the
+/// `cgroup/bind4` and `cgroup/bind6` programs return `bind_prog(ctx,
+/// AF_INET)` and `bind_prog(ctx, AF_INET6)`, the `__always_inline` function
+/// that returns 0 where `ctx->sk` is null, where `sk->family` differs from
+/// `family` or where `ctx->type` differs from `SOCK_STREAM`, `1 | 2` where
+/// `ctx->user_port` equals `bpf_htons(111)`, and 1 otherwise.
+/// `prog_tests/bind_perm.c` states `ASSERT_OK_PTR(skel, "skel")` on
+/// `bind_perm__open_and_load()`: the kernel loads both programs.
+const _: () = {
+    #[inline(always)]
+    fn bind_prog(context: &[u8; 72], sk: *const u8, family: u64) -> u64 {
+        let ctx = context.as_ptr();
+        if sk.is_null() {
+            return 0;
+        }
+        if load32(sk, 4) != family {
+            return 0;
+        }
+        if load32(ctx, 32) != 1 {
+            return 0;
+        }
+        if load32(ctx, 24) == u64::from(111_u16.to_be()) {
+            return 1 | 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn bind_v4_prog(context: &[u8; 72], sk: *const u8) -> u64 {
+        bounded(bind_prog(context, sk, 2), 0, 3)
+    }
+
+    #[inline(never)]
+    fn bind_v6_prog(context: &[u8; 72], sk: *const u8) -> u64 {
+        bounded(bind_prog(context, sk, 10), 0, 3)
+    }
+
+    holds!(bind_v4_prog, bind_v6_prog => [LinuxSafe, XDP]);
+};
+
+/// The static helpers of `progs/connect4_prog.c:36` to `:122`, spelled once
+/// for the two loads of `connect_v4_prog`: `verify_cc` reads
+/// `TCP_CONGESTION` (`SOL_TCP` 6, 13) into the 16-byte local `buf`
+/// (`TCP_CA_NAME_MAX`) and compares it with `expected` through
+/// `bpf_strncmp(buf, TCP_CA_NAME_MAX, expected)`; `set_cc` sets the
+/// `.rodata` names `reno` and `cubic` (5 and 6 bytes) and checks each;
+/// `bind_to_device` sets `SO_BINDTODEVICE` to `"test_sock_addr1"`,
+/// `"test_sock_addr2"`, `"nonexistent_dev"` (expecting `-ENODEV`) and the
+/// empty name; `set_keepalive` sets `SO_KEEPALIVE` (9) to 1, and for a
+/// `SOCK_STREAM` socket `TCP_KEEPIDLE` (4), `TCP_KEEPINTVL` (5),
+/// `TCP_KEEPCNT` (6), `TCP_SYNCNT` (7) and `TCP_USER_TIMEOUT` (18) to 1,
+/// then `SO_KEEPALIVE` to 0; `set_notsent_lowat` sets `TCP_NOTSENT_LOWAT`
+/// (25) to 65535 for a `SOCK_STREAM` socket. Each answers 1 at the first
+/// call that fails and 0 at the end.
+#[rustc_macro_transparency = "semiopaque"]
+macro connect4_options() {
+    #[inline(always)]
+    fn verify_cc(ctx: *const u8, expected: *const u8) -> i32 {
+        let mut buf = [0_u8; 16];
+        if bpf_getsockopt(ctx, 6, 13, buf.as_mut_ptr(), 16) != 0 {
+            return 1;
+        }
+        if bpf_strncmp(buf.as_ptr(), 16, expected) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn set_cc(ctx: *const u8, reno: &[u8; 5], cubic: &[u8; 6]) -> i32 {
+        if bpf_setsockopt(ctx, 6, 13, reno.as_ptr(), 5) != 0 {
+            return 1;
+        }
+        if verify_cc(ctx, reno.as_ptr()) != 0 {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 6, 13, cubic.as_ptr(), 6) != 0 {
+            return 1;
+        }
+        if verify_cc(ctx, cubic.as_ptr()) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn bind_to_device(ctx: *const u8) -> i32 {
+        let veth1: [u8; 16] = *b"test_sock_addr1\0";
+        let veth2: [u8; 16] = *b"test_sock_addr2\0";
+        let missing: [u8; 16] = *b"nonexistent_dev\0";
+        let del_bind = [0_u8; 16];
+        if bpf_setsockopt(ctx, 1, 25, veth1.as_ptr(), 16) != 0 {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, 25, veth2.as_ptr(), 16) != 0 {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, 25, missing.as_ptr(), 16) != -19 {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 1, 25, del_bind.as_ptr(), 16) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn set_keepalive(ctx: *const u8) -> i32 {
+        let zero = 0_i32;
+        let one = 1_i32;
+        let one_ptr = (&raw const one).cast();
+        if bpf_setsockopt(ctx, 1, 9, one_ptr, 4) != 0 {
+            return 1;
+        }
+        if load32(ctx, 32) == 1 {
+            if bpf_setsockopt(ctx, 6, 4, one_ptr, 4) != 0 {
+                return 1;
+            }
+            if bpf_setsockopt(ctx, 6, 5, one_ptr, 4) != 0 {
+                return 1;
+            }
+            if bpf_setsockopt(ctx, 6, 6, one_ptr, 4) != 0 {
+                return 1;
+            }
+            if bpf_setsockopt(ctx, 6, 7, one_ptr, 4) != 0 {
+                return 1;
+            }
+            if bpf_setsockopt(ctx, 6, 18, one_ptr, 4) != 0 {
+                return 1;
+            }
+        }
+        if bpf_setsockopt(ctx, 1, 9, (&raw const zero).cast(), 4) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn set_notsent_lowat(ctx: *const u8) -> i32 {
+        let lowat = 65535_i32;
+        if load32(ctx, 32) == 1
+            && bpf_setsockopt(ctx, 6, 25, (&raw const lowat).cast(), 4) != 0
+        {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn lookup(ctx: *const u8, tuple: &[u8; 36], ty: u64) -> *const u8 {
+        if ty == 1 {
+            bpf_sk_lookup_tcp(
+                ctx,
+                tuple.as_ptr(),
+                12,
+                (-1_i64).cast_unsigned(),
+                0,
+            )
+        } else {
+            bpf_sk_lookup_udp(
+                ctx,
+                tuple.as_ptr(),
+                12,
+                (-1_i64).cast_unsigned(),
+                0,
+            )
+        }
+    }
+}
+
+/// `progs/connect4_prog.c:34` and `:124` to `:197`, `connect_v4_prog`,
+/// `connect_v4_deny_prog` and the global `do_bind`: the `cgroup/connect4`
+/// program fills the 36-byte `struct bpf_sock_tuple tuple = {}` with the
+/// zero `saddr` (0) and `sport` (8), `daddr` (4) `bpf_htonl(0x7f000001U)`
+/// and `dport` (10) `bpf_htons(4444)`; returns 0 where `bind_to_device`,
+/// `set_keepalive` or `set_notsent_lowat` answers nonzero or where
+/// `ctx->type` is neither `SOCK_STREAM` nor `SOCK_DGRAM`; looks the tuple up
+/// through `bpf_sk_lookup_tcp` for a stream and `bpf_sk_lookup_udp`
+/// otherwise (`sizeof(tuple.ipv4)` 12, `BPF_F_CURRENT_NETNS` -1, flags 0),
+/// returns 0 for null, releases the socket and returns 0 where its
+/// `src_ip4` (24) differs from `daddr` or its `src_port` (44) from 4444, and
+/// releases it otherwise; returns 0 where a stream fails `set_cc`; stores
+/// `bpf_htonl(0x7f000001U)` into `user_ip4` and `bpf_htons(4444)` into
+/// `user_port`, and returns 1 where `do_bind(ctx)` answers nonzero, 0
+/// otherwise. The `__weak` `do_bind` hands `bpf_bind` the 16-byte `struct
+/// sockaddr_in sa = {}` with `sin_family` `AF_INET`, `sin_port`
+/// `bpf_htons(0)` and `sin_addr` `bpf_htonl(0x7f000004U)`, answering 0 where
+/// the bind fails and 1 otherwise. The deny program returns 0. A `connect4`
+/// exit lies in `[0, 1]`. `prog_tests/sock_addr.c` loads the object with
+/// `expected_attach_type` `BPF_CGROUP_INET4_CONNECT`, and
+/// `prog_tests/fexit_bpf2bpf.c` (`bpf_object__load` of the target of
+/// `freplace_connect4.bpf.o`) loads it too: the kernel loads both programs.
+const _: () = {
+    connect4_options!();
+
+    #[inline(never)]
+    fn do_bind(context: &[u8; 72]) -> i32 {
+        let mut sa = [0_u8; 16];
+        let pointer = sa.as_mut_ptr();
+        store16(pointer, 0, 2);
+        store16(pointer, 2, u64::from(0_u16.to_be()));
+        store32(pointer, 4, u64::from(0x7f000004_u32.to_be()));
+        if bpf_bind(context.as_ptr(), sa.as_ptr(), 16) != 0 {
+            return 0;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn connect_v4_prog(
+        context: &mut [u8; 72],
+        reno: &[u8; 5],
+        cubic: &[u8; 6],
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            let mut tuple = [0_u8; 36];
+            let t = tuple.as_mut_ptr();
+            store32(t, 0, 0);
+            store16(t, 8, 0);
+            store32(t, 4, u64::from(0x7f000001_u32.to_be()));
+            store16(t, 10, u64::from(4444_u16.to_be()));
+            if bind_to_device(ctx) != 0 {
+                break 'exit 0;
+            }
+            if set_keepalive(ctx) != 0 {
+                break 'exit 0;
+            }
+            if set_notsent_lowat(ctx) != 0 {
+                break 'exit 0;
+            }
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit 0;
+            }
+            let sk = lookup(ctx, &tuple, ty);
+            if sk.is_null() {
+                break 'exit 0;
+            }
+            if load32(sk, 24) != load32(tuple.as_ptr(), 4)
+                || load32(sk, 44) != 4444
+            {
+                bpf_sk_release(sk);
+                break 'exit 0;
+            }
+            bpf_sk_release(sk);
+            if load32(ctx, 32) == 1 && set_cc(ctx, reno, cubic) != 0 {
+                break 'exit 0;
+            }
+            store32(ctx, 4, u64::from(0x7f000001_u32.to_be()));
+            store32(ctx, 24, u64::from(4444_u16.to_be()));
+            if do_bind(context) != 0 { 1 } else { 0 }
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn connect_v4_deny_prog() -> u64 {
+        bounded(0, 0, 1)
+    }
+
+    holds!(connect_v4_prog, connect_v4_deny_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect4_prog.c:124`, `connect_v4_prog` as "connect4: load prog
+/// with wrong expected attach type" of `prog_tests/sock_addr.c:878` loads
+/// it, with `expected_attach_type` `BPF_CGROUP_INET6_CONNECT`: every
+/// instruction up to the release of the looked-up socket and `set_cc` passes,
+/// and the store into `ctx->user_ip4` reads as [`ended`] (`invalid
+/// bpf_context access`). `.expected_result = LOAD_REJECT`: the kernel ends
+/// the load.
+const _: () = {
+    connect4_options!();
+
+    #[inline(never)]
+    fn connect_v4_prog(
+        context: &mut [u8; 72],
+        reno: &[u8; 5],
+        cubic: &[u8; 6],
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            let mut tuple = [0_u8; 36];
+            let t = tuple.as_mut_ptr();
+            store32(t, 0, 0);
+            store16(t, 8, 0);
+            store32(t, 4, u64::from(0x7f000001_u32.to_be()));
+            store16(t, 10, u64::from(4444_u16.to_be()));
+            if bind_to_device(ctx) != 0 {
+                break 'exit 0;
+            }
+            if set_keepalive(ctx) != 0 {
+                break 'exit 0;
+            }
+            if set_notsent_lowat(ctx) != 0 {
+                break 'exit 0;
+            }
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit 0;
+            }
+            let sk = lookup(ctx, &tuple, ty);
+            if sk.is_null() {
+                break 'exit 0;
+            }
+            if load32(sk, 24) != load32(tuple.as_ptr(), 4)
+                || load32(sk, 44) != 4444
+            {
+                bpf_sk_release(sk);
+                break 'exit 0;
+            }
+            bpf_sk_release(sk);
+            if load32(ctx, 32) == 1 && set_cc(ctx, reno, cubic) != 0 {
+                break 'exit 0;
+            }
+            ended()
+        };
+        bounded(r0, 0, 1)
+    }
+
+    breaks!(connect_v4_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect6_prog.c:28` to `:92`, `connect_v6_prog` and
+/// `connect_v6_deny_prog`: the `cgroup/connect6` program fills the 36-byte
+/// tuple with the zero `saddr` (0 to 16) and `sport` (32), `daddr[0]` to
+/// `daddr[3]` (16 to 28) `bpf_htonl` of 0, 0, 0 and 1 and `dport` (34)
+/// `bpf_htons(6666)`; returns 0 where `ctx->type` is neither `SOCK_STREAM`
+/// nor `SOCK_DGRAM`; looks the tuple up through `bpf_sk_lookup_tcp` or
+/// `bpf_sk_lookup_udp` (`sizeof(tuple.ipv6)` 36, `BPF_F_CURRENT_NETNS`),
+/// returns 0 for null, releases the socket and returns 0 where its
+/// `src_ip6[0]` to `src_ip6[3]` (28 to 40) differ from `daddr` or its
+/// `src_port` from 6666, and releases it otherwise; stores `bpf_htonl` of 0,
+/// 0, 0 and 1 into `user_ip6[0]` to `user_ip6[3]` and `bpf_htons(6666)` into
+/// `user_port`; zeroes the 28-byte `struct sockaddr_in6 sa`, sets
+/// `sin6_family` (0) to `AF_INET6`, `sin6_port` (2) to `bpf_htons(0)` and
+/// `s6_addr32[0]` to `s6_addr32[3]` (8 to 20) to `bpf_htonl` of 0, 0, 0 and
+/// 6, and returns 0 where `bpf_bind(ctx, &sa, sizeof(sa))` fails and 1
+/// otherwise. The deny program returns 0. `prog_tests/sock_addr.c` loads
+/// the object with `expected_attach_type` `BPF_CGROUP_INET6_CONNECT`: the
+/// kernel loads both programs.
+const _: () = {
+    #[inline(always)]
+    fn lookup(ctx: *const u8, tuple: &[u8; 36], ty: u64) -> *const u8 {
+        if ty == 1 {
+            bpf_sk_lookup_tcp(
+                ctx,
+                tuple.as_ptr(),
+                36,
+                (-1_i64).cast_unsigned(),
+                0,
+            )
+        } else {
+            bpf_sk_lookup_udp(
+                ctx,
+                tuple.as_ptr(),
+                36,
+                (-1_i64).cast_unsigned(),
+                0,
+            )
+        }
+    }
+
+    #[inline(never)]
+    fn connect_v6_prog(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            let mut tuple = [0_u8; 36];
+            let t = tuple.as_mut_ptr();
+            store64(t, 0, 0);
+            store64(t, 8, 0);
+            store16(t, 32, 0);
+            store32(t, 16, u64::from(0_u32.to_be()));
+            store32(t, 20, u64::from(0_u32.to_be()));
+            store32(t, 24, u64::from(0_u32.to_be()));
+            store32(t, 28, u64::from(1_u32.to_be()));
+            store16(t, 34, u64::from(6666_u16.to_be()));
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit 0;
+            }
+            let sk = lookup(ctx, &tuple, ty);
+            if sk.is_null() {
+                break 'exit 0;
+            }
+            let daddr = tuple.as_ptr();
+            if load32(sk, 28) != load32(daddr, 16)
+                || load32(sk, 32) != load32(daddr, 20)
+                || load32(sk, 36) != load32(daddr, 24)
+                || load32(sk, 40) != load32(daddr, 28)
+                || load32(sk, 44) != 6666
+            {
+                bpf_sk_release(sk);
+                break 'exit 0;
+            }
+            bpf_sk_release(sk);
+            store32(ctx, 8, u64::from(0_u32.to_be()));
+            store32(ctx, 12, u64::from(0_u32.to_be()));
+            store32(ctx, 16, u64::from(0_u32.to_be()));
+            store32(ctx, 20, u64::from(1_u32.to_be()));
+            store32(ctx, 24, u64::from(6666_u16.to_be()));
+            let mut sa = [0_u8; 28];
+            let pointer = sa.as_mut_ptr();
+            store16(pointer, 0, 10);
+            store16(pointer, 2, u64::from(0_u16.to_be()));
+            store32(pointer, 8, u64::from(0_u32.to_be()));
+            store32(pointer, 12, u64::from(0_u32.to_be()));
+            store32(pointer, 16, u64::from(0_u32.to_be()));
+            store32(pointer, 20, u64::from(6_u32.to_be()));
+            if bpf_bind(ctx, sa.as_ptr(), 28) != 0 {
+                break 'exit 0;
+            }
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn connect_v6_deny_prog() -> u64 {
+        bounded(0, 0, 1)
+    }
+
+    holds!(connect_v6_prog, connect_v6_deny_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect6_prog.c:28`, `connect_v6_prog` as "connect6: load prog
+/// with wrong expected attach type" of `prog_tests/sock_addr.c:974` loads
+/// it, with `expected_attach_type` `BPF_CGROUP_INET4_CONNECT`: the lookup
+/// and the release pass, and the store into `ctx->user_ip6[0]` reads as
+/// [`ended`] (`invalid bpf_context access`). `.expected_result =
+/// LOAD_REJECT`: the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn connect_v6_prog(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            let mut tuple = [0_u8; 36];
+            let t = tuple.as_mut_ptr();
+            store64(t, 0, 0);
+            store64(t, 8, 0);
+            store16(t, 32, 0);
+            store32(t, 16, u64::from(0_u32.to_be()));
+            store32(t, 20, u64::from(0_u32.to_be()));
+            store32(t, 24, u64::from(0_u32.to_be()));
+            store32(t, 28, u64::from(1_u32.to_be()));
+            store16(t, 34, u64::from(6666_u16.to_be()));
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit 0;
+            }
+            let sk = if ty == 1 {
+                bpf_sk_lookup_tcp(
+                    ctx,
+                    tuple.as_ptr(),
+                    36,
+                    (-1_i64).cast_unsigned(),
+                    0,
+                )
+            } else {
+                bpf_sk_lookup_udp(
+                    ctx,
+                    tuple.as_ptr(),
+                    36,
+                    (-1_i64).cast_unsigned(),
+                    0,
+                )
+            };
+            if sk.is_null() {
+                break 'exit 0;
+            }
+            let daddr = tuple.as_ptr();
+            if load32(sk, 28) != load32(daddr, 16)
+                || load32(sk, 32) != load32(daddr, 20)
+                || load32(sk, 36) != load32(daddr, 24)
+                || load32(sk, 40) != load32(daddr, 28)
+                || load32(sk, 44) != 6666
+            {
+                bpf_sk_release(sk);
+                break 'exit 0;
+            }
+            bpf_sk_release(sk);
+            ended()
+        };
+        bounded(r0, 0, 1)
+    }
+
+    breaks!(connect_v6_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect4_dropper.c:17`, `connect_v4_dropper`: the
+/// `cgroup/connect4` program returns `VERDICT_PROCEED` (1) where
+/// `ctx->type` differs from `SOCK_STREAM`, `VERDICT_REJECT` (0) where
+/// `ctx->user_port` equals `bpf_htons(port)` of the `.bss` global `int
+/// port`, and `VERDICT_PROCEED` otherwise. `prog_tests/cgroup_v1v2.c` states
+/// `ASSERT_OK_PTR(skel, "connect4_dropper__open_and_load")`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    fn connect_v4_dropper(context: &[u8; 72], port: &i32) -> u64 {
+        let ctx = context.as_ptr();
+        let r0: u64 = if load32(ctx, 32) != 1 {
+            1
+        } else if load32(ctx, 24)
+            == u64::from(low16(u64::from(port.cast_unsigned())).swap_bytes())
+        {
+            0
+        } else {
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    holds!(connect_v4_dropper => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect_force_port4.c:30` to `:89`, `connect4`, `getsockname4` and
+/// `getpeername4`, over the `.bss` global `__u16 port` the loader sets and
+/// the `BPF_MAP_TYPE_SK_STORAGE` map `service_mapping` of the 8-byte `struct
+/// svc_addr` (`addr` 0, `port` 4): `connect4` hands `bpf_bind` the 16-byte
+/// `sa = {}` with `sin_family` `AF_INET`, `sin_port` `bpf_htons(22222)` and
+/// `sin_addr` `bpf_htonl(0x7f000001)`, returning 0 where the bind fails; where
+/// `ctx->user_port` equals `bpf_htons(60000)` it takes `orig =
+/// bpf_sk_storage_get(&service_mapping, ctx->sk, 0,
+/// BPF_SK_STORAGE_GET_F_CREATE)` (1), returns 0 for null, stores
+/// `ctx->user_ip4` and `ctx->user_port` into `orig->addr` and `orig->port`
+/// and `bpf_htonl(0x7f000001)` and `bpf_htons(port)` into `user_ip4` and
+/// `user_port`; it returns 1. `getsockname4` returns 1 where
+/// `get_set_sk_priority` answers 0, stores `bpf_htonl(0x01020304)` and
+/// `bpf_htons(60000)` where `user_port` equals `bpf_htons(port)`, and
+/// returns 1; `getpeername4` returns 1 where `get_set_sk_priority` answers
+/// 0, and where `user_port` equals `bpf_htons(port)` takes the storage
+/// without the create flag and, where it answers non-null, stores its `addr`
+/// and `port` into `user_ip4` and `user_port`, returning 1.
+/// `prog_tests/connect_force_port.c` states `ASSERT_OK(err,
+/// "bpf_obj_load")` on `bpf_object__load(obj)`: the kernel loads the three
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn connect4(
+        context: &mut [u8; 72],
+        sk: *const u8,
+        service_mapping: *const u8,
+        port: &u16,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            let mut sa = [0_u8; 16];
+            let pointer = sa.as_mut_ptr();
+            store16(pointer, 0, 2);
+            store16(pointer, 2, u64::from(22222_u16.to_be()));
+            store32(pointer, 4, u64::from(0x7f000001_u32.to_be()));
+            if bpf_bind(ctx, sa.as_ptr(), 16) != 0 {
+                break 'exit 0;
+            }
+            if load32(ctx, 24) == u64::from(60000_u16.to_be()) {
+                let orig =
+                    bpf_sk_storage_get(service_mapping, sk, ptr::null_mut(), 1);
+                if orig.is_null() {
+                    break 'exit 0;
+                }
+                store32(orig, 0, load32(ctx, 4));
+                store16(orig, 4, load32(ctx, 24));
+                store32(ctx, 4, u64::from(0x7f000001_u32.to_be()));
+                store32(ctx, 24, u64::from(port.swap_bytes()));
+            }
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn getsockname4(context: &mut [u8; 72], port: &u16) -> u64 {
+        let ctx = context.as_mut_ptr();
+        if get_set_sk_priority(ctx) == 0 {
+            return bounded(1, 1, 1);
+        }
+        if load32(ctx, 24) == u64::from(port.swap_bytes()) {
+            store32(ctx, 4, u64::from(0x01020304_u32.to_be()));
+            store32(ctx, 24, u64::from(60000_u16.to_be()));
+        }
+        bounded(1, 1, 1)
+    }
+
+    #[inline(never)]
+    fn getpeername4(
+        context: &mut [u8; 72],
+        sk: *const u8,
+        service_mapping: *const u8,
+        port: &u16,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        if get_set_sk_priority(ctx) == 0 {
+            return bounded(1, 1, 1);
+        }
+        if load32(ctx, 24) == u64::from(port.swap_bytes()) {
+            let orig =
+                bpf_sk_storage_get(service_mapping, sk, ptr::null_mut(), 0);
+            if !orig.is_null() {
+                store32(ctx, 4, load32(orig, 0));
+                store32(ctx, 24, load16(orig, 4));
+            }
+        }
+        bounded(1, 1, 1)
+    }
+
+    holds!(connect4, getsockname4, getpeername4 => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect_force_port6.c:30` to `:100`, `connect6`, `getsockname6` and
+/// `getpeername6`, over `port` and the `service_mapping` storage of the
+/// 20-byte `struct svc_addr` (`addr[4]` 0 to 12, `port` 16): `connect6` hands
+/// `bpf_bind` the 28-byte `sa = {}` with `sin6_family` `AF_INET6`,
+/// `sin6_port` `bpf_htons(22223)` and `s6_addr32[3]` (20) `bpf_htonl(1)`,
+/// returning 0 where the bind fails; where `user_port` equals
+/// `bpf_htons(60000)` it takes the storage with
+/// `BPF_SK_STORAGE_GET_F_CREATE`, returns 0 for null, stores `user_ip6[0]`
+/// to `user_ip6[3]` and `user_port` into `orig`, and 0, 0, 0,
+/// `bpf_htonl(1)` and `bpf_htons(port)` into `user_ip6` and `user_port`; it
+/// returns 1. `getsockname6` stores `bpf_htonl(0xfc000000)`, 0, 0,
+/// `bpf_htonl(1)` and `bpf_htons(60000)` where `user_port` equals
+/// `bpf_htons(port)`; `getpeername6` stores the `addr` and `port` of the
+/// storage there; both return 1, and 1 where `get_set_sk_priority` answers
+/// 0. `prog_tests/connect_force_port.c` states `ASSERT_OK(err,
+/// "bpf_obj_load")`: the kernel loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn connect6(
+        context: &mut [u8; 72],
+        sk: *const u8,
+        service_mapping: *const u8,
+        port: &u16,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            let mut sa = [0_u8; 28];
+            let pointer = sa.as_mut_ptr();
+            store16(pointer, 0, 10);
+            store16(pointer, 2, u64::from(22223_u16.to_be()));
+            store32(pointer, 20, u64::from(1_u32.to_be()));
+            if bpf_bind(ctx, sa.as_ptr(), 28) != 0 {
+                break 'exit 0;
+            }
+            if load32(ctx, 24) == u64::from(60000_u16.to_be()) {
+                let orig =
+                    bpf_sk_storage_get(service_mapping, sk, ptr::null_mut(), 1);
+                if orig.is_null() {
+                    break 'exit 0;
+                }
+                store32(orig, 0, load32(ctx, 8));
+                store32(orig, 4, load32(ctx, 12));
+                store32(orig, 8, load32(ctx, 16));
+                store32(orig, 12, load32(ctx, 20));
+                store16(orig, 16, load32(ctx, 24));
+                store32(ctx, 8, 0);
+                store32(ctx, 12, 0);
+                store32(ctx, 16, 0);
+                store32(ctx, 20, u64::from(1_u32.to_be()));
+                store32(ctx, 24, u64::from(port.swap_bytes()));
+            }
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn getsockname6(context: &mut [u8; 72], port: &u16) -> u64 {
+        let ctx = context.as_mut_ptr();
+        if get_set_sk_priority(ctx) == 0 {
+            return bounded(1, 1, 1);
+        }
+        if load32(ctx, 24) == u64::from(port.swap_bytes()) {
+            store32(ctx, 8, u64::from(0xfc000000_u32.to_be()));
+            store32(ctx, 12, 0);
+            store32(ctx, 16, 0);
+            store32(ctx, 20, u64::from(1_u32.to_be()));
+            store32(ctx, 24, u64::from(60000_u16.to_be()));
+        }
+        bounded(1, 1, 1)
+    }
+
+    #[inline(never)]
+    fn getpeername6(
+        context: &mut [u8; 72],
+        sk: *const u8,
+        service_mapping: *const u8,
+        port: &u16,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        if get_set_sk_priority(ctx) == 0 {
+            return bounded(1, 1, 1);
+        }
+        if load32(ctx, 24) == u64::from(port.swap_bytes()) {
+            let orig =
+                bpf_sk_storage_get(service_mapping, sk, ptr::null_mut(), 0);
+            if !orig.is_null() {
+                store32(ctx, 8, load32(orig, 0));
+                store32(ctx, 12, load32(orig, 4));
+                store32(ctx, 16, load32(orig, 8));
+                store32(ctx, 20, load32(orig, 12));
+                store32(ctx, 24, load16(orig, 16));
+            }
+        }
+        bounded(1, 1, 1)
+    }
+
+    holds!(connect6, getsockname6, getpeername6 => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect_ping.c:24` and `:42`, `connect_v4_prog` and
+/// `connect_v6_prog`, over the `.bss` globals `do_bind`, `has_error`,
+/// `invocations_v4` and `invocations_v6` (`__u32`): each adds 1 to its
+/// `invocations` counter (`__sync_fetch_and_add`, the plain atomic), and
+/// where `do_bind` holds nonzero hands `bpf_bind` the 16-byte `struct
+/// sockaddr_in` of `sin_family` `AF_INET` and `sin_addr`
+/// `bpf_htonl(0x01010101)`, or the 28-byte `struct sockaddr_in6` of
+/// `sin6_family` `AF_INET6` and `sin6_addr` `2001:db8::1` (`BINDADDR_V6`,
+/// bytes 8 to 24), setting `has_error` to 1 where the bind fails; each
+/// returns 1. `prog_tests/connect_ping.c` states `ASSERT_OK_PTR(skel,
+/// "skel_load")` on `connect_ping__open_and_load()`: the kernel loads both
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn connect_v4_prog(
+        context: &[u8; 72],
+        do_bind: &u32,
+        has_error: &mut u32,
+        invocations_v4: &AtomicU32,
+    ) -> u64 {
+        let mut sa = [0_u8; 16];
+        let pointer = sa.as_mut_ptr();
+        store16(pointer, 0, 2);
+        store32(pointer, 4, u64::from(0x01010101_u32.to_be()));
+        invocations_v4.fetch_add(1, Relaxed);
+        if *do_bind != 0 && bpf_bind(context.as_ptr(), sa.as_ptr(), 16) != 0 {
+            *has_error = 1;
+        }
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn connect_v6_prog(
+        context: &[u8; 72],
+        do_bind: &u32,
+        has_error: &mut u32,
+        invocations_v6: &AtomicU32,
+    ) -> u64 {
+        let mut sa = [0_u8; 28];
+        sa[0..2].copy_from_slice(&10_u16.to_ne_bytes());
+        sa[8..24].copy_from_slice(&[
+            0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]);
+        invocations_v6.fetch_add(1, Relaxed);
+        if *do_bind != 0 && bpf_bind(context.as_ptr(), sa.as_ptr(), 28) != 0 {
+            *has_error = 1;
+        }
+        bounded(1, 0, 1)
+    }
+
+    holds!(connect_v4_prog, connect_v6_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/connect_unix_prog.c:13`, `progs/sendmsg_unix_prog.c:13`,
+/// `progs/recvmsg_unix_prog.c:13`, `progs/getsockname_unix_prog.c:13` and
+/// `progs/getpeername_unix_prog.c:13`, `connect_unix_prog`,
+/// `sendmsg_unix_prog`, `recvmsg_unix_prog`, `getsockname_unix_prog` and
+/// `getpeername_unix_prog`, with `connect_unix_deny_prog` (`:38`) and
+/// `sendmsg_unix_deny_prog` (`:38`): each takes `sa_kern =
+/// bpf_cast_to_kern_ctx(ctx)`, hands `bpf_sock_addr_set_sun_path` the
+/// `.data` array `SERVUN_REWRITE_ADDRESS` (`"\0bpf_cgroup_unix_test_rewrite"`,
+/// 30 bytes) or, for `recvmsg_unix_prog`, `SERVUN_ADDRESS`
+/// (`"\0bpf_cgroup_unix_test"`, 22 bytes) with its size less 1, compares
+/// `sa_kern->uaddrlen` (32) with `offsetof(struct sockaddr_un, sun_path)`
+/// (2) plus that size, and compares the `sun_path` of
+/// `bpf_core_cast(sa_kern->uaddr, struct sockaddr_un)` (`uaddr` 8, the type
+/// id the loader writes) with the array through `memcmp`, the loads through
+/// the cast pointer reading [`bpf_probe_read_kernel`]. The `connect_unix`
+/// and `sendmsg_unix` programs return 0 at a failed step and 1 at the end,
+/// inside `[0, 1]`; the `recvmsg_unix`, `getsockname_unix` and
+/// `getpeername_unix` programs return 1 on every path, the one value their
+/// hooks admit. The deny programs return 0. `prog_tests/sock_addr.c` loads
+/// each object through `BPF_SKEL_FUNCS` with the attach type of its section
+/// and ends the run of the row where the load fails: the kernel loads the seven
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+        let mut word = 0_u64;
+        bpf_probe_read_kernel(
+            ptr::from_mut(&mut word).cast(),
+            size,
+            pointer.wrapping_add(off),
+        );
+        word
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro unix_programs($(
+        $name:ident: [u8; $size:literal] => $fail:literal in $min:literal ..= $max:literal;
+    )+) {
+        $(
+            #[inline(never)]
+            fn $name(
+                context: &[u8; 72],
+                address: &[u8; $size],
+                sockaddr_un_id: u32,
+            ) -> u64 {
+                let sa_kern = bpf_cast_to_kern_ctx(context.as_ptr());
+                let unaddrlen: u64 = 2 + $size - 1;
+                let r0: u64 = 'exit: {
+                    if bpf_sock_addr_set_sun_path(
+                        sa_kern,
+                        address.as_ptr(),
+                        $size - 1,
+                    ) != 0
+                    {
+                        break 'exit $fail;
+                    }
+                    if probe(sa_kern, 32, 4) != unaddrlen {
+                        break 'exit $fail;
+                    }
+                    let uaddr = ptr::with_exposed_provenance::<u8>(offset(
+                        probe(sa_kern, 8, 8),
+                    ));
+                    let sa_kern_unaddr = bpf_rdonly_cast(uaddr, sockaddr_un_id);
+                    for (i, &byte) in address[..$size - 1].iter().enumerate() {
+                        if probe(sa_kern_unaddr, 2 + i, 1) != u64::from(byte) {
+                            break 'exit $fail;
+                        }
+                    }
+                    1
+                };
+                bounded(r0, $min, $max)
+            }
+        )+
+    }
+
+    unix_programs! {
+        connect_unix_prog: [u8; 30] => 0 in 0..=1;
+        sendmsg_unix_prog: [u8; 30] => 0 in 0..=1;
+        recvmsg_unix_prog: [u8; 22] => 1 in 1..=1;
+        getsockname_unix_prog: [u8; 30] => 1 in 1..=1;
+        getpeername_unix_prog: [u8; 30] => 1 in 1..=1;
+    }
+
+    #[inline(never)]
+    fn connect_unix_deny_prog() -> u64 {
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sendmsg_unix_deny_prog() -> u64 {
+        bounded(0, 0, 1)
+    }
+
+    holds!(
+        connect_unix_prog,
+        sendmsg_unix_prog,
+        recvmsg_unix_prog,
+        getsockname_unix_prog,
+        getpeername_unix_prog,
+        connect_unix_deny_prog,
+        sendmsg_unix_deny_prog,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/sendmsg4_prog.c:21` to `:57`, `sendmsg_v4_prog` and
+/// `sendmsg_v4_deny_prog`: the `cgroup/sendmsg4` program returns 0 where
+/// `ctx->type` differs from `SOCK_DGRAM` or `get_set_sk_priority` answers 0;
+/// where `msg_src_ip4` (40) equals `bpf_htonl(0xAC100001U)` or
+/// `bpf_htonl(0x00000000U)` it stores `bpf_htonl(0x7f000004U)` there, and
+/// returns 0 otherwise; where `user_ip4 >> 24` equals
+/// `bpf_htonl(0xC0A801FEU) >> 24` and `user_port` equals `bpf_htons(4040)`
+/// it stores `bpf_htonl(0x7f000001U)` and `bpf_htons(4444)`, and returns 0
+/// otherwise; it returns 1. The deny program returns 0.
+/// `prog_tests/sock_addr.c` loads the object with `expected_attach_type`
+/// `BPF_CGROUP_UDP4_SENDMSG`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn sendmsg_v4_prog(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            if load32(ctx, 32) != 2 {
+                break 'exit 0;
+            }
+            if get_set_sk_priority(ctx) == 0 {
+                break 'exit 0;
+            }
+            let msg_src_ip4 = load32(ctx, 40);
+            if msg_src_ip4 == u64::from(0xAC100001_u32.to_be())
+                || msg_src_ip4 == u64::from(0x00000000_u32.to_be())
+            {
+                store32(ctx, 40, u64::from(0x7f000004_u32.to_be()));
+            } else {
+                break 'exit 0;
+            }
+            if (load32(ctx, 4) >> 24) == u64::from(0xC0A801FE_u32.to_be() >> 24)
+                && load32(ctx, 24) == u64::from(4040_u16.to_be())
+            {
+                store32(ctx, 4, u64::from(0x7f000001_u32.to_be()));
+                store32(ctx, 24, u64::from(4444_u16.to_be()));
+            } else {
+                break 'exit 0;
+            }
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sendmsg_v4_deny_prog() -> u64 {
+        bounded(0, 0, 1)
+    }
+
+    holds!(sendmsg_v4_prog, sendmsg_v4_deny_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/sendmsg4_prog.c:21`, `sendmsg_v4_prog` as "sendmsg4: load prog
+/// with wrong expected attach type" of `prog_tests/sock_addr.c:1250` loads
+/// it, with `expected_attach_type` `BPF_CGROUP_UDP6_SENDMSG`: the type check
+/// and `get_set_sk_priority` pass, and the load of `msg_src_ip4` reads as
+/// [`ended`] (`invalid bpf_context access`, `msg_src_ip4` belonging to
+/// `BPF_CGROUP_UDP4_SENDMSG` alone). `.expected_result = LOAD_REJECT`: the
+/// kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn sendmsg_v4_prog(context: &[u8; 72]) -> u64 {
+        let ctx = context.as_ptr();
+        if load32(ctx, 32) != 2 {
+            return bounded(0, 0, 1);
+        }
+        if get_set_sk_priority(ctx) == 0 {
+            return bounded(0, 0, 1);
+        }
+        ended()
+    }
+
+    breaks!(sendmsg_v4_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/sendmsg6_prog.c:27` to `:116`, `sendmsg_v6_prog`,
+/// `sendmsg_v6_v4mapped_prog`, `sendmsg_v6_wildcard_prog`,
+/// `sendmsg_v6_preserve_dst_prog` and `sendmsg_v6_deny_prog`: the first
+/// `cgroup/sendmsg6` program returns 0 where `ctx->type` differs from
+/// `SOCK_DGRAM` or `get_set_sk_priority` answers 0; where `msg_src_ip6[3]`
+/// (56) equals `bpf_htonl(1)` or `bpf_htonl(0)` it stores `bpf_htonl` of 0,
+/// 0, 0 and 6 into `msg_src_ip6[0]` to `msg_src_ip6[3]` (44 to 56), and
+/// returns 0 otherwise; where `user_ip6[0]` equals `bpf_htonl(0xFACEB00C)`
+/// it stores `bpf_htonl` of 0, 0, 0 and 1 into `user_ip6` and
+/// `bpf_htons(6666)` into `user_port`, and returns 0 otherwise; it returns
+/// 1. The `v4mapped` and `wildcard` programs store the same source and the
+/// destinations `::ffff:192.168.0.4` (`bpf_htonl` of 0, 0, `0x0000FFFF`,
+/// `0xc0a80004`) and `::` with the port 6666, returning 1; the
+/// `preserve_dst` program returns 1 and the deny program 0.
+/// `prog_tests/sock_addr.c` loads the object with `expected_attach_type`
+/// `BPF_CGROUP_UDP6_SENDMSG`: the kernel loads the five programs.
+const _: () = {
+    #[inline(always)]
+    fn rewrite_source(ctx: *mut u8) {
+        store32(ctx, 44, u64::from(0_u32.to_be()));
+        store32(ctx, 48, u64::from(0_u32.to_be()));
+        store32(ctx, 52, u64::from(0_u32.to_be()));
+        store32(ctx, 56, u64::from(6_u32.to_be()));
+    }
+
+    #[inline(always)]
+    fn rewrite_destination(ctx: *mut u8, ip6: [u32; 4]) {
+        store32(ctx, 8, u64::from(ip6[0].to_be()));
+        store32(ctx, 12, u64::from(ip6[1].to_be()));
+        store32(ctx, 16, u64::from(ip6[2].to_be()));
+        store32(ctx, 20, u64::from(ip6[3].to_be()));
+        store32(ctx, 24, u64::from(6666_u16.to_be()));
+    }
+
+    #[inline(never)]
+    fn sendmsg_v6_prog(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let r0: u64 = 'exit: {
+            if load32(ctx, 32) != 2 {
+                break 'exit 0;
+            }
+            if get_set_sk_priority(ctx) == 0 {
+                break 'exit 0;
+            }
+            let src3 = load32(ctx, 56);
+            if src3 == u64::from(1_u32.to_be())
+                || src3 == u64::from(0_u32.to_be())
+            {
+                rewrite_source(ctx);
+            } else {
+                break 'exit 0;
+            }
+            if load32(ctx, 8) == u64::from(0xFACEB00C_u32.to_be()) {
+                rewrite_destination(ctx, [0, 0, 0, 1]);
+            } else {
+                break 'exit 0;
+            }
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sendmsg_v6_v4mapped_prog(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        rewrite_source(ctx);
+        rewrite_destination(ctx, [0, 0, 0x0000FFFF, 0xc0a80004]);
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sendmsg_v6_wildcard_prog(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        rewrite_source(ctx);
+        rewrite_destination(ctx, [0, 0, 0, 0]);
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sendmsg_v6_preserve_dst_prog() -> u64 {
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sendmsg_v6_deny_prog() -> u64 {
+        bounded(0, 0, 1)
+    }
+
+    holds!(
+        sendmsg_v6_prog,
+        sendmsg_v6_v4mapped_prog,
+        sendmsg_v6_wildcard_prog,
+        sendmsg_v6_preserve_dst_prog,
+        sendmsg_v6_deny_prog,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/sendmsg6_prog.c:27`, `sendmsg_v6_prog` as "sendmsg6: load prog
+/// with wrong expected attach type" of `prog_tests/sock_addr.c:1362` loads
+/// it, with `expected_attach_type` `BPF_CGROUP_UDP4_SENDMSG`: the type check
+/// and `get_set_sk_priority` pass, and the load of `msg_src_ip6[3]` reads as
+/// [`ended`] (`invalid bpf_context access`). `.expected_result =
+/// LOAD_REJECT`: the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn sendmsg_v6_prog(context: &[u8; 72]) -> u64 {
+        let ctx = context.as_ptr();
+        if load32(ctx, 32) != 2 {
+            return bounded(0, 0, 1);
+        }
+        if get_set_sk_priority(ctx) == 0 {
+            return bounded(0, 0, 1);
+        }
+        ended()
+    }
+
+    breaks!(sendmsg_v6_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/recvmsg4_prog.c:16` and `progs/recvmsg6_prog.c:19`,
+/// `recvmsg4_prog` and `recvmsg6_prog`: each `cgroup/recvmsg4` or
+/// `cgroup/recvmsg6` program returns 1 where `ctx->sk` is null, where
+/// `sk->family` differs from `AF_INET` or `AF_INET6`, where `ctx->type` is
+/// neither `SOCK_STREAM` nor `SOCK_DGRAM` and where `get_set_sk_priority`
+/// answers 0, and otherwise stores `bpf_htonl(0xc0a801feU)` into `user_ip4`
+/// or `bpf_htonl` of `0xfaceb00c`, `0x12345678`, `0x00000000` and
+/// `0x0000abcd` into `user_ip6`, and `bpf_htons(4040)` or `bpf_htons(6060)`
+/// into `user_port`, returning 1, the one value the hooks admit.
+/// `prog_tests/sock_addr.c` loads both objects with their attach types: the
+/// kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn recvmsg4_prog(context: &mut [u8; 72], sk: *const u8) -> u64 {
+        let ctx = context.as_mut_ptr();
+        'exit: {
+            if sk.is_null() {
+                break 'exit;
+            }
+            if load32(sk, 4) != 2 {
+                break 'exit;
+            }
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit;
+            }
+            if get_set_sk_priority(ctx) == 0 {
+                break 'exit;
+            }
+            store32(ctx, 4, u64::from(0xc0a801fe_u32.to_be()));
+            store32(ctx, 24, u64::from(4040_u16.to_be()));
+        }
+        bounded(1, 1, 1)
+    }
+
+    #[inline(never)]
+    fn recvmsg6_prog(context: &mut [u8; 72], sk: *const u8) -> u64 {
+        let ctx = context.as_mut_ptr();
+        'exit: {
+            if sk.is_null() {
+                break 'exit;
+            }
+            if load32(sk, 4) != 10 {
+                break 'exit;
+            }
+            let ty = load32(ctx, 32);
+            if ty != 1 && ty != 2 {
+                break 'exit;
+            }
+            if get_set_sk_priority(ctx) == 0 {
+                break 'exit;
+            }
+            store32(ctx, 8, u64::from(0xfaceb00c_u32.to_be()));
+            store32(ctx, 12, u64::from(0x12345678_u32.to_be()));
+            store32(ctx, 16, u64::from(0x00000000_u32.to_be()));
+            store32(ctx, 20, u64::from(0x0000abcd_u32.to_be()));
+            store32(ctx, 24, u64::from(6060_u16.to_be()));
+        }
+        bounded(1, 1, 1)
+    }
+
+    holds!(recvmsg4_prog, recvmsg6_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/getsockname4_prog.c:17`, `progs/getsockname6_prog.c:20`,
+/// `progs/getpeername4_prog.c:17` and `progs/getpeername6_prog.c:20`,
+/// `getsockname_v4_prog`, `getsockname_v6_prog`, `getpeername_v4_prog` and
+/// `getpeername_v6_prog`: each stores `bpf_htonl(0xc0a801fe)` into
+/// `user_ip4`, or `bpf_htonl` of `0xfaceb00c`, `0x12345678`, `0x00000000`
+/// and `0x0000abcd` into `user_ip6`, and `bpf_htons(4040)` or
+/// `bpf_htons(6060)` into `user_port`, and returns 1.
+/// `prog_tests/sock_addr.c` loads the four objects with their attach types:
+/// the kernel loads the four programs.
+const _: () = {
+    #[inline(always)]
+    fn rewrite4(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        store32(ctx, 4, u64::from(0xc0a801fe_u32.to_be()));
+        store32(ctx, 24, u64::from(4040_u16.to_be()));
+        bounded(1, 1, 1)
+    }
+
+    #[inline(always)]
+    fn rewrite6(context: &mut [u8; 72]) -> u64 {
+        let ctx = context.as_mut_ptr();
+        store32(ctx, 8, u64::from(0xfaceb00c_u32.to_be()));
+        store32(ctx, 12, u64::from(0x12345678_u32.to_be()));
+        store32(ctx, 16, u64::from(0x00000000_u32.to_be()));
+        store32(ctx, 20, u64::from(0x0000abcd_u32.to_be()));
+        store32(ctx, 24, u64::from(6060_u16.to_be()));
+        bounded(1, 1, 1)
+    }
+
+    #[inline(never)]
+    fn getsockname_v4_prog(context: &mut [u8; 72]) -> u64 {
+        rewrite4(context)
+    }
+
+    #[inline(never)]
+    fn getsockname_v6_prog(context: &mut [u8; 72]) -> u64 {
+        rewrite6(context)
+    }
+
+    #[inline(never)]
+    fn getpeername_v4_prog(context: &mut [u8; 72]) -> u64 {
+        rewrite4(context)
+    }
+
+    #[inline(never)]
+    fn getpeername_v6_prog(context: &mut [u8; 72]) -> u64 {
+        rewrite6(context)
+    }
+
+    holds!(
+        getsockname_v4_prog,
+        getsockname_v6_prog,
+        getpeername_v4_prog,
+        getpeername_v6_prog,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/sock_addr_kern.c:9` to `:63`, `init_sock`, `close_sock`,
+/// `kernel_connect`, `kernel_bind`, `kernel_listen`, `kernel_sendmsg`,
+/// `sock_sendmsg`, `kernel_getsockname` and `kernel_getpeername`: each
+/// `syscall` program hands its context (`struct init_sock_args`, `struct
+/// addr_args` or `struct sendmsg_args`) to the `bpf_testmod` kfunc of its
+/// name and returns the answer of the kfunc, or 0 for `init_sock` and
+/// `close_sock`. `prog_tests/sock_addr.c` states `ASSERT_OK_PTR(skel,
+/// "skel")` on `sock_addr_kern__open_and_load()`: the kernel loads the nine
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn init_sock(args: &mut [u8; 65535]) -> u64 {
+        bpf_kfunc_init_sock(args.as_mut_ptr());
+        0
+    }
+
+    #[inline(never)]
+    fn close_sock() -> u64 {
+        bpf_kfunc_close_sock();
+        0
+    }
+
+    #[inline(never)]
+    fn kernel_connect(args: &mut [u8; 65535]) -> u64 {
+        i64::from(bpf_kfunc_call_kernel_connect(args.as_mut_ptr()))
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn kernel_bind(args: &mut [u8; 65535]) -> u64 {
+        i64::from(bpf_kfunc_call_kernel_bind(args.as_mut_ptr())).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn kernel_listen() -> u64 {
+        i64::from(bpf_kfunc_call_kernel_listen()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn kernel_sendmsg(args: &mut [u8; 65535]) -> u64 {
+        i64::from(bpf_kfunc_call_kernel_sendmsg(args.as_mut_ptr()))
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn sock_sendmsg(args: &mut [u8; 65535]) -> u64 {
+        i64::from(bpf_kfunc_call_sock_sendmsg(args.as_mut_ptr()))
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn kernel_getsockname(args: &mut [u8; 65535]) -> u64 {
+        i64::from(bpf_kfunc_call_kernel_getsockname(args.as_mut_ptr()))
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn kernel_getpeername(args: &mut [u8; 65535]) -> u64 {
+        i64::from(bpf_kfunc_call_kernel_getpeername(args.as_mut_ptr()))
+            .cast_unsigned()
+    }
+
+    holds!(
+        init_sock,
+        close_sock,
+        kernel_connect,
+        kernel_bind,
+        kernel_listen,
+        kernel_sendmsg,
+        sock_sendmsg,
+        kernel_getsockname,
+        kernel_getpeername,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/sockopt_inherit.c:36` to `:108`, `_getsockopt` and `_setsockopt`,
+/// over the `.bss` global `__s32 page_size` and the three
+/// `BPF_MAP_TYPE_SK_STORAGE` maps `cloned1_map`, `cloned2_map` and
+/// `listener_only_map` of the 1-byte `struct sockopt_inherit`: where
+/// `ctx->level` (24) differs from `SOL_CUSTOM` (`0xdeadbeef`) each program
+/// stores 0 into `ctx->optlen` (32) where `optlen` passes `page_size`
+/// (signed) and returns 1; otherwise it returns 0 where `optval + 1` passes
+/// `optval_end`, takes `get_storage(ctx)` (the storage of `ctx->sk` in
+/// `cloned1_map` for `ctx->optname` (28) `CUSTOM_INHERIT1` (0), in
+/// `cloned2_map` for `CUSTOM_INHERIT2` (1) and in `listener_only_map`
+/// otherwise, each with `BPF_SK_STORAGE_GET_F_CREATE`), returns 0 for null,
+/// and then `_getsockopt` stores 0 into `ctx->retval` (36), the value into
+/// `optval[0]` and 1 into `optlen`, while `_setsockopt` stores `optval[0]`
+/// into the value and -1 into `optlen`, each returning 1.
+/// `prog_tests/sockopt_inherit.c` states `ASSERT_OK_PTR(obj, "skel-load")`
+/// on `sockopt_inherit__open_and_load()`: the kernel loads both programs.
+const _: () = {
+    #[inline(always)]
+    fn get_storage(
+        ctx: *const u8,
+        sk: *const u8,
+        cloned1_map: *const u8,
+        cloned2_map: *const u8,
+        listener_only_map: *const u8,
+    ) -> *mut u8 {
+        let optname = low32(load32(ctx, 28));
+        if optname == 0 {
+            bpf_sk_storage_get(cloned1_map, sk, ptr::null_mut(), 1)
+        } else if optname == 1 {
+            bpf_sk_storage_get(cloned2_map, sk, ptr::null_mut(), 1)
+        } else {
+            bpf_sk_storage_get(listener_only_map, sk, ptr::null_mut(), 1)
+        }
+    }
+
+    #[inline(always)]
+    fn out(ctx: *mut u8, page_size: &i32) -> u64 {
+        if low32(load32(ctx, 32)).cast_signed() > *page_size {
+            store32(ctx, 32, 0);
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn _getsockopt(
+        context: &mut [u8; 40],
+        optval: &mut [u8],
+        sk: *const u8,
+        maps: [*const u8; 3],
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let range = optval.as_mut_ptr_range();
+        let optval_end = range.end;
+        let optval = range.start;
+        let r0: u64 = 'exit: {
+            if low32(load32(ctx, 24)) != 0xdeadbeef {
+                break 'exit out(ctx, page_size);
+            }
+            if optval.wrapping_add(1) > optval_end {
+                break 'exit 0;
+            }
+            let storage = get_storage(ctx, sk, maps[0], maps[1], maps[2]);
+            if storage.is_null() {
+                break 'exit 0;
+            }
+            store32(ctx, 36, 0);
+            store8(optval, 0, load8(storage, 0));
+            store32(ctx, 32, 1);
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn _setsockopt(
+        context: &mut [u8; 40],
+        optval: &[u8],
+        sk: *const u8,
+        maps: [*const u8; 3],
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let range = optval.as_ptr_range();
+        let optval_end = range.end;
+        let optval = range.start;
+        let r0: u64 = 'exit: {
+            if low32(load32(ctx, 24)) != 0xdeadbeef {
+                break 'exit out(ctx, page_size);
+            }
+            if optval.wrapping_add(1) > optval_end {
+                break 'exit 0;
+            }
+            let storage = get_storage(ctx, sk, maps[0], maps[1], maps[2]);
+            if storage.is_null() {
+                break 'exit 0;
+            }
+            store8(storage, 0, load8(optval, 0));
+            store32(ctx, 32, u64::from((-1_i32).cast_unsigned()));
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    holds!(_getsockopt, _setsockopt => [LinuxSafe, XDP]);
+};
+
+/// `progs/sockopt_multi.c:11` to `:89`, `_getsockopt_child`,
+/// `_getsockopt_parent` and `_setsockopt`, over `__s32 page_size`: where
+/// `ctx->level` differs from `SOL_IP` (0) or `ctx->optname` from `IP_TOS`
+/// (1) each program stores 0 into `optlen` where `optlen` passes
+/// `page_size` and returns 1; otherwise it returns 0 where `optval + 1`
+/// passes `optval_end`; the `getsockopt` programs return 0 where
+/// `optval[0]` differs from `0x80` (child) or `0x90` (parent), and store 0
+/// into `retval`, `0x90` or `0xA0` into `optval[0]` and 1 into `optlen`;
+/// the `setsockopt` program adds `0x10` to `optval[0]` and stores 1 into
+/// `optlen`; each returns 1. `prog_tests/sockopt_multi.c` states
+/// `ASSERT_OK_PTR(obj, "skel-load")` on `sockopt_multi__open_and_load()`:
+/// the kernel loads the three programs.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro getsockopt($($name:ident: $expected:literal => $value:literal;)+) {
+        $(
+            #[inline(never)]
+            fn $name(
+                context: &mut [u8; 40],
+                optval: &mut [u8],
+                page_size: &i32,
+            ) -> u64 {
+                let ctx = context.as_mut_ptr();
+                let range = optval.as_mut_ptr_range();
+                let optval_end = range.end;
+                let optval = range.start;
+                let r0: u64 = 'exit: {
+                    if low32(load32(ctx, 24)) != 0 || low32(load32(ctx, 28)) != 1 {
+                        if low32(load32(ctx, 32)).cast_signed() > *page_size {
+                            store32(ctx, 32, 0);
+                        }
+                        break 'exit 1;
+                    }
+                    if optval.wrapping_add(1) > optval_end {
+                        break 'exit 0;
+                    }
+                    if load8(optval, 0) != $expected {
+                        break 'exit 0;
+                    }
+                    store32(ctx, 36, 0);
+                    store8(optval, 0, $value);
+                    store32(ctx, 32, 1);
+                    1
+                };
+                bounded(r0, 0, 1)
+            }
+        )+
+    }
+
+    getsockopt! {
+        _getsockopt_child: 0x80 => 0x90;
+        _getsockopt_parent: 0x90 => 0xA0;
+    }
+
+    #[inline(never)]
+    fn _setsockopt(
+        context: &mut [u8; 40],
+        optval: &mut [u8],
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let range = optval.as_mut_ptr_range();
+        let optval_end = range.end;
+        let optval = range.start;
+        let r0: u64 = 'exit: {
+            if low32(load32(ctx, 24)) != 0 || low32(load32(ctx, 28)) != 1 {
+                if low32(load32(ctx, 32)).cast_signed() > *page_size {
+                    store32(ctx, 32, 0);
+                }
+                break 'exit 1;
+            }
+            if optval.wrapping_add(1) > optval_end {
+                break 'exit 0;
+            }
+            store8(
+                optval,
+                0,
+                u64::from(low8(load8(optval, 0)).wrapping_add(0x10)),
+            );
+            store32(ctx, 32, 1);
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    holds!(
+        _getsockopt_child,
+        _getsockopt_parent,
+        _setsockopt,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/sockopt_qos_to_cc.c:17`, `sockopt_qos_to_cc`: the
+/// `cgroup/setsockopt` program stores 0 into `optlen` where `optlen` passes
+/// the `__s32` `page_size` and returns 1 unless `ctx->level` equals
+/// `SOL_IPV6` (41) and `ctx->optname` `IPV6_TCLASS` (67); otherwise it
+/// returns 0 where the 4-byte `optval + 1` passes `optval_end`, where
+/// `bpf_getsockopt(ctx->sk, SOL_TCP, TCP_CONGESTION, &buf, sizeof(buf))`
+/// (16 bytes) fails or where `bpf_strncmp(buf, sizeof(buf), cc_cubic)`
+/// answers nonzero, `cc_cubic` and `cc_reno` the 16-byte `.rodata` arrays
+/// `"cubic"` and `"reno"`; where `*optval` equals `0x2d` it returns 0 where
+/// `bpf_setsockopt(ctx->sk, SOL_TCP, TCP_CONGESTION, &cc_reno,
+/// sizeof(cc_reno))` fails; it returns 1. `prog_tests/sockopt_qos_to_cc.c`
+/// states `ASSERT_OK_PTR(skel, "skel")` on
+/// `sockopt_qos_to_cc__open_and_load()`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn sockopt_qos_to_cc(
+        context: &mut [u8; 40],
+        optval: &[u8],
+        sk: *const u8,
+        cc_reno: &[u8; 16],
+        cc_cubic: &[u8; 16],
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let range = optval.as_ptr_range();
+        let optval_end = range.end;
+        let optval = range.start;
+        let r0: u64 = 'exit: {
+            if low32(load32(ctx, 24)) != 41 || low32(load32(ctx, 28)) != 67 {
+                if low32(load32(ctx, 32)).cast_signed() > *page_size {
+                    store32(ctx, 32, 0);
+                }
+                break 'exit 1;
+            }
+            if optval.wrapping_add(4) > optval_end {
+                break 'exit 0;
+            }
+            let mut buf = [0_u8; 16];
+            if bpf_getsockopt(sk, 6, 13, buf.as_mut_ptr(), 16) != 0 {
+                break 'exit 0;
+            }
+            if bpf_strncmp(buf.as_ptr(), 16, cc_cubic.as_ptr()) != 0 {
+                break 'exit 0;
+            }
+            if low32(load32(optval, 0)) == 0x2d
+                && bpf_setsockopt(sk, 6, 13, cc_reno.as_ptr(), 16) != 0
+            {
+                break 'exit 0;
+            }
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    holds!(sockopt_qos_to_cc => [LinuxSafe, XDP]);
+};
+
+/// `progs/sockopt_sk.c:26` to `:252`, `_getsockopt` and `_setsockopt`, over
+/// the `.bss` global `int page_size` and the `BPF_MAP_TYPE_SK_STORAGE` map
+/// `socket_storage_map` of the 1-byte `struct sockopt_sk`. `_getsockopt`
+/// goes to `out` for a non-null `ctx->sk` of `family` `AF_NETLINK` (16);
+/// returns 0 where `bpf_get_netns_cookie(NULL)` or
+/// `bpf_get_netns_cookie(ctx)` answers 0; goes to `out` for `SOL_IP`
+/// (0)/`IP_TOS` (1), `SOL_SOCKET` (1)/`SO_SNDBUF` (7) and `SOL_TCP`
+/// (6)/`TCP_CONGESTION` (13); for `SOL_TCP`/`TCP_ZEROCOPY_RECEIVE` (35)
+/// returns 0 where `optval + sizeof(__u64)` passes `optval_end` or the
+/// `address` (0) of the `struct tcp_zerocopy_receive` at `optval` holds
+/// nonzero, and goes to `out`; for `SOL_IP`/`IP_FREEBIND` (15) returns 0
+/// where `optval + 1` passes `optval_end`, stores 0 into `retval`, `0x55`
+/// into `optval[0]` and 1 into `optlen`, and returns 0 where `optval_end -
+/// optval` differs from `page_size` and 1 otherwise; returns 0 for a level
+/// other than `SOL_CUSTOM` (`0xdeadbeef`) and where `optval + 1` passes
+/// `optval_end`; takes the storage of `ctx->sk` with
+/// `BPF_SK_STORAGE_GET_F_CREATE`, returns 0 for null and for a zero
+/// `ctx->retval`, and stores 0 into `retval`, the value into `optval[0]`
+/// and 1 into `optlen`, returning 1. `_setsockopt` goes to `out` for
+/// `AF_NETLINK`; for a socket of `family` `AF_INET` and `type` `SOCK_RAW`
+/// (3, at 8 of `struct bpf_sock`) takes `bpf_tcp_sock(sk)` and, where it
+/// answers non-null, reads `TCP_SAVED_SYN` (28) into the 60-byte local
+/// `saved_syn` and goes to `consumed`, going to `out` otherwise; checks the
+/// two netns cookies; stores 0 into `optlen` and returns 1 for
+/// `SOL_IP`/`IP_TOS`; for `SOL_SOCKET`/`SO_SNDBUF` returns 0 where `optval +
+/// sizeof(__u32)` passes `optval_end`, stores `0x55AA` into the 4 bytes at
+/// `optval` and 4 into `optlen`, and returns 1; for
+/// `SOL_TCP`/`TCP_CONGESTION` returns 0 where `optval + 5` passes
+/// `optval_end`, copies `"cubic"` (5 bytes) into `optval`, stores 5 into
+/// `optlen` and returns 1; for `SOL_IP`/`IP_FREEBIND` returns 0 where
+/// `optlen` differs from `page_size * 2` or `optval + 1` passes
+/// `optval_end`, stores 0 into `optval[0]` and 1 into `optlen`, and returns
+/// 0 where `optval_end - optval` differs from `page_size` and 1 otherwise;
+/// returns 0 for a level other than `SOL_CUSTOM` and where `optval + 1`
+/// passes `optval_end`; takes the storage, returns 0 for null and stores
+/// `optval[0]` into it; at `consumed` stores -1 into `optlen` and returns 1.
+/// At `out` each stores 0 into `optlen` where `optlen` passes `page_size`
+/// and returns 1. `prog_tests/sockopt_sk.c` states `ASSERT_OK_PTR(skel,
+/// "skel_load")` on `sockopt_sk__open_and_load()`: the kernel loads both
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn out(ctx: *mut u8, page_size: &i32) -> u64 {
+        if low32(load32(ctx, 32)).cast_signed() > *page_size {
+            store32(ctx, 32, 0);
+        }
+        1
+    }
+
+    #[inline(always)]
+    fn option(ctx: *const u8, level: u32, optname: u32) -> bool {
+        low32(load32(ctx, 24)) == level && low32(load32(ctx, 28)) == optname
+    }
+
+    #[inline(always)]
+    fn length(start: *const u8, end: *const u8) -> i64 {
+        address(end).wrapping_sub(address(start)).cast_signed()
+    }
+
+    #[inline(never)]
+    fn _getsockopt(
+        context: &mut [u8; 40],
+        optval: &mut [u8],
+        sk: *const u8,
+        socket_storage_map: *const u8,
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let range = optval.as_mut_ptr_range();
+        let optval_end = range.end;
+        let optval = range.start;
+        let r0: u64 = 'exit: {
+            if !sk.is_null() && load32(sk, 4) == 16 {
+                break 'exit out(ctx, page_size);
+            }
+            if bpf_get_netns_cookie(ptr::null()) == 0 {
+                break 'exit 0;
+            }
+            if bpf_get_netns_cookie(ctx) == 0 {
+                break 'exit 0;
+            }
+            if option(ctx, 0, 1) || option(ctx, 1, 7) || option(ctx, 6, 13) {
+                break 'exit out(ctx, page_size);
+            }
+            if option(ctx, 6, 35) {
+                if optval.wrapping_add(8) > optval_end {
+                    break 'exit 0;
+                }
+                if load64(optval, 0) != 0 {
+                    break 'exit 0;
+                }
+                break 'exit out(ctx, page_size);
+            }
+            if option(ctx, 0, 15) {
+                if optval.wrapping_add(1) > optval_end {
+                    break 'exit 0;
+                }
+                store32(ctx, 36, 0);
+                store8(optval, 0, 0x55);
+                store32(ctx, 32, 1);
+                if length(optval, optval_end) != i64::from(*page_size) {
+                    break 'exit 0;
+                }
+                break 'exit 1;
+            }
+            if low32(load32(ctx, 24)) != 0xdeadbeef {
+                break 'exit 0;
+            }
+            if optval.wrapping_add(1) > optval_end {
+                break 'exit 0;
+            }
+            let storage =
+                bpf_sk_storage_get(socket_storage_map, sk, ptr::null_mut(), 1);
+            if storage.is_null() {
+                break 'exit 0;
+            }
+            if load32(ctx, 36) == 0 {
+                break 'exit 0;
+            }
+            store32(ctx, 36, 0);
+            store8(optval, 0, load8(storage, 0));
+            store32(ctx, 32, 1);
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn _setsockopt(
+        context: &mut [u8; 40],
+        optval: &mut [u8],
+        sk: *const u8,
+        socket_storage_map: *const u8,
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let range = optval.as_mut_ptr_range();
+        let optval_end = range.end;
+        let optval = range.start;
+        let r0: u64 = 'exit: {
+            'consumed: {
+                if !sk.is_null() && load32(sk, 4) == 16 {
+                    break 'exit out(ctx, page_size);
+                }
+                if !sk.is_null() && load32(sk, 4) == 2 && load32(sk, 8) == 3 {
+                    let tp = bpf_tcp_sock(sk);
+                    if !tp.is_null() {
+                        let mut saved_syn = [0_u8; 60];
+                        bpf_getsockopt(sk, 6, 28, saved_syn.as_mut_ptr(), 60);
+                        break 'consumed;
+                    }
+                    break 'exit out(ctx, page_size);
+                }
+                if bpf_get_netns_cookie(ptr::null()) == 0 {
+                    break 'exit 0;
+                }
+                if bpf_get_netns_cookie(ctx) == 0 {
+                    break 'exit 0;
+                }
+                if option(ctx, 0, 1) {
+                    store32(ctx, 32, 0);
+                    break 'exit 1;
+                }
+                if option(ctx, 1, 7) {
+                    if optval.wrapping_add(4) > optval_end {
+                        break 'exit 0;
+                    }
+                    store32(optval, 0, 0x55AA);
+                    store32(ctx, 32, 4);
+                    break 'exit 1;
+                }
+                if option(ctx, 6, 13) {
+                    if optval.wrapping_add(5) > optval_end {
+                        break 'exit 0;
+                    }
+                    for (i, &byte) in b"cubic".iter().enumerate() {
+                        store8(optval.wrapping_add(i), 0, u64::from(byte));
+                    }
+                    store32(ctx, 32, 5);
+                    break 'exit 1;
+                }
+                if option(ctx, 0, 15) {
+                    if low32(load32(ctx, 32)).cast_signed()
+                        != page_size.wrapping_mul(2)
+                    {
+                        break 'exit 0;
+                    }
+                    if optval.wrapping_add(1) > optval_end {
+                        break 'exit 0;
+                    }
+                    store8(optval, 0, 0);
+                    store32(ctx, 32, 1);
+                    if length(optval, optval_end) != i64::from(*page_size) {
+                        break 'exit 0;
+                    }
+                    break 'exit 1;
+                }
+                if low32(load32(ctx, 24)) != 0xdeadbeef {
+                    break 'exit 0;
+                }
+                if optval.wrapping_add(1) > optval_end {
+                    break 'exit 0;
+                }
+                let storage = bpf_sk_storage_get(
+                    socket_storage_map,
+                    sk,
+                    ptr::null_mut(),
+                    1,
+                );
+                if storage.is_null() {
+                    break 'exit 0;
+                }
+                store8(storage, 0, load8(optval, 0));
+            }
+            store32(ctx, 32, u64::from((-1_i32).cast_unsigned()));
+            1
+        };
+        bounded(r0, 0, 1)
+    }
+
+    holds!(_getsockopt, _setsockopt => [LinuxSafe, XDP]);
+};
+
+/// `progs/cgroup_getset_retval_getsockopt.c:18` to `:56`, `get_retval`,
+/// `set_eisconn` and `clear_retval`, over the `.bss` globals
+/// `invocations`, `assertion_error`, `retval_value`, `ctx_retval_value` and
+/// `page_size` (`__u32`): `get_retval` stores `bpf_get_retval()` into
+/// `retval_value` and `ctx->retval` into `ctx_retval_value`; `set_eisconn`
+/// sets `assertion_error` where `bpf_set_retval(-EISCONN)` (-106) answers
+/// nonzero; `clear_retval` stores 0 into `ctx->retval`; each adds 1 to
+/// `invocations` (`__sync_fetch_and_add`), stores 0 into `optlen` where
+/// `optlen` passes the unsigned `page_size` (an unsigned comparison of the
+/// `__s32` field) and returns 1. `prog_tests/cgroup_getset_retval.c`
+/// states `ASSERT_OK_PTR(obj, "skel-load")` on
+/// `cgroup_getset_retval_getsockopt__open_and_load()`: the kernel loads the
+/// three programs.
+const _: () = {
+    #[inline(always)]
+    fn out(ctx: *mut u8, page_size: &u32) {
+        if low32(load32(ctx, 32)) > *page_size {
+            store32(ctx, 32, 0);
+        }
+    }
+
+    #[inline(never)]
+    fn get_retval(
+        context: &mut [u8; 40],
+        invocations: &AtomicU32,
+        retval_value: &mut u32,
+        ctx_retval_value: &mut u32,
+        page_size: &u32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        *retval_value = bpf_get_retval().cast_unsigned();
+        *ctx_retval_value = low32(load32(ctx, 36));
+        invocations.fetch_add(1, Relaxed);
+        out(ctx, page_size);
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn set_eisconn(
+        context: &mut [u8; 40],
+        invocations: &AtomicU32,
+        assertion_error: &mut u32,
+        page_size: &u32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        invocations.fetch_add(1, Relaxed);
+        if bpf_set_retval(-106) != 0 {
+            *assertion_error = 1;
+        }
+        out(ctx, page_size);
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn clear_retval(
+        context: &mut [u8; 40],
+        invocations: &AtomicU32,
+        page_size: &u32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        invocations.fetch_add(1, Relaxed);
+        store32(ctx, 36, 0);
+        out(ctx, page_size);
+        bounded(1, 0, 1)
+    }
+
+    holds!(get_retval, set_eisconn, clear_retval => [LinuxSafe, XDP]);
+};
+
+/// `progs/cgroup_getset_retval_setsockopt.c:17` to `:68`, `get_retval`,
+/// `set_eunatch`, `set_eisconn` and `legacy_eperm`, over `invocations`,
+/// `assertion_error`, `retval_value` (`__u32`) and `page_size` (`__s32`):
+/// `get_retval` stores `bpf_get_retval()` into `retval_value`; `set_eunatch`
+/// and `set_eisconn` set `assertion_error` where `bpf_set_retval(-EUNATCH)`
+/// (-49) or `bpf_set_retval(-EISCONN)` (-106) answers nonzero; each adds 1
+/// to `invocations`, stores 0 into `optlen` where `optlen` passes
+/// `page_size` (signed), and returns 1 (`get_retval`) or 0.
+/// `prog_tests/cgroup_getset_retval.c` states `ASSERT_OK_PTR(obj,
+/// "skel-load")` on `cgroup_getset_retval_setsockopt__open_and_load()`: the
+/// kernel loads the four programs.
+const _: () = {
+    #[inline(always)]
+    fn out(ctx: *mut u8, page_size: &i32) {
+        if low32(load32(ctx, 32)).cast_signed() > *page_size {
+            store32(ctx, 32, 0);
+        }
+    }
+
+    #[inline(never)]
+    fn get_retval(
+        context: &mut [u8; 40],
+        invocations: &AtomicU32,
+        retval_value: &mut u32,
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        *retval_value = bpf_get_retval().cast_unsigned();
+        invocations.fetch_add(1, Relaxed);
+        out(ctx, page_size);
+        bounded(1, 0, 1)
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro set_retval($($name:ident: $retval:literal;)+) {
+        $(
+            #[inline(never)]
+            fn $name(
+                context: &mut [u8; 40],
+                invocations: &AtomicU32,
+                assertion_error: &mut u32,
+                page_size: &i32,
+            ) -> u64 {
+                let ctx = context.as_mut_ptr();
+                invocations.fetch_add(1, Relaxed);
+                if bpf_set_retval($retval) != 0 {
+                    *assertion_error = 1;
+                }
+                out(ctx, page_size);
+                bounded(0, 0, 1)
+            }
+        )+
+    }
+
+    set_retval! {
+        set_eunatch: -49;
+        set_eisconn: -106;
+    }
+
+    #[inline(never)]
+    fn legacy_eperm(
+        context: &mut [u8; 40],
+        invocations: &AtomicU32,
+        page_size: &i32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        invocations.fetch_add(1, Relaxed);
+        out(ctx, page_size);
+        bounded(0, 0, 1)
+    }
+
+    holds!(
+        get_retval,
+        set_eunatch,
+        set_eisconn,
+        legacy_eperm,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/cgroup_getset_retval_hooks.c:9`, the 23 programs
+/// `BPF_RETVAL_HOOK` spells from `cgroup_getset_retval_hooks.h`, each in its
+/// section (`?cgroup_skb/ingress` to `?cgroup/sock_release`) calling
+/// `bpf_set_retval(bpf_get_retval())` and returning 1.
+/// `prog_tests/cgroup_getset_retval.c` (`test_exposed_hooks`) loads each
+/// program alone through `bpf_program__set_autoload` and states
+/// `ASSERT_EQ(err, exposed_hooks[i].expected_err, "expected_err")` on
+/// `cgroup_getset_retval_hooks__load(skel)`: 0 for `sock_create`, `dev`,
+/// `bind4`, `bind6`, `connect4`, `connect6`, `post_bind4`, `post_bind6`,
+/// `sendmsg4`, `sendmsg6`, `sysctl`, `getsockopt`, `setsockopt` and
+/// `sock_release`, whose hooks admit both helpers, and `-EINVAL` for
+/// `ingress`, `egress`, `sock_ops`, `recvmsg4`, `recvmsg6`, `getpeername4`,
+/// `getpeername6`, `getsockname4` and `getsockname6`, whose program types or
+/// attach types leave `bpf_get_retval` out (`unknown func
+/// bpf_get_retval#186`), the call reading as [`ended`]. Each row spells
+/// one program: its name, its exit range and its verdict.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro hooks($($name:ident: $min:literal..=$max:literal, $verdict:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                bpf_set_retval(bpf_get_retval());
+                bounded(1, $min, $max)
+            }
+
+            $verdict!($name => [LinuxSafe, XDP]);
+        )+
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro unknown($($name:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+
+            breaks!($name => [LinuxSafe, XDP]);
+        )+
+    }
+
+    hooks! {
+        sock_create: 0..=1, holds;
+        dev: 0..=1, holds;
+        bind4: 0..=3, holds;
+        bind6: 0..=3, holds;
+        connect4: 0..=1, holds;
+        connect6: 0..=1, holds;
+        post_bind4: 0..=1, holds;
+        post_bind6: 0..=1, holds;
+        sendmsg4: 0..=1, holds;
+        sendmsg6: 0..=1, holds;
+        sysctl: 0..=1, holds;
+        getsockopt: 0..=1, holds;
+        setsockopt: 0..=1, holds;
+        sock_release: 0..=1, holds;
+    }
+
+    unknown! {
+        ingress;
+        egress;
+        sock_ops;
+        recvmsg4;
+        recvmsg6;
+        getpeername4;
+        getpeername6;
+        getsockname4;
+        getsockname6;
+    }
+};
+
+/// `progs/tcp_rtt.c:24`, `_sockops`, over the `BPF_MAP_TYPE_SK_STORAGE` map
+/// `socket_storage_map` of the 28-byte `struct tcp_rtt_storage` (`invoked`
+/// 0, `dsack_dups` 4, `delivered` 8, `delivered_ce` 12, `icsk_retransmits`
+/// 16, `mrtt_us` 20, `srtt` 24): the `sockops` program returns 1 where
+/// `ctx->sk` (184) is null or its storage with `BPF_SK_STORAGE_GET_F_CREATE`
+/// answers null; for `op` (0) `BPF_SOCK_OPS_TCP_CONNECT_CB` (3) it calls
+/// `bpf_sock_ops_cb_flags_set(ctx, BPF_SOCK_OPS_RTT_CB_FLAG)` (8) and
+/// returns 1; it returns 1 for an `op` other than `BPF_SOCK_OPS_RTT_CB` (12)
+/// and where `bpf_tcp_sock(sk)` answers null; otherwise it adds 1 to
+/// `invoked`, copies `dsack_dups` (96), `delivered` (100), `delivered_ce`
+/// (104) and `icsk_retransmits` (108) of `struct bpf_tcp_sock` and
+/// `ctx->args[0]` (4) and `ctx->args[1]` (8) into the storage, and returns 1.
+/// `prog_tests/tcp_rtt.c` states `ASSERT_OK_PTR(skel, "skel_open_load")` on
+/// `tcp_rtt__open_and_load()`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn _sockops(
+        context: &[u8; 224],
+        sk: *const u8,
+        socket_storage_map: *const u8,
+    ) -> u64 {
+        let ctx = context.as_ptr();
+        let op = low32(load32(ctx, 0)).cast_signed();
+        'exit: {
+            if sk.is_null() {
+                break 'exit;
+            }
+            let storage =
+                bpf_sk_storage_get(socket_storage_map, sk, ptr::null_mut(), 1);
+            if storage.is_null() {
+                break 'exit;
+            }
+            if op == 3 {
+                bpf_sock_ops_cb_flags_set(ctx, 8);
+                break 'exit;
+            }
+            if op != 12 {
+                break 'exit;
+            }
+            let tcp_sk = bpf_tcp_sock(sk);
+            if tcp_sk.is_null() {
+                break 'exit;
+            }
+            store32(
+                storage,
+                0,
+                u64::from(low32(load32(storage, 0)).wrapping_add(1)),
+            );
+            store32(storage, 4, load32(tcp_sk, 96));
+            store32(storage, 8, load32(tcp_sk, 100));
+            store32(storage, 12, load32(tcp_sk, 104));
+            store32(storage, 16, load32(tcp_sk, 108));
+            store32(storage, 20, load32(ctx, 4));
+            store32(storage, 24, load32(ctx, 8));
+        }
+        bounded(1, 0, 1)
+    }
+
+    holds!(_sockops => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_tcpnotify_kern.c:28`, `bpf_testcb`, over the array map
+/// `global_map` (4 entries of the 8-byte `struct tcpnotify_globals`:
+/// `total_retrans` 0, `ncalls` 4) and the perf event array
+/// `perf_event_map`: the `sockops` program stores -1 into `skops->reply`
+/// (4) and returns 0 where `bpf_ntohl(skops->remote_port)` (64) differs
+/// from `TESTPORT` (12877); otherwise `rv` takes 1 for the `op`
+/// `BPF_SOCK_OPS_TIMEOUT_INIT` (1), `RWND_INIT` (2), `NEEDS_ECN` (6),
+/// `BASE_RTT` (7) and `RTO_CB` (8); 1 after
+/// `bpf_sock_ops_cb_flags_set(skops, BPF_SOCK_OPS_RETRANS_CB_FLAG |
+/// BPF_SOCK_OPS_RTO_CB_FLAG)` (2 | 1) for `TCP_CONNECT_CB` (3),
+/// `TCP_LISTEN_CB` (11), `ACTIVE_ESTABLISHED_CB` (4) and
+/// `PASSIVE_ESTABLISHED_CB` (5); for `RETRANS_CB` (9) 1, and where the
+/// lookup of the key 0 answers non-null it copies the value into the local
+/// `g`, stores `skops->total_retrans` (136) into `g.total_retrans`, adds 1
+/// to `g.ncalls`, writes `g` back with `BPF_ANY` and outputs the 4-byte
+/// `struct tcp_notifier msg` `{0xde, 0xad, 0xbe, 0xef}` through
+/// `bpf_perf_event_output(skops, &perf_event_map, BPF_F_CURRENT_CPU, &msg,
+/// sizeof(msg))` (`0xffffffff`); and -1 for any other `op`; it stores `rv`
+/// into `skops->reply` and returns 1. `test_tcpnotify_user.c` prints
+/// `FAILED: load_bpf_file failed` where `bpf_prog_test_load` fails: the
+/// kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_testcb(
+        context: &mut [u8; 224],
+        global_map: *const u8,
+        perf_event_map: *const u8,
+    ) -> u64 {
+        let skops = context.as_mut_ptr();
+        let op = low32(load32(skops, 0)).cast_signed();
+        if low32(load32(skops, 64)).swap_bytes() != 12877 {
+            store32(skops, 4, u64::from((-1_i32).cast_unsigned()));
+            return bounded(0, 0, 1);
+        }
+        let rv: i32 = match op {
+            1 | 2 | 6 | 7 | 8 => 1,
+            3 | 11 | 4 | 5 => {
+                bpf_sock_ops_cb_flags_set(skops, 2 | 1);
+                1
+            }
+            9 => {
+                let key: u32 = 0;
+                let msg: [u8; 4] = [0xde, 0xad, 0xbe, 0xef];
+                'retrans: {
+                    let gp = bpf_map_lookup_elem(
+                        global_map,
+                        ptr::from_ref(&key).cast(),
+                    );
+                    if gp.is_null() {
+                        break 'retrans;
+                    }
+                    let mut g = [0_u8; 8];
+                    let pointer = g.as_mut_ptr();
+                    store64(pointer, 0, load64(gp, 0));
+                    store32(pointer, 0, load32(skops, 136));
+                    store32(
+                        pointer,
+                        4,
+                        u64::from(low32(load32(pointer, 4)).wrapping_add(1)),
+                    );
+                    bpf_map_update_elem(
+                        global_map,
+                        ptr::from_ref(&key).cast(),
+                        g.as_ptr(),
+                        0,
+                    );
+                    bpf_perf_event_output(
+                        skops,
+                        perf_event_map,
+                        0xffffffff,
+                        msg.as_ptr(),
+                        4,
+                    );
+                }
+                1
+            }
+            _ => -1,
+        };
+        store32(skops, 4, u64::from(rv.cast_unsigned()));
+        bounded(1, 0, 1)
+    }
+
+    holds!(bpf_testcb => [LinuxSafe, XDP]);
+};
+
+/// `progs/netcnt_prog.c:26`, `bpf_nextcnt`, over the cgroup storage maps
+/// `netcnt` (`union net_cnt`: `packets` 0, `bytes` 8, 64767 bytes,
+/// `BPF_LOCAL_STORAGE_MAX_VALUE_SIZE`) and `percpu_netcnt` (`union
+/// percpu_net_cnt`: `packets` 0, `bytes` 8, `prev_ts` 16, `prev_packets` 24,
+/// `prev_bytes` 32, 32768 bytes): the `cgroup/skb` program takes both
+/// values through `bpf_get_local_storage(map, 0)`, adds 1 to the per-CPU
+/// `packets` and `skb->len` to its `bytes`, and where the per-CPU `packets`
+/// passes `MAX_PERCPU_PACKETS` (32) adds both counters into `cnt` with
+/// `__sync_fetch_and_add` and zeroes them; it takes `ts =
+/// bpf_ktime_get_ns()` and `dt = (ts - prev_ts) * MAX_BPS / NS_PER_SEC`
+/// (`3 * 1024 * 1024`, 1000000000), sets `ret` to whether `cnt->bytes +
+/// bytes - prev_bytes` lies below `dt`, refreshes `prev_ts`,
+/// `prev_packets` and `prev_bytes` where `dt` passes `REFRESH_TIME_NS`
+/// (100000000), and returns `!!ret`. `prog_tests/netcnt.c` states
+/// `ASSERT_OK_PTR(skel, "netcnt_prog__open_and_load")`: the kernel loads the
+/// program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_nextcnt(
+        context: &[u8; 192],
+        netcnt: *const u8,
+        percpu_netcnt: *const u8,
+        ts: u64,
+    ) -> u64 {
+        let skb = context.as_ptr();
+        let cnt = bpf_get_local_storage(netcnt, 0);
+        let percpu_cnt = bpf_get_local_storage(percpu_netcnt, 0);
+        store64(percpu_cnt, 0, load64(percpu_cnt, 0).wrapping_add(1));
+        store64(
+            percpu_cnt,
+            8,
+            load64(percpu_cnt, 8).wrapping_add(load32(skb, 0)),
+        );
+        if load64(percpu_cnt, 0) > 32 {
+            // SAFETY: the atomic adds to the 8 bytes of `packets` and
+            // `bytes` of the cgroup storage value.
+            unsafe { AtomicU64::from_ptr(cnt.cast()) }
+                .fetch_add(load64(percpu_cnt, 0), Relaxed);
+            store64(percpu_cnt, 0, 0);
+            // SAFETY: as above, at `bytes`.
+            unsafe { AtomicU64::from_ptr(cnt.wrapping_add(8).cast()) }
+                .fetch_add(load64(percpu_cnt, 8), Relaxed);
+            store64(percpu_cnt, 8, 0);
+        }
+        let mut dt = ts.wrapping_sub(load64(percpu_cnt, 16));
+        dt = dt.wrapping_mul(3 * 1024 * 1024);
+        dt = div64(dt, 1000000000);
+        let ret = load64(cnt, 8)
+            .wrapping_add(load64(percpu_cnt, 8))
+            .wrapping_sub(load64(percpu_cnt, 32))
+            < dt;
+        if dt > 100000000 {
+            store64(percpu_cnt, 16, ts);
+            store64(percpu_cnt, 24, load64(cnt, 0));
+            store64(percpu_cnt, 32, load64(cnt, 8));
+        }
+        bounded(u64::from(ret), 0, 1)
+    }
+
+    holds!(bpf_nextcnt => [LinuxSafe, XDP]);
+};
+
+/// `progs/sock_ops_get_sk.c:28`, `:58` and `:87`,
+/// `sock_ops_get_sk_same_reg`, `sock_ops_get_field_same_reg` and
+/// `sock_ops_get_sk_diff_reg`: each `sockops` program loads `is_fullsock`
+/// (72) and then `sk` (184, 8 bytes) or `snd_cwnd` (76, 4 bytes) of `struct
+/// bpf_sock_ops`, and where `is_fullsock` reads 0 stores 1 into the `.bss`
+/// global `null_seen` (`field_null_seen`, `diff_reg_null_seen`) where the
+/// second load answers 0 and into `bug_detected` (`field_bug_detected`,
+/// `diff_reg_bug_detected`) otherwise; each returns 1.
+/// `prog_tests/sock_ops_get_sk.c` states `ASSERT_OK_PTR(skel,
+/// "skel_open_load")` on `sock_ops_get_sk__open_and_load()`: the kernel
+/// loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn sock_ops_get_sk_same_reg(
+        context: &[u8; 224],
+        sk: *const u8,
+        bug_detected: &mut i32,
+        null_seen: &mut i32,
+    ) -> u64 {
+        let r7 = load32(context.as_ptr(), 72);
+        if r7 == 0 {
+            if sk.is_null() {
+                *null_seen = 1;
+            } else {
+                *bug_detected = 1;
+            }
+        }
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sock_ops_get_field_same_reg(
+        context: &[u8; 224],
+        field_bug_detected: &mut i32,
+        field_null_seen: &mut i32,
+    ) -> u64 {
+        let r7 = load32(context.as_ptr(), 72);
+        let r1 = load32(context.as_ptr(), 76);
+        if r7 == 0 {
+            if r1 == 0 {
+                *field_null_seen = 1;
+            } else {
+                *field_bug_detected = 1;
+            }
+        }
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn sock_ops_get_sk_diff_reg(
+        context: &[u8; 224],
+        sk: *const u8,
+        diff_reg_bug_detected: &mut i32,
+        diff_reg_null_seen: &mut i32,
+    ) -> u64 {
+        let r6 = load32(context.as_ptr(), 72);
+        if r6 == 0 {
+            if sk.is_null() {
+                *diff_reg_null_seen = 1;
+            } else {
+                *diff_reg_bug_detected = 1;
+            }
+        }
+        bounded(1, 0, 1)
+    }
+
+    holds!(
+        sock_ops_get_sk_same_reg,
+        sock_ops_get_field_same_reg,
+        sock_ops_get_sk_diff_reg,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_tcpbpf_kern.c:39`, `bpf_testcb` and the `__always_inline`
+/// `get_tp_window_clamp`, over the `.bss` global `struct tcpbpf_globals
+/// global` (`event_map` 0, `total_retrans` 4, `data_segs_in` 8,
+/// `data_segs_out` 12, `bad_cb_test_rv` 16, `good_cb_test_rv` 20,
+/// `bytes_received` 24, `bytes_acked` 32, `num_listen` 40,
+/// `num_close_events` 44, `tcp_save_syn` 48, `tcp_saved_syn` 52,
+/// `window_clamp_client` 56, `window_clamp_server` 60): the `sockops`
+/// program loads `rtt_min` (96) through one register twice, loads and
+/// stores back `sk_txhash` (164), and loads `sk` (184) with the `family`
+/// (4) of a non-null socket three times; it sets bit `op` (0) of
+/// `event_map`; for `BPF_SOCK_OPS_TCP_CONNECT_CB` (3) it sets
+/// `TCP_WINDOW_CLAMP` (`SOL_TCP` 6, 10) to the local 9216 and stores
+/// `get_tp_window_clamp(skops)` (the `window_clamp` of `struct tcp_sock`,
+/// 1740 in the x86-64 kernel BTF, of `bpf_skc_to_tcp_sock(skops->sk)`, -1
+/// for a null socket or cast) into `window_clamp_client`; for
+/// `ACTIVE_ESTABLISHED_CB` (4) it stores the answers of
+/// `bpf_sock_ops_cb_flags_set` with `0x80` and with
+/// `BPF_SOCK_OPS_STATE_CB_FLAG` (4); for `PASSIVE_ESTABLISHED_CB` (5) it
+/// stores `0x12345f` into `sk_txhash`, sets `IPV6_TCLASS` (`SOL_IPV6` 41,
+/// 67) to `0xff`, and for `family` (20) `AF_INET6` reads `TCP_SAVED_SYN`
+/// (28) into the 60-byte local `header` (`sizeof(struct ipv6hdr) +
+/// sizeof(struct tcphdr)`), storing the `syn` bit (bit 9 of the 2 bytes at
+/// 12 of the `struct tcphdr` at 40) into `tcp_saved_syn` where the read
+/// answers 0; then sets `TCP_WINDOW_CLAMP` and stores
+/// `get_tp_window_clamp` into `window_clamp_server`; for `STATE_CB` (10)
+/// with `args[1]` (8) `BPF_TCP_CLOSE` (7) it adds 1 to `num_listen` for
+/// `args[0]` (4) `BPF_TCP_LISTEN` (10) and otherwise copies
+/// `total_retrans` (136), `data_segs_in` (144), `data_segs_out` (152),
+/// `bytes_received` (168) and `bytes_acked` (176), adding 1 to
+/// `num_close_events`; for `TCP_LISTEN_CB` (11) it sets
+/// `BPF_SOCK_OPS_STATE_CB_FLAG` and stores the answer of setting
+/// `TCP_SAVE_SYN` (27) to 1 into `tcp_save_syn`; `rv` holds -1 for any
+/// other `op`; it stores `rv` into `reply` (4) and returns 1.
+/// `prog_tests/tcpbpf_user.c` states `ASSERT_OK_PTR(skel, "open and load
+/// skel")` on `test_tcpbpf_kern__open_and_load()`: the kernel loads the
+/// program.
+const _: () = {
+    #[inline(always)]
+    fn get_tp_window_clamp(sk: *const u8) -> i32 {
+        if sk.is_null() {
+            return -1;
+        }
+        let tp = bpf_skc_to_tcp_sock(sk);
+        if tp.is_null() {
+            return -1;
+        }
+        let mut window_clamp = 0_u32;
+        bpf_probe_read_kernel(
+            (&raw mut window_clamp).cast(),
+            4,
+            tp.wrapping_add(1740),
+        );
+        window_clamp.cast_signed()
+    }
+
+    #[inline(always)]
+    fn int(value: i64) -> i32 {
+        low32(value.cast_unsigned()).cast_signed()
+    }
+
+    #[inline(never)]
+    fn bpf_testcb(
+        context: &mut [u8; 224],
+        sk: *const u8,
+        global: &mut [u8; 64],
+    ) -> u64 {
+        let skops = context.as_mut_ptr();
+        let g = global.as_mut_ptr();
+        let window_clamp = 9216_i32;
+        let save_syn = 1_i32;
+        let _reuse = load32(skops, 96);
+        let _op = load32(skops, 96);
+        let r8 = load32(skops, 164);
+        store32(skops, 164, r8);
+        for _ in 0..3 {
+            if !sk.is_null() {
+                let _family = load32(sk, 4);
+            }
+        }
+        let op = low32(load32(skops, 0)).cast_signed();
+        store32(
+            g,
+            0,
+            load32(g, 0) | u64::from(1_u32.wrapping_shl(op.cast_unsigned())),
+        );
+        let rv: i32 = match op {
+            3 => {
+                let rv = int(bpf_setsockopt(
+                    skops,
+                    6,
+                    10,
+                    (&raw const window_clamp).cast(),
+                    4,
+                ));
+                store32(
+                    g,
+                    56,
+                    u64::from(get_tp_window_clamp(sk).cast_unsigned()),
+                );
+                rv
+            }
+            4 => {
+                store32(
+                    g,
+                    16,
+                    bpf_sock_ops_cb_flags_set(skops, 0x80).cast_unsigned(),
+                );
+                store32(
+                    g,
+                    20,
+                    bpf_sock_ops_cb_flags_set(skops, 4).cast_unsigned(),
+                );
+                -1
+            }
+            5 => {
+                store32(skops, 164, 0x12345f);
+                let v: i32 = 0xff;
+                let _rv = int(bpf_setsockopt(
+                    skops,
+                    41,
+                    67,
+                    (&raw const v).cast(),
+                    4,
+                ));
+                if load32(skops, 20) == 10 {
+                    let mut header = [0_u8; 60];
+                    let v = int(bpf_getsockopt(
+                        skops,
+                        6,
+                        28,
+                        header.as_mut_ptr(),
+                        60,
+                    ));
+                    if v == 0 {
+                        let thdr = header.as_ptr().wrapping_add(40);
+                        let v =
+                            i32::from(low16(load16(thdr, 12) >> 9) & 1 != 0);
+                        store32(g, 52, u64::from(v.cast_unsigned()));
+                    }
+                }
+                let rv = int(bpf_setsockopt(
+                    skops,
+                    6,
+                    10,
+                    (&raw const window_clamp).cast(),
+                    4,
+                ));
+                store32(
+                    g,
+                    60,
+                    u64::from(get_tp_window_clamp(sk).cast_unsigned()),
+                );
+                rv
+            }
+            8 | 9 => -1,
+            10 => {
+                if load32(skops, 8) == 7 {
+                    if load32(skops, 4) == 10 {
+                        store32(
+                            g,
+                            40,
+                            u64::from(low32(load32(g, 40)).wrapping_add(1)),
+                        );
+                    } else {
+                        store32(g, 4, load32(skops, 136));
+                        store32(g, 8, load32(skops, 144));
+                        store32(g, 12, load32(skops, 152));
+                        store64(g, 24, load64(skops, 168));
+                        store64(g, 32, load64(skops, 176));
+                    }
+                    store32(
+                        g,
+                        44,
+                        u64::from(low32(load32(g, 44)).wrapping_add(1)),
+                    );
+                }
+                -1
+            }
+            11 => {
+                bpf_sock_ops_cb_flags_set(skops, 4);
+                let v = int(bpf_setsockopt(
+                    skops,
+                    6,
+                    27,
+                    (&raw const save_syn).cast(),
+                    4,
+                ));
+                store32(g, 48, u64::from(v.cast_unsigned()));
+                -1
+            }
+            _ => -1,
+        };
+        store32(skops, 4, u64::from(rv.cast_unsigned()));
+        bounded(1, 0, 1)
+    }
+
+    holds!(bpf_testcb => [LinuxSafe, XDP]);
+};
+
+/// `progs/setget_sockopt.c:360`, `:375` and `:411`, `socket_post_create`,
+/// `_getsockopt` and `skops_sockopt`, over the `.rodata` `veth` (16 bytes,
+/// `"binddevtest1"`) and `veth_ifindex` the loader writes, the `.bss`
+/// counters `nr_listen`, `nr_passive`, `nr_active`, `nr_connect`,
+/// `nr_binddev`, `nr_socket_post_create`, `nr_fin_wait1` and
+/// `v4mapped_v6_ip_tos_enable`, `_ret`, `_cnt`, `_val`, and the static
+/// `.rodata` tables `sol_socket_tests` (11 rows), `sol_tcp_tests` (15),
+/// `sol_ip_tests` (3) and `sol_ipv6_tests` (4) of the 24-byte `struct
+/// sockopt_test` (`opt`, `new`, `restore`, `expected`, `tcp_expected`,
+/// `flip:1`), each closed by a row of `opt` 0. `bpf_test_sockopt(ctx, sk)`
+/// keeps `ctx` and `sk` in the 16-byte `struct loop_ctx lc`, reads
+/// `sk_family` (16) and `sk_protocol` (548) of `struct sock` (the x86-64
+/// kernel BTF; `sk_type` 550, `skc_state` 18), and runs `bpf_loop` over
+/// each table its family and protocol select (`ARRAY_SIZE` iterations,
+/// answering -1 where `bpf_loop` answers another count): each callback
+/// answers 1 for an index at or past the table or a row of `opt` 0, runs
+/// the `TCP_CONGESTION` (13) exchange of `not_exist_cc`, `cubic_cc` and
+/// `reno_cc` for that row of `sol_tcp_tests`, and otherwise answers
+/// `bpf_test_sockopt_flip` (read, set the negation, read back, restore; a
+/// `SO_TXREHASH` (74) row of a socket other than TCP answers 0, and an
+/// `old` other than 0 and 1 of it reads as 1) or `bpf_test_sockopt_int`
+/// (read, set `new`, read back against `tcp_expected` for a stream socket
+/// with one and `expected` otherwise, restore `restore` or `old`), each 1
+/// at the first failing step. `binddev_test` sets and reads
+/// `SO_BINDTODEVICE` (25) and `SO_BINDTOIFINDEX` (62) against `veth`,
+/// `""` and `veth_ifindex`; `test_tcp_maxseg` sets `TCP_MAXSEG` (2) to 1314
+/// outside `TCP_ESTABLISHED` (1) and otherwise answers -1 where the read
+/// fails or passes 1314; `test_tcp_saved_syn` sets `TCP_SAVE_SYN` (27) for
+/// `TCP_LISTEN` (10) and otherwise reads `TCP_SAVED_SYN` (28) into 20
+/// bytes. `socket_post_create` (`lsm_cgroup`) returns 1 for a null
+/// `sock->sk` (24 of `struct socket`) and adds `!bpf_test_sockopt(sk, sk)`
+/// and `!binddev_test(sk)` to its counters; `_getsockopt` returns 1 unless
+/// `ctx->sk` is non-null and the option is
+/// `SOL_TCP`/`TCP_BPF_SOCK_OPS_CB_FLAGS` (1008), and where `optval +
+/// sizeof(int)` fits stores the `bpf_sock_ops_cb_flags` (2296) of
+/// `bpf_core_cast(sk, struct tcp_sock)` into `*optval` and 0 into `retval`;
+/// `skops_sockopt` returns 1 for a null `skops->sk` or `bpf_skc_to_tcp_sock`,
+/// runs `test_v4mapped_v6_ip_tos` (which for `BPF_SOCK_OPS_TCP_CONNECT_CB` on
+/// `AF_INET6` adds 1 to the count and stores the answer of setting `IP_TOS` to
+/// `val`) where enabled, and otherwise adds to `nr_listen`, `nr_connect`,
+/// `nr_active`, `nr_passive` (setting `TCP_BPF_SOCK_OPS_CB_FLAGS` to
+/// `bpf_sock_ops_cb_flags | BPF_SOCK_OPS_STATE_CB_FLAG`) and, for
+/// `args[1]` `BPF_TCP_CLOSE_WAIT` (8) of `BPF_SOCK_OPS_STATE_CB`,
+/// `nr_fin_wait1` the negated results of its tests; each returns 1.
+/// `prog_tests/setget_sockopt.c` states `ASSERT_OK(setget_sockopt__load(skel),
+/// "load skel")`: the kernel loads the three programs.
+const _: () = {
+    #[repr(C)]
+    struct SockoptTest {
+        opt: i32,
+        new: i32,
+        restore: i32,
+        expected: i32,
+        tcp_expected: i32,
+        flip: u32,
+    }
+
+    const fn t(
+        opt: i32,
+        new: i32,
+        restore: i32,
+        expected: i32,
+        tcp_expected: i32,
+        flip: u32,
+    ) -> SockoptTest {
+        SockoptTest {
+            opt,
+            new,
+            restore,
+            expected,
+            tcp_expected,
+            flip,
+        }
+    }
+
+    static NOT_EXIST_CC: [u8; 10] = *b"not_exist\0";
+    static CUBIC_CC: [u8; 6] = *b"cubic\0";
+    static RENO_CC: [u8; 5] = *b"reno\0";
+
+    static SOL_SOCKET_TESTS: [SockoptTest; 11] = [
+        t(2, 0, 0, 0, 0, 1),
+        t(7, 8123, 0, 8123 * 2, 0, 0),
+        t(8, 8123, 0, 8123 * 2, 0, 0),
+        t(9, 0, 0, 0, 0, 1),
+        t(12, 0xeb9f, 0, 0xeb9f, 0, 0),
+        t(15, 0, 0, 0, 0, 1),
+        t(18, 8123, 0, 8123, 0, 0),
+        t(36, 0xeb9f, 0, 0xeb9f, 0, 0),
+        t(47, 0xeb9f, 0, 0xeb9f, 0, 0),
+        t(74, 0, 0, 0, 0, 1),
+        t(0, 0, 0, 0, 0, 0),
+    ];
+
+    static SOL_TCP_TESTS: [SockoptTest; 15] = [
+        t(1, 0, 0, 0, 0, 1),
+        t(4, 123, 321, 123, 0, 0),
+        t(5, 123, 321, 123, 0, 0),
+        t(6, 123, 124, 123, 0, 0),
+        t(7, 123, 124, 123, 0, 0),
+        t(10, 8123, 8124, 8123, 0, 0),
+        t(13, 0, 0, 0, 0, 0),
+        t(16, 0, 0, 0, 0, 1),
+        t(18, 123400, 0, 123400, 0, 0),
+        t(25, 1314, 0, 1314, 0, 0),
+        t(1008, 0x7F, 0, 0x7F, 0, 0),
+        t(1003, 30000, 0, 30000, 0, 0),
+        t(1004, 30000, 0, 30000, 0, 0),
+        t(44, 2000, 0, 2000, 0, 0),
+        t(0, 0, 0, 0, 0, 0),
+    ];
+
+    static SOL_IP_TESTS: [SockoptTest; 3] = [
+        t(1, 0xe1, 0, 0xe1, 0xe0, 0),
+        t(19, 0, 0, 0, 0, 1),
+        t(0, 0, 0, 0, 0, 0),
+    ];
+
+    static SOL_IPV6_TESTS: [SockoptTest; 4] = [
+        t(67, 0xe1, 0, 0xe1, 0xe0, 0),
+        t(70, 0, 0, 0, 0, 1),
+        t(75, 0, 0, 0, 0, 1),
+        t(0, 0, 0, 0, 0, 0),
+    ];
+
+    #[inline(always)]
+    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+        let mut word = 0_u64;
+        bpf_probe_read_kernel(
+            ptr::from_mut(&mut word).cast(),
+            size,
+            pointer.wrapping_add(off),
+        );
+        word
+    }
+
+    #[inline(always)]
+    fn int(value: i64) -> i32 {
+        low32(value.cast_unsigned()).cast_signed()
+    }
+
+    #[inline(always)]
+    fn sk_is_tcp(sk: *const u8) -> bool {
+        let family = probe(sk, 16, 2);
+        (family == 2 || family == 10)
+            && probe(sk, 550, 2) == 1
+            && probe(sk, 548, 2) == 6
+    }
+
+    #[inline(always)]
+    fn bpf_test_sockopt_flip(
+        ctx: *const u8,
+        sk: *const u8,
+        t: &SockoptTest,
+        level: i32,
+    ) -> i32 {
+        let mut old = 0_i32;
+        let mut tmp = 0_i32;
+        let opt = t.opt;
+        if opt == 74 && !sk_is_tcp(sk) {
+            return 0;
+        }
+        if bpf_getsockopt(ctx, level, opt, (&raw mut old).cast(), 4) != 0 {
+            return 1;
+        }
+        if level == 1 && opt == 74 && old != 0 && old != 1 {
+            old = 1;
+        }
+        let new = i32::from(old == 0);
+        if bpf_setsockopt(ctx, level, opt, (&raw const new).cast(), 4) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, level, opt, (&raw mut tmp).cast(), 4) != 0
+            || tmp != new
+        {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, level, opt, (&raw const old).cast(), 4) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn bpf_test_sockopt_int(
+        ctx: *const u8,
+        sk: *const u8,
+        t: &SockoptTest,
+        level: i32,
+    ) -> i32 {
+        let mut old = 0_i32;
+        let mut tmp = 0_i32;
+        let opt = t.opt;
+        let new = t.new;
+        let expected = if probe(sk, 550, 2) == 1 && t.tcp_expected != 0 {
+            t.tcp_expected
+        } else {
+            t.expected
+        };
+        if bpf_getsockopt(ctx, level, opt, (&raw mut old).cast(), 4) != 0
+            || old == new
+        {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, level, opt, (&raw const new).cast(), 4) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, level, opt, (&raw mut tmp).cast(), 4) != 0
+            || tmp != expected
+        {
+            return 1;
+        }
+        if t.restore != 0 {
+            old = t.restore;
+        }
+        if bpf_setsockopt(ctx, level, opt, (&raw const old).cast(), 4) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn loop_ctx(lc: *const u8) -> (*const u8, *const u8) {
+        (
+            ptr::with_exposed_provenance(offset(load64(lc, 0))),
+            ptr::with_exposed_provenance(offset(load64(lc, 8))),
+        )
+    }
+
+    #[inline(always)]
+    fn step(i: u64, lc: *const u8, tests: &[SockoptTest], level: i32) -> u64 {
+        let i = offset(u64::from(low32(i)));
+        if i >= tests.len() {
+            return 1;
+        }
+        let t = &tests[i];
+        if t.opt == 0 {
+            return 1;
+        }
+        let (ctx, sk) = loop_ctx(lc);
+        let r = if t.flip != 0 {
+            bpf_test_sockopt_flip(ctx, sk, t, level)
+        } else {
+            bpf_test_sockopt_int(ctx, sk, t, level)
+        };
+        u64::from(r.cast_unsigned())
+    }
+
+    #[inline(never)]
+    extern "C" fn bpf_test_socket_sockopt(i: u64, lc: *mut u8) -> i64 {
+        bounded(step(i, lc, &SOL_SOCKET_TESTS, 1), 0, 1).cast_signed()
+    }
+
+    #[inline(never)]
+    extern "C" fn bpf_test_ip_sockopt(i: u64, lc: *mut u8) -> i64 {
+        bounded(step(i, lc, &SOL_IP_TESTS, 0), 0, 1).cast_signed()
+    }
+
+    #[inline(never)]
+    extern "C" fn bpf_test_ipv6_sockopt(i: u64, lc: *mut u8) -> i64 {
+        bounded(step(i, lc, &SOL_IPV6_TESTS, 41), 0, 1).cast_signed()
+    }
+
+    #[inline(always)]
+    fn congestion(ctx: *const u8) -> u64 {
+        let mut old_cc = [0_u8; 16];
+        let mut tmp_cc = [0_u8; 16];
+        if bpf_setsockopt(ctx, 6, 13, NOT_EXIST_CC.as_ptr(), 10) == 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, 6, 13, old_cc.as_mut_ptr(), 16) != 0 {
+            return 1;
+        }
+        let (new_cc, new_cc_len): (*const u8, i32) =
+            if bpf_strncmp(old_cc.as_ptr(), 16, CUBIC_CC.as_ptr()) == 0 {
+                (RENO_CC.as_ptr(), 5)
+            } else {
+                (CUBIC_CC.as_ptr(), 6)
+            };
+        if bpf_setsockopt(ctx, 6, 13, new_cc, new_cc_len) != 0 {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, 6, 13, tmp_cc.as_mut_ptr(), 16) != 0 {
+            return 1;
+        }
+        if bpf_strncmp(tmp_cc.as_ptr(), 16, new_cc) != 0 {
+            return 1;
+        }
+        if bpf_setsockopt(ctx, 6, 13, old_cc.as_ptr(), 16) != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn bpf_test_tcp_sockopt(i: u64, lc: *mut u8) -> i64 {
+        let index = offset(u64::from(low32(i)));
+        let r0 =
+            if index < SOL_TCP_TESTS.len() && SOL_TCP_TESTS[index].opt == 13 {
+                congestion(loop_ctx(lc).0)
+            } else {
+                step(i, lc, &SOL_TCP_TESTS, 6)
+            };
+        bounded(r0, 0, 1).cast_signed()
+    }
+
+    #[inline(always)]
+    fn bpf_test_sockopt(ctx: *const u8, sk: *const u8) -> i32 {
+        let mut lc = [address(ctx), address(sk)];
+        let family = probe(sk, 16, 2);
+        let proto = probe(sk, 548, 2);
+        let lc = lc.as_mut_ptr().cast::<u8>();
+        if bpf_loop(11, bpf_test_socket_sockopt, lc, 0) != 11 {
+            return -1;
+        }
+        if proto == 6 && bpf_loop(15, bpf_test_tcp_sockopt, lc, 0) != 15 {
+            return -1;
+        }
+        if family == 2 {
+            if bpf_loop(3, bpf_test_ip_sockopt, lc, 0) != 3 {
+                return -1;
+            }
+        } else if bpf_loop(4, bpf_test_ipv6_sockopt, lc, 0) != 4 {
+            return -1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn binddev_test(
+        ctx: *const u8,
+        veth: &[u8; 16],
+        veth_ifindex: &i32,
+    ) -> i32 {
+        let empty_ifname = [0_u8; 1];
+        let mut ifindex = 0_i32;
+        let zero = 0_i32;
+        let ifindex_ptr = (&raw mut ifindex).cast::<u8>();
+        if bpf_setsockopt(ctx, 1, 25, veth.as_ptr(), 16) != 0 {
+            return -1;
+        }
+        if bpf_getsockopt(ctx, 1, 62, ifindex_ptr, 4) != 0
+            || ifindex != *veth_ifindex
+        {
+            return -1;
+        }
+        if bpf_setsockopt(ctx, 1, 25, empty_ifname.as_ptr(), 1) != 0 {
+            return -1;
+        }
+        if bpf_getsockopt(ctx, 1, 62, ifindex_ptr, 4) != 0 || ifindex != 0 {
+            return -1;
+        }
+        if bpf_setsockopt(ctx, 1, 62, ptr::from_ref(veth_ifindex).cast(), 4)
+            != 0
+        {
+            return -1;
+        }
+        if bpf_getsockopt(ctx, 1, 62, ifindex_ptr, 4) != 0
+            || ifindex != *veth_ifindex
+        {
+            return -1;
+        }
+        if bpf_setsockopt(ctx, 1, 62, (&raw const zero).cast(), 4) != 0 {
+            return -1;
+        }
+        if bpf_getsockopt(ctx, 1, 62, ifindex_ptr, 4) != 0 || ifindex != 0 {
+            return -1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn test_tcp_maxseg(ctx: *const u8, sk: *const u8) -> i32 {
+        let val = 1314_i32;
+        let mut tmp = 0_i32;
+        if probe(sk, 18, 1) != 1 {
+            return int(bpf_setsockopt(ctx, 6, 2, (&raw const val).cast(), 4));
+        }
+        if bpf_getsockopt(ctx, 6, 2, (&raw mut tmp).cast(), 4) != 0 || tmp > val
+        {
+            return -1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn test_tcp_saved_syn(ctx: *const u8, sk: *const u8) -> i32 {
+        let mut saved_syn = [0_u8; 20];
+        let one = 1_i32;
+        if probe(sk, 18, 1) == 10 {
+            return int(bpf_setsockopt(ctx, 6, 27, (&raw const one).cast(), 4));
+        }
+        int(bpf_getsockopt(ctx, 6, 28, saved_syn.as_mut_ptr(), 20))
+    }
+
+    #[inline(never)]
+    fn socket_post_create(
+        context: &[u8; 40],
+        nr_socket_post_create: &mut i32,
+        nr_binddev: &mut i32,
+        veth: &[u8; 16],
+        veth_ifindex: &i32,
+    ) -> u64 {
+        let sock = ptr::with_exposed_provenance::<u8>(offset(load64(
+            context.as_ptr(),
+            0,
+        )));
+        let sk = ptr::with_exposed_provenance::<u8>(offset(probe(sock, 24, 8)));
+        if sk.is_null() {
+            return bounded(1, 0, 1);
+        }
+        *nr_socket_post_create = nr_socket_post_create
+            .wrapping_add(i32::from(bpf_test_sockopt(sk, sk) == 0));
+        *nr_binddev = nr_binddev
+            .wrapping_add(i32::from(binddev_test(sk, veth, veth_ifindex) == 0));
+        bounded(1, 0, 1)
+    }
+
+    #[inline(never)]
+    fn _getsockopt(
+        context: &mut [u8; 40],
+        optval: &mut [u8],
+        sk: *const u8,
+        tcp_sock_id: u32,
+    ) -> u64 {
+        let ctx = context.as_mut_ptr();
+        let range = optval.as_mut_ptr_range();
+        if sk.is_null()
+            || low32(load32(ctx, 24)) != 6
+            || low32(load32(ctx, 28)) != 1008
+        {
+            return bounded(1, 0, 1);
+        }
+        let tp = bpf_rdonly_cast(sk, tcp_sock_id);
+        if range.start.wrapping_add(4) <= range.end {
+            store32(range.start, 0, probe(tp, 2296, 1));
+            store32(ctx, 36, 0);
+        }
+        bounded(1, 0, 1)
+    }
+
+    #[inline(always)]
+    fn test_v4mapped_v6_ip_tos(
+        skops: *const u8,
+        v4mapped_v6_ip_tos: &mut [i32; 4],
+    ) {
+        let [enable, ret, cnt, val] = v4mapped_v6_ip_tos;
+        let tos = *val;
+        if *enable == 0 || load32(skops, 0) != 3 {
+            return;
+        }
+        if load32(skops, 20) != 10 {
+            return;
+        }
+        *cnt = cnt.wrapping_add(1);
+        *ret = int(bpf_setsockopt(skops, 0, 1, (&raw const tos).cast(), 4));
+    }
+
+    #[inline(never)]
+    fn skops_sockopt(
+        context: &mut [u8; 224],
+        bpf_sk: *const u8,
+        counters: [&mut i32; 5],
+        v4mapped_v6_ip_tos: &mut [i32; 4],
+    ) -> u64 {
+        let [nr_listen, nr_passive, nr_active, nr_connect, nr_fin_wait1] =
+            counters;
+        let skops = context.as_mut_ptr();
+        if bpf_sk.is_null() {
+            return bounded(1, 0, 1);
+        }
+        let sk = bpf_skc_to_tcp_sock(bpf_sk);
+        if sk.is_null() {
+            return bounded(1, 0, 1);
+        }
+        if v4mapped_v6_ip_tos[0] != 0 {
+            test_v4mapped_v6_ip_tos(skops, v4mapped_v6_ip_tos);
+            return bounded(1, 0, 1);
+        }
+        match load32(skops, 0) {
+            11 => {
+                let failed = bpf_test_sockopt(skops, sk) != 0
+                    || test_tcp_maxseg(skops, sk) != 0
+                    || test_tcp_saved_syn(skops, sk) != 0;
+                *nr_listen = nr_listen.wrapping_add(i32::from(!failed));
+            }
+            3 => {
+                let failed = bpf_test_sockopt(skops, sk) != 0
+                    || test_tcp_maxseg(skops, sk) != 0;
+                *nr_connect = nr_connect.wrapping_add(i32::from(!failed));
+            }
+            4 => {
+                let failed = bpf_test_sockopt(skops, sk) != 0
+                    || test_tcp_maxseg(skops, sk) != 0;
+                *nr_active = nr_active.wrapping_add(i32::from(!failed));
+            }
+            5 => {
+                let failed = bpf_test_sockopt(skops, sk) != 0
+                    || test_tcp_maxseg(skops, sk) != 0
+                    || test_tcp_saved_syn(skops, sk) != 0;
+                *nr_passive = nr_passive.wrapping_add(i32::from(!failed));
+                let flags = low32(load32(skops, 84) | 4).cast_signed();
+                bpf_setsockopt(skops, 6, 1008, (&raw const flags).cast(), 4);
+            }
+            10 => {
+                if load32(skops, 8) == 8 {
+                    let failed = bpf_test_sockopt(skops, sk) != 0;
+                    *nr_fin_wait1 =
+                        nr_fin_wait1.wrapping_add(i32::from(!failed));
+                }
+            }
+            _ => {}
+        }
+        bounded(1, 0, 1)
+    }
+
+    holds!(
+        socket_post_create,
+        _getsockopt,
+        skops_sockopt,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/kprobe_write_ctx.c:8` to `:41` on x86-64, programs whose context
+/// is `struct pt_regs` (168 bytes: `di` at 112, `ax` at 80):
+/// `kprobe_write_ctx` (`kprobe`) and `kprobe_multi_write_ctx`
+/// (`kprobe.multi`) write 0 into `ctx->ax`; `kprobe_dummy` (`?kprobe`) and
+/// `fentry` (`?fentry/bpf_fentry_test1`) return 0; `freplace_kprobe`
+/// (`?freplace`, attached to `kprobe_write_ctx`) writes 0 into `regs->di`.
+/// `prog_tests/attach_probe.c` states `ASSERT_OK_PTR(skel,
+/// "kprobe_write_ctx__open_and_load")`, `ASSERT_OK(err,
+/// "kprobe_write_ctx__load kprobe")` and `ASSERT_OK(err,
+/// "kprobe_write_ctx__load ext")`: the kernel loads the five programs, the
+/// write into the context standing for the attach it ends later.
+const _: () = {
+    #[inline(never)]
+    fn kprobe_write_ctx(ctx: &mut [u8; 168]) -> u64 {
+        store64(ctx.as_mut_ptr(), 80, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn kprobe_multi_write_ctx(ctx: &mut [u8; 168]) -> u64 {
+        store64(ctx.as_mut_ptr(), 80, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn kprobe_dummy(_regs: *const u8) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn freplace_kprobe(regs: &mut [u8; 168]) -> u64 {
+        store64(regs.as_mut_ptr(), 112, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn fentry(_ctx: *const u8) -> u64 {
+        0
+    }
+
+    holds!(
+        kprobe_write_ctx,
+        kprobe_multi_write_ctx,
+        kprobe_dummy,
+        freplace_kprobe,
+        fentry,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_lirc_mode2_kern.c:9` to `:24`, `bpf_decoder`
+/// (`lirc_mode2`): for a sample (the 4-byte context) whose `LIRC_IS_PULSE`
+/// holds (`(val & 0xFF000000) == 0x01000000`), the duration
+/// `LIRC_VALUE(*sample)` (`val & 0x00FFFFFF`) reports a key
+/// (`bpf_rc_keydown(sample, 0x40, duration & 0xffff, 0)`) where bit
+/// `0x1000` stands set and a pointer movement (`bpf_rc_pointer_rel(sample,
+/// (duration >> 8) & 0xff, duration & 0xff)`) where bit `0x2000` stands
+/// set. `test_lirc_mode2_user.c` states `printf("Failed to load bpf
+/// program\n")` past a failing `bpf_prog_test_load(...,
+/// BPF_PROG_TYPE_LIRC_MODE2, ...)`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_decoder(sample: &[u8; 4]) -> u64 {
+        let val = low32(load32(sample.as_ptr(), 0));
+        if val & 0xFF000000 == 0x01000000 {
+            let duration = val & 0x00FFFFFF;
+            if duration & 0x1000 != 0 {
+                bpf_rc_keydown(
+                    sample.as_ptr(),
+                    0x40,
+                    u64::from(duration & 0xffff),
+                    0,
+                );
+            }
+            if duration & 0x2000 != 0 {
+                bpf_rc_pointer_rel(
+                    sample.as_ptr(),
+                    ((duration >> 8) & 0xff).cast_signed(),
+                    (duration & 0xff).cast_signed(),
+                );
+            }
+        }
+        0
+    }
+
+    holds!(bpf_decoder => [LinuxSafe, XDP]);
+};
+
+/// `progs/dev_cgroup.c:10` to `:59`, `bpf_prog1` (`cgroup/dev`) without
+/// `DEBUG`: the context `struct bpf_cgroup_dev_ctx` (12 bytes:
+/// `access_type` 0, `major` 4, `minor` 8); `type` keeps the low 16 bits of
+/// `access_type`, the program returns 0 unless `major` reads 1 and `type`
+/// reads `BPF_DEVCG_DEV_CHAR` (2), and then 1 for `minor` 3 or 9 and 0
+/// otherwise. `prog_tests/cgroup_dev.c` states `ASSERT_OK_PTR(skel, "load
+/// program")` on `dev_cgroup__open_and_load`: the kernel loads the
+/// program, each exit inside `[0, 1]`.
+const _: () = {
+    #[inline(never)]
+    fn bpf_prog1(ctx: &[u8; 12]) -> u64 {
+        let r#type = low16(load32(ctx.as_ptr(), 0)).cast_signed();
+        if load32(ctx.as_ptr(), 4) != 1 || r#type != 2 {
+            return bounded(0, 0, 1);
+        }
+        match load32(ctx.as_ptr(), 8) {
+            3 | 9 => bounded(1, 0, 1),
+            _ => bounded(0, 0, 1),
+        }
+    }
+
+    holds!(bpf_prog1 => [LinuxSafe, XDP]);
+};
+
+/// `progs/cgroup_ancestor.c:12` to `:40`, `log_cgroup_id` (`tc`): it
+/// returns `TC_ACT_OK` (0) for a null `skb->sk`, casts the socket with
+/// `bpf_core_cast(sk, struct sock)` (the kernel BTF id of `struct sock`
+/// the loader writes, `sock_id`), and where `sk_protocol` (548 of `struct
+/// sock`, 2 bytes) reads `IPPROTO_UDP` (17) and `sk_dport` (12, 2 bytes)
+/// equals the global `dport`, stores `bpf_skb_ancestor_cgroup_id(skb,
+/// level)` for the levels 0 to 3 into `cgroup_ids`.
+/// `prog_tests/cgroup_ancestor.c` states `ASSERT_OK_PTR(t.skel, "open and
+/// load")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn log_cgroup_id(
+        skb: *const u8,
+        sk: *const u8,
+        sock_id: u32,
+        cgroup_ids: &mut [u64; 4],
+        dport: &u16,
+    ) -> u64 {
+        if sk.is_null() {
+            return 0;
+        }
+        let sk = bpf_rdonly_cast(sk, sock_id);
+        let mut sk_protocol: u16 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut sk_protocol).cast(),
+            2,
+            sk.wrapping_add(548),
+        );
+        let mut sk_dport: u16 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut sk_dport).cast(),
+            2,
+            sk.wrapping_add(12),
+        );
+        if sk_protocol == 17 && sk_dport == *dport {
+            cgroup_ids[0] = bpf_skb_ancestor_cgroup_id(skb, 0);
+            cgroup_ids[1] = bpf_skb_ancestor_cgroup_id(skb, 1);
+            cgroup_ids[2] = bpf_skb_ancestor_cgroup_id(skb, 2);
+            cgroup_ids[3] = bpf_skb_ancestor_cgroup_id(skb, 3);
+        }
+        0
+    }
+
+    holds!(log_cgroup_id => [LinuxSafe, XDP]);
+};
+
+/// `progs/cgroup_mprog.c:7` to `:30`, `getsockopt_1` to `getsockopt_4`
+/// (`cgroup/getsockopt`), each returning 1. `prog_tests/cgroup_mprog_opts.c`
+/// states `ASSERT_OK_PTR(skel, "skel_load")` on `cgroup_mprog__open_and_load`:
+/// the kernel loads the four programs, each exit inside `[0, 1]`.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro getsockopt($($name:ident),+) {
+        $(
+            #[inline(never)]
+            fn $name(_ctx: *const u8) -> u64 {
+                bounded(1, 0, 1)
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    getsockopt!(getsockopt_1, getsockopt_2, getsockopt_3, getsockopt_4);
+};
+
+/// `progs/cgroup_preorder.c:7` to `:41`, `child`, `child_2`, `parent` and
+/// `parent_2` (`cgroup/getsockopt`): each writes its number (1 to 4) into
+/// `result[idx++]` of the `.bss` globals `idx` and `result` (4 bytes) where
+/// `idx < 4` and returns 1. `prog_tests/cgroup_preorder.c` states
+/// `ASSERT_OK_PTR(skel, "cgroup_preorder__open_and_load")`: the kernel loads
+/// the four programs.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro record($($name:ident: $value:literal;)+) {
+        $(
+            #[inline(never)]
+            fn $name(_ctx: *const u8, idx: &mut u32, result: &mut [u8; 4]) -> u64 {
+                if *idx < 4 {
+                    let slot = *idx;
+                    *idx = slot.wrapping_add(1);
+                    result[offset(u64::from(slot))] = $value;
+                }
+                bounded(1, 0, 1)
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    record!(
+        child: 1;
+        child_2: 2;
+        parent: 3;
+        parent_2: 4;
+    );
+};
+
+/// `progs/prepare.c:7` to `:27`, `program` (`cgroup_skb/egress`) beside a
+/// ring buffer and an array map: it writes 0 into the global `err` and
+/// returns 0. `prog_tests/prepare.c` states `ASSERT_OK(err,
+/// "prepare__load")`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn program(_skb: *const u8, err: &mut i32) -> u64 {
+        *err = 0;
+        bounded(0, 0, 3)
+    }
+
+    holds!(program => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_cgroup_link.c:6` to `:24`, `egress` and `egress_alt`
+/// (`cgroup_skb/egress`): each adds 1 to its global (`calls`, `alt_calls`)
+/// with `__sync_fetch_and_add` and returns 1. `prog_tests/cgroup_link.c`
+/// states `CHECK(!skel, "skel_open_load", "failed to open/load
+/// skeleton\n")`: the kernel loads both programs.
+const _: () = {
+    use core::sync::atomic::AtomicI32;
+
+    #[inline(never)]
+    fn egress(_skb: *const u8, calls: &mut i32) -> u64 {
+        // SAFETY: the atomic adds to the 4 bytes of the global.
+        unsafe { AtomicI32::from_ptr(ptr::from_mut(calls)) }
+            .fetch_add(1, Relaxed);
+        bounded(1, 0, 3)
+    }
+
+    #[inline(never)]
+    fn egress_alt(_skb: *const u8, alt_calls: &mut i32) -> u64 {
+        // SAFETY: the atomic adds to the 4 bytes of the global.
+        unsafe { AtomicI32::from_ptr(ptr::from_mut(alt_calls)) }
+            .fetch_add(1, Relaxed);
+        bounded(1, 0, 3)
+    }
+
+    holds!(egress, egress_alt, => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_netfilter_link_attach.c:6` to `:14`, `nf_link_attach_test`
+/// (`netfilter`), returning `NF_ACCEPT` (1).
+/// `prog_tests/netfilter_link_attach.c` states `ASSERT_OK_PTR(skel,
+/// "test_netfilter_link_attach__open_and_load")`: the kernel loads the
+/// program, its exit inside `[0, 1]`.
+const _: () = {
+    #[inline(never)]
+    fn nf_link_attach_test(_ctx: *const u8) -> u64 {
+        bounded(1, 0, 1)
+    }
+
+    holds!(nf_link_attach_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/bpf_syscall_macro.c:9` to `:108` on x86-64, whose syscalls run
+/// behind the syscall wrapper (the `__kconfig` `LINUX_HAS_SYSCALL_WRAPPER`
+/// reads true): the context `struct pt_regs` (168 bytes) holds in `di` (at
+/// 112) the user registers of the syscall, whose arguments 1 to 6 stand in
+/// `di`, `si`, `dx`, `r10`, `r8` and `r9` (112, 104, 96, 56, 72, 64), and
+/// `cx` (88) holds the fourth argument of a plain call. Each program
+/// returns 0 for a process other than the `.rodata` `filter_pid` the loader
+/// freezes (`bpf_get_current_pid_tgid() >> 32`). `handle_sys_prctl`
+/// (`kprobe/` `sys_prctl`) copies the five arguments and `cx` into its
+/// globals with `bpf_probe_read_kernel`, through `PT_REGS_PARM*_SYSCALL` and
+/// through their CO-RE forms; `prctl_enter` and `splice_enter`
+/// (`ksyscall/prctl`, `ksyscall/splice`) store their five or six arguments,
+/// each read with `BPF_CORE_READ` from the user registers. The `.bss`
+/// globals read as the fields of one `#[repr(C)]` struct, the section the
+/// loader maps. `prog_tests/test_bpf_syscall_macro.c` states `ASSERT_OK(err,
+/// "bpf_syscall_macro__load")`: the kernel loads the three programs.
+const _: () = {
+    const LINUX_HAS_SYSCALL_WRAPPER: bool = true;
+
+    #[repr(C)]
+    struct Bss {
+        arg1: i32,
+        arg2: u64,
+        arg3: u64,
+        arg4_cx: u64,
+        arg4: u64,
+        arg5: u64,
+        arg1_core: i32,
+        arg2_core: u64,
+        arg3_core: u64,
+        arg4_core_cx: u64,
+        arg4_core: u64,
+        arg5_core: u64,
+        option_syscall: i32,
+        arg2_syscall: u64,
+        arg3_syscall: u64,
+        arg4_syscall: u64,
+        arg5_syscall: u64,
+        splice_fd_in: u64,
+        splice_off_in: u64,
+        splice_fd_out: u64,
+        splice_off_out: u64,
+        splice_len: u64,
+        splice_flags: u64,
+    }
+
+    #[inline(always)]
+    fn core_read(regs: *const u8, off: usize) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            8,
+            regs.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(always)]
+    fn syscall_regs(ctx: &[u8; 168]) -> *const u8 {
+        if LINUX_HAS_SYSCALL_WRAPPER {
+            ptr::with_exposed_provenance(offset(load64(ctx.as_ptr(), 112)))
+        } else {
+            ctx.as_ptr()
+        }
+    }
+
+    #[inline(always)]
+    fn syscall_arg(ctx: &[u8; 168], regs: *const u8, off: usize) -> u64 {
+        if LINUX_HAS_SYSCALL_WRAPPER {
+            core_read(regs, off)
+        } else {
+            load64(ctx.as_ptr(), off.cast_signed())
+        }
+    }
+
+    #[inline(never)]
+    fn handle_sys_prctl(
+        ctx: &[u8; 168],
+        pid_tgid: u64,
+        filter_pid: i32,
+        bss: &mut Bss,
+    ) -> u64 {
+        let pid = low32(pid_tgid >> 32).cast_signed();
+        let mut tmp: u64 = 0;
+        if pid != filter_pid {
+            return 0;
+        }
+        let real_regs = ptr::with_exposed_provenance::<u8>(offset(load64(
+            ctx.as_ptr(),
+            112,
+        )));
+        bpf_probe_read_kernel(
+            (&raw mut tmp).cast(),
+            8,
+            real_regs.wrapping_add(112),
+        );
+        bss.arg1 = low32(tmp).cast_signed();
+        bpf_probe_read_kernel(
+            (&raw mut bss.arg2).cast(),
+            8,
+            real_regs.wrapping_add(104),
+        );
+        bpf_probe_read_kernel(
+            (&raw mut bss.arg3).cast(),
+            8,
+            real_regs.wrapping_add(96),
+        );
+        bpf_probe_read_kernel(
+            (&raw mut bss.arg4_cx).cast(),
+            8,
+            real_regs.wrapping_add(88),
+        );
+        bpf_probe_read_kernel(
+            (&raw mut bss.arg4).cast(),
+            8,
+            real_regs.wrapping_add(56),
+        );
+        bpf_probe_read_kernel(
+            (&raw mut bss.arg5).cast(),
+            8,
+            real_regs.wrapping_add(72),
+        );
+        bss.arg1_core = low32(core_read(real_regs, 112)).cast_signed();
+        bss.arg2_core = core_read(real_regs, 104);
+        bss.arg3_core = core_read(real_regs, 96);
+        bss.arg4_core_cx = core_read(real_regs, 88);
+        bss.arg4_core = core_read(real_regs, 56);
+        bss.arg5_core = core_read(real_regs, 72);
+        0
+    }
+
+    #[inline(never)]
+    fn prctl_enter(
+        ctx: &[u8; 168],
+        pid_tgid: u64,
+        filter_pid: i32,
+        bss: &mut Bss,
+    ) -> u64 {
+        let regs = syscall_regs(ctx);
+        let option = low32(syscall_arg(ctx, regs, 112)).cast_signed();
+        let arg2 = syscall_arg(ctx, regs, 104);
+        let arg3 = syscall_arg(ctx, regs, 96);
+        let arg4 = syscall_arg(ctx, regs, 56);
+        let arg5 = syscall_arg(ctx, regs, 72);
+        let pid = low32(pid_tgid >> 32).cast_signed();
+        if pid != filter_pid {
+            return 0;
+        }
+        bss.option_syscall = option;
+        bss.arg2_syscall = arg2;
+        bss.arg3_syscall = arg3;
+        bss.arg4_syscall = arg4;
+        bss.arg5_syscall = arg5;
+        0
+    }
+
+    #[inline(never)]
+    fn splice_enter(
+        ctx: &[u8; 168],
+        pid_tgid: u64,
+        filter_pid: i32,
+        bss: &mut Bss,
+    ) -> u64 {
+        let regs = syscall_regs(ctx);
+        let fd_in = low32(syscall_arg(ctx, regs, 112)).cast_signed();
+        let off_in = syscall_arg(ctx, regs, 104);
+        let fd_out = low32(syscall_arg(ctx, regs, 96)).cast_signed();
+        let off_out = syscall_arg(ctx, regs, 56);
+        let len = syscall_arg(ctx, regs, 72);
+        let flags = low32(syscall_arg(ctx, regs, 64));
+        let pid = low32(pid_tgid >> 32).cast_signed();
+        if pid != filter_pid {
+            return 0;
+        }
+        bss.splice_fd_in = i64::from(fd_in).cast_unsigned();
+        bss.splice_off_in = off_in;
+        bss.splice_fd_out = i64::from(fd_out).cast_unsigned();
+        bss.splice_off_out = off_out;
+        bss.splice_len = len;
+        bss.splice_flags = u64::from(flags);
+        0
+    }
+
+    holds!(handle_sys_prctl, prctl_enter, splice_enter, => [LinuxSafe, XDP]);
+};
+
+/// `progs/net_timestamping.c:188` and `:210`, `trace_tcp_sendmsg_locked`
+/// (`fentry/tcp_sendmsg_locked`) and `skops_sockopt` (`sockops`), with the
+/// `static` `bpf_test_sockopt`, `bpf_test_access_sockopt`,
+/// `bpf_test_access_load_hdr_opt`, `bpf_test_access_cb_flags_set`,
+/// `bpf_test_access_bpf_calls` and `bpf_test_delay`, over the `.bss`
+/// globals `monitored_pid`, `nr_active`, `nr_snd`, `nr_passive`,
+/// `nr_sched`, `nr_txsw` and `nr_ack`, the `BPF_MAP_TYPE_SK_STORAGE` map
+/// `sk_stg_map` (`struct sk_stg`, `sendmsg_ns` at 0) and the hash map
+/// `time_map` (key `struct sk_tskey`: `cookie` 0, `tskey` 8, 16 bytes; value
+/// `struct delay_info`: `sendmsg_ns` 0, `sched_delay` 8, `snd_sw_delay` 12,
+/// `ack_delay` 16, 24 bytes), and the `static` `delay_tolerance_nsec`
+/// (`10000000000`), which the program leaves unwritten and clang folds into
+/// the constant. The `fentry` program returns 0 where the pid of
+/// `bpf_get_current_pid_tgid() >> 32` differs from `monitored_pid` or the
+/// `sk_bpf_cb_flags` of `sk` (679 of `struct sock` on the x86-64 kernel
+/// BTF, a probe load) holds zero, and otherwise stores `bpf_ktime_get_ns()`
+/// into the storage `bpf_sk_storage_get(&sk_stg_map, sk, 0,
+/// BPF_SK_STORAGE_GET_F_CREATE)` answers (0 for null) and adds 1 to
+/// `nr_snd`. The `sockops` program returns 1 for a null `skops->sk` (184)
+/// and a null `bpf_skc_to_tcp_sock`; for `BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB`
+/// (4) it adds `!bpf_test_sockopt(skops, sk, 0)` to `nr_active`, and for
+/// `BPF_SOCK_OPS_TSTAMP_SENDMSG_CB` (20), `_SCHED_CB` (16), `_SND_SW_CB`
+/// (17) and `_ACK_CB` (19) it adds 1 to `nr_snd`, `nr_sched`, `nr_txsw` and
+/// `nr_ack` where `bpf_test_delay` answers true. `bpf_test_sockopt` sets and
+/// gets `SK_BPF_CB_FLAGS` (1009) of `SOL_SOCKET` (1) through the 4-byte `new`
+/// (`SK_BPF_CB_TX_TIMESTAMPING`, 1) and `tmp`, answering 1 where an answer
+/// differs from `expected`. `bpf_test_delay` answers false where
+/// `bpf_setsockopt`, `bpf_getsockopt`, `bpf_load_hdr_opt` on the zeroed
+/// 3-byte `opt` or `bpf_sock_ops_cb_flags_set(skops, 0)` answers anything
+/// but `-EOPNOTSUPP` (95); it takes `skops_kern = bpf_cast_to_kern_ctx(skops)`,
+/// its `skb` (32 of `struct bpf_sock_ops_kern`), and `shinfo =
+/// bpf_core_cast(skb->head + skb->end, struct skb_shared_info)` (`head` 200
+/// and `end` 192 of `struct sk_buff`, `tskey` 28 of `struct
+/// skb_shared_info`, each a probe load); for a zero `bpf_get_socket_cookie`
+/// or a zero `tskey` it answers false; for `_SENDMSG_CB` it copies the
+/// `sendmsg_ns` of the socket storage (false for null) into `dinfo`, calls
+/// `bpf_sock_ops_enable_tx_tstamp(skops_kern, 0)` and stores `dinfo` under
+/// the key; otherwise it looks the key up (false for null), stores the
+/// 32-bit delay of its `op` into the value and answers false where the delay
+/// reaches `delay_tolerance_nsec`, deleting the key for `_ACK_CB`. The
+/// `switch` leaves `delay` unwritten for any other `op`, a value clang
+/// chooses freely; the body reads it as 0. `prog_tests/net_timestamping.c`
+/// states `ASSERT_OK_PTR(skel, "open and load skel")` on
+/// `net_timestamping__open_and_load()`: the kernel loads the two programs.
+const _: () = {
+    const EOPNOTSUPP: i64 = 95;
+    const DELAY_TOLERANCE_NSEC: u64 = 10000000000;
+
+    #[repr(C)]
+    struct Bss {
+        monitored_pid: u32,
+        nr_active: i32,
+        nr_snd: i32,
+        nr_passive: i32,
+        nr_sched: i32,
+        nr_txsw: i32,
+        nr_ack: i32,
+    }
+
+    #[inline(always)]
+    fn btf_load(base: *const u8, off: usize, size: u32) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            size,
+            base.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(always)]
+    fn bpf_test_sockopt(ctx: *const u8, expected: i32) -> i32 {
+        let mut tmp = 0_i32;
+        let new: i32 = 1;
+        let opt: i32 = 1009;
+        let level: i32 = 1;
+        if bpf_setsockopt(ctx, level, opt, (&raw const new).cast(), 4)
+            != i64::from(expected)
+        {
+            return 1;
+        }
+        if bpf_getsockopt(ctx, level, opt, (&raw mut tmp).cast(), 4)
+            != i64::from(expected)
+            || (expected == 0 && tmp != new)
+        {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn bpf_test_access_sockopt(ctx: *const u8) -> bool {
+        bpf_test_sockopt(ctx, -95) != 0
+    }
+
+    #[inline(always)]
+    fn bpf_test_access_load_hdr_opt(skops: *const u8) -> bool {
+        let mut opt = [0_u8; 3];
+        let load_flags: i32 = 0;
+        let ret = low32(
+            bpf_load_hdr_opt(
+                skops,
+                opt.as_mut_ptr(),
+                3,
+                i64::from(load_flags).cast_unsigned(),
+            )
+            .cast_unsigned(),
+        )
+        .cast_signed();
+        i64::from(ret) != -EOPNOTSUPP
+    }
+
+    #[inline(always)]
+    fn bpf_test_access_cb_flags_set(skops: *const u8) -> bool {
+        let ret = low32(bpf_sock_ops_cb_flags_set(skops, 0).cast_unsigned())
+            .cast_signed();
+        i64::from(ret) != -EOPNOTSUPP
+    }
+
+    #[inline(always)]
+    fn bpf_test_access_bpf_calls(skops: *const u8) -> bool {
+        if bpf_test_access_sockopt(skops) {
+            return true;
+        }
+        if bpf_test_access_load_hdr_opt(skops) {
+            return true;
+        }
+        if bpf_test_access_cb_flags_set(skops) {
+            return true;
+        }
+        false
+    }
+
+    #[inline(always)]
+    fn bpf_test_delay(
+        skops: *const u8,
+        sk: *const u8,
+        sk_stg_map: *const u8,
+        time_map: *const u8,
+        timestamp: u64,
+        skb_shared_info_id: u32,
+    ) -> bool {
+        let mut dinfo = [0_u8; 24];
+        let mut key = [0_u8; 16];
+        if bpf_test_access_bpf_calls(skops) {
+            return false;
+        }
+        let skops_kern = bpf_cast_to_kern_ctx(skops);
+        let skb = ptr::with_exposed_provenance::<u8>(offset(btf_load(
+            skops_kern, 32, 8,
+        )));
+        let head = btf_load(skb, 200, 8);
+        let end = btf_load(skb, 192, 4);
+        let shinfo = bpf_rdonly_cast(
+            ptr::with_exposed_provenance(offset(head.wrapping_add(end))),
+            skb_shared_info_id,
+        );
+        store64(key.as_mut_ptr(), 0, bpf_get_socket_cookie(skops));
+        if load64(key.as_ptr(), 0) == 0 {
+            return false;
+        }
+        if load32(skops, 0) == 20 {
+            let stg = bpf_sk_storage_get(sk_stg_map, sk, ptr::null_mut(), 0);
+            if stg.is_null() {
+                return false;
+            }
+            store64(dinfo.as_mut_ptr(), 0, load64(stg, 0));
+            bpf_sock_ops_enable_tx_tstamp(skops_kern, 0);
+            store32(key.as_mut_ptr(), 8, btf_load(shinfo, 28, 4));
+            if load32(key.as_ptr(), 8) == 0 {
+                return false;
+            }
+            bpf_map_update_elem(time_map, key.as_ptr(), dinfo.as_ptr(), 0);
+            return true;
+        }
+        store32(key.as_mut_ptr(), 8, btf_load(shinfo, 28, 4));
+        if load32(key.as_ptr(), 8) == 0 {
+            return false;
+        }
+        let val = bpf_map_lookup_elem(time_map, key.as_ptr());
+        if val.is_null() {
+            return false;
+        }
+        let delay = match load32(skops, 0) {
+            16 => {
+                store32(val, 8, timestamp.wrapping_sub(load64(val, 0)));
+                load32(val, 8)
+            }
+            17 => {
+                let prior_ts = load32(val, 8).wrapping_add(load64(val, 0));
+                store32(val, 12, timestamp.wrapping_sub(prior_ts));
+                load32(val, 12)
+            }
+            19 => {
+                let prior_ts = u64::from(
+                    low32(load32(val, 12)).wrapping_add(low32(load32(val, 8))),
+                )
+                .wrapping_add(load64(val, 0));
+                store32(val, 16, timestamp.wrapping_sub(prior_ts));
+                load32(val, 16)
+            }
+            _ => 0,
+        };
+        if delay >= DELAY_TOLERANCE_NSEC {
+            return false;
+        }
+        if load32(skops, 0) == 19 {
+            bpf_map_delete_elem(time_map, key.as_ptr());
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn trace_tcp_sendmsg_locked(
+        sk: *const u8,
+        _msg: *const u8,
+        _size: u64,
+        bss: &mut Bss,
+        sk_stg_map: *const u8,
+        pid_tgid: u64,
+        ktime_ns: u64,
+    ) -> u64 {
+        let pid = low32(pid_tgid >> 32);
+        let timestamp = ktime_ns;
+        let flag = low32(btf_load(sk, 679, 1));
+        if pid != bss.monitored_pid || flag == 0 {
+            return 0;
+        }
+        let stg = bpf_sk_storage_get(sk_stg_map, sk, ptr::null_mut(), 1);
+        if stg.is_null() {
+            return 0;
+        }
+        store64(stg, 0, timestamp);
+        bss.nr_snd = bss.nr_snd.wrapping_add(1);
+        0
+    }
+
+    #[inline(never)]
+    fn skops_sockopt(
+        context: &[u8; 224],
+        bpf_sk: *const u8,
+        bss: &mut Bss,
+        sk_stg_map: *const u8,
+        time_map: *const u8,
+        ktime_ns: u64,
+        skb_shared_info_id: u32,
+    ) -> u64 {
+        let skops = context.as_ptr();
+        if bpf_sk.is_null() {
+            return bounded(1, 0, 1);
+        }
+        let sk = bpf_skc_to_tcp_sock(bpf_sk);
+        if sk.is_null() {
+            return bounded(1, 0, 1);
+        }
+        let delay = || {
+            bpf_test_delay(
+                skops,
+                sk,
+                sk_stg_map,
+                time_map,
+                ktime_ns,
+                skb_shared_info_id,
+            )
+        };
+        match load32(skops, 0) {
+            4 => {
+                bss.nr_active = bss
+                    .nr_active
+                    .wrapping_add(i32::from(bpf_test_sockopt(skops, 0) == 0));
+            }
+            20 => {
+                if delay() {
+                    bss.nr_snd = bss.nr_snd.wrapping_add(1);
+                }
+            }
+            16 => {
+                if delay() {
+                    bss.nr_sched = bss.nr_sched.wrapping_add(1);
+                }
+            }
+            17 => {
+                if delay() {
+                    bss.nr_txsw = bss.nr_txsw.wrapping_add(1);
+                }
+            }
+            19 => {
+                if delay() {
+                    bss.nr_ack = bss.nr_ack.wrapping_add(1);
+                }
+            }
+            _ => {}
+        }
+        bounded(1, 0, 1)
+    }
+
+    holds!(trace_tcp_sendmsg_locked, skops_sockopt => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_misc_tcp_hdr_options.c:304`, `misc_estab` (`sockops`), with
+/// the `static` functions of the file and the `static inline` ones of
+/// `test_tcp_hdr_options.h` (`tcp_hdrlen`, `skops_tcp_flags`,
+/// `clear_hdr_cb_flags`, `set_hdr_cb_flags`, `clear_parse_all_hdr_cb_flags`
+/// and the `RET_CG_ERR` macro, which stores `__LINE__` and the error under
+/// the `local_port` (68) key of the hash map `lport_linum_map` with
+/// `BPF_NOEXIST`, clears the `PARSE_UNKNOWN_HDR_OPT` (32), `WRITE_HDR_OPT`
+/// (64) and `PARSE_ALL_HDR_OPT` (16) bits of `bpf_sock_ops_cb_flags` (84)
+/// and returns `CG_ERR` (0)), over the `.data` global `last_addr16_n`
+/// (`__bpf_htons(1)`) and the `.bss` globals `active_lport_n`,
+/// `active_lport_h`, `passive_lport_n`, `passive_lport_h`, `nr_pure_ack`,
+/// `nr_data`, `nr_syn`, `nr_fin`, `nr_hwtstamp`, `nodelay_est_ok`,
+/// `nodelay_hdr_len_reject` and `nodelay_write_hdr_reject`: for
+/// `BPF_SOCK_OPS_TCP_LISTEN_CB` (11) the program keeps the listening port,
+/// sets `TCP_SAVE_SYN` (27) and the header callback flags; for
+/// `TCP_CONNECT_CB` (3) it sets the flags; for `PARSE_HDR_OPT_CB` (13) it
+/// checks the options of the incoming header (`__check_active_hdr_in`: six
+/// `bpf_load_hdr_opt` searches through the zeroed 100-byte union `hdr` with
+/// the expected answers `-ENOSPC`, `-EINVAL`, 4, `-EINVAL`, `-ENOMSG` and 4,
+/// then for a SYN three `bpf_getsockopt` of `TCP_BPF_SYN_IP` (1006) and
+/// `TCP_BPF_SYN` (1005) into it) and counts the data, FIN, pure ACK and
+/// hardware timestamp packets of the 20-byte TCP header at `skb_data` (192)
+/// before `skb_data_end` (200), against `skb_len` (208) and `skb_hwtstamp`
+/// (216); for `HDR_OPT_LEN_CB` (14) and `WRITE_HDR_OPT_CB` (15) it sets
+/// `TCP_NODELAY` (1), records `-EOPNOTSUPP`, and checks the SYN-ACK of
+/// `skb_tcp_flags` (212) or reserves 12 bytes, or stores and searches the
+/// 8-byte experimental option `TCPOPT_EXP` (254, magic `0xeB9F`) and the
+/// 6-byte option `0xB9` (`-EEXIST` on the second store) and, for a SYN, the
+/// window scale option `TCPOPT_WINDOW` (3); for `PASSIVE_ESTABLISHED_CB` (5)
+/// it clears `WRITE_HDR_OPT`, checks the saved SYN and the header. Each check
+/// that fails runs `RET_CG_ERR` at its line. `prog_tests/tcp_hdr_options.c`
+/// states `ASSERT_OK_PTR(misc_skel, "open and load misc test skel")` on
+/// `test_misc_tcp_hdr_options__open_and_load()`: the kernel loads the
+/// program.
+const _: () = {
+    const ENOSPC: i32 = 28;
+    const EINVAL: i32 = 22;
+    const ENOMSG: i32 = 42;
+    const EEXIST: i32 = 17;
+    const EOPNOTSUPP: i32 = 95;
+
+    #[repr(C)]
+    struct Bss {
+        active_lport_n: u16,
+        active_lport_h: u16,
+        passive_lport_n: u16,
+        passive_lport_h: u16,
+        nr_pure_ack: u32,
+        nr_data: u32,
+        nr_syn: u32,
+        nr_fin: u32,
+        nr_hwtstamp: u32,
+        nodelay_est_ok: bool,
+        nodelay_hdr_len_reject: bool,
+        nodelay_write_hdr_reject: bool,
+    }
+
+    #[inline(always)]
+    fn int(value: i64) -> i32 {
+        low32(value.cast_unsigned()).cast_signed()
+    }
+
+    #[inline(always)]
+    fn tcp_hdrlen(th: *const u8) -> u32 {
+        low32(((load16(th, 12) >> 4) & 0xf) << 2)
+    }
+
+    #[inline(always)]
+    fn skops_tcp_flags(skops: *const u8) -> u8 {
+        low8(load32(skops, 212))
+    }
+
+    #[inline(always)]
+    fn clear_hdr_cb_flags(skops: *const u8) {
+        bpf_sock_ops_cb_flags_set(
+            skops,
+            low32(load32(skops, 84) & !(32 | 64)).cast_signed(),
+        );
+    }
+
+    #[inline(always)]
+    fn set_hdr_cb_flags(skops: *const u8, extra: u32) {
+        bpf_sock_ops_cb_flags_set(
+            skops,
+            (low32(load32(skops, 84)) | 32 | 64 | extra).cast_signed(),
+        );
+    }
+
+    #[inline(always)]
+    fn clear_parse_all_hdr_cb_flags(skops: *const u8) {
+        bpf_sock_ops_cb_flags_set(
+            skops,
+            low32(load32(skops, 84) & !16).cast_signed(),
+        );
+    }
+
+    #[inline(always)]
+    fn ret_cg_err(
+        skops: *const u8,
+        lport_linum_map: *const u8,
+        linum: u32,
+        err: i32,
+    ) -> i32 {
+        let mut linum_err = [0_u8; 8];
+        store32(linum_err.as_mut_ptr(), 0, u64::from(linum));
+        store32(linum_err.as_mut_ptr(), 4, u64::from(err.cast_unsigned()));
+        let lport = low32(load32(skops, 68)).cast_signed();
+        bpf_map_update_elem(
+            lport_linum_map,
+            (&raw const lport).cast(),
+            linum_err.as_ptr(),
+            1,
+        );
+        clear_hdr_cb_flags(skops);
+        clear_parse_all_hdr_cb_flags(skops);
+        0
+    }
+
+    #[inline(always)]
+    fn check_active_hdr_in_inner(
+        skops: *const u8,
+        check_syn: bool,
+        map: *const u8,
+        last_addr16_n: &u16,
+        bss: &Bss,
+    ) -> i32 {
+        let mut hdr = [0_u8; 100];
+        let h = hdr.as_mut_ptr();
+        let load_flags: u64 = if check_syn { 1 } else { 0 };
+        store8(h, 0, 0xB9);
+        let ret = int(bpf_load_hdr_opt(skops, h, 2, load_flags));
+        if ret != -ENOSPC {
+            return ret_cg_err(skops, map, 55, ret);
+        }
+        store8(h, 1, 4);
+        let ret = int(bpf_load_hdr_opt(skops, h, 6, load_flags));
+        if ret != -EINVAL {
+            return ret_cg_err(skops, map, 62, ret);
+        }
+        store8(h, 1, 0);
+        let ret = int(bpf_load_hdr_opt(skops, h, 6, load_flags));
+        if ret != 4
+            || load8(h, 1) != 4
+            || load8(h, 0) != 0xB9
+            || load8(h, 2) != 0xfa
+            || load8(h, 3) != 0xce
+        {
+            return ret_cg_err(skops, map, 69, ret);
+        }
+        store8(h, 0, 254);
+        store8(h, 1, 5);
+        store16(h, 2, 0);
+        let ret = int(bpf_load_hdr_opt(skops, h, 8, load_flags));
+        if ret != -EINVAL {
+            return ret_cg_err(skops, map, 78, ret);
+        }
+        store8(h, 1, 4);
+        let ret = int(bpf_load_hdr_opt(skops, h, 8, load_flags));
+        if ret != -ENOMSG {
+            return ret_cg_err(skops, map, 85, ret);
+        }
+        store16(h, 2, u64::from(0xeB9F_u16.to_be()));
+        let ret = int(bpf_load_hdr_opt(skops, h, 8, load_flags));
+        if ret != 4
+            || load8(h, 1) != 4
+            || load8(h, 0) != 254
+            || load16(h, 2) != u64::from(0xeB9F_u16.to_be())
+        {
+            return ret_cg_err(skops, map, 93, ret);
+        }
+        if !check_syn {
+            return 1;
+        }
+        let ret = int(bpf_getsockopt(skops, 6, 1006, h, 40));
+        if ret != -ENOSPC {
+            return ret_cg_err(skops, map, 105, ret);
+        }
+        if load16(h, 22) != u64::from(*last_addr16_n)
+            || load16(h, 38) != u64::from(*last_addr16_n)
+        {
+            return ret_cg_err(skops, map, 109, 0);
+        }
+        let ret = int(bpf_getsockopt(skops, 6, 1006, h, 100));
+        if ret < 0 {
+            return ret_cg_err(skops, map, 113, ret);
+        }
+        let pth = h.wrapping_add(40);
+        if load16(pth, 2) != u64::from(bss.passive_lport_n)
+            || load16(pth, 0) != u64::from(bss.active_lport_n)
+        {
+            return ret_cg_err(skops, map, 117, 0);
+        }
+        let ret = int(bpf_getsockopt(skops, 6, 1005, h, 100));
+        if ret < 0 {
+            return ret_cg_err(skops, map, 121, ret);
+        }
+        if load16(h, 2) != u64::from(bss.passive_lport_n)
+            || load16(h, 0) != u64::from(bss.active_lport_n)
+        {
+            return ret_cg_err(skops, map, 124, 0);
+        }
+        1
+    }
+
+    #[inline(always)]
+    fn check_active_syn_in(
+        skops: *const u8,
+        map: *const u8,
+        last_addr16_n: &u16,
+        bss: &Bss,
+    ) -> i32 {
+        check_active_hdr_in_inner(skops, true, map, last_addr16_n, bss)
+    }
+
+    #[inline(always)]
+    fn check_active_hdr_in(
+        skops: *const u8,
+        packet: &[u8],
+        map: *const u8,
+        last_addr16_n: &u16,
+        bss: &mut Bss,
+    ) -> i32 {
+        if check_active_hdr_in_inner(skops, false, map, last_addr16_n, bss) == 0
+        {
+            return 0;
+        }
+        let range = packet.as_ptr_range();
+        let th = range.start;
+        if th.wrapping_add(20) > range.end {
+            return ret_cg_err(skops, map, 143, 0);
+        }
+        if tcp_hdrlen(th) < low32(load32(skops, 208)) {
+            bss.nr_data = bss.nr_data.wrapping_add(1);
+        }
+        let fin = load8(th, 13) & 1 != 0;
+        if fin {
+            bss.nr_fin = bss.nr_fin.wrapping_add(1);
+        }
+        if (load8(th, 13) >> 4) & 1 != 0
+            && !fin
+            && tcp_hdrlen(th) == low32(load32(skops, 208))
+        {
+            bss.nr_pure_ack = bss.nr_pure_ack.wrapping_add(1);
+        }
+        if load64(skops, 216) != 0 {
+            bss.nr_hwtstamp = bss.nr_hwtstamp.wrapping_add(1);
+        }
+        1
+    }
+
+    #[inline(always)]
+    fn active_opt_len(skops: *const u8, map: *const u8) -> i32 {
+        let err = int(bpf_reserve_hdr_opt(skops, 12, 0));
+        if err != 0 {
+            return ret_cg_err(skops, map, 169, err);
+        }
+        1
+    }
+
+    #[inline(always)]
+    fn write_active_opt(
+        skops: *const u8,
+        packet: &[u8],
+        map: *const u8,
+        bss: &mut Bss,
+    ) -> i32 {
+        let mut exprm_opt = [0_u8; 8];
+        let mut win_scale_opt = [0_u8; 6];
+        let mut reg_opt = [0_u8; 6];
+        let e = exprm_opt.as_mut_ptr();
+        let w = win_scale_opt.as_mut_ptr();
+        let r = reg_opt.as_mut_ptr();
+        store8(e, 0, 254);
+        store8(e, 1, 4);
+        store16(e, 2, u64::from(0xeB9F_u16.to_be()));
+        store8(r, 0, 0xB9);
+        store8(r, 1, 4);
+        store8(r, 2, 0xfa);
+        store8(r, 3, 0xce);
+        store8(w, 0, 3);
+        let err = int(bpf_store_hdr_opt(skops, e, 8, 0));
+        if err != 0 {
+            return ret_cg_err(skops, map, 195, err);
+        }
+        let err = int(bpf_store_hdr_opt(skops, e, 8, 0));
+        if err != -EEXIST {
+            return ret_cg_err(skops, map, 200, err);
+        }
+        let err = int(bpf_store_hdr_opt(skops, r, 6, 0));
+        if err != 0 {
+            return ret_cg_err(skops, map, 204, err);
+        }
+        let err = int(bpf_store_hdr_opt(skops, r, 6, 0));
+        if err != -EEXIST {
+            return ret_cg_err(skops, map, 207, err);
+        }
+        let ret = int(bpf_load_hdr_opt(skops, e, 8, 0));
+        if ret != 4
+            || load8(e, 1) != 4
+            || load8(e, 0) != 254
+            || load16(e, 2) != u64::from(0xeB9F_u16.to_be())
+        {
+            return ret_cg_err(skops, map, 213, ret);
+        }
+        store8(r, 1, 0);
+        let ret = int(bpf_load_hdr_opt(skops, r, 6, 0));
+        if ret != 4
+            || load8(r, 1) != 4
+            || load8(r, 0) != 0xB9
+            || load8(r, 2) != 0xfa
+            || load8(r, 3) != 0xce
+        {
+            return ret_cg_err(skops, map, 219, ret);
+        }
+        let range = packet.as_ptr_range();
+        let th = range.start;
+        if th.wrapping_add(20) > range.end {
+            return ret_cg_err(skops, map, 223, 0);
+        }
+        if (load8(th, 13) >> 1) & 1 != 0 {
+            bss.active_lport_h = low16(load32(skops, 68));
+            bss.active_lport_n = low16(load16(th, 0));
+            let ret = int(bpf_load_hdr_opt(skops, w, 6, 0));
+            if ret != 3 || load8(w, 1) != 3 || load8(w, 0) != 3 {
+                return ret_cg_err(skops, map, 236, ret);
+            }
+            let err = int(bpf_store_hdr_opt(skops, w, 6, 0));
+            if err != -EEXIST {
+                return ret_cg_err(skops, map, 244, err);
+            }
+        }
+        1
+    }
+
+    #[inline(always)]
+    fn handle_hdr_opt_len(
+        skops: *const u8,
+        map: *const u8,
+        last_addr16_n: &u16,
+        bss: &Bss,
+    ) -> i32 {
+        let tcp_flags = skops_tcp_flags(skops);
+        if tcp_flags & 0x12 == 0x12 {
+            return check_active_syn_in(skops, map, last_addr16_n, bss);
+        }
+        if load32(skops, 68) == u64::from(bss.passive_lport_h) {
+            return ret_cg_err(skops, map, 260, 0);
+        }
+        active_opt_len(skops, map)
+    }
+
+    #[inline(always)]
+    fn handle_write_hdr_opt(
+        skops: *const u8,
+        packet: &[u8],
+        map: *const u8,
+        bss: &mut Bss,
+    ) -> i32 {
+        if load32(skops, 68) == u64::from(bss.passive_lport_h) {
+            return ret_cg_err(skops, map, 268, 0);
+        }
+        write_active_opt(skops, packet, map, bss)
+    }
+
+    #[inline(always)]
+    fn handle_parse_hdr(
+        skops: *const u8,
+        packet: &[u8],
+        map: *const u8,
+        last_addr16_n: &u16,
+        bss: &mut Bss,
+    ) -> i32 {
+        if load32(skops, 68) == u64::from(bss.active_lport_h) {
+            return ret_cg_err(skops, map, 279, 0);
+        }
+        check_active_hdr_in(skops, packet, map, last_addr16_n, bss)
+    }
+
+    #[inline(always)]
+    fn handle_passive_estab(
+        skops: *const u8,
+        packet: &[u8],
+        map: *const u8,
+        last_addr16_n: &u16,
+        bss: &mut Bss,
+    ) -> i32 {
+        bpf_sock_ops_cb_flags_set(
+            skops,
+            low32(load32(skops, 84) & !64).cast_signed(),
+        );
+        let err = check_active_syn_in(skops, map, last_addr16_n, bss);
+        if err == 0 {
+            return err;
+        }
+        bss.nr_syn = bss.nr_syn.wrapping_add(1);
+        check_active_hdr_in(skops, packet, map, last_addr16_n, bss)
+    }
+
+    #[inline(never)]
+    fn misc_estab(
+        context: &[u8; 224],
+        packet: &[u8],
+        lport_linum_map: *const u8,
+        last_addr16_n: &u16,
+        bss: &mut Bss,
+    ) -> u64 {
+        let skops = context.as_ptr();
+        let map = lport_linum_map;
+        let true_val: i32 = 1;
+        let false_val: i32 = 0;
+        let ret = match load32(skops, 0) {
+            11 => {
+                bss.passive_lport_h = low16(load32(skops, 68));
+                bss.passive_lport_n = bss.passive_lport_h.to_be();
+                bpf_setsockopt(skops, 6, 27, (&raw const true_val).cast(), 4);
+                set_hdr_cb_flags(skops, 0);
+                1
+            }
+            3 => {
+                set_hdr_cb_flags(skops, 0);
+                1
+            }
+            13 => handle_parse_hdr(skops, packet, map, last_addr16_n, bss),
+            14 => {
+                let ret = int(bpf_setsockopt(
+                    skops,
+                    6,
+                    1,
+                    (&raw const true_val).cast(),
+                    4,
+                ));
+                if ret == -EOPNOTSUPP {
+                    bss.nodelay_hdr_len_reject = true;
+                }
+                handle_hdr_opt_len(skops, map, last_addr16_n, bss)
+            }
+            15 => {
+                let ret = int(bpf_setsockopt(
+                    skops,
+                    6,
+                    1,
+                    (&raw const true_val).cast(),
+                    4,
+                ));
+                if ret == -EOPNOTSUPP {
+                    bss.nodelay_write_hdr_reject = true;
+                }
+                handle_write_hdr_opt(skops, packet, map, bss)
+            }
+            5 => {
+                let ret = int(bpf_setsockopt(
+                    skops,
+                    6,
+                    1,
+                    (&raw const false_val).cast(),
+                    4,
+                ));
+                if ret == 0 {
+                    bss.nodelay_est_ok = true;
+                }
+                handle_passive_estab(skops, packet, map, last_addr16_n, bss)
+            }
+            _ => 1,
+        };
+        bounded(u64::from(ret.cast_unsigned()), 0, 1)
+    }
+
+    holds!(misc_estab => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_tcp_hdr_options.c:594`, `estab` (`sockops`), with the
+/// `static` functions of the file and the `static inline` ones and the
+/// `RET_CG_ERR` macro of `test_tcp_hdr_options.h` (read as for
+/// `misc_estab`), over the `.data` globals `test_kind` (`TCPOPT_EXP`, 254)
+/// and `test_magic` (`0xeB9F`), which the loader may set to another option
+/// kind and magic, the `.bss` global `inherit_cb_flags` and the eight 3-byte
+/// packed `struct bpf_test_option` globals (`flags` 0, `max_delack_ms` 1,
+/// `rand` 2) `passive_synack_out`, `passive_fin_out`, `passive_estab_in`,
+/// `passive_fin_in`, `active_syn_out`, `active_fin_out`, `active_estab_in`
+/// and `active_fin_in`, the `BPF_MAP_TYPE_SK_STORAGE` map `hdr_stg_map`
+/// (`struct hdr_stg`: `active` 0, `resend_syn` 1, `syncookie` 2, `fastopen`
+/// 3) and the hash map `lport_linum_map`: for `BPF_SOCK_OPS_TCP_LISTEN_CB`
+/// (11) the program sets `TCP_SAVE_SYN` and the header callback flags with
+/// `BPF_SOCK_OPS_STATE_CB_FLAG` (4), for `TCP_CONNECT_CB` (3) the header
+/// callback flags; for `HDR_OPT_LEN_CB` (14) it reserves the length
+/// `option_total_len` gives the option of the SYN-ACK, the SYN, the FIN,
+/// the MSS computation (`args[0]` (4) `BPF_WRITE_HDR_TCP_CURRENT_MSS`, 1),
+/// the data packet or the pure ACK of `skb_tcp_flags` (212) and `skb_len`
+/// (208); for `WRITE_HDR_OPT_CB` (15) it stores the 8-byte experimental or
+/// the 6-byte regular option through `bpf_store_hdr_opt`, setting
+/// `OPTION_RESEND` for `args[0]` `BPF_WRITE_HDR_TCP_SYNACK_COOKIE` (2); for
+/// `PASSIVE_ESTABLISHED_CB` (5), `ACTIVE_ESTABLISHED_CB` (4) and
+/// `PARSE_HDR_OPT_CB` (13) it loads the option of the SYN or the packet
+/// through `bpf_load_hdr_opt` into the globals, creates or reads the socket
+/// storage of `skops->sk` (184), adjusts the callback flags and sets
+/// `TCP_BPF_DELACK_MAX` (1003) and `TCP_BPF_RTO_MIN` (1004) to
+/// `max_delack_ms * 1000`. Each check that fails runs `RET_CG_ERR` at its
+/// line. `prog_tests/tcp_hdr_options.c` states `ASSERT_OK_PTR(skel, "open
+/// and load skel")` on `test_tcp_hdr_options__open_and_load()`: the kernel
+/// loads the program.
+const _: () = {
+    const ENOMSG: i32 = 42;
+    const ENOENT: i32 = 2;
+
+    #[repr(C)]
+    struct Data {
+        test_kind: u8,
+        test_magic: u16,
+    }
+
+    #[repr(C)]
+    struct Bss {
+        inherit_cb_flags: u32,
+        passive_synack_out: [u8; 3],
+        passive_fin_out: [u8; 3],
+        passive_estab_in: [u8; 3],
+        passive_fin_in: [u8; 3],
+        active_syn_out: [u8; 3],
+        active_fin_out: [u8; 3],
+        active_estab_in: [u8; 3],
+        active_fin_in: [u8; 3],
+    }
+
+    struct Prog<'a> {
+        skops: *const u8,
+        sk: *const u8,
+        packet: &'a [u8],
+        hdr_stg_map: *const u8,
+        lport_linum_map: *const u8,
+        data: &'a Data,
+        bss: &'a mut Bss,
+    }
+
+    #[inline(always)]
+    fn int(value: i64) -> i32 {
+        low32(value.cast_unsigned()).cast_signed()
+    }
+
+    #[inline(always)]
+    fn tcp_hdrlen(th: *const u8) -> u32 {
+        low32(((load16(th, 12) >> 4) & 0xf) << 2)
+    }
+
+    #[inline(always)]
+    fn parse_test_option(opt: &mut [u8; 3], start: *const u8) -> i32 {
+        let mut at = 0;
+        opt[0] = low8(load8(start, at));
+        at += 1;
+        if 1 & (opt[0] >> 1) != 0 {
+            opt[1] = low8(load8(start, at));
+            at += 1;
+        }
+        if 1 & (opt[0] >> 2) != 0 {
+            opt[2] = low8(load8(start, at));
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn write_test_option(test_opt: &[u8; 3], data: *mut u8) {
+        let mut at = 0;
+        store8(data, at, u64::from(test_opt[0]));
+        at += 1;
+        if 1 & (test_opt[0] >> 1) != 0 {
+            store8(data, at, u64::from(test_opt[1]));
+            at += 1;
+        }
+        if 1 & (test_opt[0] >> 2) != 0 {
+            store8(data, at, u64::from(test_opt[2]));
+        }
+    }
+
+    #[inline(always)]
+    fn load_option(
+        skops: *const u8,
+        data: &Data,
+        test_opt: &mut [u8; 3],
+        from_syn: bool,
+    ) -> i32 {
+        let mut search_opt = [0_u8; 8];
+        let s = search_opt.as_mut_ptr();
+        let load_flags: i32 = i32::from(from_syn);
+        let flags = i64::from(load_flags).cast_unsigned();
+        if data.test_kind == 254 {
+            store8(s, 0, 254);
+            store8(s, 1, 4);
+            store16(s, 2, u64::from(data.test_magic.to_be()));
+            store32(s, 4, 0);
+            let ret = int(bpf_load_hdr_opt(skops, s, 8, flags));
+            if ret < 0 {
+                return ret;
+            }
+            parse_test_option(test_opt, s.wrapping_add(4))
+        } else {
+            store8(s, 0, u64::from(data.test_kind));
+            store8(s, 1, 0);
+            store32(s, 2, 0);
+            let ret = int(bpf_load_hdr_opt(skops, s, 6, flags));
+            if ret < 0 {
+                return ret;
+            }
+            parse_test_option(test_opt, s.wrapping_add(2))
+        }
+    }
+
+    impl Prog<'_> {
+        #[inline(always)]
+        fn cb_flags_set(&self, argval: u64) {
+            bpf_sock_ops_cb_flags_set(self.skops, low32(argval).cast_signed());
+        }
+
+        #[inline(always)]
+        fn clear_hdr_cb_flags(&self) {
+            self.cb_flags_set(load32(self.skops, 84) & !(32 | 64));
+        }
+
+        #[inline(always)]
+        fn set_hdr_cb_flags(&self, extra: u32) {
+            self.cb_flags_set(
+                load32(self.skops, 84) | 32 | 64 | u64::from(extra),
+            );
+        }
+
+        #[inline(always)]
+        fn clear_parse_all_hdr_cb_flags(&self) {
+            self.cb_flags_set(load32(self.skops, 84) & !16);
+        }
+
+        #[inline(always)]
+        fn set_parse_all_hdr_cb_flags(&self) {
+            self.cb_flags_set(load32(self.skops, 84) | 16);
+        }
+
+        #[inline(always)]
+        fn ret_cg_err(&self, linum: u32, err: i32) -> i32 {
+            let mut linum_err = [0_u8; 8];
+            store32(linum_err.as_mut_ptr(), 0, u64::from(linum));
+            store32(linum_err.as_mut_ptr(), 4, u64::from(err.cast_unsigned()));
+            let lport = low32(load32(self.skops, 68)).cast_signed();
+            bpf_map_update_elem(
+                self.lport_linum_map,
+                (&raw const lport).cast(),
+                linum_err.as_ptr(),
+                1,
+            );
+            self.clear_hdr_cb_flags();
+            self.clear_parse_all_hdr_cb_flags();
+            0
+        }
+
+        #[inline(always)]
+        fn skops_want_cookie(&self) -> bool {
+            load32(self.skops, 4) == 2
+        }
+
+        #[inline(always)]
+        fn skops_current_mss(&self) -> bool {
+            load32(self.skops, 4) == 1
+        }
+
+        #[inline(always)]
+        fn option_total_len(&self, flags: u8) -> u8 {
+            let mut len: u8 = 1;
+            if flags == 0 {
+                return 0;
+            }
+            let mut i: u8 = 1;
+            while i < 3 {
+                len = len.wrapping_add(u8::from(1 & (flags >> i) != 0));
+                i += 1;
+            }
+            if self.data.test_kind == 254 {
+                len.wrapping_add(4)
+            } else {
+                len.wrapping_add(2)
+            }
+        }
+
+        #[inline(always)]
+        fn store_option(&self, test_opt: &[u8; 3]) -> i32 {
+            let mut write_opt = [0_u8; 8];
+            let w = write_opt.as_mut_ptr();
+            let err = if self.data.test_kind == 254 {
+                store8(w, 0, 254);
+                store8(w, 1, u64::from(self.option_total_len(test_opt[0])));
+                store16(w, 2, u64::from(self.data.test_magic.to_be()));
+                store32(w, 4, 0);
+                write_test_option(test_opt, w.wrapping_add(4));
+                int(bpf_store_hdr_opt(self.skops, w, 8, 0))
+            } else {
+                store8(w, 0, u64::from(self.data.test_kind));
+                store8(w, 1, u64::from(self.option_total_len(test_opt[0])));
+                store32(w, 2, 0);
+                write_test_option(test_opt, w.wrapping_add(2));
+                int(bpf_store_hdr_opt(self.skops, w, 6, 0))
+            };
+            if err != 0 {
+                return self.ret_cg_err(109, err);
+            }
+            1
+        }
+
+        #[inline(always)]
+        fn reserve(&self, optlen: u8, linum: u32) -> i32 {
+            if optlen != 0 {
+                let err =
+                    int(bpf_reserve_hdr_opt(self.skops, u32::from(optlen), 0));
+                if err != 0 {
+                    return self.ret_cg_err(linum, err);
+                }
+            }
+            1
+        }
+
+        #[inline(always)]
+        fn synack_opt_len(&mut self) -> i32 {
+            let mut test_opt = [0_u8; 3];
+            if self.bss.passive_synack_out[0] == 0 {
+                return 1;
+            }
+            let err = load_option(self.skops, self.data, &mut test_opt, true);
+            if err == -ENOMSG {
+                return 1;
+            }
+            if err != 0 {
+                return self.ret_cg_err(174, err);
+            }
+            let optlen = self.option_total_len(self.bss.passive_synack_out[0]);
+            self.reserve(optlen, 180)
+        }
+
+        #[inline(always)]
+        fn write_synack_opt(&self) -> i32 {
+            if self.bss.passive_synack_out[0] == 0 {
+                return self.ret_cg_err(194, 0);
+            }
+            let mut opt = self.bss.passive_synack_out;
+            if self.skops_want_cookie() {
+                opt[0] |= 1;
+            }
+            self.store_option(&opt)
+        }
+
+        #[inline(always)]
+        fn syn_opt_len(&self) -> i32 {
+            if self.bss.active_syn_out[0] == 0 {
+                return 1;
+            }
+            let optlen = self.option_total_len(self.bss.active_syn_out[0]);
+            self.reserve(optlen, 215)
+        }
+
+        #[inline(always)]
+        fn write_syn_opt(&self) -> i32 {
+            if self.bss.active_syn_out[0] == 0 {
+                return self.ret_cg_err(224, 0);
+            }
+            self.store_option(&self.bss.active_syn_out)
+        }
+
+        #[inline(always)]
+        fn fin_opt_len(&self) -> i32 {
+            if self.sk.is_null() {
+                return self.ret_cg_err(237, 0);
+            }
+            let hdr_stg = bpf_sk_storage_get(
+                self.hdr_stg_map,
+                self.sk,
+                ptr::null_mut(),
+                0,
+            );
+            if hdr_stg.is_null() {
+                return self.ret_cg_err(241, 0);
+            }
+            let opt = if load8(hdr_stg, 0) != 0 {
+                &self.bss.active_fin_out
+            } else {
+                &self.bss.passive_fin_out
+            };
+            let optlen = self.option_total_len(opt[0]);
+            self.reserve(optlen, 252)
+        }
+
+        #[inline(always)]
+        fn write_fin_opt(&self) -> i32 {
+            if self.sk.is_null() {
+                return self.ret_cg_err(264, 0);
+            }
+            let hdr_stg = bpf_sk_storage_get(
+                self.hdr_stg_map,
+                self.sk,
+                ptr::null_mut(),
+                0,
+            );
+            if hdr_stg.is_null() {
+                return self.ret_cg_err(268, 0);
+            }
+            let opt = if load8(hdr_stg, 0) != 0 {
+                &self.bss.active_fin_out
+            } else {
+                &self.bss.passive_fin_out
+            };
+            if opt[0] == 0 {
+                return self.ret_cg_err(276, 0);
+            }
+            self.store_option(opt)
+        }
+
+        #[inline(always)]
+        fn resend_in_ack(&self) -> i32 {
+            if self.sk.is_null() {
+                return -1;
+            }
+            let hdr_stg = bpf_sk_storage_get(
+                self.hdr_stg_map,
+                self.sk,
+                ptr::null_mut(),
+                0,
+            );
+            if hdr_stg.is_null() {
+                return -1;
+            }
+            i32::from(load8(hdr_stg, 1) != 0)
+        }
+
+        #[inline(always)]
+        fn nodata_opt_len(&self) -> i32 {
+            let resend = self.resend_in_ack();
+            if resend < 0 {
+                return self.ret_cg_err(301, 0);
+            }
+            if resend != 0 {
+                return self.syn_opt_len();
+            }
+            1
+        }
+
+        #[inline(always)]
+        fn write_nodata_opt(&self) -> i32 {
+            let resend = self.resend_in_ack();
+            if resend < 0 {
+                return self.ret_cg_err(315, 0);
+            }
+            if resend != 0 {
+                return self.write_syn_opt();
+            }
+            1
+        }
+
+        #[inline(always)]
+        fn data_opt_len(&self) -> i32 {
+            self.nodata_opt_len()
+        }
+
+        #[inline(always)]
+        fn write_data_opt(&self) -> i32 {
+            self.write_nodata_opt()
+        }
+
+        #[inline(always)]
+        fn current_mss_opt_len(&self) -> i32 {
+            let err = int(bpf_reserve_hdr_opt(
+                self.skops,
+                u32::from(self.option_total_len(7)),
+                0,
+            ));
+            if err != 0 {
+                return self.ret_cg_err(343, err);
+            }
+            1
+        }
+
+        #[inline(always)]
+        fn handle_hdr_opt_len(&mut self) -> i32 {
+            let tcp_flags = low8(load32(self.skops, 212));
+            if tcp_flags & 0x12 == 0x12 {
+                return self.synack_opt_len();
+            }
+            if tcp_flags & 0x02 != 0 {
+                return self.syn_opt_len();
+            }
+            if tcp_flags & 0x01 != 0 {
+                return self.fin_opt_len();
+            }
+            if self.skops_current_mss() {
+                return self.current_mss_opt_len();
+            }
+            if load32(self.skops, 208) != 0 {
+                return self.data_opt_len();
+            }
+            self.nodata_opt_len()
+        }
+
+        #[inline(always)]
+        fn handle_write_hdr_opt(&self) -> i32 {
+            let tcp_flags = low8(load32(self.skops, 212));
+            if tcp_flags & 0x12 == 0x12 {
+                return self.write_synack_opt();
+            }
+            if tcp_flags & 0x02 != 0 {
+                return self.write_syn_opt();
+            }
+            if tcp_flags & 0x01 != 0 {
+                return self.write_fin_opt();
+            }
+            let range = self.packet.as_ptr_range();
+            let th = range.start;
+            if th.wrapping_add(20) > range.end {
+                return self.ret_cg_err(387, 0);
+            }
+            if low32(load32(self.skops, 208)) > tcp_hdrlen(th) {
+                return self.write_data_opt();
+            }
+            self.write_nodata_opt()
+        }
+
+        #[inline(always)]
+        fn set_delack_max(&self, max_delack_ms: u8) -> i32 {
+            let max_delack_us: u32 =
+                u32::from(max_delack_ms).wrapping_mul(1000);
+            int(bpf_setsockopt(
+                self.skops,
+                6,
+                1003,
+                (&raw const max_delack_us).cast(),
+                4,
+            ))
+        }
+
+        #[inline(always)]
+        fn set_rto_min(&self, peer_max_delack_ms: u8) -> i32 {
+            let min_rto_us: u32 =
+                u32::from(peer_max_delack_ms).wrapping_mul(1000);
+            int(bpf_setsockopt(
+                self.skops,
+                6,
+                1004,
+                (&raw const min_rto_us).cast(),
+                4,
+            ))
+        }
+
+        #[inline(always)]
+        fn handle_active_estab(&mut self) -> i32 {
+            let mut init_stg = [1_u8, 0, 0, 0];
+            let err = load_option(
+                self.skops,
+                self.data,
+                &mut self.bss.active_estab_in,
+                false,
+            );
+            if err != 0 && err != -ENOMSG {
+                return self.ret_cg_err(420, err);
+            }
+            init_stg[1] = 1 & self.bss.active_estab_in[0];
+            if self.sk.is_null()
+                || bpf_sk_storage_get(
+                    self.hdr_stg_map,
+                    self.sk,
+                    init_stg.as_mut_ptr(),
+                    1,
+                )
+                .is_null()
+            {
+                return self.ret_cg_err(427, 0);
+            }
+            if init_stg[1] != 0 {
+                self.set_parse_all_hdr_cb_flags();
+            } else if self.bss.active_fin_out[0] == 0 {
+                self.clear_hdr_cb_flags();
+            }
+            if self.bss.active_syn_out[1] != 0 {
+                let err = self.set_delack_max(self.bss.active_syn_out[1]);
+                if err != 0 {
+                    return self.ret_cg_err(450, err);
+                }
+            }
+            if self.bss.active_estab_in[1] != 0 {
+                let err = self.set_rto_min(self.bss.active_estab_in[1]);
+                if err != 0 {
+                    return self.ret_cg_err(456, err);
+                }
+            }
+            1
+        }
+
+        #[inline(always)]
+        fn handle_passive_estab(&mut self) -> i32 {
+            let mut init_stg = [0_u8; 4];
+            self.bss.inherit_cb_flags = low32(load32(self.skops, 84));
+            let mut err = load_option(
+                self.skops,
+                self.data,
+                &mut self.bss.passive_estab_in,
+                true,
+            );
+            if err == -ENOENT {
+                err = load_option(
+                    self.skops,
+                    self.data,
+                    &mut self.bss.passive_estab_in,
+                    false,
+                );
+                init_stg[2] = 1;
+            }
+            if err != 0 && err != -ENOMSG {
+                return self.ret_cg_err(484, err);
+            }
+            let range = self.packet.as_ptr_range();
+            let th = range.start;
+            if th.wrapping_add(20) > range.end {
+                return self.ret_cg_err(488, 0);
+            }
+            if (load8(th, 13) >> 1) & 1 != 0 {
+                self.set_parse_all_hdr_cb_flags();
+                init_stg[3] = 1;
+            } else if self.bss.passive_fin_out[0] == 0 {
+                self.clear_hdr_cb_flags();
+            }
+            if self.sk.is_null()
+                || bpf_sk_storage_get(
+                    self.hdr_stg_map,
+                    self.sk,
+                    init_stg.as_mut_ptr(),
+                    1,
+                )
+                .is_null()
+            {
+                return self.ret_cg_err(511, 0);
+            }
+            if self.bss.passive_synack_out[1] != 0 {
+                let err = self.set_delack_max(self.bss.passive_synack_out[1]);
+                if err != 0 {
+                    return self.ret_cg_err(516, err);
+                }
+            }
+            if self.bss.passive_estab_in[1] != 0 {
+                let err = self.set_rto_min(self.bss.passive_estab_in[1]);
+                if err != 0 {
+                    return self.ret_cg_err(522, err);
+                }
+            }
+            1
+        }
+
+        #[inline(always)]
+        fn handle_parse_hdr(&mut self) -> i32 {
+            if self.sk.is_null() {
+                return self.ret_cg_err(534, 0);
+            }
+            let range = self.packet.as_ptr_range();
+            let th = range.start;
+            if th.wrapping_add(20) > range.end {
+                return self.ret_cg_err(538, 0);
+            }
+            let hdr_stg = bpf_sk_storage_get(
+                self.hdr_stg_map,
+                self.sk,
+                ptr::null_mut(),
+                0,
+            );
+            if hdr_stg.is_null() {
+                return self.ret_cg_err(542, 0);
+            }
+            if load8(hdr_stg, 1) != 0 || load8(hdr_stg, 3) != 0 {
+                self.clear_parse_all_hdr_cb_flags();
+            }
+            if load8(hdr_stg, 1) != 0 && self.bss.active_fin_out[0] == 0 {
+                self.clear_hdr_cb_flags();
+            }
+            if load8(hdr_stg, 3) != 0 && self.bss.passive_fin_out[0] == 0 {
+                self.clear_hdr_cb_flags();
+            }
+            if load8(th, 13) & 1 != 0 {
+                let fin_opt = if load8(hdr_stg, 0) != 0 {
+                    &mut self.bss.active_fin_in
+                } else {
+                    &mut self.bss.passive_fin_in
+                };
+                let err = load_option(self.skops, self.data, fin_opt, false);
+                if err != 0 && err != -ENOMSG {
+                    return self.ret_cg_err(588, err);
+                }
+            }
+            1
+        }
+    }
+
+    #[inline(never)]
+    fn estab(
+        context: &[u8; 224],
+        sk: *const u8,
+        packet: &[u8],
+        hdr_stg_map: *const u8,
+        lport_linum_map: *const u8,
+        data: &Data,
+        bss: &mut Bss,
+    ) -> u64 {
+        let mut prog = Prog {
+            skops: context.as_ptr(),
+            sk,
+            packet,
+            hdr_stg_map,
+            lport_linum_map,
+            data,
+            bss,
+        };
+        let true_val: i32 = 1;
+        let ret = match load32(prog.skops, 0) {
+            11 => {
+                bpf_setsockopt(
+                    prog.skops,
+                    6,
+                    27,
+                    (&raw const true_val).cast(),
+                    4,
+                );
+                prog.set_hdr_cb_flags(4);
+                1
+            }
+            3 => {
+                prog.set_hdr_cb_flags(0);
+                1
+            }
+            13 => prog.handle_parse_hdr(),
+            14 => prog.handle_hdr_opt_len(),
+            15 => prog.handle_write_hdr_opt(),
+            5 => prog.handle_passive_estab(),
+            4 => prog.handle_active_estab(),
+            _ => 1,
+        };
+        bounded(u64::from(ret.cast_unsigned()), 0, 1)
+    }
+
+    holds!(estab => [LinuxSafe, XDP]);
 };

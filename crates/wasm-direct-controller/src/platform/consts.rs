@@ -8,7 +8,7 @@ pub(super) const PERMISSION_BITS: u32 = 0o777;
 #[cfg(unix)]
 pub(super) const PERMISSIONS_TIMEOUT_MILLISECONDS: u32 = 30_000;
 #[cfg(windows)]
-pub(super) const URL_OPENER: &str = "rundll32";
+pub(super) const URL_OPENER: &str = "explorer";
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 #[cfg(windows)]
 pub(super) const PROCESS_RUNNING: i32 = -1;

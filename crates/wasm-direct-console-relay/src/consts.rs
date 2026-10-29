@@ -16,6 +16,8 @@ pub const SESSION_SECONDS: u64 = 60;
 pub const REGISTER_SECONDS: u64 = 15;
 pub const HEARTBEAT_SECONDS: u64 = 20;
 pub const RETRY_SECONDS: u64 = 1;
+// 교시: "릴레이 연결도 동일하게 0.1초 내 즉각적이어야 한다."
+pub const RETRY_MILLISECONDS: u64 = 100;
 pub const SESSION_PATH: &str = "/relay/session";
 pub const LIST_PATH: &str = "/relay";
 pub const IDENTITY_PATH: &str = "/v1/relay";

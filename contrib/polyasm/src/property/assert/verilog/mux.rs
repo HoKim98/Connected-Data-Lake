@@ -28,6 +28,23 @@
 //! - `proc/rmdead.ys` (`rmdead.v`): `top`.
 //! - `proc/rmdead_case_x.ys`: `top`, `gold`.
 //! - `proc/proc_rom.ys`: its four Verilog designs `top`.
+//! - `hana/test_simulation_mux.v`, `hana/test_simulation_decoder.v`,
+//!   `hana/test_simulation_techmap.v`: every module of each file, `f1_test` and
+//!   on.
+//! - `asicworld/code_hdl_models_mux_2to1_gates.v`,
+//!   `code_hdl_models_mux_using_assign.v`, `code_hdl_models_mux_using_case.v`,
+//!   `code_hdl_models_mux_using_if.v`, `code_verilog_tutorial_mux_21.v`: the
+//!   two-way selects.
+//! - `asicworld/code_hdl_models_decoder_using_assign.v`,
+//!   `code_hdl_models_decoder_using_case.v`, `code_verilog_tutorial_decoder.v`,
+//!   `code_verilog_tutorial_decoder_always.v`: the decoders.
+//! - `asicworld/code_hdl_models_encoder_using_case.v`,
+//!   `code_hdl_models_encoder_using_if.v`,
+//!   `code_hdl_models_pri_encoder_using_assign.v`: the encoders.
+//! - `asicworld/code_hdl_models_rom_using_case.v`: `rom_using_case`.
+//! - `proc/bug5572.ys`: `top`; `proc/clean_undef_case.ys`: `a`, `b`.
+//! - `verilog/bug5572.ys`, `verilog/assign_to_reg.ys`: `top`.
+//! - `verilog/roundtrip_proc.ys`: its two designs `top`.
 //!
 //! A `case` compares its expression with each item at the widest width of
 //! all of them, unsigned where any of them is unsigned, and takes the first
@@ -1323,4 +1340,1067 @@ const _: () = {
     }
 
     holds!(proc_rom => [Verilog]);
+};
+
+/// `hana/test_simulation_mux.v`, the one-bit selects of the hana suite, which
+/// `hana/generate_mk.py` runs through `autotest.sh -l hana_vlib.v -n 300 -e`:
+/// `f1_test` to `f6_test` (`test_simulation_mux_16_test.v`, `_2_test.v`,
+/// `_32_test.v`, `_4_test.v`, `_64_test.v`, `_8_test.v`) pick one bit of an
+/// `in` of 16, 2, 32, 4, 64 and 8 bits through a `case` over `select`, one
+/// item per bit. Yosys synthesizes each module and the netlist simulates as
+/// the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u16, select: u8) -> bool {
+        match select & 0xF {
+            0 => r#in >> 0 & 1 != 0,
+            1 => r#in >> 1 & 1 != 0,
+            2 => r#in >> 2 & 1 != 0,
+            3 => r#in >> 3 & 1 != 0,
+            4 => r#in >> 4 & 1 != 0,
+            5 => r#in >> 5 & 1 != 0,
+            6 => r#in >> 6 & 1 != 0,
+            7 => r#in >> 7 & 1 != 0,
+            8 => r#in >> 8 & 1 != 0,
+            9 => r#in >> 9 & 1 != 0,
+            10 => r#in >> 10 & 1 != 0,
+            11 => r#in >> 11 & 1 != 0,
+            12 => r#in >> 12 & 1 != 0,
+            13 => r#in >> 13 & 1 != 0,
+            14 => r#in >> 14 & 1 != 0,
+            _ => r#in >> 15 & 1 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8, select: bool) -> bool {
+        match select {
+            false => r#in & 1 != 0,
+            true => r#in & 2 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u32, select: u8) -> bool {
+        match select & 0x1F {
+            0 => r#in >> 0 & 1 != 0,
+            1 => r#in >> 1 & 1 != 0,
+            2 => r#in >> 2 & 1 != 0,
+            3 => r#in >> 3 & 1 != 0,
+            4 => r#in >> 4 & 1 != 0,
+            5 => r#in >> 5 & 1 != 0,
+            6 => r#in >> 6 & 1 != 0,
+            7 => r#in >> 7 & 1 != 0,
+            8 => r#in >> 8 & 1 != 0,
+            9 => r#in >> 9 & 1 != 0,
+            10 => r#in >> 10 & 1 != 0,
+            11 => r#in >> 11 & 1 != 0,
+            12 => r#in >> 12 & 1 != 0,
+            13 => r#in >> 13 & 1 != 0,
+            14 => r#in >> 14 & 1 != 0,
+            15 => r#in >> 15 & 1 != 0,
+            16 => r#in >> 16 & 1 != 0,
+            17 => r#in >> 17 & 1 != 0,
+            18 => r#in >> 18 & 1 != 0,
+            19 => r#in >> 19 & 1 != 0,
+            20 => r#in >> 20 & 1 != 0,
+            21 => r#in >> 21 & 1 != 0,
+            22 => r#in >> 22 & 1 != 0,
+            23 => r#in >> 23 & 1 != 0,
+            24 => r#in >> 24 & 1 != 0,
+            25 => r#in >> 25 & 1 != 0,
+            26 => r#in >> 26 & 1 != 0,
+            27 => r#in >> 27 & 1 != 0,
+            28 => r#in >> 28 & 1 != 0,
+            29 => r#in >> 29 & 1 != 0,
+            30 => r#in >> 30 & 1 != 0,
+            _ => r#in >> 31 & 1 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u8, select: u8) -> bool {
+        match select & 0x3 {
+            0 => r#in >> 0 & 1 != 0,
+            1 => r#in >> 1 & 1 != 0,
+            2 => r#in >> 2 & 1 != 0,
+            _ => r#in >> 3 & 1 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: u64, select: u8) -> bool {
+        match select & 0x3F {
+            0 => r#in >> 0 & 1 != 0,
+            1 => r#in >> 1 & 1 != 0,
+            2 => r#in >> 2 & 1 != 0,
+            3 => r#in >> 3 & 1 != 0,
+            4 => r#in >> 4 & 1 != 0,
+            5 => r#in >> 5 & 1 != 0,
+            6 => r#in >> 6 & 1 != 0,
+            7 => r#in >> 7 & 1 != 0,
+            8 => r#in >> 8 & 1 != 0,
+            9 => r#in >> 9 & 1 != 0,
+            10 => r#in >> 10 & 1 != 0,
+            11 => r#in >> 11 & 1 != 0,
+            12 => r#in >> 12 & 1 != 0,
+            13 => r#in >> 13 & 1 != 0,
+            14 => r#in >> 14 & 1 != 0,
+            15 => r#in >> 15 & 1 != 0,
+            16 => r#in >> 16 & 1 != 0,
+            17 => r#in >> 17 & 1 != 0,
+            18 => r#in >> 18 & 1 != 0,
+            19 => r#in >> 19 & 1 != 0,
+            20 => r#in >> 20 & 1 != 0,
+            21 => r#in >> 21 & 1 != 0,
+            22 => r#in >> 22 & 1 != 0,
+            23 => r#in >> 23 & 1 != 0,
+            24 => r#in >> 24 & 1 != 0,
+            25 => r#in >> 25 & 1 != 0,
+            26 => r#in >> 26 & 1 != 0,
+            27 => r#in >> 27 & 1 != 0,
+            28 => r#in >> 28 & 1 != 0,
+            29 => r#in >> 29 & 1 != 0,
+            30 => r#in >> 30 & 1 != 0,
+            31 => r#in >> 31 & 1 != 0,
+            32 => r#in >> 32 & 1 != 0,
+            33 => r#in >> 33 & 1 != 0,
+            34 => r#in >> 34 & 1 != 0,
+            35 => r#in >> 35 & 1 != 0,
+            36 => r#in >> 36 & 1 != 0,
+            37 => r#in >> 37 & 1 != 0,
+            38 => r#in >> 38 & 1 != 0,
+            39 => r#in >> 39 & 1 != 0,
+            40 => r#in >> 40 & 1 != 0,
+            41 => r#in >> 41 & 1 != 0,
+            42 => r#in >> 42 & 1 != 0,
+            43 => r#in >> 43 & 1 != 0,
+            44 => r#in >> 44 & 1 != 0,
+            45 => r#in >> 45 & 1 != 0,
+            46 => r#in >> 46 & 1 != 0,
+            47 => r#in >> 47 & 1 != 0,
+            48 => r#in >> 48 & 1 != 0,
+            49 => r#in >> 49 & 1 != 0,
+            50 => r#in >> 50 & 1 != 0,
+            51 => r#in >> 51 & 1 != 0,
+            52 => r#in >> 52 & 1 != 0,
+            53 => r#in >> 53 & 1 != 0,
+            54 => r#in >> 54 & 1 != 0,
+            55 => r#in >> 55 & 1 != 0,
+            56 => r#in >> 56 & 1 != 0,
+            57 => r#in >> 57 & 1 != 0,
+            58 => r#in >> 58 & 1 != 0,
+            59 => r#in >> 59 & 1 != 0,
+            60 => r#in >> 60 & 1 != 0,
+            61 => r#in >> 61 & 1 != 0,
+            62 => r#in >> 62 & 1 != 0,
+            _ => r#in >> 63 & 1 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f6_test(r#in: u8, select: u8) -> bool {
+        match select & 0x7 {
+            0 => r#in >> 0 & 1 != 0,
+            1 => r#in >> 1 & 1 != 0,
+            2 => r#in >> 2 & 1 != 0,
+            3 => r#in >> 3 & 1 != 0,
+            4 => r#in >> 4 & 1 != 0,
+            5 => r#in >> 5 & 1 != 0,
+            6 => r#in >> 6 & 1 != 0,
+            _ => r#in >> 7 & 1 != 0,
+        }
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_test, f5_test, f6_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_decoder.v`, the decoders: `f1_test` and `f2_test`
+/// (`test_simulation_decoder_2_test.v`, `_3_test.v`) map the 2-bit `in`
+/// under `enable` onto one bit (`0`, `1`, `0`, `1`, the value `4'b0000` cut
+/// to one bit where `enable` is low) and onto 3 bits (`3'b001`, `3'b010`,
+/// `3'b010`, `3'b100`); `f3_test` (`_4_test.v`) decodes 3 bits into 8 with
+/// zero enables, and `f4_test` to `f7_test` (`_5_test.v` to `_8_test.v`)
+/// decode 3, 4, 5 and 6 bits into 8, 16, 32 and 64 under `enable`, one item
+/// per value. Yosys synthesizes each module and the netlist simulates as the
+/// source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: u8, enable: bool) -> bool {
+        if !enable {
+            false
+        } else {
+            match r#in & 0x3 {
+                0 => false,
+                1 => true,
+                2 => false,
+                _ => true,
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: u8, enable: bool) -> u8 {
+        if !enable {
+            0
+        } else {
+            match r#in & 0x3 {
+                0 => 0b001,
+                1 => 0b010,
+                2 => 0b010,
+                _ => 0b100,
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8) -> u8 {
+        match r#in & 0x7 {
+            0 => 1,
+            1 => 1 << 1,
+            2 => 1 << 2,
+            3 => 1 << 3,
+            4 => 1 << 4,
+            5 => 1 << 5,
+            6 => 1 << 6,
+            _ => 1 << 7,
+        }
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u8, enable: bool) -> u8 {
+        if !enable {
+            0
+        } else {
+            match r#in & 0x7 {
+                0 => 1,
+                1 => 1 << 1,
+                2 => 1 << 2,
+                3 => 1 << 3,
+                4 => 1 << 4,
+                5 => 1 << 5,
+                6 => 1 << 6,
+                _ => 1 << 7,
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: u8, enable: bool) -> u16 {
+        if !enable {
+            0
+        } else {
+            match r#in & 0xF {
+                0 => 1,
+                1 => 1 << 1,
+                2 => 1 << 2,
+                3 => 1 << 3,
+                4 => 1 << 4,
+                5 => 1 << 5,
+                6 => 1 << 6,
+                7 => 1 << 7,
+                8 => 1 << 8,
+                9 => 1 << 9,
+                10 => 1 << 10,
+                11 => 1 << 11,
+                12 => 1 << 12,
+                13 => 1 << 13,
+                14 => 1 << 14,
+                _ => 1 << 15,
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn f6_test(r#in: u8, enable: bool) -> u32 {
+        if !enable {
+            0
+        } else {
+            match r#in & 0x1F {
+                0 => 1,
+                1 => 1 << 1,
+                2 => 1 << 2,
+                3 => 1 << 3,
+                4 => 1 << 4,
+                5 => 1 << 5,
+                6 => 1 << 6,
+                7 => 1 << 7,
+                8 => 1 << 8,
+                9 => 1 << 9,
+                10 => 1 << 10,
+                11 => 1 << 11,
+                12 => 1 << 12,
+                13 => 1 << 13,
+                14 => 1 << 14,
+                15 => 1 << 15,
+                16 => 1 << 16,
+                17 => 1 << 17,
+                18 => 1 << 18,
+                19 => 1 << 19,
+                20 => 1 << 20,
+                21 => 1 << 21,
+                22 => 1 << 22,
+                23 => 1 << 23,
+                24 => 1 << 24,
+                25 => 1 << 25,
+                26 => 1 << 26,
+                27 => 1 << 27,
+                28 => 1 << 28,
+                29 => 1 << 29,
+                30 => 1 << 30,
+                _ => 1 << 31,
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn f7_test(r#in: u8, enable: bool) -> u64 {
+        if !enable {
+            0
+        } else {
+            match r#in & 0x3F {
+                0 => 1,
+                1 => 1 << 1,
+                2 => 1 << 2,
+                3 => 1 << 3,
+                4 => 1 << 4,
+                5 => 1 << 5,
+                6 => 1 << 6,
+                7 => 1 << 7,
+                8 => 1 << 8,
+                9 => 1 << 9,
+                10 => 1 << 10,
+                11 => 1 << 11,
+                12 => 1 << 12,
+                13 => 1 << 13,
+                14 => 1 << 14,
+                15 => 1 << 15,
+                16 => 1 << 16,
+                17 => 1 << 17,
+                18 => 1 << 18,
+                19 => 1 << 19,
+                20 => 1 << 20,
+                21 => 1 << 21,
+                22 => 1 << 22,
+                23 => 1 << 23,
+                24 => 1 << 24,
+                25 => 1 << 25,
+                26 => 1 << 26,
+                27 => 1 << 27,
+                28 => 1 << 28,
+                29 => 1 << 29,
+                30 => 1 << 30,
+                31 => 1 << 31,
+                32 => 1 << 32,
+                33 => 1 << 33,
+                34 => 1 << 34,
+                35 => 1 << 35,
+                36 => 1 << 36,
+                37 => 1 << 37,
+                38 => 1 << 38,
+                39 => 1 << 39,
+                40 => 1 << 40,
+                41 => 1 << 41,
+                42 => 1 << 42,
+                43 => 1 << 43,
+                44 => 1 << 44,
+                45 => 1 << 45,
+                46 => 1 << 46,
+                47 => 1 << 47,
+                48 => 1 << 48,
+                49 => 1 << 49,
+                50 => 1 << 50,
+                51 => 1 << 51,
+                52 => 1 << 52,
+                53 => 1 << 53,
+                54 => 1 << 54,
+                55 => 1 << 55,
+                56 => 1 << 56,
+                57 => 1 << 57,
+                58 => 1 << 58,
+                59 => 1 << 59,
+                60 => 1 << 60,
+                61 => 1 << 61,
+                62 => 1 << 62,
+                _ => 1 << 63,
+            }
+        }
+    }
+
+    holds!(
+        f1_test, f2_test, f3_test, f4_test, f5_test, f6_test, f7_test
+        => [Verilog]
+    );
+};
+
+/// `hana/test_simulation_techmap.v`, the designs the hana techmap tests map
+/// onto the cells of `test_simulation_techmap_tech.v`: `f1_test` and
+/// `f2_test` (`test_simulation_techmap_buf_test.v`, `_inv_test.v`) pass and
+/// invert `in`, and `f3_test` to `f5_test` (`_mux_0_test.v`,
+/// `_mux_128_test.v`, `_mux_8_test.v`) pick one bit of an `in` of 2, 128 and
+/// 8 bits through a `case` over `select`, one item per bit. Yosys synthesizes
+/// each module and the netlist simulates as the source does: each design
+/// holds.
+const _: () = {
+    #[inline(never)]
+    fn f1_test(r#in: bool) -> bool {
+        r#in
+    }
+
+    #[inline(never)]
+    fn f2_test(r#in: bool) -> bool {
+        !r#in
+    }
+
+    #[inline(never)]
+    fn f3_test(r#in: u8, select: bool) -> bool {
+        match select {
+            false => r#in & 1 != 0,
+            true => r#in & 2 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f4_test(r#in: u128, select: u8) -> bool {
+        match select & 0x7F {
+            0 => r#in >> 0 & 1 != 0,
+            1 => r#in >> 1 & 1 != 0,
+            2 => r#in >> 2 & 1 != 0,
+            3 => r#in >> 3 & 1 != 0,
+            4 => r#in >> 4 & 1 != 0,
+            5 => r#in >> 5 & 1 != 0,
+            6 => r#in >> 6 & 1 != 0,
+            7 => r#in >> 7 & 1 != 0,
+            8 => r#in >> 8 & 1 != 0,
+            9 => r#in >> 9 & 1 != 0,
+            10 => r#in >> 10 & 1 != 0,
+            11 => r#in >> 11 & 1 != 0,
+            12 => r#in >> 12 & 1 != 0,
+            13 => r#in >> 13 & 1 != 0,
+            14 => r#in >> 14 & 1 != 0,
+            15 => r#in >> 15 & 1 != 0,
+            16 => r#in >> 16 & 1 != 0,
+            17 => r#in >> 17 & 1 != 0,
+            18 => r#in >> 18 & 1 != 0,
+            19 => r#in >> 19 & 1 != 0,
+            20 => r#in >> 20 & 1 != 0,
+            21 => r#in >> 21 & 1 != 0,
+            22 => r#in >> 22 & 1 != 0,
+            23 => r#in >> 23 & 1 != 0,
+            24 => r#in >> 24 & 1 != 0,
+            25 => r#in >> 25 & 1 != 0,
+            26 => r#in >> 26 & 1 != 0,
+            27 => r#in >> 27 & 1 != 0,
+            28 => r#in >> 28 & 1 != 0,
+            29 => r#in >> 29 & 1 != 0,
+            30 => r#in >> 30 & 1 != 0,
+            31 => r#in >> 31 & 1 != 0,
+            32 => r#in >> 32 & 1 != 0,
+            33 => r#in >> 33 & 1 != 0,
+            34 => r#in >> 34 & 1 != 0,
+            35 => r#in >> 35 & 1 != 0,
+            36 => r#in >> 36 & 1 != 0,
+            37 => r#in >> 37 & 1 != 0,
+            38 => r#in >> 38 & 1 != 0,
+            39 => r#in >> 39 & 1 != 0,
+            40 => r#in >> 40 & 1 != 0,
+            41 => r#in >> 41 & 1 != 0,
+            42 => r#in >> 42 & 1 != 0,
+            43 => r#in >> 43 & 1 != 0,
+            44 => r#in >> 44 & 1 != 0,
+            45 => r#in >> 45 & 1 != 0,
+            46 => r#in >> 46 & 1 != 0,
+            47 => r#in >> 47 & 1 != 0,
+            48 => r#in >> 48 & 1 != 0,
+            49 => r#in >> 49 & 1 != 0,
+            50 => r#in >> 50 & 1 != 0,
+            51 => r#in >> 51 & 1 != 0,
+            52 => r#in >> 52 & 1 != 0,
+            53 => r#in >> 53 & 1 != 0,
+            54 => r#in >> 54 & 1 != 0,
+            55 => r#in >> 55 & 1 != 0,
+            56 => r#in >> 56 & 1 != 0,
+            57 => r#in >> 57 & 1 != 0,
+            58 => r#in >> 58 & 1 != 0,
+            59 => r#in >> 59 & 1 != 0,
+            60 => r#in >> 60 & 1 != 0,
+            61 => r#in >> 61 & 1 != 0,
+            62 => r#in >> 62 & 1 != 0,
+            63 => r#in >> 63 & 1 != 0,
+            64 => r#in >> 64 & 1 != 0,
+            65 => r#in >> 65 & 1 != 0,
+            66 => r#in >> 66 & 1 != 0,
+            67 => r#in >> 67 & 1 != 0,
+            68 => r#in >> 68 & 1 != 0,
+            69 => r#in >> 69 & 1 != 0,
+            70 => r#in >> 70 & 1 != 0,
+            71 => r#in >> 71 & 1 != 0,
+            72 => r#in >> 72 & 1 != 0,
+            73 => r#in >> 73 & 1 != 0,
+            74 => r#in >> 74 & 1 != 0,
+            75 => r#in >> 75 & 1 != 0,
+            76 => r#in >> 76 & 1 != 0,
+            77 => r#in >> 77 & 1 != 0,
+            78 => r#in >> 78 & 1 != 0,
+            79 => r#in >> 79 & 1 != 0,
+            80 => r#in >> 80 & 1 != 0,
+            81 => r#in >> 81 & 1 != 0,
+            82 => r#in >> 82 & 1 != 0,
+            83 => r#in >> 83 & 1 != 0,
+            84 => r#in >> 84 & 1 != 0,
+            85 => r#in >> 85 & 1 != 0,
+            86 => r#in >> 86 & 1 != 0,
+            87 => r#in >> 87 & 1 != 0,
+            88 => r#in >> 88 & 1 != 0,
+            89 => r#in >> 89 & 1 != 0,
+            90 => r#in >> 90 & 1 != 0,
+            91 => r#in >> 91 & 1 != 0,
+            92 => r#in >> 92 & 1 != 0,
+            93 => r#in >> 93 & 1 != 0,
+            94 => r#in >> 94 & 1 != 0,
+            95 => r#in >> 95 & 1 != 0,
+            96 => r#in >> 96 & 1 != 0,
+            97 => r#in >> 97 & 1 != 0,
+            98 => r#in >> 98 & 1 != 0,
+            99 => r#in >> 99 & 1 != 0,
+            100 => r#in >> 100 & 1 != 0,
+            101 => r#in >> 101 & 1 != 0,
+            102 => r#in >> 102 & 1 != 0,
+            103 => r#in >> 103 & 1 != 0,
+            104 => r#in >> 104 & 1 != 0,
+            105 => r#in >> 105 & 1 != 0,
+            106 => r#in >> 106 & 1 != 0,
+            107 => r#in >> 107 & 1 != 0,
+            108 => r#in >> 108 & 1 != 0,
+            109 => r#in >> 109 & 1 != 0,
+            110 => r#in >> 110 & 1 != 0,
+            111 => r#in >> 111 & 1 != 0,
+            112 => r#in >> 112 & 1 != 0,
+            113 => r#in >> 113 & 1 != 0,
+            114 => r#in >> 114 & 1 != 0,
+            115 => r#in >> 115 & 1 != 0,
+            116 => r#in >> 116 & 1 != 0,
+            117 => r#in >> 117 & 1 != 0,
+            118 => r#in >> 118 & 1 != 0,
+            119 => r#in >> 119 & 1 != 0,
+            120 => r#in >> 120 & 1 != 0,
+            121 => r#in >> 121 & 1 != 0,
+            122 => r#in >> 122 & 1 != 0,
+            123 => r#in >> 123 & 1 != 0,
+            124 => r#in >> 124 & 1 != 0,
+            125 => r#in >> 125 & 1 != 0,
+            126 => r#in >> 126 & 1 != 0,
+            _ => r#in >> 127 & 1 != 0,
+        }
+    }
+
+    #[inline(never)]
+    fn f5_test(r#in: u8, select: u8) -> bool {
+        match select & 0x7 {
+            0 => r#in >> 0 & 1 != 0,
+            1 => r#in >> 1 & 1 != 0,
+            2 => r#in >> 2 & 1 != 0,
+            3 => r#in >> 3 & 1 != 0,
+            4 => r#in >> 4 & 1 != 0,
+            5 => r#in >> 5 & 1 != 0,
+            6 => r#in >> 6 & 1 != 0,
+            _ => r#in >> 7 & 1 != 0,
+        }
+    }
+
+    holds!(f1_test, f2_test, f3_test, f4_test, f5_test => [Verilog]);
+};
+
+/// `asicworld/code_hdl_models_mux_2to1_gates.v`, `mux_2to1_gates`,
+/// `asicworld/code_hdl_models_mux_using_assign.v`, `mux_using_assign`,
+/// `asicworld/code_hdl_models_mux_using_case.v`, `mux_using_case`,
+/// `asicworld/code_hdl_models_mux_using_if.v`, `mux_using_if`, and
+/// `asicworld/code_verilog_tutorial_mux_21.v`, `mux_21`: the two-way select
+/// written with the primitives `not`, `and` and `or` over the implicit wires
+/// `inv_sel`, `asel` and `bsel`, with `?:`, with a `case` over `sel` in the
+/// named block `MUX`, and with `if`. Yosys synthesizes each module and the
+/// netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn mux_2to1_gates(a: bool, b: bool, sel: bool) -> bool {
+        let inv_sel = !sel;
+        let asel = a & inv_sel;
+        let bsel = b & sel;
+        asel | bsel
+    }
+
+    #[inline(never)]
+    fn mux_using_assign(din_0: bool, din_1: bool, sel: bool) -> bool {
+        if sel { din_1 } else { din_0 }
+    }
+
+    #[inline(never)]
+    fn mux_using_case(din_0: bool, din_1: bool, sel: bool) -> bool {
+        match sel {
+            false => din_0,
+            true => din_1,
+        }
+    }
+
+    #[inline(never)]
+    fn mux_using_if(din_0: bool, din_1: bool, sel: bool) -> bool {
+        if !sel { din_0 } else { din_1 }
+    }
+
+    #[inline(never)]
+    fn mux_21(a: bool, b: bool, sel: bool) -> bool {
+        if sel { b } else { a }
+    }
+
+    holds!(
+        mux_2to1_gates,
+        mux_using_assign,
+        mux_using_case,
+        mux_using_if,
+        mux_21
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_hdl_models_decoder_using_assign.v`,
+/// `decoder_using_assign`, `asicworld/code_hdl_models_decoder_using_case.v`,
+/// `decoder_using_case`, `asicworld/code_verilog_tutorial_decoder.v`,
+/// `decoder`, and `asicworld/code_verilog_tutorial_decoder_always.v`,
+/// `decoder_always`: the decoders of 4 bits into 16 under `enable`, as `1 <<
+/// binary_in` (32 bits wide, cut to 16) and as a `case` of sixteen items, and
+/// of 3 bits into 8, as a chain of `?:` and as a `case` whose item `3'b000`
+/// stays out, so `0` keeps the value the process writes first, and whose
+/// items `3'b101` to `3'b111` answer `8'b0001_0000`, `8'b0100_0000` and
+/// `8'b1000_0000`. Yosys synthesizes each module and the netlist simulates as
+/// the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn decoder_using_assign(binary_in: u8, enable: bool) -> u16 {
+        if enable {
+            1_u32.wrapping_shl(u32::from(binary_in & 0xF)) as u16
+        } else {
+            0
+        }
+    }
+
+    #[inline(never)]
+    fn decoder_using_case(binary_in: u8, enable: bool) -> u16 {
+        let mut decoder_out = 0;
+        if enable {
+            decoder_out = match binary_in & 0xF {
+                0x0 => 0x0001,
+                0x1 => 0x0002,
+                0x2 => 0x0004,
+                0x3 => 0x0008,
+                0x4 => 0x0010,
+                0x5 => 0x0020,
+                0x6 => 0x0040,
+                0x7 => 0x0080,
+                0x8 => 0x0100,
+                0x9 => 0x0200,
+                0xA => 0x0400,
+                0xB => 0x0800,
+                0xC => 0x1000,
+                0xD => 0x2000,
+                0xE => 0x4000,
+                _ => 0x8000,
+            };
+        }
+        decoder_out
+    }
+
+    #[inline(never)]
+    fn decoder(r#in: u8) -> u8 {
+        let r#in = r#in & 7;
+        if r#in == 0b000 {
+            0b0000_0001
+        } else if r#in == 0b001 {
+            0b0000_0010
+        } else if r#in == 0b010 {
+            0b0000_0100
+        } else if r#in == 0b011 {
+            0b0000_1000
+        } else if r#in == 0b100 {
+            0b0001_0000
+        } else if r#in == 0b101 {
+            0b0010_0000
+        } else if r#in == 0b110 {
+            0b0100_0000
+        } else if r#in == 0b111 {
+            0b1000_0000
+        } else {
+            0x00
+        }
+    }
+
+    #[inline(never)]
+    fn decoder_always(r#in: u8) -> u8 {
+        let mut out = 0;
+        match r#in & 7 {
+            0b001 => out = 0b0000_0001,
+            0b010 => out = 0b0000_0010,
+            0b011 => out = 0b0000_0100,
+            0b100 => out = 0b0000_1000,
+            0b101 => out = 0b0001_0000,
+            0b110 => out = 0b0100_0000,
+            0b111 => out = 0b1000_0000,
+            _ => {}
+        }
+        out
+    }
+
+    holds!(
+        decoder_using_assign,
+        decoder_using_case,
+        decoder,
+        decoder_always
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_hdl_models_encoder_using_case.v`, `encoder_using_case`,
+/// `asicworld/code_hdl_models_encoder_using_if.v`, `encoder_using_if`, and
+/// `asicworld/code_hdl_models_pri_encoder_using_assign.v`,
+/// `pri_encoder_using_assign`: the encoders of a one-hot 16-bit
+/// `encoder_in` into 4 bits under `enable`, as a `case` of fifteen items, as
+/// fifteen `if` statements in a row, each overriding the last, and as a
+/// chain of `?:` over comparisons with constants of `x` bits
+/// (`16'bxxxx_xxxx_xxxx_xxx1`), whose `x` bits read as zero, so each
+/// comparison reads the one-hot value of its arm. Yosys synthesizes each
+/// module and the netlist simulates as the source does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn encoder_using_case(encoder_in: u16, enable: bool) -> u8 {
+        let mut binary_out = 0;
+        if enable {
+            match encoder_in {
+                0x0002 => binary_out = 1,
+                0x0004 => binary_out = 2,
+                0x0008 => binary_out = 3,
+                0x0010 => binary_out = 4,
+                0x0020 => binary_out = 5,
+                0x0040 => binary_out = 6,
+                0x0080 => binary_out = 7,
+                0x0100 => binary_out = 8,
+                0x0200 => binary_out = 9,
+                0x0400 => binary_out = 10,
+                0x0800 => binary_out = 11,
+                0x1000 => binary_out = 12,
+                0x2000 => binary_out = 13,
+                0x4000 => binary_out = 14,
+                0x8000 => binary_out = 15,
+                _ => {}
+            }
+        }
+        binary_out
+    }
+
+    #[inline(never)]
+    fn encoder_using_if(encoder_in: u16, enable: bool) -> u8 {
+        let mut binary_out = 0;
+        if enable {
+            if encoder_in == 0x0002 {
+                binary_out = 1;
+            }
+            if encoder_in == 0x0004 {
+                binary_out = 2;
+            }
+            if encoder_in == 0x0008 {
+                binary_out = 3;
+            }
+            if encoder_in == 0x0010 {
+                binary_out = 4;
+            }
+            if encoder_in == 0x0020 {
+                binary_out = 5;
+            }
+            if encoder_in == 0x0040 {
+                binary_out = 6;
+            }
+            if encoder_in == 0x0080 {
+                binary_out = 7;
+            }
+            if encoder_in == 0x0100 {
+                binary_out = 8;
+            }
+            if encoder_in == 0x0200 {
+                binary_out = 9;
+            }
+            if encoder_in == 0x0400 {
+                binary_out = 10;
+            }
+            if encoder_in == 0x0800 {
+                binary_out = 11;
+            }
+            if encoder_in == 0x1000 {
+                binary_out = 12;
+            }
+            if encoder_in == 0x2000 {
+                binary_out = 13;
+            }
+            if encoder_in == 0x4000 {
+                binary_out = 14;
+            }
+            if encoder_in == 0x8000 {
+                binary_out = 15;
+            }
+        }
+        binary_out
+    }
+
+    #[inline(never)]
+    fn pri_encoder_using_assign(encoder_in: u16, enable: bool) -> u8 {
+        if !enable {
+            0
+        } else if encoder_in == 0b0000_0000_0000_0001 {
+            0
+        } else if encoder_in == 0b0000_0000_0000_0010 {
+            1
+        } else if encoder_in == 0b0000_0000_0000_0100 {
+            2
+        } else if encoder_in == 0b0000_0000_0000_1000 {
+            3
+        } else if encoder_in == 0b0000_0000_0001_0000 {
+            4
+        } else if encoder_in == 0b0000_0000_0010_0000 {
+            5
+        } else if encoder_in == 0b0000_0000_0100_0000 {
+            6
+        } else if encoder_in == 0b0000_0000_1000_0000 {
+            7
+        } else if encoder_in == 0b0000_0001_0000_0000 {
+            8
+        } else if encoder_in == 0b0000_0010_0000_0000 {
+            9
+        } else if encoder_in == 0b0000_0100_0000_0000 {
+            10
+        } else if encoder_in == 0b0000_1000_0000_0000 {
+            11
+        } else if encoder_in == 0b0001_0000_0000_0000 {
+            12
+        } else if encoder_in == 0b0010_0000_0000_0000 {
+            13
+        } else if encoder_in == 0b0100_0000_0000_0000 {
+            14
+        } else {
+            15
+        }
+    }
+
+    holds!(
+        encoder_using_case,
+        encoder_using_if,
+        pri_encoder_using_assign
+        => [Verilog]
+    );
+};
+
+/// `asicworld/code_hdl_models_rom_using_case.v`, `rom_using_case`: a ROM of
+/// sixteen bytes written as a `case` over `address` in a process whose
+/// sensitivity list names `ce`, `read_en` and `address` and whose body reads
+/// `address` alone. Yosys synthesizes the module and the netlist simulates
+/// as the source does: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn rom_using_case(address: u8, _read_en: bool, _ce: bool) -> u8 {
+        match address & 0xF {
+            0 => 10,
+            1 => 55,
+            2 => 244,
+            3 => 0,
+            4 => 1,
+            5 => 0xff,
+            6 => 0x11,
+            7 => 0x1,
+            8 => 0x10,
+            9 => 0x0,
+            10 => 0x10,
+            11 => 0x15,
+            12 => 0x60,
+            13 => 0x90,
+            14 => 0x70,
+            _ => 0x90,
+        }
+    }
+
+    holds!(rom_using_case => [Verilog]);
+};
+
+/// `proc/bug5572.ys` (YosysHQ/yosys issue 5572), the RTLIL design `top`: a
+/// process switches on the undriven `sig[0]` with the empty cases `1'0` and
+/// `1'1` and a default case that assigns `val[0] = 1'1`, which stands beyond
+/// both values of one bit; `proc_rmdead` and `proc_clean` remove the process
+/// (`select -assert-none p:*`): the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let sig = false;
+        let mut val = false;
+        match sig {
+            false => {}
+            true => {}
+            #[expect(
+                unreachable_patterns,
+                reason = "the default case stands last"
+            )]
+            _ => val = true,
+        }
+        let _ = val;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `proc/clean_undef_case.ys`, the RTLIL designs `a` and `b`: `a` switches
+/// on the constant `3'001` over the cases `3'--1`, `3'-1-` and `3'1--`,
+/// whose `-` bits match every bit, and `b` switches on `3'--1` over the cases
+/// `3'001`, `3'010` and `3'100`, each case assigning its value to the one bit
+/// of `w`; two runs of `proc_clean` keep one process in each module
+/// (`select -assert-count 1 a/p:*`, `1 b/p:*`): each design holds.
+const _: () = {
+    #[inline(never)]
+    fn a() -> bool {
+        let selector = 0b001_u8;
+        let mut w = false;
+        if selector & 0b001 == 0b001 {
+            w = 0b001 & 1 != 0;
+        } else if selector & 0b010 == 0b010 {
+            w = 0b010 & 1 != 0;
+        } else if selector & 0b100 == 0b100 {
+            w = 0b100 & 1 != 0;
+        }
+        w
+    }
+
+    #[inline(never)]
+    fn b() -> bool {
+        let selector = 0b001_u8;
+        let mut w = false;
+        match selector {
+            0b001 => w = 0b001 & 1 != 0,
+            0b010 => w = 0b010 & 1 != 0,
+            0b100 => w = 0b100 & 1 != 0,
+            _ => {}
+        }
+        w
+    }
+
+    holds!(a, b => [Verilog]);
+};
+
+/// `verilog/bug5572.ys` (YosysHQ/yosys issue 5572), the RTLIL design `top`:
+/// a process holds a `full_case` switch on `sig` with zero cases;
+/// `write_verilog` writes it and `read_verilog` reads the written design
+/// back: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() {
+        let _sig = false;
+        let _val = false;
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/assign_to_reg.ys` (YosysHQ/yosys issue 2035), the RTLIL design
+/// `top`: the process assigns `r_on[1:0] = 2'00`, then `2'11`, then
+/// `r_on[1] = 1'0` under `halfbrite[0]`; `proc_prune`, `write_verilog` and a
+/// second `read_verilog` under `logger -expect-no-warnings` read the
+/// written design back with zero warnings: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(halfbrite: bool) -> u8 {
+        let _first = 0b00_u8;
+        let mut r_on = 0b11_u8;
+        if halfbrite {
+            r_on &= !0b10;
+        }
+        r_on
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `verilog/roundtrip_proc.ys`, its first design `top`: the `casez
+/// ({c, b, a})` over `3'b??1`, `3'b?1?` and `3'b1??` answering 0, 1 and 2
+/// and the default 3, which `write_verilog` writes as a chain of `if` and
+/// `else if`; `miter -equiv -flatten -make_assert gold gate miter` and `sat
+/// -prove-asserts -verify` prove the written design equal to the source:
+/// the design holds.
+const _: () = {
+    #[inline(never)]
+    fn gold(a: bool, b: bool, c: bool) -> u8 {
+        let selector = u8::from(c) << 2 | u8::from(b) << 1 | u8::from(a);
+        if selector & 0b001 == 0b001 {
+            0
+        } else if selector & 0b010 == 0b010 {
+            1
+        } else if selector & 0b100 == 0b100 {
+            2
+        } else {
+            3
+        }
+    }
+
+    #[inline(never)]
+    fn gate(a: bool, b: bool, c: bool) -> u8 {
+        if a {
+            0
+        } else if b {
+            1
+        } else if c {
+            2
+        } else {
+            3
+        }
+    }
+
+    #[inline(never)]
+    fn roundtrip_proc(a: bool, b: bool, c: bool) {
+        asserted(gold(a, b, c) == gate(a, b, c));
+    }
+
+    holds!(roundtrip_proc => [Verilog]);
+};
+
+/// `verilog/roundtrip_proc.ys`, its second design `top`: `out <= 0`, then
+/// `out <= 1` under `a` and `b`, and `out <= 2` or 3 by `c` where `a` is
+/// low; `proc_clean`, `write_verilog` and the miter of the written design
+/// against the source under `sat -prove-asserts -verify` prove the two
+/// equal: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn gold(a: bool, b: bool, c: bool) -> u8 {
+        let mut out = 0;
+        if a {
+            if b {
+                out = 1;
+            }
+        } else if c {
+            out = 2;
+        } else {
+            out = 3;
+        }
+        out
+    }
+
+    #[inline(never)]
+    fn gate(a: bool, b: bool, c: bool) -> u8 {
+        match (a, b, c) {
+            (true, true, _) => 1,
+            (true, false, _) => 0,
+            (false, _, true) => 2,
+            (false, _, false) => 3,
+        }
+    }
+
+    #[inline(never)]
+    fn roundtrip_proc(a: bool, b: bool, c: bool) {
+        asserted(gold(a, b, c) == gate(a, b, c));
+    }
+
+    holds!(roundtrip_proc => [Verilog]);
 };

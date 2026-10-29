@@ -49,6 +49,9 @@
 //!   with their local functions `cumulative_stack_depth_subprog`,
 //!   `loop_callback`, `subprog_exception`, `subprog1`, `subprog2`, `timer_cb1`,
 //!   `timer_cb2`.
+//! - `progs/test_stack_var_off.c`, with the verdict
+//!   `prog_tests/stack_var_off.c` states on
+//!   `test_stack_var_off__open_and_load`: `probe`.
 
 use core::mem::MaybeUninit;
 
@@ -1518,4 +1521,41 @@ const _: () = {
     }
 
     holds!(dummy_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_stack_var_off.c:11`, `probe`: the
+/// `tracepoint/syscalls/sys_enter_nanosleep` program returns 0 where the
+/// upper half of `bpf_get_current_pid_tgid()` differs from the global
+/// `test_pid`, copies the 4 bytes of the global `input` to the start of the
+/// 16-byte frame buffer `stack_buf`, takes `len = stack_buf[0] & 0xf` and
+/// `last = (len - 1) & 0xf`, writes 42 at the variable offset `len` and
+/// stores the byte at the variable offset `last`, sign-extended, into the
+/// global `probe_res`, a read of bytes the privileged loader may leave
+/// unwritten; it returns 0. `prog_tests/stack_var_off.c` states
+/// `CHECK(!skel, "skel_open", "failed to open skeleton\n")` on
+/// `test_stack_var_off__open_and_load()`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn probe(
+        input: &[u8; 4],
+        test_pid: &i32,
+        probe_res: &mut i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        if pid_tgid >> 32 != i64::from(*test_pid).cast_unsigned() {
+            return 0;
+        }
+        let mut stack_buf = MaybeUninit::<[u8; 16]>::uninit();
+        let buf = stack_buf.as_mut_ptr().cast::<u8>();
+        store32(buf, 0, u64::from(u32::from_le_bytes(*input)));
+        let len = load8(buf, 0) & 0xf;
+        let last = len.wrapping_sub(1) & 0xf;
+        store8(buf.wrapping_add(offset(len)), 0, 42);
+        *probe_res = i32::from(
+            low8(load8(buf.wrapping_add(offset(last)), 0)).cast_signed(),
+        );
+        0
+    }
+
+    holds!(probe => [LinuxSafe, XDP]);
 };

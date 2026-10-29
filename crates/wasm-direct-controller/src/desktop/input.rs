@@ -54,7 +54,7 @@ impl Transfer {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum Clipboard {
     Text(String),
     Files(Vec<String>),

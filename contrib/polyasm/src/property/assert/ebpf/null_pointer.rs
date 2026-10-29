@@ -33,6 +33,8 @@
 //!   `handle_tp_btf_nullable_bare2`.
 //! - `progs/test_kfunc_param_nullable.c`: `kfunc_dynptr_nullable_test1`,
 //!   `kfunc_dynptr_nullable_test2`, `kfunc_dynptr_nullable_test3`.
+//! - `progs/raw_tp_null.c`, with the verdict `prog_tests/raw_tp_null.c` states
+//!   on `raw_tp_null__open_and_load`: `test_raw_tp_null`.
 //!
 //! A program that compares two lookup answers, or a lookup answer with a
 //! pointer of another kind or a scalar, reads each lookup as the foreign
@@ -531,4 +533,30 @@ const _: () = {
         => [LinuxSafe, XDP]
     );
     breaks!(kfunc_dynptr_nullable_test3 => [LinuxSafe, XDP]);
+};
+
+/// `progs/raw_tp_null.c:7` to `:31`, `test_raw_tp_null`
+/// (`tp_btf/bpf_testmod_test_raw_tp_null_tp`): for the current task whose
+/// `pid` equals the `.bss` global `tid`, the inline assembly `%[i] += 1; if
+/// %[ctx] != 0 goto +1; %[i] += 2;` adds 1 to the global `i`, and 2 more
+/// where the first argument `skb`, which the kernel types as nullable for a
+/// tracepoint of a module, reads null. `prog_tests/raw_tp_null.c` states
+/// `ASSERT_OK_PTR(skel, "raw_tp_null__open_and_load")`: the kernel loads the
+/// program, walking both sides of the comparison.
+const _: () = {
+    #[inline(never)]
+    fn test_raw_tp_null(skb: *const u8, tid: &i32, i: &mut i32) -> u64 {
+        let task = bpf_get_current_task_btf();
+        if task.pid != *tid {
+            return 0;
+        }
+        let mut r = (*i).wrapping_add(1);
+        if skb.is_null() {
+            r = r.wrapping_add(2);
+        }
+        *i = r;
+        0
+    }
+
+    holds!(test_raw_tp_null => [LinuxSafe, XDP]);
 };

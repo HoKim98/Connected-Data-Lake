@@ -322,8 +322,7 @@ impl Owner {
                     // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
                     // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든
                     // 명령어로든 언마운트가능한 상태로 하라."
-                    mount::release(&self.state.settings, live, process)
-                        .await?;
+                    mount::release(&self.state.settings, live, process).await?;
                 }
                 changed.push((key.clone(), live.record.clone()));
                 removed.push(key.clone());

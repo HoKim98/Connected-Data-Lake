@@ -12,6 +12,7 @@ CDL_OUTPUT=
 CDL_MAKEAPPX=
 CDL_RUNTIME=
 CDL_CRT=
+CDL_CONTROLLER_RUNTIME=
 CDL_BOOTSTRAP=
 CDL_IDENTITY=${WASM_DIRECT_MSIX_IDENTITY:-}
 CDL_PUBLISHER=${WASM_DIRECT_MSIX_PUBLISHER:-}
@@ -31,6 +32,7 @@ while [ "$#" -gt 0 ]; do
         --makeappx) CDL_MAKEAPPX=$2 ;;
         --runtime) CDL_RUNTIME=$2 ;;
         --crt) CDL_CRT=$2 ;;
+        --controller-runtime) CDL_CONTROLLER_RUNTIME=$2 ;;
         --bootstrap) CDL_BOOTSTRAP=$2 ;;
         --env-file) CDL_ENV_FILE=$2 ;;
         --version) CDL_VERSION=$2 ;;
@@ -138,6 +140,15 @@ done
 for CDL_LIBRARY in "$CDL_CRT"/*.dll; do
     mapped_file "$CDL_LIBRARY" "$(basename -- "$CDL_LIBRARY")"
 done
+# 교시: "데이터 공간에는 최대 1개까지의 dll 이 존재할 수 있고"
+# The shared eDMA runtime is an installed dependency beside the controller;
+# it occupies no writable application data and no desktop runtime directory.
+if [ -n "$CDL_CONTROLLER_RUNTIME" ]; then
+    for CDL_LIBRARY in "$CDL_CONTROLLER_RUNTIME"/*.dll; do
+        [ -s "$CDL_LIBRARY" ] || fail 'The controller runtime directory requires DLLs.'
+        mapped_file "$CDL_LIBRARY" "$(basename -- "$CDL_LIBRARY")"
+    done
+fi
 CDL_RUNTIME=$(CDPATH= cd -- "$CDL_RUNTIME" && pwd -P)
 for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
     [ -s "$CDL_RUNTIME/bin/$CDL_PROGRAM" ] || fail "Missing desktop runtime program: $CDL_PROGRAM"

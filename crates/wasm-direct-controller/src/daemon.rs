@@ -1,6 +1,8 @@
 //! Loopback HTTP hook service and periodic discovery on one local core runtime.
 mod catalog;
 mod consts;
+#[cfg(all(windows, feature = "lifecycle"))]
+pub(crate) mod dispatch;
 #[cfg(feature = "lifecycle")]
 mod engine;
 mod enrollments;
@@ -294,6 +296,19 @@ impl State {
         }))
     }
 
+    #[cfg(all(windows, feature = "lifecycle"))]
+    async fn dispatch(
+        self: &Rc<Self>,
+        path: &str,
+        method: &str,
+        token: &str,
+        body: &[u8],
+        local: bool,
+    ) -> Result<Value> {
+        dispatch::execute(self, path, method, token, body, local).await
+    }
+
+    #[cfg(not(all(windows, feature = "lifecycle")))]
     async fn dispatch(
         self: &Rc<Self>,
         path: &str,
@@ -459,7 +474,7 @@ impl State {
             let release = updates.read().await?;
             settings.config.drivers = release.drivers;
             if let (Some(package), Some(installation)) = (
-                release.package_version,
+                release.implementation_package_version,
                 settings.config.controller_installation.as_mut(),
             ) {
                 installation.bin =
@@ -1622,31 +1637,37 @@ async fn handle_request(
     } else if method == "GET"
         && matches!(path.as_str(), "/healthz" | "/v1/info")
     {
-        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-        let native_file_drag = match &state.exports {
-            Some(exports) => exports.available().await?,
-            None => false,
-        };
-        #[cfg(not(all(
-            feature = "desktop",
-            any(target_os = "linux", windows)
-        )))]
-        let native_file_drag = false;
-        // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
-        #[cfg(feature = "lifecycle")]
-        let request_handoff = handoff::info();
-        #[cfg(not(feature = "lifecycle"))]
-        let request_handoff = Value::Null;
-        #[cfg(feature = "lifecycle")]
-        let release = match &state.updates {
-            Some(updates) => serde_json::to_value(updates.read().await?)?,
-            None => Value::Null,
-        };
-        #[cfg(not(feature = "lifecycle"))]
-        let release = Value::Null;
-        (
-            200,
-            json!({"controller":true,"version":env!("CARGO_PKG_VERSION"),
+        #[cfg(all(windows, feature = "lifecycle"))]
+        {
+            (200, state.dispatch(&path, &method, "", &[], local).await?)
+        }
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        {
+            #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+            let native_file_drag = match &state.exports {
+                Some(exports) => exports.available().await?,
+                None => false,
+            };
+            #[cfg(not(all(
+                feature = "desktop",
+                any(target_os = "linux", windows)
+            )))]
+            let native_file_drag = false;
+            // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+            #[cfg(feature = "lifecycle")]
+            let request_handoff = handoff::info();
+            #[cfg(not(feature = "lifecycle"))]
+            let request_handoff = Value::Null;
+            #[cfg(feature = "lifecycle")]
+            let release = match &state.updates {
+                Some(updates) => serde_json::to_value(updates.read().await?)?,
+                None => Value::Null,
+            };
+            #[cfg(not(feature = "lifecycle"))]
+            let release = Value::Null;
+            (
+                200,
+                json!({"controller":true,"version":env!("CARGO_PKG_VERSION"),
             "platform":crate::platform::OS,"arch":crate::platform::ARCH,
             "controllerId":state.identity.id,
             "nativeFileDrag":native_file_drag,
@@ -1654,7 +1675,8 @@ async fn handle_request(
             "release":release,
             "subsystems":state.settings.subsystems,
             "capabilities":state.settings.subsystems.capabilities()}),
-        )
+            )
+        }
     } else {
         let result = async {
             let authorization = handle.get_header_first("Authorization");

@@ -585,15 +585,25 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             self.fail(2);
             return;
         }
-        self.covered = self.apply(OR, self.covered, path);
+        let first = self.covered == 0;
         if self.output.is_some() {
+            let outside = if first { 0 } else { self.invert(path) };
             for bit in 0..64 {
                 let previous = self.output.as_ref().unwrap()[bit];
+                if first || previous == output.bits[bit] {
+                    self.output.as_mut().unwrap()[bit] = output.bits[bit];
+                    continue;
+                }
+                // Values outside the covered inputs remain arbitrary until
+                // the final total-coverage check. Common return bits therefore
+                // stay direct wires throughout the merge.
+                let kept = self.apply(AND, outside, previous);
                 let taken = self.apply(AND, path, output.bits[bit]);
-                let combined = self.apply(OR, previous, taken);
+                let combined = self.apply(OR, kept, taken);
                 self.output.as_mut().unwrap()[bit] = combined;
             }
         }
+        self.covered = self.apply(OR, self.covered, path);
     }
 
     fn atomic_op(

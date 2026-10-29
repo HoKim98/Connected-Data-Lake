@@ -21,6 +21,48 @@
 //!   `test_bad_wq_off`.
 //! - `progs/task_work_fail.c`: `mismatch_map`, `no_map_task_work`,
 //!   `task_work_null`, `map_null`.
+//! - `progs/timer.c`, with the verdict `prog_tests/timer.c` states on
+//!   `timer__open_and_load`: `test1`, `test_async_cancel_succeed`, `test2`,
+//!   `test3`, `test4`, `test5`, `race`, `nmi_race`, `nmi_update`, `nmi_cancel`.
+//! - `progs/timer_interrupt.c`, with the verdict `prog_tests/timer.c` states on
+//!   `timer_interrupt__open_and_load`: `test_timer_interrupt`.
+//! - `progs/timer_crash.c` (`prog_tests/timer_crash.c`): `sys_enter`.
+//! - `progs/timer_lockup.c` (`prog_tests/timer_lockup.c`): `timer1_prog`,
+//!   `timer2_prog`.
+//! - `progs/timer_mim.c` (`prog_tests/timer_mim.c`): `test1`.
+//! - `progs/timer_mim_reject.c`, each program loaded alone by
+//!   `prog_tests/timer_mim.c`: `test1`, `callback_map_uid_mismatch`,
+//!   `callback_map_uid_match`.
+//! - `progs/timer_start_deadlock.c` (`prog_tests/timer_start_deadlock.c`):
+//!   `tp_hrtimer_start`, `start_timer`.
+//! - `progs/timer_start_delete_race.c`
+//!   (`prog_tests/timer_start_delete_race.c`): `start_timer`, `delete_elem`.
+//! - `progs/free_timer.c` (`prog_tests/free_timer.c`): `start_timer`,
+//!   `overwrite_timer`.
+//! - `progs/rhash_timer.c` (`prog_tests/rhash_timer.c`): `arm_deleted_timer`,
+//!   `cancel_recycled_timer`.
+//! - `progs/wq.c`, with the verdicts of `RUN_TESTS(wq)` and of
+//!   `prog_tests/wq.c`: `test_call_array_sleepable`,
+//!   `test_syscall_array_sleepable`, `test_call_hash_sleepable`,
+//!   `test_call_hash_malloc_sleepable`, `test_call_lru_sleepable`,
+//!   `test_map_no_btf`, and `wq_custom_test_failure_map_no_btf`, the
+//!   instructions of `test_map_no_btf` loaded against an array map without BTF.
+//! - `progs/task_work.c`, each program loaded alone by
+//!   `prog_tests/test_task_work.c`: `oncpu_hash_map`, `oncpu_array_map`,
+//!   `oncpu_lru_map`.
+//! - `progs/task_work_stress.c` (`prog_tests/task_work_stress.c`):
+//!   `schedule_task_work`, `delete_task_work`.
+//! - `progs/ksock_wq.c` (`prog_tests/ksock_wq.c`): `ksock_wq_start`.
+//!
+//! A `.bss` global that a callback reaches reads as a `static mut` of the
+//! block for the callback and for every program of the block that reaches
+//! it too, the one global both read; a map a callback reaches with no
+//! parameter reads as a `static` of the block, the programs of the block
+//! handing the same `static` to the helpers. A `struct bpf_timer` field
+//! reads as the 16 bytes at its offset in the value the doc names, and the
+//! macros of the source (`CLOCK_MONOTONIC` 1, `CLOCK_BOOTTIME` 7,
+//! `BPF_F_TIMER_ABS` 1, `BPF_F_TIMER_CPU_PIN` 2, `EINVAL` 22, `EDEADLK`
+//! 35, `EBUSY` 16) stand at their values, named in the doc.
 //!
 //! A map value holding a timer, a workqueue or a task work reads as the raw
 //! pointer [`bpf_map_lookup_elem`] answers, the map as a raw pointer
@@ -663,4 +705,1779 @@ const _: () = {
     }
 
     breaks!(mismatch_map, no_map_task_work, task_work_null, map_null, => [LinuxSafe, XDP]);
+};
+
+/// `progs/timer.c:15` to `:517`, the timers of `hmap` and `hmap_malloc`
+/// (`struct hmap_elem`, 32 bytes: `counter` at 0, the timer at 8, an unused
+/// lock at 24), of `array` (2 entries), `lru` (4 entries), `abs_timer`,
+/// `soft_timer_pinned`, `abs_timer_pinned` and `race_array` (`struct elem`,
+/// the 16-byte timer alone). `timer_cb1` adds 5 to `bss_data`; for the key
+/// `ARRAY` (1) it rearms its timer at `1ull << 35` and arms the `lru` timer
+/// of the key `LRU` (4) with itself, and for the key `LRU` it adds the keys
+/// 5 to 100 into its map until its own key changes and checks that
+/// `bpf_timer_cancel` answers `-EINVAL`. `test1` (`fentry/bpf_fentry_test1`)
+/// initializes the `array` timers 1 and 0 and the `lru` timer 4 with
+/// `CLOCK_MONOTONIC` and starts the first with `timer_cb1`.
+/// `test_async_cancel_succeed` (`syscall`) arms the `array` timer 1 with
+/// `timer_error` at 100000 and cancels it with `bpf_timer_cancel_async`.
+/// `timer_cb2` counts `callback_check` or `callback2_check` down, rearms
+/// itself while `--val->counter` stays above 0, and otherwise cancels the
+/// `array` timer 1 and itself (`-EDEADLK`) and deletes its key. `test2`
+/// (`fentry/bpf_fentry_test2`) writes, initializes and rewrites the `HTAB`
+/// (2), `HTAB_MALLOC` (3) and 0 keys of both hash maps with `counter` 10 and
+/// returns the global function `bpf_timer_test`, which arms both with
+/// `timer_cb2` on `CLOCK_BOOTTIME`. `test3` arms `abs_timer` with
+/// `timer_cb3`, which rearms it at `bpf_ktime_get_boot_ns() + 1000` or `+
+/// (1ull << 35)` with `BPF_F_TIMER_ABS`; `test4` and `test5` arm
+/// `soft_timer_pinned` and `abs_timer_pinned` through `test_pinned_timer`
+/// with `BPF_F_TIMER_CPU_PIN`. `race` (`syscall`) and `nmi_race`,
+/// `nmi_update`, `nmi_cancel` (`perf_event`, each adding 1 to `test_hits`)
+/// run `test_common`, which arms the `race_array` timer with
+/// `race_timer_callback`, `update_self_callback` or `cancel_self_callback`
+/// and cancels it. `prog_tests/timer.c` states `ASSERT_OK_PTR(timer_skel,
+/// "timer_skel_load")` on `timer__open_and_load`: the kernel loads the ten
+/// programs.
+const _: () = {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static ARRAY: u8 = 0;
+    static LRU: u8 = 0;
+    static mut BSS_DATA: u64 = 0;
+    static mut ABS_DATA: u64 = 0;
+    static mut ERR: u64 = 0;
+    static mut OK: u64 = 0;
+    static mut UPDATE_HITS: u64 = 0;
+    static mut CANCEL_HITS: u64 = 0;
+    static mut CALLBACK_CHECK: u64 = 52;
+    static mut CALLBACK2_CHECK: u64 = 52;
+    static mut PINNED_CALLBACK_CHECK: u64 = 0;
+    static mut PINNED_CPU: i32 = 0;
+
+    #[inline(never)]
+    extern "C" fn timer_cb1(
+        map: *const u8,
+        key: *mut i32,
+        timer: *mut u8,
+    ) -> i32 {
+        // SAFETY: the callbacks and the programs of the block alone write the
+        // globals, and `key` names the key of the element the timer fires
+        // for.
+        unsafe {
+            *(&raw mut BSS_DATA) = (*(&raw const BSS_DATA)).wrapping_add(5);
+            if *key == 1 {
+                let lru_key: i32 = 4;
+                if bpf_timer_start(timer, 1 << 35, 0) != 0 {
+                    *(&raw mut ERR) |= 1;
+                }
+                let lru_timer = bpf_map_lookup_elem(
+                    &raw const LRU,
+                    (&raw const lru_key).cast(),
+                );
+                if lru_timer.is_null() {
+                    return 0;
+                }
+                bpf_timer_set_callback(lru_timer, timer_cb1);
+                if bpf_timer_start(lru_timer, 0, 0) != 0 {
+                    *(&raw mut ERR) |= 2;
+                }
+            } else if *key == 4 {
+                let mut i: i32 = 4 + 1;
+                while i <= 100 {
+                    let init = [0_u8; 16];
+                    let lru_key = i;
+                    bpf_map_update_elem(
+                        map,
+                        (&raw const lru_key).cast(),
+                        init.as_ptr(),
+                        0,
+                    );
+                    bpf_map_lookup_elem(map, (&raw const lru_key).cast());
+                    if *key != 4 {
+                        break;
+                    }
+                    i += 1;
+                }
+                if bpf_timer_cancel(timer) != -22 {
+                    *(&raw mut ERR) |= 4;
+                }
+                *(&raw mut OK) |= 1;
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test1() -> u64 {
+        let init = [0_u8; 16];
+        let lru_key: i32 = 4;
+        let mut array_key: i32 = 1;
+        let arr_timer = bpf_map_lookup_elem(
+            &raw const ARRAY,
+            (&raw const array_key).cast(),
+        );
+        if arr_timer.is_null() {
+            return 0;
+        }
+        bpf_timer_init(arr_timer, &raw const ARRAY, 1);
+        bpf_map_update_elem(
+            &raw const LRU,
+            (&raw const lru_key).cast(),
+            init.as_ptr(),
+            0,
+        );
+        let lru_timer =
+            bpf_map_lookup_elem(&raw const LRU, (&raw const lru_key).cast());
+        if lru_timer.is_null() {
+            return 0;
+        }
+        bpf_timer_init(lru_timer, &raw const LRU, 1);
+        bpf_timer_set_callback(arr_timer, timer_cb1);
+        bpf_timer_start(arr_timer, 0, 0);
+        array_key = 0;
+        let arr_timer = bpf_map_lookup_elem(
+            &raw const ARRAY,
+            (&raw const array_key).cast(),
+        );
+        if arr_timer.is_null() {
+            return 0;
+        }
+        bpf_timer_init(arr_timer, &raw const ARRAY, 1);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_error(
+        _map: *const u8,
+        _key: *mut i32,
+        _timer: *mut u8,
+    ) -> i32 {
+        // SAFETY: the callbacks and the programs of the block alone write the
+        // globals.
+        unsafe { *(&raw mut ERR) = 42 };
+        0
+    }
+
+    #[inline(never)]
+    fn test_async_cancel_succeed() -> u64 {
+        let array_key: i32 = 1;
+        let arr_timer = bpf_map_lookup_elem(
+            &raw const ARRAY,
+            (&raw const array_key).cast(),
+        );
+        if arr_timer.is_null() {
+            return 0;
+        }
+        bpf_timer_init(arr_timer, &raw const ARRAY, 1);
+        bpf_timer_set_callback(arr_timer, timer_error);
+        bpf_timer_start(arr_timer, 100000, 0);
+        bpf_timer_cancel_async(arr_timer);
+        // SAFETY: the callbacks and the programs of the block alone write the
+        // globals.
+        unsafe { *(&raw mut OK) = 7 };
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_cb2(
+        map: *const u8,
+        key: *mut i32,
+        val: *mut u8,
+    ) -> i32 {
+        // SAFETY: the callbacks and the programs of the block alone write the
+        // globals, and `key` names the key of the element the timer fires
+        // for.
+        unsafe {
+            if *key == 2 {
+                *(&raw mut CALLBACK_CHECK) =
+                    (*(&raw const CALLBACK_CHECK)).wrapping_sub(1);
+            } else {
+                *(&raw mut CALLBACK2_CHECK) =
+                    (*(&raw const CALLBACK2_CHECK)).wrapping_sub(1);
+            }
+            let counter = low32(load32(val, 0)).cast_signed();
+            let rearm = counter > 0 && {
+                let counter = counter.wrapping_sub(1);
+                store32(val, 0, u64::from(counter.cast_unsigned()));
+                counter != 0
+            };
+            if rearm {
+                bpf_timer_start(val.wrapping_add(8), 1000, 0);
+            } else if *key == 2 {
+                let array_key: i32 = 1;
+                let arr_timer = bpf_map_lookup_elem(
+                    &raw const ARRAY,
+                    (&raw const array_key).cast(),
+                );
+                if arr_timer.is_null() {
+                    return 0;
+                }
+                if bpf_timer_cancel(arr_timer) != 1 {
+                    *(&raw mut ERR) |= 8;
+                }
+                if bpf_timer_cancel(val.wrapping_add(8)) != -35 {
+                    *(&raw mut ERR) |= 16;
+                }
+                bpf_map_delete_elem(map, key.cast_const().cast());
+                if bpf_timer_start(val.wrapping_add(8), 1000, 0) != -22 {
+                    *(&raw mut ERR) |= 32;
+                }
+                *(&raw mut OK) |= 2;
+            } else {
+                if *key != 3 {
+                    *(&raw mut ERR) |= 64;
+                }
+                if bpf_timer_cancel(val.wrapping_add(8)) != -35 {
+                    *(&raw mut ERR) |= 128;
+                }
+                bpf_map_delete_elem(map, key.cast_const().cast());
+                *(&raw mut OK) |= 4;
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn bpf_timer_test(hmap: *const u8, hmap_malloc: *const u8) -> i32 {
+        let key: i32 = 2;
+        let key_malloc: i32 = 3;
+        let val = bpf_map_lookup_elem(hmap, (&raw const key).cast());
+        if !val.is_null() {
+            if bpf_timer_init(val.wrapping_add(8), hmap, 7) != 0 {
+                // SAFETY: the callbacks and the programs of the block alone
+                // write the globals.
+                unsafe { *(&raw mut ERR) |= 512 };
+            }
+            bpf_timer_set_callback(val.wrapping_add(8), timer_cb2);
+            bpf_timer_start(val.wrapping_add(8), 1000, 0);
+        }
+        let val =
+            bpf_map_lookup_elem(hmap_malloc, (&raw const key_malloc).cast());
+        if !val.is_null() {
+            if bpf_timer_init(val.wrapping_add(8), hmap_malloc, 7) != 0 {
+                // SAFETY: the callbacks and the programs of the block alone
+                // write the globals.
+                unsafe { *(&raw mut ERR) |= 1024 };
+            }
+            bpf_timer_set_callback(val.wrapping_add(8), timer_cb2);
+            bpf_timer_start(val.wrapping_add(8), 1000, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test2(hmap: *const u8, hmap_malloc: *const u8) -> u64 {
+        let mut init = [0_u32; 8];
+        let mut key: i32 = 2;
+        let mut key_malloc: i32 = 3;
+        init[0] = 10;
+        let init = init.as_ptr().cast::<u8>();
+        bpf_map_update_elem(hmap, (&raw const key).cast(), init, 0);
+        let val = bpf_map_lookup_elem(hmap, (&raw const key).cast());
+        if !val.is_null() {
+            bpf_timer_init(val.wrapping_add(8), hmap, 7);
+        }
+        bpf_map_update_elem(hmap, (&raw const key).cast(), init, 0);
+        bpf_map_update_elem(
+            hmap_malloc,
+            (&raw const key_malloc).cast(),
+            init,
+            0,
+        );
+        let val =
+            bpf_map_lookup_elem(hmap_malloc, (&raw const key_malloc).cast());
+        if !val.is_null() {
+            bpf_timer_init(val.wrapping_add(8), hmap_malloc, 7);
+        }
+        bpf_map_update_elem(
+            hmap_malloc,
+            (&raw const key_malloc).cast(),
+            init,
+            0,
+        );
+        key = 0;
+        bpf_map_update_elem(hmap, (&raw const key).cast(), init, 0);
+        let val = bpf_map_lookup_elem(hmap, (&raw const key).cast());
+        if !val.is_null() {
+            bpf_timer_init(val.wrapping_add(8), hmap, 7);
+        }
+        bpf_map_delete_elem(hmap, (&raw const key).cast());
+        bpf_map_update_elem(hmap, (&raw const key).cast(), init, 0);
+        let val = bpf_map_lookup_elem(hmap, (&raw const key).cast());
+        if !val.is_null() {
+            bpf_timer_init(val.wrapping_add(8), hmap, 7);
+        }
+        key_malloc = 0;
+        bpf_map_update_elem(
+            hmap_malloc,
+            (&raw const key_malloc).cast(),
+            init,
+            0,
+        );
+        let val =
+            bpf_map_lookup_elem(hmap_malloc, (&raw const key_malloc).cast());
+        if !val.is_null() {
+            bpf_timer_init(val.wrapping_add(8), hmap_malloc, 7);
+        }
+        bpf_map_delete_elem(hmap_malloc, (&raw const key_malloc).cast());
+        bpf_map_update_elem(
+            hmap_malloc,
+            (&raw const key_malloc).cast(),
+            init,
+            0,
+        );
+        let val =
+            bpf_map_lookup_elem(hmap_malloc, (&raw const key_malloc).cast());
+        if !val.is_null() {
+            bpf_timer_init(val.wrapping_add(8), hmap_malloc, 7);
+        }
+        u64::from(bpf_timer_test(hmap, hmap_malloc).cast_unsigned())
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_cb3(
+        _map: *const u8,
+        _key: *mut i32,
+        timer: *mut u8,
+    ) -> i32 {
+        // SAFETY: the callbacks and the programs of the block alone write the
+        // globals.
+        unsafe {
+            *(&raw mut ABS_DATA) = (*(&raw const ABS_DATA)).wrapping_add(6);
+            if *(&raw const ABS_DATA) < 12 {
+                bpf_timer_start(
+                    timer,
+                    bpf_ktime_get_boot_ns().wrapping_add(1000),
+                    1,
+                );
+            } else {
+                bpf_timer_start(
+                    timer,
+                    bpf_ktime_get_boot_ns().wrapping_add(1 << 35),
+                    1,
+                );
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test3(abs_timer: *const u8, boot_ns: u64) -> u64 {
+        let key: i32 = 0;
+        bpf_trace_printk(b"test3\0".as_ptr(), 6);
+        let timer = bpf_map_lookup_elem(abs_timer, (&raw const key).cast());
+        if !timer.is_null() {
+            if bpf_timer_init(timer, abs_timer, 7) != 0 {
+                // SAFETY: the callbacks and the programs of the block alone
+                // write the globals.
+                unsafe { *(&raw mut ERR) |= 2048 };
+            }
+            bpf_timer_set_callback(timer, timer_cb3);
+            bpf_timer_start(timer, boot_ns.wrapping_add(1000), 1);
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_cb_pinned(
+        _map: *const u8,
+        _key: *mut i32,
+        _timer: *mut u8,
+    ) -> i32 {
+        let cpu = bpf_get_smp_processor_id().cast_signed();
+        // SAFETY: the callbacks and the programs of the block alone write the
+        // globals.
+        unsafe {
+            if cpu != *(&raw const PINNED_CPU) {
+                *(&raw mut ERR) |= 16384;
+            }
+            *(&raw mut PINNED_CALLBACK_CHECK) =
+                (*(&raw const PINNED_CALLBACK_CHECK)).wrapping_add(1);
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn test_pinned_timer(
+        soft: bool,
+        soft_timer_pinned: *const u8,
+        abs_timer_pinned: *const u8,
+        boot_ns: u64,
+    ) {
+        let key: i32 = 0;
+        let mut flags: u64 = 2;
+        let map;
+        let start_time;
+        if soft {
+            map = soft_timer_pinned;
+            start_time = 0;
+        } else {
+            map = abs_timer_pinned;
+            start_time = boot_ns;
+            flags |= 1;
+        }
+        let timer = bpf_map_lookup_elem(map, (&raw const key).cast());
+        // SAFETY: the callbacks and the programs of the block alone write the
+        // globals.
+        unsafe {
+            if !timer.is_null() {
+                if bpf_timer_init(timer, map, 7) != 0 {
+                    *(&raw mut ERR) |= 4096;
+                }
+                bpf_timer_set_callback(timer, timer_cb_pinned);
+                *(&raw mut PINNED_CPU) =
+                    bpf_get_smp_processor_id().cast_signed();
+                bpf_timer_start(timer, start_time.wrapping_add(1000), flags);
+            } else {
+                *(&raw mut ERR) |= 8192;
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn test4(soft_timer_pinned: *const u8, abs_timer_pinned: *const u8) -> u64 {
+        bpf_trace_printk(b"test4\0".as_ptr(), 6);
+        test_pinned_timer(true, soft_timer_pinned, abs_timer_pinned, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn test5(
+        soft_timer_pinned: *const u8,
+        abs_timer_pinned: *const u8,
+        boot_ns: u64,
+    ) -> u64 {
+        bpf_trace_printk(b"test5\0".as_ptr(), 6);
+        test_pinned_timer(false, soft_timer_pinned, abs_timer_pinned, boot_ns);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn race_timer_callback(
+        _race_array: *const u8,
+        _race_key: *mut i32,
+        timer: *mut u8,
+    ) -> i32 {
+        bpf_timer_start(timer, 1000000, 0);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn update_self_callback(
+        map: *const u8,
+        key: *mut i32,
+        _timer: *mut u8,
+    ) -> i32 {
+        let init = [0_u8; 16];
+        bpf_map_update_elem(map, key.cast_const().cast(), init.as_ptr(), 0);
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicU64::from_ptr(&raw mut UPDATE_HITS) }
+            .fetch_add(1, Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn cancel_self_callback(
+        _map: *const u8,
+        _key: *mut i32,
+        timer: *mut u8,
+    ) -> i32 {
+        bpf_timer_cancel_async(timer);
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicU64::from_ptr(&raw mut CANCEL_HITS) }
+            .fetch_add(1, Relaxed);
+        0
+    }
+
+    #[inline(always)]
+    fn test_common(race_array: *const u8, mode: u32) -> u64 {
+        let init = [0_u8; 16];
+        let key: i32 = 0;
+        bpf_map_update_elem(
+            race_array,
+            (&raw const key).cast(),
+            init.as_ptr(),
+            0,
+        );
+        let timer = bpf_map_lookup_elem(race_array, (&raw const key).cast());
+        if timer.is_null() {
+            return 0;
+        }
+        let ret = bpf_timer_init(timer, race_array, 1);
+        if ret != 0 && ret != -16 {
+            return 0;
+        }
+        if mode == 0 || mode == 1 {
+            bpf_timer_set_callback(timer, race_timer_callback);
+        } else if mode == 2 {
+            bpf_timer_set_callback(timer, update_self_callback);
+        } else {
+            bpf_timer_set_callback(timer, cancel_self_callback);
+        }
+        bpf_timer_start(timer, 0, 0);
+        if mode == 1 {
+            bpf_timer_cancel_async(timer);
+        } else if mode == 0 {
+            bpf_timer_cancel(timer);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn race(race_array: *const u8, async_cancel: &bool) -> u64 {
+        test_common(race_array, u32::from(*async_cancel))
+    }
+
+    #[inline(always)]
+    fn add_test_hit(test_hits: &mut u64) {
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicU64::from_ptr(ptr::from_mut(test_hits)) }
+            .fetch_add(1, Relaxed);
+    }
+
+    #[inline(never)]
+    fn nmi_race(race_array: *const u8, test_hits: &mut u64) -> u64 {
+        add_test_hit(test_hits);
+        test_common(race_array, 1)
+    }
+
+    #[inline(never)]
+    fn nmi_update(race_array: *const u8, test_hits: &mut u64) -> u64 {
+        add_test_hit(test_hits);
+        test_common(race_array, 2)
+    }
+
+    #[inline(never)]
+    fn nmi_cancel(race_array: *const u8, test_hits: &mut u64) -> u64 {
+        add_test_hit(test_hits);
+        test_common(race_array, 3)
+    }
+
+    holds!(
+        test1,
+        test_async_cancel_succeed,
+        test2,
+        test3,
+        test4,
+        test5,
+        race,
+        nmi_race,
+        nmi_update,
+        nmi_cancel,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/timer_interrupt.c:9` to `:48` with `get_preempt_count` and
+/// `bpf_in_interrupt` of `bpf_experimental.h`: `test_timer_interrupt`
+/// (`fentry/bpf_fentry_test1`) stores `bpf_in_interrupt()` into
+/// `in_interrupt` and arms the timer of `array` (`struct elem`, 16 bytes)
+/// with `timer_in_interrupt` on `CLOCK_MONOTONIC`, which stores
+/// `get_preempt_count()` and `bpf_in_interrupt()` into `preempt_count` and
+/// `in_interrupt_cb`. On x86-64 `get_preempt_count` reads the per-CPU
+/// `__preempt_count` (`bpf_this_cpu_ptr(&__preempt_count)`, the weak ksym
+/// the kernel holds), and `bpf_in_interrupt` masks it with `NMI_MASK |
+/// HARDIRQ_MASK | SOFTIRQ_MASK` (`1 << 28`, `0xf << 24`, `0xff << 8`) where
+/// the `__kconfig` `CONFIG_PREEMPT_RT` reads false; its other path reads
+/// `softirq_disable_cnt` of `task_struct___preempt_rt`, a CO-RE field the
+/// x86-64 kernel BTF lacks. `prog_tests/timer.c` states
+/// `ASSERT_OK_PTR(skel, "timer_interrupt__open_and_load")`: the kernel loads
+/// the program.
+const _: () = {
+    const CONFIG_PREEMPT_RT: bool = false;
+    const NMI_MASK: i32 = ((1 << 1) - 1) << 28;
+    const HARDIRQ_MASK: i32 = ((1 << 4) - 1) << 24;
+    const SOFTIRQ_MASK: i32 = ((1 << 8) - 1) << 8;
+
+    static __PREEMPT_COUNT: i32 = 0;
+    static ARRAY: u8 = 0;
+    static mut PREEMPT_COUNT: i32 = 0;
+    static mut IN_INTERRUPT_CB: i32 = 0;
+
+    #[inline(always)]
+    fn get_preempt_count() -> i32 {
+        let pcnt = bpf_this_cpu_ptr((&raw const __PREEMPT_COUNT).cast());
+        low32(load32(pcnt, 0)).cast_signed()
+    }
+
+    #[inline(always)]
+    fn bpf_in_interrupt() -> i32 {
+        let pcnt = get_preempt_count();
+        if !CONFIG_PREEMPT_RT {
+            return pcnt & (NMI_MASK | HARDIRQ_MASK | SOFTIRQ_MASK);
+        }
+        let _tsk = bpf_get_current_task_btf();
+        (pcnt & (NMI_MASK | HARDIRQ_MASK))
+            | (low32(ended()).cast_signed() & SOFTIRQ_MASK)
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_in_interrupt(
+        _map: *const u8,
+        _key: *mut i32,
+        _timer: *mut u8,
+    ) -> i32 {
+        // SAFETY: the callback alone writes the two globals.
+        unsafe {
+            *(&raw mut PREEMPT_COUNT) = get_preempt_count();
+            *(&raw mut IN_INTERRUPT_CB) = bpf_in_interrupt();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_timer_interrupt(in_interrupt: &mut i32) -> u64 {
+        let key: i32 = 0;
+        let timer =
+            bpf_map_lookup_elem(&raw const ARRAY, (&raw const key).cast());
+        if timer.is_null() {
+            return 0;
+        }
+        *in_interrupt = bpf_in_interrupt();
+        bpf_timer_init(timer, &raw const ARRAY, 1);
+        bpf_timer_set_callback(timer, timer_in_interrupt);
+        bpf_timer_start(timer, 0, 0);
+        0
+    }
+
+    holds!(test_timer_interrupt => [LinuxSafe, XDP]);
+};
+
+/// `progs/timer_crash.c:7` to `:52`: `sys_enter` (`fentry/do_nanosleep`)
+/// picks `hmap` or `amap` (`struct map_elem`, 24 bytes: the timer at 0, a
+/// lock at 16) by the global `crash_map`, returns 0 for a task whose
+/// `tgid` differs from the global `pid`, writes `0xdeadcaf3` into the first
+/// 8 bytes of the zeroed frame value and updates the key 0 with it, and for
+/// `crash_map == 1` cancels the timer of the key 0. `prog_tests/timer_crash.c`
+/// states `ASSERT_OK_PTR(skel, "timer_crash__open_and_load")`: the kernel
+/// loads the program.
+const _: () = {
+    #[inline(never)]
+    fn sys_enter(
+        amap: *const u8,
+        hmap: *const u8,
+        pid: &i32,
+        crash_map: &i32,
+    ) -> u64 {
+        let mut value = [0_u64; 3];
+        let map = if *crash_map != 0 { hmap } else { amap };
+        if bpf_get_current_task_btf().tgid != *pid {
+            return 0;
+        }
+        value[0] = 0xdeadcaf3;
+        let key: i32 = 0;
+        bpf_map_update_elem(
+            map,
+            (&raw const key).cast(),
+            value.as_ptr().cast(),
+            0,
+        );
+        if *crash_map == 1 {
+            let key: i32 = 0;
+            let e = bpf_map_lookup_elem(map, (&raw const key).cast());
+            if e.is_null() {
+                return 0;
+            }
+            bpf_timer_cancel(e);
+        }
+        0
+    }
+
+    holds!(sys_enter => [LinuxSafe, XDP]);
+};
+
+/// `progs/timer_lockup.c:12` to `:87`: `timer1_prog` and `timer2_prog`
+/// (`tc`) arm the timers of `timer1_map` and `timer2_map` (`struct elem`, 16
+/// bytes) on `CLOCK_BOOTTIME` with `timer_cb1` and `timer_cb2`, started at 1
+/// with `BPF_F_TIMER_CPU_PIN`; each callback cancels the timer of the other
+/// map and stores the answer into `timer2_err` or `timer1_err`.
+/// `prog_tests/timer_lockup.c` states `ASSERT_OK_PTR(skel,
+/// "timer_lockup__open_and_load")`: the kernel loads both programs.
+const _: () = {
+    static TIMER1_MAP: u8 = 0;
+    static TIMER2_MAP: u8 = 0;
+    static mut TIMER1_ERR: i32 = 0;
+    static mut TIMER2_ERR: i32 = 0;
+
+    #[inline(never)]
+    extern "C" fn timer_cb1(_map: *const u8, _k: *mut i32, _v: *mut u8) -> i32 {
+        let key: i32 = 0;
+        let timer =
+            bpf_map_lookup_elem(&raw const TIMER2_MAP, (&raw const key).cast());
+        if !timer.is_null() {
+            // SAFETY: the callbacks alone write the two globals.
+            unsafe {
+                *(&raw mut TIMER2_ERR) =
+                    low32(bpf_timer_cancel(timer).cast_unsigned()).cast_signed()
+            };
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_cb2(_map: *const u8, _k: *mut i32, _v: *mut u8) -> i32 {
+        let key: i32 = 0;
+        let timer =
+            bpf_map_lookup_elem(&raw const TIMER1_MAP, (&raw const key).cast());
+        if !timer.is_null() {
+            // SAFETY: the callbacks alone write the two globals.
+            unsafe {
+                *(&raw mut TIMER1_ERR) =
+                    low32(bpf_timer_cancel(timer).cast_unsigned()).cast_signed()
+            };
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn timer1_prog(_ctx: *const u8) -> u64 {
+        let key: i32 = 0;
+        let timer =
+            bpf_map_lookup_elem(&raw const TIMER1_MAP, (&raw const key).cast());
+        if !timer.is_null() {
+            bpf_timer_init(timer, &raw const TIMER1_MAP, 7);
+            bpf_timer_set_callback(timer, timer_cb1);
+            bpf_timer_start(timer, 1, 2);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn timer2_prog(_ctx: *const u8) -> u64 {
+        let key: i32 = 0;
+        let timer =
+            bpf_map_lookup_elem(&raw const TIMER2_MAP, (&raw const key).cast());
+        if !timer.is_null() {
+            bpf_timer_init(timer, &raw const TIMER2_MAP, 7);
+            bpf_timer_set_callback(timer, timer_cb2);
+            bpf_timer_start(timer, 1, 2);
+        }
+        0
+    }
+
+    holds!(timer1_prog, timer2_prog, => [LinuxSafe, XDP]);
+};
+
+/// `progs/timer_mim.c:10` to `:88`: `test1` (`fentry/bpf_fentry_test1`)
+/// looks up the inner hash map `inner_htab` at `ARRAY_KEY` (1) of the
+/// array of maps `outer_arr`, writes and looks up its key `HASH_KEY`
+/// (1234) (`struct hmap_elem`, 24 bytes: `pad` at 0, the timer at 8) and
+/// arms the timer on the inner map with `timer_cb1`, which rearms it with
+/// `timer_cb2` and looks up its own map and key; `timer_cb2` rearms it with
+/// `timer_cb1`. `prog_tests/timer_mim.c` states `ASSERT_OK_PTR(timer_skel,
+/// "timer_skel_load")` on `timer_mim__open_and_load`: the kernel loads the
+/// program.
+const _: () = {
+    static mut ERR: u64 = 0;
+    static mut OK: u64 = 0;
+    static mut CNT: u64 = 0;
+
+    #[inline(never)]
+    extern "C" fn timer_cb2(
+        _map: *const u8,
+        _key: *mut i32,
+        val: *mut u8,
+    ) -> i32 {
+        // SAFETY: the callbacks and the program of the block alone write the
+        // globals.
+        unsafe {
+            *(&raw mut CNT) = (*(&raw const CNT)).wrapping_add(1);
+            bpf_timer_set_callback(val.wrapping_add(8), timer_cb1);
+            if bpf_timer_start(val.wrapping_add(8), 1000, 0) != 0 {
+                *(&raw mut ERR) |= 1;
+            }
+            *(&raw mut OK) |= 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_cb1(
+        map: *const u8,
+        key: *mut i32,
+        val: *mut u8,
+    ) -> i32 {
+        // SAFETY: the callbacks and the program of the block alone write the
+        // globals.
+        unsafe {
+            *(&raw mut CNT) = (*(&raw const CNT)).wrapping_add(1);
+            bpf_timer_set_callback(val.wrapping_add(8), timer_cb2);
+            if bpf_timer_start(val.wrapping_add(8), 1000, 0) != 0 {
+                *(&raw mut ERR) |= 2;
+            }
+            bpf_map_lookup_elem(map, key.cast_const().cast());
+            *(&raw mut OK) |= 2;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test1(outer_arr: *const u8) -> u64 {
+        let init = [0_u64; 3];
+        let array_key: i32 = 1;
+        let hash_key: i32 = 1234;
+        let inner_map =
+            bpf_map_lookup_elem(outer_arr, (&raw const array_key).cast());
+        if inner_map.is_null() {
+            return 0;
+        }
+        bpf_map_update_elem(
+            inner_map,
+            (&raw const hash_key).cast(),
+            init.as_ptr().cast(),
+            0,
+        );
+        let val = bpf_map_lookup_elem(inner_map, (&raw const hash_key).cast());
+        if val.is_null() {
+            return 0;
+        }
+        bpf_timer_init(val.wrapping_add(8), inner_map, 1);
+        // SAFETY: the callbacks and the program of the block alone write the
+        // globals.
+        unsafe {
+            if bpf_timer_set_callback(val.wrapping_add(8), timer_cb1) != 0 {
+                *(&raw mut ERR) |= 4;
+            }
+            if bpf_timer_start(val.wrapping_add(8), 0, 0) != 0 {
+                *(&raw mut ERR) |= 8;
+            }
+        }
+        0
+    }
+
+    holds!(test1 => [LinuxSafe, XDP]);
+};
+
+/// `progs/timer_mim_reject.c:10` to `:156`, the `?fentry/bpf_fentry_test1`
+/// programs over the inner hash map `inner_htab` (`struct hmap_elem`, 24
+/// bytes, the timer at 8) of `outer_arr` (`ARRAY_KEY` 1, `ARRAY_KEY2` 2):
+/// `test1` initializes the timer of the value at `HASH_KEY` (1234) of the
+/// map at 1 with the map at 2; `callback_map_uid_mismatch` arms it on its
+/// own map with `timer_mismatch_cb`, which walks the map at 2 with
+/// `bpf_for_each_map_elem` and initializes the timer of each element with
+/// the map of the timer, handed in `struct callback_ctx`; and
+/// `callback_map_uid_match` arms it with `timer_match_cb`, whose
+/// `match_iter_cb` initializes each timer with the map it walks.
+/// `prog_tests/timer_mim.c` loads each program alone and states
+/// `ASSERT_ERR(err, "timer_reject_skel_load")`, `ASSERT_ERR(err,
+/// "callback_reject_skel_load")` and `ASSERT_OK(err,
+/// "callback_accept_skel_load")`; the kernel ends the first two at
+/// `bpf_timer_init` (`timer pointer in R1 map_uid=%d doesn't match map
+/// pointer in R2 map_uid=%d`) and loads the third.
+const _: () = {
+    static OUTER_ARR: u8 = 0;
+
+    #[inline(never)]
+    extern "C" fn timer_cb(
+        _map: *const u8,
+        _key: *mut i32,
+        _val: *mut u8,
+    ) -> i32 {
+        0
+    }
+
+    #[inline(never)]
+    fn test1() -> u64 {
+        let init = [0_u64; 3];
+        let array_key: i32 = 1;
+        let array_key2: i32 = 2;
+        let hash_key: i32 = 1234;
+        let inner_map = bpf_map_lookup_elem(
+            &raw const OUTER_ARR,
+            (&raw const array_key).cast(),
+        );
+        if inner_map.is_null() {
+            return 0;
+        }
+        let inner_map2 = bpf_map_lookup_elem(
+            &raw const OUTER_ARR,
+            (&raw const array_key2).cast(),
+        );
+        if inner_map2.is_null() {
+            return 0;
+        }
+        bpf_map_update_elem(
+            inner_map,
+            (&raw const hash_key).cast(),
+            init.as_ptr().cast(),
+            0,
+        );
+        let val = bpf_map_lookup_elem(inner_map, (&raw const hash_key).cast());
+        if val.is_null() {
+            return 0;
+        }
+        ended();
+        bpf_timer_set_callback(val.wrapping_add(8), timer_cb);
+        bpf_timer_start(val.wrapping_add(8), 0, 0);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn mismatch_iter_cb(
+        _map: *const u8,
+        _key: *const u8,
+        _val: *mut u8,
+        ctx: *mut u8,
+    ) -> i64 {
+        let _map = load64(ctx, 0);
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_mismatch_cb(
+        map: *const u8,
+        _key: *mut i32,
+        _val: *mut u8,
+    ) -> i32 {
+        let mut ctx = map;
+        let array_key2: i32 = 2;
+        let inner_map2 = bpf_map_lookup_elem(
+            &raw const OUTER_ARR,
+            (&raw const array_key2).cast(),
+        );
+        if inner_map2.is_null() {
+            return 0;
+        }
+        bpf_for_each_map_elem(
+            inner_map2,
+            mismatch_iter_cb,
+            (&raw mut ctx).cast(),
+            0,
+        );
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn match_iter_cb(
+        map: *const u8,
+        _key: *const u8,
+        val: *mut u8,
+        _ctx: *mut u8,
+    ) -> i64 {
+        bpf_timer_init(val.wrapping_add(8), map, 1);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_match_cb(
+        _map: *const u8,
+        _key: *mut i32,
+        _val: *mut u8,
+    ) -> i32 {
+        let mut ctx: *const u8 = ptr::null();
+        let array_key2: i32 = 2;
+        let inner_map2 = bpf_map_lookup_elem(
+            &raw const OUTER_ARR,
+            (&raw const array_key2).cast(),
+        );
+        if inner_map2.is_null() {
+            return 0;
+        }
+        bpf_for_each_map_elem(
+            inner_map2,
+            match_iter_cb,
+            (&raw mut ctx).cast(),
+            0,
+        );
+        0
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro arm($($name:ident: $cb:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                let array_key: i32 = 1;
+                let hash_key: i32 = 1234;
+                let inner_map =
+                    bpf_map_lookup_elem(&raw const OUTER_ARR, (&raw const array_key).cast());
+                if inner_map.is_null() {
+                    return 0;
+                }
+                let val = bpf_map_lookup_elem(inner_map, (&raw const hash_key).cast());
+                if val.is_null() {
+                    return 0;
+                }
+                bpf_timer_init(val.wrapping_add(8), inner_map, 1);
+                bpf_timer_set_callback(val.wrapping_add(8), $cb);
+                0
+            }
+        )+
+    }
+
+    arm!(
+        callback_map_uid_mismatch: timer_mismatch_cb;
+        callback_map_uid_match: timer_match_cb;
+    );
+
+    breaks!(test1, callback_map_uid_mismatch, => [LinuxSafe, XDP]);
+    holds!(callback_map_uid_match => [LinuxSafe, XDP]);
+};
+
+/// `progs/timer_start_deadlock.c:11` to `:70`, the timer of `timer_map`
+/// (`struct elem`, 16 bytes), which the array lookup of the constant key 0
+/// answers non-null: `tp_hrtimer_start` (`tp_btf/hrtimer_start`) returns 0
+/// unless the global `in_timer_start` and the argument `was_armed` both
+/// hold, writes `tp_called` and starts the timer at `1000000000`; and
+/// `start_timer` (`syscall`) initializes it on `CLOCK_MONOTONIC`, arms it
+/// with `timer_cb` and starts it twice between writes of `in_timer_start`.
+/// `prog_tests/timer_start_deadlock.c` states `ASSERT_OK_PTR(skel,
+/// "skel_open_and_load")`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    extern "C" fn timer_cb(
+        _map: *const u8,
+        _key: *mut i32,
+        _value: *mut u8,
+    ) -> i32 {
+        0
+    }
+
+    #[inline(never)]
+    fn tp_hrtimer_start(
+        timer_map: *const u8,
+        was_armed: bool,
+        in_timer_start: &i32,
+        tp_called: &mut i32,
+    ) -> u64 {
+        let key: i32 = 0;
+        if *in_timer_start == 0 || !was_armed {
+            return 0;
+        }
+        *tp_called = 1;
+        let timer = bpf_map_lookup_elem(timer_map, (&raw const key).cast());
+        bpf_timer_start(timer, 1000000000, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn start_timer(timer_map: *const u8, in_timer_start: &mut i32) -> u64 {
+        let key: i32 = 0;
+        let timer = bpf_map_lookup_elem(timer_map, (&raw const key).cast());
+        bpf_timer_init(timer, timer_map, 1);
+        bpf_timer_set_callback(timer, timer_cb);
+        *in_timer_start = 1;
+        bpf_timer_start(timer, 1000000000, 0);
+        bpf_timer_start(timer, 1000000000, 0);
+        *in_timer_start = 0;
+        0
+    }
+
+    holds!(tp_hrtimer_start, start_timer, => [LinuxSafe, XDP]);
+};
+
+/// `progs/timer_start_delete_race.c:7` to `:64`: `start_timer` (`syscall`)
+/// initializes, arms with `timer_cb` (which adds 1 to `cb_cnt`) and starts
+/// at `100000000` the timer of `timer_map` (`struct map_value`, 16 bytes)
+/// `ITER_CNT` (2000) times, on the non-null answer of the array lookup of
+/// the constant key 0; `delete_elem` (`syscall`) deletes the key 0 2000
+/// times. `prog_tests/timer_start_delete_race.c` states
+/// `ASSERT_OK_PTR(skel, "skel_open_and_load")`: the kernel loads both
+/// programs.
+const _: () = {
+    use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
+
+    static mut CB_CNT: i64 = 0;
+
+    #[inline(never)]
+    extern "C" fn timer_cb(
+        _map: *const u8,
+        _key: *mut i32,
+        _value: *mut u8,
+    ) -> i32 {
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicI64::from_ptr(&raw mut CB_CNT) }.fetch_add(1, Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    fn start_timer(timer_map: *const u8) -> u64 {
+        let mut i: i32 = 0;
+        while i < 2000 {
+            let key: i32 = 0;
+            let value = bpf_map_lookup_elem(timer_map, (&raw const key).cast());
+            bpf_timer_init(value, timer_map, 1);
+            bpf_timer_set_callback(value, timer_cb);
+            bpf_timer_start(value, 100000000, 0);
+            i += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn delete_elem(timer_map: *const u8) -> u64 {
+        let mut i: i32 = 0;
+        while i < 2000 {
+            let key: i32 = 0;
+            bpf_map_delete_elem(timer_map, (&raw const key).cast());
+            i += 1;
+        }
+        0
+    }
+
+    holds!(start_timer, delete_elem, => [LinuxSafe, XDP]);
+};
+
+/// `progs/free_timer.c:8` to `:79`: `start_timer` (`syscall`) runs
+/// `bpf_loop(MAX_ENTRIES, start_cb, NULL, 0)` (8), and `start_cb` arms the
+/// timer of `map` (`struct map_value`, 16 bytes) at its index with
+/// `timer_cb`, started at 100000 with `BPF_F_TIMER_CPU_PIN`; `timer_cb` adds
+/// `bpf_for(i, 0, 1024 * 1024)` into the volatile `sum`.
+/// `overwrite_timer` runs `overwrite_cb` 8 times, which writes a zeroed
+/// value at its index with `BPF_ANY`. `prog_tests/free_timer.c` states
+/// `ASSERT_OK_PTR(skel, "open_load")` on `free_timer__open_and_load`: the
+/// kernel loads both programs.
+const _: () = {
+    static MAP: u8 = 0;
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro bpf_for($i:ident in $start:expr, $end:expr => $body:block) {{
+        let mut it = MaybeUninit::<u64>::uninit();
+        let it = it.as_mut_ptr().cast::<u8>();
+        bpf_iter_num_new(it, $start, $end);
+        loop {
+            let t = bpf_iter_num_next(it);
+            if t.is_null() {
+                break;
+            }
+            let $i = low32(load32(t, 0)).cast_signed();
+            if !($start..$end).contains(&$i) {
+                break;
+            }
+            $body
+        }
+        bpf_iter_num_destroy(it);
+    }}
+
+    #[inline(never)]
+    extern "C" fn timer_cb(
+        _map: *const u8,
+        _key: *mut i32,
+        _value: *mut u8,
+    ) -> i32 {
+        let mut sum: i32 = 0;
+        let sum = &raw mut sum;
+        bpf_for!(i in 0, 1024 * 1024 => {
+            // SAFETY: `sum` names the volatile frame local of the callback.
+            unsafe { sum.write_volatile(sum.read_volatile().wrapping_add(i)) };
+        });
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn start_cb(index: u64, _ctx: *mut u8) -> i64 {
+        let key = low32(index).cast_signed();
+        let value =
+            bpf_map_lookup_elem(&raw const MAP, (&raw const key).cast());
+        if value.is_null() {
+            return 0;
+        }
+        bpf_timer_init(value, &raw const MAP, 1);
+        bpf_timer_set_callback(value, timer_cb);
+        bpf_timer_start(value, 100000, 2);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn overwrite_cb(index: u64, _ctx: *mut u8) -> i64 {
+        let key = low32(index).cast_signed();
+        let zero = [0_u64; 2];
+        bpf_map_update_elem(
+            &raw const MAP,
+            (&raw const key).cast(),
+            zero.as_ptr().cast(),
+            0,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn start_timer() -> u64 {
+        bpf_loop(8, start_cb, ptr::null_mut(), 0);
+        0
+    }
+
+    #[inline(never)]
+    fn overwrite_timer() -> u64 {
+        bpf_loop(8, overwrite_cb, ptr::null_mut(), 0);
+        0
+    }
+
+    holds!(start_timer, overwrite_timer, => [LinuxSafe, XDP]);
+};
+
+/// `progs/rhash_timer.c:7` to `:96`, the `BPF_MAP_TYPE_RHASH` map
+/// `timer_map` (`struct timer_value`, 24 bytes: the timer at 0, `data` at
+/// 16; `u64` keys): `arm_deleted_timer` (`syscall`) walks it with
+/// `arm_timer_cb`, which deletes the key of the element from a frame copy
+/// and then initializes, arms with `timer_cb` and starts at `TIMER_NSEC`
+/// (`60ULL * 1000 * 1000 * 1000`) with `BPF_F_TIMER_CPU_PIN` the timer of
+/// the value it holds, storing a nonzero answer into its global and adding
+/// 1 to `armed`; `cancel_recycled_timer` walks it with `cancel_timer_cb`,
+/// which cancels each timer, stores an answer below 0 other than `-EINVAL`
+/// into `timer_cancel_err` and adds 1 to `cancelled`. Both callbacks return
+/// 1. `prog_tests/rhash_timer.c` states `ASSERT_OK_PTR(skel,
+/// "open_and_load")`: the kernel loads both programs.
+const _: () = {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static mut ARMED: u64 = 0;
+    static mut CANCELLED: u64 = 0;
+    static mut TIMER_INIT_ERR: i64 = 0;
+    static mut TIMER_SET_CALLBACK_ERR: i64 = 0;
+    static mut TIMER_START_ERR: i64 = 0;
+    static mut TIMER_CANCEL_ERR: i64 = 0;
+
+    #[inline(never)]
+    extern "C" fn timer_cb(
+        _map: *const u8,
+        _key: *mut i32,
+        _value: *mut u8,
+    ) -> i32 {
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn arm_timer_cb(
+        map: *const u8,
+        key: *const u8,
+        value: *mut u8,
+        _ctx: *mut u8,
+    ) -> i64 {
+        let key_copy = load64(key, 0);
+        let err = bpf_map_delete_elem(map, (&raw const key_copy).cast());
+        if err != 0 {
+            return 1;
+        }
+        // SAFETY: the callbacks alone write the globals.
+        unsafe {
+            let err = bpf_timer_init(value, map, 1);
+            if err != 0 {
+                *(&raw mut TIMER_INIT_ERR) = err;
+                return 1;
+            }
+            let err = bpf_timer_set_callback(value, timer_cb);
+            if err != 0 {
+                *(&raw mut TIMER_SET_CALLBACK_ERR) = err;
+                return 1;
+            }
+            let err = bpf_timer_start(value, 60 * 1000 * 1000 * 1000, 2);
+            if err != 0 {
+                *(&raw mut TIMER_START_ERR) = err;
+                return 1;
+            }
+            AtomicU64::from_ptr(&raw mut ARMED).fetch_add(1, Relaxed);
+        }
+        1
+    }
+
+    #[inline(never)]
+    extern "C" fn cancel_timer_cb(
+        _map: *const u8,
+        _key: *const u8,
+        value: *mut u8,
+        _ctx: *mut u8,
+    ) -> i64 {
+        let err = bpf_timer_cancel(value);
+        if err == -22 {
+            return 1;
+        }
+        // SAFETY: the callbacks alone write the globals.
+        unsafe {
+            if err < 0 {
+                *(&raw mut TIMER_CANCEL_ERR) = err;
+                return 1;
+            }
+            AtomicU64::from_ptr(&raw mut CANCELLED).fetch_add(1, Relaxed);
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn arm_deleted_timer(timer_map: *const u8) -> u64 {
+        bpf_for_each_map_elem(timer_map, arm_timer_cb, ptr::null_mut(), 0);
+        0
+    }
+
+    #[inline(never)]
+    fn cancel_recycled_timer(timer_map: *const u8) -> u64 {
+        bpf_for_each_map_elem(timer_map, cancel_timer_cb, ptr::null_mut(), 0);
+        0
+    }
+
+    holds!(arm_deleted_timer, cancel_recycled_timer, => [LinuxSafe, XDP]);
+};
+
+/// `progs/wq.c:12` to `:206`, the workqueues of `array` (2 entries) and
+/// `lru` (4 entries) (`struct elem`, 24 bytes: `ok_offset` at 0, the
+/// `struct bpf_wq` at 8) and of `hmap` and `hmap_malloc` (`struct
+/// hmap_elem`, 48 bytes: `counter` at 0, an unused timer at 8 and lock at
+/// 24, the workqueue at 32). `test_elem_callback` and
+/// `test_hmap_elem_callback` answer `-22` where the bit `*key` of `ok` or
+/// `ok_sleepable` stands set, write the key (the `lru` value or the hash
+/// value, zeroed), write `ok_offset`, and initialize, arm with the callback
+/// they receive and start the workqueue, answering `-1` to `-5` at each
+/// failing step. `wq_callback` calls `bpf_kfunc_common_test` and sets the
+/// bit of its key in `ok`; `wq_cb_sleepable` reads `ok_offset`, returns 0
+/// where it differs from the key, and calls `bpf_kfunc_call_test_sleepable`
+/// and sets the bit in `ok_sleepable`. `test_call_array_sleepable` (`tc`,
+/// key 0) and `test_syscall_array_sleepable` (`syscall`, key 1) arm
+/// `array` with `wq_cb_sleepable`, `test_call_hash_sleepable` (key 2) and
+/// `test_call_hash_malloc_sleepable` (key 3) arm the hash maps with
+/// `wq_callback`, and `test_call_lru_sleepable` (key 4) arms `lru` with
+/// `wq_callback`, each `__retval(0)`; `test_map_no_btf` (`tc`) initializes
+/// the workqueue of the `array` value at the key 42 past its null check.
+/// `RUN_TESTS(wq)` of `prog_tests/wq.c` loads the six programs.
+/// `test_failure_map_no_btf` of `prog_tests/wq.c` (`wq_custom`) loads the
+/// instructions of `test_map_no_btf` as `BPF_PROG_TYPE_TRACEPOINT` with
+/// `array` replaced by `map_no_btf`, an array map of 100 values of 8 bytes
+/// without BTF, and states `ASSERT_LT(ret, 0, "prog load failed")` with
+/// `ASSERT_HAS_SUBSTR(log, "map 'map_no_btf' has to have BTF in order to
+/// use bpf_wq", ...)`: the kernel ends that load at `bpf_wq_init`.
+const _: () = {
+    static ARRAY: u8 = 0;
+    static LRU: u8 = 0;
+    static HMAP: u8 = 0;
+    static HMAP_MALLOC: u8 = 0;
+    static mut OK: u32 = 0;
+    static mut OK_SLEEPABLE: u32 = 0;
+
+    #[inline(always)]
+    fn armed(key: i32) -> bool {
+        let bit = 1_u32.wrapping_shl(key.cast_unsigned());
+        // SAFETY: the callbacks alone write the two globals.
+        unsafe {
+            (*(&raw const OK) & bit) != 0
+                || (*(&raw const OK_SLEEPABLE) & bit) != 0
+        }
+    }
+
+    #[inline(always)]
+    fn test_elem_callback(
+        map: *const u8,
+        key: &i32,
+        callback_fn: extern "C" fn(*const u8, *mut i32, *mut u8) -> i32,
+    ) -> i64 {
+        let init = [0_u64; 3];
+        if armed(*key) {
+            return -22;
+        }
+        if ptr::eq(map, &raw const LRU)
+            && bpf_map_update_elem(
+                map,
+                ptr::from_ref(key).cast(),
+                init.as_ptr().cast(),
+                0,
+            ) != 0
+        {
+            return -1;
+        }
+        let val = bpf_map_lookup_elem(map, ptr::from_ref(key).cast());
+        if val.is_null() {
+            return -2;
+        }
+        store32(val, 0, u64::from(key.cast_unsigned()));
+        let wq = val.wrapping_add(8);
+        if bpf_wq_init(wq, map, 0) != 0 {
+            return -3;
+        }
+        if bpf_wq_set_callback(wq, callback_fn, 0) != 0 {
+            return -4;
+        }
+        if bpf_wq_start(wq, 0) != 0 {
+            return -5;
+        }
+        0
+    }
+
+    #[inline(always)]
+    fn test_hmap_elem_callback(
+        map: *const u8,
+        key: &i32,
+        callback_fn: extern "C" fn(*const u8, *mut i32, *mut u8) -> i32,
+    ) -> i64 {
+        let init = [0_u64; 6];
+        if armed(*key) {
+            return -22;
+        }
+        if bpf_map_update_elem(
+            map,
+            ptr::from_ref(key).cast(),
+            init.as_ptr().cast(),
+            0,
+        ) != 0
+        {
+            return -1;
+        }
+        let val = bpf_map_lookup_elem(map, ptr::from_ref(key).cast());
+        if val.is_null() {
+            return -2;
+        }
+        let wq = val.wrapping_add(32);
+        if bpf_wq_init(wq, map, 0) != 0 {
+            return -3;
+        }
+        if bpf_wq_set_callback(wq, callback_fn, 0) != 0 {
+            return -4;
+        }
+        if bpf_wq_start(wq, 0) != 0 {
+            return -5;
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn wq_callback(
+        _map: *const u8,
+        key: *mut i32,
+        _value: *mut u8,
+    ) -> i32 {
+        bpf_kfunc_common_test();
+        // SAFETY: the callbacks alone write the two globals, and `key` names
+        // the key of the element the workqueue runs for.
+        unsafe { *(&raw mut OK) |= 1_u32.wrapping_shl((*key).cast_unsigned()) };
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn wq_cb_sleepable(
+        _map: *const u8,
+        key: *mut i32,
+        value: *mut u8,
+    ) -> i32 {
+        let offset = low32(load32(value, 0)).cast_signed();
+        // SAFETY: the callbacks alone write the two globals, and `key` names
+        // the key of the element the workqueue runs for.
+        unsafe {
+            if *key != offset {
+                return 0;
+            }
+            bpf_kfunc_call_test_sleepable();
+            *(&raw mut OK_SLEEPABLE) |=
+                1_u32.wrapping_shl(offset.cast_unsigned());
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test_call_array_sleepable(_ctx: *const u8) -> u64 {
+        let key: i32 = 0;
+        test_elem_callback(&raw const ARRAY, &key, wq_cb_sleepable)
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test_syscall_array_sleepable(_ctx: *const u8) -> u64 {
+        let key: i32 = 1;
+        test_elem_callback(&raw const ARRAY, &key, wq_cb_sleepable)
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test_call_hash_sleepable(_ctx: *const u8) -> u64 {
+        let key: i32 = 2;
+        test_hmap_elem_callback(&raw const HMAP, &key, wq_callback)
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test_call_hash_malloc_sleepable(_ctx: *const u8) -> u64 {
+        let key: i32 = 3;
+        test_hmap_elem_callback(&raw const HMAP_MALLOC, &key, wq_callback)
+            .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test_call_lru_sleepable(_ctx: *const u8) -> u64 {
+        let key: i32 = 4;
+        test_elem_callback(&raw const LRU, &key, wq_callback).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn test_map_no_btf(_ctx: *const u8) -> u64 {
+        let key: i32 = 42;
+        let val =
+            bpf_map_lookup_elem(&raw const ARRAY, (&raw const key).cast());
+        if val.is_null() {
+            return (-2_i64).cast_unsigned();
+        }
+        let wq = val.wrapping_add(8);
+        if bpf_wq_init(wq, &raw const ARRAY, 0) != 0 {
+            return (-3_i64).cast_unsigned();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn wq_custom_test_failure_map_no_btf(map_no_btf: *const u8) -> u64 {
+        let key: i32 = 42;
+        let val = bpf_map_lookup_elem(map_no_btf, (&raw const key).cast());
+        if val.is_null() {
+            return (-2_i64).cast_unsigned();
+        }
+        let _wq = val.wrapping_add(8);
+        ended();
+        0
+    }
+
+    holds!(
+        test_call_array_sleepable,
+        test_syscall_array_sleepable,
+        test_call_hash_sleepable,
+        test_call_hash_malloc_sleepable,
+        test_call_lru_sleepable,
+        test_map_no_btf,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(wq_custom_test_failure_map_no_btf => [LinuxSafe, XDP]);
+};
+
+/// `progs/task_work.c:14` to `:106`, the task works of `hmap`, `arrmap`
+/// and `lrumap` (`struct elem`, 136 bytes: `data` at 0, the `struct
+/// bpf_task_work` at 128), keyed by the global `key` (0), with
+/// `process_work`, which copies the string at the global `user_ptr` into
+/// `data` with `bpf_copy_from_user_str`. `oncpu_hash_map` writes the zeroed
+/// value with `BPF_NOEXIST` and schedules the task work of its lookup with
+/// `bpf_task_work_schedule_resume`; `oncpu_array_map` schedules the task
+/// work of the array value with `bpf_task_work_schedule_signal`; and
+/// `oncpu_lru_map` returns 0 where the key stands present, writes it, and
+/// schedules its task work where `data[0]` reads 0.
+/// `prog_tests/test_task_work.c` loads each `perf_event` program alone and
+/// states `ASSERT_OK(err, "skel_load")`: the kernel loads the three programs.
+const _: () = {
+    static mut USER_PTR: *const u8 = ptr::null();
+
+    #[inline(never)]
+    extern "C" fn process_work(
+        _map: *const u8,
+        _key: *mut u8,
+        value: *mut u8,
+    ) -> i32 {
+        // SAFETY: `USER_PTR` names the global `user_ptr` of the program,
+        // which the callback reads alone.
+        let user_ptr = unsafe { *(&raw const USER_PTR) };
+        bpf_copy_from_user_str(value, 128, user_ptr, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn oncpu_hash_map(hmap: *const u8, key: &i32) -> u64 {
+        let empty_work = [0_u64; 17];
+        let task = bpf_get_current_task_btf();
+        let err = bpf_map_update_elem(
+            hmap,
+            ptr::from_ref(key).cast(),
+            empty_work.as_ptr().cast(),
+            1,
+        );
+        if err != 0 {
+            return 0;
+        }
+        let work = bpf_map_lookup_elem(hmap, ptr::from_ref(key).cast());
+        if work.is_null() {
+            return 0;
+        }
+        bpf_task_work_schedule_resume(
+            task,
+            work.wrapping_add(128),
+            hmap,
+            process_work,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn oncpu_array_map(arrmap: *const u8, key: &i32) -> u64 {
+        let task = bpf_get_current_task_btf();
+        let work = bpf_map_lookup_elem(arrmap, ptr::from_ref(key).cast());
+        if work.is_null() {
+            return 0;
+        }
+        bpf_task_work_schedule_signal(
+            task,
+            work.wrapping_add(128),
+            arrmap,
+            process_work,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn oncpu_lru_map(lrumap: *const u8, key: &i32) -> u64 {
+        let empty_work = [0_u64; 17];
+        let task = bpf_get_current_task_btf();
+        let work = bpf_map_lookup_elem(lrumap, ptr::from_ref(key).cast());
+        if !work.is_null() {
+            return 0;
+        }
+        let err = bpf_map_update_elem(
+            lrumap,
+            ptr::from_ref(key).cast(),
+            empty_work.as_ptr().cast(),
+            1,
+        );
+        if err != 0 {
+            return 0;
+        }
+        let work = bpf_map_lookup_elem(lrumap, ptr::from_ref(key).cast());
+        if work.is_null() || load8(work, 0) != 0 {
+            return 0;
+        }
+        bpf_task_work_schedule_resume(
+            task,
+            work.wrapping_add(128),
+            lrumap,
+            process_work,
+        );
+        0
+    }
+
+    holds!(oncpu_hash_map, oncpu_array_map, oncpu_lru_map, => [LinuxSafe, XDP]);
+};
+
+/// `progs/task_work_stress.c:11` to `:73`, the task works of `hmap`
+/// (`ENTRIES` 128, `struct elem`, 16 bytes: `count` at 0, the task work at
+/// 8): `schedule_task_work` (`syscall`) takes the key
+/// `bpf_ktime_get_ns() % ENTRIES`, writes the zeroed value where the lookup
+/// answers null and looks it up again, schedules its task work with
+/// `bpf_task_work_schedule_signal` and `process_work` (which adds 1 to
+/// `callback_success`), and adds 1 to `schedule_error` or
+/// `callback_scheduled`; `delete_task_work` deletes the key
+/// `bpf_get_prandom_u32() % ENTRIES` and adds 1 to `delete_success` where
+/// the delete answers 0. `prog_tests/task_work_stress.c` loads both programs
+/// and states `ASSERT_OK(err, "skel_load")`: the kernel loads them.
+const _: () = {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static mut CALLBACK_SUCCESS: u64 = 0;
+
+    #[inline(always)]
+    fn add_one(global: &mut u64) {
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicU64::from_ptr(ptr::from_mut(global)) }
+            .fetch_add(1, Relaxed);
+    }
+
+    #[inline(never)]
+    extern "C" fn process_work(
+        _map: *const u8,
+        _key: *mut u8,
+        _value: *mut u8,
+    ) -> i32 {
+        // SAFETY: the atomic adds to the 8 bytes of the global.
+        unsafe { AtomicU64::from_ptr(&raw mut CALLBACK_SUCCESS) }
+            .fetch_add(1, Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    fn schedule_task_work(
+        hmap: *const u8,
+        ktime: u64,
+        schedule_error: &mut u64,
+        callback_scheduled: &mut u64,
+    ) -> u64 {
+        let empty_work = [0_u64; 2];
+        let key = low32(mod64(ktime, 128)).cast_signed();
+        let mut work = bpf_map_lookup_elem(hmap, (&raw const key).cast());
+        if work.is_null() {
+            bpf_map_update_elem(
+                hmap,
+                (&raw const key).cast(),
+                empty_work.as_ptr().cast(),
+                1,
+            );
+            work = bpf_map_lookup_elem(hmap, (&raw const key).cast());
+            if work.is_null() {
+                return 0;
+            }
+        }
+        let err = bpf_task_work_schedule_signal(
+            bpf_get_current_task_btf(),
+            work.wrapping_add(8),
+            hmap,
+            process_work,
+        );
+        if err != 0 {
+            add_one(schedule_error);
+        } else {
+            add_one(callback_scheduled);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn delete_task_work(
+        hmap: *const u8,
+        prandom: u32,
+        delete_success: &mut u64,
+    ) -> u64 {
+        let key = mod32(prandom, 128).cast_signed();
+        let err = bpf_map_delete_elem(hmap, (&raw const key).cast());
+        if err == 0 {
+            add_one(delete_success);
+        }
+        0
+    }
+
+    holds!(schedule_task_work, delete_task_work, => [LinuxSafe, XDP]);
+};
+
+/// `progs/ksock_wq.c:11` to `:60` with `progs/ksock_common.h`:
+/// `ksock_wq_start` (`syscall`) answers `-ENOENT` (`-2`) where the array
+/// lookup of `work_map` (`struct ksock_wq_value`, the 16-byte workqueue)
+/// answers null, and otherwise initializes the workqueue, arms it with
+/// `ksock_wq_callback` and returns the answer of `bpf_wq_start`, each
+/// nonzero answer returned at its step. The callback creates a kernel UDP
+/// socket with `bpf_ksock_create` (`struct bpf_ksock_create_opts`, 4 bytes:
+/// `AF_INET` 2, `SOCK_DGRAM` 2, `IPPROTO_UDP` 17), releases it where the
+/// kfunc answers one, stores `err` into `create_err` and adds 1 to
+/// `callback_done`. `prog_tests/ksock_wq.c` states `ASSERT_OK_PTR(skel,
+/// "ksock_wq open and load")`: the kernel loads the program, the sleepable
+/// callback calling the sleepable kfunc.
+const _: () = {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    static mut CREATE_ERR: i32 = 0;
+    static mut CALLBACK_DONE: u32 = 0;
+
+    #[inline(never)]
+    extern "C" fn ksock_wq_callback(
+        _map: *const u8,
+        _key: *mut i32,
+        _value: *mut u8,
+    ) -> i32 {
+        let opts: [u8; 4] = [2, 2, 17, 0];
+        let mut err: i32 = 0;
+        let ks = bpf_ksock_create(opts.as_ptr(), 4, &raw mut err);
+        if !ks.is_null() {
+            bpf_ksock_release(ks);
+        }
+        // SAFETY: the callback alone writes the two globals.
+        unsafe {
+            *(&raw mut CREATE_ERR) = err;
+            AtomicU32::from_ptr(&raw mut CALLBACK_DONE).fetch_add(1, Relaxed);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn ksock_wq_start(work_map: *const u8) -> u64 {
+        let key: u32 = 0;
+        let value = bpf_map_lookup_elem(work_map, (&raw const key).cast());
+        if value.is_null() {
+            return (-2_i64).cast_unsigned();
+        }
+        let err = bpf_wq_init(value, work_map, 0);
+        if err != 0 {
+            return i64::from(err).cast_unsigned();
+        }
+        let err = bpf_wq_set_callback(value, ksock_wq_callback, 0);
+        if err != 0 {
+            return i64::from(err).cast_unsigned();
+        }
+        i64::from(bpf_wq_start(value, 0)).cast_unsigned()
+    }
+
+    holds!(ksock_wq_start => [LinuxSafe, XDP]);
 };

@@ -50,6 +50,43 @@
 //!   `preempt_global_sleepable_helper_subprog`,
 //!   `preempt_global_sleepable_kfunc_subprog`,
 //!   `preempt_global_sleepable_subprog_indirect`.
+//! - `progs/test_spin_lock_fail.c`, with the verdicts and log lines of the
+//!   `spin_lock_fail_tests` table of `prog_tests/spin_lock.c`:
+//!   `lock_id_kptr_preserve`, `lock_id_global_zero`, `lock_id_mapval_preserve`,
+//!   `lock_id_innermapval_preserve`, the 17 `lock_id_mismatch_*` programs
+//!   (`kptr_kptr` to `innermapval_mapval`), `lock_global_subprog_call1`,
+//!   `lock_global_subprog_call2`, `lock_global_sleepable_helper_subprog`,
+//!   `lock_global_sleepable_kfunc_subprog`,
+//!   `lock_global_sleepable_subprog_indirect`, `callback_value_lock_identity`,
+//!   `callback_inner_map_value_lock_identity`.
+//! - `progs/test_spin_lock.c`, with the verdict `prog_tests/spin_lock.c` states
+//!   on `test_spin_lock__open_and_load`: `bpf_spin_lock_test`,
+//!   `lock_static_subprog_call`, `lock_static_subprog_lock`,
+//!   `lock_static_subprog_unlock`.
+//! - `progs/res_spin_lock.c`, with the verdict `prog_tests/res_spin_lock.c`
+//!   states on `res_spin_lock__open_and_load`: `res_spin_lock_test`,
+//!   `res_spin_lock_test_AB`, `res_spin_lock_test_BA`,
+//!   `res_spin_lock_test_held_lock_max`.
+//! - `progs/test_map_lock.c`, with the verdict `prog_tests/map_lock.c` states
+//!   on `bpf_prog_test_load`: `bpf_map_lock_test`.
+//! - `progs/lru_lock_nmi.c`, with the verdict `prog_tests/lru_lock_nmi.c`
+//!   states on `lru_lock_nmi__load`: `oncpu`.
+//! - `progs/rcu_read_lock.c`, with the verdicts of
+//!   `prog_tests/rcu_read_lock.c`: the subtest `success` (`get_cgroup_id`,
+//!   `task_succ`, `two_regions`, `non_sleepable_1`, `non_sleepable_2`,
+//!   `nested_rcu_region`, `task_trusted_non_rcuptr`, `rcu_read_lock_subprog`,
+//!   `rcu_read_lock_global_subprog`, `rcu_read_lock_subprog_lock`,
+//!   `rcu_read_lock_subprog_unlock`, `non_own_ref_untrusted_ld`,
+//!   `rcu_untrusted_union_ld`), the subtest `rcuptr_acquire` (`task_acquire`),
+//!   the table `inproper_region_tests` (`miss_lock`, `no_lock`, `miss_unlock`,
+//!   `non_sleepable_rcu_mismatch`, `inproper_sleepable_helper`,
+//!   `inproper_sleepable_kfunc`, `nested_rcu_region_unbalanced_1`,
+//!   `nested_rcu_region_unbalanced_2`, `rcu_read_lock_global_subprog_lock`,
+//!   `rcu_read_lock_global_subprog_unlock`,
+//!   `rcu_read_lock_sleepable_helper_global_subprog`,
+//!   `rcu_read_lock_sleepable_kfunc_global_subprog`,
+//!   `rcu_read_lock_sleepable_global_subprog_indirect`) and the table
+//!   `rcuptr_misuse_tests` (`task_untrusted_rcuptr`, `cross_rcu_region`).
 //!
 //! The value of `map_spin_lock` reads as the 8 bytes of `struct val` (`cnt`
 //! 0, `l` 4), and a `struct bpf_res_spin_lock` global of a `.data.*`
@@ -57,7 +94,11 @@
 //! long` flag slot of the frame reads as a `MaybeUninit<u64>` local, handed
 //! through `as_mut_ptr`.
 
-use core::{mem::MaybeUninit, ptr};
+use core::{
+    mem::MaybeUninit,
+    ptr,
+    sync::atomic::{AtomicI32, Ordering::SeqCst},
+};
 
 use super::*;
 
@@ -1540,6 +1581,1427 @@ const _: () = {
         preempt_global_sleepable_helper_subprog,
         preempt_global_sleepable_kfunc_subprog,
         preempt_global_sleepable_subprog_indirect,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_spin_lock_fail.c:35` to `:82`, `lock_id_kptr_preserve`,
+/// `lock_id_global_zero`, `lock_id_mapval_preserve` and
+/// `lock_id_innermapval_preserve`: a new `struct foo` (`lock` 0, `data` 4,
+/// 8 bytes), the lock `lockA` of `.data.A`, the value of `array_map` and the
+/// value of the inner map of `map_of_maps` for the key 0, each handed to
+/// `bpf_this_cpu_ptr` past its null check. `SEC("?tc")` with the table
+/// `spin_lock_fail_tests` of `prog_tests/spin_lock.c`, which loads each
+/// program alone and states `ASSERT_ERR(ret, "test_spin_lock_fail__load
+/// must fail")` with the log lines "R1 type=ptr_ expected=percpu_ptr_" past
+/// `R0=ptr_foo(id=2) R1=ptr_foo(id=2) refs=2`, "R1 type=map_value
+/// expected=percpu_ptr_" past `R1=map_value(map=.data.A,ks=4,vs=4)`, past
+/// `R0=map_value(id=1,map=array_map,ks=4,vs=8)` and past
+/// `R0=map_value(id=2,ks=4,vs=8)`: the kernel ends the four loads.
+const _: () = {
+    #[inline(never)]
+    fn lock_id_kptr_preserve(local_type_id: u64) -> u64 {
+        let f = bpf_obj_new(local_type_id);
+        if f.is_null() {
+            return 0;
+        }
+        bpf_this_cpu_ptr(f);
+        0
+    }
+
+    #[inline(never)]
+    fn lock_id_global_zero(lock_a: &mut [u8; 4]) -> u64 {
+        bpf_this_cpu_ptr(lock_a.as_ptr());
+        0
+    }
+
+    #[inline(never)]
+    fn lock_id_mapval_preserve(value: Option<&mut [u8; 8]>) -> u64 {
+        let Some(f) = value else {
+            return 0;
+        };
+        bpf_this_cpu_ptr(f.as_ptr());
+        0
+    }
+
+    #[inline(never)]
+    fn lock_id_innermapval_preserve(
+        map: Option<&u8>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        if map.is_none() {
+            return 0;
+        }
+        let Some(f) = value else {
+            return 0;
+        };
+        bpf_this_cpu_ptr(f.as_ptr());
+        0
+    }
+
+    breaks!(
+        lock_id_kptr_preserve,
+        lock_id_global_zero,
+        lock_id_mapval_preserve,
+        lock_id_innermapval_preserve,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_spin_lock_fail.c:84` to `:201`, the `lock_id_mismatch_*`
+/// programs: the `CHECK` programs look up the inner map of `map_of_maps`
+/// and its value `iv`, the value `v` of `array_map` for the key 0 and
+/// allocate `f1` and `f2` of `struct foo`, returning 0 at the first null
+/// answer (dropping `f1` where `f2` stands null), then take one lock (`A`)
+/// and release another (`B`): `&f1->lock`, `&f2->lock`, `lockA` (`.data.A`),
+/// `lockB` (`.data.B`), `&v->lock` and `&iv->lock`;
+/// `lock_id_mismatch_mapval_mapval` takes the lock of one lookup of
+/// `array_map` and releases the lock of a second lookup of it, writing
+/// `data` 42 between; `lock_id_mismatch_innermapval_innermapval1` does the
+/// same with two lookups in one inner map, and `..._innermapval2` with a
+/// lookup of `map_of_maps` before each. `SEC("?tc")` with the table
+/// `spin_lock_fail_tests` of `prog_tests/spin_lock.c`, which states
+/// `ASSERT_ERR` with "bpf_spin_unlock of different lock" for the 17
+/// programs: the kernel ends the 17 loads.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro check(
+        [$map:ident $iv:ident $v:ident $f1:ident $f2:ident]
+        $($name:ident($($param:ident: $ty:ty),*) => $a:expr, $b:expr;)+
+    ) {
+        $(
+            #[inline(never)]
+            #[allow(unused_variables)]
+            fn $name(
+                $map: Option<&u8>,
+                $iv: Option<&mut [u8; 8]>,
+                $v: Option<&mut [u8; 8]>,
+                local_type_id: u64,
+                $($param: $ty),*
+            ) -> u64 {
+                let Some($map) = $map else {
+                    return 0;
+                };
+                let Some($iv) = $iv else {
+                    return 0;
+                };
+                let Some($v) = $v else {
+                    return 0;
+                };
+                let $f1 = bpf_obj_new(local_type_id);
+                if $f1.is_null() {
+                    return 0;
+                }
+                let $f2 = bpf_obj_new(local_type_id);
+                if $f2.is_null() {
+                    bpf_obj_drop($f1);
+                    return 0;
+                }
+                bpf_spin_lock($a);
+                bpf_spin_unlock($b);
+                0
+            }
+        )+
+    }
+
+    check!(
+        [map iv v f1 f2]
+        lock_id_mismatch_kptr_kptr() => f1, f2;
+        lock_id_mismatch_kptr_global(lock_a: &mut [u8; 4]) => f1, lock_a.as_mut_ptr();
+        lock_id_mismatch_kptr_mapval() => f1, v.as_mut_ptr();
+        lock_id_mismatch_kptr_innermapval() => f1, iv.as_mut_ptr();
+        lock_id_mismatch_global_global(lock_a: &mut [u8; 4], lock_b: &mut [u8; 4]) => lock_a.as_mut_ptr(), lock_b.as_mut_ptr();
+        lock_id_mismatch_global_kptr(lock_a: &mut [u8; 4]) => lock_a.as_mut_ptr(), f1;
+        lock_id_mismatch_global_mapval(lock_a: &mut [u8; 4]) => lock_a.as_mut_ptr(), v.as_mut_ptr();
+        lock_id_mismatch_global_innermapval(lock_a: &mut [u8; 4]) => lock_a.as_mut_ptr(), iv.as_mut_ptr();
+        lock_id_mismatch_mapval_kptr() => v.as_mut_ptr(), f1;
+        lock_id_mismatch_mapval_global(lock_b: &mut [u8; 4]) => v.as_mut_ptr(), lock_b.as_mut_ptr();
+        lock_id_mismatch_mapval_innermapval() => v.as_mut_ptr(), iv.as_mut_ptr();
+        lock_id_mismatch_innermapval_kptr() => iv.as_mut_ptr(), f1;
+        lock_id_mismatch_innermapval_global(lock_a: &mut [u8; 4]) => iv.as_mut_ptr(), lock_a.as_mut_ptr();
+        lock_id_mismatch_innermapval_mapval() => iv.as_mut_ptr(), v.as_mut_ptr();
+    );
+
+    #[inline(never)]
+    fn lock_id_mismatch_mapval_mapval(
+        first: Option<&mut [u8; 8]>,
+        second: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        let Some(f1) = first else {
+            return 0;
+        };
+        let Some(f2) = second else {
+            return 0;
+        };
+        bpf_spin_lock(f1.as_mut_ptr());
+        store32(f1.as_mut_ptr(), 4, 42);
+        bpf_spin_unlock(f2.as_mut_ptr());
+        0
+    }
+
+    #[inline(never)]
+    fn lock_id_mismatch_innermapval_innermapval1(
+        map: Option<&u8>,
+        first: Option<&mut [u8; 8]>,
+        second: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        if map.is_none() {
+            return 0;
+        }
+        let Some(f1) = first else {
+            return 0;
+        };
+        let Some(f2) = second else {
+            return 0;
+        };
+        bpf_spin_lock(f1.as_mut_ptr());
+        store32(f1.as_mut_ptr(), 4, 42);
+        bpf_spin_unlock(f2.as_mut_ptr());
+        0
+    }
+
+    #[inline(never)]
+    fn lock_id_mismatch_innermapval_innermapval2(
+        map: Option<&u8>,
+        first: Option<&mut [u8; 8]>,
+        map2: Option<&u8>,
+        second: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        if map.is_none() {
+            return 0;
+        }
+        let Some(f1) = first else {
+            return 0;
+        };
+        if map2.is_none() {
+            return 0;
+        }
+        let Some(f2) = second else {
+            return 0;
+        };
+        bpf_spin_lock(f1.as_mut_ptr());
+        store32(f1.as_mut_ptr(), 4, 42);
+        bpf_spin_unlock(f2.as_mut_ptr());
+        0
+    }
+
+    breaks!(
+        lock_id_mismatch_kptr_kptr,
+        lock_id_mismatch_kptr_global,
+        lock_id_mismatch_kptr_mapval,
+        lock_id_mismatch_kptr_innermapval,
+        lock_id_mismatch_global_global,
+        lock_id_mismatch_global_kptr,
+        lock_id_mismatch_global_mapval,
+        lock_id_mismatch_global_innermapval,
+        lock_id_mismatch_mapval_mapval,
+        lock_id_mismatch_mapval_kptr,
+        lock_id_mismatch_mapval_global,
+        lock_id_mismatch_mapval_innermapval,
+        lock_id_mismatch_innermapval_innermapval1,
+        lock_id_mismatch_innermapval_innermapval2,
+        lock_id_mismatch_innermapval_kptr,
+        lock_id_mismatch_innermapval_global,
+        lock_id_mismatch_innermapval_mapval,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_spin_lock_fail.c:205` to `:316`, the global functions called
+/// inside the region of `lockA` (`.data.A`) where `ctx->mark` (8 of `struct
+/// __sk_buff`) stands 42: `global_subprog(ctx)`, which adds `ctx->protocol`
+/// (16) and `ctx->mark`; the static `static_subprog_call_global(ctx)`, which
+/// returns 0 where `ctx->protocol` stands nonzero and adds `ctx->len` (0) and
+/// `global_subprog(ctx)` otherwise; in `syscall` programs,
+/// `global_sleepable_helper_subprog(ctx->mark)`, which calls
+/// `bpf_copy_from_user(&i, sizeof(i), NULL)` for a nonzero `i`,
+/// `global_sleepable_kfunc_subprog(ctx->mark)`, which calls
+/// `bpf_copy_from_user_str(&i, sizeof(i), NULL, 0)` for a nonzero `i` and
+/// then `global_subprog_int(i)` (`bpf_printk("%p", &i)` for a nonzero `i`),
+/// and `global_subprog_calling_sleepable_global(ctx->mark)`, which calls
+/// `global_sleepable_kfunc_subprog(i)` for a zero `i`. The table
+/// `spin_lock_fail_tests` of `prog_tests/spin_lock.c` states `ASSERT_ERR`
+/// with "global function calls are not allowed while holding a lock" five
+/// times: the kernel ends the five loads.
+const _: () = {
+    #[inline(never)]
+    fn global_subprog(ctx: &[u8; 192]) -> i32 {
+        let mut ret: i32 = 0;
+        let protocol = low32(load32(ctx.as_ptr(), 16)).cast_signed();
+        if protocol != 0 {
+            ret = ret.wrapping_add(protocol);
+        }
+        ret.wrapping_add(low32(load32(ctx.as_ptr(), 8)).cast_signed())
+    }
+
+    #[inline(never)]
+    fn static_subprog_call_global(ctx: &[u8; 192]) -> i32 {
+        let ret: i32 = 0;
+        if load32(ctx.as_ptr(), 16) != 0 {
+            return ret;
+        }
+        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
+            .wrapping_add(global_subprog(ctx))
+    }
+
+    #[inline(never)]
+    fn lock_global_subprog_call1(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_spin_lock(lock_a.as_mut_ptr());
+        if load32(ctx.as_ptr(), 8) == 42 {
+            ret = global_subprog(ctx);
+        }
+        bpf_spin_unlock(lock_a.as_mut_ptr());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn lock_global_subprog_call2(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_spin_lock(lock_a.as_mut_ptr());
+        if load32(ctx.as_ptr(), 8) == 42 {
+            ret = static_subprog_call_global(ctx);
+        }
+        bpf_spin_unlock(lock_a.as_mut_ptr());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn global_subprog_int(i: i32) -> i32 {
+        if i != 0 {
+            let fmt = *b"%p\0";
+            bpf_trace_printk(fmt.as_ptr(), 3);
+        }
+        i
+    }
+
+    #[inline(never)]
+    fn global_sleepable_helper_subprog(i: i32) -> i32 {
+        let mut i = i;
+        if i != 0 {
+            bpf_copy_from_user((&raw mut i).cast(), 4, ptr::null());
+        }
+        i
+    }
+
+    #[inline(never)]
+    fn global_sleepable_kfunc_subprog(i: i32) -> i32 {
+        let mut i = i;
+        if i != 0 {
+            bpf_copy_from_user_str((&raw mut i).cast(), 4, ptr::null(), 0);
+        }
+        global_subprog_int(i);
+        i
+    }
+
+    #[inline(never)]
+    fn global_subprog_calling_sleepable_global(i: i32) -> i32 {
+        if i == 0 {
+            global_sleepable_kfunc_subprog(i);
+        }
+        i
+    }
+
+    #[inline(never)]
+    fn lock_global_sleepable_helper_subprog(
+        lock_a: &mut [u8; 4],
+        ctx: &[u8; 192],
+    ) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_spin_lock(lock_a.as_mut_ptr());
+        let mark = low32(load32(ctx.as_ptr(), 8)).cast_signed();
+        if mark == 42 {
+            ret = global_sleepable_helper_subprog(mark);
+        }
+        bpf_spin_unlock(lock_a.as_mut_ptr());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn lock_global_sleepable_kfunc_subprog(
+        lock_a: &mut [u8; 4],
+        ctx: &[u8; 192],
+    ) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_spin_lock(lock_a.as_mut_ptr());
+        let mark = low32(load32(ctx.as_ptr(), 8)).cast_signed();
+        if mark == 42 {
+            ret = global_sleepable_kfunc_subprog(mark);
+        }
+        bpf_spin_unlock(lock_a.as_mut_ptr());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn lock_global_sleepable_subprog_indirect(
+        lock_a: &mut [u8; 4],
+        ctx: &[u8; 192],
+    ) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_spin_lock(lock_a.as_mut_ptr());
+        let mark = low32(load32(ctx.as_ptr(), 8)).cast_signed();
+        if mark == 42 {
+            ret = global_subprog_calling_sleepable_global(mark);
+        }
+        bpf_spin_unlock(lock_a.as_mut_ptr());
+        i64::from(ret).cast_unsigned()
+    }
+
+    breaks!(
+        lock_global_subprog_call1,
+        lock_global_subprog_call2,
+        lock_global_sleepable_helper_subprog,
+        lock_global_sleepable_kfunc_subprog,
+        lock_global_sleepable_subprog_indirect,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_spin_lock_fail.c:318` to `:378`,
+/// `callback_value_lock_identity` and
+/// `callback_inner_map_value_lock_identity`: `bpf_for_each_map_elem` walks
+/// the 2-entry array `callback_array_map` of `struct foo` (or the inner map
+/// of `map_of_maps` for the key 0) with a callback that keeps its `value` in
+/// a `struct callback_ctx` and walks the same array (or the inner map for
+/// the key 1) with `lock_different_value`, which takes the lock of its own
+/// `value` and releases the lock of the `value` the context holds.
+/// `SEC("?tc")` with the table `spin_lock_fail_tests` of
+/// `prog_tests/spin_lock.c`, which states `ASSERT_ERR` with
+/// "bpf_spin_unlock of different lock" twice: the kernel ends both loads.
+/// The map `map_of_maps` a callback looks up reads as the `static` of the
+/// block the callback reaches it through.
+const _: () = {
+    static MAP_OF_MAPS: u8 = 0;
+
+    #[inline(never)]
+    extern "C" fn lock_different_value(
+        _map: *const u8,
+        _key: *const u8,
+        value: *mut u8,
+        ctx: *mut u8,
+    ) -> i64 {
+        bpf_spin_lock(value);
+        let other: *mut u8 =
+            ptr::with_exposed_provenance_mut(offset(load64(ctx, 0)));
+        bpf_spin_unlock(other);
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn nest_lock_different_value(
+        map: *const u8,
+        _key: *const u8,
+        value: *mut u8,
+        _data: *mut u8,
+    ) -> i64 {
+        let mut ctx = value;
+        bpf_for_each_map_elem(
+            map,
+            lock_different_value,
+            (&raw mut ctx).cast(),
+            0,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn callback_value_lock_identity(callback_array_map: *const u8) -> u64 {
+        bpf_for_each_map_elem(
+            callback_array_map,
+            nest_lock_different_value,
+            ptr::null_mut(),
+            0,
+        );
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn nest_lock_different_inner_value(
+        _map: *const u8,
+        _key: *const u8,
+        value: *mut u8,
+        _data: *mut u8,
+    ) -> i64 {
+        let mut ctx = value;
+        let inner_key: i32 = 1;
+        let inner_map = bpf_map_lookup_elem(
+            &raw const MAP_OF_MAPS,
+            (&raw const inner_key).cast(),
+        );
+        if inner_map.is_null() {
+            return 0;
+        }
+        bpf_for_each_map_elem(
+            inner_map,
+            lock_different_value,
+            (&raw mut ctx).cast(),
+            0,
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn callback_inner_map_value_lock_identity(map_of_maps: *const u8) -> u64 {
+        let inner_key: i32 = 0;
+        let inner_map =
+            bpf_map_lookup_elem(map_of_maps, (&raw const inner_key).cast());
+        if inner_map.is_null() {
+            return 0;
+        }
+        bpf_for_each_map_elem(
+            inner_map,
+            nest_lock_different_inner_value,
+            ptr::null_mut(),
+            0,
+        );
+        0
+    }
+
+    breaks!(
+        callback_value_lock_identity,
+        callback_inner_map_value_lock_identity,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_spin_lock.c:49` to `:167`, the programs
+/// `test_spin_lock__open_and_load` loads together: `bpf_spin_lock_test`, a
+/// `cgroup_skb/ingress` program, looks up `hmap` (`struct hmap_elem`: `cnt`
+/// 0, `lock` 4, `test_padding` 8) for the key 0, inserting a zeroed value
+/// and looking it up again where the first lookup answers null (returning
+/// 1 at a second null answer), flips `cnt` between 0 and 1 under the lock
+/// of the value, then, where the array `vqueue` (`struct bpf_vqueue`: `lock`
+/// 0, `lasttime` 8, `credit` 16, `rate` 20) answers its value, adds
+/// `((curtime - lasttime) * rate) >> 20` to `credit` under its lock for
+/// `curtime = bpf_ktime_get_ns()`, stores `curtime`, caps `credit` at 100 and
+/// takes 64 from it, and increments `cnt` (4) of the cgroup storage
+/// `bpf_get_local_storage(&cls_map, 0)` answers (`lock` 0) under its lock,
+/// returning `err`; `lock_static_subprog_call` calls the static
+/// `static_subprog(ctx)` (0 where `ctx->protocol` stands nonzero, `ctx->len`
+/// otherwise) inside the region of `lockA` where `ctx->mark` stands 42;
+/// `lock_static_subprog_lock` releases the lock the static
+/// `static_subprog_lock` takes and returns holding; and
+/// `lock_static_subprog_unlock` takes the lock the static
+/// `static_subprog_unlock` releases. `prog_tests/spin_lock.c` states
+/// `ASSERT_OK_PTR(test_spin_lock__open_and_load())` and runs
+/// `bpf_spin_lock_test` with the return value 0: the kernel loads the four
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn bpf_spin_lock_test(
+        hmap: *const u8,
+        first: Option<&mut [u8; 12]>,
+        second: Option<&mut [u8; 12]>,
+        vqueue: Option<&mut [u8; 24]>,
+        curtime: u64,
+        cls_map: *const u8,
+    ) -> u64 {
+        let max_credit: i32 = 100;
+        let pkt_len: i32 = 64;
+        let zero = [0_u8; 12];
+        let key: i32 = 0;
+        let mut err: u64 = 0;
+        let val = if let Some(val) = first {
+            val
+        } else {
+            bpf_map_update_elem(
+                hmap,
+                (&raw const key).cast(),
+                zero.as_ptr(),
+                0,
+            );
+            let Some(val) = second else {
+                return 1;
+            };
+            val
+        };
+        let val = val.as_mut_ptr();
+        bpf_spin_lock(val.wrapping_add(4));
+        let cnt = low32(load32(val, 0));
+        if cnt != 0 {
+            store32(val, 0, u64::from(cnt.wrapping_sub(1)));
+        } else {
+            store32(val, 0, u64::from(cnt.wrapping_add(1)));
+        }
+        let cnt = low32(load32(val, 0));
+        if cnt != 0 && cnt != 1 {
+            err = 1;
+        }
+        bpf_spin_unlock(val.wrapping_add(4));
+        let Some(q) = vqueue else {
+            return err;
+        };
+        let q = q.as_mut_ptr();
+        bpf_spin_lock(q);
+        let delta = curtime.wrapping_sub(load64(q, 8));
+        let add = delta.wrapping_mul(load32(q, 20)) >> 20;
+        let credit = low32(load32(q, 16)).wrapping_add(low32(add));
+        store32(q, 16, u64::from(credit));
+        store64(q, 8, curtime);
+        if low32(load32(q, 16)).cast_signed() > max_credit {
+            store32(q, 16, u64::from(max_credit.cast_unsigned()));
+        }
+        let credit = low32(load32(q, 16)).cast_signed().wrapping_sub(pkt_len);
+        store32(q, 16, u64::from(credit.cast_unsigned()));
+        let _credit = low32(load32(q, 16));
+        bpf_spin_unlock(q);
+        let cls = bpf_get_local_storage(cls_map, 0);
+        bpf_spin_lock(cls);
+        store32(cls, 4, u64::from(low32(load32(cls, 4)).wrapping_add(1)));
+        bpf_spin_unlock(cls);
+        err
+    }
+
+    #[inline(never)]
+    fn static_subprog(ctx: &[u8; 192]) -> i32 {
+        let ret: i32 = 0;
+        if load32(ctx.as_ptr(), 16) != 0 {
+            return ret;
+        }
+        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
+    }
+
+    #[inline(never)]
+    fn static_subprog_lock(lock_a: *mut u8, ctx: &[u8; 192]) -> i32 {
+        let ret = static_subprog(ctx);
+        bpf_spin_lock(lock_a);
+        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
+    }
+
+    #[inline(never)]
+    fn static_subprog_unlock(lock_a: *mut u8, ctx: &[u8; 192]) -> i32 {
+        let ret = static_subprog(ctx);
+        bpf_spin_unlock(lock_a);
+        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
+    }
+
+    #[inline(never)]
+    fn lock_static_subprog_call(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_spin_lock(lock_a.as_mut_ptr());
+        if load32(ctx.as_ptr(), 8) == 42 {
+            ret = static_subprog(ctx);
+        }
+        bpf_spin_unlock(lock_a.as_mut_ptr());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn lock_static_subprog_lock(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+        let ret = static_subprog_lock(lock_a.as_mut_ptr(), ctx);
+        bpf_spin_unlock(lock_a.as_mut_ptr());
+        i64::from(ret).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn lock_static_subprog_unlock(
+        lock_a: &mut [u8; 4],
+        ctx: &[u8; 192],
+    ) -> u64 {
+        bpf_spin_lock(lock_a.as_mut_ptr());
+        let ret = static_subprog_unlock(lock_a.as_mut_ptr(), ctx);
+        i64::from(ret).cast_unsigned()
+    }
+
+    holds!(
+        bpf_spin_lock_test,
+        lock_static_subprog_call,
+        lock_static_subprog_lock,
+        lock_static_subprog_unlock,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/res_spin_lock.c:25` to `:145`, the programs
+/// `res_spin_lock__open_and_load` loads together over `arrmap` (64 entries
+/// of the 4-byte `struct arr_elem` holding `lock`) and the `.data.A` and
+/// `.data.B` locks `lockA` and `lockB`: `res_spin_lock_test` takes the lock
+/// of the value of the key 0 through two lookups and releases both where the
+/// second lock succeeds, returning `r != -EDEADLK` past the release of the
+/// first; `res_spin_lock_test_AB` and `res_spin_lock_test_BA` take `lockA`
+/// and `lockB` in both orders, releasing the second where it succeeds and
+/// storing `-EDEADLK` into `err` where it fails; and
+/// `res_spin_lock_test_held_lock_max` gathers 48 lock pointers (the keys 0 to
+/// 33, then `i - 2` for `i` 34 to 47), takes the first 34, takes `locks[34]`
+/// once more and releases every taken lock in the reverse order, returning
+/// by the time `bpf_ktime_get_ns` measures. `prog_tests/res_spin_lock.c`
+/// states `ASSERT_OK_PTR(skel, "res_spin_lock__open_and_load")`: the kernel
+/// loads the four programs.
+const _: () = {
+    #[inline(never)]
+    fn res_spin_lock_test(
+        elem1: Option<&mut [u8; 4]>,
+        elem2: Option<&mut [u8; 4]>,
+    ) -> u64 {
+        let Some(elem1) = elem1 else {
+            return u64::MAX;
+        };
+        let Some(elem2) = elem2 else {
+            return u64::MAX;
+        };
+        let r = bpf_res_spin_lock(elem1.as_mut_ptr());
+        if r != 0 {
+            return i64::from(r).cast_unsigned();
+        }
+        let r = bpf_res_spin_lock(elem2.as_mut_ptr());
+        if r == 0 {
+            bpf_res_spin_unlock(elem2.as_mut_ptr());
+            bpf_res_spin_unlock(elem1.as_mut_ptr());
+            return u64::MAX;
+        }
+        bpf_res_spin_unlock(elem1.as_mut_ptr());
+        u64::from(r != -35)
+    }
+
+    #[inline(never)]
+    #[allow(non_snake_case)]
+    fn res_spin_lock_test_AB(
+        lock_a: &mut [u8; 4],
+        lock_b: &mut [u8; 4],
+    ) -> u64 {
+        let r = bpf_res_spin_lock(lock_a.as_mut_ptr());
+        if r != 0 {
+            return u64::from(r == 0);
+        }
+        if bpf_res_spin_lock(lock_b.as_mut_ptr()) == 0 {
+            bpf_res_spin_unlock(lock_b.as_mut_ptr());
+        }
+        bpf_res_spin_unlock(lock_a.as_mut_ptr());
+        0
+    }
+
+    #[inline(never)]
+    #[allow(non_snake_case)]
+    fn res_spin_lock_test_BA(
+        lock_a: &mut [u8; 4],
+        lock_b: &mut [u8; 4],
+        err: &mut i32,
+    ) -> u64 {
+        let r = bpf_res_spin_lock(lock_b.as_mut_ptr());
+        if r != 0 {
+            return u64::from(r == 0);
+        }
+        if bpf_res_spin_lock(lock_a.as_mut_ptr()) == 0 {
+            bpf_res_spin_unlock(lock_a.as_mut_ptr());
+        } else {
+            *err = -35;
+        }
+        bpf_res_spin_unlock(lock_b.as_mut_ptr());
+        if *err != 0 {
+            return i64::from(*err).cast_unsigned();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn res_spin_lock_test_held_lock_max(arrmap: *const u8) -> u64 {
+        let mut locks: [*mut u8; 48] = [ptr::null_mut(); 48];
+        let mut ret: i32 = 0;
+        let mut i: i32 = 0;
+        while i < 34 {
+            let key: i32 = i;
+            let e = bpf_map_lookup_elem(arrmap, (&raw const key).cast());
+            if e.is_null() {
+                return 1;
+            }
+            locks[i as usize] = e;
+            i += 1;
+        }
+        while i < 48 {
+            let key: i32 = i - 2;
+            let e = bpf_map_lookup_elem(arrmap, (&raw const key).cast());
+            if e.is_null() {
+                return 1;
+            }
+            locks[i as usize] = e;
+            i += 1;
+        }
+        let time_beg = bpf_ktime_get_ns();
+        'end: {
+            i = 0;
+            while i < 34 {
+                if bpf_res_spin_lock(locks[i as usize]) != 0 {
+                    break 'end;
+                }
+                i += 1;
+            }
+            ret = bpf_res_spin_lock(locks[34]);
+            if ret == 0 {
+                bpf_res_spin_unlock(locks[34]);
+                ret = 1;
+                break 'end;
+            }
+            ret = if ret != -110 { 2 } else { 0 };
+        }
+        i -= 1;
+        while i >= 0 {
+            bpf_res_spin_unlock(locks[i as usize]);
+            i -= 1;
+        }
+        let time = bpf_ktime_get_ns().wrapping_sub(time_beg);
+        if ret != 0 {
+            return i64::from(ret).cast_unsigned();
+        }
+        u64::from(time <= 1_000_000_000 / 4)
+    }
+
+    holds!(
+        res_spin_lock_test,
+        res_spin_lock_test_AB,
+        res_spin_lock_test_BA,
+        res_spin_lock_test_held_lock_max,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_map_lock.c:33` to `:61`, `bpf_map_lock_test`: a `cgroup/skb`
+/// program that writes `rnd = bpf_get_prandom_u32()` into the 16 `var`
+/// slots (4 to 64) of the value of the key 0 in `hash_map` and of
+/// `array_map` (`struct hmap_elem` and `struct array_elem`: `lock` 0, `var`
+/// 4), each under the lock of its value, returning 1 where a lookup answers
+/// null and 0 otherwise. `prog_tests/map_lock.c` states
+/// `CHECK_FAIL(err)` on `bpf_prog_test_load` as `BPF_PROG_TYPE_CGROUP_SKB`:
+/// the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_map_lock_test(
+        val: Option<&mut [u8; 68]>,
+        q: Option<&mut [u8; 68]>,
+        rnd: u32,
+    ) -> u64 {
+        let rnd = rnd.cast_signed();
+        let _key: i32 = 0;
+        let mut err: i32 = 1;
+        'err: {
+            let Some(val) = val else {
+                break 'err;
+            };
+            let val = val.as_mut_ptr();
+            bpf_spin_lock(val);
+            let mut i: isize = 0;
+            while i < 16 {
+                store32(val, 4 + i * 4, u64::from(rnd.cast_unsigned()));
+                i += 1;
+            }
+            bpf_spin_unlock(val);
+            let Some(q) = q else {
+                break 'err;
+            };
+            let q = q.as_mut_ptr();
+            bpf_spin_lock(q);
+            let mut i: isize = 0;
+            while i < 16 {
+                store32(q, 4 + i * 4, u64::from(rnd.cast_unsigned()));
+                i += 1;
+            }
+            bpf_spin_unlock(q);
+            err = 0;
+        }
+        bounded(i64::from(err).cast_unsigned(), 0, 1)
+    }
+
+    holds!(bpf_map_lock_test => [LinuxSafe, XDP]);
+};
+
+/// `progs/lru_lock_nmi.c:14` to `:31`, `oncpu`: a `perf_event` program that
+/// updates the key `bpf_get_prandom_u32() % 128` of `lru_map` (an LRU hash
+/// of 64 entries of `__u64`) with the frame value 1, or deletes it where the
+/// low bit of a second `bpf_get_prandom_u32()` stands clear, then adds 1 to
+/// the `.bss` global `hits` with `__sync_fetch_and_add` and returns 0.
+/// `prog_tests/lru_lock_nmi.c` states `ASSERT_OK(err, "skel_load")` on
+/// `lru_lock_nmi__load`: the kernel loads the program.
+const _: () = {
+    #[inline(never)]
+    fn oncpu(
+        lru_map: *const u8,
+        first: u32,
+        second: u32,
+        hits: &mut i32,
+    ) -> u64 {
+        let key: u32 = first % 128;
+        let do_update = second & 1 != 0;
+        let val: u64 = 1;
+        if do_update {
+            bpf_map_update_elem(
+                lru_map,
+                (&raw const key).cast(),
+                (&raw const val).cast(),
+                0,
+            );
+        } else {
+            bpf_map_delete_elem(lru_map, (&raw const key).cast());
+        }
+        // SAFETY: `hits` names the 4-byte `.bss` global the loader maps.
+        unsafe { AtomicI32::from_ptr(ptr::from_mut(hits)) }
+            .fetch_add(1, SeqCst);
+        0
+    }
+
+    holds!(oncpu => [LinuxSafe, XDP]);
+};
+
+/// `progs/rcu_read_lock.c:40` to `:627`, the programs over the task storage
+/// `map_a` (`long` values) and the `.bss` globals `user_data`, `target_pid`,
+/// `key_serial`, `flags`, `task_storage_val`, `cgroup_id`,
+/// `non_own_ref_key` and `rcu_untrusted_wq_flags`, each loaded alone
+/// through `bpf_program__set_autoload` (`SEC("?fentry.s/...")`,
+/// `SEC("?fentry/...")`, `SEC("?lsm.s/bpf")`, `SEC("?tp_btf/tcp_probe")`).
+/// The fields stand at their offsets in the x86-64 kernel BTF:
+/// `task->cgroups` 3984, `cgroups->dfl_cgrp` 136, `dfl_cgrp->kn` 256,
+/// `kn->id` 96, `regs->ip` 128 of `struct pt_regs`, `sk->sk_wq` 256 and
+/// `wq->flags` 32; `node->key` stands at 0 of `struct rcu_node_data`, the
+/// kptr `node` at 0 of the 8-byte `struct rcu_node_stash` of `node_stash`.
+/// `prog_tests/rcu_read_lock.c` states `ASSERT_OK(err, "skel_load")` for the
+/// subtests `success` (thirteen programs loaded together) and
+/// `rcuptr_acquire` (`task_acquire`), and `ASSERT_ERR(err, "skel_load")` for
+/// each program of `inproper_region_tests` (`unmatched rcu read unlock`,
+/// `BPF_EXIT instruction in main prog cannot be used inside
+/// bpf_rcu_read_lock-ed region`, `sleepable helper ... in rcu_read_lock
+/// region`, `kernel func bpf_lookup_user_key is sleepable within
+/// rcu_read_lock region`) and of `rcuptr_misuse_tests` (the RCU pointer
+/// used past its region): the kernel loads the fourteen programs and ends
+/// the other fifteen.
+const _: () = {
+    #[inline(always)]
+    fn probe64(base: *const u8, off: usize) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            8,
+            base.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(never)]
+    fn get_cgroup_id(
+        target_pid: &u32,
+        cgroups: *const u8,
+        cgroup_id: &mut u64,
+    ) -> u64 {
+        let task = bpf_get_current_task_btf();
+        if task.pid.cast_unsigned() != *target_pid {
+            return 0;
+        }
+        bpf_rcu_read_lock();
+        'unlock: {
+            if cgroups.is_null() {
+                break 'unlock;
+            }
+            let dfl_cgrp: *const u8 =
+                ptr::with_exposed_provenance(offset(probe64(cgroups, 136)));
+            let kn: *const u8 =
+                ptr::with_exposed_provenance(offset(probe64(dfl_cgrp, 256)));
+            *cgroup_id = probe64(kn, 96);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn task_succ(
+        map_a: *const u8,
+        target_pid: &u32,
+        real_parent: Option<&TaskStruct>,
+        task_storage_val: &mut u64,
+    ) -> u64 {
+        let mut init_val: i64 = 2;
+        let task = bpf_get_current_task_btf();
+        if task.pid.cast_unsigned() != *target_pid {
+            return 0;
+        }
+        bpf_rcu_read_lock();
+        'out: {
+            let Some(real_parent) = real_parent else {
+                break 'out;
+            };
+            let ptr = bpf_task_storage_get(
+                map_a,
+                real_parent,
+                (&raw mut init_val).cast(),
+                1,
+            );
+            if ptr.is_null() {
+                break 'out;
+            }
+            let ptr =
+                bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+            if ptr.is_null() {
+                break 'out;
+            }
+            *task_storage_val = load64(ptr, 0);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn no_lock() -> u64 {
+        let _task = bpf_get_current_task_btf();
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn two_regions(map_a: *const u8, real_parent: Option<&TaskStruct>) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_lock();
+        if let Some(real_parent) = real_parent {
+            bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn non_sleepable_1(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        if let Some(real_parent) = real_parent {
+            bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn non_sleepable_2(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+    ) -> u64 {
+        bpf_rcu_read_lock();
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_lock();
+        if let Some(real_parent) = real_parent {
+            bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn task_acquire(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+        gparent: Option<&TaskStruct>,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        'out: {
+            if real_parent.is_none() {
+                break 'out;
+            }
+            let Some(gparent) = gparent else {
+                break 'out;
+            };
+            let gparent = bpf_task_acquire(gparent);
+            if gparent.is_null() {
+                break 'out;
+            }
+            // SAFETY: `gparent` names the task `bpf_task_acquire` answers,
+            // past its null check, a reference the program holds.
+            bpf_task_storage_get(
+                map_a,
+                unsafe { &*gparent },
+                ptr::null_mut(),
+                0,
+            );
+            bpf_task_release(gparent);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn miss_lock(map_a: *const u8) -> u64 {
+        let task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_task_storage_get(map_a, task, ptr::null_mut(), 0);
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn miss_unlock(map_a: *const u8) -> u64 {
+        let task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_task_storage_get(map_a, task, ptr::null_mut(), 0);
+        0
+    }
+
+    #[inline(never)]
+    fn non_sleepable_rcu_mismatch(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        let Some(real_parent) = real_parent else {
+            return 0;
+        };
+        bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn inproper_sleepable_helper(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+        user_data: &mut u32,
+    ) -> u64 {
+        let mut value: u32 = 0;
+        let task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        'out: {
+            let Some(real_parent) = real_parent else {
+                break 'out;
+            };
+            let regs = bpf_task_pt_regs(real_parent);
+            if regs.is_null() {
+                break 'out;
+            }
+            let ptr: *const u8 =
+                ptr::with_exposed_provenance(offset(probe64(regs, 128)));
+            bpf_copy_from_user_task((&raw mut value).cast(), 4, ptr, task, 0);
+            *user_data = value;
+            bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        }
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn inproper_sleepable_kfunc(key_serial: &i32, flags: &u64) -> u64 {
+        bpf_rcu_read_lock();
+        let bkey = bpf_lookup_user_key(*key_serial, *flags);
+        bpf_rcu_read_unlock();
+        if bkey.is_null() {
+            return u64::MAX;
+        }
+        bpf_key_put(bkey);
+        0
+    }
+
+    #[inline(never)]
+    fn nested_rcu_region(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_rcu_read_lock();
+        if let Some(real_parent) = real_parent {
+            bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        }
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn nested_rcu_region_unbalanced_1(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_rcu_read_lock();
+        if let Some(real_parent) = real_parent {
+            bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        }
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn nested_rcu_region_unbalanced_2(
+        map_a: *const u8,
+        real_parent: Option<&TaskStruct>,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_rcu_read_lock();
+        bpf_rcu_read_lock();
+        if let Some(real_parent) = real_parent {
+            bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
+        }
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn task_trusted_non_rcuptr(
+        map_a: *const u8,
+        group_leader: &TaskStruct,
+    ) -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_task_storage_get(map_a, group_leader, ptr::null_mut(), 0);
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn task_untrusted_rcuptr() -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_rcu_read_unlock();
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn cross_rcu_region() -> u64 {
+        let _task = bpf_get_current_task_btf();
+        bpf_rcu_read_lock();
+        bpf_rcu_read_unlock();
+        bpf_rcu_read_lock();
+        ended();
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn static_subprog() -> i32 {
+        let ret: i32 = 0;
+        if bpf_get_prandom_u32() != 0 {
+            return ret.wrapping_add(42);
+        }
+        ret.wrapping_add(bpf_get_prandom_u32().cast_signed())
+    }
+
+    #[inline(never)]
+    fn global_subprog(a: u64) -> i32 {
+        let ret = low32(a).cast_signed();
+        ret.wrapping_add(static_subprog())
+    }
+
+    #[inline(never)]
+    fn static_subprog_lock() -> i32 {
+        let ret: i32 = 0;
+        bpf_rcu_read_lock();
+        if bpf_get_prandom_u32() != 0 {
+            return ret.wrapping_add(42);
+        }
+        ret.wrapping_add(bpf_get_prandom_u32().cast_signed())
+    }
+
+    #[inline(never)]
+    fn global_subprog_lock(a: u64) -> i32 {
+        let ret = low32(a).cast_signed();
+        ret.wrapping_add(static_subprog_lock())
+    }
+
+    #[inline(never)]
+    fn static_subprog_unlock() -> i32 {
+        let ret: i32 = 0;
+        bpf_rcu_read_unlock();
+        if bpf_get_prandom_u32() != 0 {
+            return ret.wrapping_add(42);
+        }
+        ret.wrapping_add(bpf_get_prandom_u32().cast_signed())
+    }
+
+    #[inline(never)]
+    fn global_subprog_unlock(a: u64) -> i32 {
+        let ret = low32(a).cast_signed();
+        ret.wrapping_add(static_subprog_unlock())
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_subprog(prandom: u32) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_rcu_read_lock();
+        if prandom != 0 {
+            ret = ret.wrapping_add(static_subprog());
+        }
+        let _ret = ret;
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_global_subprog(prandom: u32) -> u64 {
+        let mut ret: i32 = 0;
+        bpf_rcu_read_lock();
+        if prandom != 0 {
+            ret = ret
+                .wrapping_add(global_subprog(i64::from(ret).cast_unsigned()));
+        }
+        let _ret = ret;
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_subprog_lock() -> u64 {
+        let ret: i32 = 0;
+        let _ret = ret.wrapping_add(static_subprog_lock());
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_global_subprog_lock() -> u64 {
+        let ret: i32 = 0;
+        let _ret = ret
+            .wrapping_add(global_subprog_lock(i64::from(ret).cast_unsigned()));
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_subprog_unlock() -> u64 {
+        let ret: i32 = 0;
+        bpf_rcu_read_lock();
+        let _ret = ret.wrapping_add(static_subprog_unlock());
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_global_subprog_unlock() -> u64 {
+        let ret: i32 = 0;
+        bpf_rcu_read_lock();
+        let _ret = ret.wrapping_add(global_subprog_unlock(
+            i64::from(ret).cast_unsigned(),
+        ));
+        0
+    }
+
+    #[inline(never)]
+    fn global_sleepable_helper_subprog(mut i: i32) -> i32 {
+        if i != 0 {
+            bpf_copy_from_user((&raw mut i).cast(), 4, ptr::null());
+        }
+        i
+    }
+
+    #[inline(never)]
+    fn global_sleepable_kfunc_subprog(mut i: i32) -> i32 {
+        if i != 0 {
+            bpf_copy_from_user_str((&raw mut i).cast(), 4, ptr::null(), 0);
+        }
+        global_subprog(i64::from(i).cast_unsigned());
+        i
+    }
+
+    #[inline(never)]
+    fn global_subprog_calling_sleepable_global(i: i32) -> i32 {
+        if i == 0 {
+            global_sleepable_kfunc_subprog(i);
+        }
+        i
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_sleepable_helper_global_subprog() -> u64 {
+        let ret: i32 = 0;
+        bpf_rcu_read_lock();
+        let _ret = ret.wrapping_add(global_sleepable_helper_subprog(ret));
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_sleepable_kfunc_global_subprog() -> u64 {
+        let ret: i32 = 0;
+        bpf_rcu_read_lock();
+        let _ret = ret.wrapping_add(global_sleepable_kfunc_subprog(ret));
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_read_lock_sleepable_global_subprog_indirect() -> u64 {
+        let ret: i32 = 0;
+        bpf_rcu_read_lock();
+        let _ret =
+            ret.wrapping_add(global_subprog_calling_sleepable_global(ret));
+        bpf_rcu_read_unlock();
+        0
+    }
+
+    #[inline(never)]
+    fn non_own_ref_untrusted_ld(
+        stash: Option<&mut [u8; 8]>,
+        non_own_ref_key: &mut i64,
+    ) -> u64 {
+        let _key: i32 = 0;
+        let Some(stash) = stash else {
+            return 0;
+        };
+        bpf_rcu_read_lock();
+        let node = load_kptr(stash.as_ptr(), 0);
+        if node.is_null() {
+            bpf_rcu_read_unlock();
+            return 0;
+        }
+        bpf_rcu_read_unlock();
+        *non_own_ref_key = probe64(node, 0).cast_signed();
+        0
+    }
+
+    #[inline(never)]
+    fn rcu_untrusted_union_ld(
+        context: &[u8; 8],
+        rcu_untrusted_wq_flags: &mut i64,
+    ) -> u64 {
+        let sk: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let wq: *const u8 =
+            ptr::with_exposed_provenance(offset(probe64(sk, 256)));
+        if wq.is_null() {
+            return 0;
+        }
+        *rcu_untrusted_wq_flags = probe64(wq, 32).cast_signed();
+        0
+    }
+
+    holds!(
+        get_cgroup_id,
+        task_succ,
+        two_regions,
+        non_sleepable_1,
+        non_sleepable_2,
+        nested_rcu_region,
+        task_trusted_non_rcuptr,
+        rcu_read_lock_subprog,
+        rcu_read_lock_global_subprog,
+        rcu_read_lock_subprog_lock,
+        rcu_read_lock_subprog_unlock,
+        non_own_ref_untrusted_ld,
+        rcu_untrusted_union_ld,
+        task_acquire,
+        => [LinuxSafe, XDP]
+    );
+
+    breaks!(
+        miss_lock,
+        no_lock,
+        miss_unlock,
+        non_sleepable_rcu_mismatch,
+        inproper_sleepable_helper,
+        inproper_sleepable_kfunc,
+        nested_rcu_region_unbalanced_1,
+        nested_rcu_region_unbalanced_2,
+        rcu_read_lock_global_subprog_lock,
+        rcu_read_lock_global_subprog_unlock,
+        rcu_read_lock_sleepable_helper_global_subprog,
+        rcu_read_lock_sleepable_kfunc_global_subprog,
+        rcu_read_lock_sleepable_global_subprog_indirect,
+        task_untrusted_rcuptr,
+        cross_rcu_region,
         => [LinuxSafe, XDP]
     );
 };

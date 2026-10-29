@@ -29,6 +29,8 @@ Unsigned packaging appends Microsoft's unsigned publisher OID to the supplied pu
 [WinGet packaging](../../../hack/controller/package-winget.sh) appends the MSIX payload to the Rust installer and emits its `.winget` manifest. The package version and family come from the release metadata's `fullName`, so the WinGet catalog follows the package identity published by `get.mobilex.kr`. The manifest declares `InstallerType: exe`, administrator elevation and silent switches. `--origin` selects the download origin. The installer extracts its package into a temporary directory and removes that directory after deployment.
 
 ```sh
+sh hack/controller/icon-windows.sh --output target/controller-build/icons
+export WASM_DIRECT_WINDOWS_ICON="$PWD/target/controller-build/icons/data-pond.res"
 cargo build --release --target x86_64-pc-windows-msvc -p wasm-direct-installer
 sh hack/controller/package-winget.sh \
   --bootstrap target/x86_64-pc-windows-msvc/release/wasm-direct-installer.exe \
@@ -37,6 +39,8 @@ sh hack/controller/package-winget.sh \
   --output target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.exe \
   --publisher 'Ho Kim'
 ```
+
+컨트롤러와 설치 EXE의 빌드는 `WASM_DIRECT_WINDOWS_ICON`으로 지정한 네이티브 아이콘 리소스를 연결합니다. [아이콘 작성 스크립트](../../../hack/controller/icon-windows.sh)는 패키지의 투명 PNG를 ICO로 묶고 LLVM 리소스 컴파일러로 출력합니다. `--llvm-rc`는 리소스 컴파일러 경로를 선택합니다. Windows 탐색기는 EXE에 포함된 아이콘을 표시하며, 패키지 앱과 바로 가기는 같은 원본의 unplated 리소스를 사용합니다.
 
 교시: "설치 중에는 인터넷에 접근하는 일이 없어야 한다. 즉, 설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 

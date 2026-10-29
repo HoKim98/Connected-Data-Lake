@@ -37,6 +37,22 @@
 //! - `progs/verifier_zext.c`: `arena_ptr`, `zext_arena_cmpxchg32`.
 //! - `progs/compute_live_registers.c`: `addr_space_cast`.
 //! - `prog_tests/arena_direct_value.c`: `arena_direct_value/one_past_end`.
+//! - `progs/arena_mem_usage.c`, with the verdict `prog_tests/arena_mem_usage.c`
+//!   states: `alloc`, `free_pages`.
+//! - `progs/arena_atomics.c`, with the verdict `prog_tests/arena_atomics.c`
+//!   states on `arena_atomics__load`: `add`, `sub`, `and`, `or`, `xor`,
+//!   `cmpxchg`, `xchg`, `uaf`, `load_acquire`, `store_release`.
+//! - `progs/arena_htab.c` and `progs/arena_htab_asm.c` with `bpf_arena_htab.h`,
+//!   `bpf_arena_alloc.h` and `bpf_arena_list.h`, with the verdicts
+//!   `prog_tests/arena_htab.c` states: `arena_htab_llvm`, `arena_htab_asm`.
+//! - `progs/arena_list.c` with `bpf_arena_alloc.h` and `bpf_arena_list.h`, with
+//!   the verdict `prog_tests/arena_list.c` states on `arena_list__load`:
+//!   `arena_list_add`, `arena_list_del`.
+//! - `progs/arena_strsearch.c` with `bpf_arena_strsearch.h`, with the verdict
+//!   `prog_tests/arena_strsearch.c` states: `arena_strsearch`.
+//! - `progs/arena_spin_lock.c` with `libarena/include/bpf_arena_spin_lock.h`
+//!   and `libarena/include/bpf_atomic.h`, with the verdict
+//!   `prog_tests/arena_spin_lock.c` states: `prog`.
 //!
 //! `__PAGE_SIZE` and `PAGE_SIZE` read as 4096, the page of x86-64, and
 //! `NUMA_NO_NODE` as `-1`. The arena of `progs/verifier_arena.c` starts at
@@ -48,11 +64,21 @@
 //! `.bss` global a program writes reads as a `&mut` argument of its type,
 //! and as a `static mut` of the block where a global function reaches it;
 //! the arena map a global function reaches reads as a `static` byte of the
-//! block, handed through `&raw const`.
+//! block, handed through `&raw const`. An `__arena` global (`__arena_global`,
+//! `.addr_space.1`) reads as its arena address, an argument of the body or a
+//! `static mut` of the block where a global function reaches it; an atomic
+//! through an arena pointer reads as the probe atomic the JIT emits
+//! ([`polyasm_assert_ebpf_arena_fetch_add`] and its `and`, `or` and `xor`
+//! forms, the exchanges), a load-acquire or store-release through one as
+//! [`arena_load`] or [`arena_store`], and `can_loop`, `cond_break` and
+//! `cond_break_label` as [`may_goto`] on the counter the body takes.
 
 use core::{
     mem::MaybeUninit,
-    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    sync::atomic::{
+        AtomicU64,
+        Ordering::{Relaxed, SeqCst},
+    },
 };
 
 use super::*;
@@ -1554,4 +1580,1197 @@ const _: () = {
     }
 
     breaks!(arena_direct_value_one_past_end => [LinuxSafe, XDP]);
+};
+
+/// `progs/arena_mem_usage.c:7` to `:38`: `alloc`, a `syscall` program that
+/// stores into the `.bss` arena pointer `ptr` the pages
+/// `bpf_arena_alloc_pages(&arena, NULL, alloc_cnt, NUMA_NO_NODE, 0)`
+/// answers, and `free_pages`, which returns 1 at a null `ptr` and frees
+/// `free_cnt` pages at `ptr + free_byte_off`. `prog_tests/arena_mem_usage.c`
+/// states `ASSERT_OK_PTR(skel, "open_load")` on
+/// `arena_mem_usage__open_and_load()`: the kernel loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn alloc(
+        _ctx: *const u8,
+        arena: *const u8,
+        alloc_cnt: &i32,
+        ptr: &mut u64,
+    ) -> u64 {
+        *ptr =
+            bpf_arena_alloc_pages(arena, 0, alloc_cnt.cast_unsigned(), -1, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn free_pages(
+        _ctx: *const u8,
+        arena: *const u8,
+        ptr: &u64,
+        free_byte_off: &i64,
+        free_cnt: &i32,
+    ) -> u64 {
+        if *ptr == 0 {
+            return 1;
+        }
+        bpf_arena_free_pages(
+            arena,
+            ptr.wrapping_add(free_byte_off.cast_unsigned()),
+            free_cnt.cast_unsigned(),
+        );
+        0
+    }
+
+    holds!(alloc, free_pages => [LinuxSafe, XDP]);
+};
+
+/// `progs/arena_atomics.c:12` to `:403`, the atomics of the selftests'
+/// `ENABLE_ATOMICS_TESTS` build with `__BPF_FEATURE_ADDR_SPACE_CAST` and
+/// `__BPF_FEATURE_ATOMIC_MEM_ORDERING` on x86-64, over `__arena_global`
+/// variables at the arena addresses the loader places them at (arguments
+/// of the bodies under their own names): `add` and `sub`, which store the
+/// answers of `__sync_fetch_and_add` and `__sync_fetch_and_sub` with 2 on
+/// a 64-bit and a 32-bit arena variable and on a frame slot, copy the slot
+/// and add or subtract 2 without the answer; `and`, `or` and `xor`, the
+/// relaxed `__c11_atomic_fetch_*` of `0x011ull << 32` and `0x011` on the
+/// 64-bit and 32-bit variables; `cmpxchg`, four
+/// `__sync_val_compare_and_swap` (0 to 3 failing, 1 to 2 succeeding, on 64
+/// and 32 bits); `xchg`, two `__sync_lock_test_and_set` of 2; `uaf`, a
+/// `syscall` program whose body the x86-64 build keeps empty; and
+/// `load_acquire` and `store_release`, the load-acquire and store-release
+/// instructions of 1, 2, 4 and 8 bytes on arena variables reached through
+/// `addr_space_cast(r, 0x0, 0x1)`. Each of the nine `raw_tp/sys_enter`
+/// programs and `uaf` returns 0 past a current pid apart from the global
+/// `pid` (`load_acquire` and `store_release` check no pid).
+/// `prog_tests/arena_atomics.c` states `ASSERT_OK(err, "arena atomics
+/// skeleton load")` on `arena_atomics__load`: the kernel loads the ten
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn add(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        add64_value: u64,
+        add64_result: u64,
+        add32_value: u64,
+        add32_result: u64,
+        add_stack_value_copy: u64,
+        add_stack_result: u64,
+        add_noreturn_value: u64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        let add_stack_value = AtomicU64::new(1);
+        arena_store(
+            add64_result,
+            8,
+            polyasm_assert_ebpf_arena_fetch_add(add64_value, 8, 2),
+        );
+        arena_store(
+            add32_result,
+            4,
+            polyasm_assert_ebpf_arena_fetch_add(add32_value, 4, 2),
+        );
+        arena_store(add_stack_result, 8, add_stack_value.fetch_add(2, SeqCst));
+        arena_store(add_stack_value_copy, 8, add_stack_value.load(Relaxed));
+        polyasm_assert_ebpf_arena_fetch_add(add_noreturn_value, 8, 2);
+        0
+    }
+
+    #[inline(never)]
+    fn sub(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        sub64_value: u64,
+        sub64_result: u64,
+        sub32_value: u64,
+        sub32_result: u64,
+        sub_stack_value_copy: u64,
+        sub_stack_result: u64,
+        sub_noreturn_value: u64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        let sub_stack_value = AtomicU64::new(1);
+        arena_store(
+            sub64_result,
+            8,
+            polyasm_assert_ebpf_arena_fetch_add(
+                sub64_value,
+                8,
+                2_u64.wrapping_neg(),
+            ),
+        );
+        arena_store(
+            sub32_result,
+            4,
+            polyasm_assert_ebpf_arena_fetch_add(
+                sub32_value,
+                4,
+                2_u64.wrapping_neg(),
+            ),
+        );
+        arena_store(sub_stack_result, 8, sub_stack_value.fetch_sub(2, SeqCst));
+        arena_store(sub_stack_value_copy, 8, sub_stack_value.load(Relaxed));
+        polyasm_assert_ebpf_arena_fetch_add(
+            sub_noreturn_value,
+            8,
+            2_u64.wrapping_neg(),
+        );
+        0
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro bitwise($($name:ident: $fetch:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name(
+                _ctx: *const u8,
+                pid_tgid: u64,
+                pid: &u32,
+                value64: u64,
+                value32: u64,
+            ) -> u64 {
+                if u64::from(*pid) != pid_tgid >> 32 {
+                    return 0;
+                }
+                $fetch(value64, 8, 0x011_u64 << 32);
+                $fetch(value32, 4, 0x011);
+                0
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    bitwise!(
+        and: polyasm_assert_ebpf_arena_fetch_and;
+        or: polyasm_assert_ebpf_arena_fetch_or;
+        xor: polyasm_assert_ebpf_arena_fetch_xor;
+    );
+
+    #[inline(never)]
+    fn cmpxchg(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        cmpxchg32_value: u64,
+        cmpxchg32_result_fail: u64,
+        cmpxchg32_result_succeed: u64,
+        cmpxchg64_value: u64,
+        cmpxchg64_result_fail: u64,
+        cmpxchg64_result_succeed: u64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        arena_store(
+            cmpxchg64_result_fail,
+            8,
+            polyasm_assert_ebpf_arena_cmpxchg(cmpxchg64_value, 8, 0, 3),
+        );
+        arena_store(
+            cmpxchg64_result_succeed,
+            8,
+            polyasm_assert_ebpf_arena_cmpxchg(cmpxchg64_value, 8, 1, 2),
+        );
+        arena_store(
+            cmpxchg32_result_fail,
+            4,
+            polyasm_assert_ebpf_arena_cmpxchg(cmpxchg32_value, 4, 0, 3),
+        );
+        arena_store(
+            cmpxchg32_result_succeed,
+            4,
+            polyasm_assert_ebpf_arena_cmpxchg(cmpxchg32_value, 4, 1, 2),
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn xchg(
+        _ctx: *const u8,
+        pid_tgid: u64,
+        pid: &u32,
+        xchg64_value: u64,
+        xchg64_result: u64,
+        xchg32_value: u64,
+        xchg32_result: u64,
+    ) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        let val64: u64 = 2;
+        let val32: u32 = 2;
+        arena_store(
+            xchg64_result,
+            8,
+            polyasm_assert_ebpf_arena_xchg(xchg64_value, 8, val64),
+        );
+        arena_store(
+            xchg32_result,
+            4,
+            polyasm_assert_ebpf_arena_xchg(xchg32_value, 4, u64::from(val32)),
+        );
+        0
+    }
+
+    #[inline(never)]
+    fn uaf(_ctx: *const u8, pid_tgid: u64, pid: &u32) -> u64 {
+        if u64::from(*pid) != pid_tgid >> 32 {
+            return 0;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn load_acquire(
+        _ctx: *const u8,
+        values: [u64; 4],
+        results: [u64; 4],
+    ) -> u64 {
+        let sizes: [u32; 4] = [1, 2, 4, 8];
+        let mut i = 0;
+        while i < 4 {
+            let r2 = arena_load(values[i], sizes[i]);
+            arena_store(results[i], sizes[i], r2);
+            i += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn store_release(_ctx: *const u8, results: [u64; 4]) -> u64 {
+        arena_store(results[0], 1, 0x12);
+        arena_store(results[1], 2, 0x1234);
+        arena_store(results[2], 4, 0x12345678);
+        arena_store(results[3], 8, 0x1234567890abcdef);
+        0
+    }
+
+    holds!(add, sub, cmpxchg, xchg, uaf, load_acquire, store_release => [LinuxSafe, XDP]);
+};
+
+/// `bpf_alloc(size)` of `bpf_arena_alloc.h:20` to `:53`, the page fragment
+/// allocator: for the current CPU it takes the page `page_frag_cur_page[cpu]`
+/// and the offset `page_frag_cur_offset[cpu]` through the functions
+/// `frag_page`, `set_frag_page`, `cur_offset` and `set_cur_offset` of the
+/// block that expands it (the arena arrays of `NR_CPUS` 8192 entries, or the
+/// `.bss` arrays where `BPF_ARENA_FORCE_ASM` leaves `__arena` a type tag),
+/// rounds `size` up to 8, answers 0 at `PAGE_SIZE - 8` or more, allocates a
+/// fresh page from the static `ARENA` of the block where the CPU holds none
+/// or the offset falls below 0 (`goto refill`), keeps the count of objects
+/// in the last 8 bytes of the page and answers the arena address of the
+/// object.
+#[rustc_macro_transparency = "semiopaque"]
+macro arena_alloc() {
+    #[inline(always)]
+    fn bpf_alloc(size: u32) -> u64 {
+        let cpu = bpf_get_smp_processor_id();
+        let mut page = frag_page(cpu);
+        let size = (size.wrapping_sub(1) | (8 - 1)).wrapping_add(1);
+        if size >= 4096 - 8 {
+            return 0;
+        }
+        let mut refill = page == 0;
+        loop {
+            let obj_cnt;
+            if refill {
+                page = bpf_arena_alloc_pages(&raw const ARENA, 0, 1, -1, 0);
+                if page == 0 {
+                    return 0;
+                }
+                set_frag_page(cpu, page);
+                set_cur_offset(cpu, 4096 - 8);
+                obj_cnt = page.wrapping_add(4096 - 8);
+                arena_store(obj_cnt, 8, 0);
+            } else {
+                obj_cnt = page.wrapping_add(4096 - 8);
+            }
+            let offset = cur_offset(cpu).wrapping_sub(size.cast_signed());
+            if offset < 0 {
+                refill = true;
+                continue;
+            }
+            arena_store(obj_cnt, 8, arena_load(obj_cnt, 8).wrapping_add(1));
+            set_cur_offset(cpu, offset);
+            return page.wrapping_add(i64::from(offset).cast_unsigned());
+        }
+    }
+}
+
+/// `bpf_free(addr)` of `bpf_arena_alloc.h:55` to `:63`: the page of `addr`
+/// (`addr & ~(PAGE_SIZE - 1)`) freed once its count of objects drops to 0.
+#[inline(always)]
+fn bpf_free(arena: *const u8, addr: u64) {
+    let addr = addr & !(4096 - 1);
+    let obj_cnt = addr.wrapping_add(4096 - 8);
+    let count = arena_load(obj_cnt, 8).wrapping_sub(1);
+    arena_store(obj_cnt, 8, count);
+    if count == 0 {
+        bpf_arena_free_pages(arena, addr, 1);
+    }
+}
+
+/// `list_add_head(n, h)` of `bpf_arena_list.h:43` to `:63` over `struct
+/// arena_list_node` (`next` 0, `pprev` 8) and `struct arena_list_head`
+/// (`first` 0), with `cast_kern` and `cast_user` the identity of the
+/// compiler path, which keeps the low 32 bits of each arena pointer.
+#[inline(always)]
+fn list_add_head(n: u64, h: u64) {
+    let first = arena_load(h, 8);
+    arena_store(n, 8, first);
+    if first != 0 {
+        arena_store(first.wrapping_add(8), 8, n);
+    }
+    arena_store(h, 8, n);
+    arena_store(n.wrapping_add(8), 8, h);
+}
+
+/// `list_del(n)` of `bpf_arena_list.h:65` to `:90`: `*pprev = next`,
+/// `next->pprev = pprev` for a non-null `next`, and the poison values
+/// `LIST_POISON1` (0x100) and `LIST_POISON2` (0x122) in the node.
+#[inline(always)]
+fn list_del(n: u64) {
+    let next = arena_load(n, 8);
+    let pprev = arena_load(n.wrapping_add(8), 8);
+    arena_store(pprev, 8, next);
+    if next != 0 {
+        arena_store(next.wrapping_add(8), 8, pprev);
+    }
+    arena_store(n, 8, 0x100);
+    arena_store(n.wrapping_add(8), 8, 0x122);
+}
+
+/// The table of `bpf_arena_htab.h` over `struct htab` (`buckets` 0,
+/// `n_buckets` 8, 16 bytes) and `struct hashtab_elem` (`hash` 0, `key` 4,
+/// `value` 8, `hash_node` 16, 32 bytes): the global function `htab_init`,
+/// which allocates two pages of buckets and sets `n_buckets` to `2 *
+/// PAGE_SIZE / 8`; and the `__weak` global function `htab_update_elem`,
+/// which finds the old element of `key` in its bucket (`key & (n_buckets -
+/// 1)`) through `list_for_each_entry` under `can_loop`, allocates the new
+/// element (`-ENOMEM` -12 at 0), links it first and unlinks and frees the
+/// old one.
+#[rustc_macro_transparency = "semiopaque"]
+macro arena_htab() {
+    #[inline(never)]
+    fn htab_init(htab: u64) {
+        let buckets = bpf_arena_alloc_pages(&raw const ARENA, 0, 2, -1, 0);
+        arena_store(htab, 8, buckets);
+        arena_store(htab.wrapping_add(8), 4, 2 * 4096 / 8);
+    }
+
+    #[inline(never)]
+    fn htab_update_elem(
+        htab: u64,
+        key: i32,
+        value: i32,
+        mut count: u64,
+    ) -> i32 {
+        let buckets = arena_load(htab, 8);
+        let n_buckets = low32(arena_load(htab.wrapping_add(8), 4));
+        let head = buckets.wrapping_add(
+            u64::from(key.cast_unsigned() & n_buckets.wrapping_sub(1)) * 8,
+        );
+        let mut l_old: u64 = 0;
+        let first = arena_load(head, 8);
+        let mut pos = if first == 0 {
+            0
+        } else {
+            first.wrapping_sub(16)
+        };
+        while pos != 0 {
+            let tmp = arena_load(pos.wrapping_add(16), 8);
+            if may_goto(&mut count) {
+                break;
+            }
+            if low32(arena_load(pos, 4)) == key.cast_unsigned()
+                && low32(arena_load(pos.wrapping_add(4), 4))
+                    == key.cast_unsigned()
+            {
+                l_old = pos;
+                break;
+            }
+            pos = if tmp == 0 { 0 } else { tmp.wrapping_sub(16) };
+        }
+        let l_new = bpf_alloc(32);
+        if l_new == 0 {
+            return -12;
+        }
+        arena_store(l_new.wrapping_add(4), 4, u64::from(key.cast_unsigned()));
+        arena_store(l_new, 4, u64::from(key.cast_unsigned()));
+        arena_store(l_new.wrapping_add(8), 4, u64::from(value.cast_unsigned()));
+        list_add_head(l_new.wrapping_add(16), head);
+        if l_old != 0 {
+            list_del(l_old.wrapping_add(16));
+            bpf_free(&raw const ARENA, l_old);
+        }
+        0
+    }
+}
+
+/// `progs/arena_htab.c:7` to `:59` with `bpf_arena_htab.h`,
+/// `bpf_arena_alloc.h` and `bpf_arena_list.h`, `arena_htab_llvm`: a
+/// `syscall` program over an arena of 100 pages that allocates a `struct
+/// htab`, initializes it, updates the keys `zero` to 99999 under `can_loop`
+/// while writing each `i` into the 100000-byte arena global `arr1`, updates
+/// the keys `zero` to 999 under `can_loop` while writing each `i` into the
+/// 1000-byte `.bss` global `arr2`, and stores the table into the `.bss`
+/// `htab_for_user`; `progs/arena_htab_asm.c`, `arena_htab_asm`, the same
+/// program under `BPF_ARENA_FORCE_ASM`, where the casts read
+/// `bpf_addr_space_cast` and `__arena` leaves `arr1` and the page fragments
+/// in `.bss`, `cast_kern(arr)` turning the `.bss` address of `arr1` into an
+/// arena pointer. `prog_tests/arena_htab.c` states `ASSERT_OK_PTR(skel,
+/// "arena_htab__open_and_load")` and `ASSERT_OK_PTR(skel,
+/// "arena_htab_asm__open_and_load")`: the kernel loads both programs.
+const _: () = {
+    static ARENA: u8 = 0;
+    static mut PAGE_FRAG_CUR_PAGE: u64 = 0;
+    static mut PAGE_FRAG_CUR_OFFSET: u64 = 0;
+
+    #[inline(always)]
+    fn frag_page(cpu: u32) -> u64 {
+        arena_load(
+            load64((&raw const PAGE_FRAG_CUR_PAGE).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 8),
+            8,
+        )
+    }
+
+    #[inline(always)]
+    fn set_frag_page(cpu: u32, page: u64) {
+        arena_store(
+            load64((&raw const PAGE_FRAG_CUR_PAGE).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 8),
+            8,
+            page,
+        );
+    }
+
+    #[inline(always)]
+    fn cur_offset(cpu: u32) -> i32 {
+        low32(arena_load(
+            load64((&raw const PAGE_FRAG_CUR_OFFSET).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 4),
+            4,
+        ))
+        .cast_signed()
+    }
+
+    #[inline(always)]
+    fn set_cur_offset(cpu: u32, offset: i32) {
+        arena_store(
+            load64((&raw const PAGE_FRAG_CUR_OFFSET).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 4),
+            4,
+            u64::from(offset.cast_unsigned()),
+        );
+    }
+
+    arena_alloc!();
+    arena_htab!();
+
+    #[inline(never)]
+    fn arena_htab_llvm(
+        _ctx: *const u8,
+        zero: &i32,
+        arr1: u64,
+        arr2: &mut [u8; 1000],
+        htab_for_user: &mut u64,
+        mut count: u64,
+    ) -> u64 {
+        let htab = bpf_alloc(16);
+        htab_init(htab);
+        let arr = arr1;
+        let mut i = i64::from(*zero).cast_unsigned();
+        while i < 100000 && !may_goto(&mut count) {
+            htab_update_elem(
+                htab,
+                low32(i).cast_signed(),
+                low32(i).cast_signed(),
+                count,
+            );
+            arena_store(arr.wrapping_add(i), 1, i);
+            i += 1;
+        }
+        let mut i = i64::from(*zero).cast_unsigned();
+        while i < 1000 && !may_goto(&mut count) {
+            htab_update_elem(
+                htab,
+                low32(i).cast_signed(),
+                low32(i).cast_signed(),
+                count,
+            );
+            arr2[offset(i)] = low8(i);
+            i += 1;
+        }
+        *htab_for_user = htab;
+        0
+    }
+
+    holds!(arena_htab_llvm => [LinuxSafe, XDP]);
+};
+
+const _: () = {
+    static ARENA: u8 = 0;
+    static mut PAGE_FRAG_CUR_PAGE: [u64; 8192] = [0; 8192];
+    static mut PAGE_FRAG_CUR_OFFSET: [i32; 8192] = [0; 8192];
+
+    #[inline(always)]
+    fn frag_page(cpu: u32) -> u64 {
+        load64(
+            (&raw const PAGE_FRAG_CUR_PAGE).cast(),
+            (offset(u64::from(cpu)) * 8).cast_signed(),
+        )
+    }
+
+    #[inline(always)]
+    fn set_frag_page(cpu: u32, page: u64) {
+        store64(
+            (&raw mut PAGE_FRAG_CUR_PAGE).cast(),
+            (offset(u64::from(cpu)) * 8).cast_signed(),
+            page,
+        );
+    }
+
+    #[inline(always)]
+    fn cur_offset(cpu: u32) -> i32 {
+        low32(load32(
+            (&raw const PAGE_FRAG_CUR_OFFSET).cast(),
+            (offset(u64::from(cpu)) * 4).cast_signed(),
+        ))
+        .cast_signed()
+    }
+
+    #[inline(always)]
+    fn set_cur_offset(cpu: u32, offset_value: i32) {
+        store32(
+            (&raw mut PAGE_FRAG_CUR_OFFSET).cast(),
+            (offset(u64::from(cpu)) * 4).cast_signed(),
+            u64::from(offset_value.cast_unsigned()),
+        );
+    }
+
+    arena_alloc!();
+    arena_htab!();
+
+    #[inline(never)]
+    fn arena_htab_asm(
+        _ctx: *const u8,
+        zero: &i32,
+        arr1: &mut [u8; 100000],
+        arr2: &mut [u8; 1000],
+        htab_for_user: &mut u64,
+        mut count: u64,
+    ) -> u64 {
+        let htab = bpf_alloc(16);
+        htab_init(htab);
+        let arr = address(arr1.as_ptr());
+        let mut i = i64::from(*zero).cast_unsigned();
+        while i < 100000 && !may_goto(&mut count) {
+            htab_update_elem(
+                htab,
+                low32(i).cast_signed(),
+                low32(i).cast_signed(),
+                count,
+            );
+            arena_store(arr.wrapping_add(i), 1, i);
+            i += 1;
+        }
+        let mut i = i64::from(*zero).cast_unsigned();
+        while i < 1000 && !may_goto(&mut count) {
+            htab_update_elem(
+                htab,
+                low32(i).cast_signed(),
+                low32(i).cast_signed(),
+                count,
+            );
+            arr2[offset(i)] = low8(i);
+            i += 1;
+        }
+        *htab_for_user = htab;
+        0
+    }
+
+    holds!(arena_htab_asm => [LinuxSafe, XDP]);
+};
+
+/// `progs/arena_list.c:7` to `:99` with `bpf_arena_alloc.h` and
+/// `bpf_arena_list.h`: `arena_list_add`, a `syscall` program that points the
+/// `.bss` `list_head` at the arena global `global_head` and for each `i` from
+/// `zero` below `cnt` under `can_loop` allocates a 24-byte `struct elem`
+/// (`node` 0, `value` 16), adds 1 to the arena global `test_val`, writes `i`
+/// into `value`, adds it to the arena global `arena_sum` and links the node
+/// first; and `arena_list_del`, which inside an RCU region where the `const
+/// volatile` `nonsleepable` holds zeroes `arena_sum`, walks the list through
+/// `list_for_each_entry` under `can_loop`, adding each `value` to `sum` and
+/// `arena_sum`, unlinking and freeing each element, and stores `sum` into
+/// `list_sum`. `prog_tests/arena_list.c` states `ASSERT_OK(ret,
+/// "arena_list__load")`: the kernel loads both programs.
+const _: () = {
+    static ARENA: u8 = 0;
+    static mut PAGE_FRAG_CUR_PAGE: u64 = 0;
+    static mut PAGE_FRAG_CUR_OFFSET: u64 = 0;
+
+    #[inline(always)]
+    fn frag_page(cpu: u32) -> u64 {
+        arena_load(
+            load64((&raw const PAGE_FRAG_CUR_PAGE).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 8),
+            8,
+        )
+    }
+
+    #[inline(always)]
+    fn set_frag_page(cpu: u32, page: u64) {
+        arena_store(
+            load64((&raw const PAGE_FRAG_CUR_PAGE).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 8),
+            8,
+            page,
+        );
+    }
+
+    #[inline(always)]
+    fn cur_offset(cpu: u32) -> i32 {
+        low32(arena_load(
+            load64((&raw const PAGE_FRAG_CUR_OFFSET).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 4),
+            4,
+        ))
+        .cast_signed()
+    }
+
+    #[inline(always)]
+    fn set_cur_offset(cpu: u32, offset: i32) {
+        arena_store(
+            load64((&raw const PAGE_FRAG_CUR_OFFSET).cast(), 0)
+                .wrapping_add(u64::from(cpu) * 4),
+            4,
+            u64::from(offset.cast_unsigned()),
+        );
+    }
+
+    arena_alloc!();
+
+    #[inline(never)]
+    fn arena_list_add(
+        _ctx: *const u8,
+        zero: &i32,
+        cnt: &i32,
+        list_head: &mut u64,
+        global_head: u64,
+        test_val: u64,
+        arena_sum: u64,
+        mut count: u64,
+    ) -> u64 {
+        *list_head = global_head;
+        let mut i = i64::from(*zero).cast_unsigned();
+        while i < i64::from(*cnt).cast_unsigned() && !may_goto(&mut count) {
+            let n = bpf_alloc(24);
+            arena_store(test_val, 4, arena_load(test_val, 4).wrapping_add(1));
+            arena_store(n.wrapping_add(16), 8, i);
+            arena_store(arena_sum, 8, arena_load(arena_sum, 8).wrapping_add(i));
+            list_add_head(n, *list_head);
+            i += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn arena_list_del(
+        _ctx: *const u8,
+        nonsleepable: &bool,
+        list_head: &u64,
+        list_sum: &mut i32,
+        arena_sum: u64,
+        mut count: u64,
+    ) -> u64 {
+        let mut sum: i32 = 0;
+        if *nonsleepable {
+            bpf_rcu_read_lock();
+        }
+        arena_store(arena_sum, 8, 0);
+        let first = arena_load(*list_head, 8);
+        let mut n = first;
+        while n != 0 {
+            let tmp = arena_load(n, 8);
+            if may_goto(&mut count) {
+                break;
+            }
+            let value = arena_load(n.wrapping_add(16), 8);
+            sum = sum.wrapping_add(low32(value).cast_signed());
+            arena_store(
+                arena_sum,
+                8,
+                arena_load(arena_sum, 8).wrapping_add(value),
+            );
+            list_del(n);
+            bpf_free(&raw const ARENA, n);
+            n = tmp;
+        }
+        *list_sum = sum;
+        if *nonsleepable {
+            bpf_rcu_read_unlock();
+        }
+        0
+    }
+
+    holds!(arena_list_add, arena_list_del => [LinuxSafe, XDP]);
+};
+
+/// `progs/arena_strsearch.c:7` to `:206` with `bpf_arena_strsearch.h`,
+/// `arena_strsearch`: a `syscall` program that walks the arena constant
+/// `glob_tests` (records of an expected `'1'` or `'0'`, a pattern and a
+/// string, closed by a zero byte) under `cond_break`, measuring each string
+/// through the global function `bpf_arena_strlen` and matching each record
+/// through the global function `glob_match` (the wildcards `?` and `*` with
+/// backtracking, the character classes `[...]` with ranges and `!`, and the
+/// escape `\`, each loop under `cond_break`), and returns -1 where any
+/// record fails and 0 otherwise. `prog_tests/arena_strsearch.c` states
+/// `ASSERT_OK_PTR` on `arena_strsearch__open_and_load()`: the kernel loads
+/// the program.
+const _: () = {
+    #[inline(never)]
+    fn bpf_arena_strlen(s: u64, mut count: u64) -> i32 {
+        let mut sc = s;
+        while arena_load(sc, 1) != 0 {
+            if may_goto(&mut count) {
+                break;
+            }
+            sc = sc.wrapping_add(1);
+        }
+        low32(sc.wrapping_sub(s)).cast_signed()
+    }
+
+    #[inline(never)]
+    fn glob_match(mut pat: u64, mut str: u64, mut count: u64) -> bool {
+        let mut back_pat: u64 = 0;
+        let mut back_str: u64 = 0;
+        loop {
+            let c = low8(arena_load(str, 1));
+            str = str.wrapping_add(1);
+            let mut d = low8(arena_load(pat, 1));
+            pat = pat.wrapping_add(1);
+            'step: {
+                'backtrack: {
+                    'literal: {
+                        match d {
+                            b'?' => {
+                                if c == 0 {
+                                    return false;
+                                }
+                                break 'step;
+                            }
+                            b'*' => {
+                                if arena_load(pat, 1) == 0 {
+                                    return true;
+                                }
+                                back_pat = pat;
+                                str = str.wrapping_sub(1);
+                                back_str = str;
+                                break 'step;
+                            }
+                            b'[' => {
+                                let mut matched = false;
+                                let inverted =
+                                    arena_load(pat, 1) == u64::from(b'!');
+                                let mut class =
+                                    pat.wrapping_add(u64::from(inverted));
+                                let mut a = low8(arena_load(class, 1));
+                                class = class.wrapping_add(1);
+                                loop {
+                                    let mut b = a;
+                                    if a == 0 {
+                                        break 'literal;
+                                    }
+                                    if arena_load(class, 1) == u64::from(b'-')
+                                        && arena_load(class.wrapping_add(1), 1)
+                                            != u64::from(b']')
+                                    {
+                                        b = low8(arena_load(
+                                            class.wrapping_add(1),
+                                            1,
+                                        ));
+                                        if b == 0 {
+                                            break 'literal;
+                                        }
+                                        class = class.wrapping_add(2);
+                                    }
+                                    matched |= a <= c && c <= b;
+                                    if may_goto(&mut count) {
+                                        break;
+                                    }
+                                    a = low8(arena_load(class, 1));
+                                    class = class.wrapping_add(1);
+                                    if a == b']' {
+                                        break;
+                                    }
+                                }
+                                if matched == inverted {
+                                    break 'backtrack;
+                                }
+                                pat = class;
+                                break 'step;
+                            }
+                            b'\\' => {
+                                d = low8(arena_load(pat, 1));
+                                pat = pat.wrapping_add(1);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if c == d {
+                        if d == 0 {
+                            return true;
+                        }
+                        break 'step;
+                    }
+                }
+                if c == 0 || back_pat == 0 {
+                    return false;
+                }
+                pat = back_pat;
+                back_str = back_str.wrapping_add(1);
+                str = back_str;
+            }
+            if may_goto(&mut count) {
+                break;
+            }
+        }
+        false
+    }
+
+    #[inline(never)]
+    fn arena_strsearch(
+        _ctx: *const u8,
+        glob_tests: u64,
+        mut count: u64,
+    ) -> u64 {
+        let mut successes: u32 = 0;
+        let mut n: u32 = 0;
+        let mut p = glob_tests;
+        while arena_load(p, 1) != 0 {
+            let expected = arena_load(p, 1) & 1 != 0;
+            p = p.wrapping_add(1);
+            let pat = p;
+            if may_goto(&mut count) {
+                break;
+            }
+            p = p.wrapping_add(
+                i64::from(bpf_arena_strlen(p, count) + 1).cast_unsigned(),
+            );
+            let matched = glob_match(pat, p, count);
+            successes = successes.wrapping_add(u32::from(matched == expected));
+            p = p.wrapping_add(
+                i64::from(bpf_arena_strlen(p, count) + 1).cast_unsigned(),
+            );
+            n = n.wrapping_add(1);
+        }
+        n = n.wrapping_sub(successes);
+        if n != 0 { (-1_i64).cast_unsigned() } else { 0 }
+    }
+
+    holds!(arena_strsearch => [LinuxSafe, XDP]);
+};
+
+/// `progs/arena_spin_lock.c:7` to `:60` with
+/// `libarena/include/bpf_arena_spin_lock.h` and
+/// `libarena/include/bpf_atomic.h`, `prog`: a `tc` program that takes the
+/// queued spin lock `lock` (`arena_spinlock_t`, the 4-byte `val` with
+/// `locked` 0, `pending` 1, `locked_pending` 0 and `tail` 2) through
+/// `arena_spin_lock_irqsave` (`bpf_local_irq_save`, `-EOPNOTSUPP` (-95) for a
+/// `CONFIG_NR_CPUS` past 1024, `bpf_preempt_disable`, the fast
+/// `try_cmpxchg_acquire` of 0 to `_Q_LOCKED_VAL` (1), and the `__weak`
+/// global function `arena_spin_lock_slowpath`: the pending bit
+/// `_Q_PENDING_VAL` (0x100), the MCS queue of the arena global `qnodes`
+/// (`_Q_MAX_CPUS` 1024 by `_Q_MAX_NODES` 4 nodes of 16 bytes, `next` 0,
+/// `locked` 8, `count` 12), the tail `(cpu + 1) << 18 | idx << 16`, every
+/// wait a loop under `cond_break_label`, `-EBUSY` (-16) past four nodes and
+/// `-ETIMEDOUT` (-110) at an expired wait), returning the error and setting
+/// `test_skip` to 3 for `-EOPNOTSUPP`; it adds 1 to `counter` short of
+/// `limit`, spins `cs_count` empty `bpf_repeat` steps and releases the lock
+/// through `arena_spin_unlock_irqrestore`, returning 0. `CONFIG_NR_CPUS`
+/// reads as an argument and `CONFIG_X86_64` as `true`, the `__kconfig`
+/// values of x86-64. `prog_tests/arena_spin_lock.c` states `ASSERT_OK_PTR`
+/// on `arena_spin_lock__open_and_load()`: the kernel loads the program.
+const _: () = {
+    const CONFIG_X86_64: bool = true;
+
+    static mut QNODES: u64 = 0;
+
+    #[inline(always)]
+    fn smp_mb() {
+        let val = AtomicU64::new(0);
+        val.fetch_add(0, SeqCst);
+    }
+
+    #[inline(always)]
+    fn smp_rmb() {
+        if !CONFIG_X86_64 {
+            smp_mb();
+        }
+    }
+
+    #[inline(always)]
+    fn try_cmpxchg(p: u64, pold: &mut u32, new: u32) -> bool {
+        let o = *pold;
+        let r = low32(polyasm_assert_ebpf_arena_cmpxchg(
+            p,
+            4,
+            u64::from(o),
+            u64::from(new),
+        ));
+        if r != o {
+            *pold = r;
+        }
+        r == o
+    }
+
+    #[inline(always)]
+    fn qnode(cpu: u32, idx: u32) -> u64 {
+        load64((&raw const QNODES).cast(), 0)
+            .wrapping_add((u64::from(cpu) * 4 + u64::from(idx)) * 16)
+    }
+
+    #[inline(always)]
+    fn xchg_tail(lock: u64, tail: u32, count: &mut u64) -> u32 {
+        let mut old = low32(arena_load(lock, 4));
+        loop {
+            let new = (old & 0xffff) | tail;
+            if may_goto(count) {
+                let fmt = *b"RUNTIME ERROR: %s unexpected cond_break exit!!!\0";
+                bpf_trace_printk(fmt.as_ptr(), 48);
+                return old;
+            }
+            if try_cmpxchg(lock, &mut old, new) {
+                break;
+            }
+        }
+        old
+    }
+
+    #[inline(always)]
+    fn arena_fetch_set_pending_acquire(lock: u64, count: &mut u64) -> u32 {
+        let mut old = low32(arena_load(lock, 4));
+        loop {
+            let new = old | 0x100;
+            if may_goto(count) {
+                let fmt = *b"RUNTIME ERROR: %s unexpected cond_break exit!!!\0";
+                bpf_trace_printk(fmt.as_ptr(), 48);
+                return old;
+            }
+            if try_cmpxchg(lock, &mut old, new) {
+                break;
+            }
+        }
+        old
+    }
+
+    #[inline(always)]
+    fn arena_spin_trylock(lock: u64) -> bool {
+        let mut val = low32(arena_load(lock, 4));
+        if val != 0 {
+            return false;
+        }
+        try_cmpxchg(lock, &mut val, 1)
+    }
+
+    #[inline(never)]
+    fn arena_spin_lock_slowpath(
+        lock: u64,
+        mut val: u32,
+        mut count: u64,
+    ) -> i32 {
+        let mut ret: i32 = -110;
+        let node0: u64;
+        'release_err: {
+            'release_node_err: {
+                'release: {
+                    'queue: {
+                        if val == 0x100 {
+                            let mut cnt: i32 = 1;
+                            loop {
+                                let v = low32(arena_load(lock, 4));
+                                let c = cnt;
+                                cnt -= 1;
+                                if v != 0x100 || c == 0 {
+                                    val = v;
+                                    break;
+                                }
+                                if may_goto(&mut count) {
+                                    break 'release_err;
+                                }
+                            }
+                        }
+                        if val & !0xff != 0 {
+                            break 'queue;
+                        }
+                        val = arena_fetch_set_pending_acquire(lock, &mut count);
+                        if val & !0xff != 0 {
+                            if val & 0xff00 == 0 {
+                                arena_store(lock.wrapping_add(1), 1, 0);
+                            }
+                            break 'queue;
+                        }
+                        if val & 0xff != 0 {
+                            loop {
+                                if arena_load(lock, 1) == 0 {
+                                    break;
+                                }
+                                if may_goto(&mut count) {
+                                    break 'release_err;
+                                }
+                            }
+                            smp_rmb();
+                        }
+                        arena_store(lock, 2, 1);
+                        return 0;
+                    }
+                    let cpu = bpf_get_smp_processor_id();
+                    node0 = qnode(cpu, 0);
+                    let idx = low32(arena_load(node0.wrapping_add(12), 4));
+                    arena_store(
+                        node0.wrapping_add(12),
+                        4,
+                        u64::from(idx.wrapping_add(1)),
+                    );
+                    let tail = (bpf_get_smp_processor_id().wrapping_add(1)
+                        << 18)
+                        | (idx << 16);
+                    if idx.cast_signed() >= 4 {
+                        ret = -16;
+                        break 'release_node_err;
+                    }
+                    let node = node0.wrapping_add(u64::from(idx) * 16);
+                    arena_store(node.wrapping_add(8), 4, 0);
+                    arena_store(node, 8, 0);
+                    if arena_spin_trylock(lock) {
+                        break 'release;
+                    }
+                    if !CONFIG_X86_64 {
+                        smp_mb();
+                    }
+                    let old = xchg_tail(lock, tail, &mut count);
+                    let mut next: u64 = 0;
+                    if old & 0xffff_0000 != 0 {
+                        let prev = qnode(
+                            (old >> 18).wrapping_sub(1),
+                            (old & 0x30000) >> 16,
+                        );
+                        arena_store(prev, 8, node);
+                        loop {
+                            if arena_load(node.wrapping_add(8), 4) != 0 {
+                                break;
+                            }
+                            if may_goto(&mut count) {
+                                break 'release_node_err;
+                            }
+                        }
+                        smp_rmb();
+                        next = arena_load(node, 8);
+                    }
+                    loop {
+                        let v = low32(arena_load(lock, 4));
+                        if v & 0xffff == 0 {
+                            val = v;
+                            break;
+                        }
+                        if may_goto(&mut count) {
+                            break 'release_node_err;
+                        }
+                    }
+                    smp_rmb();
+                    if val & 0xffff_0000 == tail
+                        && try_cmpxchg(lock, &mut val, 1)
+                    {
+                        break 'release;
+                    }
+                    arena_store(lock, 1, 1);
+                    if next == 0 {
+                        loop {
+                            let v = arena_load(node, 8);
+                            if v != 0 {
+                                next = v;
+                                break;
+                            }
+                            if may_goto(&mut count) {
+                                break 'release_node_err;
+                            }
+                        }
+                    }
+                    arena_store(next.wrapping_add(8), 4, 1);
+                }
+                arena_store(
+                    node0.wrapping_add(12),
+                    4,
+                    arena_load(node0.wrapping_add(12), 4).wrapping_sub(1),
+                );
+                return 0;
+            }
+            arena_store(
+                node0.wrapping_add(12),
+                4,
+                arena_load(node0.wrapping_add(12), 4).wrapping_sub(1),
+            );
+        }
+        ret
+    }
+
+    #[inline(always)]
+    fn arena_spin_lock(lock: u64, config_nr_cpus: u64, count: u64) -> i32 {
+        let mut val: u32 = 0;
+        if config_nr_cpus > 1024 {
+            return -95;
+        }
+        bpf_preempt_disable();
+        if try_cmpxchg(lock, &mut val, 1) {
+            return 0;
+        }
+        let ret = arena_spin_lock_slowpath(lock, val, count);
+        if ret != 0 {
+            bpf_preempt_enable();
+        }
+        ret
+    }
+
+    #[inline(never)]
+    fn prog(
+        _ctx: *const u8,
+        lock: u64,
+        config_nr_cpus: u64,
+        cs_count: &i32,
+        counter: &mut i32,
+        limit: &i32,
+        test_skip: &mut i32,
+        count: u64,
+    ) -> u64 {
+        let mut flags = MaybeUninit::<u64>::uninit();
+        let flags = flags.as_mut_ptr();
+        bpf_local_irq_save(flags);
+        let ret = arena_spin_lock(lock, config_nr_cpus, count);
+        if ret != 0 {
+            bpf_local_irq_restore(flags);
+        }
+        if ret != 0 {
+            if ret == -95 {
+                *test_skip = 3;
+            }
+            return i64::from(ret).cast_unsigned();
+        }
+        if *counter != *limit {
+            *counter = counter.wrapping_add(1);
+        }
+        bpf_for!(_i in 0, *cs_count => {});
+        arena_store(lock, 1, 0);
+        bpf_preempt_enable();
+        bpf_local_irq_restore(flags);
+        0
+    }
+
+    holds!(prog => [LinuxSafe, XDP]);
 };

@@ -95,6 +95,24 @@
 //!   "calls: ctx read at start of subprog", "calls: cross frame pruning",
 //!   "calls: cross frame pruning - liveness propagation", "calls: check_ids()
 //!   across call boundary".
+//! - `progs/stack_arg.c` and `progs/stack_arg_kfunc.c`, with the verdicts
+//!   `prog_tests/stack_arg.c` states on `stack_arg__load` and
+//!   `stack_arg_kfunc__load`: `test_global_many_args`,
+//!   `test_bpf2bpf_ptr_stack_arg`, `test_bpf2bpf_mix_stack_args`,
+//!   `test_bpf2bpf_nesting_stack_arg`, `test_bpf2bpf_dynptr_stack_arg`,
+//!   `test_two_callees`, `test_async_cb_many_args`; `test_stack_arg_scalar`,
+//!   `test_stack_arg_ptr`, `test_stack_arg_mix`, `test_stack_arg_dynptr`,
+//!   `test_stack_arg_mem`, `test_stack_arg_iter`, `test_stack_arg_const_str`,
+//!   `test_stack_arg_timer`; each with the programs of the same names the files
+//!   hold without `__BPF_FEATURE_STACK_ARGUMENT`.
+//! - `progs/test_subprogs.c` and `progs/test_subprogs_unused.c`, with the
+//!   verdicts `prog_tests/subprogs.c` states on their `__open_and_load`:
+//!   `prog1` to `prog4` with the global functions `sub1`, `sub2` and
+//!   `get_task_tgid`; `main_prog`.
+//! - `progs/linked_funcs1.c` and `progs/linked_funcs2.c`, linked into one
+//!   object, with the verdict `prog_tests/linked_funcs.c` states on
+//!   `linked_funcs__load`: `handler1`, `handler2`, with the global functions
+//!   `set_output_val1`, `set_output_val2` and `set_output_weak`.
 //!
 //! A local function of a `verifier/*.c` program takes the name `subprog_N`,
 //! `N` the instruction it starts at, with a suffix where one block holds two
@@ -4425,4 +4443,849 @@ const _: () = {
     }
 
     breaks!(calls_check_ids_across_call_boundary => [LinuxSafe, XDP]);
+};
+
+/// `progs/stack_arg.c:8` to `:177`, the programs of an x86-64 target
+/// compiled with `__BPF_FEATURE_STACK_ARGUMENT` (`has_stack_arg` true),
+/// whose local functions take more than five arguments in the outgoing
+/// slots: `test_global_many_args` (`global_calls_many_args(1, 2, 3)`,
+/// which calls `static_func_many_args` with ten `int` arguments, 55);
+/// `test_bpf2bpf_ptr_stack_arg`, `test_bpf2bpf_mix_stack_args` and
+/// `test_bpf2bpf_nesting_stack_arg` (global functions handing frame
+/// `struct test_data`, `x` at 0 and `y` at 8, to static functions of ten
+/// `long` arguments, 75, 66 and 84); `test_bpf2bpf_dynptr_stack_arg` (the
+/// global `global_dynptr_stack_arg(skb __arg_ctx, 1, 2, 3, 4)` builds a
+/// dynptr of the packet with `bpf_dynptr_from_skb` and hands it as the tenth
+/// argument of `func_with_dynptr`, which adds `bpf_dynptr_size`, 99);
+/// `test_two_callees` (`foo1` with ten and `foo2` with twelve `int`
+/// arguments, 133); and `test_async_cb_many_args`, which arms the timer of
+/// `timer_map` with `timer_cb_many_args`, which stores
+/// `static_func_many_args(v, v * 2, ..., v * 10)` for the `.rodata`
+/// `timer_base` 10 into `timer_result` (550). `prog_tests/stack_arg.c`
+/// states `ASSERT_OK(stack_arg__load(skel), "load")`: the kernel loads the
+/// seven `tc` programs.
+const _: () = {
+    const TIMER_BASE: i32 = 10;
+
+    static mut TIMER_RESULT: i32 = 0;
+
+    #[repr(C)]
+    struct TestData {
+        x: i64,
+        y: i64,
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro sum($first:expr $(, $rest:expr)* $(,)?) {
+        $first$(.wrapping_add($rest))*
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn static_func_many_args(
+        a: i32,
+        b: i32,
+        c: i32,
+        d: i32,
+        e: i32,
+        f: i32,
+        g: i32,
+        h: i32,
+        i: i32,
+        j: i32,
+    ) -> i32 {
+        sum!(a, b, c, d, e, f, g, h, i, j)
+    }
+
+    #[inline(never)]
+    fn global_calls_many_args(a: i32, b: i32, c: i32) -> i32 {
+        static_func_many_args(
+            a,
+            b,
+            c,
+            a.wrapping_add(3),
+            a.wrapping_add(4),
+            a.wrapping_add(5),
+            a.wrapping_add(6),
+            a.wrapping_add(7),
+            a.wrapping_add(8),
+            a.wrapping_add(9),
+        )
+    }
+
+    #[inline(never)]
+    fn test_global_many_args() -> u64 {
+        u64::from(global_calls_many_args(1, 2, 3).cast_unsigned())
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn func_with_ptr_stack_arg(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        p: &TestData,
+    ) -> i64 {
+        sum!(a, b, c, d, e, f, g, h, i, p.x, p.y)
+    }
+
+    #[inline(never)]
+    fn global_ptr_stack_arg(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+        let data = TestData { x: 10, y: 20 };
+        func_with_ptr_stack_arg(
+            a,
+            b,
+            c,
+            d,
+            e,
+            a.wrapping_add(5),
+            a.wrapping_add(6),
+            a.wrapping_add(7),
+            a.wrapping_add(8),
+            &data,
+        )
+    }
+
+    #[inline(never)]
+    fn test_bpf2bpf_ptr_stack_arg() -> u64 {
+        u64::from(low32(global_ptr_stack_arg(1, 2, 3, 4, 5).cast_unsigned()))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn func_with_mix_stack_args(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        p: &TestData,
+        h: i64,
+        q: &TestData,
+    ) -> i64 {
+        sum!(a, b, c, d, e, f, g, p.x, h, q.y)
+    }
+
+    #[inline(never)]
+    fn global_mix_stack_args(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+        let p = TestData { x: 10, y: 0 };
+        let q = TestData { x: 0, y: 20 };
+        func_with_mix_stack_args(
+            a,
+            b,
+            c,
+            d,
+            e,
+            e.wrapping_add(1),
+            e.wrapping_add(2),
+            &p,
+            e.wrapping_add(3),
+            &q,
+        )
+    }
+
+    #[inline(never)]
+    fn test_bpf2bpf_mix_stack_args() -> u64 {
+        u64::from(low32(global_mix_stack_args(1, 2, 3, 4, 5).cast_unsigned()))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn func_inner_ptr(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        p: &TestData,
+    ) -> i64 {
+        sum!(a, b, c, d, e, f, g, h, i, p.x, p.y)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn func_outer_ptr(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        p: &TestData,
+    ) -> i64 {
+        func_inner_ptr(
+            a.wrapping_add(1),
+            b.wrapping_add(1),
+            c.wrapping_add(1),
+            d.wrapping_add(1),
+            e.wrapping_add(1),
+            f.wrapping_add(1),
+            g.wrapping_add(1),
+            h.wrapping_add(1),
+            i.wrapping_add(1),
+            p,
+        )
+    }
+
+    #[inline(never)]
+    fn global_nesting_ptr(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+        let data = TestData { x: 10, y: 20 };
+        func_outer_ptr(
+            a,
+            b,
+            c,
+            d,
+            e,
+            a.wrapping_add(5),
+            a.wrapping_add(6),
+            a.wrapping_add(7),
+            a.wrapping_add(8),
+            &data,
+        )
+    }
+
+    #[inline(never)]
+    fn test_bpf2bpf_nesting_stack_arg() -> u64 {
+        u64::from(low32(global_nesting_ptr(1, 2, 3, 4, 5).cast_unsigned()))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn func_with_dynptr(
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+        e: i64,
+        f: i64,
+        g: i64,
+        h: i64,
+        i: i64,
+        ptr: *const u8,
+    ) -> i64 {
+        sum!(
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            g,
+            h,
+            i,
+            bpf_dynptr_size(ptr).cast_signed()
+        )
+    }
+
+    #[inline(never)]
+    fn global_dynptr_stack_arg(
+        ctx: *const u8,
+        a: i64,
+        b: i64,
+        c: i64,
+        d: i64,
+    ) -> i64 {
+        let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
+        bpf_dynptr_from_skb(ctx, 0, ptr.as_mut_ptr().cast());
+        func_with_dynptr(
+            a,
+            b,
+            c,
+            d,
+            d.wrapping_add(1),
+            d.wrapping_add(2),
+            d.wrapping_add(3),
+            d.wrapping_add(4),
+            d.wrapping_add(5),
+            ptr.as_ptr().cast(),
+        )
+    }
+
+    #[inline(never)]
+    fn test_bpf2bpf_dynptr_stack_arg(skb: *const u8) -> u64 {
+        u64::from(low32(
+            global_dynptr_stack_arg(skb, 1, 2, 3, 4).cast_unsigned(),
+        ))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn foo1(
+        a: i32,
+        b: i32,
+        c: i32,
+        d: i32,
+        e: i32,
+        f: i32,
+        g: i32,
+        h: i32,
+        i: i32,
+        j: i32,
+    ) -> i32 {
+        sum!(a, b, c, d, e, f, g, h, i, j)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn foo2(
+        a: i32,
+        b: i32,
+        c: i32,
+        d: i32,
+        e: i32,
+        f: i32,
+        g: i32,
+        h: i32,
+        i: i32,
+        j: i32,
+        k: i32,
+        l: i32,
+    ) -> i32 {
+        sum!(a, b, c, d, e, f, g, h, i, j, k, l)
+    }
+
+    #[inline(never)]
+    fn global_two_callees(a: i32, b: i32, c: i32, d: i32, e: i32) -> i32 {
+        let ret = foo1(
+            a,
+            b,
+            c,
+            d,
+            e,
+            a.wrapping_add(5),
+            a.wrapping_add(6),
+            a.wrapping_add(7),
+            a.wrapping_add(8),
+            a.wrapping_add(9),
+        );
+        ret.wrapping_add(foo2(
+            a,
+            b,
+            c,
+            d,
+            e,
+            a.wrapping_add(5),
+            a.wrapping_add(6),
+            a.wrapping_add(7),
+            a.wrapping_add(8),
+            a.wrapping_add(9),
+            a.wrapping_add(10),
+            a.wrapping_add(11),
+        ))
+    }
+
+    #[inline(never)]
+    fn test_two_callees() -> u64 {
+        u64::from(global_two_callees(1, 2, 3, 4, 5).cast_unsigned())
+    }
+
+    #[inline(never)]
+    extern "C" fn timer_cb_many_args(
+        _map: *const u8,
+        _key: *mut i32,
+        _timer: *mut u8,
+    ) -> i32 {
+        let v = TIMER_BASE;
+        let result = static_func_many_args(
+            v,
+            v.wrapping_mul(2),
+            v.wrapping_mul(3),
+            v.wrapping_mul(4),
+            v.wrapping_mul(5),
+            v.wrapping_mul(6),
+            v.wrapping_mul(7),
+            v.wrapping_mul(8),
+            v.wrapping_mul(9),
+            v.wrapping_mul(10),
+        );
+        // SAFETY: the callback alone writes the global.
+        unsafe { *(&raw mut TIMER_RESULT) = result };
+        0
+    }
+
+    #[inline(never)]
+    fn test_async_cb_many_args(timer_map: *const u8) -> u64 {
+        let key: i32 = 0;
+        let elem = bpf_map_lookup_elem(timer_map, (&raw const key).cast());
+        if elem.is_null() {
+            return (-1_i64).cast_unsigned();
+        }
+        bpf_timer_init(elem, timer_map, 1);
+        bpf_timer_set_callback(elem, timer_cb_many_args);
+        bpf_timer_start(elem, 1, 0);
+        0
+    }
+
+    holds!(
+        test_global_many_args,
+        test_bpf2bpf_ptr_stack_arg,
+        test_bpf2bpf_mix_stack_args,
+        test_bpf2bpf_nesting_stack_arg,
+        test_bpf2bpf_dynptr_stack_arg,
+        test_two_callees,
+        test_async_cb_many_args,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/stack_arg.c:178` to `:216` and `progs/stack_arg_kfunc.c:93` to
+/// `:136`, the programs of a target without `__BPF_FEATURE_STACK_ARGUMENT`
+/// (`has_stack_arg` false), each returning 0. `prog_tests/stack_arg.c`
+/// skips its runs on them and loads them with the object: the kernel loads
+/// the fifteen `tc` programs.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro zero($($name:ident),+) {
+        $(
+            #[inline(never)]
+            fn $name(_skb: *const u8) -> u64 {
+                0
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    zero!(
+        test_global_many_args,
+        test_bpf2bpf_ptr_stack_arg,
+        test_bpf2bpf_mix_stack_args,
+        test_bpf2bpf_nesting_stack_arg,
+        test_bpf2bpf_dynptr_stack_arg,
+        test_two_callees,
+        test_async_cb_many_args
+    );
+};
+
+/// The programs of `progs/stack_arg_kfunc.c` without
+/// `__BPF_FEATURE_STACK_ARGUMENT`, each returning 0.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro zero($($name:ident),+) {
+        $(
+            #[inline(never)]
+            fn $name(_skb: *const u8) -> u64 {
+                0
+            }
+        )+
+
+        holds!($($name,)+ => [LinuxSafe, XDP]);
+    }
+
+    zero!(
+        test_stack_arg_scalar,
+        test_stack_arg_ptr,
+        test_stack_arg_mix,
+        test_stack_arg_dynptr,
+        test_stack_arg_mem,
+        test_stack_arg_iter,
+        test_stack_arg_const_str,
+        test_stack_arg_timer
+    );
+};
+
+/// `progs/stack_arg_kfunc.c:8` to `:92`, the `tc` programs of an x86-64
+/// target compiled with `__BPF_FEATURE_STACK_ARGUMENT`, each calling a
+/// `bpf_testmod` kfunc with its sixth to tenth arguments in the outgoing
+/// slots: ten scalars (`test_stack_arg_scalar`, 55); a frame `struct
+/// prog_test_pass1` `{ .x0 = 10, .x1 = 20 }` (`test_stack_arg_ptr`, 75);
+/// two of them around a scalar (`test_stack_arg_mix`, 66); a dynptr of the
+/// packet (`test_stack_arg_dynptr`, 99); the 16 frame bytes 1 to 16 with
+/// their size (`test_stack_arg_mem`, 151); a `bpf_iter_testmod_seq` of
+/// value 100 and count 10 between its constructor and destructor
+/// (`test_stack_arg_iter`, 145); the `.rodata` string `cstr` (`"hello"`,
+/// `test_stack_arg_const_str`, 45); and the timer of `kfunc_timer_map` past
+/// its null check (`test_stack_arg_timer`, 45). `prog_tests/stack_arg.c`
+/// states `ASSERT_OK(stack_arg_kfunc__load(skel), "load")`: the kernel
+/// loads the eight programs.
+const _: () = {
+    #[inline(never)]
+    fn test_stack_arg_scalar(_skb: *const u8) -> u64 {
+        u64::from(low32(bpf_kfunc_call_stack_arg(
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+        )))
+    }
+
+    #[inline(never)]
+    fn test_stack_arg_ptr(_skb: *const u8) -> u64 {
+        let mut p = [0_i32; 4];
+        p[0] = 10;
+        p[1] = 20;
+        u64::from(low32(bpf_kfunc_call_stack_arg_ptr(
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            p.as_mut_ptr().cast(),
+        )))
+    }
+
+    #[inline(never)]
+    fn test_stack_arg_mix(_skb: *const u8) -> u64 {
+        let mut p = [0_i32; 4];
+        let mut q = [0_i32; 4];
+        p[0] = 10;
+        q[1] = 20;
+        u64::from(low32(bpf_kfunc_call_stack_arg_mix(
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            p.as_mut_ptr().cast(),
+            8,
+            q.as_mut_ptr().cast(),
+        )))
+    }
+
+    #[inline(never)]
+    fn test_stack_arg_dynptr(skb: *const u8) -> u64 {
+        let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
+        bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
+        u64::from(low32(bpf_kfunc_call_stack_arg_dynptr(
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            ptr.as_ptr().cast(),
+        )))
+    }
+
+    #[inline(never)]
+    fn test_stack_arg_mem(_skb: *const u8) -> u64 {
+        let mut buf: [u8; 16] =
+            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        u64::from(low32(bpf_kfunc_call_stack_arg_mem(
+            1,
+            2,
+            3,
+            4,
+            5,
+            buf.as_mut_ptr(),
+            16,
+        )))
+    }
+
+    #[inline(never)]
+    fn test_stack_arg_iter(_skb: *const u8) -> u64 {
+        let mut it = MaybeUninit::<[u64; 2]>::uninit();
+        let it = it.as_mut_ptr().cast::<u8>();
+        bpf_iter_testmod_seq_new(it, 100, 10);
+        let ret = bpf_kfunc_call_stack_arg_iter(1, 2, 3, 4, 5, 6, 7, 8, 9, it);
+        bpf_iter_testmod_seq_destroy(it);
+        u64::from(low32(ret))
+    }
+
+    #[inline(never)]
+    fn test_stack_arg_const_str(_skb: *const u8, cstr: &[u8; 6]) -> u64 {
+        u64::from(low32(bpf_kfunc_call_stack_arg_const_str(
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            cstr.as_ptr(),
+        )))
+    }
+
+    #[inline(never)]
+    fn test_stack_arg_timer(
+        _skb: *const u8,
+        kfunc_timer_map: *const u8,
+    ) -> u64 {
+        let key: i32 = 0;
+        let val = bpf_map_lookup_elem(kfunc_timer_map, (&raw const key).cast());
+        if val.is_null() {
+            return 0;
+        }
+        u64::from(low32(bpf_kfunc_call_stack_arg_timer(
+            1, 2, 3, 4, 5, 6, 7, 8, 9, val,
+        )))
+    }
+
+    holds!(
+        test_stack_arg_scalar,
+        test_stack_arg_ptr,
+        test_stack_arg_mix,
+        test_stack_arg_dynptr,
+        test_stack_arg_mem,
+        test_stack_arg_iter,
+        test_stack_arg_const_str,
+        test_stack_arg_timer,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `progs/test_subprogs.c:9` to `:124`: the global functions `sub1(x)`
+/// (which looks up the key 0 of `array` and answers `x + 1`), `sub2(y)`
+/// (`sub5(y + 2)`) and `get_task_tgid(t)` (`BPF_CORE_READ` of `tgid`, 2804
+/// of `struct task_struct` on x86-64), and the static `sub3(z)` (`z + 3 +
+/// sub1(4)`), `sub4(w)` (a lookup, then `w + sub3(5) + sub1(6)`) and
+/// `sub5(v)` (`sub1(v) - 1`). `prog1` and `prog3` (`raw_tp/sys_enter`) and
+/// `prog2` and `prog4` (`raw_tp/sys_exit`) return 1 where the `pid` (2800)
+/// or the `tgid` of the task `bpf_get_current_task()` answers reads 0, and
+/// store `sub1(1) + sub3(2)`, `sub2(3) + sub3(4)`, `sub3(5) + 6` past
+/// `bpf_loop(1, empty_callback, NULL, 0)`, and `sub4(7) + sub1(8)` into
+/// `res1` to `res4`. `progs/test_subprogs_unused.c` holds `main_prog`
+/// (`raw_tp/sys_enter`), which returns 0, beside the functions `unused1`
+/// and `unused2` no program calls. `prog_tests/subprogs.c` states
+/// `ASSERT_OK_PTR(skel, "skel_open")` on `test_subprogs__open_and_load` and
+/// `ASSERT_OK_PTR(skel2, "unused_progs_skel")` on
+/// `test_subprogs_unused__open_and_load`: the kernel loads the five
+/// programs.
+const _: () = {
+    #[inline(always)]
+    fn core_read32(t: u64, off: usize) -> i32 {
+        let mut value: i32 = 0;
+        let task = ptr::with_exposed_provenance::<u8>(offset(t));
+        bpf_probe_read_kernel(
+            (&raw mut value).cast(),
+            4,
+            task.wrapping_add(off),
+        );
+        value
+    }
+
+    #[inline(never)]
+    fn sub1(array: *const u8, x: i32) -> i32 {
+        let key: i32 = 0;
+        bpf_map_lookup_elem(array, (&raw const key).cast());
+        x.wrapping_add(1)
+    }
+
+    #[inline(never)]
+    fn sub2(array: *const u8, y: i32) -> i32 {
+        sub5(array, y.wrapping_add(2))
+    }
+
+    #[inline(never)]
+    fn sub3(array: *const u8, z: i32) -> i32 {
+        z.wrapping_add(3).wrapping_add(sub1(array, 4))
+    }
+
+    #[inline(never)]
+    fn sub4(array: *const u8, w: i32) -> i32 {
+        let key: i32 = 0;
+        bpf_map_lookup_elem(array, (&raw const key).cast());
+        w.wrapping_add(sub3(array, 5)).wrapping_add(sub1(array, 6))
+    }
+
+    #[inline(never)]
+    fn sub5(array: *const u8, v: i32) -> i32 {
+        sub1(array, v).wrapping_sub(1)
+    }
+
+    #[inline(never)]
+    fn get_task_tgid(t: u64) -> i32 {
+        core_read32(t, 2804)
+    }
+
+    #[inline(always)]
+    fn task_checks(t: u64) -> bool {
+        core_read32(t, 2800) == 0 || get_task_tgid(t) == 0
+    }
+
+    #[inline(never)]
+    extern "C" fn empty_callback(_index: u64, _data: *mut u8) -> i64 {
+        0
+    }
+
+    #[inline(never)]
+    fn prog1(_ctx: *const u8, array: *const u8, res1: &mut i32) -> u64 {
+        if task_checks(bpf_get_current_task()) {
+            return 1;
+        }
+        *res1 = sub1(array, 1).wrapping_add(sub3(array, 2));
+        0
+    }
+
+    #[inline(never)]
+    fn prog2(_ctx: *const u8, array: *const u8, res2: &mut i32) -> u64 {
+        if task_checks(bpf_get_current_task()) {
+            return 1;
+        }
+        *res2 = sub2(array, 3).wrapping_add(sub3(array, 4));
+        0
+    }
+
+    #[inline(never)]
+    fn prog3(_ctx: *const u8, array: *const u8, res3: &mut i32) -> u64 {
+        if task_checks(bpf_get_current_task()) {
+            return 1;
+        }
+        bpf_loop(1, empty_callback, ptr::null_mut(), 0);
+        *res3 = sub3(array, 5).wrapping_add(6);
+        0
+    }
+
+    #[inline(never)]
+    fn prog4(_ctx: *const u8, array: *const u8, res4: &mut i32) -> u64 {
+        if task_checks(bpf_get_current_task()) {
+            return 1;
+        }
+        *res4 = sub4(array, 7).wrapping_add(sub1(array, 8));
+        0
+    }
+
+    #[inline(never)]
+    fn main_prog(_ctx: *const u8) -> u64 {
+        0
+    }
+
+    holds!(prog1, prog2, prog3, prog4, main_prog, => [LinuxSafe, XDP]);
+};
+
+/// `progs/linked_funcs1.c` and `progs/linked_funcs2.c` (lines 9 to 97 of
+/// each), linked into one object: the weak `.rodata` `my_tid` (the thread
+/// id the loader writes) and `.bss` `syscall_id` (`SYS_getpgid`), the
+/// static `subprog` of each file (`x * 1`, `x * 2`), the global
+/// `set_output_val1(x)` and `set_output_val2(x)` (storing `x + subprog(x)`
+/// and `2 * x + 2 * subprog(x)` into `output_val1` and `output_val2`), the
+/// `__hidden` `set_output_ctx1` and `set_output_ctx2` (storing `ctx[1]`),
+/// and the weak `set_output_weak` of the first file, which wins (storing
+/// `bpf_core_type_size(struct task_struct)`, 9920, into its static
+/// `whatever` and `x` into `output_weak1`). `handler1` and `handler2`
+/// (`?raw_tp/sys_enter`) return 0 unless the low half of
+/// `bpf_get_current_pid_tgid()` equals `my_tid` and `ctx[1]` equals
+/// `syscall_id`, store the type size into their own `whatever`, and call
+/// `set_output_val2(1000)` and `set_output_ctx2(ctx)`, or
+/// `set_output_val1(2000)` and `set_output_ctx1(ctx)`, and
+/// `set_output_weak(42)`. `prog_tests/linked_funcs.c` turns both programs
+/// on and states `ASSERT_OK(err, "skel_load")` on `linked_funcs__load`: the
+/// kernel loads both programs.
+const _: () = {
+    static mut OUTPUT_VAL1: i32 = 0;
+    static mut OUTPUT_VAL2: i32 = 0;
+    static mut OUTPUT_CTX1: i32 = 0;
+    static mut OUTPUT_CTX2: i32 = 0;
+    static mut OUTPUT_WEAK1: i32 = 0;
+    static mut WHATEVER: i32 = 0;
+
+    #[inline(never)]
+    fn subprog1(x: i32) -> i32 {
+        x.wrapping_mul(1)
+    }
+
+    #[inline(never)]
+    fn subprog2(x: i32) -> i32 {
+        x.wrapping_mul(2)
+    }
+
+    #[inline(never)]
+    fn set_output_val1(x: i32) -> i32 {
+        // SAFETY: the global functions alone write the globals.
+        unsafe { *(&raw mut OUTPUT_VAL1) = x.wrapping_add(subprog1(x)) };
+        x
+    }
+
+    #[inline(never)]
+    fn set_output_val2(x: i32) -> i32 {
+        // SAFETY: the global functions alone write the globals.
+        unsafe {
+            *(&raw mut OUTPUT_VAL2) =
+                x.wrapping_mul(2).wrapping_add(subprog2(x).wrapping_mul(2));
+        };
+        x.wrapping_mul(2)
+    }
+
+    #[inline(never)]
+    fn set_output_ctx1(ctx: &[u8; 96]) {
+        // SAFETY: the functions of the object alone write the globals.
+        unsafe {
+            *(&raw mut OUTPUT_CTX1) =
+                low32(load64(ctx.as_ptr(), 8)).cast_signed()
+        };
+    }
+
+    #[inline(never)]
+    fn set_output_ctx2(ctx: &[u8; 96]) {
+        // SAFETY: the functions of the object alone write the globals.
+        unsafe {
+            *(&raw mut OUTPUT_CTX2) =
+                low32(load64(ctx.as_ptr(), 8)).cast_signed()
+        };
+    }
+
+    #[inline(never)]
+    fn set_output_weak(x: i32) -> i32 {
+        // SAFETY: the global functions alone write the globals.
+        unsafe {
+            (&raw mut WHATEVER).write_volatile(9920);
+            *(&raw mut OUTPUT_WEAK1) = x;
+        }
+        x
+    }
+
+    #[inline(never)]
+    fn handler1(
+        ctx: &[u8; 96],
+        pid_tgid: u64,
+        my_tid: u32,
+        syscall_id: &i64,
+        whatever: &mut i32,
+    ) -> u64 {
+        let id = load64(ctx.as_ptr(), 8).cast_signed();
+        if my_tid != low32(pid_tgid) || id != *syscall_id {
+            return 0;
+        }
+        // SAFETY: `whatever` names the volatile static of the program.
+        unsafe { ptr::from_mut(whatever).write_volatile(9920) };
+        set_output_val2(1000);
+        set_output_ctx2(ctx);
+        set_output_weak(42);
+        0
+    }
+
+    #[inline(never)]
+    fn handler2(
+        ctx: &[u8; 96],
+        pid_tgid: u64,
+        my_tid: i32,
+        syscall_id: &i64,
+        whatever: &mut i32,
+    ) -> u64 {
+        let id = load64(ctx.as_ptr(), 8).cast_signed();
+        if my_tid != low32(pid_tgid).cast_signed() || id != *syscall_id {
+            return 0;
+        }
+        // SAFETY: `whatever` names the volatile static of the program.
+        unsafe { ptr::from_mut(whatever).write_volatile(9920) };
+        set_output_val1(2000);
+        set_output_ctx1(ctx);
+        set_output_weak(42);
+        0
+    }
+
+    holds!(handler1, handler2, => [LinuxSafe, XDP]);
 };
