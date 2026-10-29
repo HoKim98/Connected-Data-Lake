@@ -19,9 +19,11 @@ workspace = true
 # 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
 [features]
 default = []
-links = []
+links = ["dep:clap", "dep:wasm-direct-guest-extension", "wasm-direct-core/foreign-lang-items"]
 
 [dependencies]
+wasm-direct-guest-extension = { path = "../wasm-direct-guest-extension", optional = true, features = ["guest"] }
+clap = { workspace = true, optional = true, features = ["derive", "std"] }
 base64 = { workspace = true, features = ["alloc"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }

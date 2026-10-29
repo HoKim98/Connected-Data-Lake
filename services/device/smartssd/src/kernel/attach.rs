@@ -20,6 +20,80 @@ use wasm_direct_core::primitive::{
 /// An open descriptor belonging to the registered sigBPF miscellaneous device.
 pub struct Device(File);
 
+/// One live channel and the circuit generated from its retained program.
+pub struct Image {
+    device: Device,
+    _link: OwnedFd,
+    channel: u32,
+    circuit: Vec<u8>,
+}
+
+impl Image {
+    pub fn invoke(&self, arguments: [u64; 5]) -> io::Result<u64> {
+        invoke(&self.device, 2, self.channel, arguments)
+    }
+
+    pub fn circuit(&self) -> &[u8] {
+        &self.circuit
+    }
+}
+
+fn generate_circuit(
+    device: &Device,
+    program: BorrowedFd<'_>,
+    declarations: &[u8],
+) -> io::Result<(Vec<u8>, u32)> {
+    let count = declaration_count(declarations)?;
+    let mut circuit = Vec::new();
+    let capacity = 260 + 12 * 1048576;
+    circuit.try_reserve_exact(capacity)
+        .map_err(|_| io::Error::from_raw_os_error(libc::ENOMEM))?;
+    circuit.resize(capacity, 0);
+    let mut request = [0u8; 96];
+    request[..4].copy_from_slice(&program.as_raw_fd().to_ne_bytes());
+    request[8..12].copy_from_slice(&count.to_ne_bytes());
+    request[12..16].copy_from_slice(&u32::from_usize_or_max(capacity).to_ne_bytes());
+    request[16..24].copy_from_slice(&declarations.as_ptr().expose_provenance().to_u64().to_ne_bytes());
+    request[24..32].copy_from_slice(&circuit.as_mut_ptr().expose_provenance().to_u64().to_ne_bytes());
+    // SAFETY: The synchronous operation borrows the owned descriptor and the
+    // complete initialized buffers. Kernel output stays within capacity.
+    if unsafe { libc::ioctl(device.0.as_raw_fd(), libc::c_ulong::from(0xc0605304u32), request.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let status = u32::from_ne_bytes(request[36..40].try_into().unwrap());
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(match status {
+            3 => libc::E2BIG,
+            4 => libc::EINVAL,
+            _ => libc::EACCES,
+        }));
+    }
+    let size = u32::from_ne_bytes(request[32..36].try_into().unwrap()).to_usize();
+    if !(260..=capacity).contains(&size) || !(size - 260).is_multiple_of(12) {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    circuit.truncate(size);
+    circuit.shrink_to_fit();
+    let id = u32::from_ne_bytes(request[4..8].try_into().unwrap());
+    if id == 0 { return Err(io::Error::from_raw_os_error(libc::EIO)); }
+    Ok((circuit, id))
+}
+
+/// Admit one policy and derive both its live channel and hardware image.
+pub fn attach_generated(
+    device: &Device,
+    image: &[u8],
+    channel: u32,
+    declarations: &[u8],
+    log: &mut [u8],
+) -> io::Result<Image> {
+    declaration_count(declarations)?;
+    let device = Device(device.0.try_clone()?);
+    let mut circuit = Vec::new();
+    let link = attach_inner(image, 2, channel, declarations, log, None, Some((&device, &mut circuit)))?;
+    Ok(Image { device, _link: link, channel, circuit })
+}
+
 fn declaration_count(declarations: &[u8]) -> io::Result<u32> {
     if declarations.is_empty()
         || !declarations.len().is_multiple_of(176)
@@ -462,7 +536,7 @@ pub fn attach(
     if member > 1 {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
-    attach_inner(image, member, channel, &[], log, None)
+    attach_inner(image, member, channel, &[], log, None, None)
 }
 
 /// Register a total transition with device-specific signal relations.
@@ -473,7 +547,7 @@ pub fn attach_rules(
     log: &mut [u8],
 ) -> io::Result<OwnedFd> {
     declaration_count(declarations)?;
-    attach_inner(image, 2, channel, declarations, log, None)
+    attach_inner(image, 2, channel, declarations, log, None, None)
 }
 
 /// Register a transition after Linux admits its matching hardware circuit.
@@ -490,7 +564,7 @@ pub fn attach_circuit(
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
     }
     declaration_count(declarations)?;
-    attach_inner(image, member, channel, declarations, log, Some((device, circuit)))
+    attach_inner(image, member, channel, declarations, log, Some((device, circuit)), None)
 }
 
 fn attach_inner(
@@ -500,6 +574,7 @@ fn attach_inner(
     declarations: &[u8],
     log: &mut [u8],
     circuit: Option<(&Device, &[u8])>,
+    generated: Option<(&Device, &mut Vec<u8>)>,
 ) -> io::Result<OwnedFd> {
     if image.is_empty()
         || !image.len().is_multiple_of(8)
@@ -563,6 +638,11 @@ fn attach_inner(
         }
         result => result?,
     };
+    let source_id = if let Some((device, circuit)) = generated {
+        let (bytes, id) = generate_circuit(device, program.as_fd(), declarations)?;
+        *circuit = bytes;
+        id
+    } else { 0 };
     if let Some((device, circuit)) = circuit {
         let outcome = admit_circuit(device, program.as_fd(), circuit, declarations)?;
         let status = u32::from_le_bytes(outcome[..4].try_into().unwrap());
@@ -610,6 +690,11 @@ fn attach_inner(
         &mut value,
         data + btf.field(type_id, c"channel")?.1,
         &channel.to_ne_bytes(),
+    )?;
+    write(
+        &mut value,
+        data + btf.field(type_id, c"reserved")?.1,
+        &source_id.to_ne_bytes(),
     )?;
     if member == 2 {
         write(

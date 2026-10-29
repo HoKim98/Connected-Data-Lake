@@ -1,13 +1,131 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Signal circuit admission against a retained Linux program descriptor.
 
-use crate::{program_outcome, types, Program};
+use crate::{program_operation, program_outcome, signal, types, Program};
 use kernel::{
     alloc::{flags::GFP_KERNEL_ACCOUNT, KVVec},
     bindings,
     prelude::*,
     uaccess::{UserPtr, UserSlice},
 };
+
+pub(crate) const GENERATE_IOCTL: u32 = 0xc0605304;
+
+fn encode(graph: signal::Circuit<'_>) -> Result<KVVec<u8>> {
+    let mut live = KVVec::new();
+    live.resize(graph.node_count(), 0u8, GFP_KERNEL_ACCOUNT)?;
+    for &node in graph.outputs() {
+        *live.get_mut(node as usize).ok_or(EINVAL)? = 1;
+    }
+    for node in (2..live.len()).rev() {
+        if live[node] != 0 {
+            let (_, low, high) = graph.gate(node).ok_or(EINVAL)?;
+            *live.get_mut(low as usize).ok_or(EINVAL)? = 1;
+            *live.get_mut(high as usize).ok_or(EINVAL)? = 1;
+        }
+    }
+    let mut mapped = KVVec::new();
+    mapped.resize(graph.node_count(), 0u32, GFP_KERNEL_ACCOUNT)?;
+    *mapped.get_mut(1).ok_or(EINVAL)? = 1;
+    let mut output = KVVec::new();
+    output.resize(260, 0u8, GFP_KERNEL_ACCOUNT)?;
+    let mut gates = 0u32;
+    for node in 2..live.len() {
+        if live[node] == 0 {
+            continue;
+        }
+        let (variable, low, high) = graph.gate(node).ok_or(EINVAL)?;
+        let condition = 2 + (variable % 5) * 64 + variable / 5;
+        let clear = *mapped.get(low as usize).ok_or(EINVAL)?;
+        let set = *mapped.get(high as usize).ok_or(EINVAL)?;
+        if clear == 0 && set == 1 {
+            mapped[node] = condition;
+            continue;
+        }
+        mapped[node] = types::CIRCUIT_INPUT_WIRES as u32 + gates;
+        gates += 1;
+        for value in [condition, clear, set] {
+            output.extend_from_slice(&value.to_le_bytes(), GFP_KERNEL_ACCOUNT)?;
+        }
+    }
+    output[..4].copy_from_slice(&gates.to_le_bytes());
+    for (bit, &node) in graph.outputs().iter().enumerate() {
+        let at = 4 + bit * 4;
+        output[at..at + 4].copy_from_slice(&mapped[node as usize].to_le_bytes());
+    }
+    Ok(output)
+}
+
+pub(crate) fn generate(argument: usize) -> Result<isize> {
+    let (mut reader, mut writer) =
+        UserSlice::new(UserPtr::from_addr(argument), 96).reader_writer();
+    let mut request = [0u8; 96];
+    reader.read_slice(&mut request)?;
+    let descriptor = word(&request[..4])?;
+    let rule_count = word(&request[8..12])? as usize;
+    let capacity = word(&request[12..16])? as usize;
+    if word(&request[4..8])? != 0
+        || !(1..=types::MAX_RULES).contains(&rule_count)
+        || capacity > 260 + 12 * types::MAX_CIRCUIT_GATES
+    {
+        return Err(EINVAL);
+    }
+    let target = address(&request[24..32])?;
+    if capacity != 0 {
+        target.checked_add(capacity - 1).ok_or(EFAULT)?;
+    }
+    // SAFETY: The fd lookup takes an independent reference to one immutable
+    // loaded image. The callback and output copy finish before its release.
+    let program = Program(kernel::error::from_err_ptr(unsafe {
+        bindings::bpf_prog_get_type_dev(
+            descriptor,
+            bindings::bpf_prog_type_BPF_PROG_TYPE_STRUCT_OPS,
+            false,
+        )
+    })?);
+    let bytes = copy(address(&request[16..24])?, rule_count * types::Rule::ENCODED_BYTES)?;
+    let mut rules = KVVec::with_capacity(rule_count, GFP_KERNEL_ACCOUNT)?;
+    for bytes in bytes.chunks_exact(types::Rule::ENCODED_BYTES) {
+        rules.push(types::Rule::from_le_bytes(bytes).ok_or(EINVAL)?, GFP_KERNEL_ACCOUNT)?;
+    }
+    drop(bytes);
+    let mut encoded = None;
+    // SAFETY: Program and the owned rule snapshot outlive the analysis.
+    // The signal engine calls emit only after every relation has succeeded.
+    let mut outcome = unsafe {
+        program_operation(program.0, &rules, None, &mut |graph| {
+            encoded = Some(encode(graph));
+            encoded.as_ref().is_some_and(|result| result.is_ok())
+        })?
+    };
+    let mut required = 0u32;
+    if let Some(bytes) = encoded {
+        let bytes = bytes?;
+        required = u32::try_from(bytes.len()).map_err(|_| E2BIG)?;
+        if outcome.status == 0 {
+            if bytes.len() > capacity {
+                outcome.status = 3;
+            } else {
+                UserSlice::new(UserPtr::from_addr(target), bytes.len())
+                    .writer().write_slice(&bytes)?;
+            }
+        }
+    }
+    for (value, bytes) in [required, outcome.status, outcome.instruction, outcome.rule]
+        .into_iter().zip(request[32..48].chunks_exact_mut(4))
+    {
+        bytes.copy_from_slice(&value.to_ne_bytes());
+    }
+    for (value, bytes) in outcome.arguments.into_iter().zip(request[48..88].chunks_exact_mut(8)) {
+        bytes.copy_from_slice(&value.to_ne_bytes());
+    }
+    request[88..96].copy_from_slice(&outcome.output.to_ne_bytes());
+    // SAFETY: Program retains the same immutable image through this reply.
+    let id = unsafe { (*(*program.0).aux).id };
+    request[4..8].copy_from_slice(&id.to_ne_bytes());
+    writer.write_slice(&request)?;
+    Ok(0)
+}
 
 fn word(bytes: &[u8]) -> Result<u32> {
     Ok(u32::from_ne_bytes(bytes.try_into().map_err(|_| EINVAL)?))

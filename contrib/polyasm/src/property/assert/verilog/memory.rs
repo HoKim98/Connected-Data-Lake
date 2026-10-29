@@ -35,6 +35,9 @@
 //! - `various/mem2reg.ys`: `top`.
 //! - `memories/nordports.ys`: `top`.
 //! - `check_mem/variable.ys`, `check_mem/bad_il.ys`: `top`.
+//! - `verific/memory_semantics.ys`: `top`; `verific/rom_case.ys`: `rom`,
+//!   `rom_example`; `verific/ext_ramnet_err.ys` (`verific/ext_ramnet_err.sv`):
+//!   `top`, `sub_rom`.
 //!
 //! A memory reads as an array of its words the caller lends (`&mut [u8;
 //! 16]`), holding the contents before the edge, which the body reads first
@@ -1507,4 +1510,158 @@ const _: () = {
     }
 
     holds!(variable, bad_il => [Verilog]);
+};
+
+/// `verific/memory_semantics.ys`, the design `top`: the `(* ram_style =
+/// "block" *)` memory `mem` of `DEPTH = 2**DEPTH_LOG2` words of `WIDTH =
+/// BYTEWIDTH*4` bits (`DEPTH_LOG2 = 4`, `BYTEWIDTH = 8`) starts at `mem[i] =
+/// PRIME1 * i` (`PRIME1 = 237481091`); the 4-bit `counter` counts up from 0
+/// through a blocking assignment until it wraps and sets `done`; while
+/// `!done` each edge reads `expect_old_data <= mem[counter]`, writes
+/// `new_data = PRIME2 * counter` (`PRIME2 = 296851369`) byte by byte, the
+/// bits `[23:16]` through a blocking assignment and the others through
+/// nonblocking ones, and reads `expect_mixed_data <= mem[counter]` after the
+/// blocking write; the processes of `done_delay1` and `done_delay2` assert
+/// the old word, the mixed word and the word two edges later. `hierarchy`,
+/// `proc`, `opt_clean` and `memory -nomap -nordff` leave one `$mem_v2`, and
+/// `sim -assert -clock clk -n 20` runs 20 edges with every assertion
+/// holding: the design holds. The body takes the registers without an
+/// initial value, `expect_old_data`, `expect_mixed_data`, `counter_delay1`
+/// and `counter_delay2`.
+const _: () = {
+    const DEPTH_LOG2: u32 = 4;
+    const DEPTH: usize = 1 << DEPTH_LOG2;
+    const PRIME1: u32 = 237481091;
+    const PRIME2: u32 = 296851369;
+
+    #[inline(never)]
+    fn memory_semantics(
+        (expect_old_data, expect_mixed_data): (u32, u32),
+        (counter_delay1, counter_delay2): (u8, u8),
+    ) {
+        let mut mem = [0_u32; DEPTH];
+        let mut i = 0_u32;
+        while i < DEPTH as u32 {
+            mem[i as usize] = PRIME1.wrapping_mul(i);
+            i = i.wrapping_add(1);
+        }
+        let (mut counter, mut done) = (0_u8, false);
+        let (mut expect_old_data, mut expect_mixed_data) =
+            (expect_old_data, expect_mixed_data);
+        let (mut done_delay1, mut new_data_delay1, mut old_data_delay1) =
+            (true, 1_u32, 1_u32);
+        let (mut counter_delay1, mut counter_delay2) =
+            (counter_delay1 & 0xF, counter_delay2 & 0xF);
+        let (mut done_delay2, mut new_data_delay2) = (true, 1_u32);
+        let mut step = 0_u32;
+        while step < 20 {
+            if !done_delay1 {
+                asserted(expect_old_data == old_data_delay1);
+                asserted(expect_mixed_data >> 24 == old_data_delay1 >> 24);
+                asserted(
+                    (expect_mixed_data >> 16) & 0xFF
+                        == (new_data_delay1 >> 16) & 0xFF,
+                );
+                asserted(
+                    expect_mixed_data & 0xFFFF == old_data_delay1 & 0xFFFF,
+                );
+            }
+            if !done_delay2 {
+                asserted(
+                    mem[usize::from(counter_delay2 & 0xF)] == new_data_delay2,
+                );
+            }
+            let old_data = PRIME1.wrapping_mul(u32::from(counter));
+            let new_data = PRIME2.wrapping_mul(u32::from(counter));
+            let mut next_counter = counter;
+            if !done {
+                next_counter = next_counter.wrapping_add(1) & 0xF;
+            }
+            let next_done = if next_counter == 0 { true } else { done };
+            if !done {
+                let index = usize::from(counter & 0xF);
+                expect_old_data = mem[index];
+                mem[index] =
+                    (mem[index] & !0x00FF_0000) | (new_data & 0x00FF_0000);
+                expect_mixed_data = mem[index];
+                mem[index] = new_data;
+            }
+            (counter_delay2, done_delay2, new_data_delay2) =
+                (counter_delay1, done_delay1, new_data_delay1);
+            (
+                counter_delay1,
+                done_delay1,
+                new_data_delay1,
+                old_data_delay1,
+            ) = (counter, done, new_data, old_data);
+            (counter, done) = (next_counter, next_done);
+            step = step.wrapping_add(1);
+        }
+    }
+
+    holds!(memory_semantics => [Verilog]);
+};
+
+/// `verific/rom_case.ys`, the designs `rom` (SystemVerilog) and
+/// `rom_example` (VHDL, `rom_style` of `"block"`): on the rising edge of
+/// `clk`, `data` takes `8'h12`, `8'hAB`, `8'h42`, `8'h23`, `8'h66`, `8'hC0`,
+/// `8'h3F` and `8'h95` for the 3-bit `addr` from `3'b000` to `3'b111`
+/// (`when others` for the last in VHDL). `proc`, `opt`, `opt -full`, `memory
+/// -nomap`, `memory_libmap -lib ../memlib/memlib_block_sdp.txt` and
+/// `memory_map` map each table onto one `RAM_BLOCK_SDP` (`select
+/// -assert-count 1 t:RAM_BLOCK_SDP`): each design holds.
+const _: () = {
+    #[inline(never)]
+    fn rom(addr: u8) -> u8 {
+        match addr & 0b111 {
+            0b000 => 0x12,
+            0b001 => 0xAB,
+            0b010 => 0x42,
+            0b011 => 0x23,
+            0b100 => 0x66,
+            0b101 => 0xC0,
+            0b110 => 0x3F,
+            _ => 0x95,
+        }
+    }
+
+    #[inline(never)]
+    fn rom_example(addr: u8) -> u8 {
+        match addr & 0b111 {
+            0b000 => 0x12,
+            0b001 => 0xAB,
+            0b010 => 0x42,
+            0b011 => 0x23,
+            0b100 => 0x66,
+            0b101 => 0xC0,
+            0b110 => 0x3F,
+            _ => 0x95,
+        }
+    }
+
+    holds!(rom, rom_example => [Verilog]);
+};
+
+/// `verific/ext_ramnet_err.ys`, the design `top` of
+/// `verific/ext_ramnet_err.sv`: the instance `u_sub_rom` of `sub_rom` reads
+/// `data <= mem[addr]` from its 16-word memory on `posedge clk`, and `top`
+/// assumes `u_sub_rom.mem[f_addr] == f_data`, a reference into the memory of
+/// the instance. `verific -import top` ends with `Memory net '...' missing,
+/// possibly no driver, use verific -flatten.` (`logger -expect error`): the
+/// design breaks.
+const _: () = {
+    #[inline(always)]
+    fn sub_rom(addr: u8, mem: &[u8; 16]) -> u8 {
+        mem[usize::from(addr & 0xF)]
+    }
+
+    #[inline(never)]
+    fn ext_ramnet_err(addr: u8, f_addr: u8, f_data: u8, mem: &[u8; 16]) -> u8 {
+        let data = sub_rom(addr, mem);
+        let _ = (f_addr, f_data);
+        ended();
+        data
+    }
+
+    breaks!(ext_ramnet_err => [Verilog]);
 };

@@ -66,6 +66,11 @@
 //!   `DIV1`, `AND2`, `MUX2`, `FF` and `VCC` of `hana/hana_vlib.v`.
 //! - `verilog/issue5745.ys`: `mod`.
 //! - `various/bug3462.ys` (`various/sub.v`): `top`.
+//! - `verific/blackbox_empty.ys`, `verific/blackbox.ys`: `top` over the black
+//!   box `TEST_CELL`; `verific/blackbox_ql.ys`: `top` over the black box
+//!   `QL_DSP2_MULT_REGIN_REGOUT`; `verific/mixed_flist.ys`
+//!   (`verific/mixed_flist.flist`, `verific/mixed_flist.sv`,
+//!   `verific/mixed_flist.vhd`): `sv_top`, `vhdl_mod`.
 //!
 //! A parameterized module reads as a Rust function generic over one `const`
 //! parameter per Verilog parameter, under the name of the parameter in upper
@@ -1385,4 +1390,64 @@ const _: () = {
     }
 
     holds!(sub, top => [Verilog]);
+};
+
+/// `verific/blackbox_empty.ys` and `verific/blackbox.ys`, the design `top`:
+/// the instances `test1` and `test2` of `TEST_CELL` (`clk`, `a`, `b`,
+/// `output reg c`, `parameter PATH = "DEFAULT"`) under `.PATH("TEST")` over
+/// `.b(1'b1)` and under `.PATH("DEFAULT")` over `.b(1'bx)`, answering `c`
+/// and `d`. `TEST_CELL` stands empty in `verific/blackbox_empty.ys` and as a
+/// library module (`verific -sv -lib`, `c <= PATH == "DEFAULT" ? a : b` on
+/// `posedge clk`) in `verific/blackbox.ys`, and `verific -import top` and
+/// `hierarchy -top top` keep both instances as black-box cells (`select
+/// -assert-count 2 t:TEST_CELL`), so `c` and `d` read as the values the two
+/// cells answer: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn blackbox_empty(test1_c: bool, test2_c: bool) -> (bool, bool) {
+        (test1_c, test2_c)
+    }
+
+    #[inline(never)]
+    fn blackbox(test1_c: bool, test2_c: bool) -> (bool, bool) {
+        (test1_c, test2_c)
+    }
+
+    holds!(blackbox_empty, blackbox => [Verilog]);
+};
+
+/// `verific/blackbox_ql.ys`, the design `top`: the instance `u1` of
+/// `QL_DSP2_MULT_REGIN_REGOUT #(.MODE_BITS(80'h1232324))`, which `verific -sv
+/// -lib +/quicklogic/qlf_k6n10f/dsp_sim.v` reads as a library module, over
+/// the 20-bit `a`, the 18-bit `b` and the controls, answering the 38-bit `z`.
+/// `synth_quicklogic -family qlf_k6n10f` keeps the cell (`select -assert-count
+/// 1 t:QL_DSP2_MULT_REGIN_REGOUT a:MODE_BITS=80'h1232324`), so `z` reads as
+/// the value the cell answers: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn blackbox_ql(u1_z: u64) -> u64 {
+        u1_z & 0x3F_FFFF_FFFF
+    }
+
+    holds!(blackbox_ql => [Verilog]);
+};
+
+/// `verific/mixed_flist.ys`, the design `sv_top` of `verific/mixed_flist.sv`:
+/// the instance `u_vhdl` of the VHDL entity `vhdl_mod` of
+/// `verific/mixed_flist.vhd` (`y <= a`), both files named in
+/// `verific/mixed_flist.flist`. `verific -f -sv mixed_flist.flist` and
+/// `verific -import sv_top` leave the module (`select -assert-mod-count 1
+/// sv_top`): the design holds.
+const _: () = {
+    #[inline(always)]
+    fn vhdl_mod(a: bool) -> bool {
+        a
+    }
+
+    #[inline(never)]
+    fn mixed_flist(a: bool) -> bool {
+        vhdl_mod(a)
+    }
+
+    holds!(mixed_flist => [Verilog]);
 };

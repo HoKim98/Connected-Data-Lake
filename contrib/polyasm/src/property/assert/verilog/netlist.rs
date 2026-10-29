@@ -64,6 +64,7 @@
 //!   (`bugpoint/procs.il`), `bugpoint/raise_error.ys`; `sdc/alu_sub.ys`,
 //!   `sdc/side-effects.sh`, `sdc/unknown-getter.sh` (`sdc/alu_sub.v`): the
 //!   designs `bugpoint` minimizes and `sdc` constrains.
+//! - `verific/port_bus_order.ys`: `simple`.
 //!
 //! Each script checks the netlist a command leaves (`select -assert-count`,
 //! `select -assert-none`, `select -assert-mod-count`), the log it writes
@@ -2951,4 +2952,17 @@ const _: () = {
     }
 
     holds!(bad => [Verilog]);
+};
+
+/// `verific/port_bus_order.ys`, the design `simple`: `result = I2 & I1` over
+/// 4 bits, its ports in the order `I2`, `I1`, `result`. `verific -import
+/// simple` and `write_verilog` keep that order (`!grep -qF
+/// 'simple(I2, I1, result)'`): the design holds.
+const _: () = {
+    #[inline(never)]
+    fn port_bus_order(i2: u8, i1: u8) -> u8 {
+        i2 & i1 & 0xF
+    }
+
+    holds!(port_bus_order => [Verilog]);
 };

@@ -58,3 +58,57 @@ pub fn declarations(cap: u64) -> Vec<u8> {
     }
     bytes
 }
+
+pub fn quiescent() -> Vec<u8> {
+    let mut bytes = declarations(4);
+    let mut row = [0u8; 176];
+    for (i, (input, mask, value)) in [(0u32, 7u64, 1u64), (1, 15 << 8, 0)].into_iter().enumerate() {
+        let at = i * 24;
+        row[at..at + 8].copy_from_slice(&mask.to_le_bytes());
+        row[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
+        row[at + 16..at + 20].copy_from_slice(&input.to_le_bytes());
+    }
+    for (i, input) in [5u32, 0].into_iter().enumerate() {
+        let at = 96 + i * 16;
+        row[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        row[at + 8..at + 12].copy_from_slice(&input.to_le_bytes());
+    }
+    row[168..172].copy_from_slice(&2u32.to_le_bytes());
+    row[172..176].copy_from_slice(&2u32.to_le_bytes());
+    bytes.extend_from_slice(&row);
+    bytes
+}
+
+pub struct Runtime(Vec<Row>);
+struct Row {
+    conditions: Vec<(usize, u64, u64)>,
+    projections: Vec<(usize, u64, u32)>,
+    expected: u64,
+}
+
+impl Runtime {
+    pub fn new(bytes: &[u8]) -> Self {
+        let u32_at = |row: &[u8], at| u32::from_le_bytes(row[at..at + 4].try_into().unwrap());
+        let u64_at = |row: &[u8], at| u64::from_le_bytes(row[at..at + 8].try_into().unwrap());
+        Self(bytes.chunks_exact(176).map(|row| Row {
+            conditions: (0..u32_at(row, 168) as usize).map(|i| {
+                let at = i * 24;
+                (u32_at(row, at + 16) as usize, u64_at(row, at), u64_at(row, at + 8))
+            }).collect(),
+            projections: (0..u32_at(row, 172) as usize).map(|i| {
+                let at = 96 + i * 16;
+                (u32_at(row, at + 8) as usize, u64_at(row, at), u32_at(row, at + 12))
+            }).collect(),
+            expected: u64_at(row, 160),
+        }).collect())
+    }
+
+    pub fn allows(&self, input: [u64; 5], output: u64) -> bool {
+        let words = [input[0], input[1], input[2], input[3], input[4], output];
+        self.0.iter().all(|row| {
+            !row.conditions.iter().all(|&(input, mask, value)| words[input] & mask == value)
+                || row.projections.iter().fold(0, |value, &(input, mask, shift)|
+                    value ^ ((words[input] >> shift) & mask)) == row.expected
+        })
+    }
+}

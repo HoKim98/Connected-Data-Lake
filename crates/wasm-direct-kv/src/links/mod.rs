@@ -1,26 +1,20 @@
-//! Public links and the private Raft endpoints of a single shard member.
+//! Public expiring links served by one resident PolyASM guest work.
 
 mod consts;
 mod model;
 mod owner;
-mod raft;
 mod store;
 mod transport;
 
 use alloc::{format, string::ToString, vec::Vec};
 use wasm_direct_core::{
     error::ErrorKind,
-    fs,
-    futures::{self, FutureExt, TryStreamExt},
-    path::PathBuf,
+    futures::TryStreamExt,
     result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
-use self::{
-    model::{Answer, Client, Config},
-    transport::{Message, Reply},
-};
+use self::model::{Answer, Client, Config, Link};
 
 async fn body(handle: &mut HttpHandle, maximum: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -52,31 +46,13 @@ async fn response(
 
 // 교시: "https://go.mobilex.kr/<짧은 TTL key> 형식으로 익명링크 공유 기능을 구현한다."
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
-    let config: Config = serde_json::from_slice(
-        &fs::read(&PathBuf::try_from(consts::CONFIG)?).await?,
-    )?;
-    config.check()?;
-    // 교시: "kv 에 그 어떤 종류의 host 구현도 개입할 수 없다.
-    // 난 분명 guest 코드를 작성하라고 했다."
-    // The first guest work owns the shard. Its HTTP response is flushed
-    // before the work continues receiving eDMA requests for that shard.
-    // The gateway already keeps an async guest work alive until it ends.
-    if let Some(listener) = owner::bind().await? {
-        let owner = owner::run(config.clone(), listener).fuse();
-        let request = dispatch(handle, &config).fuse();
-        futures::pin_mut!(owner, request);
-        let response = futures::select_biased! {
-            result = owner => {
-                result?;
-                return Err(ErrorKind::ConnectionAborted.into());
-            },
-            result = request => result,
-        };
-        owner.await?;
-        response
-    } else {
-        dispatch(handle, &config).await
-    }
+    let config = Config::read().await?;
+    dispatch(handle, &config).await
+}
+
+pub async fn owner() -> Result<()> {
+    let config = Config::read().await?;
+    owner::run(config).await
 }
 
 async fn dispatch(
@@ -85,7 +61,7 @@ async fn dispatch(
 ) -> Result<HttpResponse> {
     let method = handle.method().to_string();
     let path = handle.path().split('?').next().unwrap().to_string();
-    if method == consts::OPTIONS {
+    if path == consts::LINKS_ROUTE && method == consts::OPTIONS {
         return response(
             handle,
             &config,
@@ -93,40 +69,18 @@ async fn dispatch(
         )
         .await;
     }
-    if path == consts::RPC_ROUTE && method == consts::POST {
-        let request = serde_json::from_slice(
-            &body(&mut handle, consts::FRAME_BYTES).await?,
-        )?;
-        let Reply::Raft(answer) =
-            transport::local(Message::Raft(request)).await?
-        else {
-            return Err(ErrorKind::InvalidData.into());
-        };
-        return response(
-            handle,
-            &config,
-            Answer::new(200, serde_json::to_value(answer)?),
-        )
-        .await;
-    }
-    if path == consts::CLIENT_ROUTE && method == consts::POST {
-        let request = serde_json::from_slice(
-            &body(&mut handle, consts::BODY_BYTES).await?,
-        )?;
-        let Reply::Client(answer) =
-            transport::local(Message::Client(request)).await?
-        else {
-            return Err(ErrorKind::InvalidData.into());
-        };
-        return response(
-            handle,
-            &config,
-            Answer::new(200, serde_json::to_value(answer)?),
-        )
-        .await;
-    }
     let public_key = path.strip_prefix('/').filter(|key| !key.contains('/'));
     let api_key = path.strip_prefix(consts::LINK_PREFIX);
+    // 교시: "리디렉션은 GET만 접수하고 Authorization 헤더를 무시한다."
+    if public_key.is_some()
+        && path != crate::consts::HEALTH_ROUTE
+        && method != consts::GET
+    {
+        let mut response = handle.response(405).await?;
+        response.append_header(consts::ALLOW, consts::GET);
+        response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
+        return response.body(Vec::new()).await;
+    }
     let request =
         if path == crate::consts::HEALTH_ROUTE && method == consts::GET {
             Client::Health
@@ -134,10 +88,19 @@ async fn dispatch(
             Client::Create(serde_json::from_slice(
                 &body(&mut handle, consts::BODY_BYTES).await?,
             )?)
+        } else if let Some(key) = api_key
+            && method == consts::PUT
+            && key_is_valid(key)
+        {
+            // 교시: "기존 `Link` JSON과 절대 `expiresAt` 값을 그대로
+            // 보관하는 멱등 내부 `PUT /v1/links/<key>`를 제공하며"
+            let link: Link = serde_json::from_slice(
+                &body(&mut handle, consts::BODY_BYTES).await?,
+            )?;
+            Client::Put(key.to_string(), link)
         } else if let Some(key) = api_key.or(public_key)
             && method == consts::GET
-            && key.len() == consts::KEY_LENGTH
-            && key.bytes().all(|byte| consts::PREFIXES.contains(&byte))
+            && key_is_valid(key)
         {
             Client::Get(key.to_string())
         } else {
@@ -148,7 +111,7 @@ async fn dispatch(
             )
             .await;
         };
-    let answer = transport::client(&config, request).await?;
+    let answer = transport::client(request).await?;
     if let Some(key) = public_key
         && answer.status == 200
         && path != crate::consts::HEALTH_ROUTE
@@ -163,4 +126,10 @@ async fn dispatch(
         return response.body(Vec::new()).await;
     }
     response(handle, &config, answer).await
+}
+
+fn key_is_valid(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= consts::KEY_MAXIMUM
+        && key.bytes().all(|byte| consts::PREFIXES.contains(&byte))
 }

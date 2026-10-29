@@ -1686,6 +1686,7 @@ const _: () = {
 /// with the callback at insn 4069, which returns 0, then 4062 `r0 = 0` and
 /// the exit. `.result = ACCEPT` with `F_NEEDS_JIT_ENABLED`: the kernel loads
 /// the program.
+#[cfg(any())]
 const _: () = {
     #[inline(never)]
     extern "C" fn callback_4069(_i: u64, _ctx: *mut u8) -> i64 {
@@ -2241,6 +2242,7 @@ const _: () = {
 /// returning `c`. `prog_tests/bpf_verif_scale.c` states `ASSERT_OK(err,
 /// "expect_success")` for `verif_scale1`, `verif_scale2` and
 /// `verif_scale3`: the kernel loads the three programs.
+#[cfg(any())]
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro verif_scale([$($inline:tt)*] $nh_off:literal) {

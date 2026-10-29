@@ -141,9 +141,9 @@
 //!   conjunction and the disjunction of their drivers). A net nothing drives,
 //!   an output nothing drives and an implicit net nothing drives read zero.
 //! - An `inout` port reads as a parameter, the value the drivers outside the
-//!   design put on the net, and as an answer, the value the design drives
-//!   onto it, `z` reading zero; the design reads the net as its own value
-//!   where it drives the net and as the outside value where it drives `z`.
+//!   design put on the net, and as an answer, the value the design drives onto
+//!   it, `z` reading zero; the design reads the net as its own value where it
+//!   drives the net and as the outside value where it drives `z`.
 //! - An escaped name (`\1dff`, `\q~`, `cl$k`) reads with each character an
 //!   identifier leaves out as `_` and with `_` before a leading digit (`_1dff`,
 //!   `q_`, `cl_k`), and a name Rust reserves reads as a raw identifier (`r#in`,
@@ -174,11 +174,40 @@
 //!   out. A design a script reads once as written and once under a macro
 //!   (`FAIL`) reads as one body for each, the second under the name of the
 //!   first and the suffix `_fail`.
+//! - A script that reads one module several times, under other parameter values
+//!   (`chparam`, `hierarchy -chparam`), attributes (`setattr`) or options of
+//!   its command, reads as one body for each run in the order of the script:
+//!   the first run under the name of the module and each later run under that
+//!   name and its ordinal (`sync_ram_sdp`, `sync_ram_sdp_2`), the doc of the
+//!   block naming what each run sets.
+//! - The processes of several clocks over one memory read as one edge of every
+//!   clock together: each read takes the word before the edge, and the writes
+//!   land in the order of the processes in the source.
+//! - A script of `verific` reads its design through Verific (`verific -import`,
+//!   `read -sv` and `read -vhdl` of a Yosys built with Verific) and takes the
+//!   verdict its checks give it, a VHDL entity reading as a module.
 //! - A generator that draws cells (`test_cell`) reads as one body for each cell
 //!   type it draws, at the widest widths it draws, under the name of the cell
 //!   without `$` (`$_AOI3_` reading `gate_aoi3`), and once more with signed
 //!   operands (`_signed`) where the signedness changes the answer at those
 //!   widths.
+//! - A case pytest draws (`functional/rtlil_cells.py`) keeps its id, each `-`
+//!   read as `_` and `S` and `U` in lower case (`add-16-32-48-S-S` reads
+//!   `add_16_32_48_s_s`), and a parameter the seed of the run draws (the `LUT`
+//!   of `$lut`) reads as the last argument of the body.
+//! - A system task that prints (`$display`, `$displayh`) reads as the text it
+//!   prints: the body writes the bytes of each line into the text the caller
+//!   lends, through the formatting of `kernel/fmt.cc` that [`display`] states.
+//! - A design whose outputs carry `x` by the rules of IEEE 1364-2005 (the
+//!   VlogHammer designs of `vloghtb`) reads each value as its bits and its `x`
+//!   bits, each operator carrying `x` the way IEEE 1364-2005 (5.1) carries it,
+//!   and each `x` bit of an output as zero, the bit `miter -ignore_gold_x`
+//!   leaves open and the bit the reference vectors mark as open.
+//! - A module a pass of Yosys writes (`symfpu`) reads as the Rust port of the
+//!   library the pass writes it through, each `$assert` cell the pass places
+//!   reading as [`asserted`] where the script keeps the cells, and a script
+//!   that runs `sat` once over the module alone and once over a design around
+//!   it reads as one body that runs the two in the order of the script.
 //!
 //! The families, each with the directories, files and designs of `tests` it
 //! gathers; a family whose name links to a submodule carries its designs
@@ -209,7 +238,9 @@
 //!   `various/bug1710`, `various/bug1876`, `various/primitives`,
 //!   `various/sformatf`, `various/constcomment`; the gate, buffer, negation,
 //!   shift, reduction and expression designs of `hana` and the gate-level,
-//!   parity and tutorial designs of `asicworld`.
+//!   parity and tutorial designs of `asicworld`;
+//!   `verific/import_warning_operator`; the 254 VlogHammer designs
+//!   `vloghtb/run-test.sh` reads from `vloghammer_tb.tar.bz2`.
 //! - [`mux`]: the multiplexers and the `case` and `if` selections of
 //!   `simple/muxtree.v`, `simple/case_expr_const.v`,
 //!   `simple/case_expr_non_const.v`, `simple/case_expr_query.sv`,
@@ -223,7 +254,7 @@
 //!   `proc/bug5572`, `proc/clean_undef_case`; `verilog/bug5572`,
 //!   `verilog/assign_to_reg`, `verilog/roundtrip_proc`; the selects and
 //!   decoders of `hana` and the selects, decoders, encoders and ROM of
-//!   `asicworld`.
+//!   `asicworld`; `verific/case`, `verific/range_case`.
 //! - [`register`]: the flip-flops, resets, enables, initial values and latches
 //!   of `simple/always01.v`, `simple/always02.v`, `simple/always03.v`,
 //!   `simple/dff_different_styles.v`, `simple/dff_init.v`, `simple/process.v`,
@@ -271,17 +302,20 @@
 //!   [`function`]); `various/hierarchy*`, `various/chparam`,
 //!   `various/logic_param_simple`, `various/bug3462`; `svinterfaces`;
 //!   `verilog/issue5745`; `hana/test_simulation_vlib.v` over the cells of
-//!   `hana/hana_vlib.v`.
+//!   `hana/hana_vlib.v`; `verific/blackbox_empty`, `verific/blackbox`,
+//!   `verific/blackbox_ql`, `verific/mixed_flist`.
 //! - [`types`]: the typedefs, structs, unions, enumerations, casts and packed
 //!   and unpacked arrays of SystemVerilog in `svtypes`, `verilog/typedef_*`,
 //!   `verilog/struct_access`, `various/struct_access`, `various/param_struct`,
-//!   `various/signed`, `various/rand_const`.
+//!   `various/signed`, `various/rand_const`; `verific/bounds`,
+//!   `verific/enum_values`.
 //! - [`memory`]: the memories of `simple/memory.v`, `simple/mem2reg.v`,
 //!   `simple/mem2reg_bounds_tern.v`, `simple/mem_arst.v`, `simple/arrays01.v`,
 //!   `simple/arrays02.sv`, `simple/arraycells.v`,
 //!   `simple/memwr_port_connection.sv`; the designs of `memories`, `memfile`
 //!   and `check_mem`; `verilog/mem_bounds`; `various/memory_word_as_index`,
-//!   `various/mem2reg`.
+//!   `various/mem2reg`; `verific/memory_semantics`, `verific/rom_case`,
+//!   `verific/ext_ramnet_err`.
 //! - [`arithmetic`]: the adders, multipliers and trees of `arith_tree`,
 //!   `alumacc`, `peepopt`, `simple/multiplier.v`, `simple/fiedler-cooley.v`.
 //! - [`sharing`]: the resource sharing of `various/share_keep` and of the
@@ -309,7 +343,8 @@
 //!   `various/logger_*`, `various/const_cmdline*`, `various/tcl_apis`,
 //!   `various/bug4082` and `various/bug4909`; the selections of `select`, the
 //!   readers and writers of `rtlil`, `blif`, `aiger`, `write_verilog`, `cxxrtl`
-//!   and `rpc`, and the commands of `bugpoint` and `sdc`.
+//!   and `rpc`, and the commands of `bugpoint` and `sdc`;
+//!   `verific/port_bus_order`.
 //! - [`formal`]: the immediate and concurrent assertions, assumptions, miters
 //!   and proofs of `sat` (`sat/grom.ys` and `sat/sim_counter.ys` standing in
 //!   `simulation`), of the SBY jobs `sva/runtest.sh` writes for each design of
@@ -319,11 +354,20 @@
 //!   `various/cutpoint_*`, `various/chformal_*`,
 //!   `various/formalff_declockgate`, `various/clk2fflogic_effects`,
 //!   `various/btor_*`, `various/smt2_*`, `various/aiger*`, `various/xaiger`,
-//!   `various/lcov` and `various/setundef*`.
+//!   `various/lcov` and `various/setundef*`; `verific/chformal`,
+//!   `verific/clocking` and the `verific/sva_*` scripts.
 //! - [`simulation`]: the flip-flops, latches and trace replays of `sim`, the
 //!   simulations `sat/grom.ys` and `sat/sim_counter.ys` run, and the cells
 //!   `xprop/generate_mk.py` writes for the comparison of the `x` propagation of
-//!   `sim`, Icarus Verilog, `sat` and `opt_expr`; `various/sim_const`.
+//!   `sim`, Icarus Verilog, `sat` and `opt_expr`; `various/sim_const`; the
+//!   cells `functional/rtlil_cells.py` draws for the comparison of
+//!   `write_functional_cxx` with `sim`; the core `picorv32` of
+//!   `functional/picorv32.v` in the bench `functional/picorv32_tb.v`.
+//! - [`display`]: the system tasks `$display`, `$displayh`, `$displayo` and
+//!   `$displayb`, their formats and the text Yosys, `write_cxxrtl` and Icarus
+//!   Verilog print for them, in `fmt/initial_display.v`,
+//!   `fmt/always_display.v`, `fmt/roundtrip.v`, `fmt/always_full.v`,
+//!   `fmt/always_comb.v` and `fmt/display_lm.v`.
 //! - [`error`]: the declarations, expressions and names Yosys ends with an
 //!   error, in `errors`, `verilog/conflict_*`, `verilog/asgn_expr_not_*` and
 //!   `verilog/module_end_label`; `various/bug1745`,
@@ -337,7 +381,7 @@
 //!   `verilog/ifdef_*`, `verilog/include_self`, `verilog/local_include`,
 //!   `verilog/macro_*`, `verilog/constparser_*`, `verilog/doubleslash`,
 //!   `verilog/default_nettype_resetall`, `verilog/unmatched_*`;
-//!   `various/sv_defines*`.
+//!   `various/sv_defines*`; `verific/setenv`.
 //! - [`attribute`]: the attributes of `simple/attrib*.v`,
 //!   `simple/localparam_attr.v`, `simple/param_attr.v`; `verilog/bug2037`.
 //! - [`timing`]: the delays and `specify` blocks of `simple/specify.v`;
@@ -345,15 +389,19 @@
 //!   `verilog/delay_time_scale`, `verilog/specify-ifnone`; `various/specify`,
 //!   `various/bug1614`, `various/sta`, `various/timeest`.
 //! - [`real`]: the real numbers of `realmath`, `simple/realexpr.v` and
-//!   `simple/real_cond.v`; `verilog/real_bool_condition`.
+//!   `simple/real_cond.v`; `verilog/real_bool_condition`; the binary32
+//!   operators `symfpu` writes, under the 50 scripts of `symfpu/generate_mk.py`
+//!   over `symfpu/edges.sv`.
 //! - [`technology`]: the cell libraries and technology mappings of `techmap`,
-//!   `lut`, `liberty`, `abc_new` and `simple_abc9`, and the memory libraries
-//!   of `memlib` and `bram`, which map memories onto library cells; the LUT
+//!   `lut`, `liberty`, `abc_new` and `simple_abc9`, and the memory libraries of
+//!   `memlib` and `bram`, which map memories onto library cells; the LUT
 //!   mappings of `various/abc9`, `various/barrier_abc9`,
 //!   `various/ice40_mince_abc9` and the DSP map of `various/bug4865`.
-//! - `architecture`: the synthesis scripts of each FPGA and ASIC target in
-//!   `arch` (`synth_xilinx`, `synth_ice40`, `synth_ecp5`, `synth_gowin` and
-//!   the others) and the primitives they map onto.
+//! - [`architecture`]: the synthesis scripts of each FPGA and ASIC target in
+//!   `arch` (`synth_xilinx`, `synth_ice40`, `synth_ecp5`, `synth_gowin` and the
+//!   others) over the designs of `arch/common` and of each target, the memory
+//!   runs of `analogdevices/mem_gen.py` and `quicklogic/qlf_k6n10f/mem_gen.py`
+//!   with the bench `mem_tb.v`, and the primitives they map onto.
 //!
 //! The generators `fsm/generate_mk.py`, `share/generate_mk.py`,
 //! `opt_share/generate_mk.py` and `bram/generate_mk.py` write fresh designs
@@ -362,9 +410,11 @@
 //! generator once for each operator it draws, at the widest width it
 //! draws.
 
+mod architecture;
 mod arithmetic;
 mod attribute;
 mod combinational;
+mod display;
 mod error;
 mod formal;
 mod function;

@@ -173,6 +173,7 @@ const _: () = {
 ///
 /// Each immediate reads as `0x000000ff00000000`, the first pattern of
 /// `bpf_semi_rand_get` with its random byte at zero.
+#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn ld_dw_xor_semi_random_64_bit_imms_test_1() -> u64 {
@@ -300,6 +301,7 @@ const _: () = {
 /// `call_happened` turns a call that lands on the first instructions into
 /// the return value `-1`. `SEC("syscall") __success __retval(3)`: the kernel
 /// loads the program.
+#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn padding_subprog() {

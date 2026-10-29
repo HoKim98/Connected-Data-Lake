@@ -5,22 +5,38 @@
 
 set -eu
 
-KV_REPOSITORY=/home/h/Library/Connected-Data-Lake
-KV_OUTPUT=/mnt/build/connected-data-lake
-KV_IMAGE=localhost/wasm-direct-controller:0.1.0.20261026-assembly
-KV_COMPILER=${KV_COMPILER:-$KV_OUTPUT/artifacts/3rd/rust/build/x86_64-unknown-linux-gnu/lane-llvm.a/bin/rustc}
+KV_REPOSITORY=${KV_REPOSITORY:-/home/h/Library/Connected-Data-Lake}
+KV_OUTPUT=${KV_OUTPUT:-/mnt/build/connected-data-lake}
+KV_IMAGE=${KV_IMAGE:-localhost/wasm-direct-controller:0.1.0.20261026-assembly}
+KV_COMPILER=${KV_COMPILER:-$KV_OUTPUT/artifacts/3rd/rust/build/x86_64-unknown-linux-gnu/lane-llvm.accounts/bin/rustc}
 KV_CARGO=${KV_CARGO:-/home/h/.rustup/toolchains/nightly-2026-10-08-x86_64-unknown-linux-gnu/bin/cargo}
+KV_LOCKFILE=${KV_LOCKFILE:-$KV_OUTPUT/target/kv-guest/resolver/Cargo.lock}
 
 case "${1-}" in
     guest)
-        set -- "$KV_CARGO" build --locked -j 4 -p wasm-direct-kv -p polyasm \
+        mkdir -p "$(dirname "$KV_LOCKFILE")"
+        if [ ! -f "$KV_LOCKFILE" ]; then
+            cp "$KV_REPOSITORY/Cargo.lock" "$KV_LOCKFILE"
+        fi
+        set -- "$KV_CARGO" build --offline \
+            --config "resolver.lockfile-path=\"$KV_LOCKFILE\"" \
+            -j 4 -p wasm-direct-kv -p polyasm \
             --lib --no-default-features \
             --features wasm-direct-kv/links,polyasm/skip-verify \
             --target polyasm32-unknown-unknown --release \
             --target-dir "$KV_OUTPUT/target/kv-guest"
         ;;
+    image)
+        KV_GUEST_IMAGE=${KV_GUEST_IMAGE:?Set KV_GUEST_IMAGE to the SCRATCH guest image tag}
+        mkdir -p "$KV_OUTPUT/target/kv-guest/image/modules"
+        cp "$KV_OUTPUT/target/kv-guest/polyasm32-unknown-unknown/release/wasm_direct_kv.poly" \
+            "$KV_OUTPUT/target/kv-guest/image/modules/wasm_direct_kv.poly"
+        exec docker build --network none \
+            --file "$KV_REPOSITORY/deploy/Container.kv" \
+            --tag "$KV_GUEST_IMAGE" "$KV_OUTPUT/target/kv-guest/image"
+        ;;
     *)
-        printf 'Usage: sh hack/kv/build.sh guest\n' >&2
+        printf 'Usage: sh hack/kv/build.sh guest|image\n' >&2
         exit 2
         ;;
 esac
@@ -41,6 +57,7 @@ exec docker run --rm --network host \
     --env CARGO_HOME=/home/h/.cargo \
     --env RUSTUP_HOME=/home/h/.rustup \
     --env "RUSTC=$KV_COMPILER" \
+    --env POLYTIME_LLVM_STUB_UNLOWERABLE=false \
     --env 'RUSTFLAGS=--cfg=tokio_unstable -Zcodegen-backend=llvm -Znext-solver=globally' \
     --env CC=/usr/bin/gcc \
     --env CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/gcc \

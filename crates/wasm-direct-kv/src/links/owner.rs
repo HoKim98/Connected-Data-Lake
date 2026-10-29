@@ -1,52 +1,44 @@
-//! The gateway's resident guest work owns a shard and its eDMA requests.
+//! A resident guest work owns the links through an eDMA pipe2 queue.
 
-use alloc::{boxed::Box, format, vec};
-use core::{future::Future, pin::Pin, time::Duration};
+use alloc::{boxed::Box, format};
+use core::{future::Future, pin::Pin};
+use serde_json::json;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::{AsRawFd, OwnedFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     futures::{
-        self, FutureExt, StreamExt, TryStreamExt, stream::FuturesUnordered,
+        self, FutureExt, StreamExt, stream::FuturesUnordered,
     },
+    pipe::{TypedRx, TypedTx},
     result::Result,
 };
 
 use super::{
     consts,
-    model::{Client, Config},
-    raft::{Node, Rpc},
-    transport::{self, ClientReply, Message, Reply},
+    model::{Answer, Client, Config},
+    store::Store,
+    transport,
 };
 
-enum Command {
-    Tick,
-    Accepted(OwnedFd),
-    Client(Client, ClientReply),
-    Raft(Rpc, OwnedFd),
-    Received(usize, Result<Rpc>),
+struct Command {
+    request: Client,
+    reply: OwnedFd,
 }
 
-type Work = Pin<Box<dyn Future<Output = Option<Command>>>>;
+type Work = Pin<Box<dyn Future<Output = ()>>>;
 
-pub struct Listener {
+struct Listener {
     endpoint: OwnedFd,
     requests: OwnedFd,
 }
 
 // 교시: "kv 에 그 어떤 종류의 host 구현도 개입할 수 없다.
 // 난 분명 guest 코드를 작성하라고 했다."
-// Binding the guest endpoint selects its sole state owner. Every caller
-// submits complete messages through eDMA; guest memories share no state.
-pub async fn bind() -> Result<Option<Listener>> {
+// Module::spawn starts this service once. The endpoint belongs to that work.
+async fn bind() -> Result<Listener> {
     let address = consts::OWNER.parse().map_err(|_| ErrorKind::InvalidInput)?;
-    // TCP listeners reuse ports in core. The same guest owns the exclusive
-    // eDMA datagram endpoint, whose lifetime selects the one shard work.
-    let endpoint = match builtins::socket::bind_udp(address).await {
-        Ok(socket) => socket,
-        Err(error) if *error.kind() == ErrorKind::AddrInUse => return Ok(None),
-        Err(error) => return Err(error),
-    };
+    let endpoint = builtins::socket::bind_udp(address).await?;
     let socket = match builtins::socket::bind_tcp(address).await {
         Ok(socket) => socket,
         Err(error) => {
@@ -61,118 +53,175 @@ pub async fn bind() -> Result<Option<Listener>> {
         let _ = endpoint.close().await;
         return Err(error);
     }
-    Ok(Some(Listener {
+    Ok(Listener {
         endpoint,
         requests: socket,
-    }))
+    })
 }
 
-async fn connection(socket: OwnedFd) -> Option<Command> {
+async fn connection(socket: OwnedFd, queue: TypedTx<Command, RawFd>) {
     match transport::recv(socket.as_raw_fd()).await {
-        Ok(Message::Client(request)) => {
-            Some(Command::Client(request, ClientReply(socket)))
+        Ok(request) => {
+            let _ = queue
+                .send(Command {
+                    request,
+                    reply: socket,
+                })
+                .await;
         }
-        Ok(Message::Raft(request)) => Some(Command::Raft(request, socket)),
         Err(_) => {
             let _ = socket.close().await;
-            None
         }
     }
 }
 
-// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-// The gateway schedules this one guest work. Completion of an eDMA
-// receive, peer request or clock event resumes its exclusively owned Node.
-pub async fn run(config: Config, listener: Listener) -> Result<()> {
-    let result = serve(config, &listener.requests).await;
-    let _ = listener.requests.close().await;
-    let _ = listener.endpoint.close().await;
-    result
-}
-
-async fn serve(config: Config, listener: &OwnedFd) -> Result<()> {
-    let interval = config.heartbeat_ms;
-    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-    let _ = wasm_direct_core::print::STDERR
-        .write_str(&format!(
-            "KV guest owner {}/{} started\n",
-            config.shard, config.member
-        ))
-        .await;
-    let mut failed = vec![false; config.peers.len()];
-    let mut node = Node::new(config, transport::now().await?).await?;
-    let mut accepted =
-        builtins::socket_stream::accept_multishot(listener.as_raw_fd()).await?;
+async fn accept(
+    listener: &OwnedFd,
+    queue: TypedTx<Command, RawFd>,
+) -> Result<()> {
     let mut workers: FuturesUnordered<Work> = FuturesUnordered::new();
-    loop {
-        let command = {
-            let next = accepted.try_next().fuse();
-            let timer =
-                builtins::time::sleep(Duration::from_millis(interval)).fuse();
-            let done = async {
-                if workers.is_empty() {
-                    core::future::pending().await
-                } else {
-                    workers.next().await
-                }
-            }
-            .fuse();
-            futures::pin_mut!(next, timer, done);
-            futures::select_biased! {
-                command = done => command.flatten(),
-                result = timer => {
-                    result?;
-                    Some(Command::Tick)
-                },
-                result = next => {
-                    let Some(socket) = result? else { return Ok(()); };
-                    Some(Command::Accepted(socket))
-                },
-            }
-        };
-        let now = transport::now().await?;
-        match command {
-            None | Some(Command::Tick) => {}
-            Some(Command::Accepted(socket)) => {
-                workers.push(Box::pin(connection(socket)))
-            }
-            Some(Command::Client(request, reply)) => {
-                node.client(request, reply, now).await?
-            }
-            Some(Command::Raft(request, socket)) => {
-                let response = node.incoming(request, now).await?;
-                let _ =
-                    transport::send(socket.as_raw_fd(), &Reply::Raft(response))
-                        .await;
-                let _ = socket.close().await;
-            }
-            Some(Command::Received(peer, response)) => {
-                node.busy[peer] = false;
-                match response {
-                    Ok(response) => {
-                        failed[peer] = false;
-                        node.received(peer, response, now).await?;
-                    }
-                    Err(error) if !failed[peer] => {
-                        failed[peer] = true;
-                        let _ = wasm_direct_core::print::STDERR
-                            .write_str(&format!(
-                                "KV guest peer {peer}: {error}\n"
-                            ))
-                            .await;
-                    }
-                    Err(_) => {}
-                }
+    let next = builtins::socket::accept(listener.as_raw_fd()).fuse();
+    futures::pin_mut!(next);
+    let answer = loop {
+        let done = async {
+            if workers.is_empty() {
+                core::future::pending().await
+            } else {
+                workers.next().await
             }
         }
-        for (peer, request) in node.tick(now).await? {
-            let url =
-                format!("{}{}", node.config.peers[peer], consts::RPC_ROUTE);
-            let deadline = now + node.config.election_ms;
-            workers.push(Box::pin(async move {
-                let response = transport::post(&url, &request, deadline).await;
-                Some(Command::Received(peer, response))
-            }));
+        .fuse();
+        futures::pin_mut!(done);
+        futures::select_biased! {
+            _ = done => {},
+            result = next => {
+                let socket = match result {
+                    Ok(socket) => socket,
+                    Err(error) => break Err(error),
+                };
+                workers.push(Box::pin(connection(socket, queue)));
+                next.set(builtins::socket::accept(listener.as_raw_fd()).fuse());
+            },
+        }
+    };
+    // Each submitted eDMA operation keeps its owning async frame pinned
+    // until completion, including the receiver's terminal error path.
+    while workers.next().await.is_some() {
+    }
+    answer
+}
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
+// Module::spawn schedules the resident core task. Its owned request frames
+// send commands through pipe2 to the exclusive link owner.
+pub async fn run(config: Config) -> Result<()> {
+    let store = Store::open(transport::now().await?).await?;
+    let queue = wasm_direct_guest_extension::pipe2(consts::QUEUE).await?;
+    // Listening announces readiness after the store and queue are owned.
+    let listener = match bind().await {
+        Ok(listener) => listener,
+        Err(error) => {
+            let _ = queue.rx.close().await;
+            let _ = queue.tx.close().await;
+            return Err(error);
+        }
+    };
+    let requests = async {
+        let answer = accept(&listener.requests, queue.tx.detach()).await;
+        let _ = queue.tx.close().await;
+        answer
+    };
+    let links = async {
+        let answer = serve(config, store, queue.rx.detach()).await;
+        let _ = queue.rx.close().await;
+        answer
+    };
+    let (requests, links) = futures::join!(requests, links);
+    let _ = listener.requests.close().await;
+    let _ = listener.endpoint.close().await;
+    links.and(requests)
+}
+
+async fn serve(
+    config: Config,
+    mut store: Store,
+    requests: TypedRx<Command, RawFd>,
+) -> Result<()> {
+    loop {
+        let Command { request, reply } = requests.next().await?;
+        let now = transport::now().await?;
+        let count = store.links.len();
+        store.expire(now);
+        if store.links.len() != count {
+            store.save().await?;
+        }
+        let answer = apply(&config, &mut store, request, now).await?;
+        let _ = transport::send(reply.as_raw_fd(), &answer).await;
+        let _ = reply.close().await;
+    }
+}
+
+async fn apply(
+    config: &Config,
+    store: &mut Store,
+    request: Client,
+    now: u64,
+) -> Result<Answer> {
+    match request {
+        Client::Health => Ok(Answer::new(
+            200,
+            json!({"guest":"polyasm32","links":store.links.len()}),
+        )),
+        Client::Get(key) => Ok(match store.get(&key, now) {
+            Some(link) => Answer::new(200, serde_json::to_value(link)?),
+            None => Answer::new(404, json!({"error":"Link expired"})),
+        }),
+        Client::Put(key, link) => {
+            if let Some(existing) = store.links.get(&key) {
+                return Ok(if existing == &link {
+                    Answer::new(200, serde_json::to_value(existing)?)
+                } else {
+                    Answer::new(409, json!({"error":"Link key already exists"}))
+                });
+            }
+            if link.expires_at <= now {
+                return Ok(Answer::new(200, serde_json::to_value(link)?));
+            }
+            if store.links.len() >= config.capacity
+                || store.bytes + Store::size(&key, &link) > config.memory_bytes
+            {
+                return Ok(Answer::new(
+                    429,
+                    json!({"error":"Link capacity reached"}),
+                ));
+            }
+            let answer = serde_json::to_value(&link)?;
+            store.put(key, link);
+            store.save().await?;
+            Ok(Answer::new(200, answer))
+        }
+        Client::Create(create) => {
+            let key = store.key().await?;
+            let link = Store::link(config, create, now);
+            if store.links.len() >= config.capacity
+                || store.bytes + Store::size(&key, &link) > config.memory_bytes
+            {
+                return Ok(Answer::new(
+                    429,
+                    json!({"error":"Link capacity reached"}),
+                ));
+            }
+            let expires_at = link.expires_at;
+            store.put(key.clone(), link);
+            store.save().await?;
+            Ok(Answer::new(
+                201,
+                json!({
+                    "url":format!("{}/{}", config.public_origin, key),
+                    "key":key,"expiresAt":expires_at,
+                }),
+            ))
         }
     }
 }

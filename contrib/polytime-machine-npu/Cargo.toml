@@ -22,10 +22,14 @@ default = ["std"]
 # performs every hardware change) on a wasm-direct runtime with the default
 # eDMA (io-uring).
 linux = [
+    "dep:io-uring",
+    "dep:libc",
     "dep:polylogy",
     "dep:polylogy-control",
     "dep:polylogy-graph",
     "dep:polytime-backend-interpret",
+    "dep:rayon",
+    "dep:ring",
     "polylogy/runtime",
     "polylogy-control/std",
     "polylogy-graph/std",
@@ -41,10 +45,13 @@ std = [
     "dep:polyasm-format",
     "dep:polytime-core",
     "dep:polytime-machine-host",
+    "dep:serde-json",
     "dep:wasm-direct-fs",
 ]
 
 [dependencies]
+io-uring = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
 polyasm = { workspace = true, optional = true, features = ["std"] }
 polyasm-format = { workspace = true, optional = true, features = ["std"] }
 polylogy = { workspace = true, optional = true }
@@ -57,6 +64,9 @@ polytime-core = { workspace = true, optional = true, features = ["std"] }
 polytime-machine-host = { workspace = true, optional = true, features = [
     "std",
 ] }
+rayon = { workspace = true, optional = true }
+ring = { workspace = true, optional = true, features = ["std"] }
+serde-json = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-core = { workspace = true }
 wasm-direct-fs = { workspace = true, optional = true, features = [
     "std",

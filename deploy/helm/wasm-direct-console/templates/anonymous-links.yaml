@@ -2,156 +2,50 @@
 {{- $root := . }}
 {{- $kv := .Values.anonymousLinks }}
 {{- $name := $kv.name }}
-{{- $shards := int $kv.shards }}
-{{- $members := int $kv.members }}
-{{- $alphabet := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_" }}
-{{- if or (lt $shards 1) (gt $shards 64) }}
-{{- fail "anonymousLinks.shards must be between 1 and 64" }}
-{{- end }}
-{{- if or (lt $members 3) (eq (mod $members 2) 0) }}
-{{- fail "anonymousLinks.members must be odd and at least 3" }}
-{{- end }}
-# 교시: "샤딩의 경우, Cilium 의 Gateway API (+Cilium Envoy) 기능을 활용해 구현한다."
-apiVersion: gateway.networking.k8s.io/v1
-kind: Gateway
-metadata:
-  name: {{ $name }}
-spec:
-  gatewayClassName: {{ $kv.gatewayClassName }}
-  {{- with $kv.gatewayInfrastructureLabels }}
-  infrastructure:
-    labels:
-      {{- toYaml . | nindent 6 }}
-  {{- end }}
-  listeners:
-    - name: links
-      hostname: {{ $kv.host | quote }}
-      protocol: HTTP
-      port: 80
-      allowedRoutes:
-        namespaces:
-          from: Same
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: {{ $name }}
-spec:
-  parentRefs:
-    - name: {{ $name }}
-      sectionName: links
-  hostnames: [{{ $kv.host | quote }}]
-  rules:
-    - matches:
-        - path:
-            type: Exact
-            value: /v1/links
-      backendRefs:
-        {{- range $shard := until $shards }}
-        - name: {{ $name }}-{{ $shard }}
-          port: 80
-          weight: 1
-        {{- end }}
-      timeouts:
-        request: 15s
-    {{- range $shard := until $shards }}
-    - matches:
-        - path:
-            type: RegularExpression
-            value: {{ printf "^/(v1/links/)?[%s][A-Za-z0-9_-]{16}$" (substr $shard (int (add $shard 1)) $alphabet) | quote }}
-      backendRefs:
-        - name: {{ $name }}-{{ $shard }}
-          port: 80
-      timeouts:
-        request: 15s
-    {{- end }}
-{{- if $kv.ingress.enabled }}
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: {{ $name }}
-  annotations:
-    cert-manager.io/cluster-issuer: {{ $kv.ingress.clusterIssuer | quote }}
-    # 교시: "샤딩의 경우, Cilium 의 Gateway API (+Cilium Envoy) 기능을 활용해 구현한다."
-    nginx.ingress.kubernetes.io/service-upstream: "true"
-spec:
-  ingressClassName: {{ $kv.ingress.className }}
-  tls:
-    - hosts: [{{ $kv.host | quote }}]
-      secretName: {{ $kv.ingress.tlsSecretName }}
-  rules:
-    - host: {{ $kv.host | quote }}
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: cilium-gateway-{{ $name }}
-                port:
-                  number: 80
-{{- end }}
-{{- range $shard := until $shards }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $name }}-{{ $shard }}
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
 spec:
   selector:
     app.kubernetes.io/name: {{ $name }}
-    wasm-direct.io/shard: {{ $shard | quote }}
   ports:
     - name: http
       port: 80
       targetPort: 9000
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: {{ $name }}-{{ $shard }}
-spec:
-  minAvailable: {{ add (div $members 2) 1 }}
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: {{ $name }}
-      wasm-direct.io/shard: {{ $shard | quote }}
-{{- range $member := until $members }}
-{{- $memberName := printf "%s-%d-%d" $name $shard $member }}
-{{- $peers := list }}
-{{- range $peer := until $members }}
-{{- $peers = append $peers (printf "http://%s-%d-%d.%s.svc.%s" $name $shard $peer $root.Release.Namespace $kv.clusterDomain) }}
-{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $memberName }}
+  name: {{ $name }}
 data:
-  config.json: {{ dict "publicOrigin" (printf "https://%s" $kv.host) "consoleOrigin" $kv.consoleOrigin "shard" $shard "member" $member "peers" $peers "maximumTtlSeconds" $kv.maximumTtlSeconds "capacity" $kv.capacity "memoryBytes" $kv.memoryBytes "heartbeatMs" $kv.heartbeatMilliseconds "electionMs" $kv.electionMilliseconds "requestMs" $kv.requestMilliseconds | toJson | quote }}
+  config.json: {{ dict "publicOrigin" (printf "https://%s" $kv.host) "consoleOrigin" $kv.consoleOrigin "maximumTtlSeconds" $kv.maximumTtlSeconds "capacity" $kv.capacity "memoryBytes" $kv.memoryBytes "requestMs" $kv.requestMilliseconds | toJson | quote }}
+{{- if and $kv.persistence.enabled (not $kv.persistence.existingClaim) }}
 ---
 apiVersion: v1
-kind: Service
+kind: PersistentVolumeClaim
 metadata:
-  name: {{ $memberName }}
-spec:
-  # Recovering members exchange Raft state before joining public endpoints.
-  publishNotReadyAddresses: true
-  selector:
+  name: {{ $name }}
+  labels:
     app.kubernetes.io/name: {{ $name }}
-    wasm-direct.io/shard: {{ $shard | quote }}
-    wasm-direct.io/member: {{ $member | quote }}
-  ports:
-    - name: http
-      port: 80
-      targetPort: 9000
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ $kv.persistence.storageClassName | quote }}
+  resources:
+    requests:
+      storage: {{ $kv.persistence.size | quote }}
+{{- end }}
 ---
 # 교시: "익명링크 서비스는 독립적인 Deployment 로 동작해야 하고"
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ $memberName }}
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
 spec:
   replicas: 1
   strategy:
@@ -159,14 +53,10 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $name }}
-      wasm-direct.io/shard: {{ $shard | quote }}
-      wasm-direct.io/member: {{ $member | quote }}
   template:
     metadata:
       labels:
         app.kubernetes.io/name: {{ $name }}
-        wasm-direct.io/shard: {{ $shard | quote }}
-        wasm-direct.io/member: {{ $member | quote }}
     spec:
       automountServiceAccountToken: false
       {{- with $root.Values.imagePullSecrets }}
@@ -177,14 +67,6 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: {{ $name }}
-              wasm-direct.io/shard: {{ $shard | quote }}
       containers:
         - name: gateway
           image: {{ $kv.image | quote }}
@@ -234,7 +116,7 @@ spec:
               readOnly: true
             - name: temporary
               mountPath: /tmp
-            - name: memory
+            - name: links
               mountPath: /var/lib/wasm-direct-kv
       volumes:
         # 교시: "polyasm guest 로 컴파일해 volume image mount 해 배포한다."
@@ -244,13 +126,16 @@ spec:
             pullPolicy: {{ $kv.imagePullPolicy }}
         - name: config
           configMap:
-            name: {{ $memberName }}
+            name: {{ $name }}
         - name: temporary
           emptyDir:
             medium: Memory
-        - name: memory
+        - name: links
+          {{- if $kv.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default $name $kv.persistence.existingClaim }}
+          {{- else }}
           emptyDir:
             medium: Memory
-{{- end }}
-{{- end }}
+          {{- end }}
 {{- end }}

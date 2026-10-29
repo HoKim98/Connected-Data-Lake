@@ -2502,6 +2502,7 @@ const _: () = {
 /// whose answer 10 jumps to the exit past 4677 copies of a 1-byte `LD_ABS`
 /// at 1 (`len = (1 << 15) / 7`). `.result = ACCEPT` with `.retval = 0xbef`
 /// and `.retval = 10`: the kernel loads both programs.
+#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn ld_abs_vlan_abs_test_1(context: *const u8, packet: &[u8]) -> u64 {

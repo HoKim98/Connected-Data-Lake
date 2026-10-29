@@ -11,30 +11,29 @@
 //!   designs `top` of `lut/map_and.v`, `lut/map_mux.v`, `lut/map_not.v`,
 //!   `lut/map_or.v` and `lut/map_xor.v`.
 //! - `liberty/generate_mk.py` over each library `liberty/*.lib` (`busdef`,
-//!   `dff`, `idranges`, `issue3498_bad`, `non-ascii`, `normal`,
-//!   `processdefs`, `retention`, `semicolextra`, `semicolmissing`,
-//!   `unquoted`, `XNOR2X1`): the design `small` of `liberty/small.v` under
-//!   each library and the cells of each `{lib}.verilogsim.ok`;
-//!   `liberty/scl_cache.ys`: `small`; `liberty/read_liberty.ys`:
-//!   `retention_cell` of `liberty/retention.lib` and its equivalence with
-//!   `liberty/retention.lib.verilogsim.ok`; `liberty/options_test.ys`: the
-//!   macro module and the 75 cells of
+//!   `dff`, `idranges`, `issue3498_bad`, `non-ascii`, `normal`, `processdefs`,
+//!   `retention`, `semicolextra`, `semicolmissing`, `unquoted`, `XNOR2X1`): the
+//!   design `small` of `liberty/small.v` under each library and the cells of
+//!   each `{lib}.verilogsim.ok`; `liberty/scl_cache.ys`: `small`;
+//!   `liberty/read_liberty.ys`: `retention_cell` of `liberty/retention.lib` and
+//!   its equivalence with `liberty/retention.lib.verilogsim.ok`;
+//!   `liberty/options_test.ys`: the macro module and the 75 cells of
 //!   `liberty/foundry_data/sg13g2_stdcell_typ_1p20V_25C.lib.filtered.gz`;
 //!   `liberty/libcache.ys`, which reads `normal.lib` and `busdef.lib` alone,
 //!   over the cells above.
-//! - `simple_abc9/abc9.v`: `abc9_test001` to `abc9_test026`, `abc9_test030`
-//!   to `abc9_test037`, `abc9_test007_sub`, `abc9_test008_sub`,
-//!   `abc9_test012_sub`, `abc9_test024_sub`, `arbiter` and `MUXF7`; the
-//!   designs of `simple` that `simple_abc9/generate_mk.py` copies and runs
-//!   through `abc9 -lut 4` stand in their families.
+//! - `simple_abc9/abc9.v`: `abc9_test001` to `abc9_test026`, `abc9_test030` to
+//!   `abc9_test037`, `abc9_test007_sub`, `abc9_test008_sub`,
+//!   `abc9_test012_sub`, `abc9_test024_sub`, `arbiter` and `MUXF7`; the designs
+//!   of `simple` that `simple_abc9/generate_mk.py` copies and runs through
+//!   `abc9 -lut 4` stand in their families.
 //! - `techmap/abc9_init_private.ys`, `techmap/abc9-nonbox-loop-with-box.ys`,
 //!   `techmap/abc9.ys`, `techmap/abc_liberty_constid_port_names.ys`,
 //!   `techmap/abc_new_inout_pad.ys`, `techmap/abc_new.ys`,
 //!   `techmap/abc_state.ys`, `techmap/abc_temp_dir_sanitization.ys`,
-//!   `techmap/adff2dff.ys`, `techmap/autopurge.ys`,
-//!   `techmap/bmuxmap_pmux.ys`, `techmap/booth.ys` (with
-//!   `techmap/booth_map_script.ys_`), `techmap/bufnorm_inout_input.ys`,
-//!   `techmap/bufnorm.ys`, `techmap/buf.ys`: every design of each script.
+//!   `techmap/adff2dff.ys`, `techmap/autopurge.ys`, `techmap/bmuxmap_pmux.ys`,
+//!   `techmap/booth.ys` (with `techmap/booth_map_script.ys_`),
+//!   `techmap/bufnorm_inout_input.ys`, `techmap/bufnorm.ys`, `techmap/buf.ys`:
+//!   every design of each script.
 //! - `techmap/bug2183.ys`, `techmap/bug2321.ys`, `techmap/bug2332.ys`,
 //!   `techmap/bug2759.ys`, `techmap/bug2972.ys`, `techmap/bug4349.ys`,
 //!   `techmap/bug5495.sh` (`techmap/bug5495.v`, `techmap/bug5495.abc`),
@@ -74,6 +73,55 @@
 //! - `techmap/wireinit.ys`, `techmap/xaiger2-5169.ys`,
 //!   `techmap/xaiger2-keep-box.ys`, `techmap/zinit.ys` (its four designs):
 //!   every design of each script.
+//! - `techmap/aigmap.ys` (its three designs), `techmap/clkbufmap.ys`,
+//!   `techmap/clockgate.tcl` (`techmap/clockgate.v`, `sim/sdffe.v`,
+//!   `techmap/clockgate_bad.il`, `techmap/clockgate_wide.v`, over
+//!   `techmap/clockgate*.lib`), `techmap/han-carlson.tcl`,
+//!   `techmap/kogge-stone.tcl` and `techmap/sklansky.tcl` (`WIDTH` 1 to 16 over
+//!   `techmap/lcu_refined.v`), `techmap/mem_simple_4x1_runtest.sh`
+//!   (`techmap/mem_simple_4x1_uut.v`, `techmap/mem_simple_4x1_cells.v`,
+//!   `techmap/mem_simple_4x1_map.v`), `techmap/recursive_runtest.sh`
+//!   (`techmap/recursive.v`, `techmap/recursive_map.v`): every design of each
+//!   script; the whole of `techmap` stands here.
+//! - `abc_new/*.ys`: `box_no_input`, `box_no_output`, `bug2530`, `bug4291`,
+//!   `bug4689`, `bug5220`, `bug5223`, `bug5445` (`abc_new/bug5445.lib`),
+//!   `bug6179`, `classic_map`, `comb_equiv`, `duplicate_cell_libs`
+//!   (`abc_new/dup_inv.lib`), `edge_cases`, `genlib_equiv`
+//!   (`abc_new/cells.genlib`), `hier_check`, `init_attr`, `keep_wire`,
+//!   `latch_boundary`, `mixed_cells_normal_lib`, `multiclk_equiv`,
+//!   `paramod_equiv`, `partial_box_ports`, `scopeinfo`, `script_inline`,
+//!   `selection`, `tribuf_boundary`, `twice`, `whitebox_equiv`,
+//!   `whitebox_no_timing`, `wide_ports_equiv`; `abc_new/openroad/*.ys`:
+//!   `cm_cases`, `dffrsn_equiv`, `dont_use`, `liberty_boxes_empty`,
+//!   `liberty_boxes`, `macro_logic`, `remap_netlist`, `tie_box`, over
+//!   `abc_new/openroad/cells_sim.v`; `abc_new/librelane`: the nine
+//!   `abc_librelane_*.ys` of `abc_new/librelane/generate_mk.py`,
+//!   `constr_delay.ys`, `read_liberty_lib.ys`, `script_file.ys`,
+//!   `spm_dfflibmap_after.ys`, `spm_equiv.ys` and `spm_hier_equiv.ys` over
+//!   `abc_new/librelane/spm.v`: every design of each script.
+//! - `memlib/generate_mk.py`, each of its 466 tests `t_{name}.ys` under
+//!   `autotest.sh` with the libraries `memlib/memlib_*.txt` and their models
+//!   `memlib/memlib_*.v`: the templates `ASYNC`, `SYNC`, `LUT_INIT`,
+//!   `RAM_9b1B`, `RAM_9b1B_init`, `SYNCCLOCK`, `MIXED_WRITE`, `TDP`,
+//!   `SYNC_2CLK`, `SYNC_TRANS`, `SP_NO_CHANGE`, `SP_NEW`, `SP_OLD` and their
+//!   `_BE` forms, `SP_INIT`, `SP_ARST`, `SP_SRST`, `SP_SRST_G`, `SYNC_ENABLE`,
+//!   `ENABLES`, `GEOMETRIC`, `WIDE_SDP`, `WIDE_SP`, `WIDE_RW`, `QUAD_PORT`,
+//!   `WIDE_READ`, `PRIORITY` and `ROM_CASE`, each test under the name the
+//!   generator gives it, a name in mixed case read in snake case
+//!   (`clock_a4_wANYrANYsFalse` reads `clock_a4_w_any_r_any_s_false`,
+//!   `ram_18b2B` reads `ram_18b2b`).
+//! - `bram/generate_mk.py` with `bram/run-single.sh`: the shape of the memories
+//!   the generator writes from its seed, at its widest widths.
+//! - `various/abc9.ys` (`various/abc9.v`), `various/barrier_abc9.ys`,
+//!   `various/ice40_mince_abc9.ys`, `various/bug4865.ys`: every design of each
+//!   script.
+//!
+//! A memory of the generators reads as an array of its words the caller
+//! lends, `u64` words (`bool` for a memory of one bit per word) holding the
+//! contents before the edge, which the body reads first and writes after,
+//! the way the [`memory`](super::memory) family reads it; a read register
+//! the process leaves alone on some paths stands as an argument beside the
+//! inputs.
 //!
 //! Each script checks the mapping against the design before it
 //! (`equiv_opt -assert`, `equiv_make` with `equiv_status -assert`, `miter
@@ -100,7 +148,14 @@ use super::*;
 /// sides hold in a wider signed integer.
 #[inline(always)]
 fn related(lhs: i64, rhs: i64) -> [bool; 6] {
-    [lhs <= rhs, lhs < rhs, lhs >= rhs, lhs > rhs, lhs == rhs, lhs != rhs]
+    [
+        lhs <= rhs,
+        lhs < rhs,
+        lhs >= rhs,
+        lhs > rhs,
+        lhs == rhs,
+        lhs != rhs,
+    ]
 }
 
 /// The outputs `o1_*` to `o8_*` of `lut/map_cmp.v` at `LUT_WIDTH` `width`
@@ -454,11 +509,8 @@ const _: () = {
         } else {
             (data, !data)
         };
-        let (next_q2, next_qn2) = if b1 {
-            (next_q1, !next_q1)
-        } else {
-            (q2, qn2)
-        };
+        let (next_q2, next_qn2) =
+            if b1 { (next_q1, !next_q1) } else { (q2, qn2) };
         ((next_q1, next_qn1, next_q2, next_qn2), next_q1)
     }
 
@@ -1754,11 +1806,20 @@ const _: () = {
 /// The comparisons of `techmap/cmp2lcu.ys`: `gtu`, `gts`, `ltu`, `lts`,
 /// `geu`, `ges`, `leu` and `les` of `c` against `d` at `width` bits.
 #[inline(always)]
-fn lcu(c: u64, d: u64, width: u32) -> [bool; 8] {
+fn compared(c: u64, d: u64, width: u32) -> [bool; 8] {
     let (uc, ud) = (low(c, width), low(d, width));
     let sc = sext(c, width).cast_signed();
     let sd = sext(d, width).cast_signed();
-    [uc > ud, sc > sd, uc < ud, sc < sd, uc >= ud, sc >= sd, uc <= ud, sc <= sd]
+    [
+        uc > ud,
+        sc > sd,
+        uc < ud,
+        sc < sd,
+        uc >= ud,
+        sc >= sd,
+        uc <= ud,
+        sc <= sd,
+    ]
 }
 
 /// `techmap/cmp2lcu.ys`, the first design `top`: the eight comparisons of
@@ -1769,7 +1830,7 @@ fn lcu(c: u64, d: u64, width: u32) -> [bool; 8] {
 const _: () = {
     #[inline(never)]
     fn top(a: u16, b: u16) -> [bool; 8] {
-        lcu(u64::from(a), u64::from(b), 13)
+        compared(u64::from(a), u64::from(b), 13)
     }
 
     holds!(top => [Verilog]);
@@ -1794,7 +1855,7 @@ const _: () = {
             | (((b >> 4) & 0xF) << 6)
             | (0b01 << 4)
             | (b & 0xF);
-        lcu(c, d, 14)
+        compared(c, d, 14)
     }
 
     holds!(top => [Verilog]);
@@ -2492,7 +2553,13 @@ const _: () = {
 /// `techmap/dfflegalize_dlatchsr_init.ys`): `$_DLATCHSR_PPP_`,
 /// `$_DLATCHSR_PPN_`, `$_DLATCHSR_PNP_` and `$_DLATCHSR_NPP_`.
 #[inline(always)]
-fn dlatchsr_cells(e: bool, r: bool, s: bool, d: bool, q: [bool; 4]) -> [bool; 4] {
+fn dlatchsr_cells(
+    e: bool,
+    r: bool,
+    s: bool,
+    d: bool,
+    q: [bool; 4],
+) -> [bool; 4] {
     [
         cell_dffsre(d, (e, P), ((s, P), (r, P)), q[0]),
         cell_dffsre(d, (e, P), ((s, P), (r, N)), q[1]),
@@ -2519,12 +2586,24 @@ const _: () = {
 /// the design holds.
 const _: () = {
     #[inline(never)]
-    fn dlatchsr0(e: bool, r: bool, s: bool, d: bool, q: [bool; 4]) -> [bool; 4] {
+    fn dlatchsr0(
+        e: bool,
+        r: bool,
+        s: bool,
+        d: bool,
+        q: [bool; 4],
+    ) -> [bool; 4] {
         dlatchsr_cells(e, r, s, d, q)
     }
 
     #[inline(never)]
-    fn dlatchsr1(e: bool, r: bool, s: bool, d: bool, q: [bool; 4]) -> [bool; 4] {
+    fn dlatchsr1(
+        e: bool,
+        r: bool,
+        s: bool,
+        d: bool,
+        q: [bool; 4],
+    ) -> [bool; 4] {
         dlatchsr_cells(e, r, s, d, q)
     }
 
@@ -2571,7 +2650,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn top(r: bool, s: bool, (q0, q1): ([bool; 3], [bool; 3])) -> ([bool; 3], [bool; 3]) {
+    fn top(
+        r: bool,
+        s: bool,
+        (q0, q1): ([bool; 3], [bool; 3]),
+    ) -> ([bool; 3], [bool; 3]) {
         (sr0(r, s, q0), sr1(r, s, q1))
     }
 
@@ -2844,13 +2927,7 @@ const _: () = {
         holds!($($name),+ => [Verilog]);
     }
 
-    libraries!(
-        dffsr_s,
-        dffsr_r,
-        dffsr_l,
-        dffsr_h,
-        dffsr_not_next_l,
-    );
+    libraries!(dffsr_s, dffsr_r, dffsr_l, dffsr_h, dffsr_not_next_l,);
 };
 
 /// `techmap/dfflibmap_formal.ys`, the design `top` without the assumption,
@@ -2865,7 +2942,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dffsr_not_next(c: (bool, bool, bool, bool), q: [bool; 12]) -> [bool; 12] {
+    fn dffsr_not_next(
+        c: (bool, bool, bool, bool),
+        q: [bool; 12],
+    ) -> [bool; 12] {
         dfflibmap_formal_top(c, q, false)
     }
 
@@ -3039,7 +3119,11 @@ const _: () = {
 /// hold: each design holds.
 const _: () = {
     #[inline(always)]
-    fn formal(c: (bool, bool, bool, bool), q: [bool; 10], assumed: bool) -> [bool; 10] {
+    fn formal(
+        c: (bool, bool, bool, bool),
+        q: [bool; 10],
+        assumed: bool,
+    ) -> [bool; 10] {
         let (_, _, s, r) = c;
         if assumed && r && s {
             return q;
@@ -3177,11 +3261,7 @@ const _: () = {
         } else {
             held(6)
         };
-        let ff4 = if e {
-            if r { 0b10 } else { d }
-        } else {
-            held(8)
-        };
+        let ff4 = if e { if r { 0b10 } else { d } } else { held(8) };
         let ff5 = if !r { 0b10 } else { d };
         let ff6 = if r {
             0b10
@@ -3419,7 +3499,11 @@ const _: () = {
     fn gate(a: u8) -> bool {
         let (a0, a1) = (a & 1 != 0, a & 0b10 != 0);
         let low = if a0 { LUT & 0b10 != 0 } else { LUT & 0b01 != 0 };
-        let high = if a0 { LUT & 0b1000 != 0 } else { LUT & 0b0100 != 0 };
+        let high = if a0 {
+            LUT & 0b1000 != 0
+        } else {
+            LUT & 0b0100 != 0
+        };
         if a1 { high } else { low }
     }
 
@@ -3475,7 +3559,8 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn top(x: u8) -> [u64; 3] {
-        let low = u128::from(x).wrapping_mul(0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffd);
+        let low = u128::from(x)
+            .wrapping_mul(0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffd);
         let high = u64::from(x).wrapping_sub(u64::from(x != 0)) & 0xFF;
         [low as u64, (low >> 64) as u64, high]
     }
@@ -3589,7 +3674,8 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn top(a: u8, b: u16) -> u32 {
-        let product = sext(u64::from(a), 4).wrapping_mul(sext(u64::from(b), 13));
+        let product =
+            sext(u64::from(a), 4).wrapping_mul(sext(u64::from(b), 13));
         (product & 0x1_FFFF) as u32
     }
 
@@ -3926,7 +4012,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test(biop: [(u8, u8); 32], unop: [u8; 14], mux: (u8, u8, u8)) -> ([u8; 32], [u8; 14], u8) {
+    fn test(
+        biop: [(u8, u8); 32],
+        unop: [u8; 14],
+        mux: (u8, u8, u8),
+    ) -> ([u8; 32], [u8; 14], u8) {
         let mut y = [0_u8; 32];
         let b = |index: usize| biop[index];
         let add = |l: u64, r: u64| (l.wrapping_add(r) & 0xF) as u8;
@@ -4153,7 +4243,11 @@ fn lcu_sklansky(mut p: u32, mut g: u32, ci: bool, width: u32) -> u32 {
             let j = count.wrapping_sub(1);
             if j & step != 0 {
                 let k = (j & !step.wrapping_sub(1)).wrapping_sub(1);
-                g = with_bit(g, j, bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)));
+                g = with_bit(
+                    g,
+                    j,
+                    bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)),
+                );
                 p = with_bit(p, j, bit_of(p, j) & bit_of(p, k));
             }
             count = count.wrapping_sub(1);
@@ -4177,7 +4271,11 @@ fn lcu_han_carlson(mut p: u32, mut g: u32, ci: bool, width: u32) -> u32 {
             let j = count.wrapping_sub(1);
             if j % 2 == 1 {
                 let k = j.wrapping_sub(1);
-                g = with_bit(g, j, bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)));
+                g = with_bit(
+                    g,
+                    j,
+                    bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)),
+                );
                 p = with_bit(p, j, bit_of(p, j) & bit_of(p, k));
             }
             count = count.wrapping_sub(1);
@@ -4189,7 +4287,11 @@ fn lcu_han_carlson(mut p: u32, mut g: u32, ci: bool, width: u32) -> u32 {
             while j >= step {
                 if j % 2 == 1 {
                     let k = j.wrapping_sub(step);
-                    g = with_bit(g, j, bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)));
+                    g = with_bit(
+                        g,
+                        j,
+                        bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)),
+                    );
                     p = with_bit(p, j, bit_of(p, j) & bit_of(p, k));
                 }
                 j = j.wrapping_sub(1);
@@ -4201,7 +4303,11 @@ fn lcu_han_carlson(mut p: u32, mut g: u32, ci: bool, width: u32) -> u32 {
             let j = count.wrapping_sub(1);
             if j % 2 == 0 && j > 0 {
                 let k = j.wrapping_sub(1);
-                g = with_bit(g, j, bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)));
+                g = with_bit(
+                    g,
+                    j,
+                    bit_of(g, j) | (bit_of(p, j) & bit_of(g, k)),
+                );
                 p = with_bit(p, j, bit_of(p, j) & bit_of(p, k));
             }
             count = count.wrapping_sub(1);
@@ -4382,7 +4488,8 @@ const _: () = {
         let mut next = memory;
         if wr_en {
             let k = u32::from(wr_addr & 0xF);
-            next = (next & !1_u16.wrapping_shl(k)) | u16::from(wr_data).wrapping_shl(k);
+            next = (next & !1_u16.wrapping_shl(k))
+                | u16::from(wr_data).wrapping_shl(k);
         }
         (rd_data, next)
     }
@@ -4405,6 +4512,2369 @@ const _: () = {
     }
 
     holds!(foo, top => [Verilog]);
+};
+
+/// `abc_new/box_no_input.ys`, the design `top`: the `(* abc9_box, blackbox
+/// *)` `SRC` drives `z` without an input, and `y = a`. `abc_new -liberty
+/// openroad/cm_test_cells.lib` ends with an error (`logger -expect error
+/// "has no input port" 1`): the design breaks.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, src_y: bool) -> (bool, bool) {
+        (a, src_y)
+    }
+
+    breaks!(top => [Verilog]);
+};
+
+/// `abc_new/box_no_output.ys`, the design `top`: the `(* abc9_box, blackbox
+/// *)` `SINK` takes `a` and `b` without an output, and `y = a & b`.
+/// `abc_new` ends with an error (`logger -expect error "has no output port"
+/// 1`): the design breaks.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, b: bool) -> bool {
+        a & b
+    }
+
+    breaks!(top => [Verilog]);
+};
+
+/// `abc_new/bug2530.ys` (YosysHQ/yosys issue 2530), the design `top`: the
+/// flip-flop `Rx_overflow_detected_o` clears under `rx_fifo_cntr_rst = _1_ |
+/// Rx_overflow_detected_o`, its own output, and loads `_0_` on `posedge
+/// WBs_CLK_i`. `dfflibmap` writes one `DFFR`, `abc_new` maps the rest, and
+/// `equiv_simple -seq 5`, `equiv_induct -seq 5` and `equiv_status -assert`
+/// prove the netlist: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(_1_: bool, _0_: bool, rx_overflow_detected_o: bool) -> bool {
+        let rx_fifo_cntr_rst = _1_ | rx_overflow_detected_o;
+        if rx_fifo_cntr_rst { false } else { _0_ }
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/bug4291.ys` (YosysHQ/yosys issue 4291), the design `top`: the
+/// register `\GPIO_reg[1]` sets under `posedge _1_` and loads `_2_` on
+/// `posedge _0_`, and drives bit 1 of the 12-bit `inout GPIO`. `abc_new`
+/// keeps one `$_DFF_PP1_` and nothing else: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(_gpio: u16, _1_: bool, _2_: bool) -> (bool, u16) {
+        let gpio_reg_1_ = if _1_ { true } else { _2_ };
+        (gpio_reg_1_, u16::from(gpio_reg_1_) << 1)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/bug4689.ys` (YosysHQ/yosys issue 4689), the design `test`: `s =
+/// c ? q[0] : q[1]` and `q = s ? a : b` close a loop through the select,
+/// read as one pass over `q` before it. `abc_new` ends with an error
+/// (`logger -expect error "Combinational cycle through" 1`): the design
+/// breaks.
+const _: () = {
+    #[inline(never)]
+    fn test(a: u8, b: u8, c: bool, q: u8) -> u8 {
+        let s = if c { q & 1 != 0 } else { q & 0b10 != 0 };
+        if s { a & 0b11 } else { b & 0b11 }
+    }
+
+    breaks!(test => [Verilog]);
+};
+
+/// `abc_new/bug5220.ys` (YosysHQ/yosys issue 5220), the design `top`: `y =
+/// 2'bzz` and `z = a & 1'bz`, each `z` and `x` reading zero. `abc_new`
+/// leaves no gate and `check -assert` passes: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool) -> (u8, bool) {
+        let z = a & false;
+        (0, z)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/bug5223.ys` (YosysHQ/yosys issue 5223), the design `top`: two
+/// `(* blackbox *)` `foo` share the net `w` through their `inout x`, and `y =
+/// a & w`. `abc_new` keeps both boxes and leaves no gate: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, w: bool) -> bool {
+        a & w
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/bug5445.ys` (YosysHQ/yosys issue 5445), the design `top`: `r`
+/// presets to `1'b1` under `negedge resetn` and loads `a` on `posedge clk`,
+/// and `y = r ^ a`. `dfflibmap -liberty bug5445.lib` writes one `DFFRQN`,
+/// and `equiv_induct -seq 5` with `equiv_status -assert` proves the netlist
+/// against the model `DFFRQN`, `QN <= !D`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(resetn: bool, a: bool) -> (bool, bool) {
+        let r = if !resetn { true } else { a };
+        (r, r ^ a)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/bug6179.ys` (YosysHQ/yosys issue 6179), the design `tiny`: the
+/// 16-bit `y <= a + b` on `posedge clk`. `wrapcell` wraps the `$alu` into
+/// `ALU_16_16_16_HAN_CARLSON`, an `abc9_box`, and `abc_new -liberty
+/// ../liberty/normal.lib` keeps it: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn tiny(a: u16, b: u16) -> u16 {
+        a.wrapping_add(b)
+    }
+
+    holds!(tiny => [Verilog]);
+};
+
+/// `abc_new/classic_map.ys` (YosysHQ/yosys issue 6235), the design `top`:
+/// `y = (a << s) | (b >> s)` of 8 bits. `abc_new -script
+/// +&put;strash;map;&get` ends with an error (`logger -expect error "ABC
+/// returned unmapped node" 1`): the design breaks.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8, s: u8) -> u8 {
+        let s = u32::from(s & 0b111);
+        a.wrapping_shl(s) | b.wrapping_shr(s)
+    }
+
+    breaks!(top => [Verilog]);
+};
+
+/// `abc_new/comb_equiv.ys`, the design `top`: `y = s ? a + b : a - b` of the
+/// 4-bit `a` and `b` over 5 bits, `z = (a == b) ^ c` and `k = 1'b1`.
+/// `abc_new` maps it onto at least 20 cells and `sat -verify` proves the
+/// miter against `openroad/cells_sim.v`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8, s: bool, c: bool) -> (u8, bool, bool) {
+        let (a, b) = (a & 0xF, b & 0xF);
+        let y = if s {
+            a.wrapping_add(b)
+        } else {
+            a.wrapping_sub(b)
+        } & 0x1F;
+        (y, (a == b) ^ c, true)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/duplicate_cell_libs.ys` (YosysHQ/yosys issue 4977), the design
+/// `top`: `y = ~(a & b)`. `abc_new` over `openroad/cm_test_cells.lib` and
+/// `dup_inv.lib` stops at `There are two standard cells with the same name`
+/// and ends with an error (`logger -expect error "output\.aig' not found"
+/// 1`): the design breaks.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, b: bool) -> bool {
+        !(a & b)
+    }
+
+    breaks!(top => [Verilog]);
+};
+
+/// `abc_new/edge_cases.ys`, the design `top`: `y0 = a`, `y1 = y0`, `z0 =
+/// 1'b0`, `z1 = 1'b1`, `z2 = 1'bx`, `z3 = b`, `z4 = a[1] & 1'bx`, `z5 = b |
+/// 1'bx`, `w = {b, b}`, a dangling `a[0] & b` and an undriven `inout io`,
+/// each `x` reading zero. `abc_new` leaves no gate and `sat -verify` proves
+/// the miter under `-ignore_gold_x`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(
+        a: u8,
+        b: bool,
+        _unused: bool,
+        _io: bool,
+    ) -> (u8, u8, [bool; 6], u8) {
+        let y0 = a & 0xF;
+        let y1 = y0;
+        let _dangling = (a & 1 != 0) & b;
+        let z = [false, true, false, b, (a & 0b10 != 0) & false, b | false];
+        (y0, y1, z, u8::from(b) | (u8::from(b) << 1))
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/genlib_equiv.ys`, the design `top`: `y = s ? a ^ b : a & b` of 4
+/// bits, `z = 1'b0` and `w = |a`. `abc_new -genlib cells.genlib` and `sat
+/// -verify` prove the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8, s: bool) -> (u8, bool, bool) {
+        let y = if s { a ^ b } else { a & b } & 0xF;
+        (y, false, a & 0xF != 0)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/hier_check.ys`, the designs `sub`, `y = (a & b) | c`, and `top`,
+/// `z = (a ^ b) & d` beside its instance `s_i`. `abc9 -lut 4` and `abc_new`
+/// map both and `check -assert` passes: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn sub(a: bool, b: bool, c: bool) -> bool {
+        (a & b) | c
+    }
+
+    #[inline(never)]
+    fn top(a: bool, b: bool, c: bool, d: bool) -> (bool, bool) {
+        (sub(a, b, c), (a ^ b) & d)
+    }
+
+    holds!(sub, top => [Verilog]);
+};
+
+/// `abc_new/init_attr.ys`, the design `top`: `q` of initial value `1'b1`
+/// takes `a ^ q` and the 2-bit `r` of initial value `2'b10` takes `r +
+/// {1'b0, q}` on `posedge clk`, and `y = q & ^r`. `abc_new` keeps the
+/// initial values: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, (q, r): (bool, u8)) -> ((bool, u8), bool) {
+        let next_q = a ^ q;
+        let next_r = r.wrapping_add(u8::from(q)) & 0b11;
+        ((next_q, next_r), next_q & (next_r.count_ones() & 1 != 0))
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/keep_wire.ys`, the design `top`: the `(* keep *)` wires `t =
+/// &a`, `u = |b` and `v = a[2:1] & b[2:1]`, and `y = t ^ u ^ ^v ^ (a[0] &
+/// b[0])`. `abc_new` keeps the wires and `sat -verify` proves the miter: the
+/// design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8) -> bool {
+        let (a, b) = (a & 0xF, b & 0xF);
+        let t = a == 0xF;
+        let u = b != 0;
+        let v = (a >> 1) & (b >> 1) & 0b11;
+        t ^ u ^ (v.count_ones() & 1 != 0) ^ (a & b & 1 != 0)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/latch_boundary.ys`, the design `top`: the 4-bit latch `q = d ^
+/// {d[2:0], d[3]}` open under `en`, and `y = ^q`. `abc_new` maps the logic
+/// around the latch: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(en: bool, d: u8, q: u8) -> (u8, bool) {
+        let d = d & 0xF;
+        let rotated = ((d << 1) | (d >> 3)) & 0xF;
+        let next = if en { d ^ rotated } else { q };
+        (next, next.count_ones() & 1 != 0)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/mixed_cells_normal_lib.ys`, the design `top` over the cells of
+/// `../liberty/normal.lib` and `../liberty/dff.lib`: `t = a ^ b`, the
+/// `halfadder` `ha0` on `t[0]` and `b[1]` driving `c` and `s[0]`, the
+/// `latch` `l0` of `t[1]` open under `g` driving `s[1]`, the `tri_inv` `ti`
+/// of `a[0] & b[0]` driving `z`, and the `dff` `d0` of `t[0] | t[1]` driving
+/// `q`. `abc_new` maps the logic between the cells: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(
+        g: bool,
+        en: bool,
+        a: u8,
+        b: u8,
+        (latch_q, dff_q): (bool, bool),
+    ) -> ((bool, bool), u8, bool, bool, bool) {
+        let t = (a ^ b) & 0b11;
+        let (t0, t1) = (t & 1 != 0, t & 0b10 != 0);
+        let b1 = b & 0b10 != 0;
+        let (c, s0) = (t0 & b1, t0 ^ b1);
+        let s1 = if g { t1 } else { latch_q };
+        let _ = en;
+        let z = a & b & 1 == 0;
+        let next_q = t0 | t1;
+        let _ = dff_q;
+        (
+            (s1, next_q),
+            u8::from(s0) | (u8::from(s1) << 1),
+            c,
+            z,
+            next_q,
+        )
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/multiclk_equiv.ys`, the design `top`: the 4-bit `p` clears under
+/// `negedge rst_n` and takes `d + p` on `posedge c1`, `n` takes `p ^ d` on
+/// `negedge c2`, and `y = p & n`, the rising edge before the falling edge.
+/// `async2sync`, `equiv_simple -seq 5`, `equiv_induct -seq 5` and
+/// `equiv_status -assert` prove the netlist: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(rst_n: bool, d: u8, p: u8) -> ((u8, u8), u8) {
+        let d = d & 0xF;
+        let next_p = if !rst_n { 0 } else { d.wrapping_add(p) & 0xF };
+        let next_n = next_p ^ d;
+        ((next_p, next_n), next_p & next_n)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/paramod_equiv.ys`, the designs `inc`, `y = a + 1` at `W` bits,
+/// and `top`, its instances `i4` of `W = 4` and `i8` of `W = 8`. `abc_new`
+/// and `sat -verify` prove the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn inc_w4(a: u8) -> u8 {
+        a.wrapping_add(1) & 0xF
+    }
+
+    #[inline(never)]
+    fn inc_w8(a: u8) -> u8 {
+        a.wrapping_add(1)
+    }
+
+    #[inline(never)]
+    fn top(a: u8, b: u8) -> (u8, u8) {
+        (inc_w4(a), inc_w8(b))
+    }
+
+    holds!(inc_w4, inc_w8, top => [Verilog]);
+};
+
+/// `abc_new/partial_box_ports.ys`, the design `top` over the cells of
+/// `openroad/cm_test_cells.lib`: the `AND2` `g0` of `a` and an unconnected
+/// `B`, which reads zero, drives `t`, the `OR2` `g1` of `t` and `b` drives
+/// `y`, the `XOR2` `g2` drives the unused wire, and `z = t | a`. `abc_new`
+/// maps around the boxes: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, b: bool) -> (bool, bool) {
+        let t = a & false;
+        let y = t | b;
+        let _unused = (a & !b) | (!a & b);
+        (y, t | a)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/scopeinfo.ys`, the designs `sub`, `y = &a` of 2 bits, and
+/// `top`, `y = ^t` of the outputs of `s0` and `s1`. `abc_new` and `sat
+/// -verify` prove the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn sub(a: u8) -> bool {
+        a & 0b11 == 0b11
+    }
+
+    #[inline(never)]
+    fn top(a: u8) -> bool {
+        sub(a) ^ sub(a >> 2)
+    }
+
+    holds!(sub, top => [Verilog]);
+};
+
+/// `abc_new/script_inline.ys`, the design `top`: `{c, y} = a + b` of 8
+/// bits. `abc_new -script +&st;&if,-g,-K,6;&nf` logs `+ &if -g -K 6` and
+/// `sat -verify` proves the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8) -> (u8, bool) {
+        let (y, c) = a.overflowing_add(b);
+        (y, c)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/selection.ys`, the designs `m1`, `y = &a`, `m2`, `y = |a`, and
+/// `top`, `y = ^t` of their outputs. `abc_new ... m1` maps the selected
+/// module alone: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn m1(a: u8) -> bool {
+        a & 0b11 == 0b11
+    }
+
+    #[inline(never)]
+    fn m2(a: u8) -> bool {
+        a & 0b11 != 0
+    }
+
+    #[inline(never)]
+    fn top(a: u8) -> bool {
+        m1(a) ^ m2(a >> 2)
+    }
+
+    holds!(m1, m2, top => [Verilog]);
+};
+
+/// `abc_new/tribuf_boundary.ys`, the design `top`: `y = en ? a & b : 4'bz`
+/// and `io = en ? a : 4'bz`. `tribuf` and `abc_new` keep the drivers: the
+/// design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(en: bool, a: u8, b: u8, _io: u8) -> (u8, u8) {
+        if en { (a & b & 0xF, a & 0xF) } else { (0, 0) }
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/twice.ys`, the design `top`: `y = a & b`, which `abc_new` maps
+/// twice: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, b: bool) -> bool {
+        a & b
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// The `(* abc9_box, lib_whitebox *)` `MX4` of `abc_new/whitebox_equiv.ys`
+/// and `abc_new/whitebox_no_timing.ys`, `Y = S1 ? (S0 ? D3 : D2) : (S0 ? D1
+/// : D0)`, under `top`, `y = m ^ a` and `z = m & d[0]` of its output `m`.
+#[inline(always)]
+fn mx4_top(d: u8, s: u8, a: bool) -> (bool, bool) {
+    let bit = |k: u32| d.wrapping_shr(k) & 1 != 0;
+    let m = if s & 0b10 != 0 {
+        if s & 1 != 0 { bit(3) } else { bit(2) }
+    } else if s & 1 != 0 {
+        bit(1)
+    } else {
+        bit(0)
+    };
+    (m ^ a, m & bit(0))
+}
+
+/// `abc_new/whitebox_equiv.ys`, the design `top` over `MX4`. With the unit
+/// arcs of `openroad/cm_test_cells.lib`, `abc_new` and `sat -verify` prove
+/// the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(d: u8, s: u8, a: bool) -> (bool, bool) {
+        mx4_top(d, s, a)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/whitebox_no_timing.ys`, the design `top` over `MX4` without the
+/// arcs of a library: `abc_new` ends with an error (`logger -expect error
+/// "has no timing" 1`): the design breaks.
+const _: () = {
+    #[inline(never)]
+    fn top(d: u8, s: u8, a: bool) -> (bool, bool) {
+        mx4_top(d, s, a)
+    }
+
+    breaks!(top => [Verilog]);
+};
+
+/// `abc_new/wide_ports_equiv.ys`, the design `top`: `y = s ? {a[0],
+/// a[15:1]} : {a[7:0], a[15:8]}` and `z = a[15:8] ^ a[7:0]`. `abc_new` and
+/// `sat -verify` prove the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u16, s: bool) -> (u16, u8) {
+        let y = if s {
+            a.rotate_right(1)
+        } else {
+            a.rotate_left(8)
+        };
+        (y, ((a >> 8) as u8) ^ (a as u8))
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/openroad/cm_cases.ys`, the designs `SingleAnd`,
+/// `NandFromAndThenNot`, `NorFromOrThenNot`, `Andnot`, `AoiPattern`,
+/// `OrOfAnds`, `SharedFanin`, `FourInputAndTree`, `MuxFromAig`,
+/// `ConstantOutput`, `InverterOnly`, `Adder12`, the 12-bit sum without its
+/// carry, `Multiplier6`, the 6-bit product cut to 6 bits, and `top`, which
+/// wires each of them to bits of `a`, `b`, `c`, `d` and `s`. `abc_new
+/// -liberty cm_test_cells.lib` and `sat -verify` prove the miter against
+/// the flat design: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn single_and(a: bool, b: bool) -> bool {
+        a & b
+    }
+
+    #[inline(never)]
+    fn nand_from_and_then_not(a: bool, b: bool) -> bool {
+        !(a & b)
+    }
+
+    #[inline(never)]
+    fn nor_from_or_then_not(a: bool, b: bool) -> bool {
+        !(a | b)
+    }
+
+    #[inline(never)]
+    fn andnot(a: bool, b: bool) -> bool {
+        a & !b
+    }
+
+    #[inline(never)]
+    fn aoi_pattern(a: bool, b: bool, c: bool) -> bool {
+        !(a & (b | c))
+    }
+
+    #[inline(never)]
+    fn or_of_ands(a: bool, b: bool, c: bool, d: bool) -> bool {
+        (a & b) | (c & d)
+    }
+
+    #[inline(never)]
+    fn shared_fanin(a: bool, b: bool, c: bool) -> (bool, bool) {
+        (a & b, a & c)
+    }
+
+    #[inline(never)]
+    fn four_input_and_tree(a: bool, b: bool, c: bool, d: bool) -> bool {
+        (a & b) & (c & d)
+    }
+
+    #[inline(never)]
+    fn mux_from_aig(a: bool, b: bool, s: bool) -> bool {
+        (a & !s) | (b & s)
+    }
+
+    #[inline(never)]
+    fn constant_output() -> (bool, bool) {
+        (false, true)
+    }
+
+    #[inline(never)]
+    fn inverter_only(a: bool) -> bool {
+        !a
+    }
+
+    #[inline(never)]
+    fn adder12(a: u16, b: u16) -> u16 {
+        a.wrapping_add(b) & 0xFFF
+    }
+
+    #[inline(never)]
+    fn multiplier6(a: u8, b: u8) -> u8 {
+        (a & 0x3F).wrapping_mul(b & 0x3F) & 0x3F
+    }
+
+    #[inline(never)]
+    fn top(a: u16, b: u16, c: u8, d: u8, s: bool) -> (u16, u8, u16) {
+        let x = |v: u16, k: u32| v.wrapping_shr(k) & 1 != 0;
+        let mut o = [false; 11];
+        o[0] = single_and(x(a, 0), x(b, 0));
+        o[1] = nand_from_and_then_not(x(a, 1), x(b, 1));
+        o[2] = nor_from_or_then_not(x(a, 2), x(b, 2));
+        o[3] = andnot(x(a, 3), x(b, 3));
+        o[4] = aoi_pattern(x(a, 4), x(b, 4), x(a, 5));
+        o[5] = or_of_ands(x(a, 6), x(b, 6), x(a, 7), x(b, 7));
+        (o[6], o[7]) = shared_fanin(x(a, 8), x(b, 8), x(b, 9));
+        o[8] = four_input_and_tree(x(a, 9), x(b, 10), x(a, 10), x(b, 11));
+        o[9] = mux_from_aig(x(a, 11), x(b, 0), s);
+        let (k0, k1) = constant_output();
+        o[10] = inverter_only(k0 ^ k1 ^ s);
+        let mut packed = 0_u16;
+        let mut k = 0_usize;
+        while k < 11 {
+            packed |= u16::from(o[k]).wrapping_shl(k as u32);
+            k = k.wrapping_add(1);
+        }
+        (adder12(a, b), multiplier6(c, d), packed)
+    }
+
+    holds!(
+        single_and, nand_from_and_then_not, nor_from_or_then_not, andnot,
+        aoi_pattern, or_of_ands, shared_fanin, four_input_and_tree,
+        mux_from_aig, constant_output, inverter_only, adder12, multiplier6,
+        top
+        => [Verilog]
+    );
+};
+
+/// `abc_new/openroad/dffrsn_equiv.ys`, the design `top`: the 4-bit `qr`
+/// clears under `negedge rst_n` and loads `d`, `qs` sets to `4'hf` under
+/// `negedge set_n` and loads `d ^ qr`, `qrs` clears, else sets, else loads
+/// `qr + qs`, each on `posedge clk`, and `y = ^qrs`. `dfflibmap -liberty
+/// sm_test_cells.lib`, `abc_new` and `equiv_induct -seq 5` with
+/// `equiv_status -assert` prove the netlist: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(
+        rst_n: bool,
+        set_n: bool,
+        d: u8,
+        (qr, qs, qrs): (u8, u8, u8),
+    ) -> ((u8, u8, u8), bool) {
+        let d = d & 0xF;
+        let next_qr = if !rst_n { 0 } else { d };
+        let next_qs = if !set_n { 0xf } else { d ^ qr };
+        let next_qrs = if !rst_n {
+            0
+        } else if !set_n {
+            0xf
+        } else {
+            qr.wrapping_add(qs) & 0xF
+        };
+        let _ = qrs;
+        ((next_qr, next_qs, next_qrs), next_qrs.count_ones() & 1 != 0)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/openroad/dont_use.ys`, the design `top`: `y = s ? a ^ b : ~(a &
+/// b)` of 8 bits and `p = ^a`. `abc_new -dont_use X* -dont_use MUX2` and
+/// `sat -verify` prove the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8, s: bool) -> (u8, bool) {
+        (if s { a ^ b } else { !(a & b) }, a.count_ones() & 1 != 0)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/openroad/liberty_boxes_empty.ys`, the design `top`: the `DFF`
+/// `output_flop` of `sm_test_cells.lib` clocks `a` into `b`. `abc_new` and
+/// `check -assert` pass: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool) -> bool {
+        a
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/openroad/liberty_boxes.ys`, the design `top`: the `AND2` `_403_`
+/// of `a` and `b` drives `flop_net`, which the `DFF` cells `output_flop` and
+/// `output_flop2` clock into `c` and `d`. `abc_new` and `check -assert`
+/// pass: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, b: bool) -> (bool, bool) {
+        let flop_net = a & b;
+        (flop_net, flop_net)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/openroad/macro_logic.ys`, the design `top`: the macro
+/// `fakeram_512x8` of `macro_test_cells.lib` takes `we & ce`, `ce`, `addr ^
+/// {9{we}}` and `wd + 8'd3` and answers `q`, an argument of the body, and
+/// `rd = q ^ wd`, `p = ^q`. `abc_new` maps the logic around the macro and
+/// `equiv_status -assert` passes: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(we: bool, ce: bool, addr: u16, wd: u8, q: u8) -> (u8, bool) {
+        let _we_in = we & ce;
+        let _addr_in = (addr ^ if we { 0x1FF } else { 0 }) & 0x1FF;
+        let _wd_in = wd.wrapping_add(3);
+        (q ^ wd, q.count_ones() & 1 != 0)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/openroad/remap_netlist.ys`, the design `top` over the models of
+/// `openroad/cells_sim.v`: the `AND2` `_403_` of `a` and `b`, the `INV`
+/// `_404_` of it, and the `DFFR` cells `output_flop` and `output_flop2` of
+/// `RST_N(1'b1)` clocking the inverse into `c` and the conjunction into `d`.
+/// `abc_new`, `dfflibmap` and `equiv_induct -seq 5` with `equiv_status
+/// -assert` prove the netlist: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: bool, b: bool) -> (bool, bool) {
+        let flop_net = a & b;
+        let inv_net = !flop_net;
+        let rst_n = true;
+        (
+            if !rst_n { false } else { inv_net },
+            if !rst_n { false } else { flop_net },
+        )
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/openroad/tie_box.ys`, the design `top`: the `TIEHI` `_403_`
+/// drives `flop_net`, which the `DFF` `output_flop` clocks into `c`.
+/// `abc_new` and `check -assert` pass: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top() -> bool {
+        true
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// One edge of `delayed_serial_adder` of `abc_new/librelane/spm.v`: `g = x &
+/// a`, `{last_carry_next, y_out_next} = g + y_in + last_carry`, both
+/// registers clearing under `negedge rst`.
+#[inline(always)]
+fn delayed_serial_adder(
+    rst: bool,
+    x: bool,
+    a: bool,
+    y_in: bool,
+    (last_carry, _y_out): (bool, bool),
+) -> (bool, bool) {
+    if !rst {
+        return (false, false);
+    }
+    let g = x & a;
+    let sum = u8::from(g)
+        .wrapping_add(u8::from(y_in))
+        .wrapping_add(u8::from(last_carry));
+    (sum & 0b10 != 0, sum & 1 != 0)
+}
+
+/// One edge of `spm` of `abc_new/librelane/spm.v` at `bits = 8`, the
+/// unsigned serial-parallel multiplier: eight `delayed_serial_adder` in a
+/// chain from `y_chain[0] = 0` over `a_flip[i] = a[bits - i - 1]`, each
+/// reading the `y_out` of the one before it, and `y = y_chain[bits]`.
+#[inline(always)]
+fn spm(
+    rst: bool,
+    x: bool,
+    a: u8,
+    state: [(bool, bool); 8],
+) -> ([(bool, bool); 8], bool) {
+    let mut next = [(false, false); 8];
+    let mut y_in = false;
+    let mut i = 0_usize;
+    while i < 8 {
+        let a_flip = a.wrapping_shr(7_u32.wrapping_sub(i as u32)) & 1 != 0;
+        next[i] = delayed_serial_adder(rst, x, a_flip, y_in, state[i]);
+        y_in = state[i].1;
+        i = i.wrapping_add(1);
+    }
+    (next, state[7].1)
+}
+
+/// `abc_new/librelane/generate_mk.py`, the scripts
+/// `abc_librelane_{strategy}.ys` it writes from
+/// `abc_new/librelane/abc_librelane.ys.in` for the strategies `AREA 0` to
+/// `AREA 3` and `DELAY 0` to `DELAY 4`, and
+/// `abc_new/librelane/read_liberty_lib.ys`, `abc_new/librelane/
+/// spm_dfflibmap_after.ys`, `abc_new/librelane/spm_equiv.ys` and `abc_new/
+/// librelane/spm_hier_equiv.ys`: the design `spm` of `abc_new/librelane/spm.v`
+/// under `hierarchy -top spm -chparam bits 8`, mapped by `abc` with the
+/// librelane script, `-D 10000` and `-constr abc.constr`, or by `abc_new`, onto
+/// 15 `DFFR` of `openroad/sm_test_cells.lib` (one `y_out` of the first adder
+/// folding away), and proven by `equiv_induct -seq 5` with `equiv_status
+/// -assert`: each design holds.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro scripts($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(
+                rst: bool,
+                x: bool,
+                a: u8,
+                state: [(bool, bool); 8],
+            ) -> ([(bool, bool); 8], bool) {
+                spm(rst, x, a, state)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    scripts!(
+        abc_librelane_area_0,
+        abc_librelane_area_1,
+        abc_librelane_area_2,
+        abc_librelane_area_3,
+        abc_librelane_delay_0,
+        abc_librelane_delay_1,
+        abc_librelane_delay_2,
+        abc_librelane_delay_3,
+        abc_librelane_delay_4,
+        read_liberty_lib,
+        spm_dfflibmap_after,
+        spm_equiv,
+        spm_hier_equiv,
+    );
+};
+
+/// `abc_new/librelane/constr_delay.ys`, the design `top`: `y = a * b` of the
+/// 6-bit `a` and `b` over 12 bits. `abc_new -constr abc.constr -D 1234` logs
+/// `read_constr -v abc.constr` and `&nf -D 1234` twice, and `sat -verify`
+/// proves the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8) -> u16 {
+        u16::from(a & 0x3F).wrapping_mul(u16::from(b & 0x3F))
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `abc_new/librelane/script_file.ys`, the design `top`: `y = (a << s) | (b
+/// >> s)` of 8 bits. `abc_new -script abc_new_delay4.abc` sources the file
+/// and `sat -verify` proves the miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8, s: u8) -> u8 {
+        let s = u32::from(s & 0b111);
+        a.wrapping_shl(s) | b.wrapping_shr(s)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// The word of `mem` at `addr`, `x`, zero, past the last word.
+#[inline(always)]
+fn word<const N: usize>(mem: &[u64; N], addr: u64) -> u64 {
+    if addr < N as u64 {
+        mem[addr as usize]
+    } else {
+        0
+    }
+}
+
+/// The write of `data` into the word of `mem` at `addr`, which lands
+/// nowhere past the last word.
+#[inline(always)]
+fn put<const N: usize>(mem: &mut [u64; N], addr: u64, data: u64) {
+    if addr < N as u64 {
+        mem[addr as usize] = data;
+    }
+}
+
+/// `ASYNC`, `SYNC`, `LUT_INIT`, `RAM_9b1B`, `RAM_9b1B_init`, `SYNCCLOCK` and
+/// `SYNC_2CLK` of `memlib/generate_mk.py` at `ABITS` and `DBITS`, one edge:
+/// `mem[wa] <= wd` under `we`, and the read `rd` of `mem[ra]` before the
+/// edge, asynchronous or clocked alike.
+#[inline(always)]
+fn memlib_sdp<const N: usize>(
+    (we, ra, wa, wd): (bool, u64, u64, u64),
+    dbits: u32,
+    mem: &mut [u64; N],
+) -> u64 {
+    let mask = (N as u64).wrapping_sub(1);
+    let rd = word(mem, ra & mask);
+    if we {
+        put(mem, wa & mask, low(wd, dbits));
+    }
+    rd
+}
+
+/// The tests of `memlib/generate_mk.py` over one simple dual-port memory
+/// of `N` words of `dbits` bits, each named as the generator names it.
+#[rustc_macro_transparency = "semiopaque"]
+macro sdp_tests($($name:ident => ($words:literal, $dbits:literal)),+ $(,)?) {
+    $(
+        #[inline(never)]
+        fn $name(port: (bool, u64, u64, u64), mem: &mut [u64; $words]) -> u64 {
+            memlib_sdp(port, $dbits, mem)
+        }
+    )+
+
+    holds!($($name),+ => [Verilog]);
+}
+
+/// `memlib/generate_mk.py`, the simple dual-port designs `top`: `ASYNC`
+/// (`async_big`, `async_big_block` at `abits=11, dbits=10`, `async_small`,
+/// `async_small_block` at `abits=6, dbits=6`), `SYNC` (`sync_big`,
+/// `sync_big_sdp`, `sync_big_lut` at 11 and 10, `sync_small`,
+/// `sync_small_block` at 6 and 6, `sync_small_block_attr` under `(*
+/// ram_style="block" *)`, `sync_shared` and the `SYNC_MID` of
+/// `sync_trans_old_old`, `sync_trans_old_new` and `sync_trans_old_none` at
+/// 6 and 16), `LUT_INIT` (`init_lut_*` at 4 and 4 of `ival` 0, 5 and
+/// `4'hx`, at 6 and 6 of `6'h12`), `RAM_9b1B` (`ram_18b2B` at 3 and 18,
+/// `ram_9b1B` at 4 and 9, `ram_4b1B` at 5 and 4, `ram_2b1B` at 6 and 2,
+/// `ram_1b1B` at 7 and 1), `RAM_9b1B_init` (`init_9b1B_*` at 4 and 9 of
+/// `ival` 0 and 275, `init_13b2B_val_any` at 3 and 13 of `13'h01f3`,
+/// `init_18b2B_*` at 4 and 18 of `18'h1f39a`, `init_4b1B_x_*` at 5 and 4
+/// of `4'hx`), `SYNCCLOCK` (the fourteen `clock_a4_w{wclk}r{rclk}s{shared}`
+/// at 4 and 8) and `SYNC_2CLK` (`sync_2clk`, `sync_2clk_shared` at 6 and
+/// 16). The initial contents of `LUT_INIT` and `RAM_9b1B_init`, words 0 to
+/// `2**ABITS-2`, stand as the contents the caller lends at the first edge.
+/// `memory_libmap` with the libraries and defines of each test maps the
+/// memory onto the cells it counts and `autotest.sh` simulates the netlist
+/// against the source: each design holds.
+const _: () = {
+    sdp_tests!(
+        async_big => (2048, 10),
+        async_big_block => (2048, 10),
+        async_small => (64, 6),
+        async_small_block => (64, 6),
+        sync_big => (2048, 10),
+        sync_big_sdp => (2048, 10),
+        sync_big_lut => (2048, 10),
+        sync_small => (64, 6),
+        sync_small_block => (64, 6),
+        sync_small_block_attr => (64, 6),
+        sync_shared => (64, 16),
+        sync_trans_old_old => (64, 16),
+        sync_trans_old_new => (64, 16),
+        sync_trans_old_none => (64, 16),
+        init_lut_zeros_zero => (16, 4),
+        init_lut_zeros_any => (16, 4),
+        init_lut_val_zero => (16, 4),
+        init_lut_val_any => (16, 4),
+        init_lut_val_no_undef => (16, 4),
+        init_lut_val2_any => (64, 6),
+        init_lut_val2_no_undef => (64, 6),
+        init_lut_x_none => (16, 4),
+        init_lut_x_zero => (16, 4),
+        init_lut_x_any => (16, 4),
+        init_lut_x_no_undef => (16, 4),
+        ram_18b2b => (8, 18),
+        ram_9b1b => (16, 9),
+        ram_4b1b => (32, 4),
+        ram_2b1b => (64, 2),
+        ram_1b1b => (128, 1),
+        init_9b1b_zeros_zero => (16, 9),
+        init_9b1b_zeros_any => (16, 9),
+        init_9b1b_val_zero => (16, 9),
+        init_9b1b_val_any => (16, 9),
+        init_9b1b_val_no_undef => (16, 9),
+        init_13b2b_val_any => (8, 13),
+        init_18b2b_val_any => (16, 18),
+        init_18b2b_val_no_undef => (16, 18),
+        init_4b1b_x_none => (32, 4),
+        init_4b1b_x_zero => (32, 4),
+        init_4b1b_x_any => (32, 4),
+        init_4b1b_x_no_undef => (32, 4),
+        clock_a4_w_any_r_any_s_false => (16, 8),
+        clock_a4_w_any_r_neg_s_false => (16, 8),
+        clock_a4_w_any_r_pos_s_false => (16, 8),
+        clock_a4_w_neg_r_any_s_false => (16, 8),
+        clock_a4_w_neg_r_pos_s_false => (16, 8),
+        clock_a4_w_neg_r_neg_s_false => (16, 8),
+        clock_a4_w_pos_r_any_s_false => (16, 8),
+        clock_a4_w_pos_r_neg_s_false => (16, 8),
+        clock_a4_w_pos_r_pos_s_false => (16, 8),
+        clock_a4_w_any_r_any_s_true => (16, 8),
+        clock_a4_w_neg_r_pos_s_true => (16, 8),
+        clock_a4_w_neg_r_neg_s_true => (16, 8),
+        clock_a4_w_pos_r_neg_s_true => (16, 8),
+        clock_a4_w_pos_r_pos_s_true => (16, 8),
+        sync_2clk => (64, 16),
+        sync_2clk_shared => (64, 16),
+    );
+};
+
+/// `memlib/generate_mk.py`, `MIXED_WRITE` at `WABITS`, `WDBITS`, `RABITS`
+/// and `RDBITS`, the memory of `2**WABITS` words of `WDBITS` bits under `(*
+/// syn_ramstyle = "block_ram" *)` written at `wa`: `unmixed` (4, 9, 4, 9)
+/// reads `rd <= mem[ra]`; `mixed_9_18` (5, 9, 4, 18), `OFFSET = -1`, reads
+/// `rd <= {mem[ra], mem[ra+1]}`; `mixed_18_9` (3, 18, 4, 9), `mixed_36_9`
+/// (3, 36, 5, 9) and `mixed_4_2` (5, 4, 6, 2), `OFFSET > 0`, clock
+/// `mem_read <= mem[ra[RABITS-1:OFFSET]]` and `subaddr_r <= ra[OFFSET-1:0]`
+/// and read `rd <= mem_read[subaddr_r*RDBITS+:RDBITS]` from them. Each
+/// design maps onto the `RAM_9b1B` it counts and simulates as the source
+/// does: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn unmixed(port: (bool, u64, u64, u64), mem: &mut [u64; 16]) -> u64 {
+        memlib_sdp(port, 9, mem)
+    }
+
+    #[inline(never)]
+    fn mixed_9_18(
+        (we, ra, wa, wd): (bool, u64, u64, u64),
+        mem: &mut [u64; 32],
+    ) -> u64 {
+        let ra = ra & 0xF;
+        let rd = (word(mem, ra) << 9) | word(mem, ra.wrapping_add(1));
+        if we {
+            put(mem, wa & 0x1F, low(wd, 9));
+        }
+        rd & 0x3_FFFF
+    }
+
+    #[inline(always)]
+    fn narrow<const N: usize>(
+        (we, ra, wa, wd): (bool, u64, u64, u64),
+        (wdbits, offset, rdbits): (u32, u32, u32),
+        mem: &mut [u64; N],
+    ) -> (u64, u64, u64) {
+        let mask = (N as u64).wrapping_sub(1);
+        let mem_read = word(mem, (ra >> offset) & mask);
+        let subaddr_r = low(ra, offset);
+        if we {
+            put(mem, wa & mask, low(wd, wdbits));
+        }
+        let rd = low(
+            mem_read.wrapping_shr((subaddr_r as u32).wrapping_mul(rdbits)),
+            rdbits,
+        );
+        (mem_read, subaddr_r, rd)
+    }
+
+    #[inline(never)]
+    fn mixed_18_9(
+        port: (bool, u64, u64, u64),
+        mem: &mut [u64; 8],
+    ) -> (u64, u64, u64) {
+        narrow(port, (18, 1, 9), mem)
+    }
+
+    #[inline(never)]
+    fn mixed_36_9(
+        port: (bool, u64, u64, u64),
+        mem: &mut [u64; 8],
+    ) -> (u64, u64, u64) {
+        narrow(port, (36, 2, 9), mem)
+    }
+
+    #[inline(never)]
+    fn mixed_4_2(
+        port: (bool, u64, u64, u64),
+        mem: &mut [u64; 32],
+    ) -> (u64, u64, u64) {
+        narrow(port, (4, 1, 2), mem)
+    }
+
+    holds!(unmixed, mixed_9_18, mixed_18_9, mixed_36_9, mixed_4_2 => [Verilog]);
+};
+
+/// `memlib/generate_mk.py`, `TDP` (`tdp`): the 64 words of 6 bits, port A
+/// on `clka` writing `mem[addra] <= wda` under `wea` and else reading `rda
+/// <= mem[addra]`, port B the same on `clkb`, both reading the contents
+/// before the edges and B writing after A. The design maps onto one
+/// `RAM_BLOCK_TDP`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn tdp(
+        (wea, addra, wda): (bool, u64, u64),
+        (web, addrb, wdb): (bool, u64, u64),
+        (rda, rdb): (u64, u64),
+        mem: &mut [u64; 64],
+    ) -> (u64, u64) {
+        let (addra, addrb) = (addra & 0x3F, addrb & 0x3F);
+        let next_rda = if wea { rda } else { word(mem, addra) };
+        let next_rdb = if web { rdb } else { word(mem, addrb) };
+        if wea {
+            put(mem, addra, low(wda, 6));
+        }
+        if web {
+            put(mem, addrb, low(wdb, 6));
+        }
+        (next_rda, next_rdb)
+    }
+
+    holds!(tdp => [Verilog]);
+};
+
+/// `memlib/generate_mk.py`, `SYNC_TRANS` (`sync_trans_new_old`,
+/// `sync_trans_new_new`, `sync_trans_new_none`): the 64 words of 16 bits on
+/// `negedge clk`, `rd <= mem[ra]` and `rd <= wd` where `we && ra == wa`,
+/// the write-first read. Each design maps onto one `RAM_BLOCK_SDP_1CLK`:
+/// each design holds.
+const _: () = {
+    #[inline(always)]
+    fn sync_trans(
+        (we, ra, wa, wd): (bool, u64, u64, u64),
+        mem: &mut [u64; 64],
+    ) -> u64 {
+        let (ra, wa, wd) = (ra & 0x3F, wa & 0x3F, low(wd, 16));
+        let mut rd = word(mem, ra);
+        if we && ra == wa {
+            rd = wd;
+        }
+        if we {
+            put(mem, wa, wd);
+        }
+        rd
+    }
+
+    #[inline(never)]
+    fn sync_trans_new_old(
+        port: (bool, u64, u64, u64),
+        mem: &mut [u64; 64],
+    ) -> u64 {
+        sync_trans(port, mem)
+    }
+
+    #[inline(never)]
+    fn sync_trans_new_new(
+        port: (bool, u64, u64, u64),
+        mem: &mut [u64; 64],
+    ) -> u64 {
+        sync_trans(port, mem)
+    }
+
+    #[inline(never)]
+    fn sync_trans_new_none(
+        port: (bool, u64, u64, u64),
+        mem: &mut [u64; 64],
+    ) -> u64 {
+        sync_trans(port, mem)
+    }
+
+    holds!(sync_trans_new_old, sync_trans_new_new, sync_trans_new_none => [Verilog]);
+};
+
+/// The single-port memories of `memlib/generate_mk.py`, 16 words of 16
+/// bits on `negedge clk` at `addr`, one edge from the read register `rd`:
+/// `SP_NO_CHANGE` (`nc`) writes under `we` and else reads, `SP_NEW` (`new`)
+/// writes and reads `wd` under `we` and else reads, `SP_OLD` (`old`) writes
+/// under `we` and reads the word before the edge; the `_BE` forms take the
+/// 2-bit `we` and write and read `wd` byte by byte.
+#[inline(always)]
+fn memlib_sp<const SHAPE: u8>(
+    (we, addr, wd): (u8, u64, u64),
+    rd: u64,
+    mem: &mut [u64; 16],
+) -> u64 {
+    let addr = addr & 0xF;
+    let wd = low(wd, 16);
+    let old = word(mem, addr);
+    let byte = |k: u32| 0xFF_u64.wrapping_shl(k.wrapping_mul(8));
+    match SHAPE {
+        0 => {
+            if we & 1 != 0 {
+                put(mem, addr, wd);
+                rd
+            } else {
+                old
+            }
+        }
+        1 => {
+            if we & 1 != 0 {
+                put(mem, addr, wd);
+                wd
+            } else {
+                old
+            }
+        }
+        2 => {
+            if we & 1 != 0 {
+                put(mem, addr, wd);
+            }
+            old
+        }
+        3 => {
+            if we & 0b11 != 0 {
+                let mut next = old;
+                if we & 1 != 0 {
+                    next = (next & !byte(0)) | (wd & byte(0));
+                }
+                if we & 0b10 != 0 {
+                    next = (next & !byte(1)) | (wd & byte(1));
+                }
+                put(mem, addr, next);
+                rd
+            } else {
+                old
+            }
+        }
+        4 => {
+            let mut next = old;
+            let mut read = old;
+            if we & 1 != 0 {
+                next = (next & !byte(0)) | (wd & byte(0));
+                read = (read & !byte(0)) | (wd & byte(0));
+            }
+            if we & 0b10 != 0 {
+                next = (next & !byte(1)) | (wd & byte(1));
+                read = (read & !byte(1)) | (wd & byte(1));
+            }
+            put(mem, addr, next);
+            read
+        }
+        _ => {
+            let mut next = old;
+            if we & 1 != 0 {
+                next = (next & !byte(0)) | (wd & byte(0));
+            }
+            if we & 0b10 != 0 {
+                next = (next & !byte(1)) | (wd & byte(1));
+            }
+            put(mem, addr, next);
+            old
+        }
+    }
+}
+
+/// `memlib/generate_mk.py`, the `rdwr checks` over `block_sp`: `SP_NO_CHANGE`
+/// (shape 0), `SP_NEW` (1), `SP_OLD` (2), `SP_NO_CHANGE_BE` (3),
+/// `SP_NEW_BE` (4) and `SP_OLD_BE` (5) under the defines `RDWR_NO_CHANGE`,
+/// `RDWR_OLD`, `RDWR_NEW`, `RDWR_NEW_ONLY` and all three (`auto`); each
+/// maps onto the `RAM_BLOCK_SP` it counts, none where the library offers no
+/// read-first port, and simulates as the source does: each design holds.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro sp_tests($($name:ident => $shape:literal),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(port: (u8, u64, u64), rd: u64, mem: &mut [u64; 16]) -> u64 {
+                memlib_sp::<$shape>(port, rd, mem)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    sp_tests!(
+        sp_nc_none => 0,
+        sp_new_none => 1,
+        sp_old_none => 2,
+        sp_nc_nc => 0,
+        sp_new_nc => 1,
+        sp_old_nc => 2,
+        sp_nc_new => 0,
+        sp_new_new => 1,
+        sp_old_new => 2,
+        sp_nc_old => 0,
+        sp_new_old => 1,
+        sp_old_old => 2,
+        sp_nc_new_only => 0,
+        sp_new_new_only => 1,
+        sp_old_new_only => 2,
+        sp_nc_new_only_be => 3,
+        sp_new_new_only_be => 4,
+        sp_old_new_only_be => 5,
+        sp_nc_new_be => 3,
+        sp_new_new_be => 4,
+        sp_old_new_be => 5,
+        sp_nc_old_be => 3,
+        sp_new_old_be => 4,
+        sp_old_old_be => 5,
+        sp_nc_nc_be => 3,
+        sp_new_nc_be => 4,
+        sp_old_nc_be => 5,
+        sp_nc_auto => 0,
+        sp_new_auto => 1,
+        sp_old_auto => 2,
+        sp_nc_auto_be => 3,
+        sp_new_auto_be => 4,
+        sp_old_auto_be => 5,
+    );
+};
+
+/// `memlib/generate_mk.py`, `SP_INIT` (`sp_init_*`), `SP_ARST`
+/// (`sp_arst_*`), `SP_SRST` (`sp_srst_*`) and `SP_SRST_G` (`sp_srst_gv_*`):
+/// 16 words of 16 bits on `posedge clk`, `mem[addr] <= wd` under `we`, and
+/// the read register `rd` of initial value `ival` (`16'hxxxx`, `16'h0000`,
+/// `16'h55aa` or `16'h1234`) that takes `mem[addr]` under `re`, cleared or
+/// set to `aval` under `posedge ar`, to `sval` under `sr` before the enable,
+/// or, in `SP_SRST_G`, under `sr` within the enable; `x` reads zero. Each
+/// design maps onto one `RAM_BLOCK_SP` under its defines (`RDEN`, `CLKEN`,
+/// `RDINIT_*`, `RDARST_*`, `RDSRST_*`, `RDWR_OLD`) and simulates as the
+/// source does: each design holds.
+const _: () = {
+    /// The reset of the read register: none (0), asynchronous or synchronous
+    /// before the enable (1), and synchronous within the enable (2).
+    #[inline(always)]
+    fn sp_reset<const KIND: u8>(
+        (we, addr, wd, re): (bool, u64, u64, bool),
+        (reset, value): (bool, u64),
+        rd: u64,
+        mem: &mut [u64; 16],
+    ) -> u64 {
+        let addr = addr & 0xF;
+        let old = word(mem, addr);
+        if we {
+            put(mem, addr, low(wd, 16));
+        }
+        match KIND {
+            0 => {
+                if re {
+                    old
+                } else {
+                    rd
+                }
+            }
+            1 => {
+                if reset {
+                    value
+                } else if re {
+                    old
+                } else {
+                    rd
+                }
+            }
+            _ => {
+                if re {
+                    if reset { value } else { old }
+                } else {
+                    rd
+                }
+            }
+        }
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro reset_tests($($name:ident => ($kind:literal, $value:literal)),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(
+                port: (bool, u64, u64, bool),
+                reset: bool,
+                rd: u64,
+                mem: &mut [u64; 16],
+            ) -> u64 {
+                sp_reset::<$kind>(port, (reset, $value), rd, mem)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    reset_tests!(
+        sp_init_x_x => (0, 0),
+        sp_init_x_x_re => (0, 0),
+        sp_init_x_x_ce => (0, 0),
+        sp_init_0_x => (0, 0),
+        sp_init_0_x_re => (0, 0),
+        sp_init_0_0 => (0, 0),
+        sp_init_0_0_re => (0, 0),
+        sp_init_0_any => (0, 0),
+        sp_init_0_any_re => (0, 0),
+        sp_init_v_x => (0, 0),
+        sp_init_v_x_re => (0, 0),
+        sp_init_v_0 => (0, 0),
+        sp_init_v_0_re => (0, 0),
+        sp_init_v_any => (0, 0),
+        sp_init_v_any_re => (0, 0),
+        sp_arst_x_x => (1, 0x0000),
+        sp_arst_x_x_re => (1, 0x0000),
+        sp_arst_0_x => (1, 0x0000),
+        sp_arst_0_x_re => (1, 0x0000),
+        sp_arst_0_0 => (1, 0x0000),
+        sp_arst_0_0_re => (1, 0x0000),
+        sp_arst_0_any => (1, 0x0000),
+        sp_arst_0_any_re => (1, 0x0000),
+        sp_arst_0_init => (1, 0x0000),
+        sp_arst_0_init_re => (1, 0x0000),
+        sp_arst_v_x => (1, 0x55aa),
+        sp_arst_v_x_re => (1, 0x55aa),
+        sp_arst_v_0 => (1, 0x55aa),
+        sp_arst_v_0_re => (1, 0x55aa),
+        sp_arst_v_any => (1, 0x55aa),
+        sp_arst_v_any_re => (1, 0x55aa),
+        sp_arst_v_init => (1, 0x55aa),
+        sp_arst_v_init_re => (1, 0x55aa),
+        sp_arst_e_x => (1, 0x55aa),
+        sp_arst_e_x_re => (1, 0x55aa),
+        sp_arst_e_0 => (1, 0x55aa),
+        sp_arst_e_0_re => (1, 0x55aa),
+        sp_arst_e_any => (1, 0x55aa),
+        sp_arst_e_any_re => (1, 0x55aa),
+        sp_arst_e_init => (1, 0x55aa),
+        sp_arst_e_init_re => (1, 0x55aa),
+        sp_arst_n_x => (1, 0x55aa),
+        sp_arst_n_x_re => (1, 0x55aa),
+        sp_arst_n_0 => (1, 0x55aa),
+        sp_arst_n_0_re => (1, 0x55aa),
+        sp_arst_n_any => (1, 0x55aa),
+        sp_arst_n_any_re => (1, 0x55aa),
+        sp_arst_n_init => (1, 0x55aa),
+        sp_arst_n_init_re => (1, 0x55aa),
+        sp_srst_x_x => (1, 0x0000),
+        sp_srst_x_x_re => (1, 0x0000),
+        sp_srst_0_x => (1, 0x0000),
+        sp_srst_0_x_re => (1, 0x0000),
+        sp_srst_0_0 => (1, 0x0000),
+        sp_srst_0_0_re => (1, 0x0000),
+        sp_srst_0_any => (1, 0x0000),
+        sp_srst_0_any_re => (1, 0x0000),
+        sp_srst_0_init => (1, 0x0000),
+        sp_srst_0_init_re => (1, 0x0000),
+        sp_srst_v_x => (1, 0x55aa),
+        sp_srst_v_x_re => (1, 0x55aa),
+        sp_srst_v_0 => (1, 0x55aa),
+        sp_srst_v_0_re => (1, 0x55aa),
+        sp_srst_v_any => (1, 0x55aa),
+        sp_srst_v_any_re => (1, 0x55aa),
+        sp_srst_v_any_re_gated => (1, 0x55aa),
+        sp_srst_v_any_ce => (1, 0x55aa),
+        sp_srst_v_any_ce_gated => (1, 0x55aa),
+        sp_srst_v_init => (1, 0x55aa),
+        sp_srst_v_init_re => (1, 0x55aa),
+        sp_srst_e_x => (1, 0x55aa),
+        sp_srst_e_x_re => (1, 0x55aa),
+        sp_srst_e_0 => (1, 0x55aa),
+        sp_srst_e_0_re => (1, 0x55aa),
+        sp_srst_e_any => (1, 0x55aa),
+        sp_srst_e_any_re => (1, 0x55aa),
+        sp_srst_e_init => (1, 0x55aa),
+        sp_srst_e_init_re => (1, 0x55aa),
+        sp_srst_n_x => (1, 0x55aa),
+        sp_srst_n_x_re => (1, 0x55aa),
+        sp_srst_n_0 => (1, 0x55aa),
+        sp_srst_n_0_re => (1, 0x55aa),
+        sp_srst_n_any => (1, 0x55aa),
+        sp_srst_n_any_re => (1, 0x55aa),
+        sp_srst_n_init => (1, 0x55aa),
+        sp_srst_n_init_re => (1, 0x55aa),
+        sp_srst_gv_x => (2, 0x55aa),
+        sp_srst_gv_x_re => (2, 0x55aa),
+        sp_srst_gv_0 => (2, 0x55aa),
+        sp_srst_gv_0_re => (2, 0x55aa),
+        sp_srst_gv_any => (2, 0x55aa),
+        sp_srst_gv_any_re => (2, 0x55aa),
+        sp_srst_gv_any_re_gated => (2, 0x55aa),
+        sp_srst_gv_any_ce => (2, 0x55aa),
+        sp_srst_gv_any_ce_gated => (2, 0x55aa),
+        sp_srst_gv_init => (2, 0x55aa),
+        sp_srst_gv_init_re => (2, 0x55aa),
+    );
+};
+
+/// `SYNC_ENABLE` and `GEOMETRIC` of `memlib/generate_mk.py` at `ABITS` and
+/// `DBITS`, one edge: `mem[rwa] <= wd` under `we`, and else `rd <=
+/// mem[rwa]`, the register keeping its value under `we`.
+#[inline(always)]
+fn memlib_rw<const N: usize>(
+    (we, rwa, wd): (bool, u64, u64),
+    dbits: u32,
+    rd: u64,
+    mem: &mut [u64; N],
+) -> u64 {
+    let rwa = rwa & (N as u64).wrapping_sub(1);
+    if we {
+        put(mem, rwa, low(wd, dbits));
+        rd
+    } else {
+        word(mem, rwa)
+    }
+}
+
+/// `memlib/generate_mk.py`, `SYNC_ENABLE` (`wren_a{abits}d{dbits}_{def}`,
+/// with `_separate` under `WRBE_SEPARATE`) and `GEOMETRIC`
+/// (`geom_a{abits}d{dbits}_{lib}`, under `(* ram_style="block" *)`): each
+/// design maps onto the `RAM_WREN` or `RAM_9b1B` cells it counts and
+/// simulates as the source does: each design holds.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro rw_tests($($name:ident => ($words:literal, $dbits:literal)),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(port: (bool, u64, u64), rd: u64, mem: &mut [u64; $words]) -> u64 {
+                memlib_rw(port, $dbits, rd, mem)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    rw_tests!(
+        wren_a4d4_no_byte => (16, 4),
+        wren_a5d4_no_byte => (32, 4),
+        wren_a6d4_no_byte => (64, 4),
+        wren_a3d8_no_byte => (8, 8),
+        wren_a4d8_no_byte => (16, 8),
+        wren_a4d4_w4_b4 => (16, 4),
+        wren_a4d8_w4_b4_separate => (16, 8),
+        wren_a4d8_w8_b4 => (16, 8),
+        wren_a4d8_w8_b4_separate => (16, 8),
+        wren_a4d8_w8_b8 => (16, 8),
+        wren_a4d8_w8_b8_separate => (16, 8),
+        geom_a4d64_wren => (16, 64),
+        geom_a5d32_wren => (32, 32),
+        geom_a5d64_wren => (32, 64),
+        geom_a6d16_wren => (64, 16),
+        geom_a6d30_wren => (64, 30),
+        geom_a6d64_wren => (64, 64),
+        geom_a7d4_wren => (128, 4),
+        geom_a7d6_wren => (128, 6),
+        geom_a7d8_wren => (128, 8),
+        geom_a7d17_wren => (128, 17),
+        geom_a8d4_wren => (256, 4),
+        geom_a8d6_wren => (256, 6),
+        geom_a9d4_wren => (512, 4),
+        geom_a9d8_wren => (512, 8),
+        geom_a9d5_wren => (512, 5),
+        geom_a9d6_wren => (512, 6),
+        geom_a3d18_9b1b => (8, 18),
+        geom_a4d4_9b1b => (16, 4),
+        geom_a4d18_9b1b => (16, 18),
+        geom_a5d32_9b1b => (32, 32),
+        geom_a6d4_9b1b => (64, 4),
+        geom_a7d11_9b1b => (128, 11),
+        geom_a7d18_9b1b => (128, 18),
+        geom_a11d1_9b1b => (2048, 1),
+    );
+};
+
+/// `ENABLES` of `memlib/generate_mk.py` at `ABITS`, `WBITS` and `WORDS`,
+/// one edge: each slice `mem[rwa][i*WBITS+:WBITS] <= wd[i*WBITS+:WBITS]`
+/// under `we && be[i]`, and `rd <= mem[rwa]` under `!we`.
+#[inline(always)]
+fn memlib_enables<const N: usize>(
+    (we, be, rwa, wd): (bool, u64, u64, u64),
+    (wbits, words): (u32, u32),
+    rd: u64,
+    mem: &mut [u64; N],
+) -> u64 {
+    let rwa = rwa & (N as u64).wrapping_sub(1);
+    let old = word(mem, rwa);
+    let mut next = old;
+    let mut i = 0_u32;
+    while i < words {
+        if we && be.wrapping_shr(i) & 1 != 0 {
+            let slice =
+                low(u64::MAX, wbits).wrapping_shl(i.wrapping_mul(wbits));
+            next = (next & !slice) | (wd & slice);
+        }
+        i = i.wrapping_add(1);
+    }
+    put(mem, rwa, next);
+    if !we { old } else { rd }
+}
+
+/// `memlib/generate_mk.py`, `ENABLES` (`wren_a{abits}d{wbits}w{words}_{def}`
+/// and its `_separate` twin): each design maps onto the `RAM_WREN` cells it
+/// counts and simulates as the source does: each design holds.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro enables_tests(
+        $($name:ident => ($words:literal, $wbits:literal, $count:literal)),+ $(,)?
+    ) {
+        $(
+            #[inline(never)]
+            fn $name(port: (bool, u64, u64, u64), rd: u64, mem: &mut [u64; $words]) -> u64 {
+                memlib_enables(port, ($wbits, $count), rd, mem)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    enables_tests!(
+        wren_a4d2w8_w16_b4 => (16, 2, 8),
+        wren_a4d2w8_w16_b4_separate => (16, 2, 8),
+        wren_a4d4w4_w16_b4 => (16, 4, 4),
+        wren_a4d4w4_w16_b4_separate => (16, 4, 4),
+        wren_a5d4w2_w16_b4 => (32, 4, 2),
+        wren_a5d4w2_w16_b4_separate => (32, 4, 2),
+        wren_a5d4w4_w16_b4 => (32, 4, 4),
+        wren_a5d4w4_w16_b4_separate => (32, 4, 4),
+        wren_a4d8w2_w16_b4 => (16, 8, 2),
+        wren_a4d8w2_w16_b4_separate => (16, 8, 2),
+        wren_a5d8w1_w16_b4 => (32, 8, 1),
+        wren_a5d8w1_w16_b4_separate => (32, 8, 1),
+        wren_a5d8w2_w16_b4 => (32, 8, 2),
+        wren_a5d8w2_w16_b4_separate => (32, 8, 2),
+        wren_a4d16w1_w16_b4 => (16, 16, 1),
+        wren_a4d16w1_w16_b4_separate => (16, 16, 1),
+        wren_a4d4w2_w8_b8 => (16, 4, 2),
+        wren_a4d4w2_w8_b8_separate => (16, 4, 2),
+        wren_a4d4w1_w8_b8 => (16, 4, 1),
+        wren_a4d4w1_w8_b8_separate => (16, 4, 1),
+        wren_a4d8w2_w8_b8 => (16, 8, 2),
+        wren_a4d8w2_w8_b8_separate => (16, 8, 2),
+        wren_a3d8w2_w8_b8 => (8, 8, 2),
+        wren_a3d8w2_w8_b8_separate => (8, 8, 2),
+        wren_a4d4w2_w8_b4 => (16, 4, 2),
+        wren_a4d4w2_w8_b4_separate => (16, 4, 2),
+        wren_a4d2w4_w8_b4 => (16, 2, 4),
+        wren_a4d2w4_w8_b4_separate => (16, 2, 4),
+        wren_a4d4w4_w8_b4 => (16, 4, 4),
+        wren_a4d4w4_w8_b4_separate => (16, 4, 4),
+        wren_a4d4w4_w4_b4 => (16, 4, 4),
+        wren_a4d4w4_w4_b4_separate => (16, 4, 4),
+        wren_a4d4w5_w4_b4 => (16, 4, 5),
+        wren_a4d4w5_w4_b4_separate => (16, 4, 5),
+    );
+};
+
+/// `WIDE_SDP`, `WIDE_SP` and `WIDE_RW` of `memlib/generate_mk.py`, the
+/// memory `mem` of `2**aw` bits of initial contents `mem[3] = 0`, `mem[17]
+/// = 1`, `mem[23] = 0` and `mem[24] = 1`, one edge: for each group `i` of
+/// `2**bw` bits of the `2**ww` bits of `wd` under `we[i >> bw]`, the bits
+/// `mem[wa << ww | i | j]` (`WIDE_SDP`) or `mem[a & ~((1 << ww) - 1) | i |
+/// j]` (`shared`), a write past the last bit landing nowhere; then `rd <=
+/// sval` under `rr`, and else under `re` the `2**rw` bits `rd[i] <= mem[ra
+/// << rw | i]` or `mem[a & ~((1 << rw) - 1) | i]` of the contents before the
+/// edge, a bit past the last reading `x`, zero.
+#[inline(always)]
+fn memlib_wide<const N: usize>(
+    (we, wa, wd): (u64, u64, u64),
+    (re, rr, ra): (bool, bool, u64),
+    (rw, ww, bw, sval, shared): (u32, u32, u32, u64, bool),
+    rd: u64,
+    mem: &mut [bool; N],
+) -> u64 {
+    let bits = N as u64;
+    let mut read = 0_u64;
+    let mut i = 0_u32;
+    while i < 1_u32.wrapping_shl(rw) {
+        let addr = if shared {
+            (ra & !low(u64::MAX, rw)) | u64::from(i)
+        } else {
+            ra.wrapping_shl(rw) | u64::from(i)
+        };
+        let bit = addr < bits && mem[addr as usize];
+        read |= u64::from(bit).wrapping_shl(i);
+        i = i.wrapping_add(1);
+    }
+    let mut i = 0_u32;
+    while i < 1_u32.wrapping_shl(ww) {
+        if we.wrapping_shr(i.wrapping_shr(bw)) & 1 != 0 {
+            let mut j = 0_u32;
+            while j < 1_u32.wrapping_shl(bw) {
+                let base = if shared {
+                    wa & !low(u64::MAX, ww)
+                } else {
+                    wa.wrapping_shl(ww)
+                };
+                let addr = base | u64::from(i | j);
+                if addr < bits {
+                    mem[addr as usize] = wd.wrapping_shr(i | j) & 1 != 0;
+                }
+                j = j.wrapping_add(1);
+            }
+        }
+        i = i.wrapping_add(1u32.wrapping_shl(bw));
+    }
+    if rr {
+        low(sval, 1_u32.wrapping_shl(rw))
+    } else if re {
+        read
+    } else {
+        rd
+    }
+}
+
+/// The tests of `WIDE_SDP` (`wide_sdp_a{aw}r{rw}w{ww}b{bw}x{xw}`, `wa` and
+/// `ra` of `aw - ww + xw` and `aw - rw + xw` bits, each test of `xw = 1`
+/// reaching past the last bit), `WIDE_SP` (`wide_sp_mix_*` under
+/// `WIDTH_MIX` and `wide_sp_tied_*`, one address `a` of `aw` bits) and
+/// `WIDE_RW` (`wide_read_*` and `wide_write_*`, `rr` tied low).
+#[rustc_macro_transparency = "semiopaque"]
+macro wide_tests(
+    $shared:literal, $rr:literal;
+    $($name:ident => ($words:literal, $aw:literal, $rw:literal, $ww:literal, $bw:literal, $xw:literal, $sval:literal)),+
+    $(,)?
+) {
+    $(
+        #[inline(never)]
+        fn $name(
+            (we, wa, wd): (u64, u64, u64),
+            (re, rr, ra): (bool, bool, u64),
+            rd: u64,
+            mem: &mut [bool; $words],
+        ) -> u64 {
+            let (wbits, rbits) = if $shared {
+                ($aw, $aw)
+            } else {
+                ($aw - $ww + $xw, $aw - $rw + $xw)
+            };
+            memlib_wide(
+                (low(we, 1 << ($ww - $bw)), low(wa, wbits), low(wd, 1 << $ww)),
+                (re, rr && $rr, low(ra, rbits)),
+                ($rw, $ww, $bw, $sval, $shared),
+                rd,
+                mem,
+            )
+        }
+    )+
+
+    holds!($($name),+ => [Verilog]);
+}
+
+/// `memlib/generate_mk.py`, `WIDE_SDP`: the 29 designs of the separate
+/// write and read clocks `wclk` and `rclk`. Each maps onto the
+/// `RAM_WIDE_SDP` cells it counts and simulates as the source does: each
+/// design holds.
+const _: () = {
+    wide_tests!(
+        false, true;
+        wide_sdp_a6r1w1b1x1 => (64, 6, 1, 1, 1, 1, 0x1),
+        wide_sdp_a7r1w1b1x1 => (128, 7, 1, 1, 1, 1, 0x2),
+        wide_sdp_a8r1w1b1x1 => (256, 8, 1, 1, 1, 1, 0x3),
+        wide_sdp_a6r0w0b0x0 => (64, 6, 0, 0, 0, 0, 0x0),
+        wide_sdp_a6r1w0b0x0 => (64, 6, 1, 0, 0, 0, 0x0),
+        wide_sdp_a6r2w0b0x0 => (64, 6, 2, 0, 0, 0, 0x0),
+        wide_sdp_a6r3w0b0x0 => (64, 6, 3, 0, 0, 0, 0x0),
+        wide_sdp_a6r4w0b0x0 => (64, 6, 4, 0, 0, 0, 0x0),
+        wide_sdp_a6r5w0b0x0 => (64, 6, 5, 0, 0, 0, 0x0),
+        wide_sdp_a6r0w1b0x0 => (64, 6, 0, 1, 0, 0, 0x0),
+        wide_sdp_a6r0w1b1x0 => (64, 6, 0, 1, 1, 0, 0x0),
+        wide_sdp_a6r0w2b0x0 => (64, 6, 0, 2, 0, 0, 0x0),
+        wide_sdp_a6r0w2b2x0 => (64, 6, 0, 2, 2, 0, 0x0),
+        wide_sdp_a6r0w3b2x0 => (64, 6, 0, 3, 2, 0, 0x0),
+        wide_sdp_a6r0w4b2x0 => (64, 6, 0, 4, 2, 0, 0x0),
+        wide_sdp_a6r0w5b2x0 => (64, 6, 0, 5, 2, 0, 0x0),
+        wide_sdp_a7r0w0b0x0 => (128, 7, 0, 0, 0, 0, 0x0),
+        wide_sdp_a7r1w0b0x0 => (128, 7, 1, 0, 0, 0, 0x0),
+        wide_sdp_a7r2w0b0x0 => (128, 7, 2, 0, 0, 0, 0x0),
+        wide_sdp_a7r3w0b0x0 => (128, 7, 3, 0, 0, 0, 0x0),
+        wide_sdp_a7r4w0b0x0 => (128, 7, 4, 0, 0, 0, 0x0),
+        wide_sdp_a7r5w0b0x0 => (128, 7, 5, 0, 0, 0, 0x0),
+        wide_sdp_a7r0w1b0x0 => (128, 7, 0, 1, 0, 0, 0x0),
+        wide_sdp_a7r0w1b1x0 => (128, 7, 0, 1, 1, 0, 0x0),
+        wide_sdp_a7r0w2b0x0 => (128, 7, 0, 2, 0, 0, 0x0),
+        wide_sdp_a7r0w2b2x0 => (128, 7, 0, 2, 2, 0, 0x0),
+        wide_sdp_a7r0w3b2x0 => (128, 7, 0, 3, 2, 0, 0x0),
+        wide_sdp_a7r0w4b2x0 => (128, 7, 0, 4, 2, 0, 0x0),
+        wide_sdp_a7r0w5b2x0 => (128, 7, 0, 5, 2, 0, 0x0),
+    );
+};
+
+/// `memlib/generate_mk.py`, `WIDE_SP` under `WIDTH_MIX`: the 29 designs
+/// `wide_sp_mix_*` of one clock and one address. Each maps onto the
+/// `RAM_WIDE_SP` cells it counts and simulates as the source does: each
+/// design holds.
+const _: () = {
+    wide_tests!(
+        true, true;
+        wide_sp_mix_a6r1w1b1 => (64, 6, 1, 1, 1, 0, 0x1),
+        wide_sp_mix_a7r1w1b1 => (128, 7, 1, 1, 1, 0, 0x2),
+        wide_sp_mix_a8r1w1b1 => (256, 8, 1, 1, 1, 0, 0x3),
+        wide_sp_mix_a6r0w0b0 => (64, 6, 0, 0, 0, 0, 0x0),
+        wide_sp_mix_a6r1w0b0 => (64, 6, 1, 0, 0, 0, 0x0),
+        wide_sp_mix_a6r2w0b0 => (64, 6, 2, 0, 0, 0, 0x0),
+        wide_sp_mix_a6r3w0b0 => (64, 6, 3, 0, 0, 0, 0x0),
+        wide_sp_mix_a6r4w0b0 => (64, 6, 4, 0, 0, 0, 0x0),
+        wide_sp_mix_a6r5w0b0 => (64, 6, 5, 0, 0, 0, 0x0),
+        wide_sp_mix_a6r0w1b0 => (64, 6, 0, 1, 0, 0, 0x0),
+        wide_sp_mix_a6r0w1b1 => (64, 6, 0, 1, 1, 0, 0x0),
+        wide_sp_mix_a6r0w2b0 => (64, 6, 0, 2, 0, 0, 0x0),
+        wide_sp_mix_a6r0w2b2 => (64, 6, 0, 2, 2, 0, 0x0),
+        wide_sp_mix_a6r0w3b2 => (64, 6, 0, 3, 2, 0, 0x0),
+        wide_sp_mix_a6r0w4b2 => (64, 6, 0, 4, 2, 0, 0x0),
+        wide_sp_mix_a6r0w5b2 => (64, 6, 0, 5, 2, 0, 0x0),
+        wide_sp_mix_a7r0w0b0 => (128, 7, 0, 0, 0, 0, 0x0),
+        wide_sp_mix_a7r1w0b0 => (128, 7, 1, 0, 0, 0, 0x0),
+        wide_sp_mix_a7r2w0b0 => (128, 7, 2, 0, 0, 0, 0x0),
+        wide_sp_mix_a7r3w0b0 => (128, 7, 3, 0, 0, 0, 0x0),
+        wide_sp_mix_a7r4w0b0 => (128, 7, 4, 0, 0, 0, 0x0),
+        wide_sp_mix_a7r5w0b0 => (128, 7, 5, 0, 0, 0, 0x0),
+        wide_sp_mix_a7r0w1b0 => (128, 7, 0, 1, 0, 0, 0x0),
+        wide_sp_mix_a7r0w1b1 => (128, 7, 0, 1, 1, 0, 0x0),
+        wide_sp_mix_a7r0w2b0 => (128, 7, 0, 2, 0, 0, 0x0),
+        wide_sp_mix_a7r0w2b2 => (128, 7, 0, 2, 2, 0, 0x0),
+        wide_sp_mix_a7r0w3b2 => (128, 7, 0, 3, 2, 0, 0x0),
+        wide_sp_mix_a7r0w4b2 => (128, 7, 0, 4, 2, 0, 0x0),
+        wide_sp_mix_a7r0w5b2 => (128, 7, 0, 5, 2, 0, 0x0),
+    );
+};
+
+/// `memlib/generate_mk.py`, `WIDE_SP` without `WIDTH_MIX`: the 29 designs
+/// `wide_sp_tied_*`. Each maps onto the `RAM_WIDE_SP` cells it counts and
+/// simulates as the source does: each design holds.
+const _: () = {
+    wide_tests!(
+        true, true;
+        wide_sp_tied_a6r1w1b1 => (64, 6, 1, 1, 1, 0, 0x1),
+        wide_sp_tied_a7r1w1b1 => (128, 7, 1, 1, 1, 0, 0x2),
+        wide_sp_tied_a8r1w1b1 => (256, 8, 1, 1, 1, 0, 0x3),
+        wide_sp_tied_a6r0w0b0 => (64, 6, 0, 0, 0, 0, 0x0),
+        wide_sp_tied_a6r1w0b0 => (64, 6, 1, 0, 0, 0, 0x0),
+        wide_sp_tied_a6r2w0b0 => (64, 6, 2, 0, 0, 0, 0x0),
+        wide_sp_tied_a6r3w0b0 => (64, 6, 3, 0, 0, 0, 0x0),
+        wide_sp_tied_a6r4w0b0 => (64, 6, 4, 0, 0, 0, 0x0),
+        wide_sp_tied_a6r5w0b0 => (64, 6, 5, 0, 0, 0, 0x0),
+        wide_sp_tied_a6r0w1b0 => (64, 6, 0, 1, 0, 0, 0x0),
+        wide_sp_tied_a6r0w1b1 => (64, 6, 0, 1, 1, 0, 0x0),
+        wide_sp_tied_a6r0w2b0 => (64, 6, 0, 2, 0, 0, 0x0),
+        wide_sp_tied_a6r0w2b2 => (64, 6, 0, 2, 2, 0, 0x0),
+        wide_sp_tied_a6r0w3b2 => (64, 6, 0, 3, 2, 0, 0x0),
+        wide_sp_tied_a6r0w4b2 => (64, 6, 0, 4, 2, 0, 0x0),
+        wide_sp_tied_a6r0w5b2 => (64, 6, 0, 5, 2, 0, 0x0),
+        wide_sp_tied_a7r0w0b0 => (128, 7, 0, 0, 0, 0, 0x0),
+        wide_sp_tied_a7r1w0b0 => (128, 7, 1, 0, 0, 0, 0x0),
+        wide_sp_tied_a7r2w0b0 => (128, 7, 2, 0, 0, 0, 0x0),
+        wide_sp_tied_a7r3w0b0 => (128, 7, 3, 0, 0, 0, 0x0),
+        wide_sp_tied_a7r4w0b0 => (128, 7, 4, 0, 0, 0, 0x0),
+        wide_sp_tied_a7r5w0b0 => (128, 7, 5, 0, 0, 0, 0x0),
+        wide_sp_tied_a7r0w1b0 => (128, 7, 0, 1, 0, 0, 0x0),
+        wide_sp_tied_a7r0w1b1 => (128, 7, 0, 1, 1, 0, 0x0),
+        wide_sp_tied_a7r0w2b0 => (128, 7, 0, 2, 0, 0, 0x0),
+        wide_sp_tied_a7r0w2b2 => (128, 7, 0, 2, 2, 0, 0x0),
+        wide_sp_tied_a7r0w3b2 => (128, 7, 0, 3, 2, 0, 0x0),
+        wide_sp_tied_a7r0w4b2 => (128, 7, 0, 4, 2, 0, 0x0),
+        wide_sp_tied_a7r0w5b2 => (128, 7, 0, 5, 2, 0, 0x0),
+    );
+};
+
+/// `memlib/generate_mk.py`, `WIDE_RW` under `(* ram_block *)`: the 29
+/// designs `wide_read_*` over `wide_read` and the 29 `wide_write_*` over
+/// `wide_write`, `rr` tied low. Each maps onto the `RAM_WIDE_READ` or
+/// `RAM_WIDE_WRITE` cells it counts and simulates as the source does: each
+/// design holds.
+const _: () = {
+    wide_tests!(
+        true, false;
+        wide_read_a6r1w1b1 => (64, 6, 1, 1, 1, 0, 0x0),
+        wide_read_a7r1w1b1 => (128, 7, 1, 1, 1, 0, 0x0),
+        wide_read_a8r1w1b1 => (256, 8, 1, 1, 1, 0, 0x0),
+        wide_read_a6r0w0b0 => (64, 6, 0, 0, 0, 0, 0x0),
+        wide_read_a6r1w0b0 => (64, 6, 1, 0, 0, 0, 0x0),
+        wide_read_a6r2w0b0 => (64, 6, 2, 0, 0, 0, 0x0),
+        wide_read_a6r3w0b0 => (64, 6, 3, 0, 0, 0, 0x0),
+        wide_read_a6r4w0b0 => (64, 6, 4, 0, 0, 0, 0x0),
+        wide_read_a6r5w0b0 => (64, 6, 5, 0, 0, 0, 0x0),
+        wide_read_a6r0w1b0 => (64, 6, 0, 1, 0, 0, 0x0),
+        wide_read_a6r0w1b1 => (64, 6, 0, 1, 1, 0, 0x0),
+        wide_read_a6r0w2b0 => (64, 6, 0, 2, 0, 0, 0x0),
+        wide_read_a6r0w2b2 => (64, 6, 0, 2, 2, 0, 0x0),
+        wide_read_a6r0w3b2 => (64, 6, 0, 3, 2, 0, 0x0),
+        wide_read_a6r0w4b2 => (64, 6, 0, 4, 2, 0, 0x0),
+        wide_read_a6r0w5b2 => (64, 6, 0, 5, 2, 0, 0x0),
+        wide_read_a7r0w0b0 => (128, 7, 0, 0, 0, 0, 0x0),
+        wide_read_a7r1w0b0 => (128, 7, 1, 0, 0, 0, 0x0),
+        wide_read_a7r2w0b0 => (128, 7, 2, 0, 0, 0, 0x0),
+        wide_read_a7r3w0b0 => (128, 7, 3, 0, 0, 0, 0x0),
+        wide_read_a7r4w0b0 => (128, 7, 4, 0, 0, 0, 0x0),
+        wide_read_a7r5w0b0 => (128, 7, 5, 0, 0, 0, 0x0),
+        wide_read_a7r0w1b0 => (128, 7, 0, 1, 0, 0, 0x0),
+        wide_read_a7r0w1b1 => (128, 7, 0, 1, 1, 0, 0x0),
+        wide_read_a7r0w2b0 => (128, 7, 0, 2, 0, 0, 0x0),
+        wide_read_a7r0w2b2 => (128, 7, 0, 2, 2, 0, 0x0),
+        wide_read_a7r0w3b2 => (128, 7, 0, 3, 2, 0, 0x0),
+        wide_read_a7r0w4b2 => (128, 7, 0, 4, 2, 0, 0x0),
+        wide_read_a7r0w5b2 => (128, 7, 0, 5, 2, 0, 0x0),
+        wide_write_a6r1w1b1 => (64, 6, 1, 1, 1, 0, 0x0),
+        wide_write_a7r1w1b1 => (128, 7, 1, 1, 1, 0, 0x0),
+        wide_write_a8r1w1b1 => (256, 8, 1, 1, 1, 0, 0x0),
+        wide_write_a6r0w0b0 => (64, 6, 0, 0, 0, 0, 0x0),
+        wide_write_a6r1w0b0 => (64, 6, 1, 0, 0, 0, 0x0),
+        wide_write_a6r2w0b0 => (64, 6, 2, 0, 0, 0, 0x0),
+        wide_write_a6r3w0b0 => (64, 6, 3, 0, 0, 0, 0x0),
+        wide_write_a6r4w0b0 => (64, 6, 4, 0, 0, 0, 0x0),
+        wide_write_a6r5w0b0 => (64, 6, 5, 0, 0, 0, 0x0),
+        wide_write_a6r0w1b0 => (64, 6, 0, 1, 0, 0, 0x0),
+        wide_write_a6r0w1b1 => (64, 6, 0, 1, 1, 0, 0x0),
+        wide_write_a6r0w2b0 => (64, 6, 0, 2, 0, 0, 0x0),
+        wide_write_a6r0w2b2 => (64, 6, 0, 2, 2, 0, 0x0),
+        wide_write_a6r0w3b2 => (64, 6, 0, 3, 2, 0, 0x0),
+        wide_write_a6r0w4b2 => (64, 6, 0, 4, 2, 0, 0x0),
+        wide_write_a6r0w5b2 => (64, 6, 0, 5, 2, 0, 0x0),
+        wide_write_a7r0w0b0 => (128, 7, 0, 0, 0, 0, 0x0),
+        wide_write_a7r1w0b0 => (128, 7, 1, 0, 0, 0, 0x0),
+        wide_write_a7r2w0b0 => (128, 7, 2, 0, 0, 0, 0x0),
+        wide_write_a7r3w0b0 => (128, 7, 3, 0, 0, 0, 0x0),
+        wide_write_a7r4w0b0 => (128, 7, 4, 0, 0, 0, 0x0),
+        wide_write_a7r5w0b0 => (128, 7, 5, 0, 0, 0, 0x0),
+        wide_write_a7r0w1b0 => (128, 7, 0, 1, 0, 0, 0x0),
+        wide_write_a7r0w1b1 => (128, 7, 0, 1, 1, 0, 0x0),
+        wide_write_a7r0w2b0 => (128, 7, 0, 2, 0, 0, 0x0),
+        wide_write_a7r0w2b2 => (128, 7, 0, 2, 2, 0, 0x0),
+        wide_write_a7r0w3b2 => (128, 7, 0, 3, 2, 0, 0x0),
+        wide_write_a7r0w4b2 => (128, 7, 0, 4, 2, 0, 0x0),
+        wide_write_a7r0w5b2 => (128, 7, 0, 5, 2, 0, 0x0),
+    );
+};
+
+/// `memlib/generate_mk.py`, `QUAD_PORT` (`quad_port_a{abits}d{dbits}` under
+/// `PORTS_QUAD`): `mem[rwa] <= wd` under `we` and the four asynchronous
+/// reads `rd = mem[rwa]`, `r0d = mem[r0a]`, `r1d = mem[r1a]` and `r2d =
+/// mem[r2a]` of the contents before the edge. Each design maps onto the
+/// `LUT_MULTI` cells it counts and simulates as the source does: each
+/// design holds.
+const _: () = {
+    #[inline(always)]
+    fn quad<const N: usize>(
+        (we, wd): (bool, u64),
+        [rwa, r0a, r1a, r2a]: [u64; 4],
+        dbits: u32,
+        mem: &mut [u64; N],
+    ) -> [u64; 4] {
+        let mask = (N as u64).wrapping_sub(1);
+        let reads = [
+            word(mem, rwa & mask),
+            word(mem, r0a & mask),
+            word(mem, r1a & mask),
+            word(mem, r2a & mask),
+        ];
+        if we {
+            put(mem, rwa & mask, low(wd, dbits));
+        }
+        reads
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro quad_tests($($name:ident => ($words:literal, $dbits:literal)),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(write: (bool, u64), addr: [u64; 4], mem: &mut [u64; $words]) -> [u64; 4] {
+                quad(write, addr, $dbits, mem)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    quad_tests!(
+        quad_port_a2d2 => (4, 2),
+        quad_port_a4d2 => (16, 2),
+        quad_port_a5d2 => (32, 2),
+        quad_port_a4d4 => (16, 4),
+        quad_port_a6d2 => (64, 2),
+        quad_port_a4d8 => (16, 8),
+    );
+};
+
+/// `memlib/generate_mk.py`, `WIDE_READ` (`wide_quad_a{abits}w{wbits}r{rwords}`
+/// under `PORTS_QUAD` and `wide_oct_*` under `PORTS_OCT`): `mem[rwa] <= wd`
+/// under `we` and the generate loop `rd[i*WBITS+:WBITS] = mem[rwa + i]` for
+/// `i` below `RWORDS`, the index `rwa + i` at 32 bits reaching past the last
+/// word, `x`, zero. Each design maps onto the `LUT_MULTI` cells it counts
+/// and simulates as the source does: each design holds.
+const _: () = {
+    #[inline(always)]
+    fn wide_read<const N: usize>(
+        (we, rwa, wd): (bool, u64, u64),
+        (wbits, rwords): (u32, u32),
+        mem: &mut [u64; N],
+    ) -> u64 {
+        let rwa = rwa & (N as u64).wrapping_sub(1);
+        let mut rd = 0_u64;
+        let mut i = 0_u32;
+        while i < rwords {
+            let data = word(mem, rwa.wrapping_add(u64::from(i)));
+            rd |= data.wrapping_shl(i.wrapping_mul(wbits));
+            i = i.wrapping_add(1);
+        }
+        if we {
+            put(mem, rwa, low(wd, wbits));
+        }
+        rd
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro wide_read_tests(
+        $($name:ident => ($words:literal, $wbits:literal, $rwords:literal)),+ $(,)?
+    ) {
+        $(
+            #[inline(never)]
+            fn $name(port: (bool, u64, u64), mem: &mut [u64; $words]) -> u64 {
+                wide_read(port, ($wbits, $rwords), mem)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    wide_read_tests!(
+        wide_quad_a4w2r1 => (16, 2, 1),
+        wide_oct_a4w2r1 => (16, 2, 1),
+        wide_quad_a4w2r2 => (16, 2, 2),
+        wide_oct_a4w2r2 => (16, 2, 2),
+        wide_quad_a4w2r3 => (16, 2, 3),
+        wide_oct_a4w2r3 => (16, 2, 3),
+        wide_quad_a4w2r4 => (16, 2, 4),
+        wide_oct_a4w2r4 => (16, 2, 4),
+        wide_quad_a4w2r5 => (16, 2, 5),
+        wide_oct_a4w2r5 => (16, 2, 5),
+        wide_quad_a4w2r6 => (16, 2, 6),
+        wide_oct_a4w2r6 => (16, 2, 6),
+        wide_quad_a4w2r7 => (16, 2, 7),
+        wide_oct_a4w2r7 => (16, 2, 7),
+        wide_quad_a4w2r8 => (16, 2, 8),
+        wide_oct_a4w2r8 => (16, 2, 8),
+        wide_quad_a4w2r9 => (16, 2, 9),
+        wide_oct_a4w2r9 => (16, 2, 9),
+        wide_quad_a4w4r1 => (16, 4, 1),
+        wide_oct_a4w4r1 => (16, 4, 1),
+        wide_quad_a4w4r4 => (16, 4, 4),
+        wide_oct_a4w4r4 => (16, 4, 4),
+        wide_quad_a4w4r6 => (16, 4, 6),
+        wide_oct_a4w4r6 => (16, 4, 6),
+        wide_quad_a4w4r9 => (16, 4, 9),
+        wide_oct_a4w4r9 => (16, 4, 9),
+        wide_quad_a5w2r1 => (32, 2, 1),
+        wide_oct_a5w2r1 => (32, 2, 1),
+        wide_quad_a5w2r4 => (32, 2, 4),
+        wide_oct_a5w2r4 => (32, 2, 4),
+        wide_quad_a5w2r9 => (32, 2, 9),
+        wide_oct_a5w2r9 => (32, 2, 9),
+    );
+};
+
+/// `memlib/generate_mk.py`, `PRIORITY` at `abits=4, wbits=8, words=2` over
+/// `block_sp_full` under `USE_SRST`: the code each line of the table
+/// writes, one edge over 16 words of 16 bits from the read register
+/// `rdata`: `no_reset`, `gclken` (`rst`), `ungated` (`if (rst) rdata <= 0;
+/// else` around the write and the read), `gclken_ce` and `grden_ce` (under
+/// `if (clken)`), `grden` (`rden && rst`), `exclwr` and `excl_rst` (the read
+/// under `else` of the write), `transwr` and `trans_rst` (`rdata <= wdata`
+/// under `rden` and `wren`). Each design maps onto one `RAM_BLOCK_SP`
+/// beside the cells it counts (`$*`) and simulates as the source does: each
+/// design holds.
+const _: () = {
+    type Port = (bool, bool, bool, bool, u64, u64);
+
+    #[inline(always)]
+    fn edge(
+        (clken, wren, rden, rst, addr, wdata): Port,
+        (reset_gate, rdwr, clk_en, ungated): (u8, u8, bool, bool),
+        rdata: u64,
+        mem: &mut [u64; 16],
+    ) -> u64 {
+        let addr = addr & 0xF;
+        let wdata = low(wdata, 16);
+        let old = word(mem, addr);
+        if ungated && rst {
+            return 0;
+        }
+        if clk_en && !clken {
+            return rdata;
+        }
+        let reset = match reset_gate {
+            0 => false,
+            1 => rst,
+            _ => rden && rst,
+        };
+        let read = |rdata: u64| {
+            if reset {
+                0
+            } else if rden {
+                if rdwr == 2 && wren { wdata } else { old }
+            } else {
+                rdata
+            }
+        };
+        if wren {
+            put(mem, addr, wdata);
+            if rdwr == 0 { rdata } else { read(rdata) }
+        } else {
+            read(rdata)
+        }
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro priority_tests(
+        $($name:ident => ($gate:literal, $rdwr:literal, $ce:literal, $ungated:literal)),+
+        $(,)?
+    ) {
+        $(
+            #[inline(never)]
+            fn $name(port: Port, rdata: u64, mem: &mut [u64; 16]) -> u64 {
+                edge(port, ($gate, $rdwr, $ce, $ungated), rdata, mem)
+            }
+        )+
+
+        holds!($($name),+ => [Verilog]);
+    }
+
+    priority_tests!(
+        no_reset => (0, 1, false, false),
+        gclken => (1, 1, false, false),
+        ungated => (0, 1, false, true),
+        gclken_ce => (1, 1, true, false),
+        grden => (2, 1, false, false),
+        grden_ce => (2, 1, true, false),
+        exclwr => (0, 0, false, false),
+        excl_rst => (1, 0, false, false),
+        transwr => (0, 2, false, false),
+        trans_rst => (1, 2, false, false),
+    );
+};
+
+/// `memlib/generate_mk.py`, `PRIORITY` at `abits=4, wbits=1, words=2`: 16
+/// words of 2 bits written bit by bit under `wben[i]`, `wr_byte`
+/// (`USE_SRST_BLOCKING`) reading `rdata = mem[addr]` under `rden` before the
+/// edge, `trans_byte` reading each bit `rdata[i] <= wdata[i]` where `wben[i]`
+/// writes it and `mem[addr][i]` elsewhere, and `wr_rst_byte` (`USE_SRST`),
+/// `rst_wr_byte` (`USE_SRST_BLOCKING`) and `rdenrst_wr_byte` clearing
+/// `rdata` under `rst` or `rden && rst` before the read and the write. Each
+/// design maps onto one `RAM_BLOCK_SP` beside the cells it counts: each
+/// design holds.
+const _: () = {
+    type Port = (u8, bool, bool, u64, u64);
+
+    #[inline(always)]
+    fn bytes(
+        (wben, rden, rst, addr, wdata): Port,
+        (reset_gate, new): (u8, bool),
+        rdata: u64,
+        mem: &mut [u64; 16],
+    ) -> u64 {
+        let addr = addr & 0xF;
+        let reset = match reset_gate {
+            0 => false,
+            1 => rst,
+            _ => rden && rst,
+        };
+        if reset {
+            return 0;
+        }
+        let old = word(mem, addr);
+        let mut next = old;
+        let mut read = if new || rden { old } else { rdata };
+        let mut i = 0_u32;
+        while i < 2 {
+            let bit = 1_u64.wrapping_shl(i);
+            if wben.wrapping_shr(i) & 1 != 0 {
+                next = (next & !bit) | (wdata & bit);
+                if new {
+                    read = (read & !bit) | (wdata & bit);
+                }
+            }
+            i = i.wrapping_add(1);
+        }
+        put(mem, addr, next);
+        read
+    }
+
+    #[inline(never)]
+    fn wr_byte(port: Port, rdata: u64, mem: &mut [u64; 16]) -> u64 {
+        bytes(port, (0, false), rdata, mem)
+    }
+
+    #[inline(never)]
+    fn trans_byte(port: Port, rdata: u64, mem: &mut [u64; 16]) -> u64 {
+        bytes(port, (0, true), rdata, mem)
+    }
+
+    #[inline(never)]
+    fn wr_rst_byte(port: Port, rdata: u64, mem: &mut [u64; 16]) -> u64 {
+        bytes(port, (1, false), rdata, mem)
+    }
+
+    #[inline(never)]
+    fn rst_wr_byte(port: Port, rdata: u64, mem: &mut [u64; 16]) -> u64 {
+        bytes(port, (1, false), rdata, mem)
+    }
+
+    #[inline(never)]
+    fn rdenrst_wr_byte(port: Port, rdata: u64, mem: &mut [u64; 16]) -> u64 {
+        bytes(port, (2, false), rdata, mem)
+    }
+
+    holds!(wr_byte, trans_byte, wr_rst_byte, rst_wr_byte, rdenrst_wr_byte => [Verilog]);
+};
+
+/// `memlib/generate_mk.py`, `ROM_CASE`, the design `rom`: `data <= 8'h12`,
+/// `8'hAB`, `8'h42`, `8'h23`, `8'h66`, `8'hC0`, `8'h3F` and `8'h95` for
+/// `addr` from `3'b000` to `3'b111` on `posedge clk`, as it stands
+/// (`rom_case`, no `RAM_BLOCK_SDP`) and under `(* rom_style = "block" *)`
+/// (`rom_case_block`, one `RAM_BLOCK_SDP`): each design holds.
+const _: () = {
+    #[inline(always)]
+    fn rom(addr: u8) -> u8 {
+        match addr & 0b111 {
+            0b000 => 0x12,
+            0b001 => 0xAB,
+            0b010 => 0x42,
+            0b011 => 0x23,
+            0b100 => 0x66,
+            0b101 => 0xC0,
+            0b110 => 0x3F,
+            _ => 0x95,
+        }
+    }
+
+    #[inline(never)]
+    fn rom_case(addr: u8) -> u8 {
+        rom(addr)
+    }
+
+    #[inline(never)]
+    fn rom_case_block(addr: u8) -> u8 {
+        rom(addr)
+    }
+
+    holds!(rom_case, rom_case_block => [Verilog]);
+};
+
+/// `bram/generate_mk.py` with `bram/run-single.sh`, the shape the generator
+/// writes from its seed at the widest widths it draws, `abits` 8 and `dbits`
+/// 8, the 256 words of `(* nomem2reg *) reg [7:0] memory`: a write group of
+/// up to two ports `A1` and `A2`, each writing `memory[AADDR][i:i] =
+/// ADATA[i:i]` under each of the 8 bits of its enable, the later port
+/// winning, before the read group `B1`, read once as a clocked read of the
+/// word before the edge (`read_first`, `transp 0`) and once through the
+/// registered address `B1ADDR_Q`, which reads the word after the edge
+/// (`transparent`, `transp 1`). `memory -nomap -bram temp/brams_${2}.txt`
+/// maps each design onto the brams of another configuration and the
+/// testbench of Icarus Verilog prints no `ERROR`: each design holds.
+const _: () = {
+    type Write = (u64, u64, u64);
+
+    #[inline(always)]
+    fn written((addr, data, en): Write, mem: &mut [u64; 256]) {
+        let addr = addr & 0xFF;
+        let mut next = word(mem, addr);
+        let mut i = 0_u32;
+        while i < 8 {
+            if en.wrapping_shr(i) & 1 != 0 {
+                let bit = 1_u64.wrapping_shl(i);
+                next = (next & !bit) | (data & bit);
+            }
+            i = i.wrapping_add(1);
+        }
+        put(mem, addr, next);
+    }
+
+    #[inline(never)]
+    fn read_first(
+        a1: Write,
+        a2: Write,
+        b1addr: u64,
+        mem: &mut [u64; 256],
+    ) -> u64 {
+        let b1data = word(mem, b1addr & 0xFF);
+        written(a1, mem);
+        written(a2, mem);
+        b1data
+    }
+
+    #[inline(never)]
+    fn transparent(
+        a1: Write,
+        a2: Write,
+        b1addr: u64,
+        mem: &mut [u64; 256],
+    ) -> (u64, u64) {
+        written(a1, mem);
+        written(a2, mem);
+        let b1addr_q = b1addr & 0xFF;
+        (b1addr_q, word(mem, b1addr_q))
+    }
+
+    holds!(read_first, transparent => [Verilog]);
+};
+
+/// `various/abc9.ys`, the design `abc9_test032` of `various/abc9.v`: `q` of
+/// initial value `1'b0` clears under `negedge r` and loads `d` on `negedge
+/// clk`. `clk2fflogic`, `abc9 -lut 4` and `sat -seq 10 -verify` prove the
+/// miter: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn abc9_test032(d: bool, r: bool) -> bool {
+        if !r { false } else { d }
+    }
+
+    holds!(abc9_test032 => [Verilog]);
+};
+
+/// `various/abc9.ys`, the designs `abc9_test036`, a `$_DFF_P_` driving the
+/// `(* keep, init=1'b0 *)` wire `w` and `q = w`, which `equiv_opt -assert
+/// abc9 -lut 4 -dff` keeps as one `$_DFF_P_`; `abc9_test037`, the output of
+/// the `(* abc9_lut=1, blackbox *)` `LUT2` of `mask(4'b0)`; `abc9_test038`,
+/// four `$_DFF_N_` loading `1'b1`, `1'b0`, `1'b0` and `1'b1` into `w`, `x`,
+/// `y` and `z` of initial values `1'b1`, `1'bx`, `1'b0` and `1'b0`, three of
+/// which `abc9 -dff` keeps; `abc9_test039`, the kept `(* abc9_box, blackbox
+/// *)` `mux_with_param` on `O`; and `abc9_test040`, the same box on a
+/// dangling wire, which `abc9` sweeps, `O` undriven. Each script passes:
+/// each design holds.
+const _: () = {
+    #[inline(never)]
+    fn abc9_test036(d: bool) -> bool {
+        d
+    }
+
+    #[inline(never)]
+    fn abc9_test037(_i: u8, lut_o: bool) -> bool {
+        lut_o
+    }
+
+    #[inline(never)]
+    fn abc9_test038() -> (bool, bool, bool, bool) {
+        (true, false, false, true)
+    }
+
+    #[inline(never)]
+    fn abc9_test039(mux_o: bool) -> bool {
+        mux_o
+    }
+
+    #[inline(never)]
+    fn abc9_test040() -> bool {
+        false
+    }
+
+    holds!(
+        abc9_test036, abc9_test037, abc9_test038, abc9_test039, abc9_test040
+        => [Verilog]
+    );
+};
+
+/// `various/barrier_abc9.ys`, the first design `top`: the `$barrier` `bar`
+/// of `WIDTH 1` passes `&a` of the 64-bit `a` into `t`, and `y = &{t, b}`
+/// of the 63-bit `b`. `abc9 -lut 4` keeps the barrier and `ltp -noff` logs
+/// `Longest topological path in top (length=6)`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u64, b: u64) -> bool {
+        let t = a == u64::MAX;
+        t & (b & 0x7FFF_FFFF_FFFF_FFFF == 0x7FFF_FFFF_FFFF_FFFF)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `various/barrier_abc9.ys`, the second design `top`: the `$barrier` `b`
+/// drives the `(* keep *)` wire `a` from `d`, and `y = ~d`. `abc9 -lut 4`
+/// and `opt_clean` keep the barrier on `a`: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(d: bool) -> bool {
+        let _a = d;
+        !d
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `various/barrier_abc9.ys`, the third design `top`: the `$barrier` `bar`
+/// of `WIDTH 4` passes `a & b` into `t`, and `y = t & a`. `abc9 -lut 4`
+/// keeps four `$barrier` and eight `$lut`, `abc_new` one `$barrier` and no
+/// `$and`, and `sat -verify` proves both miters after `optbarriers -remove`:
+/// the design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(a: u8, b: u8) -> u8 {
+        let t = a & b & 0xF;
+        t & a
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `various/ice40_mince_abc9.ys`, the design `top`: on `posedge clk` the
+/// 3-bit `aa <= a` under `ce`, `bb <= b` and `q <= aa + bb` from the values
+/// before the edge. `synth_ice40 -abc9 -dffe_min_ce_use 4` passes: the
+/// design holds.
+const _: () = {
+    #[inline(never)]
+    fn top(ce: bool, a: u8, b: u8, (aa, bb): (u8, u8)) -> ((u8, u8), u8) {
+        let next_aa = if ce { a & 0b111 } else { aa };
+        ((next_aa, b & 0b111), aa.wrapping_add(bb) & 0b111)
+    }
+
+    holds!(top => [Verilog]);
+};
+
+/// `various/bug4865.ys` (YosysHQ/yosys issue 4865), the RTLIL design `main`:
+/// no port, an `SB_MAC16` of `16'x` inputs driving `$test`,
+/// `$delete_wire$514` and the partial product, and two `$add` over `x`
+/// operands. `ice40_dsp` completes: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn main() {}
+
+    holds!(main => [Verilog]);
 };
 
 /// `techmap/zinit.ys`, the fourth design `top` under `(* init = {24{1'b0}}

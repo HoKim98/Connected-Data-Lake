@@ -32,6 +32,7 @@
 //!   `verilog/unmatched_endif.ys`: `top`; `verilog/unmatched_endif_2.ys`.
 //! - `various/sv_defines.ys`: `top`; `various/sv_defines_dup.ys`,
 //!   `various/sv_defines_mismatch.ys`, `various/sv_defines_too_few.ys`.
+//! - `verific/setenv.ys` (`verific/setenv.flist`, `verific/case.sv`): `top`.
 //!
 //! A conditional reads as the branch its macros select at its place in the
 //! source, and a macro as the text it expands to. A script whose source
@@ -493,4 +494,25 @@ const _: () = {
         sv_defines_too_few
         => [Verilog]
     );
+};
+
+/// `verific/setenv.ys`, the design `top` of `verific/case.sv`: `setenv
+/// filename case.sv` sets the variable the line `${filename}` of
+/// `verific/setenv.flist` expands to, and `verific -f -sv setenv.flist` reads
+/// `case.sv`: on `posedge clk`, `o` takes `2'b01` for `currentstate` 1, 2 and
+/// 3, `2'b10` for 4, `2'b11` for 5, 6 and 7, and `2'b00` for every other value
+/// of the 6-bit `currentstate`. `verific -import top` leaves the module
+/// (`select -assert-mod-count 1 top`): the design holds.
+const _: () = {
+    #[inline(never)]
+    fn setenv(currentstate: u8) -> u8 {
+        match currentstate & 0x3F {
+            1 | 2 | 3 => 0b01,
+            4 => 0b10,
+            5 | 6 | 7 => 0b11,
+            _ => 0b00,
+        }
+    }
+
+    holds!(setenv => [Verilog]);
 };

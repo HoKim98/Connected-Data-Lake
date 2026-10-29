@@ -3,7 +3,7 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     net::TcpStream,
-    os::fd::{AsFd, FromRawFd, OwnedFd, RawFd},
+    os::fd::{FromRawFd, RawFd},
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
     rc::Rc,
@@ -16,6 +16,7 @@ use wasm_direct_service_device_smartssd::{
 };
 mod relations;
 mod transition;
+mod quiesce;
 mod flow;
 use flow::{Extent, LANES};
 const CHUNK: u64 = 256 << 10;
@@ -51,37 +52,45 @@ fn arena() -> io::Result<Arena> {
 
 fn native([state, ready, bytes, expected, ticket]: [u64; 5], generation: u64) -> u64 {
     let args = [state, ready, bytes, expected, ticket];
-    if generation >= 2 { transition::transition::<4>(args) }
+    if generation >= 3 { quiesce::transition(args) }
+    else if generation >= 2 { transition::transition::<4>(args) }
     else { transition::transition::<8>(args) }
 }
 
 struct Policy {
-    device: Option<attach::Device>,
-    link: Option<OwnedFd>,
+    image: Option<attach::Image>,
     channel: u32,
     generation: u64,
+    runtime: Option<relations::Runtime>,
 }
 
 impl Policy {
     fn open(generation: u64) -> io::Result<Self> {
-        if env::var("SIGBPF_TIKV_MODE").as_deref() != Ok("rdma-sigbpf") {
-            return Ok(Self { device: None, link: None, channel: 0, generation });
+        let mode = if env::var("SIGBPF_TIKV_RUNTIME").as_deref() == Ok("1") { "rdma-runtime".into() }
+            else { env::var("SIGBPF_TIKV_MODE").unwrap_or_default() };
+        if !matches!(mode.as_str(), "rdma-sigbpf" | "rdma-runtime") {
+            return Ok(Self { image: None, channel: 0, generation, runtime: None });
         }
         let directory = PathBuf::from(env::var_os("SIGBPF_TIKV_POLICY")
             .ok_or_else(|| io::Error::other("SIGBPF_TIKV_POLICY"))?);
-        let directory = if generation >= 2 { directory.join("bounded") } else { directory };
+        let directory = if generation >= 3 { directory.join("quiescent") }
+            else if generation >= 2 { directory.join("bounded") } else { directory };
         let device = attach::Device::open(Path::new("/dev/sigbpf"))?;
-        let declarations = relations::declarations(if generation >= 2 { 4 } else { 8 });
+        let declarations = if generation >= 3 { relations::quiescent() }
+            else { relations::declarations(if generation >= 2 { 4 } else { 8 }) };
+        let runtime = (mode == "rdma-runtime").then(|| relations::Runtime::new(&declarations));
+        let mut scalar = [0u8; 176];
+        scalar[172] = 1;
+        let admission = if runtime.is_some() { &scalar[..] } else { &declarations };
         let program = fs::read(directory.join("program.bpf"))?;
-        let circuit = fs::read(directory.join("program.circuit"))?;
         let mut seed = [0; 4];
         fs::File::open("/dev/urandom")?.read_exact(&mut seed)?;
         let start = u32::from_ne_bytes(seed) % 60_000 + 1024;
         let mut log = vec![0; 1 << 20];
         for attempt in 0..64 {
             let channel = (start + attempt) % 60_000 + 1024;
-            match attach::attach_circuit(&device, &program, &circuit, 2, channel, &declarations, &mut log) {
-                Ok(link) => return Ok(Self { device: Some(device), link: Some(link), channel, generation }),
+            match attach::attach_generated(&device, &program, channel, admission, &mut log) {
+                Ok(image) => return Ok(Self { image: Some(image), channel, generation, runtime }),
                 Err(e) if matches!(e.raw_os_error(), Some(libc::EEXIST | libc::EBUSY)) => continue,
                 Err(e) => return Err(io::Error::other(format!("sigBPF admission: {e}: {}", String::from_utf8_lossy(&log).trim_end_matches('\0')))),
             }
@@ -90,13 +99,16 @@ impl Policy {
     }
 
     fn step(&self, args: [u64; 5]) -> io::Result<u64> {
-        self.device.as_ref().map_or_else(|| Ok(native(args, self.generation)), |device| attach::invoke(device, 2, self.channel, args))
-    }
-}
-
-impl Drop for Policy {
-    fn drop(&mut self) {
-        if let Some(link) = &self.link { let _ = attach::detach(link.as_fd()); }
+        let output = self.image.as_ref().map_or_else(|| Ok(native(args, self.generation)),
+            |image| image.invoke(args))?;
+        if self.runtime.as_ref().is_some_and(|rules| !rules.allows(args, output)) {
+            event("runtime_rejected", self.generation, self.channel, output)?;
+            return Err(io::Error::from_raw_os_error(libc::EACCES));
+        }
+        if args[0] & 7 == 1 && args[1] & (15 << 8) == 0 && output == args[0] {
+            event("effect_held", self.generation, self.channel, args[2])?;
+        }
+        Ok(output)
     }
 }
 
@@ -117,7 +129,12 @@ fn event(kind: &str, generation: u64, channel: u32, amount: u64) -> io::Result<(
         static OUTPUT: Mutex<()> = Mutex::new(());
         let _owner = OUTPUT.lock().map_err(|_| io::Error::other("replica event owner"))?;
         let mut output = fs::OpenOptions::new().create(true).append(true).open(path)?;
-        let row = format!("{{\"kind\":\"{kind}\",\"pid\":{},\"generation\":{generation},\"channel\":{channel},\"amount\":{amount}}}\n", std::process::id());
+        let mut clock = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let monotonic_ns = clock.tv_sec as u64 * 1_000_000_000 + clock.tv_nsec as u64;
+        let row = format!("{{\"kind\":\"{kind}\",\"pid\":{},\"generation\":{generation},\"channel\":{channel},\"amount\":{amount},\"monotonic_ns\":{monotonic_ns}}}\n", std::process::id());
         output.write_all(row.as_bytes())?;
     }
     Ok(())
@@ -190,12 +207,18 @@ struct NativePort<'a> {
     context: *mut libc::c_void,
     generation: u64,
     channel: u32,
+    credit: usize,
 }
 
 impl flow::Port<Reply> for NativePort<'_> {
     fn forward(&mut self, owner: Reply, command: [u32; 16], request: u64)
         -> Result<(), (i32, Reply)> {
-        self.client.forward(owner, &command, request).map_err(|owner| (libc::ENOSPC, owner))
+        let result = self.client.forward(owner, &command, request).map_err(|owner| (libc::ENOSPC, owner));
+        if result.is_ok() && self.credit == 0 && (request >> 3) & 7 == 3 {
+            let _ = event(if command[1] >= NETWORK { "send_while_paused" } else { "write_while_paused" },
+                self.generation, self.channel, command[3] as u64);
+        }
+        result
     }
     fn record(&mut self, owner: &Reply, offset: usize, bytes: usize) -> Result<(), i32> {
         let data = &owner.frame.payload()[offset..offset + bytes];
@@ -220,7 +243,7 @@ impl Transfer {
         -> io::Result<()> {
         let image = &self.flow.image().policy;
         let mut port = NativePort { client: &self.client, record, context,
-            generation: image.generation, channel: image.channel };
+            generation: image.generation, channel: image.channel, credit: LANES };
         self.flow.start(lane, owner, &mut port).map(|_| ()).map_err(flow_error)
     }
 
@@ -228,7 +251,7 @@ impl Transfer {
         -> io::Result<bool> {
         let image = &self.flow.image().policy;
         let mut port = NativePort { client: &self.client, record, context,
-            generation: image.generation, channel: image.channel };
+            generation: image.generation, channel: image.channel, credit };
         self.flow.complete(owner, credit, &mut port).map_err(flow_error)
     }
 
@@ -236,7 +259,7 @@ impl Transfer {
         -> io::Result<bool> {
         let image = &self.flow.image().policy;
         let mut port = NativePort { client: &self.client, record, context,
-            generation: image.generation, channel: image.channel };
+            generation: image.generation, channel: image.channel, credit };
         self.flow.resume(credit, &mut port).map_err(flow_error)
     }
 }
@@ -343,6 +366,10 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
         }
         if refreshed.elapsed() >= Duration::from_millis(5) {
             let current = limits()?;
+            if current.0 != credit {
+                event("credits_seen", transfer.flow.image().policy.generation,
+                    transfer.flow.image().policy.channel, current.0 as u64)?;
+            }
             credit = current.0;
             if current.1 != generation {
                 // Publication replaces the catalog image. The command's Arc
@@ -388,7 +415,7 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
     result[13] = transfer.flow.image().policy.generation;
     result[14] = u64::from(transfer.flow.image().policy.channel);
     result[15] = u64::from(sending);
-    result[16] = u64::from(transfer.flow.image().policy.device.is_some());
+    result[16] = u64::from(transfer.flow.image().policy.image.is_some());
     result[17] = transfer.flow.completed() as u64;
     result[18] = transfer.flow.committed() as u64;
     result[19] = REGION as u64;
@@ -408,7 +435,8 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
 /// The caller supplies an exclusive output region of `capacity` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sigbpf_replica_declarations(generation: u64, output: *mut u8, capacity: usize) -> usize {
-    let bytes = relations::declarations(if generation >= 2 { 4 } else { 8 });
+    let bytes = if generation >= 3 { relations::quiescent() }
+        else { relations::declarations(if generation >= 2 { 4 } else { 8 }) };
     if !output.is_null() && capacity >= bytes.len() {
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()); }
     }

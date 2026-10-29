@@ -1,5 +1,71 @@
 # Supply deployment addresses and release URLs with a private --values file.
 replicaCount: 1
+transportPolicy:
+  enabled: true
+  gatewayClassName: cilium
+  gatewayInfrastructureLabels:
+    ark.ulagbulag.io/is-external: "true"
+    ark.ulagbulag.io/is-private: "true"
+  consoleOrigin: https://console.mobilex.kr
+  ingress:
+    enabled: true
+    className: mobilex.kr
+    clusterIssuer: mobilex.kr
+    # Envoy applies the body limit after the Authorization and route decisions.
+    requestBytes: 0
+  limits:
+    connectSeconds: 3
+    headerSeconds: 5
+    requestSeconds: 15
+    responseSeconds: 15
+    idleSeconds: 15
+    streamSeconds: 60
+    requestBytes: 65536
+    # Envoy flow-control watermarks bound buffered data per connection.
+    # The installed proxy provides request buffering and streaming responses.
+    bufferBytes: 65536
+    # The total header budget also bounds the opaque Bearer token.
+    headerKiB: 16
+    headerCount: 64
+  cors:
+    methods: GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS
+    headers: Authorization,Content-Type
+    maxAgeSeconds: 600
+  kvRedirectPath: '^/[A-Za-z0-9_-]+$'
+  # Keep discovery, desktop capabilities and VPN negotiation available.
+  relayDeniedPaths:
+    - '^/remote/[^/]+/v1/desktop/(stream|sessions|start|stop)(/.*)?$'
+    - '^/remote/[^/]+/v1/files(/.*)?$'
+    - '^/remote/[^/]+/v1/(mount|umount|nvme|fs|audio|kvm|remote|requests)(/.*)?$'
+  backends:
+    kv:
+      enabled: true
+      manageGateway: true
+      gatewayName: wasm-direct-kv
+      listenerName: links
+      host: go.mobilex.kr
+      serviceName: wasm-direct-kv
+      servicePort: 80
+      upstreams: []
+      routes: []
+      targetPort: 9000
+      tlsSecretName: wasm-direct-go-tls
+      podSelector:
+        app.kubernetes.io/name: wasm-direct-kv
+    relay:
+      enabled: true
+      manageGateway: true
+      gatewayName: wasm-direct-relay
+      listenerName: relay
+      host: relay.mobilex.kr
+      serviceName: wasm-direct-relay
+      servicePort: 80
+      upstreams: []
+      routes: []
+      targetPort: 9000
+      tlsSecretName: wasm-direct-relay-tls
+      podSelector:
+        app.kubernetes.io/name: wasm-direct-relay
 # 교시: "익명링크 서비스는 독립적인 Deployment 로 동작해야 하고"
 # 교시: "helm chart 배포 시 기본 배포 (비활성화 가능) 한다. TTL 값 등도 helm values 로 수정할 수 있게 한다."
 anonymousLinks:
@@ -7,23 +73,23 @@ anonymousLinks:
   name: wasm-direct-kv
   host: go.mobilex.kr
   consoleOrigin: https://console.mobilex.kr
-  shards: 2
-  members: 3
   # 교시: "환경변수가 불가능하면 다른 방법도 좋다."
   # Mounted guest configuration supplies the deployment hard limit.
   maximumTtlSeconds: 86400
   capacity: 16384
   memoryBytes: 4194304
-  heartbeatMilliseconds: 100
-  electionMilliseconds: 1200
   requestMilliseconds: 6000
   image: harbor.mobilex.kr/library/wasm-direct-console-gateway:20261021-runtime-public-volume
-  guestImage: harbor.mobilex.kr/library/wasm-direct-kv-guest:ttl-hard-limit-1
+  guestImage: harbor.mobilex.kr/library/wasm-direct-kv-guest:single-guest-1
   imagePullPolicy: IfNotPresent
   workers: 4
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClassName: ceph-filesystem
+    size: 1Gi
   gatewayClassName: cilium
   gatewayInfrastructureLabels: {}
-  clusterDomain: cluster.local
   ingress:
     enabled: true
     className: mobilex.kr
@@ -39,6 +105,25 @@ anonymousLinks:
 # 교시: "물론 콘솔과 릴레이는 서로 다른 Deployment 로, Ingress 에서 만난다."
 relay:
   enabled: false
+  # 교시: "일반 token/key PolyASM 릴레이", "기존 Windows 제어 보존"
+  # The generic guest has one workload and one SCRATCH module image.
+  guest:
+    enabled: false
+    name: wasm-direct-relay
+    runtimeImage: ""
+    image: harbor.mobilex.kr/library/wasm-direct-relay-guest:single-guest-1
+    imagePullPolicy: IfNotPresent
+    workers: 8
+    owner: 127.0.0.1:17944
+    maxTokenBytes: 4096
+    maxKeyBytes: 1024
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "2"
+        memory: 512Mi
   activeDeploymentName: ""
   existingSecret: ""
   image:

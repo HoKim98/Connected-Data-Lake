@@ -140,7 +140,7 @@ async function restoreRoute() {
     if(subsystem("modec") && (view==="channels" || view==="responses")) {
       await modec.enter(view);
       redraw=true;
-    }else if(view==="files" && fileRoute) {
+    }else if(view==="files" && fileRoute && nativeController()) {
       const destination=fileRoute;
       if(!online(destination.controller))throw Error("Connect the device to use the filesystem.");
       // The requested queue authenticates its location. Its directory read
@@ -201,7 +201,7 @@ const fileCatalog=new FileTable({
 });
 const filePath = entry => [fileDirectory.path,entry.name].filter(Boolean).join("/");
 const fileEntry = path => fileDirectory.entries.find(entry=>filePath(entry)===path);
-const fileWritable = () => fileLocation && online(fileLocation.controller) && !fileLocation.readOnly && !historical;
+const fileWritable = () => nativeController() && fileLocation && online(fileLocation.controller) && !fileLocation.readOnly && !historical;
 const fileTable=new FileTable({
   key:entry=>filePath(entry),height:()=>64,enabled:()=>true,
   retained:()=>fileDrag?.location===fileLocation?fileDrag?.path:undefined,
@@ -279,7 +279,16 @@ function devices() {
   return [...hosts.values()];
 }
 const online = id => controller && (id===localId || !!(record(id) && !record(id).revoked && !record(id).stopped && Date.now()/1000-record(id).lastSeen<=90));
-const controlAttributes = id => `data-control-target="${escape(id || "")}"${!id || !online(id) || historical?' disabled title="Available once the device connects"':""}`;
+// 교시: "홀펀칭 강제라는 말은 로컬에 컨트롤러 없으면 사용불가인 것이다."
+const nativeController = () => controller && !relayMachine;
+const localControllerRequired = "Install Data Pond on this device to use remote desktop and files.";
+const controlAttributes = id => `data-control-target="${escape(id || "")}"${!nativeController()?` disabled title="${localControllerRequired}"`:!id || !online(id) || historical?' disabled title="Available once the device connects"':""}`;
+function requireLocalController() {
+  if(!nativeController())throw Error(localControllerRequired);
+}
+function localControllerNotice() {
+  return nativeController()?"":`<div class="panel"><div class="panel-body"><p>${localControllerRequired}</p>${button("controller-install","Install controller","primary")}</div></div>`;
+}
 // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
 const mountController = () => controller && !relayMachine ? localId : "";
 const controllerName = id => (deviceRecord(id)?presentation.deviceName(presentation.deviceHost(deviceRecord(id),records())):null) || (id===localId ? localInfo?.name || "This PC" : "Shared");
@@ -391,6 +400,7 @@ async function loadWorkspace() {
   return loading;
 }
 async function remoteRequest(id,path,method,body) {
+  requireLocalController();
   // 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
   const operations={"POST /v1/modec":"modec","GET /v1/resources":"resources","GET /v1/desktop":"desktop","POST /v1/desktop/start":"desktop-start","POST /v1/desktop/stop":"desktop-stop","POST /v1/mount":"mount","POST /v1/umount":"umount","GET /v1/shares":"shares","POST /v1/files":"files","POST /v1/shutdown":"shutdown"};
   // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
@@ -544,28 +554,14 @@ async function request(path, method="GET", body, locally=false, target="") {
   return fetchRequest((locally?backendBase:"")+path,method,body,locally ? 600000 : 120000);
 }
 
-// 교시: "백엔드 전체 API 를 노출한다."
-function backendResult(value,route) {
-  if(!route?.machine || !value || typeof value!=="object")return value;
-  if(typeof value.url==="string") {
-    const source=new URL(value.url,route.base);
-    if(["http:","https:","ws:","wss:"].includes(source.protocol) && source.pathname.startsWith("/v1/")) {
-      const routed=new URL(route.base+source.pathname+source.search);
-      if(source.protocol==="ws:" || source.protocol==="wss:")routed.protocol=routed.protocol==="https:"?"wss:":"ws:";
-      routed.searchParams.set("relay_owner",route.owner);
-      value.url=routed.href;
-    }
-  }
-  for(const child of Object.values(value))if(child && typeof child==="object")backendResult(child,route);
-  return value;
-}
-
+// 교시: "릴레이 서버는 수많은 사용자가 서로를 안전하게 발견하는 공간으로, 데이터 플레인이 아니다."
 function backendContext() {
-  return {base:backendBase,machine:relayMachine,owner:config.accounts?tokens?.user?.sub || user?.sub || "":claims(tokens.access_token).sub,
-    handoff:localInfo?.capabilities?.includes("request-handoff")?localInfo.requestHandoff:null};
+  return {base:backendBase,
+    handoff:nativeController() && localInfo?.capabilities?.includes("request-handoff")?localInfo.requestHandoff:null};
 }
 
 function controllerSessionRequest() {
+  requireLocalController();
   const route=backendContext();
   return (path,method,body)=>fetchRequest(route.base+path,method,body,600000,undefined,route);
 }
@@ -576,7 +572,7 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   if(route?.handoff) {
     const prefix=new URL(route.base).pathname.replace(/\/$/,""),address=new URL(url);
-    return backendResult(await residentRequest(route.base,route.handoff,address.pathname.slice(prefix.length)+address.search,method,body,access,deadline),route);
+    return residentRequest(route.base,route.handoff,address.pathname.slice(prefix.length)+address.search,method,body,access,deadline);
   }
   const authorization=await access();
   const response=await fetch(url,{
@@ -586,7 +582,7 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
   }).catch(cause=>{throw new Error("The server connection failed. Check the connection and run the action again.",{cause});});
   const result=await response.json().catch(()=>({}));
   if(!response.ok) {const error=new Error(result.error || `The request failed (${response.status}).`);error.status=response.status;throw error;}
-  return backendResult(result,route);
+  return result;
 }
 
 async function login() {
@@ -710,7 +706,7 @@ async function detect() {
       const origin=backendBase;
       Promise.resolve(config.accounts && tokens?accounts.link(origin,tokens):undefined)
         .then(()=>origin===backendBase?loadWorkspace():undefined)
-        .then(()=>{if(origin===backendBase)render();}).catch(error=>notice(error.message,true));
+        .then(()=>{if(origin===backendBase){if(view==="files"&&fileRoute)return restoreRoute();render();}}).catch(error=>notice(error.message,true));
     }
   };
   const probe=async(origin,machine="",authorization="")=>{
@@ -928,6 +924,8 @@ function openTopologyNode(vertex) {
 // 교시: "헤더 이름을 눌러 정렬할 수 있어야 한다."
 const fileColumn=(order,key,label)=>`<th scope="col" aria-sort="${order.key===key?(order.direction===1?"ascending":"descending"):"none"}">${button("file-sort",`${label}<span aria-hidden="true">${order.key===key?(order.direction===1?"↑":"↓"):"↕"}</span>`,"sort-button",`data-id="${key}"`)}</th>`;
 function filesView() {
+  // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+  if(fileLocation && !nativeController())return heading("Filesystems","")+localControllerNotice();
   if(fileLocation) {
     const parts=fileDirectory.path.split("/").filter(Boolean), writable=fileWritable();
     const crumb=(label,path,current=false)=>button("file-folder",escape(label),"small",`data-id="${escape(path)}" data-folder="${escape(path)}" ${controlAttributes(fileLocation.controller)}${current?' aria-current="location"':""}`);
@@ -947,7 +945,7 @@ function filesView() {
   // 교시: "애초에 모든 리소스는 로컬/원격을 구분할 필요조차 없다."
   const locations=presentation.filesystemRoots([...ids].flatMap(catalogLocations),records(),localId).filter(location=>!needle || `${location.name} ${hosts.get(location.controller)} ${location.filesystem || ""}`.toLocaleLowerCase().includes(needle)).sort((a,b)=>compare(a,b) || Number(root(b))-Number(root(a)) || fileCollator.compare(hosts.get(a.controller),hosts.get(b.controller)));
   fileCatalogItems=locations;
-  return heading("Filesystems","")+
+  return heading("Filesystems","")+localControllerNotice()+
     `<section class="panel file-browser"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems" aria-current="location"')}</nav><input type="search" id="search" aria-label="Search filesystems" placeholder="Search filesystems" value="${escape(search)}"></div><div class="table-wrap"><table class="file-table file-roots" aria-label="Filesystems" aria-rowcount="${locations.length+1}"><thead><tr>${fileColumn(fileRootSort,"name","Name")}<th>Date modified</th>${fileColumn(fileRootSort,"size","Size")}${fileColumn(fileRootSort,"type","Type")}</tr></thead><tbody id="file-catalog"></tbody></table></div>`+
     (fileRequests.size || records().some(item=>online(item.info.id)&&!fileLocations.has(item.info.id)&&!fileErrors.has(item.info.id))?"":!locations.length&&!fileErrors.size?empty("No filesystems",""):"")+
     [...fileErrors.keys()].map(id=>`<div class="file-retry">${status("red")}<span>${escape(controllerName(id))}</span></div>`).join("")+`</section>`;
@@ -1167,6 +1165,7 @@ function closeFileMenu() {
   menu.remove();if(focused&&origin?.isConnected)origin.focus({preventScroll:true});
 }
 function warmFileTarget(event) {
+  if(!nativeController())return;
   const target=event.target.closest('[data-file],[data-file-root],.file-breadcrumb [data-folder],[data-action="file-open"]');
   if(!target || target.contains(event.relatedTarget) || target.disabled)return;
   let location=fileLocation,path=target.dataset.folder;
@@ -1230,6 +1229,7 @@ function fileRoot(id,location) {
   return {...location,name,mountPoint,mounted:!!mount,controller:id};
 }
 async function fileRoots(id,refresh=false) {
+  if(!nativeController())return catalogLocations(id);
   if(!refresh && fileLocations.has(id))return fileLocations.get(id);
   if(fileRequests.has(id))return fileRequests.get(id);
   const query=(async()=>{
@@ -1249,6 +1249,7 @@ async function fileRoots(id,refresh=false) {
   fileRequests.set(id,query);return query;
 }
 async function loadFileLocations(refresh=false) {
+  if(!nativeController())return;
   if(fileCatalogJob)return fileCatalogJob;
   const ids=records().filter(item=>online(item.info.id)).map(item=>item.info.id);
   if(controller&&!ids.includes(localId))ids.push(localId);
@@ -1273,6 +1274,7 @@ function releaseFileSessions() {
   for(const [key,session] of fileSessions)if(session.closed || session.idle){session.close();fileSessions.delete(key);}
 }
 async function fileCommand(operation,values={},data,location=fileLocation) {
+  requireLocalController();
   if(!location)throw Error("Open a filesystem.");
   if(location.controller===localId && enrolling)await enrolling;
   if(!online(location.controller))throw Error("Connect the device to use the filesystem.");
@@ -1311,6 +1313,7 @@ function openFileBenchmark() {
 }
 
 async function openDirectory(path="",more=false,update=true,refresh=false,retainDrawer=false) {
+  requireLocalController();
   const sequence=++directoryRequest,location=fileLocation,order={...fileSort};
   if(!location)throw Error("Open a filesystem.");
   closeFileMenu();
@@ -1423,19 +1426,19 @@ async function uploadFiles(files,location=fileLocation,directory=fileDirectory.p
 function controllersView() {
   // 교시: "환영 페이지, 컨트롤러 설치 안내 페이지에도 정렬을 준수하라. 이미지로 확인하라."
   return heading("Devices","",button("controller-install",`${icon("download")}Installation`))+
-    `<div class="controller-grid">${devices().map(item=>`<section class="panel device-card"><div class="panel-head"><span class="device-symbol">${icon("monitor")}</span>${status(online(item.info.id)?"green":"red")}</div><div class="panel-body"><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)}, ${escape(item.info.arch)}</p><div class="device-facts"><span><strong>${Object.keys(item.snapshot?.resources || {}).length}</strong> resources</span><span><strong>${item.telemetry?.cpuCount || "—"}</strong> cores</span><span><strong>${bytes(item.telemetry?.totalMemoryBytes)}</strong> memory</span></div><div class="actions">${desktopEnabled(item.info.id)?button("desktop-connect","Open screen","primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`):""}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div>${item.lastSeen?`<p class="device-updated">Last seen ${time(item.lastSeen)}</p>`:""}</div></section>`).join("")}</div>`+(devices().length?"":empty("No connected devices","Connect this device to share its files and resources."));
+    `<div class="controller-grid">${devices().map(item=>`<section class="panel device-card"><div class="panel-head"><span class="device-symbol">${icon("monitor")}</span>${status(online(item.info.id)?"green":"red")}</div><div class="panel-body"><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)}, ${escape(item.info.arch)}</p><div class="device-facts"><span><strong>${Object.keys(item.snapshot?.resources || {}).length}</strong> resources</span><span><strong>${item.telemetry?.cpuCount || "—"}</strong> cores</span><span><strong>${bytes(item.telemetry?.totalMemoryBytes)}</strong> memory</span></div><div class="actions">${desktopEnabled(item.info.id)?button("desktop-connect","Open screen","primary",`data-id="${item.info.id}" ${controlAttributes(item.info.id)}`):""}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div>${item.lastSeen?`<p class="device-updated">Last seen ${time(item.lastSeen)}</p>`:""}</div></section>`).join("")}</div>`+(devices().length?"":empty("No connected devices","Connect this device to share its files and resources."));
 }
 // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다니까?"
 function deviceDetails(id) {
   const item=deviceRecord(id);if(!item)return;
   const sample=item.telemetry;
-  openDrawer(controllerName(id),`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red")}</div></div>${presentation.properties([["System name",item.info.name],["Operating system",platformName(item.info.platform)],["Architecture",item.info.arch],["Processor",sample?`${sample.cpuCount} cores`:undefined],["Memory",sample?bytes(sample.totalMemoryBytes):undefined],["Registered resources",Object.keys(item.snapshot?.resources || {}).length],["Last seen",item.lastSeen?time(item.lastSeen):undefined]])}<section class="detail-section"><h3>Storage</h3>${presentation.volumes(sample?.disks).map(disk=>`<div class="detail-volume"><strong>${escape(presentation.volumeName(disk))}</strong>${capacity(disk.totalBytes,disk.availableBytes)}</div>`).join("") || status("amber")}</section><div class="drawer-actions">${desktopEnabled(id)?button("desktop-connect","Open remote screen","primary",`data-id="${id}"${online(id)?"":" disabled"}`):""}${subsystem("modec")?button("modec-device","Channels","",`data-id="${id}"`):""}${button("view-controller","View resources","",`data-id="${id}"`)}${button("controller-topology","Connections","",`data-id="${id}"`)}${record(id)?button("controller-history","Revisions","",`data-id="${id}"`)+button("rename-controller","Rename","",`data-id="${id}"`):""}${button("stop-controller","Disconnect device","",`data-id="${id}"${online(id)?"":" disabled"}`)}</div>`);
+  openDrawer(controllerName(id),`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red")}</div></div>${presentation.properties([["System name",item.info.name],["Operating system",platformName(item.info.platform)],["Architecture",item.info.arch],["Processor",sample?`${sample.cpuCount} cores`:undefined],["Memory",sample?bytes(sample.totalMemoryBytes):undefined],["Registered resources",Object.keys(item.snapshot?.resources || {}).length],["Last seen",item.lastSeen?time(item.lastSeen):undefined]])}<section class="detail-section"><h3>Storage</h3>${presentation.volumes(sample?.disks).map(disk=>`<div class="detail-volume"><strong>${escape(presentation.volumeName(disk))}</strong>${capacity(disk.totalBytes,disk.availableBytes)}</div>`).join("") || status("amber")}</section><div class="drawer-actions">${desktopEnabled(id)?button("desktop-connect","Open remote screen","primary",`data-id="${id}" ${controlAttributes(id)}`):""}${subsystem("modec")?button("modec-device","Channels","",`data-id="${id}"`):""}${button("view-controller","View resources","",`data-id="${id}"`)}${button("controller-topology","Connections","",`data-id="${id}"`)}${record(id)?button("controller-history","Revisions","",`data-id="${id}"`)+button("rename-controller","Rename","",`data-id="${id}"`):""}${button("stop-controller","Disconnect device","",`data-id="${id}" ${controlAttributes(id)}`)}</div>`);
 }
 function desktopView() {
   if(!desktopTarget) {
     const items=devices().filter(item=>desktopEnabled(item.info.id)),ready=items.filter(item=>online(item.info.id)),sessions=items.reduce((sum,item)=>sum+(item.telemetry?.desktopSessions || 0),0);
-    return heading("Remote desktop","")+
-      `<div class="desktop-summary"><span>${status("green",`${ready.length} connected`)}</span><span>${icon("monitor")}${sessions} active sessions</span><span>${icon("shield-check")}Devices linked to my account</span></div><div class="desktop-grid">${items.map(item=>`<article class="panel remote-card"><div class="remote-card-head"><div><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)}, ${escape(item.info.arch)}</p></div>${status(online(item.info.id)?"green":"red","")}</div><div class="remote-card-screen"><span class="remote-display">${icon("monitor")}<span>${platformName(item.info.platform)}</span></span><div class="remote-capabilities"><span>${icon("keyboard")}Keyboard</span><span>${icon("mouse")}Mouse</span><span>${icon("headphones")}Audio</span></div></div><div class="remote-card-foot"><p>${item.telemetry?.desktopSessions?`${item.telemetry.desktopSessions} sessions in use`:"Connects right after screen settings"}</p><div class="actions">${button("desktop-connect",`${icon("play")}Open screen`,"primary",`data-id="${item.info.id}"${online(item.info.id)?"":" disabled"}`)}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div></div></article>`).join("")}</div>`+
+    return heading("Remote desktop","")+localControllerNotice()+
+      `<div class="desktop-summary"><span>${status("green",`${ready.length} connected`)}</span><span>${icon("monitor")}${sessions} active sessions</span><span>${icon("shield-check")}Devices linked to my account</span></div><div class="desktop-grid">${items.map(item=>`<article class="panel remote-card"><div class="remote-card-head"><div><h2>${escape(controllerName(item.info.id))}</h2><p>${platformName(item.info.platform)}, ${escape(item.info.arch)}</p></div>${status(online(item.info.id)?"green":"red","")}</div><div class="remote-card-screen"><span class="remote-display">${icon("monitor")}<span>${platformName(item.info.platform)}</span></span><div class="remote-capabilities"><span>${icon("keyboard")}Keyboard</span><span>${icon("mouse")}Mouse</span><span>${icon("headphones")}Audio</span></div></div><div class="remote-card-foot"><p>${item.telemetry?.desktopSessions?`${item.telemetry.desktopSessions} sessions in use`:"Connects right after screen settings"}</p><div class="actions">${button("desktop-connect",`${icon("play")}Open screen`,"primary",`data-id="${item.info.id}" ${controlAttributes(item.info.id)}`)}${button("device-details","Details","",`data-id="${item.info.id}"`)}</div></div></article>`).join("")}</div>`+
       (items.length?"":empty("No connected devices","Connect a device to open its screen here."));
   }
   return heading(escape(controllerName(desktopTarget)),"Click the screen to control it. Drop files or folders to upload them to the desktop.",button("desktop-settings",`${icon("settings-2")}Screen settings`)+button("desktop-disconnect",`${icon("square")}Disconnect`))+
@@ -1450,6 +1453,7 @@ const encoderName = encoder => {
 // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
 const desktopEnabled = id => subsystem("desktop") && desktopCapabilities.get(id)?.enabled!==false;
 function desktopCapability(id) {
+  if(!nativeController())return Promise.resolve();
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   const revision=snapshot(id)?.revision;
   if(desktopCapabilities.has(id) && desktopCapabilityRevisions.get(id)===revision)return Promise.resolve(desktopCapabilities.get(id));
@@ -1462,6 +1466,7 @@ for(const type of ['pointerover','focusin'])main.addEventListener(type,event=>{
   if(target && !target.disabled && !target.contains(event.relatedTarget))desktopCapability(target.dataset.id).catch(()=>{});
 });
 function desktopSettings(id) {
+  requireLocalController();
   if(!desktopEnabled(id))return;
   let capabilities=desktopCapabilities.get(id);
   const previous=id===desktopTarget && desktopOptions || {monitor:"all",width:1920,height:1080,fps:60,bitrateKbps:12000,codec:"h264",encoder:"auto",audio:true,audioSource:"",input:true};
@@ -1502,6 +1507,7 @@ function desktopSettings(id) {
 }
 
 async function startDesktop(id,options) {
+  requireLocalController();
   // 교시: "원격 데스크톱은 끊기는 일이 없어야 한다."
   // Keep the current canvas until the new capture supplies its first picture.
   if(desktopTarget===id&&desktopSession&&!desktopSession.closed&&view==="desktop"){
@@ -1690,7 +1696,9 @@ function renderPage() {
   // 교시: "리소스, 토폴로지 등 UI 전체에서 연결이 끊겼거나 접근 불가능한 장치를 보이지 않게 한다"
   if(selected && !online(selected)){selected="";historical=undefined;routeRevision="";writeRoute(routeURL(view,""),true);}
   if(fileLocation && !online(fileLocation.controller)){fileLocation=undefined;fileRoute=undefined;fileDirectory={path:"",entries:[]};fileLoading=false;fileRouteError="";closeDrawer();writeRoute(routeURL(view,"",null),true);}
-  if(!$("#detail-panel").hidden && [...$("#detail-body").querySelectorAll('[data-control-target],[data-action="stop-controller"]')].some(element=>!online(element.dataset.controlTarget || element.dataset.id)))closeDrawer();
+  // 교시: "홀펀칭 강제라는 말은 로컬에 컨트롤러 없으면 사용불가인 것이다."
+  // A local installation prerequisite keeps the resource details visible.
+  if(!$("#detail-panel").hidden && [...$("#detail-body").querySelectorAll('[data-control-target],[data-action="stop-controller"]')].some(element=>{const target=element.dataset.controlTarget ?? element.dataset.id;return !!target&&!online(target);}))closeDrawer();
   if(!enabledView(view)){view="controllers";selected="";writeRoute(routeURL(view,""),true);}
   if(user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view))return;
   if(dashboards.dragging || fileDrag || main.querySelector('.drop-target') || topologyGraphs.some(graph=>graph.drag))return;
@@ -2070,7 +2078,7 @@ document.addEventListener("click",async event => {
   const key=`${trigger.dataset.action}:${trigger.dataset.id || ""}`;
   if(pendingActions.has(key))return;
   pendingActions.add(key);busy=true;trigger.disabled=true;
-  try {await action(trigger.dataset.action,trigger.dataset.id);}catch(error){notice(error.message,true);}finally{pendingActions.delete(key);busy=pendingActions.size>0;trigger.disabled=trigger.hasAttribute("data-control-target")&&(!online(trigger.dataset.controlTarget)||!!historical);if(!busy)activity("");}
+  try {await action(trigger.dataset.action,trigger.dataset.id);}catch(error){notice(error.message,true);}finally{pendingActions.delete(key);busy=pendingActions.size>0;trigger.disabled=trigger.hasAttribute("data-control-target")&&(!nativeController()||!online(trigger.dataset.controlTarget)||!!historical);if(!busy)activity("");}
 });
 $("#login").onclick=() => login().catch(error=>notice(error.message,true));
 $("#logout").onclick=() => logout().catch(error=>notice(error.message,true));

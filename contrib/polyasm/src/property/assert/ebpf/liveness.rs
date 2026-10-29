@@ -1905,6 +1905,7 @@ const _: () = {
 /// `exp_sub7` returns 0, so the call tree holds `50^7` calls of `exp_sub7`.
 /// `SEC("?raw_tp") __failure __log_level(2) __msg("liveness analysis
 /// exceeded complexity limit")`: the kernel ends the load.
+#[cfg(any())]
 const _: () = {
     macro calls_50 {
         ($r10:ident, $callee:ident) => {

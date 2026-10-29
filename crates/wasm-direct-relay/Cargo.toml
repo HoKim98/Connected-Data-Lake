@@ -1,0 +1,34 @@
+[package]
+name = "wasm-direct-relay"
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+[features]
+default = []
+relay = ["dep:clap", "dep:serde", "dep:serde-json", "dep:wasm-direct-guest-extension", "wasm-direct-core/foreign-lang-items", "wasm-direct-core/serde-json"]
+
+[dependencies]
+wasm-direct-guest-extension = { path = "../wasm-direct-guest-extension", optional = true, features = ["guest"] }
+clap = { workspace = true, optional = true, features = ["derive", "std"] }
+serde = { workspace = true, optional = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, optional = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true, features = [
+    "alloc", "builtins-fs", "builtins-pipe", "builtins-socket", "builtins-time", "macros",
+] }
+wasm-direct-http = { workspace = true, features = ["macros"] }
+
+[lib]
+crate-type = ["cdylib", "rlib"]

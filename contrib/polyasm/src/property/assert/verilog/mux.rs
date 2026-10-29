@@ -45,6 +45,8 @@
 //! - `proc/bug5572.ys`: `top`; `proc/clean_undef_case.ys`: `a`, `b`.
 //! - `verilog/bug5572.ys`, `verilog/assign_to_reg.ys`: `top`.
 //! - `verilog/roundtrip_proc.ys`: its two designs `top`.
+//! - `verific/case.ys` (`verific/case.sv`), `verific/range_case.ys`
+//!   (`verific/range_case.sv`): `top`, read twice as `gold` and `gate`.
 //!
 //! A `case` compares its expression with each item at the widest width of
 //! all of them, unsigned where any of them is unsigned, and takes the first
@@ -2403,4 +2405,59 @@ const _: () = {
     }
 
     holds!(roundtrip_proc => [Verilog]);
+};
+
+/// `verific/case.ys`, the design `top` of `verific/case.sv`: on `posedge
+/// clk`, `o` takes `2'b01` for `currentstate` `5'd1`, `5'd2` and `5'd3`,
+/// `2'b10` for `5'd4`, `2'b11` for `5'd5`, `5'd6` and `5'd7`, and `2'b00` by
+/// default, the 6-bit `currentstate` compared at 6 bits. The script reads the
+/// design as `gold` under `verific -cfg db_abstract_case_statement_synthesis
+/// 0` and as `gate` under `1`, and `miter -equiv -flatten -make_assert`,
+/// `clk2fflogic` and `sat -set-init-zero -tempinduct -prove-asserts -verify`
+/// prove the two equal: the design holds.
+const _: () = {
+    #[inline(always)]
+    fn top(currentstate: u8) -> u8 {
+        match currentstate & 0x3F {
+            1 | 2 | 3 => 0b01,
+            4 => 0b10,
+            5 | 6 | 7 => 0b11,
+            _ => 0b00,
+        }
+    }
+
+    #[inline(never)]
+    fn case(currentstate: u8) {
+        asserted(top(currentstate) == top(currentstate));
+    }
+
+    holds!(case => [Verilog]);
+};
+
+/// `verific/range_case.ys`, the design `top` of `verific/range_case.sv`: on
+/// `posedge clk`, `case (sel_w) inside` over the signed 4-bit `sel_w` sets
+/// `out` to `1'b1` for `[-4:3]` and to `1'b0` for `[4:5]`, and `out` keeps
+/// its value for -8 to -5, 6 and 7. The script reads the design as `gold`
+/// and as `gate` under `db_abstract_case_statement_synthesis` 0 and 1, and
+/// `miter -equiv`, `clk2fflogic` and `sat -set-init-zero -tempinduct
+/// -prove-asserts -verify` prove the two equal: the design holds.
+const _: () = {
+    #[inline(always)]
+    fn top(sel_w: u8, out: bool) -> bool {
+        let sel_w = (sel_w << 4).cast_signed() >> 4;
+        if (-4..=3).contains(&sel_w) {
+            true
+        } else if (4..=5).contains(&sel_w) {
+            false
+        } else {
+            out
+        }
+    }
+
+    #[inline(never)]
+    fn range_case(sel_w: u8, out: bool) {
+        asserted(top(sel_w, out) == top(sel_w, out));
+    }
+
+    holds!(range_case => [Verilog]);
 };

@@ -46,6 +46,9 @@
 //! - `simple/arrays03.sv`: `pcktest1` to `pcktest4`.
 //! - `various/signed.ys`: its first two designs `test_signed`;
 //!   `various/rand_const.ys` (`various/rand_const.sv`): `top`.
+//! - `verific/bounds.ys`: `test` of `verific/bounds.vhd` under `read -vhdl` and
+//!   `read -vhdl2019`, and `test` of `verific/bounds.sv`;
+//!   `verific/enum_values.ys` (`verific/enum_values.sv`): `top`.
 //!
 //! A packed struct, union or array reads as the unsigned integer of its
 //! width, `u128` here, its last member at bit 0 and each member above the
@@ -1855,4 +1858,148 @@ const _: () = {
     }
 
     holds!(top => [Verilog]);
+};
+
+/// `verific/bounds.ys`, the VHDL entity `test` of `verific/bounds.vhd`, each
+/// output driven by its input: `bit`, `std_ulogic` and `std_logic` of one
+/// bit; `bit_vector`, `std_ulogic_vector`, `std_logic_vector`, `signed` and
+/// `unsigned` of `(3 downto 0)` and `(0 to 3)`, four bits each, the `signed`
+/// pair and the `unsigned` pair last; `integer` of 32 bits, `integer range -5
+/// to 10` and `range -6 to 10` of 5 signed bits, `range 5 to 5` of 3, the
+/// null `range 7 to -1` of 4 and `range 0 to -1` of 1; `natural` and
+/// `positive` of 31 bits. `read -vhdl` gives each scalar port the attributes
+/// `bottom_bound` and `top_bound` (`32'b10000000000000000000000000000000` and
+/// `32'b01111111111111111111111111111111` for `integer`, `5'bs11011` and
+/// `5'bs01010`, `3'bs101`, `4'bs0111` and `4'bs1111`, `1'bs0` and `1'bs1`,
+/// `31'b0...0` and `31'b1...1`, `31'b0...01`) and none to a vector
+/// (`bounds`); `read -vhdl2019` widens `integer` to 64 bits and `natural` and
+/// `positive` to 63 (`bounds_2`); `read -sv` of the SystemVerilog `test` of
+/// `verific/bounds.sv` (`o_a` to `o_i` driven by `i_a` to `i_i`: one bit,
+/// `[0:0]`, `[3:0]`, `logic`, `bit [7:0]`, `int`, the `int` enumeration
+/// `state_t` and the struct `my_struct_t` of `logic [7:0] field1` and `int
+/// field2`, 40 bits) gives none (`bounds_3`). Every `select -assert-count`
+/// passes: each design holds.
+const _: () = {
+    #[inline(never)]
+    fn bounds(
+        bits: [bool; 3],
+        vectors: [u8; 10],
+        (integer, with_range, single_value, null_range): (u32, u8, u8, u8),
+        (natural, positive): (u32, u32),
+    ) -> ([bool; 3], [u8; 10], (u32, u8, u8, u8), (u32, u32)) {
+        let vectors_out = [
+            vectors[0] & 0xF,
+            vectors[1] & 0xF,
+            vectors[2] & 0xF,
+            vectors[3] & 0xF,
+            vectors[4] & 0xF,
+            vectors[5] & 0xF,
+            vectors[6] & 0xF,
+            vectors[7] & 0xF,
+            vectors[8] & 0xF,
+            vectors[9] & 0xF,
+        ];
+        (
+            bits,
+            vectors_out,
+            (
+                integer,
+                with_range & 0x1F,
+                single_value & 0x7,
+                null_range & 0x1,
+            ),
+            (natural & 0x7FFF_FFFF, positive & 0x7FFF_FFFF),
+        )
+    }
+
+    #[inline(never)]
+    fn bounds_2(
+        bits: [bool; 3],
+        vectors: [u8; 10],
+        (integer, with_range, single_value, null_range): (u64, u8, u8, u8),
+        (natural, positive): (u64, u64),
+    ) -> ([bool; 3], [u8; 10], (u64, u8, u8, u8), (u64, u64)) {
+        let vectors_out = [
+            vectors[0] & 0xF,
+            vectors[1] & 0xF,
+            vectors[2] & 0xF,
+            vectors[3] & 0xF,
+            vectors[4] & 0xF,
+            vectors[5] & 0xF,
+            vectors[6] & 0xF,
+            vectors[7] & 0xF,
+            vectors[8] & 0xF,
+            vectors[9] & 0xF,
+        ];
+        (
+            bits,
+            vectors_out,
+            (
+                integer,
+                with_range & 0x1F,
+                single_value & 0x7,
+                null_range & 0x1,
+            ),
+            (
+                natural & 0x7FFF_FFFF_FFFF_FFFF,
+                positive & 0x7FFF_FFFF_FFFF_FFFF,
+            ),
+        )
+    }
+
+    #[inline(never)]
+    fn bounds_3(
+        bits: [bool; 3],
+        i_c: u8,
+        i_e: u8,
+        (i_f, i_h): (u32, u32),
+        i_i: u64,
+    ) -> ([bool; 3], u8, u8, (u32, u32), u64) {
+        (bits, i_c & 0xF, i_e, (i_f, i_h), i_i & 0xFF_FFFF_FFFF)
+    }
+
+    holds!(bounds, bounds_2, bounds_3 => [Verilog]);
+};
+
+/// `verific/enum_values.ys`, the design `top` of `verific/enum_values.sv`:
+/// the `int` enumeration `wide_state_t` (`WA`, `WB`, `WC`, `WD`) steps
+/// `wide_state` from `WA` through `WB`, `WC` and `WD` back to `WA`, and the
+/// `logic [1:0]` enumeration `state_t` (`A = 3`, `B = 0`, `C`, `D`) steps
+/// `state` from `A` through `B`, `C` and `D` back to `A`, each on `posedge
+/// clk`, and `z = (wide_state == WB) ^ (state == B)`. `read -sv` and
+/// `hierarchy -top top` give `state` the attributes `some_attribute` of
+/// `16'd42` (`shortint'(42)`) and `another_attribute` of `32'hffffffff`
+/// (`-1`), and both registers `wiretype` and one `enum_value_*` per member
+/// (`enum_value_11=\A`, `enum_value_00=\B`, `enum_value_01=\C`,
+/// `enum_value_10=\D`, and the 32-bit `enum_value_0...0=\WA` to
+/// `enum_value_0...011=\WD`): each `select -assert-count 1` passes and the
+/// design holds.
+const _: () = {
+    const WA: u32 = 0;
+    const WB: u32 = 1;
+    const WC: u32 = 2;
+    const WD: u32 = 3;
+    const A: u8 = 3;
+    const B: u8 = 0;
+    const C: u8 = 1;
+    const D: u8 = 2;
+
+    #[inline(never)]
+    fn enum_values((wide_state, state): (u32, u8)) -> ((u32, u8), bool) {
+        let wide_state = match wide_state {
+            WA => WB,
+            WB => WC,
+            WC => WD,
+            _ => WA,
+        };
+        let state = match state & 0b11 {
+            A => B,
+            B => C,
+            C => D,
+            _ => A,
+        };
+        ((wide_state, state), (wide_state == WB) ^ (state == B))
+    }
+
+    holds!(enum_values => [Verilog]);
 };

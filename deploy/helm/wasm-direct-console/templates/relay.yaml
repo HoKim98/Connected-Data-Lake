@@ -119,3 +119,116 @@ spec:
                 port:
                   name: http
 {{- end }}
+{{- if .Values.relay.guest.enabled }}
+{{- $relay := .Values.relay.guest }}
+{{- $name := required "relay.guest.name is required" $relay.name }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  args: |
+    --owner
+    {{ $relay.owner }}
+    --max-token-bytes
+    {{ $relay.maxTokenBytes }}
+    --max-key-bytes
+    {{ $relay.maxKeyBytes }}
+---
+# 교시: "컨트롤러와 독립적인 단일 PolyASM guest", "crate/poly/image 1:1"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: gateway
+          image: {{ required "relay.guest.runtimeImage requires the compatible existing gateway image" $relay.runtimeImage | quote }}
+          imagePullPolicy: {{ $relay.imagePullPolicy }}
+          command: [/opt/wasm-direct/bin/wasm-direct]
+          args:
+            - gateway
+            - --edma-kind
+            - {{ .Values.runtime.edmaKind | quote }}
+            - --polytime-mode
+            - {{ .Values.runtime.polytimeMode | quote }}
+            - --polytime-linker
+            - {{ .Values.runtime.linker | quote }}
+            - --addr
+            - 0.0.0.0:9000
+            - --watcher-dir
+            - /opt/wasm-direct/modules
+            - --max-local-threads
+            - {{ $relay.workers | quote }}
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /opt/wasm-direct/lib
+          ports:
+            - name: http
+              containerPort: 9000
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $relay.resources | nindent 12 }}
+          securityContext:
+            seccompProfile:
+              type: Unconfined
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: guest
+              mountPath: /opt/wasm-direct/modules
+              readOnly: true
+            - name: config
+              mountPath: /etc/wasm-direct-relay
+              readOnly: true
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        - name: guest
+          image:
+            reference: {{ required "relay.guest.image requires the single SCRATCH guest image" $relay.image | quote }}
+            pullPolicy: {{ $relay.imagePullPolicy }}
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: temporary
+          emptyDir:
+            medium: Memory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: 9000
+{{- end }}

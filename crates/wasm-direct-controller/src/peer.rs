@@ -1,4 +1,4 @@
-//! Controller endpoints carry resource data directly between native peers.
+//! Controller endpoints carry remote resource data through native VPN peers.
 
 mod consts;
 
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use wasm_direct_console::{Document, control::Operation};
 use wasm_direct_core::{
     builtins,
-    error::{ErrorKind, bail, error},
+    error::{ErrorKind, bail},
     fd::{AsRawFd, RawFd},
     future::spawn_local,
     futures::{StreamExt, stream::FuturesUnordered},
@@ -230,17 +230,11 @@ impl Connections {
         local: Endpoint,
         #[cfg(feature = "vpn")] vpn: Option<&crate::vpn::Sessions>,
     ) -> Result<String> {
-        // 교시: "한 컨트롤러가 다른 컨트롤러의 망을 사용할 수 있어야 한다."
-        #[cfg(all(feature = "vpn", windows))]
-        if let Some(vpn) = vpn
-            && let Some(endpoint) = vpn.lan(controller).await?
-            && let Some(address) = direct(&endpoint).await?
-        {
-            return Ok(address);
-        }
-        // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야
-        // 한다." A configured tunnel owns its peer route after the same
-        // native HTTP identity exchange used by every direct route.
+        // 교시: "원격데스크톱, 파일 다운로드 등 고부하 기능은 VPN
+        // 홀펀칭을 강제한다고 했을텐데? 홀펀칭 강제라는 말은 로컬에
+        // 컨트롤러 없으면 사용불가인 것이다."
+        // Remote resource connections always use the native VPN interface.
+        // Its existing endpoint retains the established encrypted route.
         // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
         #[cfg(feature = "vpn")]
         if let Some(vpn) = vpn
@@ -255,9 +249,8 @@ impl Connections {
         }
         // 교시: "애초에 모든 코드에 lock, mutex, rwlock, semaphore,
         // 공유자원이나 이와 비슷한 것을 구현할 수 없다."
-        // The VPN owner supplies its completed endpoint. A direct connection
-        // obtains the current peer publication rather than another mutable
-        // cache.
+        // The VPN owner supplies its completed endpoint. The broker publishes
+        // only the peer identity and negotiation data.
         let endpoint: Endpoint = serde_json::from_value(
             broker(
                 settings,
@@ -271,77 +264,58 @@ impl Connections {
         if endpoint.controller != controller {
             bail!(InvalidData, "controller identity mismatch")
         }
-        #[cfg(all(feature = "vpn", windows))]
-        if let Some(vpn) = vpn
-            && let Some(network) = vpn.network(endpoint.clone()).await?
-            && let Some(address) = direct(&network).await?
+        #[cfg(feature = "vpn")]
         {
-            return Ok(address);
+            let vpn = vpn.ok_or(ErrorKind::NotConnected)?;
+            let local = vpn
+                .prepare(settings, local, settings.config.vpn.clone())
+                .await?;
+            let remote = broker(
+                settings,
+                token,
+                controller,
+                Operation::Vpn,
+                &json!({
+                    "operation":"prepare",
+                    "config":settings.config.vpn
+                }),
+            )
+            .await?;
+            broker(
+                settings,
+                token,
+                controller,
+                Operation::Vpn,
+                &json!({"operation":"connect","peer":local}),
+            )
+            .await?;
+            let connection = vpn
+                .connect(settings, serde_json::from_value(remote)?)
+                .await?;
+            let address = connection["address"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidData)?
+                .into();
+            let mut tunneled = endpoint.clone();
+            tunneled.addresses = alloc::vec![address];
+            let address = match self::tunneled(&tunneled).await? {
+                Some(address) => {
+                    vpn.recover(settings, token, controller, true).await?;
+                    address
+                }
+                None => vpn
+                    .recover(settings, token, controller, false)
+                    .await?
+                    .ok_or(ErrorKind::NotConnected)?,
+            };
+            vpn.connected(settings, controller, Some(&address)).await;
+            Ok(address)
         }
-        let address = if let Some(address) = direct(&endpoint).await? {
-            address
-        } else {
-            #[cfg(feature = "vpn")]
-            {
-                let vpn = vpn.ok_or(ErrorKind::NotConnected)?;
-                let local = vpn
-                    .prepare(settings, local, settings.config.vpn.clone())
-                    .await
-                    .map_err(|cause| {
-                        error!(
-                            Other,
-                            "VPN setup for {controller}, \
-                             direct endpoints {:?}: {cause}",
-                            endpoint.addresses
-                        )
-                    })?;
-                let remote = broker(
-                    settings,
-                    token,
-                    controller,
-                    Operation::Vpn,
-                    &json!({
-                        "operation":"prepare",
-                        "config":settings.config.vpn
-                    }),
-                )
-                .await?;
-                broker(
-                    settings,
-                    token,
-                    controller,
-                    Operation::Vpn,
-                    &json!({"operation":"connect","peer":local}),
-                )
-                .await?;
-                let connection = vpn
-                    .connect(settings, serde_json::from_value(remote)?)
-                    .await?;
-                let address = connection["address"]
-                    .as_str()
-                    .ok_or(ErrorKind::InvalidData)?
-                    .into();
-                let mut tunneled = endpoint.clone();
-                tunneled.addresses = alloc::vec![address];
-                let address = match self::tunneled(&tunneled).await? {
-                    Some(address) => {
-                        vpn.recover(settings, token, controller, true).await?;
-                        address
-                    }
-                    None => vpn
-                        .recover(settings, token, controller, false)
-                        .await?
-                        .ok_or(ErrorKind::NotConnected)?,
-                };
-                vpn.connected(settings, controller, Some(&address)).await;
-                address
-            }
-            #[cfg(not(feature = "vpn"))]
-            {
-                return Err(ErrorKind::NotConnected.into());
-            }
-        };
-        Ok(address)
+        #[cfg(not(feature = "vpn"))]
+        {
+            let _ = (local, endpoint);
+            Err(ErrorKind::NotConnected.into())
+        }
     }
 }
 
@@ -389,7 +363,7 @@ pub async fn request(
 
 // 교시: "이 릴레이는 VPN 홀펀칭 등에도 사용한다."
 // Peer and VPN negotiation use the live controller session; resource data
-// continues through the direct or punched native connection.
+// continues through the native VPN connection.
 async fn broker(
     settings: &crate::Settings,
     token: &str,

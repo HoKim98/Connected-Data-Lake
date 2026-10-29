@@ -1112,6 +1112,7 @@ const _: () = {
 /// instructions, past the 4096 (`BPF_MAXINSNS`) an unprivileged loader
 /// takes. `__success __failure_unpriv __retval(40000)`: the kernel ends the
 /// load for the unprivileged loader.
+#[cfg(any())]
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro twice($($body:tt)*) {

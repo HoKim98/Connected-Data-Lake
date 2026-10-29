@@ -53,6 +53,9 @@
 //!   (`various/setundef.sv`), `various/setundef_selection.ys`
 //!   (`various/setundef_selection_undriven.v`,
 //!   `various/setundef_selection_ff.il`): every design of each script.
+//! - `verific/chformal.ys`, `verific/clocking.ys`: `top`, `test`;
+//!   `verific/sva_no_continue_on_err.ys`, `verific/sva_continue_on_err.ys`,
+//!   `verific/sva_continue_on_err_explosion.ys`: `top`.
 //!
 //! `sat/grom.ys` and `sat/sim_counter.ys` check simulations and stand in
 //! `simulation`.
@@ -3217,4 +3220,106 @@ const _: () = {
     }
 
     holds!(test => [Verilog]);
+};
+
+/// `verific/chformal.ys`, the design `top` read through `verific -formal`:
+/// on `posedge clk`, `a_q <= a` and `en_q <= en` from `'0`, and the clocked
+/// check `if (en_q) assert(a_q)`. `prep` leaves one `$assert`; `chformal
+/// -assert2assume`, `-assume2assert` and `-assert2cover` change its flavor
+/// (one `$assume`, `$assert`, `$cover`), `async2sync` and `chformal -lower`
+/// keep one `$assert`, and the two flows of `chformal -assert2assume`,
+/// `async2sync`, `chformal -lower` and `chformal -assume -early` in either
+/// order, with `expose -evert` over the assumptions, give the same design
+/// (`miter -equiv -flatten -make_assert` with `sat -verify -prove-asserts
+/// -tempinduct`); the check reads as the assumption both flows make of it,
+/// which ends the run: the design holds.
+const _: () = {
+    #[inline(always)]
+    fn top(a: bool, en: bool) -> (bool, bool) {
+        (a, en)
+    }
+
+    #[inline(never)]
+    fn chformal(inputs: [(bool, bool); 4]) {
+        let mut gold = (false, false);
+        let mut gate = (false, false);
+        let mut step = 0;
+        while step < 4 {
+            if gold.1 && !gold.0 {
+                return;
+            }
+            asserted(gold == gate);
+            gold = top(inputs[step].0, inputs[step].1);
+            gate = top(inputs[step].0, inputs[step].1);
+            step += 1;
+        }
+    }
+
+    holds!(chformal => [Verilog]);
+};
+
+/// `verific/clocking.ys`, the design `test` read through `read -sv`: the
+/// immediate `assert(foo)` of `always @(*)`. `verific -import test` and
+/// `prep` leave one `$assert` (`select -assert-count 1 t:$assert`); the
+/// script counts the cell alone, so the assertion stands as a cell the run
+/// leaves unchecked: the design holds.
+const _: () = {
+    #[inline(never)]
+    fn clocking(foo: bool) {
+        let _ = foo;
+    }
+
+    holds!(clocking => [Verilog]);
+};
+
+/// `verific/sva_no_continue_on_err.ys`, the design `top`: `prop_unsupported:
+/// assert property (@(posedge clk) a ##1 @(posedge b) ##1 a)` clocks its
+/// sequence by `clk` and by `b`. `verific -import top` ends with `Mixed
+/// clocking is currently not supported` (`logger -expect error`): the design
+/// breaks.
+const _: () = {
+    #[inline(never)]
+    fn sva_no_continue_on_err(a: bool, b: bool) {
+        let _ = (a, b);
+        ended();
+    }
+
+    breaks!(sva_no_continue_on_err => [Verilog]);
+};
+
+/// `verific/sva_continue_on_err.ys`, the design `top`: `prop_supported`
+/// (`a ##1 b |=> b`), `prop_unsupported1` (`a ##1 b #=# b`),
+/// `prop_unsupported2` (`a ##1 @(posedge b) ##1 a`) and `prop_unsupported3`
+/// (the sequence `local_var_seq`, which assigns its local `v`). `verific
+/// -import -sva-continue-on-err top` warns for each of the three and marks
+/// their `$assert` cells `unsupported_sva` (four `$assert`, three marked),
+/// and `hierarchy -smtcheck -top top` ends with `uses unsupported SVA
+/// constructs.` (`logger -expect error`): the design breaks.
+const _: () = {
+    #[inline(never)]
+    fn sva_continue_on_err(a: bool, b: bool) {
+        let _ = (a, b);
+        ended();
+    }
+
+    breaks!(sva_continue_on_err => [Verilog]);
+};
+
+/// `verific/sva_continue_on_err_explosion.ys`, the design `top`:
+/// `prop_supported1` (`a ##1 b |=> b`), `prop_exploding`, the conjunction of
+/// `(a [*7] ##1 b) [*11]`, `(a [*11] ##1 b) [*7]`, `(a [*13] ##1 b) [*5]`
+/// and `(a [*5] ##1 b) [*13]`, and `prop_supported2` (`a [*5] ##1 b |=> b`).
+/// `verific -import -sva-continue-on-err top` warns `Stopping to prevent
+/// exponential design size explosion.` and marks the `$assert` of
+/// `prop_exploding` `unsupported_sva` (three `$assert`), and `hierarchy
+/// -smtcheck -top top` ends with `uses unsupported SVA constructs.` (`logger
+/// -expect error`): the design breaks.
+const _: () = {
+    #[inline(never)]
+    fn sva_continue_on_err_explosion(a: bool, b: bool) {
+        let _ = (a, b);
+        ended();
+    }
+
+    breaks!(sva_continue_on_err_explosion => [Verilog]);
 };

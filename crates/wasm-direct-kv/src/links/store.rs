@@ -1,7 +1,14 @@
-use alloc::{collections::BTreeMap, format, string::String};
+use alloc::{collections::BTreeMap, string::String};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
-use wasm_direct_core::{builtins, result::Result};
+use wasm_direct_core::{
+    builtins,
+    error::ErrorKind,
+    fd::AsRawFd,
+    fs::{self, File, FileOptions},
+    path::PathBuf,
+    result::Result,
+};
 
 use super::{
     consts,
@@ -10,13 +17,62 @@ use super::{
 
 // 교시: "key 는 당연하겠지만 짧을수록 좋고, 충돌나지 않음과 ... 휘발성
 // 등이 보장되어야 한다."
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 pub struct Store {
     pub links: BTreeMap<String, Link>,
+    #[serde(skip)]
     pub bytes: usize,
 }
 
 impl Store {
+    // 교시: "기존 유효 링크와 TTL을 보존하고"
+    pub async fn open(now: u64) -> Result<Self> {
+        let path = PathBuf::try_from(consts::LINKS_FILE)?;
+        let mut store: Self = match fs::read(&path).await {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                Self::default()
+            }
+            Err(error) => return Err(error),
+        };
+        store.links.retain(|_, link| link.expires_at > now);
+        store.bytes = store
+            .links
+            .iter()
+            .map(|(key, link)| Self::size(key, link))
+            .sum();
+        Ok(store)
+    }
+
+    pub async fn save(&self) -> Result<()> {
+        let path = PathBuf::try_from(consts::LINKS_PENDING)?;
+        let destination = PathBuf::try_from(consts::LINKS_FILE)?;
+        let bytes = serde_json::to_vec(self)?;
+        let file = File::open(
+            &path,
+            FileOptions::default().create().truncate().write_only(),
+        )
+        .await?;
+        let written = async {
+            let mut offset = 0;
+            while offset < bytes.len() {
+                let count = file
+                    .write_to(offset as i64, &bytes[offset..])
+                    .await? as usize;
+                if count == 0 {
+                    return Err(ErrorKind::WriteZero.into());
+                }
+                offset += count;
+            }
+            builtins::fs::fsync(file.as_raw_fd()).await
+        }
+        .await;
+        let closed = file.close().await;
+        written?;
+        closed?;
+        builtins::fs::rename(&path, &destination).await
+    }
+
     pub fn expire(&mut self, now: u64) {
         let expired: alloc::vec::Vec<_> = self
             .links
@@ -46,14 +102,15 @@ impl Store {
         key.len() + serde_json::to_vec(link).unwrap().len()
     }
 
-    pub async fn key(config: &Config) -> Result<String> {
+    pub async fn key(&self) -> Result<String> {
         let mut bytes = [0_u8; consts::KEY_BYTES];
-        builtins::clock::fill_random(&mut bytes).await?;
-        Ok(format!(
-            "{}{}",
-            char::from(consts::PREFIXES[config.shard]),
-            URL_SAFE_NO_PAD.encode(bytes),
-        ))
+        loop {
+            builtins::clock::fill_random(&mut bytes).await?;
+            let key = URL_SAFE_NO_PAD.encode(bytes);
+            if !self.links.contains_key(&key) {
+                return Ok(key);
+            }
+        }
     }
 
     pub fn link(config: &Config, create: Create, now: u64) -> Link {

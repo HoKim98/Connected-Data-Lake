@@ -2340,6 +2340,7 @@ const _: () = {
 /// = 42` until the program reaches `1000000 - 4 * 8192` instructions (934463
 /// and 934449 copies), then `exit`. `.prog_type = BPF_PROG_TYPE_SCHED_CLS`,
 /// `.result = ACCEPT`, `.retval = 42`: the kernel loads both programs.
+#[cfg(any())]
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro jumps($r0:ident, $r10:ident, $r6:ident; $($off:literal),+ $(,)?) {

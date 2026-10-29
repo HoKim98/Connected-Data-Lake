@@ -1,0 +1,85 @@
+{{- if .Values.transportPolicy.enabled }}
+{{- $policy := .Values.transportPolicy }}
+{{- range $kind, $edge := $policy.backends }}
+{{- if $edge.enabled }}
+{{- if $edge.manageGateway }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $edge.gatewayName }}
+spec:
+  gatewayClassName: {{ $policy.gatewayClassName }}
+  infrastructure:
+    labels:
+      {{- toYaml $policy.gatewayInfrastructureLabels | nindent 6 }}
+  listeners:
+    - name: {{ $edge.listenerName }}
+      hostname: {{ $edge.host | quote }}
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $edge.gatewayName }}
+spec:
+  parentRefs:
+    - name: {{ $edge.gatewayName }}
+      sectionName: {{ $edge.listenerName }}
+  hostnames: [{{ $edge.host | quote }}]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      {{- if eq $kind "kv" }}
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: [Authorization]
+      {{- end }}
+      backendRefs:
+        - name: {{ $edge.serviceName }}
+          port: {{ $edge.servicePort }}
+      timeouts:
+        request: {{ $policy.limits.requestSeconds }}s
+{{- end }}
+{{- if $policy.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $edge.gatewayName }}
+  annotations:
+    cert-manager.io/cluster-issuer: {{ $policy.ingress.clusterIssuer | quote }}
+    nginx.ingress.kubernetes.io/service-upstream: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: {{ $policy.ingress.requestBytes | quote }}
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: {{ $policy.limits.connectSeconds | quote }}
+    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ $policy.limits.streamSeconds | quote }}
+    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ $policy.limits.requestSeconds | quote }}
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+spec:
+  ingressClassName: {{ $policy.ingress.className }}
+  tls:
+    - hosts: [{{ $edge.host | quote }}]
+      secretName: {{ $edge.tlsSecretName }}
+  rules:
+    - host: {{ $edge.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $edge.gatewayName }}-transport
+                port:
+                  number: 80
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

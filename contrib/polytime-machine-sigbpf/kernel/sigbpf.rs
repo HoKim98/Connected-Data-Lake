@@ -132,6 +132,16 @@ unsafe fn program_outcome(
     rules: &[types::Rule],
     circuit: Option<(&[types::Gate], &[u32; 64])>,
 ) -> Result<types::Outcome> {
+    // SAFETY: The caller retains the program through this synchronous call.
+    unsafe { program_operation(program, rules, circuit, &mut |_| true) }
+}
+
+unsafe fn program_operation(
+    program: *const bindings::bpf_prog,
+    rules: &[types::Rule],
+    circuit: Option<(&[types::Gate], &[u32; 64])>,
+    emit: &mut dyn FnMut(signal::Circuit<'_>) -> bool,
+) -> Result<types::Outcome> {
     // SAFETY: The caller retains a live, immutable BPF program throughout.
     let (length, image) = unsafe {
         if (*program).sleepable() != 0 {
@@ -219,7 +229,7 @@ unsafe fn program_outcome(
             rules,
             types::Options::default(),
             &KernelMemory,
-            &mut |_| true,
+            emit,
         ),
     };
     if kernel::current!().signal_pending() {
@@ -271,6 +281,11 @@ unsafe fn init_rules(
         // callback and the upstream map's reference acquisition. The map's
         // retained reference keeps that ID unique throughout this operation.
         if u64::from((*(*program.0).aux).id) != id {
+            return EINVAL.to_errno();
+        }
+        // A generated circuit carries the source program's retained ID into
+        // registration. Close the interval between export and map insertion.
+        if (*source).reserved != 0 && u64::from((*source).reserved) != id {
             return EINVAL.to_errno();
         }
         let rules = core::slice::from_raw_parts(
@@ -328,11 +343,9 @@ unsafe extern "C" fn init_member(
                 1
             }
             20 => {
-                if (*source.cast::<sigbpf_ops>()).reserved == 0 {
-                    1
-                } else {
-                    EINVAL.to_errno()
-                }
+                (*destination.cast::<sigbpf_ops>()).reserved =
+                    (*source.cast::<sigbpf_ops>()).reserved;
+                1
             }
             24 => {
                 let fd = source.cast::<u8>().add(24).cast::<u64>().read();
@@ -632,6 +645,9 @@ static FILES: Slot<bindings::file_operations> =
 static DEVICE: Slot<bindings::miscdevice> = Slot::new(unsafe { mem::zeroed() });
 
 fn ioctl(command: u32, argument: usize) -> Result<isize> {
+    if command == circuit::GENERATE_IOCTL {
+        return circuit::generate(argument);
+    }
     if command == types::CIRCUIT_IOCTL {
         return circuit::admit(argument);
     }
