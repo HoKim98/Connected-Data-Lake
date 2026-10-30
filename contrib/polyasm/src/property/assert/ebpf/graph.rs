@@ -423,7 +423,9 @@ const _: () = {
             return 1;
         }
         bpf_spin_lock((&raw mut GLOCK).cast());
-        if bpf_res_spin_lock((&raw mut RES_GLOCK).cast()) != 0 {
+        if low32(bpf_res_spin_lock((&raw mut RES_GLOCK).cast())).cast_signed()
+            != 0
+        {
             bpf_spin_unlock((&raw mut GLOCK).cast());
             bpf_obj_drop(n);
             return 1;

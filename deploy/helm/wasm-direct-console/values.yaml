@@ -1,144 +1,31 @@
 # Supply deployment addresses and release URLs with a private --values file.
 replicaCount: 1
-transportPolicy:
+# 교시: "Cilium Gateway 대신 Ingress 를 다시 임시로 사용한다. 직접 만든 Cilium Gateway 는 다시 제거한다."
+ingress:
   enabled: true
-  gatewayClassName: cilium
-  gatewayInfrastructureLabels:
-    ark.ulagbulag.io/is-external: "true"
-    ark.ulagbulag.io/is-private: "true"
-  consoleOrigin: https://console.mobilex.kr
-  ingress:
-    enabled: true
-    className: mobilex.kr
-    clusterIssuer: mobilex.kr
-    # Envoy applies the body limit after the Authorization and route decisions.
-    requestBytes: 0
-  limits:
-    connectSeconds: 3
-    headerSeconds: 5
-    requestSeconds: 15
-    responseSeconds: 15
-    idleSeconds: 15
-    streamSeconds: 60
-    requestBytes: 65536
-    # Envoy flow-control watermarks bound buffered data per connection.
-    # The installed proxy provides request buffering and streaming responses.
-    bufferBytes: 65536
-    # The total header budget also bounds the opaque Bearer token.
-    headerKiB: 16
-    headerCount: 64
-  cors:
-    methods: GET,POST,PUT,PATCH,DELETE,HEAD,OPTIONS
-    headers: Authorization,Content-Type
-    maxAgeSeconds: 600
-  kvRedirectPath: '^/[A-Za-z0-9_-]+$'
-  # Keep discovery, desktop capabilities and VPN negotiation available.
-  relayDeniedPaths:
-    - '^/remote/[^/]+/v1/desktop/(stream|sessions|start|stop)(/.*)?$'
-    - '^/remote/[^/]+/v1/files(/.*)?$'
-    - '^/remote/[^/]+/v1/(mount|umount|nvme|fs|audio|kvm|remote|requests)(/.*)?$'
+  className: mobilex.kr
+  consoleHost: console.mobilex.kr
+  consoleTlsSecret: wasm-direct-console-wasm-direct-console-tls
+  releaseHost: get.mobilex.kr
+  releaseTlsSecret: wasm-direct-get-tls
+  certificateIssuer: mobilex.kr
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 32m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+  # 교시: "게이트웨이 구성에서도 Envoy 는 안 쓴다고 했을텐데?"
   backends:
-    kv:
-      enabled: true
-      manageGateway: true
-      gatewayName: wasm-direct-kv
-      listenerName: links
-      host: go.mobilex.kr
-      serviceName: wasm-direct-kv
-      servicePort: 80
-      upstreams: []
-      routes: []
-      targetPort: 9000
-      tlsSecretName: wasm-direct-go-tls
-      podSelector:
-        app.kubernetes.io/name: wasm-direct-kv
-    relay:
-      enabled: true
-      manageGateway: true
-      gatewayName: wasm-direct-relay
-      listenerName: relay
-      host: relay.mobilex.kr
-      serviceName: wasm-direct-relay
-      servicePort: 80
-      upstreams: []
-      routes: []
-      targetPort: 9000
-      tlsSecretName: wasm-direct-relay-tls
-      podSelector:
-        app.kubernetes.io/name: wasm-direct-relay
-# 교시: "익명링크 서비스는 독립적인 Deployment 로 동작해야 하고"
-# 교시: "helm chart 배포 시 기본 배포 (비활성화 가능) 한다. TTL 값 등도 helm values 로 수정할 수 있게 한다."
-anonymousLinks:
-  enabled: true
-  name: wasm-direct-kv
-  host: go.mobilex.kr
-  consoleOrigin: https://console.mobilex.kr
-  # 교시: "환경변수가 불가능하면 다른 방법도 좋다."
-  # Mounted guest configuration supplies the deployment hard limit.
-  maximumTtlSeconds: 86400
-  capacity: 16384
-  memoryBytes: 4194304
-  requestMilliseconds: 6000
-  image: harbor.mobilex.kr/library/wasm-direct-console-gateway:20261021-runtime-public-volume
-  guestImage: harbor.mobilex.kr/library/wasm-direct-kv-guest:single-guest-1
-  imagePullPolicy: IfNotPresent
-  workers: 4
-  persistence:
-    enabled: true
-    existingClaim: ""
-    storageClassName: ceph-filesystem
-    size: 1Gi
-  gatewayClassName: cilium
-  gatewayInfrastructureLabels: {}
-  ingress:
-    enabled: true
-    className: mobilex.kr
-    clusterIssuer: mobilex.kr
-    tlsSecretName: wasm-direct-go-tls
-  resources:
-    requests:
-      cpu: 100m
-      memory: 128Mi
-    limits:
-      cpu: "2"
-      memory: 1Gi
-# 교시: "물론 콘솔과 릴레이는 서로 다른 Deployment 로, Ingress 에서 만난다."
-relay:
-  enabled: false
-  # 교시: "일반 token/key PolyASM 릴레이", "기존 Windows 제어 보존"
-  # The generic guest has one workload and one SCRATCH module image.
-  guest:
-    enabled: false
-    name: wasm-direct-relay
-    runtimeImage: ""
-    image: harbor.mobilex.kr/library/wasm-direct-relay-guest:single-guest-1
-    imagePullPolicy: IfNotPresent
-    workers: 8
-    owner: 127.0.0.1:17944
-    maxTokenBytes: 4096
-    maxKeyBytes: 1024
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: "2"
-        memory: 512Mi
-  activeDeploymentName: ""
-  existingSecret: ""
-  image:
-    repository: ""
-    tag: ""
-    pullPolicy: IfNotPresent
+  # 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계. REST API 및 WS 중계. Authorization Bearer token 헤더 필요."
+  relayServiceName: wasm-direct-relay
+  relayServicePort: 80
 image:
-  repository: ""
-  tag: ""
-  pullPolicy: IfNotPresent
+  repository: harbor.mobilex.kr/library/wasm-direct-gateway
+  tag: latest
+  pullPolicy: Always
 bytecode:
   image:
-    repository: ""
-    tag: ""
-    pullPolicy: IfNotPresent
+    repository: harbor.mobilex.kr/library/wasm-direct-console-bytecode
+    tag: latest
+    pullPolicy: Always
 # 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로 마운트해 서빙해야 한다."
 public:
   # 교시: "코드에선 이들 파일에 대한 하드코딩을 금지한다."
@@ -152,27 +39,22 @@ public:
   # 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
   winget: downloads/winget.json
   image:
-    repository: ""
-    tag: ""
-    pullPolicy: IfNotPresent
+    repository: harbor.mobilex.kr/library/wasm-direct-console-public
+    tag: latest
+    pullPolicy: Always
 # 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다."
 releases:
   manifest: ""
-  host: ""
-  tlsSecretName: ""
-  bytecode:
-    image:
-      repository: ""
-      tag: ""
-      pullPolicy: IfNotPresent
+  host: get.mobilex.kr
+  tlsSecretName: wasm-direct-get-tls
   # 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이 파일들은 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
   # The scratch image contains the wasm-direct-fs store releases/.
   # The store row downloads/manifest.json contains the current Driver array.
   # Package rows under downloads/ keep the immutable URLs in that array.
   image:
-    repository: ""
-    tag: ""
-    pullPolicy: IfNotPresent
+    repository: harbor.mobilex.kr/library/wasm-direct-controller-downloads
+    tag: latest
+    pullPolicy: Always
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
@@ -188,6 +70,8 @@ service:
   targetPort: 9000
 console:
   origin: ""
+  # 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는 서비스를 그대로 사용할 계획이다."
+  anonymousLinkOrigin: https://go.mobilex.kr
   controllerUrl: http://127.0.0.1:17832
   # 교시: "상태 저장소, 설치 경로, 빌드 출력과 브라우저 프로필을 분리한다."
   controllerInstallation: null
@@ -220,37 +104,6 @@ keycloak:
     authUrl: ""
     loginUrl: ""
     logoutUrl: ""
-ingress:
-  enabled: true
-  className: ""
-  host: ""
-  annotations: {}
-  streams:
-    enabled: true
-    annotations:
-      nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-      nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-      nginx.ingress.kubernetes.io/proxy-buffering: "off"
-  tls:
-    enabled: true
-    secretName: ""
-    clusterIssuer: ""
-streamProxy:
-  # Normalize WebSocket hop headers at the deployment boundary. The existing
-  # gateway continues to execute and authenticate every Guest stream route.
-  enabled: true
-  image: docker.io/library/nginx@sha256:970364228b1e4f932abc22d321932816782cca8a20b85a77552a7cfe9acfb3b5
-  port: 9001
-  # Compress inventory responses at the proxy; the Guest still authenticates
-  # and serves them. Authentication and WebSocket routes retain their path.
-  compressResources: false
-  resources:
-    requests:
-      cpu: 50m
-      memory: 16Mi
-    limits:
-      cpu: "2"
-      memory: 128Mi
 persistence:
   enabled: true
   existingClaim: ""
@@ -292,6 +145,34 @@ securityContext:
   readOnlyRootFilesystem: true
   capabilities:
     drop: [ALL]
-nodeSelector: {}
+nodeSelector:
+  kubernetes.io/arch: amd64
+  kubernetes.io/os: linux
 tolerations: []
-affinity: {}
+# 교시: "다른 서버용 디플로이먼트에 있는 어피니티 설정 안 보냐?"
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 1
+        preference:
+          matchExpressions:
+            - key: node-role.kubernetes.io/kiss-ephemeral-control-plane
+              operator: DoesNotExist
+      - weight: 2
+        preference:
+          matchExpressions:
+            - key: node-role.kubernetes.io/kiss
+              operator: In
+              values: [Compute]
+      - weight: 4
+        preference:
+          matchExpressions:
+            - key: node-role.kubernetes.io/kiss
+              operator: In
+              values: [Gateway]
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: node-role.kubernetes.io/kiss
+              operator: In
+              values: [Compute, ControlPlane, Gateway]

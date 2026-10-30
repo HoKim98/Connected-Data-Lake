@@ -258,7 +258,12 @@ impl State {
         #[cfg(feature = "accounts")]
         if local && token.is_empty() && self.accounts.is_some() {
             if let Some(user) =
-                self.ledger.read(|ledger| Ok(ledger.active.clone())).await?
+                crate::task::observe(
+                    self.settings.diagnostics.as_ref(),
+                    "account ledger owner",
+                    self.ledger.read(|ledger| Ok(ledger.active.clone())),
+                )
+                .await?
             {
                 return Ok(user);
             }
@@ -369,7 +374,7 @@ impl State {
         // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
         #[cfg(feature = "relay")]
         if method == "GET"
-            && path == wasm_direct_console_relay::consts::IDENTITY_PATH
+            && path == crate::relay::tunnel::consts::IDENTITY_PATH
         {
             let subject = user.sub.clone();
             let registered = self

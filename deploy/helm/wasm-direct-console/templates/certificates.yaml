@@ -1,0 +1,25 @@
+{{/* 교시: "Cilium Gateway 대신 Ingress 를 다시 임시로 사용한다. 직접 만든 Cilium Gateway 는 다시 제거한다." */}}
+{{- if .Values.ingress.enabled }}
+{{- $root := . }}
+{{- $ingress := .Values.ingress }}
+{{- $certificates := dict $ingress.consoleTlsSecret $ingress.consoleHost $ingress.releaseTlsSecret $ingress.releaseHost }}
+{{- range $edge := .Values.ingress.backends }}
+{{- if $edge.enabled }}
+{{- $_ := set $certificates $edge.tlsSecretName $edge.host }}
+{{- end }}
+{{- end }}
+{{- range $secret, $host := $certificates }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $secret }}
+spec:
+  secretName: {{ $secret }}
+  dnsNames: [{{ $host | quote }}]
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: {{ $ingress.certificateIssuer }}
+{{- end }}
+{{- end }}

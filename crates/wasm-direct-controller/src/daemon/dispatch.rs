@@ -1,8 +1,10 @@
 //! Application routing belongs to the selected implementation generation.
 
+mod workspace;
+
 use super::{State, consts::dispatch as consts};
 use crate::engine::{Answer, Host};
-use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
+use alloc::{boxed::Box, format, rc::Rc, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_console::User;
@@ -74,14 +76,25 @@ impl Host for Local<'_> {
                 Call::Info => {
                     #[cfg(feature = "desktop")]
                     let drag = match &state.exports {
-                        Some(exports) => exports.available().await?,
+                        Some(exports) => crate::task::observe(
+                            state.settings.diagnostics.as_ref(),
+                            "desktop export owner",
+                            exports.available(),
+                        )
+                        .await?,
                         None => false,
                     };
                     #[cfg(not(feature = "desktop"))]
                     let drag = false;
                     let release = match &state.updates {
                         Some(updates) => {
-                            serde_json::to_value(updates.read().await?)?
+                            let release = crate::task::observe(
+                                state.settings.diagnostics.as_ref(),
+                                "release owner",
+                                updates.read(),
+                            )
+                            .await?;
+                            serde_json::to_value(release)?
                         }
                         None => Value::Null,
                     };
@@ -238,7 +251,12 @@ pub(super) async fn execute(
     let mut host = Local(state);
     let response = match &state.updates {
         Some(updates) => {
-            let generation = updates.acquire().await?;
+            let generation = crate::task::observe(
+                state.settings.diagnostics.as_ref(),
+                "implementation owner",
+                updates.acquire(),
+            )
+            .await?;
             generation.dispatch(&mut host, request).await?
         }
         None => wasm_direct_controller_dispatch(&mut host, request).await?,
@@ -292,6 +310,57 @@ async fn route(
     request: Request,
     user: User,
 ) -> Result<Value> {
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    // The resident I/O queue serializes workspace records and selects the
+    // current implementation for each operation. Its native callback keeps
+    // the stored filesystem root and all active connections resident.
+    #[cfg(feature = "filesystem")]
+    if crate::workspace::contains(&request.path) {
+        let mut info = call(host, Call::Info).await?;
+        let subsystems: crate::Subsystems =
+            serde_json::from_value(info["subsystems"].take())?;
+        // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+        if subsystems.filesystem() {
+            return call(
+                host,
+                Call::Execute {
+                    user,
+                    path: consts::FILES.into(),
+                    method: consts::POST.into(),
+                    token: request.token,
+                    body: serde_json::to_vec(&json!({
+                        "operation":crate::workspace::OPERATION,
+                        "path":request.path,"method":request.method,
+                        "body":request.body,
+                    }))?,
+                },
+            )
+            .await;
+        }
+    }
+    // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
+    // stateless frontend 일 뿐이다."
+    if request.method == consts::GET && request.path == consts::WORKSPACE {
+        return workspace::read(host, request, user).await;
+    }
+    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
+    // 제어가 즉각 가능하게 한다."
+    if request.method == consts::GET
+        && request.path
+            == format!(
+                "{}{}/{}",
+                consts::CATALOG,
+                request.controller,
+                consts::STATUS
+            )
+    {
+        let controller = request.controller.clone();
+        let workspace = workspace::read(host, request, user).await?;
+        let local = &workspace["document"]["controllers"][&controller];
+        return Ok(json!({"lastSeen":local["lastSeen"],
+            "stopped":local["stopped"],"revoked":local["revoked"]}));
+    }
     #[cfg(feature = "accounts")]
     if request.path == crate::accounts::PATH
         || request.path.starts_with(crate::accounts::PREFIX)
@@ -310,7 +379,7 @@ async fn route(
     }
     #[cfg(feature = "relay")]
     if request.method == consts::GET
-        && request.path == wasm_direct_console_relay::consts::IDENTITY_PATH
+        && request.path == crate::relay::tunnel::consts::IDENTITY_PATH
     {
         return call(host, Call::Identity(user)).await;
     }
@@ -332,7 +401,20 @@ async fn route(
                 .await?
                 .as_bool()
                 .ok_or(ErrorKind::InvalidData)?;
-            if !request.accounts || !request.token.is_empty() {
+            // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+            // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+            let registered =
+                call(host, Call::Login(user.clone())).await?["registered"]
+                    .as_bool()
+                    .unwrap_or(false);
+            // 교시: "이 정보는 로컬 컨트롤러에 있다."
+            // An admitted reverse request already belongs to this account's
+            // registration. The local owner retains its relay credential.
+            if (request.local || !registered)
+                && (!request.accounts
+                    || !request.token.is_empty()
+                    || registered)
+            {
                 call(
                     host,
                     Call::Bind {

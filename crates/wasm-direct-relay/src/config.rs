@@ -11,8 +11,15 @@ use crate::consts;
 #[derive(Clone, Parser)]
 #[command(disable_help_flag = true, disable_version_flag = true)]
 pub struct Config {
+    // 교시: "shard raft 는 라이브러리라고"
+    #[command(flatten)]
+    pub shard: wasm_direct_shard::Config,
+    #[command(flatten)]
+    pub raft: wasm_direct_raft::Config,
     #[arg(long, default_value = consts::OWNER)]
     pub owner: SocketAddr,
+    #[arg(long, default_value_t = consts::SESSION_PORT)]
+    pub session_port: u16,
     #[arg(long, default_value_t = consts::TOKEN_BYTES)]
     pub max_token_bytes: usize,
     #[arg(long, default_value_t = consts::KEY_BYTES)]
@@ -23,7 +30,10 @@ impl Config {
     pub async fn read() -> Result<Self> {
         let bytes = fs::read(&PathBuf::try_from(consts::CONFIG)?).await?;
         let text = core::str::from_utf8(&bytes)?;
-        let config = Self::try_parse_from(arguments(text))
+        // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
+        // 구조다." The library reads this guest's Pod identity through eDMA.
+        let member = wasm_direct_shard::local_member().await?;
+        let config = Self::try_parse_from(arguments(text, &member))
             .map_err(|_| ErrorKind::InvalidInput)?;
         if config.max_token_bytes == 0
             || config.max_key_bytes == 0
@@ -36,7 +46,7 @@ impl Config {
 }
 
 #[inline(never)]
-fn arguments(text: &str) -> Vec<&str> {
+fn arguments<'a>(text: &'a str, member: &'a str) -> Vec<&'a str> {
     let mut args = Vec::new();
     args.push(consts::PROGRAM);
     for line in text.lines() {
@@ -44,5 +54,11 @@ fn arguments(text: &str) -> Vec<&str> {
             args.push(line);
         }
     }
+    args.extend_from_slice(&[
+        consts::SHARD_MEMBER,
+        member,
+        consts::RAFT_MEMBER,
+        member,
+    ]);
     args
 }

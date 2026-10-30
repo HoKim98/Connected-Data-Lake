@@ -1,0 +1,1025 @@
+use alloc::{collections::BTreeMap, vec, vec::Vec};
+use core::net::SocketAddr;
+use serde::{Deserialize, Serialize};
+use wasm_direct_core::{error::ErrorKind, result::Result};
+
+use crate::{
+    Config, Configuration, Entry, Envelope, HardState, Index, Journal, Message,
+    NodeId, Operation, Partition, Position, Replica, Request, Term, consts,
+};
+
+pub(crate) type RequestId = [u8; consts::RANDOM_BYTES];
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) enum Failure {
+    InvalidInput,
+    InvalidData,
+    NotFound,
+    AlreadyExists,
+    OutOfMemory,
+    TimedOut,
+    Interrupted,
+    BrokenPipe,
+}
+
+impl Failure {
+    pub(crate) fn capture(error: &wasm_direct_core::error::Error) -> Self {
+        match error.kind() {
+            ErrorKind::InvalidInput => Self::InvalidInput,
+            ErrorKind::InvalidData => Self::InvalidData,
+            ErrorKind::NotFound => Self::NotFound,
+            ErrorKind::AlreadyExists => Self::AlreadyExists,
+            ErrorKind::OutOfMemory => Self::OutOfMemory,
+            ErrorKind::TimedOut => Self::TimedOut,
+            ErrorKind::Interrupted => Self::Interrupted,
+            _ => Self::BrokenPipe,
+        }
+    }
+
+    pub(crate) fn error(self) -> wasm_direct_core::error::Error {
+        match self {
+            Self::InvalidInput => ErrorKind::InvalidInput,
+            Self::InvalidData => ErrorKind::InvalidData,
+            Self::NotFound => ErrorKind::NotFound,
+            Self::AlreadyExists => ErrorKind::AlreadyExists,
+            Self::OutOfMemory => ErrorKind::OutOfMemory,
+            Self::TimedOut => ErrorKind::TimedOut,
+            Self::Interrupted => ErrorKind::Interrupted,
+            Self::BrokenPipe => ErrorKind::BrokenPipe,
+        }
+        .into()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) enum Outcome {
+    Value(Vec<u8>),
+    Failure(Failure),
+}
+
+impl Outcome {
+    pub(crate) fn capture(result: Result<Vec<u8>>) -> Self {
+        match result {
+            Ok(value) => Self::Value(value),
+            Err(error) => Self::Failure(Failure::capture(&error)),
+        }
+    }
+
+    pub(crate) fn result(self) -> Result<Vec<u8>> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Failure(error) => Err(error.error()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Completion {
+    pub(crate) id: RequestId,
+    pub(crate) outcome: Outcome,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Snapshot {
+    pub(crate) application: Vec<u8>,
+    pub(crate) completed: Vec<Completion>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) enum Command {
+    Barrier,
+    Request {
+        id: RequestId,
+        request: Request,
+    },
+    Configure {
+        configuration: Configuration,
+        replicas: Vec<Replica>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Bootstrap {
+    pub(crate) partition: u64,
+    pub(crate) namespace: Vec<u8>,
+    pub(crate) key: Vec<u8>,
+    pub(crate) configuration: Configuration,
+    pub(crate) replicas: Vec<Replica>,
+}
+
+// 교시: "샤딩과 RAFT의 경우, 각각 wasm-direct-shard, wasm-direct-raft
+// crate 로 library 를 만들어 의존성으로 사용한다."
+// Each partition owns its application snapshot. Restoring one replica never
+// replaces the application values belonging to another partition.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Record {
+    pub(crate) bootstrap: Bootstrap,
+    pub(crate) hard: HardState,
+    pub(crate) journal: Journal,
+    pub(crate) snapshot: Snapshot,
+}
+
+impl Record {
+    pub(crate) fn new(
+        partition: Partition,
+        operation: &Operation,
+        application: Vec<u8>,
+    ) -> Result<Self> {
+        let configuration = membership(&partition.replicas, Vec::new())?;
+        Self::from_bootstrap(
+            Bootstrap {
+                partition: partition.id,
+                namespace: operation.namespace.clone(),
+                key: operation.key.clone(),
+                configuration,
+                replicas: partition.replicas,
+            },
+            application,
+        )
+    }
+
+    pub(crate) fn from_bootstrap(
+        bootstrap: Bootstrap,
+        application: Vec<u8>,
+    ) -> Result<Self> {
+        check_bootstrap(&bootstrap)?;
+        Ok(Self {
+            bootstrap,
+            hard: HardState::default(),
+            journal: Journal::default(),
+            snapshot: Snapshot {
+                application,
+                completed: Vec::new(),
+            },
+        })
+    }
+
+    pub(crate) fn operation(&self) -> Operation {
+        Operation {
+            namespace: self.bootstrap.namespace.clone(),
+            key: self.bootstrap.key.clone(),
+            payload: Vec::new(),
+        }
+    }
+
+    pub(crate) fn configuration(&self) -> Result<Configuration> {
+        let mut configuration = self.bootstrap.configuration.clone();
+        for entry in self
+            .journal
+            .entries_from(self.journal.base().index + consts::FIRST_INDEX)
+            .unwrap_or_default()
+        {
+            if let Command::Configure {
+                configuration: next,
+                ..
+            } = serde_json::from_slice::<Command>(&entry.payload)?
+            {
+                configuration = checked_configuration(next)?;
+            }
+        }
+        Ok(configuration)
+    }
+
+    pub(crate) fn outcome(&self, id: &RequestId) -> Option<&Outcome> {
+        self.snapshot
+            .completed
+            .iter()
+            .find(|entry| &entry.id == id)
+            .map(|entry| &entry.outcome)
+    }
+
+    pub(crate) fn endpoint(&self, id: NodeId) -> Option<SocketAddr> {
+        self.bootstrap
+            .replicas
+            .iter()
+            .find(|replica| replica.id == id)
+            .map(|replica| replica.endpoint)
+    }
+
+    pub(crate) fn merge(&mut self, replicas: &[Replica]) -> Result<()> {
+        for replica in replicas {
+            if replica.id == 0 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            if let Some(previous) = self
+                .bootstrap
+                .replicas
+                .iter_mut()
+                .find(|previous| previous.id == replica.id)
+            {
+                if previous.endpoint != replica.endpoint {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+            } else {
+                self.bootstrap.replicas.push(replica.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        check_bootstrap(&self.bootstrap)?;
+        let journal = Journal::restore(
+            self.journal.base(),
+            self.journal
+                .entries_from(self.journal.base().index + consts::FIRST_INDEX)
+                .unwrap_or_default()
+                .to_vec(),
+            self.hard.commit,
+        )
+        .map_err(|_| ErrorKind::InvalidData)?;
+        if journal.committed() != self.journal.committed()
+            || self.hard.term < journal.last().term
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.configuration()?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Role {
+    Follower,
+    Candidate,
+    Leader,
+}
+
+struct Transfer {
+    last: Position,
+    configuration: Configuration,
+    bytes: Vec<u8>,
+    offset: usize,
+}
+
+struct Progress {
+    next: Index,
+    matched: Index,
+    snapshot: Option<Transfer>,
+}
+
+struct Receiving {
+    from: NodeId,
+    term: Term,
+    transfer: Transfer,
+}
+
+pub(crate) struct Node {
+    pub(crate) id: NodeId,
+    pub(crate) record: Record,
+    pub(crate) role: Role,
+    pub(crate) leader: Option<NodeId>,
+    pub(crate) dirty: bool,
+    pub(crate) desired: Vec<Replica>,
+    votes: Vec<NodeId>,
+    progress: BTreeMap<NodeId, Progress>,
+    elapsed: u64,
+    election: u64,
+    heartbeat: u64,
+    send_ready: bool,
+    receiving: Option<Receiving>,
+}
+
+impl Node {
+    pub(crate) fn new(
+        id: NodeId,
+        record: Record,
+        election: u64,
+    ) -> Result<Self> {
+        record.check()?;
+        let configuration = record.configuration()?;
+        let desired = record
+            .bootstrap
+            .replicas
+            .iter()
+            .filter(|replica| configuration.incoming().contains(&replica.id))
+            .cloned()
+            .collect();
+        Ok(Self {
+            id,
+            record,
+            role: Role::Follower,
+            leader: None,
+            dirty: false,
+            desired,
+            votes: Vec::new(),
+            progress: BTreeMap::new(),
+            elapsed: 0,
+            election,
+            heartbeat: 0,
+            send_ready: false,
+            receiving: None,
+        })
+    }
+
+    pub(crate) fn tick(&mut self, config: &Config, random: u64) -> Result<()> {
+        self.elapsed = self.elapsed.saturating_add(1);
+        self.heartbeat = self.heartbeat.saturating_add(1);
+        if self.role == Role::Leader || self.role == Role::Candidate {
+            if self.heartbeat >= config.heartbeat_ticks {
+                self.heartbeat = 0;
+                self.send_ready = true;
+            }
+        }
+        if self.role != Role::Leader
+            && self.elapsed >= self.election
+            && self.record.configuration()?.contains(self.id)
+        {
+            self.election = config.election_ticks
+                + random % config.election_jitter_ticks.max(1);
+            self.campaign()?;
+        }
+        Ok(())
+    }
+
+    fn campaign(&mut self) -> Result<()> {
+        self.record.hard.term = self
+            .record
+            .hard
+            .term
+            .checked_add(1)
+            .ok_or(ErrorKind::InvalidData)?;
+        self.record.hard.voted_for = Some(self.id);
+        self.role = Role::Candidate;
+        self.leader = None;
+        self.votes = vec![self.id];
+        self.elapsed = 0;
+        self.receiving = None;
+        self.dirty = true;
+        self.send_ready = true;
+        self.elect()
+    }
+
+    fn elect(&mut self) -> Result<()> {
+        if self.role == Role::Candidate
+            && self.record.configuration()?.has_quorum(&self.votes)
+        {
+            self.role = Role::Leader;
+            self.leader = Some(self.id);
+            self.progress.clear();
+            self.append(Command::Barrier)?;
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, term: Term, leader: Option<NodeId>) {
+        if term > self.record.hard.term {
+            self.record.hard.term = term;
+            self.record.hard.voted_for = None;
+            self.dirty = true;
+        }
+        self.role = Role::Follower;
+        self.leader = leader;
+        self.votes.clear();
+        self.progress.clear();
+        self.receiving = None;
+        self.elapsed = 0;
+    }
+
+    fn append(&mut self, command: Command) -> Result<Index> {
+        let previous = self.record.journal.last();
+        let index = previous
+            .index
+            .checked_add(1)
+            .ok_or(ErrorKind::InvalidData)?;
+        self.record
+            .journal
+            .append(
+                previous,
+                vec![Entry {
+                    position: Position {
+                        index,
+                        term: self.record.hard.term,
+                    },
+                    payload: serde_json::to_vec(&command)?,
+                }],
+                self.record.hard.commit,
+            )
+            .map_err(|_| ErrorKind::InvalidData)?;
+        self.dirty = true;
+        self.send_ready = true;
+        self.commit()?;
+        Ok(index)
+    }
+
+    pub(crate) fn propose(
+        &mut self,
+        id: RequestId,
+        request: Request,
+    ) -> Result<Index> {
+        if self.role != Role::Leader {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        for entry in self
+            .record
+            .journal
+            .entries_from(
+                self.record.journal.base().index + consts::FIRST_INDEX,
+            )
+            .unwrap_or_default()
+        {
+            if let Command::Request { id: previous, .. } =
+                serde_json::from_slice::<Command>(&entry.payload)?
+                && previous == id
+            {
+                return Ok(entry.position.index);
+            }
+        }
+        self.append(Command::Request { id, request })
+    }
+
+    // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+    // A joint entry uses both quorums immediately. The final entry is appended
+    // only after that joint entry commits, and also commits with both quorums.
+    pub(crate) fn reconfigure(&mut self) -> Result<()> {
+        if self.role != Role::Leader {
+            return Ok(());
+        }
+        let configuration = self.record.configuration()?;
+        let pending = self
+            .record
+            .journal
+            .entries_from(
+                self.record.journal.base().index + consts::FIRST_INDEX,
+            )
+            .unwrap_or_default()
+            .iter()
+            .any(|entry| {
+                matches!(
+                    serde_json::from_slice::<Command>(&entry.payload),
+                    Ok(Command::Configure { .. })
+                )
+            });
+        if pending {
+            return Ok(());
+        }
+        if !configuration.outgoing().is_empty() {
+            let incoming = configuration.incoming().to_vec();
+            let configuration = Configuration::new(incoming, Vec::new())
+                .map_err(|_| ErrorKind::InvalidData)?;
+            self.append(Command::Configure {
+                configuration,
+                replicas: self.record.bootstrap.replicas.clone(),
+            })?;
+        } else {
+            let next = membership(&self.desired, Vec::new())?;
+            if next.incoming() != configuration.incoming() {
+                let configuration = Configuration::new(
+                    next.incoming().to_vec(),
+                    configuration.incoming().to_vec(),
+                )
+                .map_err(|_| ErrorKind::InvalidData)?;
+                let replicas = self.desired.clone();
+                self.record.merge(&replicas)?;
+                self.append(Command::Configure {
+                    configuration,
+                    replicas,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn quorum(&self) -> Result<Configuration> {
+        // Retain the joint quorum while the final configuration awaits commit.
+        // This conservative transition also covers the final entry itself.
+        let mut configuration = self.record.bootstrap.configuration.clone();
+        for entry in self
+            .record
+            .journal
+            .entries_from(
+                self.record.journal.base().index + consts::FIRST_INDEX,
+            )
+            .unwrap_or_default()
+        {
+            if let Command::Configure {
+                configuration: next,
+                ..
+            } = serde_json::from_slice::<Command>(&entry.payload)?
+            {
+                if next.outgoing().is_empty()
+                    && !configuration.outgoing().is_empty()
+                    && entry.position.index > self.record.hard.commit
+                {
+                    break;
+                }
+                configuration = checked_configuration(next)?;
+            }
+        }
+        Ok(configuration)
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        if self.role == Role::Leader {
+            let mut matches = vec![(self.id, self.record.journal.last().index)];
+            matches.extend(
+                self.progress
+                    .iter()
+                    .map(|(id, progress)| (*id, progress.matched)),
+            );
+            let index = self.quorum()?.replicated_index(&matches);
+            if self.record.journal.commit(index, self.record.hard.term) {
+                self.record.hard.commit = index;
+                self.dirty = true;
+                self.send_ready = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn acknowledge_applied(&mut self) -> Result<()> {
+        let configuration = &self.record.bootstrap.configuration;
+        if self.role == Role::Leader
+            && !configuration.contains(self.id)
+            && self.record.journal.base().index == self.record.hard.commit
+        {
+            self.follow(self.record.hard.term, None);
+        }
+        self.reconfigure()
+    }
+
+    pub(crate) fn handle(
+        &mut self,
+        from: NodeId,
+        message: Message,
+        snapshot_bytes: usize,
+    ) -> Result<Option<Message>> {
+        let term = message_term(&message);
+        let configuration = self.record.configuration()?;
+        let leader_configuration = self.quorum()?;
+        if term > self.record.hard.term && leader_configuration.contains(from) {
+            self.follow(term, None);
+        }
+        match message {
+            Message::RequestVote { term, last } => {
+                let granted = term == self.record.hard.term
+                    && configuration.contains(from)
+                    && configuration.contains(self.id)
+                    && self.record.hard.voted_for.is_none_or(|id| id == from)
+                    && last.at_least(self.record.journal.last());
+                if granted {
+                    self.record.hard.voted_for = Some(from);
+                    self.elapsed = 0;
+                    self.dirty = true;
+                }
+                Ok(Some(Message::Vote {
+                    term: self.record.hard.term,
+                    granted,
+                }))
+            }
+            Message::Vote { term, granted } => {
+                if term == self.record.hard.term
+                    && granted
+                    && self.role == Role::Candidate
+                    && configuration.contains(from)
+                    && !self.votes.contains(&from)
+                {
+                    self.votes.push(from);
+                    self.elect()?;
+                }
+                Ok(None)
+            }
+            Message::Append {
+                term,
+                previous,
+                entries,
+                commit,
+            } => {
+                let mut accepted = None;
+                if term == self.record.hard.term
+                    && leader_configuration.contains(from)
+                {
+                    if self.role != Role::Follower || self.leader != Some(from)
+                    {
+                        self.follow(term, Some(from));
+                    }
+                    self.leader = Some(from);
+                    self.elapsed = 0;
+                    let mut replicas = Vec::new();
+                    for entry in &entries {
+                        if entry.position.term > term {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        if let Command::Configure {
+                            configuration,
+                            replicas: next,
+                        } =
+                            serde_json::from_slice::<Command>(&entry.payload)?
+                        {
+                            checked_configuration(configuration)?;
+                            replicas.extend(next);
+                        }
+                    }
+                    if let Ok(index) =
+                        self.record.journal.append(previous, entries, commit)
+                    {
+                        self.record.merge(&replicas)?;
+                        self.record.hard.commit =
+                            self.record.journal.committed();
+                        self.dirty = true;
+                        accepted = Some(index);
+                    }
+                }
+                Ok(Some(Message::Appended {
+                    term: self.record.hard.term,
+                    accepted,
+                    next: self
+                        .record
+                        .journal
+                        .last()
+                        .index
+                        .saturating_add(consts::FIRST_INDEX),
+                }))
+            }
+            Message::Appended {
+                term,
+                accepted,
+                next,
+            } => {
+                if term == self.record.hard.term
+                    && self.role == Role::Leader
+                    && let Some(progress) = self.progress.get_mut(&from)
+                {
+                    if let Some(index) = accepted {
+                        if index > self.record.journal.last().index {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        progress.matched = progress.matched.max(index);
+                        progress.next = progress
+                            .matched
+                            .saturating_add(consts::FIRST_INDEX);
+                    } else {
+                        progress.next = progress
+                            .next
+                            .saturating_sub(1)
+                            .min(next)
+                            .max(consts::FIRST_INDEX);
+                    }
+                    self.send_ready |=
+                        progress.next <= self.record.journal.last().index;
+                    self.commit()?;
+                }
+                Ok(None)
+            }
+            Message::Snapshot {
+                term,
+                last,
+                configuration,
+                data,
+            } => {
+                self.install(
+                    from,
+                    term,
+                    last,
+                    configuration,
+                    data,
+                    snapshot_bytes,
+                )?;
+                Ok(Some(Message::Installed {
+                    term: self.record.hard.term,
+                    last,
+                }))
+            }
+            Message::SnapshotChunk {
+                term,
+                last,
+                configuration,
+                offset,
+                data,
+                done,
+            } => self
+                .chunk(
+                    from,
+                    term,
+                    last,
+                    configuration,
+                    offset,
+                    data,
+                    done,
+                    snapshot_bytes,
+                )
+                .map(Some),
+            Message::Installed { term, last } => {
+                self.installed(from, term, last, None, true)?;
+                Ok(None)
+            }
+            Message::ChunkInstalled {
+                term,
+                last,
+                next,
+                complete,
+            } => {
+                self.installed(from, term, last, Some(next), complete)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn installed(
+        &mut self,
+        from: NodeId,
+        term: Term,
+        last: Position,
+        next: Option<u64>,
+        complete: bool,
+    ) -> Result<()> {
+        if term == self.record.hard.term
+            && self.role == Role::Leader
+            && let Some(progress) = self.progress.get_mut(&from)
+            && let Some(snapshot) = &mut progress.snapshot
+            && snapshot.last == last
+        {
+            if complete {
+                progress.matched = progress.matched.max(last.index);
+                progress.next = progress.matched.saturating_add(1);
+                progress.snapshot = None;
+                self.commit()?;
+            } else if let Some(next) = next {
+                let offset = usize::try_from(next)
+                    .map_err(|_| ErrorKind::InvalidData)?;
+                if offset > snapshot.bytes.len() {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                snapshot.offset = offset;
+            }
+            self.send_ready = true;
+        }
+        Ok(())
+    }
+
+    fn install(
+        &mut self,
+        from: NodeId,
+        term: Term,
+        last: Position,
+        configuration: Configuration,
+        data: Vec<u8>,
+        maximum: usize,
+    ) -> Result<()> {
+        if term != self.record.hard.term
+            || !self.quorum()?.contains(from)
+            || last.term > term
+            || data.len() > maximum
+        {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.follow(term, Some(from));
+        if last.index <= self.record.hard.commit {
+            return Ok(());
+        }
+        let snapshot: Snapshot = serde_json::from_slice(&data)?;
+        let configuration = checked_configuration(configuration)?;
+        let suffix = if self.record.journal.position(last.index) == Some(last) {
+            self.record
+                .journal
+                .entries_from(last.index.saturating_add(1))
+                .unwrap_or_default()
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        self.record.journal = Journal::restore(last, suffix, last.index)
+            .map_err(|_| ErrorKind::InvalidData)?;
+        self.record.hard.commit = last.index;
+        self.record.bootstrap.configuration = configuration;
+        self.record.snapshot = snapshot;
+        self.dirty = true;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn chunk(
+        &mut self,
+        from: NodeId,
+        term: Term,
+        last: Position,
+        configuration: Configuration,
+        offset: u64,
+        data: Vec<u8>,
+        done: bool,
+        maximum: usize,
+    ) -> Result<Message> {
+        let reply = |term, next, complete| Message::ChunkInstalled {
+            term,
+            last,
+            next,
+            complete,
+        };
+        if term != self.record.hard.term || !self.quorum()?.contains(from) {
+            return Ok(reply(self.record.hard.term, 0, false));
+        }
+        if self.role != Role::Follower || self.leader != Some(from) {
+            self.follow(term, Some(from));
+        }
+        self.elapsed = 0;
+        if last.index <= self.record.hard.commit {
+            return Ok(reply(term, 0, true));
+        }
+        if offset == 0 {
+            self.receiving = Some(Receiving {
+                from,
+                term,
+                transfer: Transfer {
+                    last,
+                    configuration: checked_configuration(configuration)?,
+                    bytes: Vec::new(),
+                    offset: 0,
+                },
+            });
+        }
+        let Some(receiving) = &mut self.receiving else {
+            return Ok(reply(term, 0, false));
+        };
+        if receiving.from != from
+            || receiving.term != term
+            || receiving.transfer.last != last
+        {
+            return Ok(reply(term, 0, false));
+        }
+        let transfer = &mut receiving.transfer;
+        if offset != transfer.bytes.len() as u64 {
+            return Ok(reply(term, transfer.bytes.len() as u64, false));
+        }
+        if transfer.bytes.len().saturating_add(data.len()) > maximum {
+            self.receiving = None;
+            return Err(ErrorKind::InvalidData.into());
+        }
+        transfer.bytes.extend(data);
+        let next = transfer.bytes.len() as u64;
+        if done {
+            let received =
+                self.receiving.take().ok_or(ErrorKind::InvalidData)?;
+            self.install(
+                from,
+                term,
+                last,
+                received.transfer.configuration,
+                received.transfer.bytes,
+                maximum,
+            )?;
+        }
+        Ok(reply(term, next, done))
+    }
+
+    pub(crate) fn outbound(
+        &mut self,
+        frame_bytes: usize,
+    ) -> Result<Vec<Envelope>> {
+        if !self.send_ready {
+            return Ok(Vec::new());
+        }
+        self.send_ready = false;
+        let configuration = self.record.configuration()?;
+        let mut peers = configuration.incoming().to_vec();
+        peers.extend(configuration.outgoing());
+        if self.role == Role::Leader {
+            peers.extend(self.quorum()?.outgoing());
+            peers.extend(self.desired.iter().map(|replica| replica.id));
+        }
+        peers.sort_unstable();
+        peers.dedup();
+        let mut messages = Vec::new();
+        for id in peers.into_iter().filter(|id| *id != self.id) {
+            let message = match self.role {
+                Role::Follower => continue,
+                Role::Candidate => Message::RequestVote {
+                    term: self.record.hard.term,
+                    last: self.record.journal.last(),
+                },
+                Role::Leader => {
+                    let progress =
+                        self.progress.entry(id).or_insert_with(|| Progress {
+                            next: self
+                                .record
+                                .journal
+                                .last()
+                                .index
+                                .saturating_add(1),
+                            matched: consts::INITIAL_INDEX,
+                            snapshot: None,
+                        });
+                    if progress.next <= self.record.journal.base().index
+                        || progress.snapshot.is_some()
+                    {
+                        if progress.snapshot.is_none() {
+                            progress.snapshot = Some(Transfer {
+                                last: self.record.journal.base(),
+                                configuration: self
+                                    .record
+                                    .bootstrap
+                                    .configuration
+                                    .clone(),
+                                bytes: serde_json::to_vec(
+                                    &self.record.snapshot,
+                                )?,
+                                offset: 0,
+                            });
+                        }
+                        let snapshot = progress
+                            .snapshot
+                            .as_ref()
+                            .ok_or(ErrorKind::InvalidData)?;
+                        let end = snapshot
+                            .offset
+                            .saturating_add(
+                                frame_bytes / consts::FRAME_PAYLOAD_DIVISOR,
+                            )
+                            .min(snapshot.bytes.len());
+                        Message::SnapshotChunk {
+                            term: self.record.hard.term,
+                            last: snapshot.last,
+                            configuration: snapshot.configuration.clone(),
+                            offset: snapshot.offset as u64,
+                            data: snapshot.bytes[snapshot.offset..end].to_vec(),
+                            done: end == snapshot.bytes.len(),
+                        }
+                    } else {
+                        let previous = self
+                            .record
+                            .journal
+                            .position(progress.next - 1)
+                            .ok_or(ErrorKind::InvalidData)?;
+                        let mut entries = Vec::new();
+                        let mut size = 0;
+                        for entry in self
+                            .record
+                            .journal
+                            .entries_from(progress.next)
+                            .unwrap_or_default()
+                        {
+                            size += entry.payload.len();
+                            if size
+                                > frame_bytes / consts::FRAME_PAYLOAD_DIVISOR
+                            {
+                                break;
+                            }
+                            entries.push(entry.clone());
+                        }
+                        Message::Append {
+                            term: self.record.hard.term,
+                            previous,
+                            entries,
+                            commit: self.record.hard.commit,
+                        }
+                    }
+                }
+            };
+            messages.push(Envelope {
+                from: self.id,
+                to: id,
+                message,
+            });
+        }
+        Ok(messages)
+    }
+}
+
+pub(crate) fn membership(
+    replicas: &[Replica],
+    outgoing: Vec<NodeId>,
+) -> Result<Configuration> {
+    Configuration::new(
+        replicas.iter().map(|replica| replica.id).collect(),
+        outgoing,
+    )
+    .map_err(|_| ErrorKind::InvalidData.into())
+}
+
+fn checked_configuration(
+    configuration: Configuration,
+) -> Result<Configuration> {
+    Configuration::new(
+        configuration.incoming().to_vec(),
+        configuration.outgoing().to_vec(),
+    )
+    .map_err(|_| ErrorKind::InvalidData.into())
+}
+
+fn check_bootstrap(bootstrap: &Bootstrap) -> Result<()> {
+    checked_configuration(bootstrap.configuration.clone())?;
+    membership(&bootstrap.replicas, Vec::new())?;
+    for id in bootstrap
+        .configuration
+        .incoming()
+        .iter()
+        .chain(bootstrap.configuration.outgoing())
+    {
+        if !bootstrap.replicas.iter().any(|replica| replica.id == *id) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn message_term(message: &Message) -> Term {
+    match message {
+        Message::RequestVote { term, .. }
+        | Message::Vote { term, .. }
+        | Message::Append { term, .. }
+        | Message::Appended { term, .. }
+        | Message::Snapshot { term, .. }
+        | Message::Installed { term, .. }
+        | Message::SnapshotChunk { term, .. }
+        | Message::ChunkInstalled { term, .. } => *term,
+    }
+}

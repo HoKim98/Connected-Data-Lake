@@ -24,6 +24,16 @@ impl fmt::Debug for Processes {
 }
 
 impl Processes {
+    #[cfg(all(windows, feature = "lifecycle", feature = "relay"))]
+    pub(crate) async fn generations(
+        &self,
+    ) -> Result<Option<crate::update::Generations>> {
+        match &self.updates {
+            Some(updates) => updates.follow().await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     #[cfg(all(windows, feature = "lifecycle"))]
     pub(crate) async fn generation(
         &self,

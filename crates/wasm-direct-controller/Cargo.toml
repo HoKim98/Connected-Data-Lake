@@ -31,7 +31,6 @@ default = []
 accounts = [
     "host",
     "wasm-direct-console/oidc",
-    "wasm-direct-console-relay?/accounts",
 ]
 desktop = [
     "wasm-direct-controller-engine/desktop",
@@ -76,7 +75,8 @@ lifecycle = ["dep:libloading", "host", "wasm-direct-controller-engine/lifecycle"
 lifecycle-trace = ["lifecycle"]
 modec = ["dep:modec", "host", "modec/archive-host", "modec/commands", "wasm-direct-controller-engine/modec"]
 modec-host = ["modec"]
-relay = ["dep:wasm-direct-console-relay", "host"]
+# 교시: "릴레이: 콘솔 릴레이 서버를 crates/wasm-direct-relay 로 단일 PolyASM guest 로 구현한다."
+relay = ["host"]
 vpn = ["dep:wasm-direct-vpn", "host", "wasm-direct-fs-driver/shell-icon", "wasm-direct-controller-engine/vpn"]
 
 [dependencies]
@@ -110,7 +110,6 @@ sysinfo = { workspace = true, optional = true, features = [
     "system",
 ] }
 wasm-direct-console = { workspace = true, optional = true, features = ["std"] }
-wasm-direct-console-relay = { workspace = true, optional = true }
 wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine" }
 wasm-direct-core = { workspace = true, features = [
     "builtins-full",

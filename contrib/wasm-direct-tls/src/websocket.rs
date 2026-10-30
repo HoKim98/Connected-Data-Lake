@@ -322,6 +322,16 @@ impl Client {
         url: &str,
         credentials: Option<&Credentials<'_>>,
     ) -> Result<Self> {
+        Self::connect_with_headers(url, credentials, &[]).await
+    }
+
+    // 교시: "Authorization Bearer token 헤더 값이 없으면 모든 종류의
+    // 요청을 거절한다."
+    pub async fn connect_with_headers(
+        url: &str,
+        credentials: Option<&Credentials<'_>>,
+        headers: &[(&str, &str)],
+    ) -> Result<Self> {
         let url = if let Some(rest) = url.strip_prefix("wss://") {
             format!("https://{rest}")
         } else if let Some(rest) = url.strip_prefix("ws://") {
@@ -359,7 +369,17 @@ impl Client {
             builtins::clock::fill_random(&mut nonce).await?;
             let key = STANDARD.encode(nonce);
             let accept = STANDARD.encode(Sha1::new().chain_update(key.as_bytes()).chain_update(GUID).finalize());
-            let request = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n");
+            let mut request = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n");
+            for (name, value) in headers {
+                if name.is_empty()
+                    || name.bytes().any(|byte| !byte.is_ascii_alphanumeric() && byte != b'-')
+                    || value.bytes().any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
+                {
+                    bail!(InvalidInput, "invalid WebSocket request header");
+                }
+                request.push_str(&format!("{name}: {value}\r\n"));
+            }
+            request.push_str("\r\n");
             connection.writer.lock().await.write(request.as_bytes()).await?;
             loop {
                 let reader = connection.reader.as_mut().unwrap();

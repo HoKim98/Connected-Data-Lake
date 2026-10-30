@@ -374,16 +374,7 @@ async fn broker(
     if !wasm_direct_console::control::valid_id(controller) {
         bail!(InvalidInput, "invalid controller identity")
     }
-    let catalog = request(
-        settings,
-        token,
-        &format!("{}{}", settings.config.console_origin, RELAY_PATH),
-        "GET",
-        &[],
-    )
-    .await?;
-    let entries: Vec<wasm_direct_console::control::ControllerInfo> =
-        serde_json::from_value(catalog)?;
+    let entries = controllers(settings, token).await?;
     let entry = entries
         .into_iter()
         .find(|entry| entry.id == controller)
@@ -391,7 +382,7 @@ async fn broker(
     let (method, path) = operation.route();
     let url = format!(
         "{}{}/{machine}{path}",
-        settings.config.console_origin,
+        RELAY_ORIGIN,
         RELAY_PATH,
         machine = entry.machine,
     );
@@ -401,6 +392,24 @@ async fn broker(
         serde_json::to_vec(body)?
     };
     request(settings, token, &url, method, &bytes).await
+}
+
+// 교시: "https://relay.mobilex.kr/remote GET 으로 현재 사용자의 token 과
+// 일치하는 key 목록을 조회한 다음, 그 중 하나를 활용하고"
+pub(crate) async fn controllers(
+    settings: &crate::Settings,
+    token: &str,
+) -> Result<Vec<wasm_direct_console::control::ControllerInfo>> {
+    let value = request(settings, token, &format!("{RELAY_ORIGIN}{RELAY_PATH}"),
+        "GET", &[]).await?;
+    let keys: Vec<String> = serde_json::from_value(value)?;
+    let mut entries = Vec::new();
+    for key in keys {
+        let address = format!("{RELAY_ORIGIN}{RELAY_PATH}/{key}{RELAY_IDENTITY}");
+        let value = request(settings, token, &address, "GET", &[]).await?;
+        entries.push(serde_json::from_value(value)?);
+    }
+    Ok(entries)
 }
 
 struct Deadline {

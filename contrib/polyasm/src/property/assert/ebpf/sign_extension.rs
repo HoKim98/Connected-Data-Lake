@@ -19,6 +19,9 @@
 //!   states on `test_ldsx_insn__load` for each program it switches on:
 //!   `rdonly_map_prog`, `map_val_prog`, `test_ptr_struct_arg`, `_getsockopt`,
 //!   `_tc`.
+//!
+//! The family gathers, below `3rd/ubpf/tests`, the sign-extending loads of
+//! the uBPF suite: `ldxsb-positive.data`, `ldxsh.data`, `ldxsw.data`.
 
 use super::*;
 
@@ -28,9 +31,22 @@ use super::*;
 /// `-2` right by one. `__success __success_unpriv` with `__retval(0x23)`,
 /// `__retval(0xFFFFff23)`, `__retval(-2)`, `__retval(0xf23)` and
 /// `__retval(-1)`: the kernel loads each program for both loaders.
+///
+/// The unprivileged loader reads as `mov32sx_s8_unprivileged`,
+/// `mov32sx_s16_unprivileged`, `mov64sx_s8_unprivileged`,
+/// `mov64sx_s16_unprivileged` and `mov64sx_s32_unprivileged`: the kernel loads
+/// the programs for it.
 const _: () = {
     #[inline(never)]
     fn mov32sx_s8() -> u64 {
+        let mut r0 = u64::from(0xff23_u32);
+        r0 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
+    fn mov32sx_s8_unprivileged() -> u64 {
+        unprivileged();
         let mut r0 = u64::from(0xff23_u32);
         r0 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
         r0
@@ -44,7 +60,23 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn mov32sx_s16_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0 = u64::from(0xff23_u32);
+        r0 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
     fn mov64sx_s8() -> u64 {
+        let mut r0: u64 = 0x1fe;
+        r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn mov64sx_s8_unprivileged() -> u64 {
+        unprivileged();
         let mut r0: u64 = 0x1fe;
         r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
         r0
@@ -58,7 +90,24 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn mov64sx_s16_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0xf0f23;
+        r0 = i64::from(low16(r0).cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
     fn mov64sx_s32() -> u64 {
+        let mut r0 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
+        r0 = i64::from(low32(r0).cast_signed()).cast_unsigned();
+        r0 >>= 1;
+        r0
+    }
+
+    #[inline(never)]
+    fn mov64sx_s32_unprivileged() -> u64 {
+        unprivileged();
         let mut r0 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
         r0 = i64::from(low32(r0).cast_signed()).cast_unsigned();
         r0 >>= 1;
@@ -67,10 +116,15 @@ const _: () = {
 
     holds!(
         mov32sx_s8,
+        mov32sx_s8_unprivileged,
         mov32sx_s16,
+        mov32sx_s16_unprivileged,
         mov64sx_s8,
+        mov64sx_s8_unprivileged,
         mov64sx_s16,
+        mov64sx_s16_unprivileged,
         mov64sx_s32,
+        mov64sx_s32_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -83,9 +137,28 @@ const _: () = {
 /// shifts the extended `0xffffffff` of `w2 = (s16)w1` right by one.
 /// `__success __success_unpriv __retval(1)`: the kernel loads each program
 /// for both loaders.
+///
+/// The unprivileged loader reads as `mov32sx_s8_range_unprivileged`,
+/// `mov32sx_s16_range_unprivileged`, `mov32sx_s16_range_2_unprivileged`,
+/// `mov64sx_s8_range_unprivileged`, `mov64sx_s16_range_unprivileged` and
+/// `mov64sx_s32_range_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
     fn mov32sx_s8_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
+        if low32(r1).cast_signed() > 0x7f {
+            return 2;
+        }
+        if low32(r1).cast_signed() < -0x80 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov32sx_s8_range_unprivileged(random: u32) -> u64 {
+        unprivileged();
         let r0 = u64::from(random);
         let r1 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
         if low32(r1).cast_signed() > 0x7f {
@@ -111,6 +184,20 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn mov32sx_s16_range_unprivileged(random: u32) -> u64 {
+        unprivileged();
+        let r0 = u64::from(random);
+        let r1 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
+        if low32(r1).cast_signed() > 0x7fff {
+            return 2;
+        }
+        if low32(r1).cast_signed() < -0x80ff {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
     fn mov32sx_s16_range_2() -> u64 {
         let r1: u64 = 65535;
         let mut r2 =
@@ -123,7 +210,34 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn mov32sx_s16_range_2_unprivileged() -> u64 {
+        unprivileged();
+        let r1: u64 = 65535;
+        let mut r2 =
+            u64::from(i32::from(low16(r1).cast_signed()).cast_unsigned());
+        r2 >>= 1;
+        if r2 != 0x7fffFFFF {
+            return 0;
+        }
+        1
+    }
+
+    #[inline(never)]
     fn mov64sx_s8_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = i64::from(low8(r0).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7f {
+            return 2;
+        }
+        if r1.cast_signed() < -0x80 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov64sx_s8_range_unprivileged(random: u32) -> u64 {
+        unprivileged();
         let r0 = u64::from(random);
         let r1 = i64::from(low8(r0).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7f {
@@ -149,7 +263,35 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn mov64sx_s16_range_unprivileged(random: u32) -> u64 {
+        unprivileged();
+        let r0 = u64::from(random);
+        let r1 = i64::from(low16(r0).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fff {
+            return 2;
+        }
+        if r1.cast_signed() < -0x8000 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
     fn mov64sx_s32_range(random: u32) -> u64 {
+        let r0 = u64::from(random);
+        let r1 = i64::from(low32(r0).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fffffff {
+            return 2;
+        }
+        if r1.cast_signed() < -0x80000000 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn mov64sx_s32_range_unprivileged(random: u32) -> u64 {
+        unprivileged();
         let r0 = u64::from(random);
         let r1 = i64::from(low32(r0).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7fffffff {
@@ -163,11 +305,17 @@ const _: () = {
 
     holds!(
         mov32sx_s8_range,
+        mov32sx_s8_range_unprivileged,
         mov32sx_s16_range,
+        mov32sx_s16_range_unprivileged,
         mov32sx_s16_range_2,
+        mov32sx_s16_range_2_unprivileged,
         mov64sx_s8_range,
+        mov64sx_s8_range_unprivileged,
         mov64sx_s16_range,
+        mov64sx_s16_range_unprivileged,
         mov64sx_s32_range,
+        mov64sx_s32_range_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -179,6 +327,9 @@ const _: () = {
 /// map_value, mem, ringbuf_mem, buf, trusted_ptr_")`, `__failure_unpriv
 /// __msg_unpriv("R10 sign-extension part of pointer")`: the kernel ends the
 /// load for both loaders.
+///
+/// The unprivileged loader reads as `mov64sx_s16_r10_unprivileged`: the kernel
+/// ends the load for it.
 const _: () = {
     #[inline(never)]
     fn mov64sx_s16_r10() -> u64 {
@@ -192,12 +343,30 @@ const _: () = {
         let _ = r2 <= r1;
         bpf_trace_printk(
             core::ptr::with_exposed_provenance(offset(r1)),
-            low32(r2),
+            u64::from(low32(r2)),
         );
         0
     }
 
-    breaks!(mov64sx_s16_r10 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn mov64sx_s16_r10_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr_range().end;
+        let mut r1: u64 = 553656332;
+        frame[..4].copy_from_slice(&low32(r1).to_le_bytes());
+        r1 = i64::from(low16(address(r10)).cast_signed()).cast_unsigned();
+        r1 = r1.wrapping_add_signed(-8);
+        let r2: u64 = 3;
+        let _ = r2 <= r1;
+        bpf_trace_printk(
+            core::ptr::with_exposed_provenance(offset(r1)),
+            u64::from(low32(r2)),
+        );
+        0
+    }
+
+    breaks!(mov64sx_s16_r10, mov64sx_s16_r10_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_movsx.c:227`, `mov64sx_s32_varoff_1` ("MOV32SX, S8,
@@ -206,6 +375,9 @@ const _: () = {
 /// `w7 >= 0x2533823b` repeats the same state. `__failure __msg("infinite
 /// loop detected")`, `__failure_unpriv __msg_unpriv("back-edge from insn 2
 /// to 0")`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as `mov64sx_s32_varoff_1_unprivileged`: the
+/// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn mov64sx_s32_varoff_1(slot: u8) -> u64 {
@@ -220,7 +392,25 @@ const _: () = {
         u64::from(0_u32)
     }
 
-    breaks!(mov64sx_s32_varoff_1 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn mov64sx_s32_varoff_1_unprivileged(slot: u8) -> u64 {
+        unprivileged();
+        loop {
+            let r3 = u64::from(slot);
+            let r7 =
+                u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
+            if low32(r7) < 0x2533823b {
+                break;
+            }
+        }
+        u64::from(0_u32)
+    }
+
+    breaks!(
+        mov64sx_s32_varoff_1,
+        mov64sx_s32_varoff_1_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_movsx.c:245` and `:273`, `mov64sx_s32_varoff_2` and
@@ -231,10 +421,13 @@ const _: () = {
 /// `__success __retval(0) __success_unpriv` (the unprivileged form
 /// translates to `w0 = 0; exit; nospec; goto pc-1`): the kernel loads both
 /// programs for both loaders.
+///
+/// The unprivileged loader reads as `mov64sx_s32_varoff_2_unprivileged` and
+/// `mov64sx_s32_varoff_3_unprivileged`: the kernel loads both programs for it.
 const _: () = {
     #[inline(never)]
-    fn mov64sx_s32_varoff_2(random: u32) -> u64 {
-        let mut r3 = u64::from(random);
+    fn mov64sx_s32_varoff_2(random: u64) -> u64 {
+        let mut r3 = random;
         r3 &= 0xf;
         let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
         if low32(r7).cast_signed() >= 16 {
@@ -244,8 +437,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_varoff_3(random: u32) -> u64 {
-        let mut r3 = u64::from(random);
+    fn mov64sx_s32_varoff_2_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r3 = random;
+        r3 &= 0xf;
+        let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
+        if low32(r7).cast_signed() >= 16 {
+            return ended();
+        }
+        u64::from(0_u32)
+    }
+
+    #[inline(never)]
+    fn mov64sx_s32_varoff_3(random: u64) -> u64 {
+        let mut r3 = random;
         r3 &= 0xf;
         r3 |= 0x80;
         let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
@@ -255,7 +460,26 @@ const _: () = {
         u64::from(0_u32)
     }
 
-    holds!(mov64sx_s32_varoff_2, mov64sx_s32_varoff_3 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn mov64sx_s32_varoff_3_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r3 = random;
+        r3 &= 0xf;
+        r3 |= 0x80;
+        let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
+        if low32(r7).cast_signed() >= -5 {
+            return ended();
+        }
+        u64::from(0_u32)
+    }
+
+    holds!(
+        mov64sx_s32_varoff_2,
+        mov64sx_s32_varoff_2_unprivileged,
+        mov64sx_s32_varoff_3,
+        mov64sx_s32_varoff_3_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_movsx.c:302` and `:322`, `mov64sx_s8_range_check` and
@@ -266,8 +490,8 @@ const _: () = {
 /// `__success __retval(0)`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn mov64sx_s8_range_check(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn mov64sx_s8_range_check(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x1;
         r0 = r0.wrapping_add(0xfe);
         r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
@@ -313,6 +537,10 @@ const _: () = {
 /// shifts the loaded `-2` right by one. `__success __success_unpriv` with
 /// `__retval(-2)`, `__retval(-2)` and `__retval(-1)`: the kernel loads each
 /// program for both loaders.
+///
+/// The unprivileged loader reads as `ldsx_s8_unprivileged`,
+/// `ldsx_s16_unprivileged` and `ldsx_s32_unprivileged`: the kernel loads the
+/// programs for it.
 const _: () = {
     #[inline(never)]
     fn ldsx_s8() -> u64 {
@@ -322,7 +550,23 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn ldsx_s8_unprivileged() -> u64 {
+        unprivileged();
+        let r1: u64 = 0x3fe;
+        let slot = r1;
+        i64::from(low8(slot).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
     fn ldsx_s16() -> u64 {
+        let r1: u64 = 0x3fffe;
+        let slot = r1;
+        i64::from(low16(slot).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn ldsx_s16_unprivileged() -> u64 {
+        unprivileged();
         let r1: u64 = 0x3fffe;
         let slot = r1;
         i64::from(low16(slot).cast_signed()).cast_unsigned()
@@ -337,7 +581,25 @@ const _: () = {
         r0
     }
 
-    holds!(ldsx_s8, ldsx_s16, ldsx_s32 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn ldsx_s32_unprivileged() -> u64 {
+        unprivileged();
+        let r1 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
+        let slot = r1;
+        let mut r0 = i64::from(low32(slot).cast_signed()).cast_unsigned();
+        r0 >>= 1;
+        r0
+    }
+
+    holds!(
+        ldsx_s8,
+        ldsx_s8_unprivileged,
+        ldsx_s16,
+        ldsx_s16_unprivileged,
+        ldsx_s32,
+        ldsx_s32_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_ldsx.c:72` to `:127`, `ldsx_s8_range_priv`,
@@ -349,10 +611,13 @@ const _: () = {
 /// `__log_level(2)` for the first). `__success __retval(1)` for the
 /// privileged loader alone on the first, and `__success __success_unpriv
 /// __retval(1)` on the other two: the kernel loads each program.
+///
+/// The unprivileged loader reads as `ldsx_s16_range_unprivileged` and
+/// `ldsx_s32_range_unprivileged`: the kernel loads both programs for it.
 const _: () = {
     #[inline(never)]
-    fn ldsx_s8_range_priv(random: u32) -> u64 {
-        let slot = u64::from(random);
+    fn ldsx_s8_range_priv(random: u64) -> u64 {
+        let slot = random;
         let r1 = i64::from(low8(slot).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7f {
             return 2;
@@ -364,8 +629,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s16_range(random: u32) -> u64 {
-        let slot = u64::from(random);
+    fn ldsx_s16_range(random: u64) -> u64 {
+        let slot = random;
         let r1 = i64::from(low16(slot).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7fff {
             return 2;
@@ -377,8 +642,22 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s32_range(random: u32) -> u64 {
-        let slot = u64::from(random);
+    fn ldsx_s16_range_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let slot = random;
+        let r1 = i64::from(low16(slot).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fff {
+            return 2;
+        }
+        if r1.cast_signed() < -0x8000 {
+            return 2;
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn ldsx_s32_range(random: u64) -> u64 {
+        let slot = random;
         let r1 = i64::from(low32(slot).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7fffFFFF {
             return 2;
@@ -389,9 +668,28 @@ const _: () = {
         1
     }
 
-    holds!(ldsx_s8_range_priv, ldsx_s16_range, ldsx_s32_range => [
-        LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn ldsx_s32_range_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let slot = random;
+        let r1 = i64::from(low32(slot).cast_signed()).cast_unsigned();
+        if r1.cast_signed() > 0x7fffFFFF {
+            return 2;
+        }
+        if r1.cast_signed() < -0x80000000 {
+            return 2;
+        }
+        1
+    }
+
+    holds!(
+        ldsx_s8_range_priv,
+        ldsx_s16_range,
+        ldsx_s16_range_unprivileged,
+        ldsx_s32_range,
+        ldsx_s32_range_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/test_ldsx_insn.c:23` and `:37`, `rdonly_map_prog` and
@@ -469,11 +767,14 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn _getsockopt(
-        context: &mut [u8; 40],
+        context: &mut BpfSockopt<
+            BPF_PROG_TYPE_CGROUP_SOCKOPT,
+            BPF_CGROUP_GETSOCKOPT,
+        >,
         set_optlen: &mut i64,
         set_retval: &mut i64,
     ) -> u64 {
-        let ctx = context.as_mut_ptr();
+        let ctx = core::ptr::from_mut(context).cast::<u8>();
         let old_optlen = load32(ctx, 32);
         let old_retval = load32(ctx, 36);
         store32(ctx, 32, i64::from(-1_i32).cast_unsigned());
@@ -498,8 +799,11 @@ const _: () = {
 /// "set_mark")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn _tc(context: &mut [u8; 192], set_mark: &mut i64) -> u64 {
-        let skb = context.as_mut_ptr();
+    fn _tc(
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        set_mark: &mut i64,
+    ) -> u64 {
+        let skb = core::ptr::from_mut(context).cast::<u8>();
         let old_mark = load32(skb, 8);
         store32(skb, 8, 0xf6fe);
         let r1 = i64::from(low8(load8(skb, 8)).cast_signed()).cast_unsigned();
@@ -509,4 +813,32 @@ const _: () = {
     }
 
     holds!(_tc => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/ldxsb-positive.data`, `ldxsh.data` and `ldxsw.data`:
+/// `ldxsb %r0, [%r1+2]` over the 5 bytes `aa bb 7f cc dd`, `ldxsh %r0,
+/// [%r1+2]` over the 6 bytes `aa bb 01 80 cc dd` and `ldxsw %r0, [%r1+2]`
+/// over the 8 bytes `aa bb 01 00 00 80 cc dd` of `-- mem`, each widening the
+/// signed narrow value (`-- result 0x7f`, `0xffffffffffff8001`,
+/// `0xffffffff80000001`): uBPF loads the three programs.
+const _: () = {
+    #[inline(never)]
+    fn ldxsb_positive(mem: &[u8; 5]) -> u64 {
+        let r1 = mem.as_ptr();
+        i64::from(low8(load8(r1, 2)).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn ldxsh(mem: &[u8; 6]) -> u64 {
+        let r1 = mem.as_ptr();
+        i64::from(low16(load16(r1, 2)).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn ldxsw(mem: &[u8; 8]) -> u64 {
+        let r1 = mem.as_ptr();
+        i64::from(low32(load32(r1, 2)).cast_signed()).cast_unsigned()
+    }
+
+    holds!(ldxsb_positive, ldxsh, ldxsw => [EBPF]);
 };

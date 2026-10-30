@@ -2,6 +2,10 @@
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
+// 교시: "host 는 절대로 사용할 수 없고, 1:1:1 관계만 허용한다고 했을텐데?"
+#[cfg(not(target_abi = "polyasm"))]
+compile_error!("wasm-direct-relay requires the PolyASM guest target");
+
 extern crate alloc;
 #[cfg(feature = "relay")]
 extern crate std;
@@ -13,6 +17,8 @@ pub mod consts;
 mod owner;
 #[cfg(feature = "relay")]
 mod request;
+#[cfg(feature = "relay")]
+mod registry;
 #[cfg(feature = "relay")]
 mod tunnel;
 #[cfg(feature = "relay")]
@@ -43,5 +49,5 @@ pub async fn handle(handle: HttpHandle) -> Result<()> {
 #[export(namespace = "service", name = "owner")]
 pub async fn resident_owner() -> Result<()> {
     let config = config::Config::read().await?;
-    owner::run(config.owner).await
+    owner::run(config).await
 }

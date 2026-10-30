@@ -1,22 +1,24 @@
 //! Local account bindings own their outbound console relay sessions.
 
+pub(crate) mod consts;
 #[cfg(all(windows, feature = "lifecycle"))]
 pub(crate) mod implementation;
+mod session;
 
 use alloc::{collections::BTreeMap, format, string::String};
 use core::time::Duration;
+use serde::{Deserialize, Serialize};
+use session::{Session, Target};
 use wasm_direct_console::User;
-use wasm_direct_console_relay::{
-    Registered, Registration, consts, session::Session,
-};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
     future::{LocalJoinHandle, spawn_local},
     futures::{
-        self, FutureExt,
+        self, FutureExt, StreamExt,
         future::{Either, select},
+        stream::FuturesUnordered,
     },
     pipe::{TypedRx, TypedTx},
     result::Result,
@@ -26,10 +28,76 @@ use wasm_direct_tls::websocket::Client;
 use super::Identity;
 use crate::{Settings, ledger::Owner, platform::DiagnosticLevel};
 
+// 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다.
+// 이 정보는 로컬 컨트롤러에 있다."
+// These records cross the resident boundary; the generic relay receives
+// only the opaque bearer and machine key in its HTTP upgrade.
+#[derive(Deserialize, Serialize)]
+struct Registration {
+    info: wasm_direct_console::control::ControllerInfo,
+    subject: String,
+    token: String,
+    ticket: String,
+    #[cfg(feature = "accounts")]
+    provider: Option<wasm_direct_console::oidc::Provider>,
+}
+
+impl Registration {
+    fn credential(&self) -> &str {
+        if self.token.is_empty() {
+            &self.ticket
+        } else {
+            &self.token
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Registered {
+    ticket: String,
+}
+
 enum Command {
     Bind(User, String),
     Token(String, TypedTx<String>),
+    Registered(String, u64),
     Close(TypedTx<bool>),
+}
+
+struct Connection {
+    stop: TypedTx<bool>,
+    finished: TypedRx<()>,
+    work: LocalJoinHandle<()>,
+}
+
+struct Account {
+    user: User,
+    token: String,
+    serial: u64,
+    current: Connection,
+    previous: alloc::vec::Vec<Connection>,
+}
+
+async fn retire(connection: Connection, shutdown: bool) {
+    let _ = connection.stop.send(shutdown).await;
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    // Completion arrives on the owned CQ before polling the finished join.
+    let _ = connection.finished.next().await;
+    connection.work.await;
+    let _ = connection.finished.close().await;
+    let _ = connection.stop.close().await;
+}
+
+async fn next_generation(
+    #[cfg(all(windows, feature = "lifecycle"))] generations: &Option<
+        crate::update::Generations,
+    >,
+) -> Result<String> {
+    #[cfg(all(windows, feature = "lifecycle"))]
+    if let Some(generations) = generations {
+        return generations.next().await.map(|value| value.sha256.clone());
+    }
+    core::future::pending().await
 }
 
 #[derive(Copy, Clone)]
@@ -43,53 +111,160 @@ impl Tunnels {
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         let queue = builtins::pipe::pipe2(consts::COMMANDS).await?;
         let owner = Self(queue.tx.detach());
+        #[cfg(all(windows, feature = "lifecycle"))]
+        let generations = settings.processes.generations().await?;
+        #[cfg(all(windows, feature = "lifecycle"))]
+        let generation = match &generations {
+            Some(generations) => generations.next().await?.sha256.clone(),
+            None => String::new(),
+        };
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        let generation = String::new();
         let work = spawn_local(async move {
-            let mut sessions = BTreeMap::<
-                String,
-                (String, TypedTx<bool>, LocalJoinHandle<()>),
-            >::new();
-            loop {
-                match queue.rx.next().await? {
-                    Command::Bind(user, token) => {
-                        // Renewed credentials belong to the next connection.
-                        if let Some((current, _, _)) =
-                            sessions.get_mut(&user.sub)
-                        {
-                            *current = token;
-                            continue;
-                        }
-                        let stop =
-                            builtins::pipe::pipe2(consts::REPLIES).await?;
-                        let subject = user.sub.clone();
-                        let work = spawn_local(resident(
-                            settings.clone(),
-                            identity.clone(),
-                            ledger.clone(),
-                            user,
-                            owner,
-                            stop.rx,
-                        ));
-                        sessions.insert(subject, (token, stop.tx, work));
-                    }
-                    Command::Token(subject, reply) => {
-                        let token = sessions
-                            .get(&subject)
-                            .map(|(token, _, _)| token.clone())
-                            .unwrap_or_default();
-                        let _ = reply.send(token).await;
-                        let _ = reply.close().await;
-                    }
-                    Command::Close(reply) => {
-                        for (_, (_, stop, work)) in sessions {
-                            let _ = stop.send(true).await;
-                            work.await;
-                            let _ = stop.close().await;
-                        }
-                        let _ = reply.send(true).await;
-                        let _ = reply.close().await;
+            let mut sessions = BTreeMap::<String, Account>::new();
+            let mut retiring = FuturesUnordered::new();
+            let mut serial = 0_u64;
+            let mut generation = generation;
+            let mut closing = None;
+            {
+                let command = queue.rx.next().fuse();
+                let changed = next_generation(
+                    #[cfg(all(windows, feature = "lifecycle"))]
+                    &generations,
+                );
+                futures::pin_mut!(command);
+                let changed = changed.fuse();
+                futures::pin_mut!(changed);
+                loop {
+                    if closing.is_some() && retiring.is_empty() {
                         break;
                     }
+                    let received = {
+                        let completed = async {
+                            if retiring.is_empty() {
+                                core::future::pending().await
+                            } else {
+                                retiring.next().await
+                            }
+                        }
+                        .fuse();
+                        futures::pin_mut!(completed);
+                        futures::select_biased! {
+                            value = command => Some(value?),
+                            value = changed => {
+                                let next = value?;
+                                if next != generation && closing.is_none() {
+                                    generation = next;
+                                    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+                                    // wasm-direct-core task spawn + pipe2 ... 작업 큐를 구성해 처리해야 한다."
+                                    // Admission stays in this account owner. Each new call keeps its
+                                    // predecessor alive until registration acknowledges readiness.
+                                    for account in sessions.values_mut() {
+                                        serial += 1;
+                                        let connection = start(&settings, &identity, &ledger,
+                                            &account.user, &account.token, owner, serial).await?;
+                                        account.previous.push(core::mem::replace(&mut account.current, connection));
+                                        account.serial = serial;
+                                    }
+                                }
+                                changed.set(next_generation(
+                                    #[cfg(all(windows, feature = "lifecycle"))]
+                                    &generations,
+                                ).fuse());
+                                None
+                            },
+                            _ = completed => None,
+                        }
+                    };
+                    let Some(received) = received else { continue };
+                    match received {
+                        Command::Bind(user, token) => {
+                            if closing.is_some() {
+                                // The close owner keeps serving context replies
+                                // until
+                                // every admitted implementation future has
+                                // completed.
+                            } else if let Some(account) =
+                                sessions.get_mut(&user.sub)
+                            {
+                                if account.token != token {
+                                    account.token = token;
+                                    account.user = user;
+                                    serial += 1;
+                                    let connection = start(
+                                        &settings,
+                                        &identity,
+                                        &ledger,
+                                        &account.user,
+                                        &account.token,
+                                        owner,
+                                        serial,
+                                    )
+                                    .await?;
+                                    account.previous.push(core::mem::replace(
+                                        &mut account.current,
+                                        connection,
+                                    ));
+                                    account.serial = serial;
+                                }
+                            } else {
+                                serial += 1;
+                                let current = start(
+                                    &settings, &identity, &ledger, &user,
+                                    &token, owner, serial,
+                                )
+                                .await?;
+                                sessions.insert(
+                                    user.sub.clone(),
+                                    Account {
+                                        user,
+                                        token,
+                                        serial,
+                                        current,
+                                        previous: alloc::vec::Vec::new(),
+                                    },
+                                );
+                            }
+                        }
+                        Command::Token(subject, reply) => {
+                            let token = sessions
+                                .get(&subject)
+                                .map(|account| account.token.clone())
+                                .unwrap_or_default();
+                            let _ = reply.send(token).await;
+                            let _ = reply.close().await;
+                        }
+                        Command::Registered(subject, current) => {
+                            if let Some(account) = sessions.get_mut(&subject)
+                                && account.serial == current
+                            {
+                                for previous in
+                                    core::mem::take(&mut account.previous)
+                                {
+                                    retiring.push(retire(previous, false));
+                                }
+                            }
+                        }
+                        Command::Close(reply) => {
+                            for (_, account) in core::mem::take(&mut sessions) {
+                                retiring.push(retire(account.current, true));
+                                for previous in account.previous {
+                                    retiring.push(retire(previous, true));
+                                }
+                            }
+                            closing = Some(reply);
+                        }
+                    }
+                    command.set(queue.rx.next().fuse());
                 }
+            }
+            #[cfg(all(windows, feature = "lifecycle"))]
+            if let Some(generations) = generations {
+                generations.close().await?;
+            }
+            if let Some(reply) = closing {
+                let _ = reply.send(true).await;
+                let _ = reply.close().await;
             }
             queue.rx.close().await?;
             queue.tx.close().await
@@ -111,12 +286,51 @@ impl Tunnels {
         token
     }
 
+    async fn registered(self, subject: &str, serial: u64) -> Result<()> {
+        self.0
+            .send(Command::Registered(subject.into(), serial))
+            .await
+    }
+
     pub async fn close(self) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         self.0.send(Command::Close(reply.tx)).await?;
         reply.rx.next().await?;
         reply.rx.close().await
     }
+}
+
+async fn start(
+    settings: &Settings,
+    identity: &Identity,
+    ledger: &Owner,
+    user: &User,
+    token: &str,
+    owner: Tunnels,
+    serial: u64,
+) -> Result<Connection> {
+    let stop = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let finished = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let running = resident(
+        settings.clone(),
+        identity.clone(),
+        ledger.clone(),
+        user.clone(),
+        owner,
+        stop.rx,
+        serial,
+        token.into(),
+    );
+    let work = spawn_local(async move {
+        running.await;
+        let _ = finished.tx.send(()).await;
+        let _ = finished.tx.close().await;
+    });
+    Ok(Connection {
+        stop: stop.tx,
+        finished: finished.rx,
+        work,
+    })
 }
 
 async fn registration(
@@ -140,11 +354,9 @@ async fn registration(
     #[cfg(feature = "accounts")]
     let provider = if settings.subsystems.accounts() {
         let subject = user.sub.clone();
-        let claims = if token.is_empty() {
-            None
-        } else {
-            Some(wasm_direct_console::oidc::claims(token)?)
-        };
+        // 교시: "token 이 가지는 의미나 보안, 유효기간 등은 모두 Ops 에서
+        // 관리한다." The retained relay credential remains opaque here;
+        // the local account link supplies its provider association.
         settings
             .preferences
             .as_ref()
@@ -158,9 +370,7 @@ async fn registration(
                         state.federation.links.iter().any(|link| {
                             link.provider_id == provider.provider_id
                                 && link.user.sub == subject
-                        }) && claims
-                            .as_ref()
-                            .is_none_or(|claims| provider.accepts(claims))
+                        })
                     })
                     .cloned())
             })
@@ -190,31 +400,8 @@ async fn connect(
 ) -> Result<Client> {
     let registration =
         registration(settings, identity, ledger, user, token).await?;
-    let url = format!(
-        "{}{}",
-        settings.config.console_origin.replacen("http", "ws", 1),
-        consts::SESSION_PATH
-    );
-    let mut client = wasm_direct_console_relay::session::deadline(
-        Client::connect(&url),
-        consts::REGISTER_SECONDS,
-    )
-    .await?;
+    let (client, registered) = open(&registration).await?;
     let answer = async {
-        let (mut receiver, sender) = client.split();
-        sender
-            .send(true, &serde_json::to_vec(&registration)?)
-            .await?;
-        let received = wasm_direct_console_relay::session::deadline(
-            receiver.recv_limit(consts::REGISTER_BYTES),
-            consts::REGISTER_SECONDS,
-        )
-        .await?
-        .ok_or(ErrorKind::UnexpectedEof)?;
-        if !received.text {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        let registered: Registered = serde_json::from_slice(&received.bytes)?;
         let subject = user.sub.clone();
         ledger
             .change(move |ledger| {
@@ -238,6 +425,34 @@ async fn connect(
     }
 }
 
+// 교시: "Authorization Bearer token 헤더 값이 없으면 모든 종류의
+// 요청을 거절한다." "여기서 key 값은 컨트롤러의 UUID 를 사용한다."
+async fn open(registration: &Registration) -> Result<(Client, Registered)> {
+    let token = registration.credential();
+    if token.is_empty() || token.len() > consts::TOKEN_BYTES {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let url = format!(
+        "{}{}{}",
+        consts::ORIGIN.replacen("http", "ws", 1),
+        consts::LOCAL,
+        registration.info.machine
+    );
+    let authorization = format!("Bearer {token}");
+    let client = Client::connect_with_headers(
+        &url,
+        None,
+        &[("Authorization", &authorization)],
+    )
+    .await?;
+    Ok((
+        client,
+        Registered {
+            ticket: token.into(),
+        },
+    ))
+}
+
 // 교시: "로그 파일은 실행 시 1개가 자동 생성되며, 생애주기와 함께해야
 // 하며, plain 으로 저장해야 하고, 용량이 MiB 로 가는 일이 없어야 하며,
 // 오류 등 중요 진단 정보만 포함해야 한다."
@@ -259,16 +474,19 @@ async fn resident(
     user: User,
     owner: Tunnels,
     stopped: TypedRx<bool>,
+    serial: u64,
+    token: String,
 ) {
     #[cfg(all(windows, feature = "lifecycle"))]
     {
         implementation::resident(
-            settings, identity, ledger, user, owner, stopped,
+            settings, identity, ledger, user, owner, stopped, serial, token,
         )
         .await;
     }
     #[cfg(not(all(windows, feature = "lifecycle")))]
     {
+        let _ = token;
         let stop = stopped.next().fuse();
         futures::pin_mut!(stop);
         loop {
@@ -283,6 +501,7 @@ async fn resident(
             };
             match result {
                 Ok(mut client) => {
+                    let _ = owner.registered(&user.sub, serial).await;
                     // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의
                     // 모든 제어가 즉각 가능하게 한다."
                     let done = match Session::open().await {
@@ -290,15 +509,13 @@ async fn resident(
                             let link = session.link();
                             let running = session.run(
                                 &mut client,
-                                Some(
-                                    wasm_direct_console_relay::session::Target {
-                                        address: settings.listen,
-                                        origin: settings
-                                            .config
-                                            .console_origin
-                                            .clone(),
-                                    },
-                                ),
+                                Target {
+                                    address: settings.listen,
+                                    origin: settings
+                                        .config
+                                        .console_origin
+                                        .clone(),
+                                },
                                 async {},
                             );
                             futures::pin_mut!(running);

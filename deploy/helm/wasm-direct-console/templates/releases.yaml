@@ -1,5 +1,8 @@
 {{/* 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다." */}}
 {{- $name := include "console.releases.name" . -}}
+{{- if or (ne .Values.image.tag "latest") (ne .Values.bytecode.image.tag "latest") (ne .Values.releases.image.tag "latest") }}
+{{- fail "Release images require the latest tag" }}
+{{- end }}
 {{- $config := dict "consoleOrigin" (required "console.origin must be supplied with --values" .Values.console.origin) "issuer" (required "keycloak.issuer must be supplied with --values" .Values.keycloak.issuer) "clientId" .Values.keycloak.clientId "dataRoot" "/var/lib/wasm-direct-console" "controllerUrl" .Values.console.controllerUrl "releaseManifest" (required "releases.manifest must be supplied with --values" .Values.releases.manifest) -}}
 {{/* 교시: "코드에선 이들 파일에 대한 하드코딩을 금지한다." */}}
 {{- $_ := set $config "assets" (dict "root" .Values.public.mountPath "installation" .Values.public.installation "releases" (printf "%s%s" .Values.public.mountPath .Values.public.releases) "winget" .Values.public.winget) -}}
@@ -57,6 +60,8 @@ spec:
             - {{ .Values.runtime.edmaKind | quote }}
             - --polytime-mode
             - {{ .Values.runtime.polytimeMode | quote }}
+            - --polytime-aot-directory
+            - /tmp/polytime
             {{- if .Values.runtime.linker }}
             - --polytime-linker
             - {{ .Values.runtime.linker | quote }}
@@ -123,8 +128,8 @@ spec:
       volumes:
         - name: bytecode
           image:
-            reference: {{ printf "%s:%s" (required "releases.bytecode.image.repository is required" (default .Values.bytecode.image.repository .Values.releases.bytecode.image.repository)) (required "releases.bytecode.image.tag is required" (default .Values.bytecode.image.tag .Values.releases.bytecode.image.tag)) | quote }}
-            pullPolicy: {{ .Values.releases.bytecode.image.pullPolicy }}
+            reference: {{ printf "%s:%s" (required "bytecode.image.repository is required" .Values.bytecode.image.repository) (required "bytecode.image.tag is required" .Values.bytecode.image.tag) | quote }}
+            pullPolicy: {{ .Values.bytecode.image.pullPolicy }}
         - name: releases
           image:
             reference: {{ printf "%s:%s" (required "releases.image.repository is required" .Values.releases.image.repository) (required "releases.image.tag is required" .Values.releases.image.tag) | quote }}
@@ -135,8 +140,12 @@ spec:
         - name: data
           emptyDir: {}
         - name: statistics
+          {{- if .Values.statistics.existingClaim }}
           persistentVolumeClaim:
-            claimName: {{ .Values.statistics.existingClaim | default (printf "%s-statistics" (include "console.fullname" .)) }}
+            claimName: {{ .Values.statistics.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
         - name: temporary
           emptyDir: {}
       {{- with .Values.nodeSelector }}
@@ -165,48 +174,3 @@ spec:
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
-{{- if .Values.ingress.enabled }}
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: {{ $name }}
-  labels:
-    {{- include "console.releases.selector" . | nindent 4 }}
-  {{- if .Values.ingress.tls.clusterIssuer }}
-  annotations:
-    cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
-  {{- end }}
-spec:
-  {{- if .Values.ingress.className }}
-  ingressClassName: {{ .Values.ingress.className }}
-  {{- end }}
-  {{- if .Values.ingress.tls.enabled }}
-  tls:
-    - hosts:
-        - {{ required "releases.host must be supplied with --values" .Values.releases.host | quote }}
-      secretName: {{ default (printf "%s-tls" $name) .Values.releases.tlsSecretName }}
-  {{- end }}
-  rules:
-    - host: {{ required "releases.host must be supplied with --values" .Values.releases.host | quote }}
-      http:
-        paths:
-          # 교시: "https://get.mobilex.kr/ 설치 스크립트 담당자 뭐하지?"
-          - path: /
-            pathType: Exact
-            backend:
-              service:
-                name: {{ $name }}
-                port:
-                  name: http
-          {{/* 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며" */}}
-          {{- range list "/downloads/" "/install/" "/winget/" }}
-          - path: {{ . }}
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $name }}
-                port:
-                  name: http
-          {{- end }}
-{{- end }}

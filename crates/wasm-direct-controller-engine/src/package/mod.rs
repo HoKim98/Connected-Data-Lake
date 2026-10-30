@@ -91,6 +91,9 @@ struct Manager {
 #[repr(C)]
 struct AddOptions {
     base: Inspectable,
+    _target_settings:
+        [*const c_void; consts::ADD_OPTIONS_METHODS_BEFORE_TARGET_SHUTDOWN],
+    force_target_shutdown: unsafe extern "system" fn(Object, u8) -> i32,
     _settings: [*const c_void; consts::ADD_OPTIONS_METHODS_BEFORE_UNSIGNED],
     allow_unsigned: unsafe extern "system" fn(Object, u8) -> i32,
     _defer_registration: *const c_void,
@@ -248,6 +251,24 @@ pub async fn deploy(
     allow_unsigned: bool,
     defer_registration: bool,
 ) -> Result<()> {
+    deploy_options(path, allow_unsigned, defer_registration, false).await
+}
+
+// 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
+// 수동 업데이트를 허가한다."
+// The installer explicitly selects package recovery after the resident's
+// connected update boundary has become unreachable. Windows replaces only
+// this target package and retains its registered identity and application data.
+pub async fn recover(path: &str, allow_unsigned: bool) -> Result<()> {
+    deploy_options(path, allow_unsigned, false, true).await
+}
+
+async fn deploy_options(
+    path: &str,
+    allow_unsigned: bool,
+    defer_registration: bool,
+    recover: bool,
+) -> Result<()> {
     let path =
         wasm_direct_core::path::PathBuf::try_from(path.replace('\\', "/"))?;
     let metadata = builtins::fs::statx(&path).await?;
@@ -274,6 +295,12 @@ pub async fn deploy(
         .query(&consts::DEPLOYMENT_MANAGER_IID)?;
     let options = Interface::activate(consts::ADD_OPTIONS)?
         .query(&consts::OPTIONS_IID)?;
+    check(unsafe {
+        (options.table::<AddOptions>().force_target_shutdown)(
+            options.0,
+            u8::from(recover),
+        )
+    })?;
     check(unsafe {
         (options.table::<AddOptions>().allow_unsigned)(
             options.0,

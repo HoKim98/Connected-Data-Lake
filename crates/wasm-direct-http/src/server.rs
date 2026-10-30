@@ -188,7 +188,7 @@ where
     #[inline]
     fn assert_match_header_first(&self, name: &str, value: &str) -> Result<()> {
         match self.get_header_first(name) {
-            Some(header) if header == value => Ok(()),
+            Some(header) if header.eq_ignore_ascii_case(value) => Ok(()),
             Some(header) => bail!(
                 InvalidData,
                 "mismatched header: expected {value:?} but given {header:?}"
@@ -358,7 +358,16 @@ where
     #[inline]
     pub async fn upgrade_ws(self) -> Result<WebSocketHandle<T>> {
         // validate headers
-        self.assert_match_header_first("connection", "Upgrade")?;
+        // 교시: "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다."
+        // HTTP connection options are comma-separated, case-insensitive
+        // tokens, including those normalized by the public Ingress.
+        let connection = self.assert_get_header_first("connection")?;
+        if !connection
+            .split(',')
+            .any(|value| value.trim().eq_ignore_ascii_case("Upgrade"))
+        {
+            bail!(InvalidData, "the connection header requires Upgrade");
+        }
         self.assert_match_header_first("upgrade", "websocket")?;
         self.assert_match_header_first("sec-websocket-version", "13")?;
         if self.0.payload_remaining() != 0 {
@@ -471,12 +480,6 @@ where
 
         // HTTP: status code
         self.0.buf.extend_from_slice(status_code);
-        self.0.buf.extend_from_slice(b"\r\n");
-
-        // header: connection
-        self.0.buf.extend_from_slice(b"Connection");
-        self.0.buf.extend_from_slice(b": ");
-        self.0.buf.extend_from_slice(b"Keep-Alive");
         self.0.buf.extend_from_slice(b"\r\n");
 
         Ok(HttpResponseBuilder(self.0))

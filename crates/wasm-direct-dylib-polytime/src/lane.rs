@@ -142,6 +142,13 @@ pub struct PolytimeLaneBuilder {
     )]
     mode: PolytimeMode,
 
+    /// Guest work to start when each container opens, as namespace::name
+    #[cfg_attr(
+        feature = "clap",
+        arg(long = "polytime-startup", env = "POLYTIME_STARTUP")
+    )]
+    startup: Option<String>,
+
     /// Whether a resident NPU deployment holds each work boundary until it
     /// serves
     #[cfg_attr(
@@ -172,6 +179,7 @@ impl Default for PolytimeLaneBuilder {
             engine: PolytimeEngineBuilder::default(),
             settings: crate::settings::PolytimeSettings::default(),
             mode: PolytimeMode::default(),
+            startup: None,
             npu_wait: false,
             #[cfg(feature = "runtime-interpreter")]
             observe: None,
@@ -202,6 +210,20 @@ impl PolytimeLaneBuilder {
     pub fn build(&self) -> Result<PolytimeLane> {
         crate::settings::publish(self.settings.clone());
         let mode = self.mode;
+        let startup = self.startup.as_deref().map(|value| {
+            let Some((namespace, name)) = value
+                .split_once(crate::consts::STARTUP_SEPARATOR)
+                .filter(|(namespace, name)| {
+                    !namespace.is_empty() && !name.is_empty()
+                })
+            else {
+                bail!(InvalidInput, "startup work requires namespace::name")
+            };
+            Ok(Symbol {
+                namespace: namespace.to_owned(),
+                name: name.to_owned(),
+            })
+        }).transpose()?;
         let engine = self.engine.build()?;
         #[cfg(feature = "runtime-interpreter")]
         if let Some(directory) = &self.observe {
@@ -226,6 +248,7 @@ impl PolytimeLaneBuilder {
             engine,
             images,
             mode,
+            startup,
             npu_wait: self.npu_wait,
         })
     }
@@ -258,6 +281,9 @@ pub struct PolytimeLane {
     /// The lane every container of this run is entered on.
     mode: PolytimeMode,
 
+    /// The guest work the runtime retains alongside served requests.
+    startup: Option<Symbol<String>>,
+
     /// Whether a resident NPU deployment of an emitted container holds each
     /// work boundary until it serves.
     npu_wait: bool,
@@ -286,6 +312,7 @@ impl PolytimeLane {
             engine,
             images: None,
             mode: PolytimeMode::Interpret,
+            startup: None,
             npu_wait: false,
         }
     }
@@ -425,7 +452,12 @@ impl PolytimeLane {
             }
         };
         works.sort_by(|left, right| left.0.cmp(&right.0));
-        Ok(PolytimeModule { held, works, width })
+        let module = PolytimeModule { held, works, width };
+        if let Some(symbol) = &self.startup {
+            // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+            crate::work::startup(&module, symbol)?;
+        }
+        Ok(module)
     }
 
     /// Emits one container into a directory this lane owns, and answers where.

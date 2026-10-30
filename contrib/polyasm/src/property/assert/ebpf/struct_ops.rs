@@ -86,6 +86,10 @@
 //!   `test_1_a`, `test_1_b`, `sys_enter_prog_a`, `sys_enter_prog_b`,
 //!   `syscall_prog_a`, `syscall_prog_b`; `test_1_a`, `syscall_prog_a`,
 //!   `syscall_prog_b`; `test_1`, `syscall_prog`.
+//! - `progs/struct_ops_arena.c`, with the verdict
+//!   `prog_tests/test_struct_ops_arena.c` states on its `__open_and_load`:
+//!   `test_arena_cb`, `test_arena_nullable_cb`, `test_arena_stack_cb`,
+//!   `test_arena_multislot_cb`, `trigger`.
 //! - `progs/struct_ops_arena_attach.c`, with the verdicts
 //!   `prog_tests/test_struct_ops_arena.c` states on its loads:
 //!   `fentry_test_arena`, `fexit_test_arena`, `freplace_test_arena`.
@@ -122,6 +126,17 @@
 //! - `progs/bpf_smc.c`, with the verdict `prog_tests/test_bpf_smc.c` states:
 //!   `bpf_smc_release`, `bpf_smc_switch_to_fallback`, `smc_run`,
 //!   `bpf_smc_set_tcp_option_cond`, `bpf_smc_set_tcp_option`.
+//! - outside `tools/testing/selftests/bpf`: the `struct binfmt_misc_ops`
+//!   objects of `tools/testing/selftests/exec` (`bpf_interp.bpf.c`,
+//!   `transparent.bpf.c`, `loader.bpf.c`, `interp_bind.bpf.c`,
+//!   `nix_origin.bpf.c`), with the verdicts `binfmt_misc_bpf.c` states on their
+//!   `bpf_object__load`: `bpf_interp_match`, `bpf_interp_load`;
+//!   `transparent_match`, `transparent_load`; `loader_match`, `loader_load`;
+//!   `interp_bind_match`, `interp_bind_load`; `nix_origin_match`,
+//!   `nix_origin_load`; and the `struct hid_bpf_ops` object
+//!   `tools/testing/selftests/hid/progs/hid.c`, with the verdicts
+//!   `tools/testing/selftests/hid/hid_bpf.c` states on its `hid__load`: the 24
+//!   programs `hid_first_event` to `hid_test_infinite_loop_input_report`.
 //!
 //! The programs a source marks `__auxiliary` stand outside the family. The
 //! argument array of a `struct_ops` program reads as `&[u8; N]`, 8 bytes per
@@ -254,13 +269,16 @@ const _: () = {
 /// off=8. Reference may already be released")` and `__msg("Unreleased
 /// reference id=1 alloc_insn=0")`: the kernel ends the four programs.
 const _: () = {
+    static PROG_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn test_refcounted_multi(
-        context: &[u8; 24],
-        _prog_array: *const u8,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let _prog_array = &raw const PROG_ARRAY;
         let refcounted_task: *mut TaskStruct = ptr::with_exposed_provenance_mut(
-            offset(load64(context.as_ptr(), 16)),
+            offset(load64(ptr::from_ref(context).cast::<u8>(), 16)),
         );
         bpf_task_release(refcounted_task);
         ended();
@@ -268,16 +286,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_release(_context: &[u8; 16]) -> i32 {
+    fn subprog_release(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> i32 {
         ended();
         0
     }
 
     #[allow(non_snake_case)]
     #[inline(never)]
-    fn refcounted_fail__global_subprog(context: &[u8; 16]) -> u64 {
+    fn refcounted_fail__global_subprog(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         let task: *mut TaskStruct = ptr::with_exposed_provenance_mut(offset(
-            load64(context.as_ptr(), 8),
+            load64(ptr::from_ref(context).cast::<u8>(), 8),
         ));
         bpf_task_release(task);
         i64::from(subprog_release(context)).cast_unsigned()
@@ -292,11 +314,11 @@ const _: () = {
     #[allow(non_snake_case)]
     #[inline(never)]
     fn refcounted_fail__tail_call(
-        context: &[u8; 16],
-        _prog_array: *const u8,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let _prog_array = &raw const PROG_ARRAY;
         let task: *mut TaskStruct = ptr::with_exposed_provenance_mut(offset(
-            load64(context.as_ptr(), 8),
+            load64(ptr::from_ref(context).cast::<u8>(), 8),
         ));
         bpf_task_release(task);
         ended();
@@ -322,9 +344,11 @@ const _: () = {
 /// `__retval(20002)`: the kernel loads the three programs.
 const _: () = {
     #[inline(never)]
-    fn test_epilogue_exit(context: &[u8; 8]) -> u64 {
+    fn test_epilogue_exit(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         let r1: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
-            context.as_ptr(),
+            ptr::from_ref(context).cast::<u8>(),
             0,
         )));
         let r2 = load64(r1, 0);
@@ -342,15 +366,21 @@ const _: () = {
     #[inline(never)]
     fn syscall_epilogue_exit0() -> u64 {
         let mut args: u64 = 1;
-        i64::from(bpf_kfunc_st_ops_test_epilogue((&raw mut args).cast()))
-            .cast_unsigned()
+        i64::from(
+            low32(bpf_kfunc_st_ops_test_epilogue((&raw mut args).cast()))
+                .cast_signed(),
+        )
+        .cast_unsigned()
     }
 
     #[inline(never)]
     fn syscall_epilogue_exit1() -> u64 {
         let mut args: u64 = 0;
-        i64::from(bpf_kfunc_st_ops_test_epilogue((&raw mut args).cast()))
-            .cast_unsigned()
+        i64::from(
+            low32(bpf_kfunc_st_ops_test_epilogue((&raw mut args).cast()))
+                .cast_signed(),
+        )
+        .cast_unsigned()
     }
 
     holds!(
@@ -402,7 +432,8 @@ const _: () = {
             #[inline(never)]
             fn $name() -> u64 {
                 let mut args: u64 = 0;
-                i64::from($kfunc((&raw mut args).cast())).cast_unsigned()
+                i64::from(low32($kfunc((&raw mut args).cast())).cast_signed())
+                    .cast_unsigned()
             }
         )+
 
@@ -429,8 +460,11 @@ const _: () = {
     #[inline(never)]
     fn syscall_pro_epilogue() -> u64 {
         let mut args: u64 = 0;
-        i64::from(bpf_kfunc_st_ops_test_pro_epilogue((&raw mut args).cast()))
-            .cast_unsigned()
+        i64::from(
+            low32(bpf_kfunc_st_ops_test_pro_epilogue((&raw mut args).cast()))
+                .cast_signed(),
+        )
+        .cast_unsigned()
     }
 
     holds!(syscall_pro_epilogue => [LinuxSafe, XDP]);
@@ -482,7 +516,8 @@ const _: () = {
             #[inline(never)]
             fn $name() -> u64 {
                 let mut args: u64 = 0;
-                i64::from($kfunc((&raw mut args).cast())).cast_unsigned()
+                i64::from(low32($kfunc((&raw mut args).cast())).cast_signed())
+                    .cast_unsigned()
             }
         )+
 
@@ -565,7 +600,7 @@ const _: () = {
     fn untrusted_btf_write_init(_sk: *const u8, tcp_sock_id: u32) -> u64 {
         let v: i32 = 1;
         let p = bpf_rdonly_cast((&raw const v).cast(), 0);
-        let _tp = bpf_rdonly_cast(p, tcp_sock_id);
+        let _tp = bpf_rdonly_cast(p, u64::from(tcp_sock_id));
         ended();
         0
     }
@@ -904,10 +939,10 @@ const _: () = {
                     if *test_pid == 0 || task.pid != *test_pid {
                         return 0;
                     }
-                    let ret = bpf_kfunc_multi_st_ops_test_1(
+                    let ret = low32(bpf_kfunc_multi_st_ops_test_1(
                         args.as_mut_ptr(),
-                        st_ops_id.cast_unsigned(),
-                    );
+                        u64::from(st_ops_id.cast_unsigned()),
+                    )).cast_signed();
                     if ret != $magic {
                         *test_err = test_err.wrapping_add(1);
                     }
@@ -917,10 +952,10 @@ const _: () = {
                 #[inline(never)]
                 fn syscall_prog(st_ops_id: &i32, test_err: &mut i32) -> u64 {
                     let mut args = [0_u8; 8];
-                    let ret = bpf_kfunc_multi_st_ops_test_1(
+                    let ret = low32(bpf_kfunc_multi_st_ops_test_1(
                         args.as_mut_ptr(),
-                        st_ops_id.cast_unsigned(),
-                    );
+                        u64::from(st_ops_id.cast_unsigned()),
+                    )).cast_signed();
                     if ret != $magic {
                         *test_err = test_err.wrapping_add(1);
                     }
@@ -1005,14 +1040,25 @@ const _: () = {
 /// `.bss` `test_2_args`; `test_sleepable`, a `struct_ops.s` program that
 /// returns 0; and `fentry_test_1`, an `fentry/test_1` program that probes
 /// the first argument of the traced program and the 4 bytes of `val` it
-/// points to into the `.bss` `val`. `prog_tests/dummy_st_ops.c` states
+/// points to into the `.bss` `val`. The `struct_ops` programs take the
+/// arguments of their `struct bpf_dummy_ops` member as their context: `test_1`
+/// and `test_sleepable` the one `struct bpf_dummy_ops_state *`, `test_2`
+/// the 5 of `test_2(struct bpf_dummy_ops_state *cb, int a1, unsigned short
+/// a2, char a3, unsigned long a4)` at 0, 8, 16, 24 and 32.
+/// `prog_tests/dummy_st_ops.c` states
 /// `ASSERT_OK_PTR(skel, "dummy_st_ops_load")` on
 /// `dummy_st_ops_success__open_and_load()` and `ASSERT_OK(err,
 /// "load(trace_skel)")` on `trace_dummy_st_ops__load`: the kernel loads the
 /// four programs.
 const _: () = {
     #[inline(never)]
-    fn test_1(state: *mut u8) -> u64 {
+    fn test_1(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let state: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         if state.is_null() {
             return i64::from(0xf2f3_f4f5_u32.cast_signed()).cast_unsigned();
         }
@@ -1023,13 +1069,16 @@ const _: () = {
 
     #[inline(never)]
     fn test_2(
-        state: *const u8,
-        a1: i32,
-        a2: u16,
-        a3: i8,
-        a4: u64,
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_STRUCT_OPS>,
         test_2_args: &mut [u64; 5],
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let state: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 0)));
+        let a1 = low32(load32(context, 8)).cast_signed();
+        let a2 = low16(load16(context, 16));
+        let a3 = low8(load8(context, 24)).cast_signed();
+        let a4 = load64(context, 32);
         test_2_args[0] =
             i64::from(low32(load32(state, 0)).cast_signed()).cast_unsigned();
         test_2_args[1] = i64::from(a1).cast_unsigned();
@@ -1040,7 +1089,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_sleepable(_state: *const u8) -> u64 {
+    fn test_sleepable(
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
@@ -1084,7 +1135,7 @@ const _: () = {
                 if *test_pid == 0 || task.pid != *test_pid {
                     return 0;
                 }
-                let ret = bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr());
+                let ret = low32(bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr())).cast_signed();
                 if ret != $magic {
                     *test_err = test_err.wrapping_add(1);
                 }
@@ -1094,7 +1145,7 @@ const _: () = {
             #[inline(never)]
             fn $syscall(test_err: &mut i32) -> u64 {
                 let mut args = [0_u8; 8];
-                let ret = bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr());
+                let ret = low32(bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr())).cast_signed();
                 if ret != $magic {
                     *test_err = test_err.wrapping_add(1);
                 }
@@ -1123,13 +1174,16 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test_1_a(
-        args: &mut [u8; 8],
+        args: &mut BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         recur: &mut i32,
         test_err_a: &mut i32,
     ) -> u64 {
         if *recur == 0 {
             *recur = recur.wrapping_add(1);
-            let ret = bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr());
+            let ret = low32(bpf_kfunc_multi_st_ops_test_1_assoc(
+                ptr::from_mut(args).cast::<u8>(),
+            ))
+            .cast_signed();
             if ret != -1 {
                 *test_err_a = test_err_a.wrapping_add(1);
             }
@@ -1141,7 +1195,8 @@ const _: () = {
     #[inline(never)]
     fn syscall_prog_a(test_err_a: &mut i32) -> u64 {
         let mut args = [0_u8; 8];
-        let ret = bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr());
+        let ret = low32(bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr()))
+            .cast_signed();
         if ret != 1234 {
             *test_err_a = test_err_a.wrapping_add(1);
         }
@@ -1151,7 +1206,8 @@ const _: () = {
     #[inline(never)]
     fn syscall_prog_b(test_err_b: &mut i32) -> u64 {
         let mut args = [0_u8; 8];
-        let ret = bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr());
+        let ret = low32(bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr()))
+            .cast_signed();
         if ret != 1234 {
             *test_err_b = test_err_b.wrapping_add(1);
         }
@@ -1174,13 +1230,15 @@ const _: () = {
 /// `struct_ops_assoc_in_timer__open_and_load()`: the kernel loads both
 /// programs.
 const _: () = {
+    static ARRAY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+
     static mut RECUR: i32 = 0;
     static mut TIMER_TEST_1_RET: i32 = 0;
     static mut TIMER_CB_RUN: i32 = 0;
 
     #[inline(never)]
     extern "C" fn timer_cb(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -1189,7 +1247,8 @@ const _: () = {
         unsafe {
             *(&raw mut RECUR) = (*(&raw const RECUR)).wrapping_add(1);
             *(&raw mut TIMER_TEST_1_RET) =
-                bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr());
+                low32(bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr()))
+                    .cast_signed();
             *(&raw mut RECUR) = (*(&raw const RECUR)).wrapping_sub(1);
             *(&raw mut TIMER_CB_RUN) =
                 (*(&raw const TIMER_CB_RUN)).wrapping_add(1);
@@ -1198,11 +1257,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_1(
-        array_map: *const u8,
-        timer: Option<&mut [u8; 16]>,
-        timer_ns: &i32,
-    ) -> u64 {
+    fn test_1(timer: Option<&mut [u8; 16]>, timer_ns: &i32) -> u64 {
+        let array_map = &raw const ARRAY_MAP;
         // SAFETY: the program runs on one CPU at a time.
         if unsafe { *(&raw const RECUR) } == 0 {
             let _key: i32 = 0;
@@ -1223,7 +1279,8 @@ const _: () = {
     #[inline(never)]
     fn syscall_prog(test_err: &mut i32) -> u64 {
         let mut args = [0_u8; 8];
-        let ret = bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr());
+        let ret = low32(bpf_kfunc_multi_st_ops_test_1_assoc(args.as_mut_ptr()))
+            .cast_signed();
         if ret != 1234 {
             *test_err = test_err.wrapping_add(1);
         }
@@ -1231,6 +1288,167 @@ const _: () = {
     }
 
     holds!(test_1, syscall_prog => [LinuxSafe, XDP]);
+};
+
+/// `progs/struct_ops_arena.c:26` to `:139`, an object with an arena of 2
+/// pages and the arena globals `arena_touch` and `cb_ptr_val`, arguments
+/// of the bodies under their own names: the four members of `struct
+/// bpf_testmod_ops3` that take an `__arena` pointer, each reading its
+/// context, the argument array of the member (`u64 *ptr` 8 bytes;
+/// `test_arena_stack`, eight leading `u64` and `ptr`, 72 bytes;
+/// `test_arena_multislot`, the 16 bytes of `struct bpf_testmod_arena_pair`
+/// and `ptr`, 24 bytes), adding 1 to `arena_touch` and to the `u64` at the
+/// arena pointer `ptr`: `test_arena_cb` (`ctx[0]`, stored into
+/// `cb_ptr_val` too), `test_arena_nullable_cb` (`ctx[0]`, 0xbee at a null
+/// `ptr`), `test_arena_stack_cb` (`ctx[8]`, 0xbad where `ctx[0]` holds
+/// other than 1 or `ctx[7]` other than 8) and `test_arena_multislot_cb`
+/// (`ctx[2]`, 0xbad where `ctx[0]` holds other than 11 or `ctx[1]` other
+/// than 22); and the `syscall` program `trigger`, under
+/// `__BPF_FEATURE_ADDR_SPACE_CAST`, which allocates a page, stores 41 into
+/// it and drives the four members through the `bpf_testmod` kfuncs
+/// `bpf_testmod_ops3_call_test_arena`, `_nullable` (with the page and with
+/// `NULL`), `_stack` and `_multislot`, the cast `(u64 *)val` handing the
+/// low 32 bits of the page address, checking the value 42 to 45 after each
+/// call and `cb_ptr_val` against `(u32)(u64)val` (2 to 11 at an answer off
+/// the expected one), and frees the page. `arena_arg` and `arena_arg_attach`
+/// of `prog_tests/test_struct_ops_arena.c` state
+/// `ASSERT_OK_PTR(skel, "struct_ops_arena__open_and_load")`: the kernel
+/// loads the five programs.
+const _: () = {
+    static ARENA: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 2, BPF_F_MMAPABLE);
+
+    #[inline(never)]
+    fn test_arena_cb(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+        arena_touch: u64,
+        cb_ptr_val: u64,
+    ) -> u64 {
+        let ptr = load64(ptr::from_ref(context).cast::<u8>(), 0);
+        arena_store(arena_touch, 8, arena_load(arena_touch, 8).wrapping_add(1));
+        arena_store(
+            cb_ptr_val,
+            8,
+            load64(ptr::from_ref(context).cast::<u8>(), 0),
+        );
+        arena_store(ptr, 8, arena_load(ptr, 8).wrapping_add(1));
+        0
+    }
+
+    #[inline(never)]
+    fn test_arena_nullable_cb(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+        arena_touch: u64,
+    ) -> u64 {
+        let ptr = load64(ptr::from_ref(context).cast::<u8>(), 0);
+        arena_store(arena_touch, 8, arena_load(arena_touch, 8).wrapping_add(1));
+        if ptr == 0 {
+            return 0xbee;
+        }
+        arena_store(ptr, 8, arena_load(ptr, 8).wrapping_add(1));
+        0
+    }
+
+    #[inline(never)]
+    fn test_arena_stack_cb(
+        context: &BpfRawTracepointArgs<9, BPF_PROG_TYPE_STRUCT_OPS>,
+        arena_touch: u64,
+    ) -> u64 {
+        let ptr = load64(ptr::from_ref(context).cast::<u8>(), 64);
+        arena_store(arena_touch, 8, arena_load(arena_touch, 8).wrapping_add(1));
+        if load64(ptr::from_ref(context).cast::<u8>(), 0) != 1
+            || load64(ptr::from_ref(context).cast::<u8>(), 56) != 8
+        {
+            return 0xbad;
+        }
+        arena_store(ptr, 8, arena_load(ptr, 8).wrapping_add(1));
+        0
+    }
+
+    #[inline(never)]
+    fn test_arena_multislot_cb(
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
+        arena_touch: u64,
+    ) -> u64 {
+        let ptr = load64(ptr::from_ref(context).cast::<u8>(), 16);
+        arena_store(arena_touch, 8, arena_load(arena_touch, 8).wrapping_add(1));
+        if load64(ptr::from_ref(context).cast::<u8>(), 0) != 11
+            || load64(ptr::from_ref(context).cast::<u8>(), 8) != 22
+        {
+            return 0xbad;
+        }
+        arena_store(ptr, 8, arena_load(ptr, 8).wrapping_add(1));
+        0
+    }
+
+    #[inline(never)]
+    fn trigger(_ctx: *const u8, cb_ptr_val: u64) -> u64 {
+        let arena = &raw const ARENA;
+        let val =
+            bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
+        if val == 0 {
+            return 1;
+        }
+        arena_store(val, 8, 41);
+        let ret =
+            low32(bpf_testmod_ops3_call_test_arena(u64::from(low32(val))))
+                .cast_signed();
+        if ret != 0 {
+            return 2;
+        }
+        if arena_load(val, 8) != 42 {
+            return 3;
+        }
+        if arena_load(cb_ptr_val, 8) != u64::from(low32(val)) {
+            return 4;
+        }
+        let ret = low32(bpf_testmod_ops3_call_test_arena_nullable(u64::from(
+            low32(val),
+        )))
+        .cast_signed();
+        if ret != 0 {
+            return 5;
+        }
+        if arena_load(val, 8) != 43 {
+            return 6;
+        }
+        let ret =
+            low32(bpf_testmod_ops3_call_test_arena_nullable(0)).cast_signed();
+        if ret != 0xbee {
+            return 7;
+        }
+        let ret = low32(bpf_testmod_ops3_call_test_arena_stack(u64::from(
+            low32(val),
+        )))
+        .cast_signed();
+        if ret != 0 {
+            return 8;
+        }
+        if arena_load(val, 8) != 44 {
+            return 9;
+        }
+        let ret = low32(bpf_testmod_ops3_call_test_arena_multislot(u64::from(
+            low32(val),
+        )))
+        .cast_signed();
+        if ret != 0 {
+            return 10;
+        }
+        if arena_load(val, 8) != 45 {
+            return 11;
+        }
+        bpf_arena_free_pages(arena, val, 1);
+        0
+    }
+
+    holds!(
+        test_arena_cb,
+        test_arena_nullable_cb,
+        test_arena_stack_cb,
+        test_arena_multislot_cb,
+        trigger,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/struct_ops_arena_attach.c:8` to `:26`: `fentry_test_arena`,
@@ -1535,36 +1753,36 @@ const _: () = {
 
     #[inline(never)]
     fn in_ack_event(sk: *mut u8, flags: u32) -> u64 {
-        dctcp_update_alpha(sk, flags);
+        dctcp_update_alpha(sk, u64::from(flags));
         0
     }
 
     #[inline(never)]
     fn cong_control(sk: *mut u8, ack: u32, flag: i32, rs: *const u8) -> u64 {
-        bbr_main(sk, ack, flag, rs);
+        bbr_main(sk, u64::from(ack), i64::from(flag).cast_unsigned(), rs);
         0
     }
 
     #[inline(never)]
     fn cong_avoid(sk: *mut u8, ack: u32, acked: u32) -> u64 {
-        cubictcp_cong_avoid(sk, ack, acked);
+        cubictcp_cong_avoid(sk, u64::from(ack), u64::from(acked));
         0
     }
 
     #[inline(never)]
     fn sndbuf_expand(sk: *mut u8) -> u64 {
-        u64::from(bbr_sndbuf_expand(sk))
+        bbr_sndbuf_expand(sk)
     }
 
     #[inline(never)]
     fn undo_cwnd(sk: *mut u8) -> u64 {
         bbr_undo_cwnd(sk);
-        u64::from(dctcp_cwnd_undo(sk))
+        dctcp_cwnd_undo(sk)
     }
 
     #[inline(never)]
     fn cwnd_event(sk: *mut u8, event: u32) -> u64 {
-        dctcp_cwnd_event(sk, event);
+        dctcp_cwnd_event(sk, u64::from(event));
         0
     }
 
@@ -1580,19 +1798,19 @@ const _: () = {
     fn ssthresh(sk: *mut u8) -> u64 {
         bbr_ssthresh(sk);
         dctcp_ssthresh(sk);
-        u64::from(cubictcp_recalc_ssthresh(sk))
+        cubictcp_recalc_ssthresh(sk)
     }
 
     #[inline(never)]
     fn min_tso_segs(sk: *mut u8) -> u64 {
-        u64::from(bbr_min_tso_segs(sk))
+        bbr_min_tso_segs(sk)
     }
 
     #[inline(never)]
     fn set_state(sk: *mut u8, new_state: u8) -> u64 {
-        bbr_set_state(sk, new_state);
-        dctcp_state(sk, new_state);
-        cubictcp_state(sk, new_state);
+        bbr_set_state(sk, u64::from(new_state));
+        dctcp_state(sk, u64::from(new_state));
+        cubictcp_state(sk, u64::from(new_state));
         0
     }
 
@@ -1759,19 +1977,15 @@ const _: () = {
                     tcp::SND_CWND,
                     u64::from(probe32(tp, tcp::SND_SSTHRESH)),
                 );
-                store32(
-                    tp,
-                    tcp::SND_CWND_STAMP,
-                    u64::from(low32(bpf_jiffies64())),
-                );
+                store32(tp, tcp::SND_CWND_STAMP, bpf_jiffies64());
             }
         } else if if probe32(tp, tcp::REORDERING) > 12 {
             flag & 0x2004 != 0
         } else {
             flag & 0x4 != 0
         } {
-            cubictcp_cong_avoid(sk, ack, probe32(rs, 52));
-            store32(tp, tcp::SND_CWND_STAMP, u64::from(low32(bpf_jiffies64())));
+            cubictcp_cong_avoid(sk, u64::from(ack), u64::from(probe32(rs, 52)));
+            store32(tp, tcp::SND_CWND_STAMP, bpf_jiffies64());
         }
         tcp_update_pacing_rate(sk);
         0
@@ -1779,12 +1993,12 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_cubic_recalc_ssthresh(sk: *mut u8) -> u64 {
-        u64::from(cubictcp_recalc_ssthresh(sk))
+        cubictcp_recalc_ssthresh(sk)
     }
 
     #[inline(never)]
     fn bpf_cubic_state(sk: *mut u8, new_state: u8) -> u64 {
-        cubictcp_state(sk, new_state);
+        cubictcp_state(sk, u64::from(new_state));
         0
     }
 
@@ -1796,7 +2010,7 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_cubic_undo_cwnd(sk: *mut u8) -> u64 {
-        u64::from(tcp_reno_undo_cwnd(sk))
+        tcp_reno_undo_cwnd(sk)
     }
 
     holds!(
@@ -1838,6 +2052,9 @@ const _: () = {
 /// `ASSERT_OK_PTR(dctcp_skel, "bpf_dctcp__open_and_load")`: the kernel loads
 /// the seven programs.
 const _: () = {
+    static SK_STG_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 4, 0, BPF_F_NO_PREALLOC);
+
     const NEXT_SEQ: isize = 16;
 
     #[repr(C)]
@@ -1894,7 +2111,7 @@ const _: () = {
         if probe32(ce_state, 0) != new_ce_state {
             if probe8(sk, tcp::ICSK_ACK_PENDING) & 2 != 0 {
                 dctcp_ece_ack_cwr(sk, probe32(ce_state, 0));
-                bpf_tcp_send_ack(sk, probe32(prior_rcv_nxt, 0));
+                bpf_tcp_send_ack(sk, u64::from(probe32(prior_rcv_nxt, 0)));
             }
             let pending = probe8(sk, tcp::ICSK_ACK_PENDING);
             store8(sk, tcp::ICSK_ACK_PENDING, u64::from(pending | 8));
@@ -1907,26 +2124,32 @@ const _: () = {
     #[inline(never)]
     fn bpf_dctcp_init(
         sk: *mut u8,
-        sk_stg_map: *const u8,
         fallback_cc: &[u8; 16],
         bss: &mut Bss,
     ) -> u64 {
+        let sk_stg_map = &raw const SK_STG_MAP;
         let tp = sk;
         let ca = ca(sk);
         if probe8(tp, tcp::ECN_FLAGS) & 1 == 0 && fallback_cc[0] != 0 {
-            if bpf_setsockopt(sk, 6, 13, fallback_cc.as_ptr(), 16) == -16 {
+            if bpf_setsockopt(sk, 6, 13, fallback_cc.as_ptr(), 16).cast_signed()
+                == -16
+            {
                 bss.ebusy_cnt = bss.ebusy_cnt.wrapping_add(1);
             }
-            if bpf_setsockopt(sk, 6, 13, b"bpf_dctcp\0".as_ptr(), 10) == -16 {
+            if bpf_setsockopt(sk, 6, 13, b"bpf_dctcp\0".as_ptr(), 10)
+                .cast_signed()
+                == -16
+            {
                 bss.ebusy_cnt = bss.ebusy_cnt.wrapping_add(1);
             }
-            if bpf_setsockopt(sk, 6, 13, fallback_cc.as_ptr(), 16) == -16 {
+            if bpf_setsockopt(sk, 6, 13, fallback_cc.as_ptr(), 16).cast_signed()
+                == -16
+            {
                 bss.ebusy_cnt = bss.ebusy_cnt.wrapping_add(1);
             }
-            bss.tcp_cdg_res = low32(
-                bpf_setsockopt(sk, 6, 13, b"cdg\0".as_ptr(), 4).cast_unsigned(),
-            )
-            .cast_signed();
+            bss.tcp_cdg_res =
+                low32(bpf_setsockopt(sk, 6, 13, b"cdg\0".as_ptr(), 4))
+                    .cast_signed();
             bpf_getsockopt(sk, 6, 13, bss.cc_res.as_mut_ptr(), 16);
             return 0;
         }
@@ -1934,10 +2157,10 @@ const _: () = {
         store32(ca, 12, 1024);
         store32(ca, 24, 0);
         store32(ca, 20, 0);
-        let stg = bpf_sk_storage_get(sk_stg_map, tp, ptr::null_mut(), 0);
+        let stg = bpf_sk_storage_get(sk_stg_map, tp.cast(), ptr::null_mut(), 0);
         if !stg.is_null() {
             bss.stg_result = low32(load32(stg, 0)).cast_signed();
-            bpf_sk_storage_delete(sk_stg_map, tp);
+            bpf_sk_storage_delete(sk_stg_map, tp.cast());
         }
         dctcp_reset(tp, ca);
         0
@@ -2025,7 +2248,7 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_dctcp_cong_avoid(sk: *mut u8, ack: u32, acked: u32) -> u64 {
-        tcp_reno_cong_avoid(sk, ack, acked);
+        tcp_reno_cong_avoid(sk, u64::from(ack), u64::from(acked));
         0
     }
 
@@ -2052,10 +2275,11 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn bpf_qdisc_test_enqueue(
-        skb: *mut u8,
+        skb: &mut BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
         _sch: *mut u8,
         to_free: *mut u8,
     ) -> u64 {
+        let skb = ptr::from_mut(skb).cast::<u8>();
         bpf_qdisc_skb_drop(skb, to_free);
         1
     }
@@ -2101,12 +2325,18 @@ const _: () = {
 /// `smc_policy_ip` (`BPF_MAP_TYPE_HASH`, an 8-byte key of `sip` and `dip`, a
 /// 1-byte value) holds for them, or the global `default_ip_strat_value` at a
 /// null answer. The offsets the loader relocates the `___local` flavours to
-/// read as arguments. `prog_tests/test_bpf_smc.c` states `ASSERT_OK_PTR(skel,
-/// "bpf_smc__open_and_load")`: the kernel loads the five programs.
+/// read as arguments. `smc_run` takes the 3 arguments of
+/// `update_socket_protocol(int family, int type, int protocol)` and the
+/// return slot as its context. `prog_tests/test_bpf_smc.c` states
+/// `ASSERT_OK_PTR(skel, "bpf_smc__open_and_load")`: the kernel loads the five
+/// programs.
 const _: () = {
+    static SMC_POLICY_IP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 8, 1, 128, BPF_F_NO_PREALLOC);
+
     #[inline(always)]
     fn smc_check(
-        smc_policy_ip: *const u8,
+        smc_policy_ip: *const BpfMap,
         default_ip_strat_value: &bool,
         src: u32,
         dst: u32,
@@ -2145,14 +2375,20 @@ const _: () = {
 
     #[inline(never)]
     fn smc_run(
-        family: i32,
-        r#type: i32,
-        protocol: i32,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_MODIFY_RETURN,
+        >,
         task: Option<&TaskStruct>,
         nsproxy_off: isize,
         net_ns_off: isize,
         hs_ctrl_off: isize,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let family = low32(load32(context, 0)).cast_signed();
+        let r#type = low32(load32(context, 8)).cast_signed();
+        let protocol = low32(load32(context, 16)).cast_signed();
         let protocol_out = i64::from(protocol).cast_unsigned();
         if family != 2 && family != 10 {
             return protocol_out;
@@ -2181,9 +2417,9 @@ const _: () = {
     fn bpf_smc_set_tcp_option_cond(
         _tp: *const u8,
         ireq: *const u8,
-        smc_policy_ip: *const u8,
         default_ip_strat_value: &bool,
     ) -> u64 {
+        let smc_policy_ip = &raw const SMC_POLICY_IP;
         smc_check(
             smc_policy_ip,
             default_ip_strat_value,
@@ -2195,9 +2431,9 @@ const _: () = {
     #[inline(never)]
     fn bpf_smc_set_tcp_option(
         tp: *const u8,
-        smc_policy_ip: *const u8,
         default_ip_strat_value: &bool,
     ) -> u64 {
+        let smc_policy_ip = &raw const SMC_POLICY_IP;
         smc_check(
             smc_policy_ip,
             default_ip_strat_value,
@@ -2526,7 +2762,8 @@ const _: () = {
     fn bpf_cubic_init(sk: *mut u8, nodelay_init_reject: &mut bool) -> u64 {
         let ca = ca(sk);
         let true_val: i32 = 1;
-        let ret = bpf_setsockopt(sk, 6, 1, (&raw const true_val).cast(), 4);
+        let ret = bpf_setsockopt(sk, 6, 1, (&raw const true_val).cast(), 4)
+            .cast_signed();
         if ret == -95 {
             *nodelay_init_reject = true;
         }
@@ -2543,7 +2780,8 @@ const _: () = {
         let ca = ca(sk);
         let now = jiffies32();
         let true_val: i32 = 1;
-        let ret = bpf_setsockopt(sk, 6, 1, (&raw const true_val).cast(), 4);
+        let ret = bpf_setsockopt(sk, 6, 1, (&raw const true_val).cast(), 4)
+            .cast_signed();
         if ret == -95 {
             *nodelay_cwnd_event_tx_start_reject = true;
         }
@@ -2577,13 +2815,13 @@ const _: () = {
             if before(get(ca, END_SEQ), ack) {
                 bictcp_hystart_reset(sk);
             }
-            acked = tcp_slow_start(tp, acked);
+            acked = low32(tcp_slow_start(tp, u64::from(acked)));
             if acked == 0 {
                 return 0;
             }
         }
         bictcp_update(ca, probe32(tp, tcp::SND_CWND), acked, config_hz);
-        tcp_cong_avoid_ai(tp, get(ca, CNT), acked);
+        tcp_cong_avoid_ai(tp, u64::from(get(ca, CNT)), u64::from(acked));
         0
     }
 
@@ -2656,7 +2894,7 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_cubic_undo_cwnd(sk: *mut u8) -> u64 {
-        u64::from(tcp_reno_undo_cwnd(sk))
+        tcp_reno_undo_cwnd(sk)
     }
 
     holds!(
@@ -2708,12 +2946,13 @@ mod qdisc {
 const _: () = {
     #[inline(never)]
     fn bpf_fifo_enqueue(
-        skb: *mut u8,
+        skb: &mut BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
         sch: *mut u8,
         to_free: *mut u8,
         data_a: &mut [u8; 24],
         local_type_id: u64,
     ) -> u64 {
+        let skb = ptr::from_mut(skb).cast::<u8>();
         let q_fifo_lock = data_a.as_mut_ptr();
         let q_fifo = data_a.as_mut_ptr().wrapping_add(8);
         'drop: {
@@ -2800,7 +3039,7 @@ const _: () = {
         let end = probe32(sch, qdisc::QLEN).cast_signed();
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
-        bpf_iter_num_new(it, 0, end);
+        bpf_iter_num_new(it, 0, i64::from(end).cast_unsigned());
         loop {
             let t = bpf_iter_num_next(it);
             if t.is_null() {
@@ -2876,6 +3115,10 @@ const _: () = {
 /// states `ASSERT_OK_PTR(fq_skel, "bpf_qdisc_fq__open_and_load")`: the kernel
 /// loads the five programs.
 const _: () = {
+    static FQ_PRIO_FLOWS: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+    static FQ_NONPRIO_FLOWS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1048576, 0);
+
     const NUM_QUEUE: u32 = 1 << 20;
     const QUANTUM: isize = 0;
     const INITIAL_QUANTUM: isize = 4;
@@ -2996,7 +3239,7 @@ const _: () = {
     #[inline(always)]
     fn fq_flows_is_empty(head: *mut u8, lock: *mut u8) -> bool {
         bpf_spin_lock(lock);
-        let empty = bpf_list_empty(head);
+        let empty = bpf_list_empty(head) != 0;
         bpf_spin_unlock(lock);
         empty
     }
@@ -3034,7 +3277,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn fq_remove_flows(
-        flow_map: *const u8,
+        flow_map: *const BpfMap,
         hash: *const u8,
         sflow: *mut u8,
         ctx: *mut u8,
@@ -3050,7 +3293,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn fq_gc(fq_nonprio_flows: *const u8) {
+    fn fq_gc(fq_nonprio_flows: *const BpfMap) {
         let mut cb_ctx = [0_u32; 3];
         cb_ctx[0] = 1;
         cb_ctx[1] = 0;
@@ -3065,8 +3308,8 @@ const _: () = {
 
     #[inline(always)]
     fn fq_new_flow(
-        flow_map: *const u8,
-        fq_nonprio_flows: *const u8,
+        flow_map: *const BpfMap,
+        fq_nonprio_flows: *const BpfMap,
         hash: u64,
         flow_node_id: u64,
     ) -> (i32, *mut u8) {
@@ -3084,7 +3327,8 @@ const _: () = {
             (&raw const hash).cast(),
             (&raw const tmp).cast(),
             0,
-        );
+        )
+        .cast_signed();
         if ret == -12 || ret == -7 {
             fq_gc(fq_nonprio_flows);
             bpf_map_update_elem(
@@ -3106,8 +3350,8 @@ const _: () = {
     #[inline(always)]
     fn fq_classify(
         skb: *mut u8,
-        fq_prio_flows: *const u8,
-        fq_nonprio_flows: *const u8,
+        fq_prio_flows: *const BpfMap,
+        fq_nonprio_flows: *const BpfMap,
         flow_node_id: u64,
     ) -> (i32, *mut u8) {
         let sk: *const u8 =
@@ -3122,12 +3366,14 @@ const _: () = {
         } else {
             if sk.is_null() || sk_listener(sk) {
                 hash = u64::from(
-                    bpf_skb_get_hash(skb) & low32(load32(q(), ORPHAN_MASK)),
+                    low32(bpf_skb_get_hash(skb))
+                        & low32(load32(q(), ORPHAN_MASK)),
                 );
                 hash |= 1 << 32;
             } else if probe8(sk, 18) == 7 {
                 hash = u64::from(
-                    bpf_skb_get_hash(skb) & low32(load32(q(), ORPHAN_MASK)),
+                    low32(bpf_skb_get_hash(skb))
+                        & low32(load32(q(), ORPHAN_MASK)),
                 );
                 hash |= 1 << 32;
             } else {
@@ -3159,14 +3405,15 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_fq_enqueue(
-        skb: *mut u8,
+        skb: &mut BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
         sch: *mut u8,
         to_free: *mut u8,
-        fq_prio_flows: *const u8,
-        fq_nonprio_flows: *const u8,
         flow_node_id: u64,
         skb_node_id: u64,
     ) -> u64 {
+        let fq_prio_flows = &raw const FQ_PRIO_FLOWS;
+        let fq_nonprio_flows = &raw const FQ_NONPRIO_FLOWS;
+        let skb = ptr::from_mut(skb).cast::<u8>();
         'drop: {
             if probe32(sch, qdisc::QLEN) >= probe32(sch, qdisc::LIMIT) {
                 break 'drop;
@@ -3341,7 +3588,7 @@ const _: () = {
         );
         store64(q(), TIME_NEXT_DELAYED_FLOW, !0);
         bpf_loop(
-            NUM_QUEUE,
+            u64::from(NUM_QUEUE),
             fq_unset_throttled_flows,
             ctx.as_mut_ptr().cast(),
             0,
@@ -3445,7 +3692,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn fq_dequeue_prio(fq_prio_flows: *const u8) -> *mut u8 {
+    fn fq_dequeue_prio(fq_prio_flows: *const BpfMap) -> *mut u8 {
         let hash: u64 = 0;
         let mut skb = ptr::null_mut::<u8>();
         let sflow =
@@ -3480,7 +3727,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_fq_dequeue(sch: *mut u8, fq_prio_flows: *const u8) -> u64 {
+    fn bpf_fq_dequeue(sch: *mut u8) -> u64 {
+        let fq_prio_flows = &raw const FQ_PRIO_FLOWS;
         let mut cb_ctx = [0_u64; 3];
         if probe32(sch, qdisc::QLEN) == 0 {
             return 0;
@@ -3494,7 +3742,7 @@ const _: () = {
             let end = probe32(sch, qdisc::LIMIT).cast_signed();
             let mut it = MaybeUninit::<u64>::uninit();
             let it = it.as_mut_ptr().cast::<u8>();
-            bpf_iter_num_new(it, 0, end);
+            bpf_iter_num_new(it, 0, i64::from(end).cast_unsigned());
             loop {
                 let t = bpf_iter_num_next(it);
                 if t.is_null() {
@@ -3557,12 +3805,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_fq_reset(
-        sch: *mut u8,
-        fq_prio_flows: *const u8,
-        fq_nonprio_flows: *const u8,
-        flow_node_id: u64,
-    ) -> u64 {
+    fn bpf_fq_reset(sch: *mut u8, flow_node_id: u64) -> u64 {
+        let fq_prio_flows = &raw const FQ_PRIO_FLOWS;
+        let fq_nonprio_flows = &raw const FQ_NONPRIO_FLOWS;
         let mut utf_ctx = [0_u64; 2];
         utf_ctx[0] = 1;
         let mut rf_ctx = [0_u32; 3];
@@ -3586,11 +3831,16 @@ const _: () = {
             0,
         );
         fq_new_flow(fq_prio_flows, fq_nonprio_flows, hash, flow_node_id);
-        bpf_loop(NUM_QUEUE, fq_remove_flows_in_list, ptr::null_mut(), 0);
+        bpf_loop(
+            u64::from(NUM_QUEUE),
+            fq_remove_flows_in_list,
+            ptr::null_mut(),
+            0,
+        );
         store32(q(), NEW_FLOW_CNT, 0);
         store32(q(), OLD_FLOW_CNT, 0);
         bpf_loop(
-            NUM_QUEUE,
+            u64::from(NUM_QUEUE),
             fq_unset_throttled_flows,
             utf_ctx.as_mut_ptr().cast(),
             0,
@@ -3603,10 +3853,10 @@ const _: () = {
         sch: *mut u8,
         _opt: *const u8,
         _extack: *const u8,
-        fq_prio_flows: *const u8,
-        fq_nonprio_flows: *const u8,
         flow_node_id: u64,
     ) -> u64 {
+        let fq_prio_flows = &raw const FQ_PRIO_FLOWS;
+        let fq_nonprio_flows = &raw const FQ_NONPRIO_FLOWS;
         let dev_queue: *const u8 = ptr::with_exposed_provenance(offset(
             probe64(sch, qdisc::DEV_QUEUE),
         ));
@@ -3651,6 +3901,971 @@ const _: () = {
         bpf_fq_reset,
         bpf_fq_init,
         bpf_fq_destroy,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// The bytes `bprm->buf[0..5]` of a `struct linux_binprm` (`buf` 152 on the
+/// x86-64 kernel BTF) open an ELF64 header: `0x7f`, `'E'`, `'L'`, `'F'` and
+/// `ELFCLASS64` (2) at `EI_CLASS` (4), each read through the probe load.
+#[inline(always)]
+fn binprm_is_elf64(bprm: *const u8) -> bool {
+    probe8(bprm, 152) == 0x7f
+        && probe8(bprm, 153) == b'E'
+        && probe8(bprm, 154) == b'L'
+        && probe8(bprm, 155) == b'F'
+        && probe8(bprm, 152 + 4) == 2
+}
+
+/// `e_machine`, the little-endian 16 bits at 18 of `bprm->buf`, read byte by
+/// byte.
+#[inline(always)]
+fn binprm_machine(bprm: *const u8) -> u16 {
+    u16::from(probe8(bprm, 152 + 18)) | (u16::from(probe8(bprm, 152 + 19)) << 8)
+}
+
+/// `tools/testing/selftests/exec/bpf_interp.bpf.c:27` to `:54`,
+/// `transparent.bpf.c:23` to `:50`, `loader.bpf.c:23` to `:49` and
+/// `interp_bind.bpf.c:26` to `:69`: the sleepable `match` and `load`
+/// operators of a `struct binfmt_misc_ops`. `bpf_interp_match` and
+/// `transparent_match` answer whether `bprm->buf` opens an ELF64 header
+/// whose `e_machine` reads `EM_AARCH64` (183) or `EM_RISCV` (243);
+/// `loader_match` answers whether it opens one with `"LDRTST"` at `EI_PAD`
+/// (9); `interp_bind_match` answers whether `elf_machine(bprm)` reads
+/// `EM_AARCH64`, `EM_RISCV` or `EM_ARM` (40). `bpf_interp_load` returns
+/// `bpf_binprm_set_interp` on the frame string `"/tmp/binfmt_bpf_interp"`
+/// (23 bytes); `transparent_load` and `loader_load` first return a nonzero
+/// answer of `bpf_binprm_set_flags` with `BPF_BINPRM_TRANSPARENT` and
+/// `BPF_BINPRM_LOADER` and then set `"/tmp/binfmt_transparent_interp"` (31
+/// bytes) and `"/tmp/binfmt_loader_interp"` (26 bytes); `interp_bind_load`
+/// returns `bpf_binprm_select_interp` on the frame strings `"first"` (6),
+/// `"second"` (7) or `"unbound"` (8) as `elf_machine(bprm)` reads
+/// `EM_AARCH64`, `EM_RISCV` or another machine. `binfmt_misc_bpf.c` loads
+/// each object through `bpf_case_start` (`bpf_object__load`, failing the case
+/// with "load %s failed") and states `ASSERT_EQ(..., 0)` on it: the kernel
+/// loads the eight programs.
+const _: () = {
+    #[inline(never)]
+    fn bpf_interp_match(bprm: *const u8) -> u64 {
+        if !binprm_is_elf64(bprm) {
+            return 0;
+        }
+        u64::from(binprm_machine(bprm) == 183)
+    }
+
+    #[inline(never)]
+    fn bpf_interp_load(bprm: *const u8) -> u64 {
+        let interp = *b"/tmp/binfmt_bpf_interp\0";
+        i64::from(
+            low32(bpf_binprm_set_interp(bprm, interp.as_ptr(), 23))
+                .cast_signed(),
+        )
+        .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn transparent_match(bprm: *const u8) -> u64 {
+        if !binprm_is_elf64(bprm) {
+            return 0;
+        }
+        u64::from(binprm_machine(bprm) == 243)
+    }
+
+    #[inline(never)]
+    fn transparent_load(bprm: *const u8) -> u64 {
+        let interp = *b"/tmp/binfmt_transparent_interp\0";
+        let err = low32(bpf_binprm_set_flags(bprm, u64::from(1_u32 << 3)))
+            .cast_signed();
+        if err != 0 {
+            return i64::from(err).cast_unsigned();
+        }
+        i64::from(
+            low32(bpf_binprm_set_interp(bprm, interp.as_ptr(), 31))
+                .cast_signed(),
+        )
+        .cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn loader_match(bprm: *const u8) -> u64 {
+        if !binprm_is_elf64(bprm) {
+            return 0;
+        }
+        u64::from(
+            probe8(bprm, 152 + 9) == b'L'
+                && probe8(bprm, 152 + 9 + 1) == b'D'
+                && probe8(bprm, 152 + 9 + 2) == b'R'
+                && probe8(bprm, 152 + 9 + 3) == b'T'
+                && probe8(bprm, 152 + 9 + 4) == b'S'
+                && probe8(bprm, 152 + 9 + 5) == b'T',
+        )
+    }
+
+    #[inline(never)]
+    fn loader_load(bprm: *const u8) -> u64 {
+        let interp = *b"/tmp/binfmt_loader_interp\0";
+        let err = low32(bpf_binprm_set_flags(bprm, u64::from(1_u32 << 4)))
+            .cast_signed();
+        if err != 0 {
+            return i64::from(err).cast_unsigned();
+        }
+        i64::from(
+            low32(bpf_binprm_set_interp(bprm, interp.as_ptr(), 26))
+                .cast_signed(),
+        )
+        .cast_unsigned()
+    }
+
+    #[inline(always)]
+    fn elf_machine(bprm: *const u8) -> u16 {
+        if !binprm_is_elf64(bprm) {
+            return 0;
+        }
+        binprm_machine(bprm)
+    }
+
+    #[inline(never)]
+    fn interp_bind_match(bprm: *const u8) -> u64 {
+        let machine = elf_machine(bprm);
+        u64::from(machine == 183 || machine == 243 || machine == 40)
+    }
+
+    #[inline(never)]
+    fn interp_bind_load(bprm: *const u8) -> u64 {
+        let first = *b"first\0";
+        let second = *b"second\0";
+        let unbound = *b"unbound\0";
+        let ret = match elf_machine(bprm) {
+            183 => low32(bpf_binprm_select_interp(bprm, first.as_ptr(), 6))
+                .cast_signed(),
+            243 => low32(bpf_binprm_select_interp(bprm, second.as_ptr(), 7))
+                .cast_signed(),
+            _ => low32(bpf_binprm_select_interp(bprm, unbound.as_ptr(), 8))
+                .cast_signed(),
+        };
+        i64::from(ret).cast_unsigned()
+    }
+
+    holds!(
+        bpf_interp_match,
+        bpf_interp_load,
+        transparent_match,
+        transparent_load,
+        loader_match,
+        loader_load,
+        interp_bind_match,
+        interp_bind_load,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `tools/testing/selftests/exec/nix_origin.bpf.c:43` to `:217`:
+/// `nix_origin_match` and `nix_origin_load`, the sleepable operators of a
+/// `struct binfmt_misc_ops` over the `BPF_MAP_TYPE_HASH` `scratch_map` (512
+/// `__u64` keys of `struct scratch`: `interp` 0 and `path` 4096, 4096 bytes
+/// each) and the zeroed `.rodata` `zero_scratch`. `find_pt_interp(dp, phdr)`
+/// reads the 64-byte `struct elf64_hdr` through `bpf_dynptr_read`, answers
+/// false unless `e_phentsize` (54) reads 56, and walks `bpf_for(i, 0,
+/// ehdr.e_phnum)` (`e_phnum` 56) below `MAX_PHDRS` (64), reading each
+/// 56-byte `struct elf64_phdr` at `e_phoff + i * 56` (`e_phoff` 32) and
+/// answering true at the first `p_type` (0) `PT_INTERP` (3).
+/// `nix_origin_match` answers false for a binary outside ELF64, and
+/// otherwise creates the file dynptr of `bprm->file` (64 of `struct
+/// linux_binprm`, trusted) and answers whether the `PT_INTERP` it finds
+/// holds more than 8 bytes (`p_filesz` 32) opening with `"$ORIGIN/"` (8
+/// bytes read at `p_offset` 8 into the frame `prefix`), discarding the
+/// dynptr on every path. `nix_origin_load` returns `-ENOEXEC` (-8) unless
+/// the `PT_INTERP` holds 9 to 4095 bytes, masks the size by 4095, writes
+/// `zero_scratch` under the pid and tgid key (`goto out` at a failure),
+/// reads the interpreter path into `interp` past the null check of the
+/// lookup and checks its last byte and its `"$ORIGIN/"` prefix, then
+/// returns `-ENOENT` (-2) unless `bpf_path_d_path(&bprm->file->f_path, ...)`
+/// (`f_path` 64 of `struct file`) writes 1 to 4096 bytes opening with `/`,
+/// finds the last `/` through `bpf_for(i, 1, len - 1)`, returns
+/// `-ENAMETOOLONG` (-36) where the spliced size passes 4096, splices the
+/// suffix through `bpf_for(i, 0, sfx)` and returns `bpf_binprm_set_interp`
+/// on `path`, deleting the key at `out_del` and discarding the dynptr at
+/// `out`. `binfmt_misc_bpf.c` states `EXPECT_EQ(run_case(self->obj,
+/// "nix_origin", ...), 0)` on the object: the kernel loads both programs.
+const _: () = {
+    #[inline(always)]
+    fn binprm_file(bprm: *const u8) -> *mut u8 {
+        ptr::with_exposed_provenance_mut(offset(probe64(bprm, 64)))
+    }
+
+    #[inline(always)]
+    fn find_pt_interp(dp: *mut u8, phdr: *mut u8) -> bool {
+        let mut ehdr = [0_u8; 64];
+        let mut found = false;
+        if bpf_dynptr_read(ehdr.as_mut_ptr(), 64, dp, 0, 0).cast_signed() != 0 {
+            return false;
+        }
+        if load16(ehdr.as_ptr(), 54) != 56 {
+            return false;
+        }
+        let mut it = MaybeUninit::<u64>::uninit();
+        let it = it.as_mut_ptr().cast::<u8>();
+        bpf_iter_num_new(
+            it,
+            0,
+            i64::from(i32::from(low16(load16(ehdr.as_ptr(), 56))))
+                .cast_unsigned(),
+        );
+        loop {
+            let t = bpf_iter_num_next(it);
+            if t.is_null() {
+                break;
+            }
+            let i = low32(load32(t, 0)).cast_signed();
+            if i < 0 || i >= i32::from(low16(load16(ehdr.as_ptr(), 56))) {
+                break;
+            }
+            if i >= 64 {
+                break;
+            }
+            let at = load64(ehdr.as_ptr(), 32)
+                .wrapping_add(i64::from(i).cast_unsigned().wrapping_mul(56));
+            if bpf_dynptr_read(phdr, 56, dp, u64::from(low32(at)), 0)
+                .cast_signed()
+                != 0
+            {
+                bpf_iter_num_destroy(it);
+                return false;
+            }
+            if load32(phdr, 0) == 3 {
+                found = true;
+                break;
+            }
+        }
+        bpf_iter_num_destroy(it);
+        found
+    }
+
+    #[inline(never)]
+    fn nix_origin_match(bprm: *const u8) -> u64 {
+        let mut prefix = [0_u8; 8];
+        let mut phdr = [0_u8; 56];
+        let mut dp = MaybeUninit::<[u8; 16]>::uninit();
+        let dp = dp.as_mut_ptr().cast::<u8>();
+        let mut ours = false;
+        if !binprm_is_elf64(bprm) {
+            return 0;
+        }
+        'out: {
+            if low32(bpf_dynptr_from_file(binprm_file(bprm), 0, dp))
+                .cast_signed()
+                != 0
+            {
+                break 'out;
+            }
+            if find_pt_interp(dp, phdr.as_mut_ptr())
+                && load64(phdr.as_ptr(), 32) > 7 + 1
+                && bpf_dynptr_read(
+                    prefix.as_mut_ptr(),
+                    8,
+                    dp,
+                    u64::from(low32(load64(phdr.as_ptr(), 8))),
+                    0,
+                )
+                .cast_signed()
+                    == 0
+            {
+                ours = bpf_strncmp(prefix.as_ptr(), 8, b"$ORIGIN/\0".as_ptr())
+                    .cast_signed()
+                    == 0;
+            }
+        }
+        bpf_dynptr_file_discard(dp);
+        u64::from(ours)
+    }
+
+    #[inline(never)]
+    fn nix_origin_load(
+        bprm: *const u8,
+        scratch_map: *const BpfMap,
+        zero_scratch: &[u8; 8192],
+        pid_tgid: u64,
+    ) -> u64 {
+        let mut phdr = [0_u8; 56];
+        let mut dp = MaybeUninit::<[u8; 16]>::uninit();
+        let dp = dp.as_mut_ptr().cast::<u8>();
+        let mut ret: i32 = -8;
+        let file = binprm_file(bprm);
+        'out: {
+            if low32(bpf_dynptr_from_file(file, 0, dp)).cast_signed() != 0 {
+                break 'out;
+            }
+            if !find_pt_interp(dp, phdr.as_mut_ptr()) {
+                break 'out;
+            }
+            let mut isz = low32(load64(phdr.as_ptr(), 32));
+            if isz <= 7 + 1 || isz >= 4096 {
+                break 'out;
+            }
+            isz &= 4096 - 1;
+            let id = pid_tgid;
+            if bpf_map_update_elem(
+                scratch_map,
+                (&raw const id).cast(),
+                zero_scratch.as_ptr(),
+                0,
+            )
+            .cast_signed()
+                != 0
+            {
+                break 'out;
+            }
+            'out_del: {
+                let sc =
+                    bpf_map_lookup_elem(scratch_map, (&raw const id).cast());
+                if sc.is_null() {
+                    break 'out_del;
+                }
+                if bpf_dynptr_read(
+                    sc,
+                    u64::from(isz),
+                    dp,
+                    u64::from(low32(load64(phdr.as_ptr(), 8))),
+                    0,
+                )
+                .cast_signed()
+                    != 0
+                {
+                    break 'out_del;
+                }
+                let last = isize::try_from(isz - 1).unwrap_or(isize::MAX);
+                if load8(sc, last) != 0 {
+                    break 'out_del;
+                }
+                if load8(sc, 0) != u64::from(b'$')
+                    || load8(sc, 1) != u64::from(b'O')
+                    || load8(sc, 2) != u64::from(b'R')
+                    || load8(sc, 3) != u64::from(b'I')
+                    || load8(sc, 4) != u64::from(b'G')
+                    || load8(sc, 5) != u64::from(b'I')
+                    || load8(sc, 6) != u64::from(b'N')
+                    || load8(sc, 7) != u64::from(b'/')
+                {
+                    break 'out_del;
+                }
+                ret = -2;
+                let path = sc.wrapping_add(4096);
+                let len =
+                    low32(bpf_path_d_path(file.wrapping_add(64), path, 4096))
+                        .cast_signed();
+                if len <= 0 || len.cast_unsigned() > 4096 {
+                    break 'out_del;
+                }
+                if load8(path, 0) != u64::from(b'/') {
+                    break 'out_del;
+                }
+                let mut slash: u32 = 0;
+                let mut it = MaybeUninit::<u64>::uninit();
+                let it = it.as_mut_ptr().cast::<u8>();
+                bpf_iter_num_new(it, 1, i64::from(len - 1).cast_unsigned());
+                loop {
+                    let t = bpf_iter_num_next(it);
+                    if t.is_null() {
+                        break;
+                    }
+                    let i = low32(load32(t, 0)).cast_signed();
+                    if i < 1 || i >= len - 1 {
+                        break;
+                    }
+                    if i.cast_unsigned() >= 4096 {
+                        break;
+                    }
+                    if load8(path, isize::try_from(i).unwrap_or(isize::MAX))
+                        == u64::from(b'/')
+                    {
+                        slash = i.cast_unsigned();
+                    }
+                }
+                bpf_iter_num_destroy(it);
+                let sfx = isz.wrapping_sub(7);
+                let rsz = slash.wrapping_add(sfx);
+                if rsz > 4096 {
+                    ret = -36;
+                    break 'out_del;
+                }
+                let mut splice = MaybeUninit::<u64>::uninit();
+                let splice = splice.as_mut_ptr().cast::<u8>();
+                bpf_iter_num_new(
+                    splice,
+                    0,
+                    i64::from(sfx.cast_signed()).cast_unsigned(),
+                );
+                loop {
+                    let t = bpf_iter_num_next(splice);
+                    if t.is_null() {
+                        break;
+                    }
+                    let i = low32(load32(t, 0)).cast_signed();
+                    if i < 0 || i.cast_unsigned() >= sfx {
+                        break;
+                    }
+                    let s = 7_u32.wrapping_add(i.cast_unsigned());
+                    let d = slash.wrapping_add(i.cast_unsigned());
+                    if s >= 4096 || d >= 4096 {
+                        break;
+                    }
+                    let byte =
+                        load8(sc, isize::try_from(s).unwrap_or(isize::MAX));
+                    store8(
+                        path,
+                        isize::try_from(d).unwrap_or(isize::MAX),
+                        byte,
+                    );
+                }
+                bpf_iter_num_destroy(splice);
+                ret = low32(bpf_binprm_set_interp(bprm, path, u64::from(rsz)))
+                    .cast_signed();
+            }
+            bpf_map_delete_elem(scratch_map, (&raw const id).cast());
+        }
+        bpf_dynptr_file_discard(dp);
+        i64::from(ret).cast_unsigned()
+    }
+
+    holds!(nix_origin_match, nix_origin_load => [LinuxSafe, XDP]);
+};
+
+/// `tools/testing/selftests/hid/progs/hid.c:14` to `:636`: the operators of
+/// `struct hid_bpf_ops` objects over a `struct hid_bpf_ctx` (`hid` 0, `size`
+/// 12; `struct hid_device` `name` 7336, `phys` 7464, `uniq` 7528, `id` 7724
+/// on the x86-64 kernel BTF), each reaching the report through
+/// `hid_bpf_get_data(ctx, offset, size)` past its null check:
+/// `hid_first_event`, `hid_subprog_first_event` with the global function
+/// `__hid_subprog_first_event`, `hid_second_event` and
+/// `hid_change_report_id`, which rewrite bytes of the report and return its
+/// size or 9; the `syscall` programs `hid_user_raw_request`,
+/// `hid_user_output_report` and `hid_user_input_report`, which return
+/// `-E2BIG` (-7) for a size past the 128 bytes of `data`, allocate a context
+/// for `args->hid` (-1 for null), store the answer of the request into
+/// `args->retval` and release the context (`struct
+/// hid_hw_request_syscall_args`: `data` 0, `hid` 128, `retval` 132, `size`
+/// 136, `type` 144, `request_type` 148); the sleepable `hid_rdesc_fixup`,
+/// which copies `rdesc` (56 bytes) to `data[73]` of the 4096-byte report and
+/// returns 129, `hid_rdesc_fixup_get_data_overflow`, which asks for `~0ULL`
+/// bytes at 2 and sets `get_data_overflow_check` on null, and
+/// `hid_rdesc_fixup_change_uniq_name_phys`, which copies three strings into
+/// the device; `hid_test_insert1` to `hid_test_insert3`, which check and set
+/// the bytes 1 to 3; `hid_test_filter_raw_request` and
+/// `hid_test_filter_output_report`, which return -20 and -25; `hidraw_open`,
+/// an `fentry/hidraw_open` program that stores `file` into the `static`
+/// `.bss` `current_file`; the sleepable request and output operators that
+/// forward a request from `current_file` or forward every request
+/// (`hid_test_hidraw_raw_request`, `hid_test_infinite_loop_raw_request`,
+/// `hid_test_hidraw_output_report`, `hid_test_infinite_loop_output_report`);
+/// `hid_test_multiply_events_wq`, which arms the workqueue of `hmap` with
+/// `wq_cb_sleepable` through `test_inject_input_report_callback`;
+/// `hid_test_multiply_events`, which injects a copy of the report through
+/// `hid_bpf_try_input_report`; and `hid_test_infinite_loop_input_report`,
+/// which injects its report back. `hid_bpf.c` enables the programs of each
+/// case through `bpf_program__set_autoload` and states `hid__load` as
+/// succeeding (`ASSERT_OK(err) TH_LOG("hid_skel_load failed: %d", err)`): the
+/// kernel loads the 24 programs. The `hid_hw_request` programs take the 5
+/// arguments of the operation (`struct hid_bpf_ctx *ctx`, `unsigned char
+/// reportnum` at 8, `enum hid_report_type rtype` at 16, `enum
+/// hid_class_request reqtype` at 24, `u64 source` at 32) as their context.
+const _: () = {
+    const RDESC: [u8; 56] = [
+        0x05, 0x01, 0x09, 0x32, 0x95, 0x01, 0x81, 0x06, 0x06, 0x00, 0xff, 0x19,
+        0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x91,
+        0x02, 0x95, 0x01, 0x75, 0x05, 0x91, 0x01, 0x06, 0x00, 0xff, 0x19, 0x06,
+        0x29, 0x08, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0xb1, 0x02,
+        0x95, 0x01, 0x75, 0x05, 0x91, 0x01, 0xc0, 0xc0,
+    ];
+
+    static mut HMAP: u8 = 0;
+
+    #[inline(always)]
+    fn ctx_size(hid_ctx: *const u8) -> u64 {
+        i64::from(probe32(hid_ctx, 12).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(always)]
+    fn copy_bytes(target: *mut u8, bytes: &[u8]) {
+        let mut i = 0;
+        while i < bytes.len() {
+            store8(
+                target,
+                isize::try_from(i).unwrap_or(isize::MAX),
+                u64::from(bytes[i]),
+            );
+            i += 1;
+        }
+    }
+
+    #[inline(never)]
+    fn hid_first_event(
+        hid_ctx: *const u8,
+        _type: u32,
+        callback_check: &mut u64,
+    ) -> u64 {
+        let rw_data = hid_bpf_get_data(hid_ctx, 0, 3);
+        if rw_data.is_null() {
+            return 0;
+        }
+        *callback_check = load8(rw_data, 1);
+        store8(rw_data, 2, load8(rw_data, 1).wrapping_add(5));
+        ctx_size(hid_ctx)
+    }
+
+    #[inline(never)]
+    fn __hid_subprog_first_event(hid_ctx: *const u8, _type: u32) -> i32 {
+        let rw_data = hid_bpf_get_data(hid_ctx, 0, 3);
+        if rw_data.is_null() {
+            return 0;
+        }
+        store8(rw_data, 2, load8(rw_data, 1).wrapping_add(5));
+        probe32(hid_ctx, 12).cast_signed()
+    }
+
+    #[inline(never)]
+    fn hid_subprog_first_event(hid_ctx: *const u8, ty: u32) -> u64 {
+        i64::from(__hid_subprog_first_event(hid_ctx, ty)).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn hid_second_event(hid_ctx: *const u8, _type: u32) -> u64 {
+        let rw_data = hid_bpf_get_data(hid_ctx, 0, 4);
+        if rw_data.is_null() {
+            return 0;
+        }
+        store8(rw_data, 3, load8(rw_data, 2).wrapping_add(5));
+        ctx_size(hid_ctx)
+    }
+
+    #[inline(never)]
+    fn hid_change_report_id(hid_ctx: *const u8, _type: u32) -> u64 {
+        let rw_data = hid_bpf_get_data(hid_ctx, 0, 3);
+        if rw_data.is_null() {
+            return 0;
+        }
+        store8(rw_data, 0, 2);
+        9
+    }
+
+    #[inline(never)]
+    fn hid_user_raw_request(args: &mut [u8; 65535]) -> u64 {
+        let args = args.as_mut_ptr();
+        let size = load64(args, 136);
+        if size > 128 {
+            return (-7_i64).cast_unsigned();
+        }
+        let ctx = hid_bpf_allocate_context(u64::from(low32(load32(args, 128))));
+        if ctx.is_null() {
+            return (-1_i64).cast_unsigned();
+        }
+        let ret = low32(hid_bpf_hw_request(
+            ctx,
+            args,
+            size,
+            u64::from(low32(load32(args, 144))),
+            u64::from(low32(load8(args, 148))),
+        ))
+        .cast_signed();
+        store32(args, 132, u64::from(ret.cast_unsigned()));
+        hid_bpf_release_context(ctx);
+        0
+    }
+
+    #[inline(never)]
+    fn hid_user_output_report(args: &mut [u8; 65535]) -> u64 {
+        let args = args.as_mut_ptr();
+        let size = load64(args, 136);
+        if size > 128 {
+            return (-7_i64).cast_unsigned();
+        }
+        let ctx = hid_bpf_allocate_context(u64::from(low32(load32(args, 128))));
+        if ctx.is_null() {
+            return (-1_i64).cast_unsigned();
+        }
+        let ret =
+            low32(hid_bpf_hw_output_report(ctx, args, size)).cast_signed();
+        store32(args, 132, u64::from(ret.cast_unsigned()));
+        hid_bpf_release_context(ctx);
+        0
+    }
+
+    #[inline(never)]
+    fn hid_user_input_report(args: &mut [u8; 65535]) -> u64 {
+        let args = args.as_mut_ptr();
+        let size = load64(args, 136);
+        if size > 128 {
+            return (-7_i64).cast_unsigned();
+        }
+        let ctx = hid_bpf_allocate_context(u64::from(low32(load32(args, 128))));
+        if ctx.is_null() {
+            return (-1_i64).cast_unsigned();
+        }
+        let ret = low32(hid_bpf_input_report(ctx, 0, args, size)).cast_signed();
+        store32(args, 132, u64::from(ret.cast_unsigned()));
+        hid_bpf_release_context(ctx);
+        0
+    }
+
+    #[inline(never)]
+    fn hid_rdesc_fixup(hid_ctx: *const u8, callback2_check: &mut u64) -> u64 {
+        let data = hid_bpf_get_data(hid_ctx, 0, 4096);
+        if data.is_null() {
+            return 0;
+        }
+        *callback2_check = load8(data, 4);
+        copy_bytes(data.wrapping_add(73), &RDESC);
+        store8(data, 4, 0x42);
+        56 + 73
+    }
+
+    #[inline(never)]
+    fn hid_rdesc_fixup_get_data_overflow(
+        hid_ctx: *const u8,
+        get_data_overflow_check: &mut u64,
+    ) -> u64 {
+        if hid_bpf_get_data(hid_ctx, 2, !0).is_null() {
+            *get_data_overflow_check = 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn hid_rdesc_fixup_change_uniq_name_phys(hid_ctx: *const u8) -> u64 {
+        let hid =
+            ptr::with_exposed_provenance_mut::<u8>(offset(probe64(hid_ctx, 0)));
+        copy_bytes(hid.wrapping_add(7336), b"name coming from bpf\0");
+        copy_bytes(hid.wrapping_add(7528), b"uniq:coming:from:bpf\0");
+        let mut i = 0;
+        while i < 5 {
+            if probe8(hid, 7464 + i) == 0 {
+                copy_bytes(
+                    hid.wrapping_add(7464).wrapping_offset(i),
+                    b" phys:coming:from:bpf\0",
+                );
+                break;
+            }
+            i += 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_insert1(hid_ctx: *const u8, _type: u32) -> u64 {
+        let data = hid_bpf_get_data(hid_ctx, 0, 4);
+        if data.is_null() {
+            return 0;
+        }
+        if load8(data, 2) != 0 || load8(data, 3) != 0 {
+            return (-1_i64).cast_unsigned();
+        }
+        store8(data, 1, 1);
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_insert2(hid_ctx: *const u8, _type: u32) -> u64 {
+        let data = hid_bpf_get_data(hid_ctx, 0, 4);
+        if data.is_null() {
+            return 0;
+        }
+        if load8(data, 1) == 0 || load8(data, 3) != 0 {
+            return (-1_i64).cast_unsigned();
+        }
+        store8(data, 2, 2);
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_insert3(hid_ctx: *const u8, _type: u32) -> u64 {
+        let data = hid_bpf_get_data(hid_ctx, 0, 4);
+        if data.is_null() {
+            return 0;
+        }
+        if load8(data, 1) == 0 || load8(data, 2) == 0 {
+            return (-1_i64).cast_unsigned();
+        }
+        store8(data, 3, 3);
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_filter_raw_request(
+        _ctx: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        (-20_i64).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn hidraw_open(
+        _inode: *const u8,
+        file: *const u8,
+        current_file: &mut u64,
+    ) -> u64 {
+        *current_file = address(file);
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_hidraw_raw_request(
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_STRUCT_OPS>,
+        current_file: &u64,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let hctx: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 0)));
+        let reportnum = low8(load8(context, 8));
+        let rtype = low32(load32(context, 16));
+        let reqtype = low32(load32(context, 24));
+        let source = load64(context, 32);
+        let data = hid_bpf_get_data(hctx, 0, 3);
+        if data.is_null() {
+            return 0;
+        }
+        if source == *current_file {
+            store8(data, 0, u64::from(reportnum));
+            let ret = low32(hid_bpf_hw_request(
+                hctx,
+                data,
+                2,
+                u64::from(rtype),
+                u64::from(reqtype),
+            ))
+            .cast_signed();
+            if ret != 2 {
+                return (-1_i64).cast_unsigned();
+            }
+            store8(data, 0, u64::from(reportnum.wrapping_add(1)));
+            store8(data, 1, u64::from(reportnum.wrapping_add(2)));
+            store8(data, 2, u64::from(reportnum.wrapping_add(3)));
+            return 3;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_infinite_loop_raw_request(
+        hctx: *const u8,
+        reportnum: u8,
+        rtype: u32,
+        reqtype: u32,
+        _source: u64,
+    ) -> u64 {
+        let data = hid_bpf_get_data(hctx, 0, 3);
+        if data.is_null() {
+            return 0;
+        }
+        store8(data, 0, u64::from(reportnum));
+        if low32(hid_bpf_hw_request(
+            hctx,
+            data,
+            2,
+            u64::from(rtype),
+            u64::from(reqtype),
+        ))
+        .cast_signed()
+            == 2
+        {
+            return 3;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_filter_output_report(
+        _hctx: *const u8,
+        _reportnum: u8,
+        _rtype: u32,
+        _reqtype: u32,
+        _source: u64,
+    ) -> u64 {
+        (-25_i64).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn hid_test_hidraw_output_report(
+        hctx: *const u8,
+        source: u64,
+        current_file: &u64,
+    ) -> u64 {
+        let data = hid_bpf_get_data(hctx, 0, 3);
+        if data.is_null() {
+            return 0;
+        }
+        if source == *current_file {
+            return i64::from(
+                low32(hid_bpf_hw_output_report(hctx, data, 2)).cast_signed(),
+            )
+            .cast_unsigned();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_infinite_loop_output_report(
+        hctx: *const u8,
+        _source: u64,
+    ) -> u64 {
+        let data = hid_bpf_get_data(hctx, 0, 3);
+        if data.is_null() {
+            return 0;
+        }
+        if low32(hid_bpf_hw_output_report(hctx, data, 2)).cast_signed() == 2 {
+            return 2;
+        }
+        0
+    }
+
+    #[inline(never)]
+    extern "C" fn wq_cb_sleepable(
+        _map: *const BpfMap,
+        key: *mut i32,
+        _work: *mut u8,
+    ) -> i32 {
+        let mut buf: [u8; 9] = [2, 3, 4, 5, 6, 7, 8, 9, 10];
+        // SAFETY: `key` names the key of the map value the workqueue runs
+        // for, 4 readable bytes.
+        let hid_ctx = hid_bpf_allocate_context(u64::from(
+            unsafe { key.read() }.cast_unsigned(),
+        ));
+        if hid_ctx.is_null() {
+            return 0;
+        }
+        hid_bpf_input_report(hid_ctx, 0, buf.as_mut_ptr(), 9);
+        hid_bpf_release_context(hid_ctx);
+        0
+    }
+
+    #[inline(always)]
+    fn test_inject_input_report_callback(key: &i32) -> i32 {
+        let init = [0_u8; 16];
+        let hmap = &raw const HMAP;
+        if bpf_map_update_elem(
+            hmap.cast(),
+            ptr::from_ref(key).cast(),
+            init.as_ptr(),
+            0,
+        )
+        .cast_signed()
+            != 0
+        {
+            return -1;
+        }
+        let val = bpf_map_lookup_elem(hmap.cast(), ptr::from_ref(key).cast());
+        if val.is_null() {
+            return -2;
+        }
+        let wq = val;
+        if low32(bpf_wq_init(wq, hmap.cast(), 0)).cast_signed() != 0 {
+            return -3;
+        }
+        if low32(bpf_wq_set_callback(wq, wq_cb_sleepable, 0)).cast_signed() != 0
+        {
+            return -4;
+        }
+        if low32(bpf_wq_start(wq, 0)).cast_signed() != 0 {
+            return -5;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_multiply_events_wq(hid_ctx: *const u8, _type: u32) -> u64 {
+        let data = hid_bpf_get_data(hid_ctx, 0, 9);
+        let hid =
+            ptr::with_exposed_provenance::<u8>(offset(probe64(hid_ctx, 0)));
+        let hid_id = probe32(hid, 7724).cast_signed();
+        if data.is_null() {
+            return 0;
+        }
+        if load8(data, 0) != 1 {
+            return 0;
+        }
+        let ret = test_inject_input_report_callback(&hid_id);
+        if ret != 0 {
+            return i64::from(ret).cast_unsigned();
+        }
+        store8(data, 1, load8(data, 1).wrapping_add(5));
+        0
+    }
+
+    #[inline(never)]
+    fn hid_test_multiply_events(hid_ctx: *const u8, _type: u32) -> u64 {
+        let data = hid_bpf_get_data(hid_ctx, 0, 9);
+        if data.is_null() {
+            return 0;
+        }
+        if load8(data, 0) != 1 {
+            return 0;
+        }
+        let mut buf = [0_u8; 9];
+        let mut i = 0;
+        while i < 9 {
+            buf[i] = low8(load8(data, isize::try_from(i).unwrap_or(0)));
+            i += 1;
+        }
+        buf[0] = 2;
+        buf[1] = buf[1].wrapping_add(5);
+        let ret =
+            low32(hid_bpf_try_input_report(hid_ctx, 0, buf.as_mut_ptr(), 9))
+                .cast_signed();
+        if ret < 0 {
+            return i64::from(ret).cast_unsigned();
+        }
+        store8(data, 1, load8(data, 1).wrapping_add(5));
+        9
+    }
+
+    #[inline(never)]
+    fn hid_test_infinite_loop_input_report(
+        hctx: *const u8,
+        report_type: u32,
+        _source: u64,
+    ) -> u64 {
+        let data = hid_bpf_get_data(hctx, 0, 6);
+        if data.is_null() {
+            return 0;
+        }
+        let mut buf = [0_u8; 6];
+        let mut i = 0;
+        while i < 6 {
+            buf[i] = low8(load8(data, isize::try_from(i).unwrap_or(0)));
+            i += 1;
+        }
+        hid_bpf_try_input_report(
+            hctx,
+            u64::from(report_type),
+            buf.as_mut_ptr(),
+            6,
+        );
+        store8(data, 1, load8(data, 1).wrapping_add(1));
+        0
+    }
+
+    holds!(
+        hid_first_event,
+        __hid_subprog_first_event,
+        hid_subprog_first_event,
+        hid_second_event,
+        hid_change_report_id,
+        hid_user_raw_request,
+        hid_user_output_report,
+        hid_user_input_report,
+        hid_rdesc_fixup,
+        hid_rdesc_fixup_get_data_overflow,
+        hid_rdesc_fixup_change_uniq_name_phys,
+        hid_test_insert1,
+        hid_test_insert2,
+        hid_test_insert3,
+        hid_test_filter_raw_request,
+        hidraw_open,
+        hid_test_hidraw_raw_request,
+        hid_test_infinite_loop_raw_request,
+        hid_test_filter_output_report,
+        hid_test_hidraw_output_report,
+        hid_test_infinite_loop_output_report,
+        hid_test_multiply_events_wq,
+        hid_test_multiply_events,
+        hid_test_infinite_loop_input_report,
         => [LinuxSafe, XDP]
     );
 };

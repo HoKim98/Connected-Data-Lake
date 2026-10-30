@@ -12,12 +12,18 @@
 //! - `verifier/basic_instr.c`: "invalid 64-bit BPF_END with BPF_TO_BE".
 //! - `progs/test_endian.c`, with the verdict `prog_tests/endian.c` states on
 //!   `test_endian__open_and_load`: `sys_enter`.
+//!
+//! The family gathers, below `3rd/ubpf/tests/errors`, the byte swap of the
+//! uBPF suite: `err-endian-size.data`.
 
 use super::*;
 
 /// `progs/verifier_bswap.c:13`, `bswap_16` ("BSWAP, 16"): `bswap16` of
 /// `0xff23` answers `0x23ff`. `__success __success_unpriv __retval(0x23ff)`:
 /// the kernel loads the program for both loaders.
+///
+/// The unprivileged loader reads as `bswap_16_unprivileged`: the kernel loads
+/// the program for it.
 const _: () = {
     #[inline(never)]
     fn bswap_16() -> u64 {
@@ -26,12 +32,23 @@ const _: () = {
         r0
     }
 
-    holds!(bswap_16 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn bswap_16_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0xff23;
+        r0 = u64::from(low16(r0).swap_bytes());
+        r0
+    }
+
+    holds!(bswap_16, bswap_16_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bswap.c:25`, `bswap_32` ("BSWAP, 32"): `bswap32` of
 /// `0xff23` answers `0x23ff0000`. `__success __success_unpriv
 /// __retval(0x23ff0000)`: the kernel loads the program for both loaders.
+///
+/// The unprivileged loader reads as `bswap_32_unprivileged`: the kernel loads
+/// the program for it.
 const _: () = {
     #[inline(never)]
     fn bswap_32() -> u64 {
@@ -40,13 +57,24 @@ const _: () = {
         r0
     }
 
-    holds!(bswap_32 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn bswap_32_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0xff23;
+        r0 = u64::from(low32(r0).swap_bytes());
+        r0
+    }
+
+    holds!(bswap_32, bswap_32_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bswap.c:37`, `bswap_64` ("BSWAP, 64"): `bswap64` of
 /// `0xff12ff34ff56ff78` answers `0x78ff56ff34ff12ff`, whose low 32 bits are
 /// the return value. `__success __success_unpriv __retval(0x34ff12ff)`: the
 /// kernel loads the program for both loaders.
+///
+/// The unprivileged loader reads as `bswap_64_unprivileged`: the kernel loads
+/// the program for it.
 const _: () = {
     #[inline(never)]
     fn bswap_64() -> u64 {
@@ -55,7 +83,15 @@ const _: () = {
         r0
     }
 
-    holds!(bswap_64 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn bswap_64_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0xff12ff34ff56ff78;
+        r0 = r0.swap_bytes();
+        r0
+    }
+
+    holds!(bswap_64, bswap_64_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bswap.c:83` to `:96`, the nine `BSWAP_RANGE_TEST`
@@ -71,8 +107,8 @@ const _: () = {
 /// the mask `0x3f00`.
 const _: () = {
     #[inline(never)]
-    fn bswap16_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn bswap16_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low16(r0).swap_bytes());
         let r2: u64 = 0x3f;
@@ -83,8 +119,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bswap32_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn bswap32_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low32(r0).swap_bytes());
         let r2: u64 = 0x3f0000;
@@ -95,8 +131,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bswap64_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn bswap64_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = r0.swap_bytes();
         let r2: u64 = 0x3f000000000000;
@@ -107,8 +143,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be16_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn be16_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low16(r0).swap_bytes());
         let r2: u64 = 0x3f;
@@ -119,8 +155,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be32_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn be32_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low32(r0).swap_bytes());
         let r2: u64 = 0x3f0000;
@@ -131,8 +167,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be64_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn be64_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = r0.swap_bytes();
         let r2: u64 = 0x3f000000000000;
@@ -143,8 +179,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn le16_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn le16_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low16(r0));
         let r2: u64 = 0x3f00;
@@ -155,8 +191,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn le32_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn le32_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low32(r0));
         let r2: u64 = 0x3f00;
@@ -167,8 +203,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn le64_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn le64_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x3f00;
         let r2: u64 = 0x3f00;
         if r0 > r2 {
@@ -279,4 +315,20 @@ const _: () = {
     }
 
     holds!(sys_enter => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/errors/err-endian-size.data`, `err_endian_size`: `be` on
+/// `r1` with the immediate 48 (`0x00000030000001dc`), then
+/// `0x00000000000010b7` and `exit`. uBPF `validate` ends the load at its
+/// first instruction (`-- error Failed to load code: invalid endian immediate
+/// at PC 0`), and the kernel ends the same form (`BPF_END uses reserved
+/// fields`, an immediate other than 16, 32 and 64): both checkers end the
+/// load.
+const _: () = {
+    #[inline(never)]
+    fn err_endian_size() -> u64 {
+        ended()
+    }
+
+    breaks!(err_endian_size => [EBPF, LinuxSafe, XDP]);
 };

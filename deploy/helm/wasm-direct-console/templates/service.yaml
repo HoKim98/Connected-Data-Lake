@@ -11,8 +11,3 @@ spec:
     - name: http
       port: {{ .Values.service.port }}
       targetPort: http
-    {{- if .Values.streamProxy.enabled }}
-    - name: streams
-      port: {{ .Values.streamProxy.port }}
-      targetPort: streams
-    {{- end }}

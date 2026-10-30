@@ -1,0 +1,8 @@
+# 교시: "배포 시 독립적인 helm 차트로 한다."
+apiVersion: v2
+name: wasm-direct-kv
+description: Expiring links served by a replicated PolyASM guest
+kubeVersion: ">=1.35.0-0"
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

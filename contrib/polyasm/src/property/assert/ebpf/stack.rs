@@ -52,6 +52,13 @@
 //! - `progs/test_stack_var_off.c`, with the verdict
 //!   `prog_tests/stack_var_off.c` states on
 //!   `test_stack_var_off__open_and_load`: `probe`.
+//!
+//! The family gathers, below `3rd/ubpf/tests`, the stack and the bounds
+//! check of the uBPF suite: `stack2.data`, `stack3.data`,
+//! `string-stack.data`, `errors/err-stack-oob.data`,
+//! `errors/err-address-overflow-offset.data`,
+//! `errors/err-address-underflow.data`,
+//! `errors/err-integer-overflow-bounds.data`.
 
 use core::mem::MaybeUninit;
 
@@ -61,6 +68,9 @@ use super::*;
 /// bounds"): `*(u64 *)(r10 + 8) = r1` stores above the frame. `__failure
 /// __msg("invalid write to stack") __failure_unpriv`: the kernel ends the
 /// load for both loaders.
+///
+/// The unprivileged loader reads as `stack_out_of_bounds_unprivileged`: the
+/// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn stack_out_of_bounds() -> u64 {
@@ -71,7 +81,21 @@ const _: () = {
         0
     }
 
-    breaks!(stack_out_of_bounds => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn stack_out_of_bounds_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0;
+        store64(r10, 8, r1);
+        0
+    }
+
+    breaks!(
+        stack_out_of_bounds,
+        stack_out_of_bounds_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_basic_stack.c:28` and `:47`, `uninitialized_stack1`
@@ -82,9 +106,26 @@ const _: () = {
 /// __log_level(4) __msg("... stack 8") __failure_unpriv
 /// __msg_unpriv("invalid read from stack")`: the kernel ends both loads for
 /// the unprivileged loader.
+///
+/// The unprivileged loader reads as `uninitialized_stack1_unprivileged` and
+/// `uninitialized_stack2_unprivileged`: the kernel ends both loads for it.
 const _: () = {
+    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
-    fn uninitialized_stack1(map_hash_8b: *const u8) -> u64 {
+    fn uninitialized_stack1() -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let r2 = r10.wrapping_offset(-8);
+        let r0 = bpf_map_lookup_elem(map_hash_8b, r2);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn uninitialized_stack1_unprivileged() -> u64 {
+        unprivileged();
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r2 = r10.wrapping_offset(-8);
@@ -99,7 +140,20 @@ const _: () = {
         load64(r2, -8)
     }
 
-    breaks!(uninitialized_stack1, uninitialized_stack2 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn uninitialized_stack2_unprivileged() -> u64 {
+        unprivileged();
+        let frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r2 = frame.as_ptr().cast::<u8>().wrapping_add(8);
+        load64(r2, -8)
+    }
+
+    holds!(uninitialized_stack1, uninitialized_stack2 => [LinuxSafe, XDP]);
+    breaks!(
+        uninitialized_stack1_unprivileged,
+        uninitialized_stack2_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_basic_stack.c:61` and `:77`, `invalid_fp_arithmetic`
@@ -110,9 +164,20 @@ const _: () = {
 /// pointer") __failure_unpriv` and `__success __success_unpriv
 /// __retval(0)`: the kernel ends the load of the first program and loads
 /// the second for both loaders.
+///
+/// The unprivileged loader reads as `invalid_fp_arithmetic_unprivileged` and
+/// `non_invalid_fp_arithmetic_unprivileged`: the kernel loads
+/// `non_invalid_fp_arithmetic` and ends `invalid_fp_arithmetic` for it.
 const _: () = {
     #[inline(never)]
     fn invalid_fp_arithmetic() -> u64 {
+        let _r0: u64 = 0;
+        ended()
+    }
+
+    #[inline(never)]
+    fn invalid_fp_arithmetic_unprivileged() -> u64 {
+        unprivileged();
         let _r0: u64 = 0;
         ended()
     }
@@ -126,21 +191,52 @@ const _: () = {
         r0
     }
 
-    breaks!(invalid_fp_arithmetic => [LinuxSafe, XDP]);
-    holds!(non_invalid_fp_arithmetic => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn non_invalid_fp_arithmetic_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        store64(r10, -8, r0);
+        r0
+    }
+
+    holds!(
+        non_invalid_fp_arithmetic,
+        non_invalid_fp_arithmetic_unprivileged,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        invalid_fp_arithmetic,
+        invalid_fp_arithmetic_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_basic_stack.c:89`, `misaligned_read_from_stack`
 /// ("misaligned read from stack"): `r0 = *(u64 *)(r2 - 4)` with `r2 = r10`
 /// reads 8 bytes at an offset of 4. `__failure __msg("misaligned stack
 /// access") __failure_unpriv`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as `misaligned_read_from_stack_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn misaligned_read_from_stack() -> u64 {
         ended()
     }
 
-    breaks!(misaligned_read_from_stack => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn misaligned_read_from_stack_unprivileged() -> u64 {
+        unprivileged();
+        ended()
+    }
+
+    breaks!(
+        misaligned_read_from_stack,
+        misaligned_read_from_stack_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_basic_stack.c:102`, `stack_ptr_arith_preserves_frameno`
@@ -185,9 +281,27 @@ const _: () = {
 /// of `w0 = 0` through it. `__failure __msg("fp pointer and 2147483647")`,
 /// `__msg("fp pointer and 1073741823")` and `__msg("fp pointer offset
 /// 1073741822")`: the kernel ends each load.
+///
+/// The unprivileged loader reads as
+/// `with_32_bit_wraparound_test1_unprivileged`,
+/// `with_32_bit_wraparound_test2_unprivileged` and
+/// `with_32_bit_wraparound_test3_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn with_32_bit_wraparound_test1() -> u64 {
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_add(0x7fffffff);
+        r1 = r1.wrapping_add(0x7fffffff);
+        let r0 = u64::from(0_u32);
+        store8(r1, 0, r0);
+        r0
+    }
+
+    #[inline(never)]
+    fn with_32_bit_wraparound_test1_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add(0x7fffffff);
@@ -209,7 +323,31 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn with_32_bit_wraparound_test2_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_add(0x3fffffff);
+        r1 = r1.wrapping_add(0x3fffffff);
+        let r0 = u64::from(0_u32);
+        store8(r1, 0, r0);
+        r0
+    }
+
+    #[inline(never)]
     fn with_32_bit_wraparound_test3() -> u64 {
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_add(0x1fffffff);
+        r1 = r1.wrapping_add(0x1fffffff);
+        let r0 = u64::from(0_u32);
+        store8(r1, 0, r0);
+        r0
+    }
+
+    #[inline(never)]
+    fn with_32_bit_wraparound_test3_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add(0x1fffffff);
@@ -221,8 +359,11 @@ const _: () = {
 
     breaks!(
         with_32_bit_wraparound_test1,
+        with_32_bit_wraparound_test1_unprivileged,
         with_32_bit_wraparound_test2,
+        with_32_bit_wraparound_test2_unprivileged,
         with_32_bit_wraparound_test3,
+        with_32_bit_wraparound_test3_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -237,13 +378,33 @@ const _: () = {
 /// 8")`, `__msg("invalid write to stack R1 off=-79992 size=8")` and
 /// `__msg("invalid write to stack R1 off=0 size=8")` for the others: the
 /// kernel loads the first program and ends the load of the other four.
+///
+/// The unprivileged loader reads as `ptr_to_stack_store_load_unprivileged`,
+/// `load_bad_alignment_on_off_unprivileged`,
+/// `load_bad_alignment_on_reg_unprivileged`,
+/// `load_out_of_bounds_low_unprivileged` and
+/// `load_out_of_bounds_high_unprivileged`: the kernel loads
+/// `ptr_to_stack_store_load` and ends `load_bad_alignment_on_off`,
+/// `load_bad_alignment_on_reg`, `load_out_of_bounds_low` and
+/// `load_out_of_bounds_high` for it.
 const _: () = {
     #[inline(never)]
     fn ptr_to_stack_store_load() -> u64 {
         let mut frame = [0_u8; 8];
         let mut r1 = frame.as_mut_ptr().wrapping_add(8);
         r1 = r1.wrapping_offset(-10);
-        let r0: u64 = 0xfaceb00c;
+        let r0 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
+        store64(r1, 2, r0);
+        load64(r1, 2)
+    }
+
+    #[inline(never)]
+    fn ptr_to_stack_store_load_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(8);
+        r1 = r1.wrapping_offset(-10);
+        let r0 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
         store64(r1, 2, r0);
         load64(r1, 2)
     }
@@ -254,7 +415,19 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn load_bad_alignment_on_off_unprivileged() -> u64 {
+        unprivileged();
+        ended()
+    }
+
+    #[inline(never)]
     fn load_bad_alignment_on_reg() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn load_bad_alignment_on_reg_unprivileged() -> u64 {
+        unprivileged();
         ended()
     }
 
@@ -263,7 +436,18 @@ const _: () = {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-80000);
-        let r0: u64 = 0xfaceb00c;
+        let r0 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
+        store64(r1, 8, r0);
+        load64(r1, 8)
+    }
+
+    #[inline(never)]
+    fn load_out_of_bounds_low_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_offset(-80000);
+        let r0 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
         store64(r1, 8, r0);
         load64(r1, 8)
     }
@@ -273,17 +457,36 @@ const _: () = {
         let mut frame = [0_u8; 8];
         let mut r1 = frame.as_mut_ptr().wrapping_add(8);
         r1 = r1.wrapping_offset(-8);
-        let r0: u64 = 0xfaceb00c;
+        let r0 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
         store64(r1, 8, r0);
         load64(r1, 8)
     }
 
-    holds!(ptr_to_stack_store_load => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn load_out_of_bounds_high_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(8);
+        r1 = r1.wrapping_offset(-8);
+        let r0 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
+        store64(r1, 8, r0);
+        load64(r1, 8)
+    }
+
+    holds!(
+        ptr_to_stack_store_load,
+        ptr_to_stack_store_load_unprivileged,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         load_bad_alignment_on_off,
+        load_bad_alignment_on_off_unprivileged,
         load_bad_alignment_on_reg,
+        load_bad_alignment_on_reg_unprivileged,
         load_out_of_bounds_low,
+        load_out_of_bounds_low_unprivileged,
         load_out_of_bounds_high,
+        load_out_of_bounds_high_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -300,9 +503,29 @@ const _: () = {
 /// and `__msg("fp pointer offset")` for 4 to 7: the kernel loads the first
 /// two programs and ends the load of the other five for at least one
 /// loader.
+///
+/// The unprivileged loader reads as `to_stack_check_high_1_unprivileged`,
+/// `to_stack_check_high_2_unprivileged`, `to_stack_check_high_3_unprivileged`,
+/// `to_stack_check_high_4_unprivileged`, `to_stack_check_high_5_unprivileged`,
+/// `to_stack_check_high_6_unprivileged` and
+/// `to_stack_check_high_7_unprivileged`: the kernel loads
+/// `to_stack_check_high_1` and `to_stack_check_high_2` and ends
+/// `to_stack_check_high_3`, `to_stack_check_high_4`, `to_stack_check_high_5`,
+/// `to_stack_check_high_6` and `to_stack_check_high_7` for it.
 const _: () = {
     #[inline(never)]
     fn to_stack_check_high_1() -> u64 {
+        let mut frame = [0_u8; 1];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(1);
+        r1 = r1.wrapping_offset(-1);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
+    fn to_stack_check_high_1_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
         r1 = r1.wrapping_offset(-1);
@@ -321,7 +544,28 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn to_stack_check_high_2_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 1];
+        let r1 = frame.as_mut_ptr().wrapping_add(1);
+        let r0: u64 = 42;
+        store8(r1, -1, r0);
+        load8(r1, -1)
+    }
+
+    #[inline(never)]
     fn to_stack_check_high_3() -> u64 {
+        let mut frame = [0_u8; 1];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(1);
+        r1 = r1.wrapping_add(0);
+        let r0: u64 = 42;
+        store8(r1, -1, r0);
+        load8(r1, -1)
+    }
+
+    #[inline(never)]
+    fn to_stack_check_high_3_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
         r1 = r1.wrapping_add(0);
@@ -341,7 +585,29 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn to_stack_check_high_4_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 1];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(1);
+        r1 = r1.wrapping_add(0);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
     fn to_stack_check_high_5() -> u64 {
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_add((1 << 29) - 1);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
+    fn to_stack_check_high_5_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add((1 << 29) - 1);
@@ -361,6 +627,17 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn to_stack_check_high_6_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_add((1 << 29) - 1);
+        let r0: u64 = 42;
+        store8(r1, isize::from(i16::MAX), r0);
+        load8(r1, isize::from(i16::MAX))
+    }
+
+    #[inline(never)]
     fn to_stack_check_high_7() -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -371,13 +648,36 @@ const _: () = {
         load8(r1, isize::from(i16::MAX))
     }
 
-    holds!(to_stack_check_high_1, to_stack_check_high_2 => [LinuxSafe, XDP]);
-    breaks!(
+    #[inline(never)]
+    fn to_stack_check_high_7_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_add((1 << 29) - 1);
+        r1 = r1.wrapping_add((1 << 29) - 1);
+        let r0: u64 = 42;
+        store8(r1, isize::from(i16::MAX), r0);
+        load8(r1, isize::from(i16::MAX))
+    }
+
+    holds!(
+        to_stack_check_high_1,
+        to_stack_check_high_1_unprivileged,
+        to_stack_check_high_2,
+        to_stack_check_high_2_unprivileged,
         to_stack_check_high_3,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        to_stack_check_high_3_unprivileged,
         to_stack_check_high_4,
+        to_stack_check_high_4_unprivileged,
         to_stack_check_high_5,
+        to_stack_check_high_5_unprivileged,
         to_stack_check_high_6,
+        to_stack_check_high_6_unprivileged,
         to_stack_check_high_7,
+        to_stack_check_high_7_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -393,9 +693,28 @@ const _: () = {
 /// write to stack")` and `__msg("fp pointer offset")` for 3 to 7: the
 /// kernel loads the first program and ends the load of the other six for
 /// at least one loader.
+///
+/// The unprivileged loader reads as `to_stack_check_low_1_unprivileged`,
+/// `to_stack_check_low_2_unprivileged`, `to_stack_check_low_3_unprivileged`,
+/// `to_stack_check_low_4_unprivileged`, `to_stack_check_low_5_unprivileged`,
+/// `to_stack_check_low_6_unprivileged` and `to_stack_check_low_7_unprivileged`:
+/// the kernel loads `to_stack_check_low_1` and ends `to_stack_check_low_2`,
+/// `to_stack_check_low_3`, `to_stack_check_low_4`, `to_stack_check_low_5`,
+/// `to_stack_check_low_6` and `to_stack_check_low_7` for it.
 const _: () = {
     #[inline(never)]
     fn to_stack_check_low_1() -> u64 {
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_offset(-512);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
+    fn to_stack_check_low_1_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-512);
@@ -415,7 +734,29 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn to_stack_check_low_2_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_offset(-513);
+        let r0: u64 = 42;
+        store8(r1, 1, r0);
+        load8(r1, 1)
+    }
+
+    #[inline(never)]
     fn to_stack_check_low_3() -> u64 {
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_offset(-513);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
+    fn to_stack_check_low_3_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-513);
@@ -436,7 +777,30 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn to_stack_check_low_4_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 =
+            r1.wrapping_offset(isize::try_from(i32::MIN).unwrap_or(isize::MIN));
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
     fn to_stack_check_low_5() -> u64 {
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_offset(-((1 << 29) - 1));
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
+    fn to_stack_check_low_5_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-((1 << 29) - 1));
@@ -456,6 +820,17 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn to_stack_check_low_6_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_offset(-((1 << 29) - 1));
+        let r0: u64 = 42;
+        store8(r1, isize::from(i16::MIN), r0);
+        load8(r1, isize::from(i16::MIN))
+    }
+
+    #[inline(never)]
     fn to_stack_check_low_7() -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -466,14 +841,36 @@ const _: () = {
         load8(r1, isize::from(i16::MIN))
     }
 
-    holds!(to_stack_check_low_1 => [LinuxSafe, XDP]);
-    breaks!(
+    #[inline(never)]
+    fn to_stack_check_low_7_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 512];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
+        r1 = r1.wrapping_offset(-((1 << 29) - 1));
+        r1 = r1.wrapping_offset(-((1 << 29) - 1));
+        let r0: u64 = 42;
+        store8(r1, isize::from(i16::MIN), r0);
+        load8(r1, isize::from(i16::MIN))
+    }
+
+    holds!(
+        to_stack_check_low_1,
+        to_stack_check_low_1_unprivileged,
         to_stack_check_low_2,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        to_stack_check_low_2_unprivileged,
         to_stack_check_low_3,
+        to_stack_check_low_3_unprivileged,
         to_stack_check_low_4,
+        to_stack_check_low_4_unprivileged,
         to_stack_check_low_5,
+        to_stack_check_low_5_unprivileged,
         to_stack_check_low_6,
+        to_stack_check_low_6_unprivileged,
         to_stack_check_low_7,
+        to_stack_check_low_7_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -486,9 +883,27 @@ const _: () = {
 /// third program returns `r2 = -3`. `__success __success_unpriv`
 /// with `__retval(42)`, `__retval(-3)` and `__retval(0)`: the kernel loads
 /// each program for both loaders.
+///
+/// The unprivileged loader reads as `stack_mixed_reg_k_1_unprivileged`,
+/// `stack_mixed_reg_k_2_unprivileged`, `stack_mixed_reg_k_3_unprivileged`,
+/// `ptr_to_stack_reg_unprivileged` and `stack_pointer_arithmetic_unprivileged`:
+/// the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
     fn stack_mixed_reg_k_1() -> u64 {
+        let mut frame = [0_u8; 6];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(6);
+        r1 = r1.wrapping_offset(-3);
+        let r2 = i64::from(-3_i32).cast_unsigned();
+        r1 = r1.wrapping_offset(r2.cast_signed() as isize);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
+    fn stack_mixed_reg_k_1_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 6];
         let mut r1 = frame.as_mut_ptr().wrapping_add(6);
         r1 = r1.wrapping_offset(-3);
@@ -518,6 +933,25 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn stack_mixed_reg_k_2_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 16];
+        let r10 = frame.as_mut_ptr().wrapping_add(16);
+        let r0: u64 = 0;
+        store64(r10, -8, r0);
+        let r0: u64 = 0;
+        store64(r10, -16, r0);
+        let mut r1 = r10;
+        r1 = r1.wrapping_offset(-3);
+        let r2 = i64::from(-3_i32).cast_unsigned();
+        r1 = r1.wrapping_offset(r2.cast_signed() as isize);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        let r5 = r10;
+        load8(r5, -6)
+    }
+
+    #[inline(never)]
     fn stack_mixed_reg_k_3() -> u64 {
         let mut frame = [0_u8; 6];
         let mut r1 = frame.as_mut_ptr().wrapping_add(6);
@@ -530,7 +964,32 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn stack_mixed_reg_k_3_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 6];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(6);
+        r1 = r1.wrapping_offset(-3);
+        let r2 = i64::from(-3_i32).cast_unsigned();
+        r1 = r1.wrapping_offset(r2.cast_signed() as isize);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        r2
+    }
+
+    #[inline(never)]
     fn ptr_to_stack_reg() -> u64 {
+        let mut frame = [0_u8; 3];
+        let mut r1 = frame.as_mut_ptr().wrapping_add(3);
+        let r2 = i64::from(-3_i32).cast_unsigned();
+        r1 = r1.wrapping_offset(r2.cast_signed() as isize);
+        let r0: u64 = 42;
+        store8(r1, 0, r0);
+        load8(r1, 0)
+    }
+
+    #[inline(never)]
+    fn ptr_to_stack_reg_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 3];
         let mut r1 = frame.as_mut_ptr().wrapping_add(3);
         let r2 = i64::from(-3_i32).cast_unsigned();
@@ -559,12 +1018,37 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn stack_pointer_arithmetic_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 20];
+        let r10 = frame.as_mut_ptr().wrapping_add(20);
+        let r1: u64 = 4;
+        let mut r7 = r10;
+        r7 = r7.wrapping_offset(-10);
+        r7 = r7.wrapping_offset(-10);
+        let mut r2 = r7;
+        r2 = r2.wrapping_add(offset(r1));
+        let r0: u64 = 0;
+        store32(r2, 4, r0);
+        let mut r2 = r7;
+        r2 = r2.wrapping_add(8);
+        let r0: u64 = 0;
+        store32(r2, 4, r0);
+        0
+    }
+
     holds!(
         stack_mixed_reg_k_1,
+        stack_mixed_reg_k_1_unprivileged,
         stack_mixed_reg_k_2,
+        stack_mixed_reg_k_2_unprivileged,
         stack_mixed_reg_k_3,
+        stack_mixed_reg_k_3_unprivileged,
         ptr_to_stack_reg,
+        ptr_to_stack_reg_unprivileged,
         stack_pointer_arithmetic,
+        stack_pointer_arithmetic_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -607,7 +1091,8 @@ const _: () = {
 /// stack R1 off=-520 size=8")`; `__load_if_JITed() __success __retval(42)`; and
 /// `__load_if_no_JITed() __failure __msg("stack size 520(extra 8) is too
 /// large")`: the kernel ends the load of the first program, loads the
-/// second under a JIT and ends the load of the third under the interpreter.
+/// second under a JIT and ends the load of the third under the interpreter,
+/// whose body opens with [`interpreter`].
 const _: () = {
     #[inline(never)]
     fn stack_check_size_gt_512() -> u64 {
@@ -634,6 +1119,7 @@ const _: () = {
 
     #[inline(never)]
     fn stack_check_size_512_with_may_goto(exhausted: bool) -> u64 {
+        interpreter();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-512);
@@ -656,6 +1142,9 @@ const _: () = {
 /// at `r10 - 8`. `__success __failure_unpriv __msg_unpriv("invalid read
 /// from stack R6 off=-8 size=8")`: the kernel ends the load for the
 /// unprivileged loader.
+///
+/// The unprivileged loader reads as `stack_no_skb_load_bytes_unprivileged`: the
+/// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn stack_no_skb_load_bytes() -> u64 {
@@ -668,7 +1157,20 @@ const _: () = {
         load64(r6, 0)
     }
 
-    breaks!(stack_no_skb_load_bytes => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn stack_no_skb_load_bytes_unprivileged() -> u64 {
+        unprivileged();
+        let frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
+        let _r2: u64 = 4;
+        let r6 = r10.wrapping_offset(-8);
+        let _r3 = r6;
+        let _r4: u64 = 8;
+        load64(r6, 0)
+    }
+
+    holds!(stack_no_skb_load_bytes => [LinuxSafe, XDP]);
+    breaks!(stack_no_skb_load_bytes_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_raw_stack.c:26` to `:84`, the lengths of
@@ -681,50 +1183,56 @@ const _: () = {
 /// ends the load of the first three programs and loads the fourth.
 const _: () = {
     #[inline(never)]
-    fn skb_load_bytes_negative_len(skb: *const u8) -> u64 {
+    fn skb_load_bytes_negative_len(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r2: u64 = 4;
         let r6 = r10.wrapping_offset(-8);
         let r3 = r6;
         let r4 = i64::from(-8_i32).cast_unsigned();
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         load64(r6, 0)
     }
 
     #[inline(never)]
-    fn load_bytes_negative_len_2(skb: *const u8) -> u64 {
+    fn load_bytes_negative_len_2(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r2: u64 = 4;
         let r6 = r10.wrapping_offset(-8);
         let r3 = r6;
         let r4 = i64::from(!0_i32).cast_unsigned();
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         load64(r6, 0)
     }
 
     #[inline(never)]
-    fn skb_load_bytes_zero_len(skb: *const u8) -> u64 {
+    fn skb_load_bytes_zero_len(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r2: u64 = 4;
         let r6 = r10.wrapping_offset(-8);
         let r3 = r6;
         let r4: u64 = 0;
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         load64(r6, 0)
     }
 
     #[inline(never)]
-    fn skb_load_bytes_no_init(skb: *const u8) -> u64 {
+    fn skb_load_bytes_no_init(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r2: u64 = 4;
         let r6 = r10.wrapping_offset(-8);
         let r3 = r6;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         load64(r6, 0)
     }
 
@@ -751,7 +1259,8 @@ const _: () = {
 /// and fourth: the kernel loads three programs and ends the load of two.
 const _: () = {
     #[inline(never)]
-    fn stack_skb_load_bytes_init(skb: *const u8) -> u64 {
+    fn stack_skb_load_bytes_init(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r2: u64 = 4;
@@ -760,16 +1269,17 @@ const _: () = {
         store64(r6, 0, r3);
         let r3 = r6;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         load64(r6, 0)
     }
 
     #[inline(never)]
     fn bytes_spilled_regs_around_bounds(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         mark: u32,
         priority: u32,
     ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = MaybeUninit::<[u8; 24]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(24);
         let r2: u64 = 4;
@@ -778,7 +1288,7 @@ const _: () = {
         store64(r6, 8, address(skb));
         let r3 = r6;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         let _r0 = load64(r6, -8);
         let _r2 = load64(r6, 8);
         let r0 = u64::from(mark);
@@ -787,7 +1297,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_bytes_spilled_regs_corruption(skb: *const u8) -> u64 {
+    fn load_bytes_spilled_regs_corruption(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r2: u64 = 4;
@@ -795,17 +1308,18 @@ const _: () = {
         store64(r6, 0, address(skb));
         let r3 = r6;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         let _r0 = load64(r6, 0);
         ended()
     }
 
     #[inline(never)]
     fn bytes_spilled_regs_corruption_2(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         mark: u32,
         priority: u32,
     ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = [0_u8; 24];
         let r10 = frame.as_mut_ptr().wrapping_add(24);
         let r2: u64 = 4;
@@ -815,7 +1329,7 @@ const _: () = {
         store64(r6, 8, address(skb));
         let r3 = r6;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         let _r0 = load64(r6, -8);
         let _r2 = load64(r6, 8);
         let _r3 = load64(r6, 0);
@@ -827,10 +1341,11 @@ const _: () = {
 
     #[inline(never)]
     fn load_bytes_spilled_regs_data(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         mark: u32,
         priority: u32,
     ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut frame = [0_u8; 24];
         let r10 = frame.as_mut_ptr().wrapping_add(24);
         let r2: u64 = 4;
@@ -840,7 +1355,7 @@ const _: () = {
         store64(r6, 8, address(skb));
         let r3 = r6;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+        bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
         let _r0 = load64(r6, -8);
         let _r2 = load64(r6, 8);
         let r3 = load64(r6, 0);
@@ -887,7 +1402,7 @@ const _: () = {
                 let r6 = r10.wrapping_offset($off);
                 let r3 = r6;
                 let r4: u64 = $len;
-                bpf_skb_load_bytes(skb, low32(r2), r3, low32(r4));
+                bpf_skb_load_bytes(skb, u64::from(low32(r2)), r3, u64::from(low32(r4)));
                 load64(r6, 0)
             }
         )+
@@ -922,7 +1437,11 @@ const _: () = {
 /// 0x4)")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn variable_offset_ctx_access(context: *const u8, len: u32) -> u64 {
+    fn variable_offset_ctx_access(
+        context: &SkBuff<BPF_PROG_TYPE_LWT_IN>,
+        len: u32,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r2 = u64::from(len);
         r2 &= 4;
         let r1 = context.wrapping_add(offset(r2));
@@ -949,9 +1468,34 @@ const _: () = {
 /// variable-offset write to stack R1")` for the fifth: the kernel loads
 /// the three zero programs and ends the load of the other three for at
 /// least one loader.
+///
+/// The unprivileged loader reads as `stack_read_priv_vs_unpriv_unprivileged`
+/// and `variable_offset_stack_read_uninitialized_unprivileged`: the kernel ends
+/// both loads for it.
 const _: () = {
     #[inline(never)]
     fn stack_read_priv_vs_unpriv(len: u32) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10: u64 = 8;
+        let r0: u64 = 0;
+        frame[0..8].copy_from_slice(&r0.to_le_bytes());
+        let mut r2 = u64::from(len);
+        r2 &= 4;
+        r2 = r2.wrapping_sub(8);
+        r2 = r2.wrapping_add(r10);
+        let index = offset(r2);
+        let _r0 = u32::from_le_bytes([
+            frame[index],
+            frame[index + 1],
+            frame[index + 2],
+            frame[index + 3],
+        ]);
+        0
+    }
+
+    #[inline(never)]
+    fn stack_read_priv_vs_unpriv_unprivileged(len: u32) -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 8];
         let r10: u64 = 8;
         let r0: u64 = 0;
@@ -1059,16 +1603,30 @@ const _: () = {
         0
     }
 
-    breaks!(
-        stack_read_priv_vs_unpriv,
-        stack_read_var_off_partial_spill_with_misc_data,
-        variable_offset_stack_read_uninitialized,
-        => [LinuxSafe, XDP]
-    );
+    #[inline(never)]
+    fn variable_offset_stack_read_uninitialized_unprivileged(len: u32) -> u64 {
+        unprivileged();
+        let frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
+        let mut r2 = u64::from(len);
+        r2 &= 4;
+        let r2 = r10.wrapping_offset(-8).wrapping_add(offset(r2));
+        let _r0 = load32(r2, 0);
+        0
+    }
+
     holds!(
+        stack_read_priv_vs_unpriv,
+        variable_offset_stack_read_uninitialized,
         stack_read_var_off_preserves_spilled_zero,
         stack_read_var_off_preserves_spilled_zero_across_slots,
         stack_read_var_off_preserves_partial_spilled_zero,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        stack_read_priv_vs_unpriv_unprivileged,
+        stack_read_var_off_partial_spill_with_misc_data,
+        variable_offset_stack_read_uninitialized_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1084,9 +1642,29 @@ const _: () = {
 /// prohibited for !root") __retval(0)` for the first two and `__failure
 /// __msg("R2 invalid mem access 'scalar'") __failure_unpriv` for the third:
 /// the kernel ends the load of each program for at least one loader.
+///
+/// The unprivileged loader reads as `stack_write_priv_vs_unpriv_unprivileged`,
+/// `stack_write_followed_by_read_unprivileged` and
+/// `stack_write_clobbers_spilled_regs_unprivileged`: the kernel ends the loads
+/// for it.
 const _: () = {
+    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
     fn stack_write_priv_vs_unpriv(len: u32) -> u64 {
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        let mut r2 = u64::from(len);
+        r2 &= 8;
+        let r2 = r10.wrapping_offset(-16).wrapping_add(offset(r2));
+        let r0: u64 = 0;
+        store64(r2, 0, r0);
+        r0
+    }
+
+    #[inline(never)]
+    fn stack_write_priv_vs_unpriv_unprivileged(len: u32) -> u64 {
+        unprivileged();
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let mut r2 = u64::from(len);
@@ -1111,10 +1689,22 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_clobbers_spilled_regs(
-        map_hash_8b: *const u8,
-        len: u32,
-    ) -> u64 {
+    fn stack_write_followed_by_read_unprivileged(len: u32) -> u64 {
+        unprivileged();
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        let mut r2 = u64::from(len);
+        r2 &= 8;
+        let r2 = r10.wrapping_offset(-16).wrapping_add(offset(r2));
+        let r0: u64 = 0;
+        store64(r2, 0, r0);
+        let _r3 = load64(r2, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn stack_write_clobbers_spilled_regs(len: u32) -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let _r6: u64 = 0;
@@ -1129,10 +1719,34 @@ const _: () = {
         ended()
     }
 
-    breaks!(
+    #[inline(never)]
+    fn stack_write_clobbers_spilled_regs_unprivileged(len: u32) -> u64 {
+        unprivileged();
+        let map_hash_8b = &raw const MAP_HASH_8B;
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        let _r6: u64 = 0;
+        let r0 = map_hash_8b;
+        let mut r2 = u64::from(len);
+        r2 &= 8;
+        let r2 = r10.wrapping_offset(-16).wrapping_add(offset(r2));
+        store64(r10, -8, address(r0));
+        let r0: u64 = 0;
+        store64(r2, 0, r0);
+        let _r2 = load64(r10, -8);
+        ended()
+    }
+
+    holds!(
         stack_write_priv_vs_unpriv,
         stack_write_followed_by_read,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        stack_write_priv_vs_unpriv_unprivileged,
+        stack_write_followed_by_read_unprivileged,
         stack_write_clobbers_spilled_regs,
+        stack_write_clobbers_spilled_regs_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1152,14 +1766,22 @@ const _: () = {
 /// `__msg("invalid variable-offset read from stack R2")` for the first
 /// four; `__success __failure_unpriv __msg_unpriv("R2 variable stack access
 /// prohibited for !root")` for the fifth and sixth; `SEC("lwt_in")
-/// __success __retval(0)` for the seventh: the kernel loads the seventh
-/// program alone for every loader.
+/// __success __retval(0)` for the seventh: the kernel ends the first four
+/// loads and loads the last three programs for the privileged loader.
+///
+/// The unprivileged loader reads as
+/// `access_min_off_min_initialized_unprivileged` and
+/// `stack_access_priv_vs_unpriv_unprivileged`: the kernel ends both loads for
+/// it.
 const _: () = {
+    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
     fn variable_offset_stack_access_unbounded(
-        context: *const u8,
+        context: &BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         bytes_received: u64,
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r2: u64 = 6;
@@ -1174,17 +1796,18 @@ const _: () = {
             let r5: u64 = 8;
             bpf_getsockopt(
                 context,
-                low32(r2).cast_signed(),
-                low32(r3).cast_signed(),
+                i64::from(low32(r2).cast_signed()).cast_unsigned(),
+                i64::from(low32(r3).cast_signed()).cast_unsigned(),
                 r4,
-                low32(r5).cast_signed(),
+                i64::from(low32(r5).cast_signed()).cast_unsigned(),
             );
         }
         0
     }
 
     #[inline(never)]
-    fn access_max_out_of_bound(map_hash_8b: *const u8, len: u32) -> u64 {
+    fn access_max_out_of_bound(len: u32) -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r2: u64 = 0;
@@ -1210,14 +1833,16 @@ const _: () = {
         let r3: u64 = 0;
         bpf_probe_read_kernel(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
         )
+        .cast_signed()
         .cast_unsigned()
     }
 
     #[inline(never)]
-    fn access_min_out_of_bound(map_hash_8b: *const u8, len: u32) -> u64 {
+    fn access_min_out_of_bound(len: u32) -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 512]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
         let r2: u64 = 0;
@@ -1230,7 +1855,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_min_off_min_initialized(map_hash_8b: *const u8, len: u32) -> u64 {
+    fn access_min_off_min_initialized(len: u32) -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let r2: u64 = 0;
@@ -1243,7 +1869,23 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_access_priv_vs_unpriv(map_hash_8b: *const u8, len: u32) -> u64 {
+    fn access_min_off_min_initialized_unprivileged(len: u32) -> u64 {
+        unprivileged();
+        let map_hash_8b = &raw const MAP_HASH_8B;
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        let r2: u64 = 0;
+        store64(r10, -8, r2);
+        let mut r2 = u64::from(len);
+        r2 &= 4;
+        let r2 = r10.wrapping_offset(-16).wrapping_add(offset(r2));
+        bpf_map_lookup_elem(map_hash_8b, r2);
+        0
+    }
+
+    #[inline(never)]
+    fn stack_access_priv_vs_unpriv(len: u32) -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r2: u64 = 0;
@@ -1258,10 +1900,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn variable_offset_stack_access_ok(
-        map_hash_8b: *const u8,
-        len: u32,
-    ) -> u64 {
+    fn stack_access_priv_vs_unpriv_unprivileged(len: u32) -> u64 {
+        unprivileged();
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r2: u64 = 0;
@@ -1275,16 +1916,37 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn variable_offset_stack_access_ok(len: u32) -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
+        let mut frame = [0_u8; 16];
+        let r10 = frame.as_mut_ptr().wrapping_add(16);
+        let r2: u64 = 0;
+        store64(r10, -16, r2);
+        let r2: u64 = 0;
+        store64(r10, -8, r2);
+        let mut r2 = u64::from(len);
+        r2 &= 4;
+        let r2 = r10.wrapping_offset(-16).wrapping_add(offset(r2));
+        bpf_map_lookup_elem(map_hash_8b, r2);
+        0
+    }
+
+    holds!(
+        access_min_off_min_initialized,
+        stack_access_priv_vs_unpriv,
+        variable_offset_stack_access_ok,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         variable_offset_stack_access_unbounded,
         access_max_out_of_bound,
         zero_sized_access_max_out_of_bound,
         access_min_out_of_bound,
-        access_min_off_min_initialized,
-        stack_access_priv_vs_unpriv,
+        access_min_off_min_initialized_unprivileged,
+        stack_access_priv_vs_unpriv_unprivileged,
         => [LinuxSafe, XDP]
     );
-    holds!(variable_offset_stack_access_ok => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_private_stack.c:25` to `:144`, "Private stack, single
@@ -1323,7 +1985,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         let r1: u64 = 41;
         store64(r10, -32, r1);
-        u64::from(bpf_get_smp_processor_id())
+        bpf_get_smp_processor_id()
     }
 
     #[inline(never)]
@@ -1353,7 +2015,7 @@ const _: () = {
         let r3: u64 = 0;
         let r4: u64 = 0;
         bpf_loop(
-            low32(r1),
+            u64::from(low32(r1)),
             loop_callback,
             core::ptr::with_exposed_provenance_mut(offset(r3)),
             r4,
@@ -1422,6 +2084,8 @@ const _: () = {
 /// bpf_fentry_test9") __success __retval(0)`, with `__load_if_JITed()` for
 /// the second: the kernel loads each program.
 const _: () = {
+    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 272, 1, 0);
+
     static mut GLOB: i32 = 0;
 
     #[inline(never)]
@@ -1444,7 +2108,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn timer_cb1(
-        _map: *const u8,
+        _map: *const BpfMap,
         key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -1454,7 +2118,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn timer_cb2(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -1462,10 +2126,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_async_callback_1(
-        array: *const u8,
-        value: Option<&mut [u8; 272]>,
-    ) -> u64 {
+    fn private_stack_async_callback_1(value: Option<&mut [u8; 272]>) -> u64 {
+        let array = &raw const ARRAY;
         let mut array_key: i32 = 0;
         let Some(value) = value else {
             return 0;
@@ -1479,10 +2141,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_async_callback_2(
-        array: *const u8,
-        value: Option<&mut [u8; 272]>,
-    ) -> u64 {
+    fn private_stack_async_callback_2(value: Option<&mut [u8; 272]>) -> u64 {
+        let array = &raw const ARRAY;
         let mut array_key: i32 = 0;
         let Some(value) = value else {
             return 0;
@@ -1558,4 +2218,153 @@ const _: () = {
     }
 
     holds!(probe => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/stack2.data` and `string-stack.data`: the bytes 1 to 4
+/// stored at `r10 - 4` to `r10 - 1`, `memfrob` on them through `r1 = r10 -
+/// r2` (`r2 = 4`), the four bytes loaded back into `r2` to `r5` beside `r1 =
+/// 0` for `gather_bytes`, and `xor %r0, 0x2a2a2a2a` (`-- result
+/// 0x01020304`); and the strings `"abcx"` at `r10 - 8` and `"abcy"` at `r10 -
+/// 16`, each closed by the byte 0 of `r6` (`r10 - 4`, `r10 - 12`), handed to
+/// `strcmp_ext` twice through `r1 = r10 + 0xfffffff8` and `r2 = r10 +
+/// 0xfffffff0` (the immediates sign-extended to -8 and -16), returning 1
+/// where the first comparison answers nonzero or the second answers zero in
+/// its low 32 bits, and 0 otherwise (`-- result 0x0`): uBPF loads both
+/// programs.
+const _: () = {
+    #[inline(never)]
+    fn stack2() -> u64 {
+        let mut frame = MaybeUninit::<[u8; 4]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(4);
+        store8(r10, -4, 0x01);
+        store8(r10, -3, 0x02);
+        store8(r10, -2, 0x03);
+        store8(r10, -1, 0x04);
+        let mut r1 = r10;
+        let r2: u64 = 0x4;
+        r1 = r1.wrapping_sub(offset(r2));
+        memfrob(r1, r2);
+        let r1: u64 = 0;
+        let r2 = load8(r10, -4);
+        let r3 = load8(r10, -3);
+        let r4 = load8(r10, -2);
+        let r5 = load8(r10, -1);
+        let mut r0 = gather_bytes(r1, r2, r3, r4, r5);
+        r0 ^= 0x2a2a2a2a;
+        r0
+    }
+
+    #[inline(never)]
+    fn string_stack() -> u64 {
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        let mut r1: u64 = 0x78636261;
+        store32(r10, -8, r1);
+        let r6: u64 = 0x0;
+        store8(r10, -4, r6);
+        store8(r10, -12, r6);
+        r1 = 0x79636261;
+        store32(r10, -16, r1);
+        let r1 = r10.wrapping_offset(-8);
+        let r2 = r1;
+        let r0 = strcmp_ext(r1, r2);
+        let mut r1 = r0;
+        let r0: u64 = 0x1;
+        r1 <<= 0x20;
+        r1 >>= 0x20;
+        if r1 != 0x0 {
+            return r0;
+        }
+        let r1 = r10.wrapping_offset(-8);
+        let r2 = r10.wrapping_offset(-16);
+        let r0 = strcmp_ext(r1, r2);
+        let mut r1 = r0;
+        r1 <<= 0x20;
+        r1 >>= 0x20;
+        let mut r0: u64 = 0x1;
+        if r1 == r6 {
+            return r0;
+        }
+        r0 = 0x0;
+        r0
+    }
+
+    holds!(stack2, string_stack => [EBPF]);
+};
+
+/// `3rd/ubpf/tests/stack3.data`, `stack3`: `stdw [%r10-256], 123; stdw
+/// [%r10-512], 456; mov %r2, %r10; sub %r2, 256; ldxdw %r0, [%r2]; sub %r2,
+/// 256; ldxdw %r1, [%r2]; add %r0, %r1`, both slots inside the stack the
+/// interpreter checks (`-- result 0x243`): uBPF loads the program. The kernel
+/// ends the same form, a subtraction from the frame pointer (`R2 subtraction
+/// from stack pointer prohibited`, `progs/verifier_basic_stack.c`, "invalid
+/// fp arithmetic"): the kernel ends the load.
+const _: () = {
+    #[inline(never)]
+    fn stack3() -> u64 {
+        let mut frame = MaybeUninit::<[u8; 512]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
+        store64(r10, -256, 123);
+        store64(r10, -512, 456);
+        let mut r2 = r10;
+        r2 = r2.wrapping_sub(256);
+        let mut r0 = load64(r2, 0);
+        r2 = r2.wrapping_sub(256);
+        let r1 = load64(r2, 0);
+        r0 = r0.wrapping_add(r1);
+        r0
+    }
+
+    holds!(stack3 => [EBPF]);
+    breaks!(stack3 => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/errors/err-stack-oob.data`,
+/// `err-address-overflow-offset.data`, `err-address-underflow.data` and
+/// `err-integer-overflow-bounds.data`: `stb [%r10], 0`, a byte past the
+/// stack; `mov %r6, -16; stb [%r6+16], 0`; `mov %r6, 0; ldxb %r0, [%r6-1]`;
+/// and `mov %r6, 0; sub %r6, 1; stb [%r6], 0`, accesses through a register
+/// that holds a number. uBPF `validate` admits the four programs and the
+/// bounds check of the interpreter ends each run (`-- error pattern uBPF
+/// error: out of bounds memory store at PC 0`, `address overflow in store at
+/// PC 1`, `address underflow in load at PC 1`, `integer overflow in store at
+/// PC 2`, each with `-- result 0xffffffffffffffff` and `-- no jit`). The
+/// kernel ends the same forms (`invalid write to stack R10 off=0 size=1`, `R6
+/// invalid mem access 'scalar'`): both checkers end the four programs.
+const _: () = {
+    #[inline(never)]
+    fn err_stack_oob() -> u64 {
+        let mut frame = MaybeUninit::<[u8; 512]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
+        store8(r10, 0, 0);
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_address_overflow_offset() -> u64 {
+        let _r6 = i64::from(-16_i32).cast_unsigned();
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_address_underflow() -> u64 {
+        let _r6: u64 = 0;
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_integer_overflow_bounds() -> u64 {
+        let mut r6: u64 = 0;
+        r6 = r6.wrapping_sub(1);
+        let _r6 = r6;
+        ended()
+    }
+
+    breaks!(
+        err_stack_oob,
+        err_address_overflow_offset,
+        err_address_underflow,
+        err_integer_overflow_bounds,
+        => [EBPF, LinuxSafe, XDP]
+    );
 };

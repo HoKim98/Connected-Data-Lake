@@ -46,8 +46,8 @@ macro direct_packet_r7($packet:ident, $r0:ident) {{
 /// `BPF_RAND_UEXT_R7` of `test_verifier.c`: `r7 = bpf_get_prandom_u32();
 /// r7 <<= 33; r7 >>= 33`, a random number below `0x80000000`.
 #[inline(always)]
-fn rand_uext_r7(random: u32) -> u64 {
-    let mut r7 = u64::from(random);
+fn rand_uext_r7(random: u64) -> u64 {
+    let mut r7 = random;
     r7 <<= 33;
     r7 >>= 33;
     r7
@@ -55,11 +55,12 @@ fn rand_uext_r7(random: u32) -> u64 {
 
 /// `BPF_RAND_SEXT_R7` of `test_verifier.c`: `r7 = bpf_get_prandom_u32();
 /// r7 |= 0x80000000; r7 <<= 32; r7 s>>= 32`, a random negative `u32`
-/// sign-extended into 64 bits.
+/// sign-extended into 64 bits; the 64-bit `|=` sign-extends its immediate
+/// (`0xffffffff80000000`).
 #[inline(always)]
-fn rand_sext_r7(random: u32) -> u64 {
-    let mut r7 = u64::from(random);
-    r7 |= 0x80000000;
+fn rand_sext_r7(random: u64) -> u64 {
+    let mut r7 = random;
+    r7 |= i64::from(0x80000000_u32.cast_signed()).cast_unsigned();
     r7 <<= 32;
     r7 = (r7.cast_signed() >> 32).cast_unsigned();
     r7
@@ -71,9 +72,13 @@ fn rand_sext_r7(random: u32) -> u64 {
 /// `.result = ACCEPT`, `.errstr_unpriv = "R1 pointer comparison"`,
 /// `.result_unpriv = REJECT`: the kernel ends the load for the unprivileged
 /// loader.
+///
+/// The unprivileged loader reads as `jump_test_1_unprivileged`: the kernel ends
+/// the load for it.
 const _: () = {
     #[inline(never)]
-    fn jump_test_1(context: *const u8) -> u64 {
+    fn jump_test_1(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 32];
         let r2 = frame.len();
         let r1 = address(context);
@@ -99,7 +104,39 @@ const _: () = {
         0
     }
 
-    breaks!(jump_test_1 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn jump_test_1_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 32];
+        let r2 = frame.len();
+        let r1 = address(context);
+        frame[r2 - 8..r2].copy_from_slice(&r1.to_le_bytes());
+        if r1 != 0 {
+            frame[r2 - 8..r2].copy_from_slice(&0_u64.to_le_bytes());
+        }
+        if r1 != 1 {
+            frame[r2 - 16..r2 - 8].copy_from_slice(&1_u64.to_le_bytes());
+        }
+        if r1 != 2 {
+            frame[r2 - 8..r2].copy_from_slice(&2_u64.to_le_bytes());
+        }
+        if r1 != 3 {
+            frame[r2 - 16..r2 - 8].copy_from_slice(&3_u64.to_le_bytes());
+        }
+        if r1 != 4 {
+            frame[r2 - 8..r2].copy_from_slice(&4_u64.to_le_bytes());
+        }
+        if r1 != 5 {
+            frame[r2 - 32..r2 - 24].copy_from_slice(&5_u64.to_le_bytes());
+        }
+        0
+    }
+
+    holds!(jump_test_1 => [LinuxSafe, XDP]);
+    breaks!(jump_test_1_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:26`, "jump test 2": `r2 = r10`, then a chain of
@@ -108,9 +145,13 @@ const _: () = {
 /// and jumping to `r0 = 0; exit`. `.result = ACCEPT`, `.errstr_unpriv = "R1
 /// pointer comparison"`, `.result_unpriv = REJECT`: the kernel ends the load
 /// for the unprivileged loader.
+///
+/// The unprivileged loader reads as `jump_test_2_unprivileged`: the kernel ends
+/// the load for it.
 const _: () = {
     #[inline(never)]
-    fn jump_test_2(context: *const u8) -> u64 {
+    fn jump_test_2(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 56];
         let r2 = frame.len();
         let r1 = address(context);
@@ -130,7 +171,33 @@ const _: () = {
         0
     }
 
-    breaks!(jump_test_2 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn jump_test_2_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 56];
+        let r2 = frame.len();
+        let r1 = address(context);
+        if r1 != 0 {
+            frame[r2 - 8..r2].copy_from_slice(&0_u64.to_le_bytes());
+        } else if r1 != 1 {
+            frame[r2 - 16..r2 - 8].copy_from_slice(&0_u64.to_le_bytes());
+        } else if r1 != 2 {
+            frame[r2 - 32..r2 - 24].copy_from_slice(&0_u64.to_le_bytes());
+        } else if r1 != 3 {
+            frame[r2 - 40..r2 - 32].copy_from_slice(&0_u64.to_le_bytes());
+        } else if r1 != 4 {
+            frame[r2 - 48..r2 - 40].copy_from_slice(&0_u64.to_le_bytes());
+        } else if r1 != 5 {
+            frame[r2 - 56..r2 - 48].copy_from_slice(&0_u64.to_le_bytes());
+        }
+        0
+    }
+
+    holds!(jump_test_2 => [LinuxSafe, XDP]);
+    breaks!(jump_test_2_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:55`, "jump test 3": the chain of "jump test 2" also
@@ -139,9 +206,16 @@ const _: () = {
 /// `.result = ACCEPT, .retval = -ENOENT`, `.errstr_unpriv = "R1 pointer
 /// comparison"`, `.result_unpriv = REJECT`: the kernel ends the load for
 /// the unprivileged loader.
+///
+/// The unprivileged loader reads as `jump_test_3_unprivileged`: the kernel ends
+/// the load for it.
 const _: () = {
     #[inline(never)]
-    fn jump_test_3(context: *const u8, map: *const u8) -> u64 {
+    fn jump_test_3(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        map: *const BpfMap,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 56];
         let mut r2 = frame.len();
         let r1 = address(context);
@@ -165,10 +239,46 @@ const _: () = {
             r2 -= 56;
         }
         bpf_map_delete_elem(map, frame.as_ptr().wrapping_add(r2))
+            .cast_signed()
             .cast_unsigned()
     }
 
-    breaks!(jump_test_3 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn jump_test_3_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        map: *const BpfMap,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 56];
+        let mut r2 = frame.len();
+        let r1 = address(context);
+        if r1 != 0 {
+            frame[r2 - 8..r2].copy_from_slice(&0_u64.to_le_bytes());
+            r2 -= 8;
+        } else if r1 != 1 {
+            frame[r2 - 16..r2 - 8].copy_from_slice(&0_u64.to_le_bytes());
+            r2 -= 16;
+        } else if r1 != 2 {
+            frame[r2 - 32..r2 - 24].copy_from_slice(&0_u64.to_le_bytes());
+            r2 -= 32;
+        } else if r1 != 3 {
+            frame[r2 - 40..r2 - 32].copy_from_slice(&0_u64.to_le_bytes());
+            r2 -= 40;
+        } else if r1 != 4 {
+            frame[r2 - 48..r2 - 40].copy_from_slice(&0_u64.to_le_bytes());
+            r2 -= 48;
+        } else {
+            frame[r2 - 56..r2 - 48].copy_from_slice(&0_u64.to_le_bytes());
+            r2 -= 56;
+        }
+        bpf_map_delete_elem(map, frame.as_ptr().wrapping_add(r2))
+            .cast_signed()
+            .cast_unsigned()
+    }
+
+    holds!(jump_test_3 => [LinuxSafe, XDP]);
+    breaks!(jump_test_3_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:91`, "jump test 4": 40 comparisons of the context
@@ -178,6 +288,9 @@ const _: () = {
 /// counter `pc`. `.result = ACCEPT`, `.errstr_unpriv = "R1 pointer
 /// comparison"`, `.result_unpriv = REJECT`: the kernel ends the load for
 /// the unprivileged loader.
+///
+/// The unprivileged loader reads as `jump_test_4_unprivileged`: the kernel ends
+/// the load for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro steps($pc:ident, $r1:ident; $($index:literal: $off:literal),+ $(,)?) {
@@ -190,7 +303,8 @@ const _: () = {
 
     #[allow(unused_assignments)]
     #[inline(never)]
-    fn jump_test_4(context: *const u8) -> u64 {
+    fn jump_test_4(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         let mut pc: u32 = 0;
         steps!(
@@ -204,7 +318,28 @@ const _: () = {
         0
     }
 
-    breaks!(jump_test_4 => [LinuxSafe, XDP]);
+    #[allow(unused_assignments)]
+    #[inline(never)]
+    fn jump_test_4_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r1 = address(context);
+        let mut pc: u32 = 0;
+        steps!(
+            pc, r1;
+            0: 1, 1: 2, 2: 3, 3: 4, 4: 1, 5: 2, 6: 3, 7: 4,
+            8: 1, 9: 2, 10: 3, 11: 4, 12: 1, 13: 2, 14: 3, 15: 4,
+            16: 1, 17: 2, 18: 3, 19: 4, 20: 1, 21: 2, 22: 3, 23: 4,
+            24: 1, 25: 2, 26: 3, 27: 4, 28: 1, 29: 2, 30: 3, 31: 4,
+            32: 1, 33: 2, 34: 3, 35: 4, 36: 0, 37: 0, 38: 0, 39: 0,
+        );
+        0
+    }
+
+    holds!(jump_test_4 => [LinuxSafe, XDP]);
+    breaks!(jump_test_4_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:141`, "jump test 5": `r2 = r10; r3 = r2`, then five
@@ -212,10 +347,14 @@ const _: () = {
 /// the frame pointer, into `r2 - 8`, then `r0 = 0`. `.result = ACCEPT`,
 /// `.errstr_unpriv = "R1 pointer comparison"`, `.result_unpriv = REJECT`:
 /// the kernel ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `jump_test_5_unprivileged`: the kernel ends
+/// the load for it.
 const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn jump_test_5(context: *const u8) -> u64 {
+    fn jump_test_5(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r2 = frame.len();
         let r10 = address(frame.as_ptr_range().end);
@@ -253,7 +392,52 @@ const _: () = {
         0
     }
 
-    breaks!(jump_test_5 => [LinuxSafe, XDP]);
+    #[allow(unused_comparisons)]
+    #[inline(never)]
+    fn jump_test_5_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 8];
+        let r2 = frame.len();
+        let r10 = address(frame.as_ptr_range().end);
+        let r3 = r10;
+        let r1 = address(context);
+        if r1 >= 0 {
+            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
+        } else {
+            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
+        }
+        let _r0: u64 = 0;
+        if r1 >= 0 {
+            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
+        } else {
+            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
+        }
+        let _r0: u64 = 0;
+        if r1 >= 0 {
+            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
+        } else {
+            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
+        }
+        let _r0: u64 = 0;
+        if r1 >= 0 {
+            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
+        } else {
+            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
+        }
+        let _r0: u64 = 0;
+        if r1 >= 0 {
+            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
+        } else {
+            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
+        }
+        0
+    }
+
+    holds!(jump_test_5 => [LinuxSafe, XDP]);
+    breaks!(jump_test_5_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:182`, "jump test 6": `r0 = 1; r1 = 2; goto +2` reaches
@@ -541,7 +725,7 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn jset32_min_max_deduction(random: u32) -> u64 {
+    fn jset32_min_max_deduction(random: u64) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) & 0x10 == 0 {
@@ -554,7 +738,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jeq32_min_max_deduction(random: u32) -> u64 {
+    fn jeq32_min_max_deduction(random: u64) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) != 0x10 {
@@ -567,7 +751,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne32_min_max_deduction(random: u32) -> u64 {
+    fn jne32_min_max_deduction(random: u64) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) != 0x10 {
@@ -673,7 +857,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(random: u32) -> u64 {
+            fn $name(random: u64) -> u64 {
                 let $r7 = $random(random);
                 let r0 = u64::from(2_u32);
                 let $r8: u64 = $value;
@@ -732,12 +916,12 @@ const _: () = {
     #[inline(never)]
     fn jgt32_range_bound_deduction_reg_op_imm(
         value: Option<&mut [u8; 48]>,
-        classid: u32,
+        classid: u64,
     ) -> u64 {
         let _key: u64 = 0;
         if let Some(r0) = value {
             let r8 = r0.as_mut_ptr();
-            let r0 = u64::from(classid);
+            let r0 = classid;
             if low32(r0) <= 1 {
                 let mut r6 = u64::from(low32(r0));
                 r6 <<= 32;
@@ -754,12 +938,12 @@ const _: () = {
     #[inline(never)]
     fn jgt32_range_bound_deduction_reg1_op_reg2_reg1_unknown(
         value: Option<&mut [u8; 48]>,
-        classid: u32,
+        classid: u64,
     ) -> u64 {
         let _key: u64 = 0;
         if let Some(r0) = value {
             let r8 = r0.as_mut_ptr();
-            let r0 = u64::from(classid);
+            let r0 = classid;
             let r2 = u64::from(1_u32);
             if low32(r0) <= low32(r2) {
                 let mut r6 = u64::from(low32(r0));
@@ -777,12 +961,12 @@ const _: () = {
     #[inline(never)]
     fn jle32_range_bound_deduction_reg1_op_reg2_reg2_unknown(
         value: Option<&mut [u8; 48]>,
-        classid: u32,
+        classid: u64,
     ) -> u64 {
         let _key: u64 = 0;
         if let Some(r0) = value {
             let r8 = r0.as_mut_ptr();
-            let r0 = u64::from(classid);
+            let r0 = classid;
             let r2 = u64::from(1_u32);
             if low32(r2) > low32(r0) {
                 let mut r6 = u64::from(low32(r0));
@@ -900,6 +1084,10 @@ const _: () = {
 /// `r0 & 1`, so the program reads the unwritten `r9`.
 /// `BPF_PROG_TYPE_SOCKET_FILTER`, `.errstr = "!read_ok"`, `.result =
 /// REJECT` for both loaders: the kernel ends the load.
+///
+/// The unprivileged loader reads as
+/// `jset_known_const_compare_bad_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn jset_known_const_compare_bad() -> u64 {
@@ -910,7 +1098,21 @@ const _: () = {
         r0
     }
 
-    breaks!(jset_known_const_compare_bad => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn jset_known_const_compare_bad_unprivileged() -> u64 {
+        unprivileged();
+        let r0: u64 = 0;
+        if r0 & 1 == 0 {
+            let _r8 = ended();
+        }
+        r0
+    }
+
+    breaks!(
+        jset_known_const_compare_bad,
+        jset_known_const_compare_bad_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/jset.c:104` and `:119`, "jset: unknown const compare taken"
@@ -919,10 +1121,15 @@ const _: () = {
 /// the other side, a side the random number reaches.
 /// `BPF_PROG_TYPE_SOCKET_FILTER`, `.errstr = "!read_ok"`, `.result =
 /// REJECT` for both loaders: the kernel ends the load of both programs.
+///
+/// The unprivileged loader reads as
+/// `jset_unknown_const_compare_taken_unprivileged` and
+/// `jset_unknown_const_compare_not_taken_unprivileged`: the kernel ends both
+/// loads for it.
 const _: () = {
     #[inline(never)]
-    fn jset_unknown_const_compare_taken(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn jset_unknown_const_compare_taken(random: u64) -> u64 {
+        let r0 = random;
         if r0 & 1 != 0 {
             let _r8 = ended();
         }
@@ -930,8 +1137,28 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jset_unknown_const_compare_not_taken(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn jset_unknown_const_compare_taken_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r0 = random;
+        if r0 & 1 != 0 {
+            let _r8 = ended();
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn jset_unknown_const_compare_not_taken(random: u64) -> u64 {
+        let r0 = random;
+        if r0 & 1 == 0 {
+            let _r8 = ended();
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn jset_unknown_const_compare_not_taken_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r0 = random;
         if r0 & 1 == 0 {
             let _r8 = ended();
         }
@@ -940,7 +1167,9 @@ const _: () = {
 
     breaks!(
         jset_unknown_const_compare_taken,
+        jset_unknown_const_compare_taken_unprivileged,
         jset_unknown_const_compare_not_taken,
+        jset_unknown_const_compare_not_taken_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -952,8 +1181,8 @@ const _: () = {
 /// program for both loaders.
 const _: () = {
     #[inline(never)]
-    fn jset_half_known_const_compare(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn jset_half_known_const_compare(random: u64) -> u64 {
+        let mut r0 = random;
         r0 |= 2;
         if r0 & 3 == 0 {
             let _r8 = ended();
@@ -973,8 +1202,8 @@ const _: () = {
 /// program for both loaders.
 const _: () = {
     #[inline(never)]
-    fn jset_range(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn jset_range(random: u64) -> u64 {
+        let mut r1 = random;
         let r0: u64 = 0;
         r1 &= 0xff;
         if r1 & 0xf0 == 0 {
@@ -1047,9 +1276,9 @@ const _: () = {
 
     #[inline(never)]
     fn jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(
-        random: u32,
+        random: u64,
     ) -> u64 {
-        let r0 = u64::from(random);
+        let r0 = random;
         'insn257: {
             jeq!(r0, 'insn257, 1; 64 32 16 8 4 2 1);
         }
@@ -1058,9 +1287,9 @@ const _: () = {
 
     #[inline(never)]
     fn jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding(
-        random: u32,
+        random: u64,
     ) -> u64 {
-        let r0 = u64::from(random);
+        let r0 = random;
         'insn4098: {
             jeq!(r0, 'insn4098, 1; 1024 512 256 128 64 32 16 8 4 2 1);
         }
@@ -1068,7 +1297,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jit_torturous_jumps_in_subprog(random_1: u32, random_2: u32) -> u64 {
+    fn jit_torturous_jumps_in_subprog(random_1: u64, random_2: u64) -> u64 {
         let _r0 =
             jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(random_1);
         let _r0 =
@@ -1091,6 +1320,9 @@ const _: () = {
 /// `r0 = bpf_ktime_get_ns()` other than 0 takes `gotol` to `r0 = 1`, then
 /// two more `gotol` to `exit`; 0 takes `r0 = 2`. `__success __success_unpriv
 /// __retval(1)`: the kernel loads the program for both loaders.
+///
+/// The unprivileged loader reads as `gotol_small_imm_unprivileged`: the kernel
+/// loads the program for it.
 const _: () = {
     #[inline(never)]
     fn gotol_small_imm(time: u64) -> u64 {
@@ -1103,7 +1335,19 @@ const _: () = {
         r0
     }
 
-    holds!(gotol_small_imm => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn gotol_small_imm_unprivileged(time: u64) -> u64 {
+        unprivileged();
+        let mut r0 = time;
+        if r0 == 0 {
+            r0 = 2;
+        } else {
+            r0 = 1;
+        }
+        r0
+    }
+
+    holds!(gotol_small_imm, gotol_small_imm_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_gotol.c:35`, `gotol_large_imm` ("gotol, large_imm"):
@@ -1112,7 +1356,9 @@ const _: () = {
 /// instructions, past the 4096 (`BPF_MAXINSNS`) an unprivileged loader
 /// takes. `__success __failure_unpriv __retval(40000)`: the kernel ends the
 /// load for the unprivileged loader.
-#[cfg(any())]
+///
+/// The unprivileged loader reads as `gotol_large_imm_unprivileged`: the kernel
+/// ends the load for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro twice($($body:tt)*) {
@@ -1136,7 +1382,21 @@ const _: () = {
         r0
     }
 
-    breaks!(gotol_large_imm => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn gotol_large_imm_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0;
+        // 40000 = 5 * 5 * 5 * 5 * 2 * 2 * 2 * 2 * 2 * 2 copies
+        five! { five! { five! { five! {
+        twice! { twice! { twice! { twice! { twice! { twice! {
+            r0 = r0.wrapping_add(1);
+        } } } } } }
+        } } } }
+        r0
+    }
+
+    holds!(gotol_large_imm => [LinuxSafe, XDP]);
+    breaks!(gotol_large_imm_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_gotol.c:56`, `dummy_test` ("cpuv4 is not supported by
@@ -1198,12 +1458,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn btf_jit_convergence_je_jmp(
-        random: u32,
+        random: u64,
         value: Option<&mut [u8; 256]>,
-        random_r7: u32,
-        random_r1: u32,
+        random_r7: u64,
+        random_r1: u64,
     ) -> u64 {
-        let r0 = u64::from(random);
+        let r0 = random;
         'l20: {
             if r0 == 0 {
                 break 'l20;
@@ -1230,7 +1490,7 @@ const _: () = {
         let Some(r6) = value else {
             return 0;
         };
-        let r0 = u64::from(random_r7);
+        let r0 = random_r7;
         let r7 = r0;
         let goto_l9 = if r0 != 0x0 {
             let mut r1 = r7;
@@ -1262,7 +1522,7 @@ const _: () = {
             }
             r1 != 0x0
         } else {
-            let r1 = u64::from(random_r1);
+            let r1 = random_r1;
             if r1 == 0x0 {
                 let r1: u64 = 0x3;
                 frame[r10 - 16..r10 - 8].copy_from_slice(&r1.to_le_bytes());

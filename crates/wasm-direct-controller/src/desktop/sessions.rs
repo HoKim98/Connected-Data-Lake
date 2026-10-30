@@ -222,7 +222,11 @@ async fn run(
                             // 교시: "트레이 아이콘이 컨트롤러여야 한다고"
                             #[cfg(windows)]
                             super::gstreamer::check_desktop()?;
-                            let (stop, work) = Signal::open().await?;
+                            let (stop, work) = Signal::open(
+                                #[cfg(windows)]
+                                settings.processes.clone(),
+                            )
+                            .await?;
                             Ok::<_, wasm_direct_core::error::Error>((
                                 stop, work,
                             ))

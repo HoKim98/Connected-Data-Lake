@@ -32,6 +32,7 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::PipeGetPipeSize,
     Id::PipeReadRaw,
     Id::PipeWriteRaw,
+    Id::Pipe2Raw,
     Id::SocketRecvRaw,
     Id::SocketSendRaw,
     Id::SocketAcceptMultishotRaw,
@@ -64,6 +65,9 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::ProcessTerminate,
     Id::ProcessRelease,
 ];
+
+/// Separates a startup work's namespace from its exported name.
+pub(crate) const STARTUP_SEPARATOR: &str = "::";
 
 /// The guest register one record leaves its result in.
 ///

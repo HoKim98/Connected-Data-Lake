@@ -28,6 +28,16 @@
 //! - `verifier/jit.c`: "jit: various div tests".
 //! - `progs/twfw.c`, with the verdict `prog_tests/bpf_verif_scale.c` states
 //!   through `scale_test`: `twfw_verifier`.
+//!
+//! The family gathers, below `3rd/ubpf/tests`, the divisions of the uBPF
+//! suite: `div-by-zero-imm.data`, `div64-by-zero-imm.data`,
+//! `div-by-zero-reg.data`, `mod-by-zero-imm.data`, `mod64-by-zero-imm.data`,
+//! `sdiv32.data`, `sdiv32-neg.data`, `sdiv32-by-zero.data`,
+//! `sdiv32-overflow.data`, `sdiv64.data`, `sdiv64-neg.data`,
+//! `sdiv64-by-zero.data`, `sdiv64-overflow.data`, `smod32.data`,
+//! `smod32-neg.data`, `smod32-by-zero.data`, `smod32-overflow.data`,
+//! `smod64.data`, `smod64-neg.data`, `smod64-by-zero.data` and
+//! `smod64-overflow.data`.
 
 use super::*;
 
@@ -39,9 +49,25 @@ use super::*;
 /// `r1 = 0xffffffff00000000`, whose `w1` reads zero. `__success
 /// __success_unpriv __retval(42)`: the kernel loads each program for both
 /// loaders.
+///
+/// The unprivileged loader reads as `by_0_zero_check_1_1_unprivileged`,
+/// `by_0_zero_check_2_1_unprivileged`, `div64_by_0_zero_check_unprivileged`,
+/// `by_0_zero_check_1_2_unprivileged`, `by_0_zero_check_2_2_unprivileged` and
+/// `mod64_by_0_zero_check_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
     fn by_0_zero_check_1_1() -> u64 {
+        let r0 = u64::from(42_u32);
+        let r1 = u64::from(0_u32);
+        let r2 = u64::from(1_u32);
+        let r2 = u64::from(div32(low32(r2), low32(r1)));
+        let _ = r2;
+        r0
+    }
+
+    #[inline(never)]
+    fn by_0_zero_check_1_1_unprivileged() -> u64 {
+        unprivileged();
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let r2 = u64::from(1_u32);
@@ -61,7 +87,29 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn by_0_zero_check_2_1_unprivileged() -> u64 {
+        unprivileged();
+        let r0 = u64::from(42_u32);
+        let r1: u64 = 0xffffffff00000000;
+        let r2 = u64::from(1_u32);
+        let r2 = u64::from(div32(low32(r2), low32(r1)));
+        let _ = r2;
+        r0
+    }
+
+    #[inline(never)]
     fn div64_by_0_zero_check() -> u64 {
+        let r0 = u64::from(42_u32);
+        let r1 = u64::from(0_u32);
+        let r2 = u64::from(1_u32);
+        let r2 = div64(r2, r1);
+        let _ = r2;
+        r0
+    }
+
+    #[inline(never)]
+    fn div64_by_0_zero_check_unprivileged() -> u64 {
+        unprivileged();
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let r2 = u64::from(1_u32);
@@ -81,7 +129,29 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn by_0_zero_check_1_2_unprivileged() -> u64 {
+        unprivileged();
+        let r0 = u64::from(42_u32);
+        let r1 = u64::from(0_u32);
+        let r2 = u64::from(1_u32);
+        let r2 = u64::from(mod32(low32(r2), low32(r1)));
+        let _ = r2;
+        r0
+    }
+
+    #[inline(never)]
     fn by_0_zero_check_2_2() -> u64 {
+        let r0 = u64::from(42_u32);
+        let r1: u64 = 0xffffffff00000000;
+        let r2 = u64::from(1_u32);
+        let r2 = u64::from(mod32(low32(r2), low32(r1)));
+        let _ = r2;
+        r0
+    }
+
+    #[inline(never)]
+    fn by_0_zero_check_2_2_unprivileged() -> u64 {
+        unprivileged();
         let r0 = u64::from(42_u32);
         let r1: u64 = 0xffffffff00000000;
         let r2 = u64::from(1_u32);
@@ -100,13 +170,30 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn mod64_by_0_zero_check_unprivileged() -> u64 {
+        unprivileged();
+        let r0 = u64::from(42_u32);
+        let r1 = u64::from(0_u32);
+        let r2 = u64::from(1_u32);
+        let r2 = mod64(r2, r1);
+        let _ = r2;
+        r0
+    }
+
     holds!(
         by_0_zero_check_1_1,
+        by_0_zero_check_1_1_unprivileged,
         by_0_zero_check_2_1,
+        by_0_zero_check_2_1_unprivileged,
         div64_by_0_zero_check,
+        div64_by_0_zero_check_unprivileged,
         by_0_zero_check_1_2,
+        by_0_zero_check_1_2_unprivileged,
         by_0_zero_check_2_2,
+        by_0_zero_check_2_2_unprivileged,
         mod64_by_0_zero_check,
+        mod64_by_0_zero_check_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -317,11 +404,15 @@ const _: () = {
 /// spells one program: its line, its name, the dividend, the operation and
 /// the divisor, an immediate (`w0 s/= 2`) or a register (`w1 = 2;
 /// w0 s/= w1`), then its `__retval`. `__success __success_unpriv`: the
-/// kernel loads each program for both loaders.
+/// kernel loads each program for both loaders. Each row names the body of
+/// the privileged loader and the body of the unprivileged loader.
+///
+/// The unprivileged loader reads as the 56 `_unprivileged` bodies: the
+/// kernel loads the programs for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro w($(
-        $line:literal $name:ident:
+        $line:literal $name:ident / $unprivileged:ident:
             w0 = $lhs:literal $(, $w1:ident = $reg:literal)?;
             w0 $operation:ident $rhs:tt => $retval:literal;
     )+) {
@@ -337,13 +428,25 @@ const _: () = {
                 r0
             }
 
-            holds!($name => [LinuxSafe, XDP]);
+            #[inline(never)]
+            fn $unprivileged() -> u64 {
+                unprivileged();
+                let mut r0 = u64::from(i32::cast_unsigned($lhs));
+                $(let $w1 = u64::from(i32::cast_unsigned($reg));)?
+                r0 = u64::from(
+                    $operation(low32(r0).cast_signed(), divisor32!($rhs))
+                        .cast_unsigned(),
+                );
+                r0
+            }
+
+            holds!($name, $unprivileged => [LinuxSafe, XDP]);
         )+
     }
 
     #[rustc_macro_transparency = "semiopaque"]
     macro r($(
-        $line:literal $name:ident:
+        $line:literal $name:ident / $unprivileged:ident:
             r0 = $lhs:literal $(, $r1:ident = $reg:literal)?;
             r0 $operation:ident $rhs:tt => $retval:literal;
     )+) {
@@ -357,70 +460,192 @@ const _: () = {
                 r0
             }
 
-            holds!($name => [LinuxSafe, XDP]);
+            #[inline(never)]
+            fn $unprivileged() -> u64 {
+                unprivileged();
+                let mut r0 = i64::cast_unsigned($lhs);
+                $(let $r1 = i64::cast_unsigned($reg);)?
+                r0 = $operation(r0.cast_signed(), divisor64!($rhs))
+                    .cast_unsigned();
+                r0
+            }
+
+            holds!($name, $unprivileged => [LinuxSafe, XDP]);
         )+
     }
 
     w! {
-        14 sdiv32_non_zero_imm_1: w0 = -41; w0 sdiv32 2 => -20;
-        26 sdiv32_non_zero_imm_2: w0 = 41; w0 sdiv32 (-2) => -20;
-        38 sdiv32_non_zero_imm_3: w0 = -41; w0 sdiv32 (-2) => 20;
-        50 sdiv32_non_zero_imm_4: w0 = -42; w0 sdiv32 2 => -21;
-        62 sdiv32_non_zero_imm_5: w0 = 42; w0 sdiv32 (-2) => -21;
-        74 sdiv32_non_zero_imm_6: w0 = -42; w0 sdiv32 (-2) => 21;
-        86 sdiv32_non_zero_imm_7: w0 = 42; w0 sdiv32 2 => 21;
-        98 sdiv32_non_zero_imm_8: w0 = 41; w0 sdiv32 2 => 20;
-        110 sdiv32_non_zero_reg_1: w0 = -41, w1 = 2; w0 sdiv32 w1 => -20;
-        123 sdiv32_non_zero_reg_2: w0 = 41, w1 = -2; w0 sdiv32 w1 => -20;
-        136 sdiv32_non_zero_reg_3: w0 = -41, w1 = -2; w0 sdiv32 w1 => 20;
-        149 sdiv32_non_zero_reg_4: w0 = -42, w1 = 2; w0 sdiv32 w1 => -21;
-        162 sdiv32_non_zero_reg_5: w0 = 42, w1 = -2; w0 sdiv32 w1 => -21;
-        175 sdiv32_non_zero_reg_6: w0 = -42, w1 = -2; w0 sdiv32 w1 => 21;
-        188 sdiv32_non_zero_reg_7: w0 = 42, w1 = 2; w0 sdiv32 w1 => 21;
-        201 sdiv32_non_zero_reg_8: w0 = 41, w1 = 2; w0 sdiv32 w1 => 20;
-        364 smod32_non_zero_imm_1: w0 = -41; w0 smod32 2 => -1;
-        376 smod32_non_zero_imm_2: w0 = 41; w0 smod32 (-2) => 1;
-        388 smod32_non_zero_imm_3: w0 = -41; w0 smod32 (-2) => -1;
-        400 smod32_non_zero_imm_4: w0 = -42; w0 smod32 2 => 0;
-        412 smod32_non_zero_imm_5: w0 = 42; w0 smod32 (-2) => 0;
-        424 smod32_non_zero_imm_6: w0 = -42; w0 smod32 (-2) => 0;
-        436 smod32_non_zero_reg_1: w0 = -41, w1 = 2; w0 smod32 w1 => -1;
-        449 smod32_non_zero_reg_2: w0 = 41, w1 = -2; w0 smod32 w1 => 1;
-        462 smod32_non_zero_reg_3: w0 = -41, w1 = -2; w0 smod32 w1 => -1;
-        475 smod32_non_zero_reg_4: w0 = -42, w1 = 2; w0 smod32 w1 => 0;
-        488 smod32_non_zero_reg_5: w0 = 42, w1 = -2; w0 smod32 w1 => 0;
-        501 smod32_non_zero_reg_6: w0 = -42, w1 = -2; w0 smod32 w1 => 0;
+        14 sdiv32_non_zero_imm_1
+            / sdiv32_non_zero_imm_1_unprivileged:
+            w0 = -41; w0 sdiv32 2 => -20;
+        26 sdiv32_non_zero_imm_2
+            / sdiv32_non_zero_imm_2_unprivileged:
+            w0 = 41; w0 sdiv32 (-2) => -20;
+        38 sdiv32_non_zero_imm_3
+            / sdiv32_non_zero_imm_3_unprivileged:
+            w0 = -41; w0 sdiv32 (-2) => 20;
+        50 sdiv32_non_zero_imm_4
+            / sdiv32_non_zero_imm_4_unprivileged:
+            w0 = -42; w0 sdiv32 2 => -21;
+        62 sdiv32_non_zero_imm_5
+            / sdiv32_non_zero_imm_5_unprivileged:
+            w0 = 42; w0 sdiv32 (-2) => -21;
+        74 sdiv32_non_zero_imm_6
+            / sdiv32_non_zero_imm_6_unprivileged:
+            w0 = -42; w0 sdiv32 (-2) => 21;
+        86 sdiv32_non_zero_imm_7
+            / sdiv32_non_zero_imm_7_unprivileged:
+            w0 = 42; w0 sdiv32 2 => 21;
+        98 sdiv32_non_zero_imm_8
+            / sdiv32_non_zero_imm_8_unprivileged:
+            w0 = 41; w0 sdiv32 2 => 20;
+        110 sdiv32_non_zero_reg_1
+            / sdiv32_non_zero_reg_1_unprivileged:
+            w0 = -41, w1 = 2; w0 sdiv32 w1 => -20;
+        123 sdiv32_non_zero_reg_2
+            / sdiv32_non_zero_reg_2_unprivileged:
+            w0 = 41, w1 = -2; w0 sdiv32 w1 => -20;
+        136 sdiv32_non_zero_reg_3
+            / sdiv32_non_zero_reg_3_unprivileged:
+            w0 = -41, w1 = -2; w0 sdiv32 w1 => 20;
+        149 sdiv32_non_zero_reg_4
+            / sdiv32_non_zero_reg_4_unprivileged:
+            w0 = -42, w1 = 2; w0 sdiv32 w1 => -21;
+        162 sdiv32_non_zero_reg_5
+            / sdiv32_non_zero_reg_5_unprivileged:
+            w0 = 42, w1 = -2; w0 sdiv32 w1 => -21;
+        175 sdiv32_non_zero_reg_6
+            / sdiv32_non_zero_reg_6_unprivileged:
+            w0 = -42, w1 = -2; w0 sdiv32 w1 => 21;
+        188 sdiv32_non_zero_reg_7
+            / sdiv32_non_zero_reg_7_unprivileged:
+            w0 = 42, w1 = 2; w0 sdiv32 w1 => 21;
+        201 sdiv32_non_zero_reg_8
+            / sdiv32_non_zero_reg_8_unprivileged:
+            w0 = 41, w1 = 2; w0 sdiv32 w1 => 20;
+        364 smod32_non_zero_imm_1
+            / smod32_non_zero_imm_1_unprivileged:
+            w0 = -41; w0 smod32 2 => -1;
+        376 smod32_non_zero_imm_2
+            / smod32_non_zero_imm_2_unprivileged:
+            w0 = 41; w0 smod32 (-2) => 1;
+        388 smod32_non_zero_imm_3
+            / smod32_non_zero_imm_3_unprivileged:
+            w0 = -41; w0 smod32 (-2) => -1;
+        400 smod32_non_zero_imm_4
+            / smod32_non_zero_imm_4_unprivileged:
+            w0 = -42; w0 smod32 2 => 0;
+        412 smod32_non_zero_imm_5
+            / smod32_non_zero_imm_5_unprivileged:
+            w0 = 42; w0 smod32 (-2) => 0;
+        424 smod32_non_zero_imm_6
+            / smod32_non_zero_imm_6_unprivileged:
+            w0 = -42; w0 smod32 (-2) => 0;
+        436 smod32_non_zero_reg_1
+            / smod32_non_zero_reg_1_unprivileged:
+            w0 = -41, w1 = 2; w0 smod32 w1 => -1;
+        449 smod32_non_zero_reg_2
+            / smod32_non_zero_reg_2_unprivileged:
+            w0 = 41, w1 = -2; w0 smod32 w1 => 1;
+        462 smod32_non_zero_reg_3
+            / smod32_non_zero_reg_3_unprivileged:
+            w0 = -41, w1 = -2; w0 smod32 w1 => -1;
+        475 smod32_non_zero_reg_4
+            / smod32_non_zero_reg_4_unprivileged:
+            w0 = -42, w1 = 2; w0 smod32 w1 => 0;
+        488 smod32_non_zero_reg_5
+            / smod32_non_zero_reg_5_unprivileged:
+            w0 = 42, w1 = -2; w0 smod32 w1 => 0;
+        501 smod32_non_zero_reg_6
+            / smod32_non_zero_reg_6_unprivileged:
+            w0 = -42, w1 = -2; w0 smod32 w1 => 0;
     }
 
     r! {
-        214 sdiv64_non_zero_imm_1: r0 = -41; r0 sdiv64 2 => -20;
-        226 sdiv64_non_zero_imm_2: r0 = 41; r0 sdiv64 (-2) => -20;
-        238 sdiv64_non_zero_imm_3: r0 = -41; r0 sdiv64 (-2) => 20;
-        250 sdiv64_non_zero_imm_4: r0 = -42; r0 sdiv64 2 => -21;
-        262 sdiv64_non_zero_imm_5: r0 = 42; r0 sdiv64 (-2) => -21;
-        274 sdiv64_non_zero_imm_6: r0 = -42; r0 sdiv64 (-2) => 21;
-        286 sdiv64_non_zero_reg_1: r0 = -41, r1 = 2; r0 sdiv64 r1 => -20;
-        299 sdiv64_non_zero_reg_2: r0 = 41, r1 = -2; r0 sdiv64 r1 => -20;
-        312 sdiv64_non_zero_reg_3: r0 = -41, r1 = -2; r0 sdiv64 r1 => 20;
-        325 sdiv64_non_zero_reg_4: r0 = -42, r1 = 2; r0 sdiv64 r1 => -21;
-        338 sdiv64_non_zero_reg_5: r0 = 42, r1 = -2; r0 sdiv64 r1 => -21;
-        351 sdiv64_non_zero_reg_6: r0 = -42, r1 = -2; r0 sdiv64 r1 => 21;
-        514 smod64_non_zero_imm_1: r0 = -41; r0 smod64 2 => -1;
-        526 smod64_non_zero_imm_2: r0 = 41; r0 smod64 (-2) => 1;
-        538 smod64_non_zero_imm_3: r0 = -41; r0 smod64 (-2) => -1;
-        550 smod64_non_zero_imm_4: r0 = -42; r0 smod64 2 => 0;
-        562 smod64_non_zero_imm_5: r0 = 42; r0 smod64 (-2) => -0;
-        574 smod64_non_zero_imm_6: r0 = -42; r0 smod64 (-2) => 0;
-        586 smod64_non_zero_imm_7: r0 = 42; r0 smod64 2 => 0;
-        598 smod64_non_zero_imm_8: r0 = 41; r0 smod64 2 => 1;
-        610 smod64_non_zero_reg_1: r0 = -41, r1 = 2; r0 smod64 r1 => -1;
-        623 smod64_non_zero_reg_2: r0 = 41, r1 = -2; r0 smod64 r1 => 1;
-        636 smod64_non_zero_reg_3: r0 = -41, r1 = -2; r0 smod64 r1 => -1;
-        649 smod64_non_zero_reg_4: r0 = -42, r1 = 2; r0 smod64 r1 => 0;
-        662 smod64_non_zero_reg_5: r0 = 42, r1 = -2; r0 smod64 r1 => 0;
-        675 smod64_non_zero_reg_6: r0 = -42, r1 = -2; r0 smod64 r1 => 0;
-        688 smod64_non_zero_reg_7: r0 = 42, r1 = 2; r0 smod64 r1 => 0;
-        701 smod64_non_zero_reg_8: r0 = 41, r1 = 2; r0 smod64 r1 => 1;
+        214 sdiv64_non_zero_imm_1
+            / sdiv64_non_zero_imm_1_unprivileged:
+            r0 = -41; r0 sdiv64 2 => -20;
+        226 sdiv64_non_zero_imm_2
+            / sdiv64_non_zero_imm_2_unprivileged:
+            r0 = 41; r0 sdiv64 (-2) => -20;
+        238 sdiv64_non_zero_imm_3
+            / sdiv64_non_zero_imm_3_unprivileged:
+            r0 = -41; r0 sdiv64 (-2) => 20;
+        250 sdiv64_non_zero_imm_4
+            / sdiv64_non_zero_imm_4_unprivileged:
+            r0 = -42; r0 sdiv64 2 => -21;
+        262 sdiv64_non_zero_imm_5
+            / sdiv64_non_zero_imm_5_unprivileged:
+            r0 = 42; r0 sdiv64 (-2) => -21;
+        274 sdiv64_non_zero_imm_6
+            / sdiv64_non_zero_imm_6_unprivileged:
+            r0 = -42; r0 sdiv64 (-2) => 21;
+        286 sdiv64_non_zero_reg_1
+            / sdiv64_non_zero_reg_1_unprivileged:
+            r0 = -41, r1 = 2; r0 sdiv64 r1 => -20;
+        299 sdiv64_non_zero_reg_2
+            / sdiv64_non_zero_reg_2_unprivileged:
+            r0 = 41, r1 = -2; r0 sdiv64 r1 => -20;
+        312 sdiv64_non_zero_reg_3
+            / sdiv64_non_zero_reg_3_unprivileged:
+            r0 = -41, r1 = -2; r0 sdiv64 r1 => 20;
+        325 sdiv64_non_zero_reg_4
+            / sdiv64_non_zero_reg_4_unprivileged:
+            r0 = -42, r1 = 2; r0 sdiv64 r1 => -21;
+        338 sdiv64_non_zero_reg_5
+            / sdiv64_non_zero_reg_5_unprivileged:
+            r0 = 42, r1 = -2; r0 sdiv64 r1 => -21;
+        351 sdiv64_non_zero_reg_6
+            / sdiv64_non_zero_reg_6_unprivileged:
+            r0 = -42, r1 = -2; r0 sdiv64 r1 => 21;
+        514 smod64_non_zero_imm_1
+            / smod64_non_zero_imm_1_unprivileged:
+            r0 = -41; r0 smod64 2 => -1;
+        526 smod64_non_zero_imm_2
+            / smod64_non_zero_imm_2_unprivileged:
+            r0 = 41; r0 smod64 (-2) => 1;
+        538 smod64_non_zero_imm_3
+            / smod64_non_zero_imm_3_unprivileged:
+            r0 = -41; r0 smod64 (-2) => -1;
+        550 smod64_non_zero_imm_4
+            / smod64_non_zero_imm_4_unprivileged:
+            r0 = -42; r0 smod64 2 => 0;
+        562 smod64_non_zero_imm_5
+            / smod64_non_zero_imm_5_unprivileged:
+            r0 = 42; r0 smod64 (-2) => -0;
+        574 smod64_non_zero_imm_6
+            / smod64_non_zero_imm_6_unprivileged:
+            r0 = -42; r0 smod64 (-2) => 0;
+        586 smod64_non_zero_imm_7
+            / smod64_non_zero_imm_7_unprivileged:
+            r0 = 42; r0 smod64 2 => 0;
+        598 smod64_non_zero_imm_8
+            / smod64_non_zero_imm_8_unprivileged:
+            r0 = 41; r0 smod64 2 => 1;
+        610 smod64_non_zero_reg_1
+            / smod64_non_zero_reg_1_unprivileged:
+            r0 = -41, r1 = 2; r0 smod64 r1 => -1;
+        623 smod64_non_zero_reg_2
+            / smod64_non_zero_reg_2_unprivileged:
+            r0 = 41, r1 = -2; r0 smod64 r1 => 1;
+        636 smod64_non_zero_reg_3
+            / smod64_non_zero_reg_3_unprivileged:
+            r0 = -41, r1 = -2; r0 smod64 r1 => -1;
+        649 smod64_non_zero_reg_4
+            / smod64_non_zero_reg_4_unprivileged:
+            r0 = -42, r1 = 2; r0 smod64 r1 => 0;
+        662 smod64_non_zero_reg_5
+            / smod64_non_zero_reg_5_unprivileged:
+            r0 = 42, r1 = -2; r0 smod64 r1 => 0;
+        675 smod64_non_zero_reg_6
+            / smod64_non_zero_reg_6_unprivileged:
+            r0 = -42, r1 = -2; r0 smod64 r1 => 0;
+        688 smod64_non_zero_reg_7
+            / smod64_non_zero_reg_7_unprivileged:
+            r0 = 42, r1 = 2; r0 smod64 r1 => 0;
+        701 smod64_non_zero_reg_8
+            / smod64_non_zero_reg_8_unprivileged:
+            r0 = 41, r1 = 2; r0 smod64 r1 => 1;
     }
 };
 
@@ -430,9 +655,26 @@ const _: () = {
 /// answers 0 and the remainder keeps `-1`. `__success __success_unpriv`
 /// with `__retval(0)`, `__retval(0)`, `__retval(-1)` and `__retval(-1)`: the
 /// kernel loads each program for both loaders.
+///
+/// The unprivileged loader reads as `sdiv32_zero_divisor_unprivileged`,
+/// `sdiv64_zero_divisor_unprivileged`, `smod32_zero_divisor_unprivileged` and
+/// `smod64_zero_divisor_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
     fn sdiv32_zero_divisor() -> u64 {
+        let _r0 = u64::from(42_u32);
+        let r1 = u64::from(0_u32);
+        let mut r2 = u64::from((-1_i32).cast_unsigned());
+        r2 = u64::from(
+            sdiv32(low32(r2).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        u64::from(low32(r2))
+    }
+
+    #[inline(never)]
+    fn sdiv32_zero_divisor_unprivileged() -> u64 {
+        unprivileged();
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let mut r2 = u64::from((-1_i32).cast_unsigned());
@@ -453,7 +695,30 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn sdiv64_zero_divisor_unprivileged() -> u64 {
+        unprivileged();
+        let _r0: u64 = 42;
+        let r1: u64 = 0;
+        let mut r2 = (-1_i64).cast_unsigned();
+        r2 = sdiv64(r2.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r2
+    }
+
+    #[inline(never)]
     fn smod32_zero_divisor() -> u64 {
+        let _r0 = u64::from(42_u32);
+        let r1 = u64::from(0_u32);
+        let mut r2 = u64::from((-1_i32).cast_unsigned());
+        r2 = u64::from(
+            smod32(low32(r2).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        u64::from(low32(r2))
+    }
+
+    #[inline(never)]
+    fn smod32_zero_divisor_unprivileged() -> u64 {
+        unprivileged();
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let mut r2 = u64::from((-1_i32).cast_unsigned());
@@ -473,11 +738,25 @@ const _: () = {
         r2
     }
 
+    #[inline(never)]
+    fn smod64_zero_divisor_unprivileged() -> u64 {
+        unprivileged();
+        let _r0: u64 = 42;
+        let r1: u64 = 0;
+        let mut r2 = (-1_i64).cast_unsigned();
+        r2 = smod64(r2.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r2
+    }
+
     holds!(
         sdiv32_zero_divisor,
+        sdiv32_zero_divisor_unprivileged,
         sdiv64_zero_divisor,
+        sdiv64_zero_divisor_unprivileged,
         smod32_zero_divisor,
+        smod32_zero_divisor_unprivileged,
         smod64_zero_divisor,
+        smod64_zero_divisor_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -701,9 +980,23 @@ const _: () = {
 /// "SMOD32, INT_MIN modulo -2, imm"). `__success __success_unpriv` with
 /// `__retval(-1073741824)` twice and `__retval(0)` twice: the kernel loads
 /// each program for both loaders.
+///
+/// The unprivileged loader reads as `sdiv32_int_min_div_2_imm_unprivileged`,
+/// `sdiv32_int_min_div_2_reg_unprivileged`,
+/// `smod32_int_min_mod_2_imm_unprivileged` and
+/// `smod32_int_min_mod_neg2_imm_unprivileged`: the kernel loads the programs
+/// for it.
 const _: () = {
     #[inline(never)]
     fn sdiv32_int_min_div_2_imm() -> u64 {
+        let mut r0 = u64::from(i32::MIN.cast_unsigned());
+        r0 = u64::from(sdiv32(low32(r0).cast_signed(), 2).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv32_int_min_div_2_imm_unprivileged() -> u64 {
+        unprivileged();
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(sdiv32(low32(r0).cast_signed(), 2).cast_unsigned());
         r0
@@ -721,7 +1014,27 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn sdiv32_int_min_div_2_reg_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0 = u64::from(i32::MIN.cast_unsigned());
+        let r1 = u64::from(2_u32);
+        r0 = u64::from(
+            sdiv32(low32(r0).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
     fn smod32_int_min_mod_2_imm() -> u64 {
+        let mut r0 = u64::from(i32::MIN.cast_unsigned());
+        r0 = u64::from(smod32(low32(r0).cast_signed(), 2).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32_int_min_mod_2_imm_unprivileged() -> u64 {
+        unprivileged();
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(smod32(low32(r0).cast_signed(), 2).cast_unsigned());
         r0
@@ -734,11 +1047,23 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn smod32_int_min_mod_neg2_imm_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0 = u64::from(i32::MIN.cast_unsigned());
+        r0 = u64::from(smod32(low32(r0).cast_signed(), -2).cast_unsigned());
+        r0
+    }
+
     holds!(
         sdiv32_int_min_div_2_imm,
+        sdiv32_int_min_div_2_imm_unprivileged,
         sdiv32_int_min_div_2_reg,
+        sdiv32_int_min_div_2_reg_unprivileged,
         smod32_int_min_mod_2_imm,
+        smod32_int_min_mod_2_imm_unprivileged,
         smod32_int_min_mod_neg2_imm,
+        smod32_int_min_mod_neg2_imm_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -799,8 +1124,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn udiv64_pos_divisor(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn udiv64_pos_divisor(random: u64) -> u64 {
+        let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
         r1 = div64(r1, 3);
@@ -811,8 +1136,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn udiv64_zero_divisor(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn udiv64_zero_divisor(random: u64) -> u64 {
+        let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
         let r2: u64 = 0;
@@ -873,8 +1198,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod64_pos_divisor(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn umod64_pos_divisor(random: u64) -> u64 {
+        let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
         r1 = mod64(r1, 3);
@@ -885,8 +1210,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod64_pos_divisor_unchanged(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn umod64_pos_divisor_unchanged(random: u64) -> u64 {
+        let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
         r1 = mod64(r1, 10);
@@ -903,8 +1228,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod64_zero_divisor(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn umod64_zero_divisor(random: u64) -> u64 {
+        let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
         let r2: u64 = 0;
@@ -991,8 +1316,8 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(random: u32) -> u64 {
-                let mut r1 = u64::from(random);
+            fn $name(random: u64) -> u64 {
+                let mut r1 = random;
                 if r1.cast_signed() $guard1 $bound1 {
                     return 0;
                 }
@@ -1081,8 +1406,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_zero_divisor(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn sdiv64_zero_divisor(random: u64) -> u64 {
+        let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
         let r2: u64 = 0;
@@ -1117,8 +1442,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_zero_divisor(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn smod64_zero_divisor(random: u64) -> u64 {
+        let mut r1 = random;
         if r1.cast_signed() < -8 {
             return 0;
         }
@@ -1395,4 +1720,270 @@ const _: () = {
     }
 
     holds!(twfw_verifier => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/div-by-zero-imm.data`, `div64-by-zero-imm.data`,
+/// `mod-by-zero-imm.data` and `mod64-by-zero-imm.data`: `mov32 %r0, 1`, then
+/// `div32 %r0, 0`, `div %r0, 0`, `mod32 %r0, 0` or `mod %r0, 0`. uBPF
+/// `validate` admits the division by the immediate zero, and the run answers
+/// 0 for the divisions and keeps the 1 for the remainders (`-- result 0x0`,
+/// `0x0`, `0x1`, `0x1`): uBPF loads the four programs. The kernel ends the
+/// same form wherever it stands (`div by zero`, `check_alu_op`, the
+/// `r0 /= 0` the selftests place on their dead paths): the kernel ends the
+/// four loads.
+const _: () = {
+    #[inline(never)]
+    fn div_by_zero_imm() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = u64::from(div32(low32(r0), 0));
+        r0
+    }
+
+    #[inline(never)]
+    fn div64_by_zero_imm() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = div64(r0, 0);
+        r0
+    }
+
+    #[inline(never)]
+    fn mod_by_zero_imm() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = u64::from(mod32(low32(r0), 0));
+        r0
+    }
+
+    #[inline(never)]
+    fn mod64_by_zero_imm() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = mod64(r0, 0);
+        r0
+    }
+
+    holds!(
+        div_by_zero_imm,
+        div64_by_zero_imm,
+        mod_by_zero_imm,
+        mod64_by_zero_imm,
+        => [EBPF]
+    );
+    breaks!(
+        div_by_zero_imm,
+        div64_by_zero_imm,
+        mod_by_zero_imm,
+        mod64_by_zero_imm,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `3rd/ubpf/tests/div-by-zero-reg.data`, `sdiv32-by-zero.data`,
+/// `sdiv64-by-zero.data`, `smod32-by-zero.data` and `smod64-by-zero.data`:
+/// `mov32 %r0, 1; mov32 %r1, 0; div32 %r0, %r1`, and `r0 = 10`, `r1 = 0`
+/// (`mov32` for the 32-bit forms, `mov` for the 64-bit forms) before
+/// `sdiv32 %r0, %r1`, `sdiv %r0, %r1`, `smod32 %r0, %r1` or `smod %r0,
+/// %r1`. The run answers 0 for the divisions and keeps the 10 for the
+/// remainders (`-- result 0x0`, `0x0`, `0x0`, `0xa`, `0xa`): uBPF loads the
+/// five programs. The kernel loads the same form, a division by a register
+/// that holds zero (`progs/verifier_div0.c`, "DIV32 by 0, zero check 1";
+/// `progs/verifier_sdiv.c`, "SDIV32, zero divisor" to "SMOD64, zero
+/// divisor").
+const _: () = {
+    #[inline(never)]
+    fn div_by_zero_reg() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        let r1 = u64::from(0_u32);
+        r0 = u64::from(div32(low32(r0), low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv32_by_zero() -> u64 {
+        let mut r0 = u64::from(10_u32);
+        let r1 = u64::from(0_u32);
+        r0 = u64::from(
+            sdiv32(low32(r0).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv64_by_zero() -> u64 {
+        let mut r0: u64 = 10;
+        let r1: u64 = 0;
+        r0 = sdiv64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32_by_zero() -> u64 {
+        let mut r0 = u64::from(10_u32);
+        let r1 = u64::from(0_u32);
+        r0 = u64::from(
+            smod32(low32(r0).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn smod64_by_zero() -> u64 {
+        let mut r0: u64 = 10;
+        let r1: u64 = 0;
+        r0 = smod64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    holds!(
+        div_by_zero_reg,
+        sdiv32_by_zero,
+        sdiv64_by_zero,
+        smod32_by_zero,
+        smod64_by_zero,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `3rd/ubpf/tests/sdiv32.data`, `sdiv32-neg.data`, `sdiv32-overflow.data`,
+/// `smod32.data`, `smod32-neg.data` and `smod32-overflow.data`: `mov32 %r0,
+/// 15; sdiv32 %r0, 4`, `lddw %r0, 0xfffffff3; sdiv32 %r0, 4`, `mov32 %r0,
+/// 0x80000000; sdiv32 %r0, -1`, `mov32 %r0, 13; smod32 %r0, 4`, `lddw %r0,
+/// 0xfffffff3; smod32 %r0, 4` and `mov32 %r0, 0x80000000; smod32 %r0, -1`,
+/// the signed 32-bit division and remainder of RFC 9669 truncating toward
+/// zero (`-- result 0x3`, `0xfffffffd`, `0x80000000`, `0x1`, `0xffffffff`,
+/// `0x0`): uBPF loads the six programs. The kernel loads the same forms
+/// (`progs/verifier_sdiv.c`, "SDIV32, non-zero imm divisor" and "SMOD32,
+/// non-zero imm divisor" rows, "SDIV32, overflow r/i, INT_MIN/-1" and
+/// "SMOD32, overflow r/i, INT_MIN/-1").
+const _: () = {
+    #[inline(never)]
+    fn sdiv32() -> u64 {
+        let mut r0 = u64::from(15_u32);
+        r0 = u64::from(
+            super::sdiv32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv32_neg() -> u64 {
+        let mut r0: u64 = 0xfffffff3;
+        r0 = u64::from(
+            super::sdiv32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv32_overflow() -> u64 {
+        let mut r0 = u64::from(0x80000000_u32);
+        r0 = u64::from(
+            super::sdiv32(low32(r0).cast_signed(), -1).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32() -> u64 {
+        let mut r0 = u64::from(13_u32);
+        r0 = u64::from(
+            super::smod32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32_neg() -> u64 {
+        let mut r0: u64 = 0xfffffff3;
+        r0 = u64::from(
+            super::smod32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32_overflow() -> u64 {
+        let mut r0 = u64::from(0x80000000_u32);
+        r0 = u64::from(
+            super::smod32(low32(r0).cast_signed(), -1).cast_unsigned(),
+        );
+        r0
+    }
+
+    holds!(
+        sdiv32,
+        sdiv32_neg,
+        sdiv32_overflow,
+        smod32,
+        smod32_neg,
+        smod32_overflow,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `3rd/ubpf/tests/sdiv64.data`, `sdiv64-neg.data`, `sdiv64-overflow.data`,
+/// `smod64.data`, `smod64-neg.data` and `smod64-overflow.data`: `lddw %r0,
+/// 0x100000000; sdiv %r0, 4`, `lddw %r0, 0xfffffffffffffff3; sdiv %r0, 4`,
+/// `lddw %r0, 0x8000000000000000; mov %r1, -1; sdiv %r0, %r1`, `lddw %r0,
+/// 0x100000005; smod %r0, 4`, `lddw %r0, 0xfffffffffffffff3; smod %r0, 4`
+/// and `lddw %r0, 0x8000000000000000; mov %r1, -1; smod %r0, %r1` (`--
+/// result 0x40000000`, `0xfffffffffffffffd`, `0x8000000000000000`, `0x1`,
+/// `0xffffffffffffffff`, `0x0`): uBPF loads the six programs. The kernel
+/// loads the same forms (`progs/verifier_sdiv.c`, "SDIV64, non-zero imm
+/// divisor" and "SMOD64, non-zero imm divisor" rows, "SDIV64, overflow r/r,
+/// LLONG_MIN/-1" and "SMOD64, overflow r/r, LLONG_MIN/-1").
+const _: () = {
+    #[inline(never)]
+    fn sdiv64() -> u64 {
+        let mut r0: u64 = 0x100000000;
+        r0 = super::sdiv64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv64_neg() -> u64 {
+        let mut r0: u64 = 0xfffffffffffffff3;
+        r0 = super::sdiv64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv64_overflow() -> u64 {
+        let mut r0: u64 = 0x8000000000000000;
+        let r1 = i64::from(-1_i32).cast_unsigned();
+        r0 = super::sdiv64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn smod64() -> u64 {
+        let mut r0: u64 = 0x100000005;
+        r0 = super::smod64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn smod64_neg() -> u64 {
+        let mut r0: u64 = 0xfffffffffffffff3;
+        r0 = super::smod64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn smod64_overflow() -> u64 {
+        let mut r0: u64 = 0x8000000000000000;
+        let r1 = i64::from(-1_i32).cast_unsigned();
+        r0 = super::smod64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    holds!(
+        sdiv64,
+        sdiv64_neg,
+        sdiv64_overflow,
+        smod64,
+        smod64_neg,
+        smod64_overflow,
+        => [EBPF, LinuxSafe, XDP]
+    );
 };

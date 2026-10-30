@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Signal circuit admission against a retained Linux program descriptor.
 
-use crate::{program_operation, program_outcome, signal, types, Program};
+use super::{program_comparison, program_encoded, program_outcome, signal, types, Program};
 use kernel::{
     alloc::{flags::GFP_KERNEL_ACCOUNT, KVVec},
     bindings,
@@ -10,8 +10,61 @@ use kernel::{
 };
 
 pub(crate) const GENERATE_IOCTL: u32 = 0xc0605304;
+pub(crate) const RESTRICT_IOCTL: u32 = 0xc0605305;
 
-fn encode(graph: signal::Circuit<'_>) -> Result<KVVec<u8>> {
+pub(crate) fn restrict(argument: usize) -> Result<isize> {
+    let (mut reader, mut writer) =
+        UserSlice::new(UserPtr::from_addr(argument), 96).reader_writer();
+    let mut request = [0u8; 96];
+    reader.read_slice(&mut request)?;
+    if request[8..16].iter().any(|&byte| byte != 0) { return Err(EINVAL); }
+    let acquire = |fd| -> Result<Program> {
+        // SAFETY: Each lookup acquires its own immutable loaded-program owner.
+        Ok(Program(kernel::error::from_err_ptr(unsafe {
+            bindings::bpf_prog_get_type_dev(fd,
+                bindings::bpf_prog_type_BPF_PROG_TYPE_STRUCT_OPS, false)
+        })?))
+    };
+    let old = acquire(word(&request[..4])?)?;
+    let new = acquire(word(&request[4..8])?)?;
+    let rules = [types::Rule { projection_count: 1, ..types::Rule::default() }];
+    // SAFETY: Both program references live until the response is copied.
+    let (mut outcome, encoded) = unsafe { program_encoded(old.0, &rules)? };
+    if outcome.status == 0 {
+        let bytes = encoded.ok_or(EINVAL)?;
+        let mut outputs = [0u32; 64];
+        for (output, bytes) in outputs.iter_mut().zip(bytes[4..260].chunks_exact(4)) {
+            *output = u32::from_le_bytes(bytes.try_into().map_err(|_| EINVAL)?);
+        }
+        let mut gates = KVVec::with_capacity((bytes.len() - 260) / 12, GFP_KERNEL_ACCOUNT)?;
+        for bytes in bytes[260..].chunks_exact(12) {
+            gates.push(types::Gate {
+                condition: u32::from_le_bytes(bytes[..4].try_into().map_err(|_| EINVAL)?),
+                when_clear: u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| EINVAL)?),
+                when_set: u32::from_le_bytes(bytes[8..12].try_into().map_err(|_| EINVAL)?),
+            }, GFP_KERNEL_ACCOUNT)?;
+        }
+        // SAFETY: The candidate image and internally derived preceding graph
+        // have independent owners throughout complete-input comparison.
+        outcome = unsafe { program_comparison(new.0, &rules, Some((&gates, &outputs)), true)? };
+    }
+    for (value, bytes) in [outcome.status, outcome.instruction, outcome.rule,
+        outcome.nodes, outcome.paths, outcome.steps].into_iter()
+        .zip(request[16..40].chunks_exact_mut(4)) {
+        bytes.copy_from_slice(&value.to_ne_bytes());
+    }
+    for (value, bytes) in outcome.arguments.into_iter().zip(request[40..80].chunks_exact_mut(8)) {
+        bytes.copy_from_slice(&value.to_ne_bytes());
+    }
+    request[80..88].copy_from_slice(&outcome.output.to_ne_bytes());
+    // SAFETY: The references keep both identifiers unique through the reply.
+    request[88..92].copy_from_slice(&unsafe { (*(*old.0).aux).id }.to_ne_bytes());
+    request[92..96].copy_from_slice(&unsafe { (*(*new.0).aux).id }.to_ne_bytes());
+    writer.write_slice(&request)?;
+    Ok(0)
+}
+
+pub(crate) fn encode(graph: signal::Circuit<'_>) -> Result<KVVec<u8>> {
     let mut live = KVVec::new();
     live.resize(graph.node_count(), 0u8, GFP_KERNEL_ACCOUNT)?;
     for &node in graph.outputs() {
@@ -89,18 +142,11 @@ pub(crate) fn generate(argument: usize) -> Result<isize> {
         rules.push(types::Rule::from_le_bytes(bytes).ok_or(EINVAL)?, GFP_KERNEL_ACCOUNT)?;
     }
     drop(bytes);
-    let mut encoded = None;
     // SAFETY: Program and the owned rule snapshot outlive the analysis.
-    // The signal engine calls emit only after every relation has succeeded.
-    let mut outcome = unsafe {
-        program_operation(program.0, &rules, None, &mut |graph| {
-            encoded = Some(encode(graph));
-            encoded.as_ref().is_some_and(|result| result.is_ok())
-        })?
-    };
+    // The owned encoding comes from successful analysis of these exact inputs.
+    let (mut outcome, encoded) = unsafe { program_encoded(program.0, &rules)? };
     let mut required = 0u32;
     if let Some(bytes) = encoded {
-        let bytes = bytes?;
         required = u32::try_from(bytes.len()).map_err(|_| E2BIG)?;
         if outcome.status == 0 {
             if bytes.len() > capacity {

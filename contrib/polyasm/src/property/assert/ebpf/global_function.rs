@@ -77,8 +77,11 @@ use super::*;
 /// source names (`skb->len` at 0, `skb->ifindex` at 40, `skb->family` at
 /// 140).
 #[inline(always)]
-fn skb_field(skb: &[u8; 192], off: isize) -> i32 {
-    low32(load32(skb.as_ptr(), off)).cast_signed()
+fn skb_field<const PROG_TYPE: u32, const EXPECTED_ATTACH_TYPE: u32>(
+    skb: &SkBuff<PROG_TYPE, EXPECTED_ATTACH_TYPE>,
+    off: isize,
+) -> i32 {
+    low32(load32(ptr::from_ref(skb).cast::<u8>(), off)).cast_signed()
 }
 
 /// `progs/verifier_global_subprogs.c:48` and `:73`,
@@ -103,6 +106,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_bad() -> i64 {
+        global();
         let arr = &raw const ARR;
         let unkn_idx = &raw const UNKN_IDX;
         // SAFETY: `arr` and `unkn_idx` name the globals `arr` and `unkn_idx`
@@ -114,6 +118,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_good() -> i64 {
+        global();
         let arr = &raw const ARR;
         // SAFETY: `arr` names the global `arr` of the program, which it
         // reads alone.
@@ -122,16 +127,19 @@ const _: () = {
 
     #[inline(never)]
     fn global_calls_bad() -> i64 {
+        global();
         global_good().wrapping_add(global_bad())
     }
 
     #[inline(never)]
     fn global_calls_good_only() -> i64 {
+        global();
         global_good()
     }
 
     #[inline(never)]
     fn global_dead() -> i64 {
+        global();
         let arr = &raw const ARR;
         // SAFETY: `arr` names the global `arr` of the program, which it
         // reads alone.
@@ -174,6 +182,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_unsupp(mem: *const i32) -> i32 {
+        global();
         if mem.is_null() {
             return 0;
         }
@@ -208,6 +217,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_nullable_ptr_bad(p: *const i32) -> i32 {
+        global();
         // SAFETY: `p` names null or memory of 4 bytes, the argument the
         // kernel checks against the prototype.
         unsafe { p.read() }.wrapping_mul(2)
@@ -243,6 +253,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_user_anon_mem(t: *const UserStructT) -> i32 {
+        global();
         if t.is_null() {
             return 0;
         }
@@ -290,6 +301,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_nonnull_ptr_good(p1: &i32, p2: &i32) -> i32 {
+        global();
         (*p1).wrapping_mul(*p2)
     }
 
@@ -332,72 +344,88 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_ctx_tag(ctx: *const u8) -> i32 {
+        global();
         let stack = (&raw mut STACK).cast::<u8>();
-        low32(bpf_get_stack(ctx, stack, 1024, 0).cast_unsigned()).cast_signed()
+        low32(bpf_get_stack(ctx, stack, 1024, 0)).cast_signed()
     }
 
     #[inline(never)]
     fn raw_tp_canonical(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn raw_tp_u64_array(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn tp_whatever(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn kprobe_subprog_pt_regs(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn kprobe_subprog_typedef(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn perf_subprog_regs(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn perf_subprog_typedef(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn perf_subprog_canonical(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn iter_subprog_void(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn iter_subprog_typed(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn tracing_subprog_void(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
     fn tracing_subprog_u64(_ctx: *const u8) -> i32 {
+        global();
         0
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_raw_tp(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_raw_tp(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(raw_tp_canonical(ctx))
             .wrapping_add(raw_tp_u64_array(ctx));
@@ -405,7 +433,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_raw_tp_writable(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_raw_tp_writable(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT_WRITABLE>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(raw_tp_canonical(ctx))
             .wrapping_add(raw_tp_u64_array(ctx));
@@ -413,7 +444,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_raw_tp_btf(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_raw_tp_btf(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(raw_tp_canonical(ctx))
             .wrapping_add(raw_tp_u64_array(ctx));
@@ -427,7 +461,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_kprobe(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_kprobe(ctx: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(kprobe_subprog_pt_regs(ctx))
             .wrapping_add(kprobe_subprog_typedef(ctx));
@@ -435,7 +470,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_perf(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_perf(
+        ctx: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(perf_subprog_regs(ctx))
             .wrapping_add(perf_subprog_typedef(ctx))
@@ -444,7 +482,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_iter_task(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_iter_task(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let sum =
             iter_subprog_void(ctx).wrapping_add(iter_subprog_typed(ctx)) & 1;
         bounded(u64::from(sum.cast_unsigned()), 0, 1)
@@ -474,7 +515,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_lsm(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_lsm(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let mut ret = i64::from(
             tracing_subprog_void(ctx).wrapping_add(tracing_subprog_u64(ctx)),
         );
@@ -485,7 +529,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_struct_ops(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_struct_ops(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let sum =
             tracing_subprog_void(ctx).wrapping_add(tracing_subprog_u64(ctx));
         u64::from(sum.cast_unsigned())
@@ -534,16 +581,21 @@ const _: () = {
 /// var_off=(0x0; 0x4) disallowed")` (twice each): the kernel loads the
 /// first two programs and ends the other four.
 const _: () = {
+    static SYSCALL_PROG_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 1, 0);
+
     static mut STACK: [i64; 128] = [0; 128];
 
     #[inline(never)]
     fn subprog_ctx_tag(ctx: *const u8) -> i32 {
+        global();
         let stack = (&raw mut STACK).cast::<u8>();
-        low32(bpf_get_stack(ctx, stack, 1024, 0).cast_unsigned()).cast_signed()
+        low32(bpf_get_stack(ctx, stack, 1024, 0)).cast_signed()
     }
 
     #[inline(never)]
     fn syscall_array_bpf_for(ctx: &mut [u8; 65535]) -> i32 {
+        global();
         let arr = ctx.as_mut_ptr();
         let mut it = 0_u64;
         let it = (&raw mut it).cast::<u8>();
@@ -572,19 +624,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_syscall_tailcall(
-        ctx: *const u8,
-        syscall_prog_array: *const u8,
-    ) -> u64 {
+    fn arg_tag_ctx_syscall_tailcall(ctx: *const u8) -> u64 {
+        let syscall_prog_array = &raw const SYSCALL_PROG_ARRAY;
         bpf_tail_call(ctx, syscall_prog_array, 0);
         0
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_syscall_tailcall_fixed_off_bad(
-        ctx: *const u8,
-        syscall_prog_array: *const u8,
-    ) -> u64 {
+    fn arg_tag_ctx_syscall_tailcall_fixed_off_bad(ctx: *const u8) -> u64 {
+        let syscall_prog_array = &raw const SYSCALL_PROG_ARRAY;
         let mut p = ctx;
         p = p.wrapping_add(8);
         bpf_tail_call(p, syscall_prog_array, 0);
@@ -594,9 +642,9 @@ const _: () = {
     #[inline(never)]
     fn arg_tag_ctx_syscall_tailcall_var_off_bad(
         ctx: *const u8,
-        syscall_prog_array: *const u8,
         random: u32,
     ) -> u64 {
+        let syscall_prog_array = &raw const SYSCALL_PROG_ARRAY;
         let mut off = u64::from(random);
         let mut p = ctx;
         off &= 4;
@@ -647,6 +695,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_dynptr(dptr: *const u8) -> i32 {
+        global();
         let mut buf = [0_i64; 1];
         let d = bpf_dynptr_data(dptr, 0, 8);
         if d.is_null() {
@@ -662,7 +711,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_dynptr(ctx: *const u8) -> u64 {
+    fn arg_tag_dynptr(ctx: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let mut dptr = MaybeUninit::<[u8; 16]>::uninit();
         let dptr = dptr.as_mut_ptr().cast::<u8>();
         bpf_dynptr_from_xdp(ctx, 0, dptr);
@@ -670,7 +720,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn foo() {}
+    fn foo() {
+        global();
+    }
 
     #[inline(never)]
     fn return_from_void_global() -> u64 {
@@ -702,6 +754,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_trusted_task_nullable(task: Option<&TaskStruct>) -> i32 {
+        global();
         let Some(task) = task else {
             return 0;
         };
@@ -712,6 +765,7 @@ const _: () = {
     fn subprog_trusted_task_nullable_extra_layer(
         task: Option<&TaskStruct>,
     ) -> i32 {
+        global();
         subprog_trusted_task_nullable(task)
             .wrapping_add(subprog_trusted_task_nullable(None))
     }
@@ -742,8 +796,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn null_btf_id_arg_global_subprog(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn null_btf_id_arg_global_subprog(random: u64) -> u64 {
+        let r0 = random;
         let mut r1: u64 = 42;
         'l1: {
             if r0 > 42 {
@@ -782,6 +836,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_trusted_task_nonnull(task: &TaskStruct) -> i32 {
+        global();
         task.pid.wrapping_add(task.tgid)
     }
 
@@ -832,6 +887,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_nullable_task_flavor(task: Option<&TaskStruct>) -> i32 {
+        global();
         let mut buf = MaybeUninit::<[u8; 16]>::uninit();
         let Some(task) = task else {
             return 0;
@@ -842,7 +898,8 @@ const _: () = {
             ptr::null(),
             task,
             0,
-        );
+        )
+        .cast_signed();
         low32(answer.cast_unsigned()).cast_signed()
     }
 
@@ -854,6 +911,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_nonnull_task_flavor(task: &TaskStruct) -> i32 {
+        global();
         let mut buf = MaybeUninit::<[u8; 16]>::uninit();
         let answer = bpf_copy_from_user_task(
             buf.as_mut_ptr().cast(),
@@ -861,7 +919,8 @@ const _: () = {
             ptr::null(),
             task,
             0,
-        );
+        )
+        .cast_signed();
         low32(answer.cast_unsigned()).cast_signed()
     }
 
@@ -887,6 +946,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_trusted_destroy(task: &TaskStruct) -> i32 {
+        global();
         bpf_task_release(ptr::from_ref(task).cast_mut());
         0
     }
@@ -898,6 +958,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_trusted_acq_rel(task: &TaskStruct) -> i32 {
+        global();
         let owned = bpf_task_acquire(task);
         if owned.is_null() {
             return 0;
@@ -961,6 +1022,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subprog_trusted_task_nullable(task: Option<&TaskStruct>) -> i32 {
+        global();
         let Some(task) = task else {
             return 0;
         };
@@ -969,6 +1031,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_untrusted(task: *const TaskStruct) -> i32 {
+        global();
         let mut pid: i32 = 0;
         let field = task
             .cast::<u8>()
@@ -990,8 +1053,12 @@ const _: () = {
         task_btf_id: u32,
         env_btf_id: u32,
     ) -> u64 {
-        subprog_untrusted(bpf_rdonly_cast(ptr::null(), task_btf_id).cast());
-        subprog_untrusted(bpf_rdonly_cast(ptr::null(), env_btf_id).cast());
+        subprog_untrusted(
+            bpf_rdonly_cast(ptr::null(), u64::from(task_btf_id)).cast(),
+        );
+        subprog_untrusted(
+            bpf_rdonly_cast(ptr::null(), u64::from(env_btf_id)).cast(),
+        );
         subprog_untrusted(mem.as_ptr().cast());
         subprog_untrusted(ptr::null());
         let off = super::offset(u64::from(*offset));
@@ -1003,6 +1070,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_untrusted2(task: *const TaskStruct) -> i32 {
+        global();
         // SAFETY: the call hands the untrusted `task` to a parameter the
         // kernel takes as a trusted task or null.
         subprog_trusted_task_nullable(unsafe { task.as_ref() })
@@ -1016,6 +1084,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_void_untrusted(p: *const u8) -> i32 {
+        global();
         let mut value: i32 = 0;
         bpf_probe_read_kernel((&raw mut value).cast(), 4, p);
         value
@@ -1023,6 +1092,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_char_untrusted(p: *const u8) -> i32 {
+        global();
         let mut value: i32 = 0;
         bpf_probe_read_kernel((&raw mut value).cast(), 4, p);
         value
@@ -1030,6 +1100,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_enum_untrusted(p: *const u32) -> i32 {
+        global();
         let mut value: i32 = 0;
         bpf_probe_read_kernel((&raw mut value).cast(), 4, p.cast());
         value
@@ -1043,6 +1114,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_write_mem_arg(p: *mut i32) -> i32 {
+        global();
         if p.is_null() {
             return 0;
         }
@@ -1065,7 +1137,10 @@ const _: () = {
         offset: &u32,
         task_btf_id: u32,
     ) -> u64 {
-        subprog_void_untrusted(bpf_rdonly_cast(ptr::null(), task_btf_id));
+        subprog_void_untrusted(bpf_rdonly_cast(
+            ptr::null(),
+            u64::from(task_btf_id),
+        ));
         subprog_void_untrusted(mem.as_ptr());
         subprog_void_untrusted(ptr::null());
         let off = super::offset(u64::from(*offset));
@@ -1114,6 +1189,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_pkt_ptr_no_change(p: *const PktArg) -> i32 {
+        global();
         if p.is_null() {
             return 0;
         }
@@ -1134,6 +1210,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_pkt_ptr_changes_data(skb: *const u8, p: *const PktArg) -> i32 {
+        global();
         if p.is_null() {
             return 0;
         }
@@ -1143,9 +1220,10 @@ const _: () = {
 
     #[inline(never)]
     fn pkt_ptr_to_global_mem_arg_changes_data(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let range = packet.as_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -1186,33 +1264,36 @@ const _: () = {
     const MAX_STACK: usize = 260;
 
     #[inline(never)]
-    fn f0(_var: i32, skb: &[u8; 192]) -> i32 {
+    fn f0(_var: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         skb_field(skb, 0)
     }
 
     #[inline(never)]
-    fn f1(skb: &[u8; 192]) -> i32 {
+    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
         f0(0, skb).wrapping_add(skb_field(skb, 0))
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &[u8; 192], var: i32) -> i32 {
+    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, var: i32) -> i32 {
+        global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
         skb_field(skb, 40).wrapping_mul(val).wrapping_mul(var)
     }
 
     #[inline(never)]
-    fn f2(val: i32, skb: &[u8; 192]) -> i32 {
+    fn f2(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
         f1(skb).wrapping_add(f3(val, skb, 1))
     }
 
     #[inline(never)]
-    fn global_func1(skb: &[u8; 192]) -> u64 {
+    fn global_func1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let sum = f0(1, skb)
             .wrapping_add(f1(skb))
             .wrapping_add(f2(2, skb))
@@ -1231,31 +1312,34 @@ const _: () = {
     const MAX_STACK: usize = 512 - 3 * 32;
 
     #[inline(never)]
-    fn f0(_var: i32, skb: &[u8; 192]) -> i32 {
+    fn f0(_var: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         skb_field(skb, 0)
     }
 
     #[inline(never)]
-    fn f1(skb: &[u8; 192]) -> i32 {
+    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
         f0(0, skb).wrapping_add(skb_field(skb, 0))
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &[u8; 192], var: i32) -> i32 {
+    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, var: i32) -> i32 {
+        global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
         skb_field(skb, 40).wrapping_mul(val).wrapping_mul(var)
     }
 
     #[inline(never)]
-    fn f2(val: i32, skb: &[u8; 192]) -> i32 {
+    fn f2(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         f1(skb).wrapping_add(f3(val, skb, 1))
     }
 
     #[inline(never)]
-    fn global_func2(skb: &[u8; 192]) -> u64 {
+    fn global_func2(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let sum = f0(1, skb)
             .wrapping_add(f1(skb))
             .wrapping_add(f2(2, skb))
@@ -1266,108 +1350,154 @@ const _: () = {
     holds!(global_func2 => [LinuxSafe, XDP]);
 };
 
-/// `progs/test_global_func3.c:83` and `progs/test_global_func4.c:53`,
-/// `global_func3` and `global_func4`: a `tc` program calls `f16`, each of
-/// the static `f16` to `f4` calls the one below it, `f3(val, skb, var)`
-/// returns `f2(var, skb) + val`, `f2(val, skb)` returns `f1(skb) + val` and
-/// `f1` returns `skb->len`, so the chain holds 17 frames; the second
-/// program calls `f7`, the same chain of seven global functions.
-/// `__failure __msg("the call stack of 17 frames")` and `__success`: the
-/// kernel ends the first load and loads the second, each global function
-/// starting a call chain of its own.
+/// `progs/test_global_func3.c:83`, `global_func3`: a `tc` program calls
+/// `f16`, each of the static `f16` to `f4` calls the one below it, `f3(val,
+/// skb, var)` returns `f2(var, skb) + val`, `f2(val, skb)` returns `f1(skb) +
+/// val` and the static `f1` returns `skb->len`, so the chain holds 17
+/// frames. `__failure __msg("the call stack of 17 frames")`: the kernel ends
+/// the load.
 const _: () = {
     #[inline(never)]
-    fn f1(skb: &[u8; 192]) -> i32 {
+    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         skb_field(skb, 0)
     }
 
     #[inline(never)]
-    fn f2(val: i32, skb: &[u8; 192]) -> i32 {
+    fn f2(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f1(skb).wrapping_add(val)
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &[u8; 192], var: i32) -> i32 {
+    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, var: i32) -> i32 {
         f2(var, skb).wrapping_add(val)
     }
 
     #[inline(never)]
-    fn f4(skb: &[u8; 192]) -> i32 {
+    fn f4(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f3(1, skb, 2)
     }
 
     #[inline(never)]
-    fn f5(skb: &[u8; 192]) -> i32 {
+    fn f5(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f4(skb)
     }
 
     #[inline(never)]
-    fn f6(skb: &[u8; 192]) -> i32 {
+    fn f6(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f5(skb)
     }
 
     #[inline(never)]
-    fn f7(skb: &[u8; 192]) -> i32 {
+    fn f7(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f6(skb)
     }
 
     #[inline(never)]
-    fn f8(skb: &[u8; 192]) -> i32 {
+    fn f8(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f7(skb)
     }
 
     #[inline(never)]
-    fn f9(skb: &[u8; 192]) -> i32 {
+    fn f9(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f8(skb)
     }
 
     #[inline(never)]
-    fn f10(skb: &[u8; 192]) -> i32 {
+    fn f10(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f9(skb)
     }
 
     #[inline(never)]
-    fn f11(skb: &[u8; 192]) -> i32 {
+    fn f11(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f10(skb)
     }
 
     #[inline(never)]
-    fn f12(skb: &[u8; 192]) -> i32 {
+    fn f12(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f11(skb)
     }
 
     #[inline(never)]
-    fn f13(skb: &[u8; 192]) -> i32 {
+    fn f13(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f12(skb)
     }
 
     #[inline(never)]
-    fn f14(skb: &[u8; 192]) -> i32 {
+    fn f14(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f13(skb)
     }
 
     #[inline(never)]
-    fn f15(skb: &[u8; 192]) -> i32 {
+    fn f15(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f14(skb)
     }
 
     #[inline(never)]
-    fn f16(skb: &[u8; 192]) -> i32 {
+    fn f16(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         f15(skb)
     }
 
     #[inline(never)]
-    fn global_func3(skb: &[u8; 192]) -> u64 {
+    fn global_func3(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         u64::from(f16(skb).cast_unsigned())
     }
 
+    breaks!(global_func3 => [LinuxSafe, XDP]);
+};
+
+/// `progs/test_global_func4.c:53`, `global_func4`: a `tc` program calls
+/// `f7`, the same chain of seven functions as `global_func3` with each
+/// function global. `__success`: the kernel loads the program, each global
+/// function starting a call chain of its own.
+const _: () = {
     #[inline(never)]
-    fn global_func4(skb: &[u8; 192]) -> u64 {
+    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
+        skb_field(skb, 0)
+    }
+
+    #[inline(never)]
+    fn f2(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
+        f1(skb).wrapping_add(val)
+    }
+
+    #[inline(never)]
+    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, var: i32) -> i32 {
+        global();
+        f2(var, skb).wrapping_add(val)
+    }
+
+    #[inline(never)]
+    fn f4(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
+        f3(1, skb, 2)
+    }
+
+    #[inline(never)]
+    fn f5(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
+        f4(skb)
+    }
+
+    #[inline(never)]
+    fn f6(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
+        f5(skb)
+    }
+
+    #[inline(never)]
+    fn f7(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
+        f6(skb)
+    }
+
+    #[inline(never)]
+    fn global_func4(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         u64::from(f7(skb).cast_unsigned())
     }
 
     holds!(global_func4 => [LinuxSafe, XDP]);
-    breaks!(global_func3 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_global_func5.c:28` and `progs/test_global_func6.c:28`,
@@ -1379,25 +1509,30 @@ const _: () = {
 /// __msg("modified ctx ptr R2")`: the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn f1(skb: &[u8; 192]) -> i32 {
+    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         skb_field(skb, 0)
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &[u8; 192]) -> i32 {
+    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         skb_field(skb, 40).wrapping_mul(val)
     }
 
     #[inline(never)]
-    fn f2_frame(val: i32, skb: &[u8; 192]) -> i32 {
+    fn f2_frame(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         // SAFETY: the call hands the frame address of `val` to a parameter
         // the kernel takes as the context.
-        let context = unsafe { &*ptr::from_ref(&val).cast::<[u8; 192]>() };
+        let context = unsafe {
+            &*ptr::from_ref(&val).cast::<SkBuff<BPF_PROG_TYPE_SCHED_CLS>>()
+        };
         f1(skb).wrapping_add(f3(val, context))
     }
 
     #[inline(never)]
-    fn global_func5(skb: &[u8; 192]) -> u64 {
+    fn global_func5(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let sum = f1(skb)
             .wrapping_add(f2_frame(2, skb))
             .wrapping_add(f3(3, skb));
@@ -1405,7 +1540,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f2_moved(val: i32, skb: &[u8; 192]) -> i32 {
+    fn f2_moved(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         // SAFETY: the call hands the context moved by its 192 bytes to a
         // parameter the kernel takes as the context.
         let context = unsafe { &*ptr::from_ref(skb).wrapping_add(1) };
@@ -1413,7 +1549,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn global_func6(skb: &[u8; 192]) -> u64 {
+    fn global_func6(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let sum = f1(skb)
             .wrapping_add(f2_moved(2, skb))
             .wrapping_add(f3(3, skb));
@@ -1431,23 +1567,29 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn foo_tc_index(skb: &mut [u8; 192]) {
-        store32(skb.as_mut_ptr(), 44, 0);
+    fn foo_tc_index(skb: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>) {
+        global();
+        store32(ptr::from_mut(skb).cast::<u8>(), 44, 0);
     }
 
     #[inline(never)]
-    fn global_func7(skb: &mut [u8; 192]) -> u64 {
+    fn global_func7(skb: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         foo_tc_index(skb);
         0
     }
 
     #[inline(never)]
-    fn foo_random(_skb: &[u8; 192]) -> i32 {
-        bpf_get_prandom_u32().cast_signed()
+    fn foo_random(
+        _skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+    ) -> i32 {
+        global();
+        low32(bpf_get_prandom_u32()).cast_signed()
     }
 
     #[inline(never)]
-    fn global_func8(skb: &[u8; 192]) -> u64 {
+    fn global_func8(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+    ) -> u64 {
         if foo_random(skb) == 0 {
             return bounded(0, 0, 1);
         }
@@ -1483,33 +1625,38 @@ const _: () = {
 
     #[inline(never)]
     fn foo(s: *const S) -> i32 {
+        global();
         if !s.is_null() {
             // SAFETY: `s` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
             let x = unsafe { (*s).x };
-            return i32::from(bpf_get_prandom_u32() < x.cast_unsigned());
+            return i32::from(low32(bpf_get_prandom_u32()) < x.cast_unsigned());
         }
         0
     }
 
     #[inline(never)]
     fn bar(x: *mut i32) -> i32 {
+        global();
         if !x.is_null() {
             // SAFETY: `x` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
-            unsafe { *x &= bpf_get_prandom_u32().cast_signed() };
+            unsafe { *x &= low32(bpf_get_prandom_u32()).cast_signed() };
         }
         0
     }
 
     #[inline(never)]
     fn baz(x: *mut i32) -> i32 {
+        global();
         if !x.is_null() {
             // SAFETY: `x` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
             unsafe {
                 let value = x.read_volatile();
-                x.write_volatile(value & bpf_get_prandom_u32().cast_signed());
+                x.write_volatile(
+                    value & low32(bpf_get_prandom_u32()).cast_signed(),
+                );
             }
         }
         0
@@ -1517,6 +1664,7 @@ const _: () = {
 
     #[inline(never)]
     fn qux(e: *const u32) -> i32 {
+        global();
         if !e.is_null() {
             // SAFETY: `e` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
@@ -1527,6 +1675,7 @@ const _: () = {
 
     #[inline(never)]
     fn quux(arr: *const [i32; 10]) -> i32 {
+        global();
         if !arr.is_null() {
             // SAFETY: `arr` names memory of 40 bytes, the argument the
             // kernel checks against the prototype.
@@ -1537,6 +1686,7 @@ const _: () = {
 
     #[inline(never)]
     fn quuz(p: *mut *mut i32) -> i32 {
+        global();
         if !p.is_null() {
             // SAFETY: `p` names memory of a pointer, the argument the kernel
             // checks against the prototype.
@@ -1547,7 +1697,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_func9(
-        skb: &[u8; 192],
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
         value: Option<&[u8; 4]>,
         global_data_x: &mut i32,
         global_data_y: &mut i32,
@@ -1630,17 +1780,20 @@ const _: () = {
 
     #[inline(never)]
     fn foo_big(big: *const Big) -> i32 {
+        global();
         if big.is_null() {
             return 0;
         }
         // SAFETY: `big` names memory of 16 bytes, the argument the kernel
         // checks against the prototype.
         let y = unsafe { (*big).y };
-        i32::from(i64::from(bpf_get_prandom_u32()) < y)
+        i32::from(i64::from(low32(bpf_get_prandom_u32())) < y)
     }
 
     #[inline(never)]
-    fn global_func10(skb: &[u8; 192]) -> u64 {
+    fn global_func10(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+    ) -> u64 {
         let small = Small {
             x: i64::from(skb_field(skb, 0)),
         };
@@ -1650,31 +1803,37 @@ const _: () = {
 
     #[inline(never)]
     fn foo_checked(s: *const S) -> i32 {
+        global();
         if s.is_null() {
             return 0;
         }
         // SAFETY: `s` names memory of 4 bytes, the argument the kernel
         // checks against the prototype.
         let x = unsafe { (*s).x };
-        i32::from(bpf_get_prandom_u32() < x.cast_unsigned())
+        i32::from(low32(bpf_get_prandom_u32()) < x.cast_unsigned())
     }
 
     #[inline(never)]
-    fn global_func11(skb: &[u8; 192]) -> u64 {
-        let answer = foo_checked(skb.as_ptr().cast());
+    fn global_func11(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+    ) -> u64 {
+        let answer = foo_checked(ptr::from_ref(skb).cast::<u8>().cast());
         bounded(u64::from(answer.cast_unsigned()), 0, 1)
     }
 
     #[inline(never)]
     fn foo_unchecked(s: *const S) -> i32 {
+        global();
         // SAFETY: `s` names null or memory of 4 bytes, the argument the
         // kernel checks against the prototype.
         let x = unsafe { (*s).x };
-        i32::from(bpf_get_prandom_u32() < x.cast_unsigned())
+        i32::from(low32(bpf_get_prandom_u32()) < x.cast_unsigned())
     }
 
     #[inline(never)]
-    fn global_func12(skb: &[u8; 192]) -> u64 {
+    fn global_func12(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+    ) -> u64 {
         let s = S {
             x: skb_field(skb, 0),
         };
@@ -1718,10 +1877,11 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn foo(v: *mut u32) -> i32 {
+        global();
         if !v.is_null() {
             // SAFETY: `v` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
-            unsafe { v.write(bpf_get_prandom_u32()) };
+            unsafe { v.write(low32(bpf_get_prandom_u32())) };
         }
         0
     }
@@ -1734,8 +1894,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn global_func15_tricky_pruning(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn global_func15_tricky_pruning(random: u64) -> u64 {
+        let mut r0 = random;
         'l1: {
             if r0.cast_signed() > 1000 {
                 break 'l1;
@@ -1763,6 +1923,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn foo_array(arr: *const [i32; 10]) -> i32 {
+        global();
         if !arr.is_null() {
             // SAFETY: `arr` names memory of 40 bytes, the argument the
             // kernel checks against the prototype.
@@ -1780,6 +1941,7 @@ const _: () = {
 
     #[inline(never)]
     fn foo_store(p: *mut i32) -> i32 {
+        global();
         if p.is_null() {
             return 0;
         }
@@ -1813,37 +1975,48 @@ const _: () = {
 
     #[inline(never)]
     fn ctx_subprog(ctx: *const u8) -> i32 {
+        global();
         let stack = (&raw mut STACK).cast::<u8>();
-        low32(bpf_get_stack(ctx, stack, 2048, 0).cast_unsigned()).cast_signed()
+        low32(bpf_get_stack(ctx, stack, 2048, 0)).cast_signed()
     }
 
     #[inline(never)]
-    fn kprobe_typedef_ctx(ctx: *const u8) -> u64 {
+    fn kprobe_typedef_ctx(ctx: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
     #[inline(never)]
-    fn kprobe_resolved_ctx(ctx: *const u8) -> u64 {
+    fn kprobe_resolved_ctx(ctx: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
     #[inline(never)]
-    fn kprobe_workaround_ctx(ctx: *const u8) -> u64 {
+    fn kprobe_workaround_ctx(ctx: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
     #[inline(never)]
-    fn raw_tp_ctx(ctx: *const u8) -> u64 {
+    fn raw_tp_ctx(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
     #[inline(never)]
-    fn raw_tp_writable_ctx(ctx: *const u8) -> u64 {
+    fn raw_tp_writable_ctx(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
     #[inline(never)]
-    fn perf_event_ctx(ctx: *const u8) -> u64 {
+    fn perf_event_ctx(ctx: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
@@ -1877,8 +2050,9 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_ctx_tag(ctx: *const u8) -> i32 {
+        global();
         let stack = (&raw mut STACK).cast::<u8>();
-        low32(bpf_get_stack(ctx, stack, 2048, 0).cast_unsigned()).cast_signed()
+        low32(bpf_get_stack(ctx, stack, 2048, 0)).cast_signed()
     }
 
     #[inline(never)]
@@ -1887,15 +2061,16 @@ const _: () = {
         mem: *const MyStruct,
         ctx2: *const u8,
     ) -> i32 {
+        global();
         if mem.is_null() {
             return 0;
         }
         let stack = (&raw mut STACK).cast::<u8>();
-        let first = low32(bpf_get_stack(ctx1, stack, 2048, 0).cast_unsigned());
+        let first = low32(bpf_get_stack(ctx1, stack, 2048, 0));
         // SAFETY: `mem` names memory of 4 bytes, the argument the kernel
         // checks against the prototype.
         let x = unsafe { (*mem).x };
-        let second = low32(bpf_get_stack(ctx2, stack, 2048, 0).cast_unsigned());
+        let second = low32(bpf_get_stack(ctx2, stack, 2048, 0));
         first
             .cast_signed()
             .wrapping_add(x)
@@ -1903,7 +2078,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_raw_tp(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_raw_tp(
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let x = MyStruct { x: 123 };
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(subprog_multi_ctx_tags(ctx, &x, ctx));
@@ -1911,7 +2089,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_perf(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_perf(
+        ctx: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let x = MyStruct { x: 123 };
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(subprog_multi_ctx_tags(ctx, &x, ctx));
@@ -1919,7 +2100,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_tag_ctx_kprobe(ctx: *const u8) -> u64 {
+    fn arg_tag_ctx_kprobe(ctx: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let x = MyStruct { x: 123 };
         let sum = subprog_ctx_tag(ctx)
             .wrapping_add(subprog_multi_ctx_tags(ctx, &x, ctx));
@@ -1961,6 +2143,7 @@ const _: () = {
 
     #[inline(never)]
     fn f0(a: u64) -> i32 {
+        global();
         let b = a.wrapping_add(16).cast_signed();
         if a == 0 {
             return 0;
@@ -2033,13 +2216,15 @@ const _: () = {
 /// program. A global function reaches `values` through the map pointer its
 /// own `ld_imm64` loads, which reads as its first parameter.
 const _: () = {
+    static VALUES: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 7, 0);
+
     #[repr(C)]
     struct S {
         v: i32,
     }
 
     #[inline(always)]
-    fn save_value(values: *const u8, index: u32, value: i32) {
+    fn save_value(values: *const BpfMap, index: u32, value: i32) {
         bpf_map_update_elem(
             values,
             (&raw const index).cast(),
@@ -2049,7 +2234,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn foo(values: *const u8, index: u32, s: *mut S) -> i32 {
+    fn foo(values: *const BpfMap, index: u32, s: *mut S) -> i32 {
+        global();
         if !s.is_null() {
             // SAFETY: `s` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
@@ -2064,7 +2250,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bar(values: *const u8, index: u32, s: *mut S) -> i32 {
+    fn bar(values: *const BpfMap, index: u32, s: *mut S) -> i32 {
+        global();
         if !s.is_null() {
             // SAFETY: `s` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
@@ -2082,6 +2269,7 @@ const _: () = {
 
     #[inline(never)]
     fn baz(s: *mut *mut S) -> i32 {
+        global();
         if !s.is_null() {
             // SAFETY: `s` names memory of 8 bytes, the argument the kernel
             // checks against the prototype.
@@ -2091,7 +2279,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_cls(values: *const u8, global_variable: &mut S) -> u64 {
+    fn test_cls(global_variable: &mut S) -> u64 {
+        let values = &raw const VALUES;
         let mut index: u32 = 0;
         let v = foo(values, index, ptr::null_mut());
         index += 1;

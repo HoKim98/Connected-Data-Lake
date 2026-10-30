@@ -120,9 +120,31 @@ fn key_zero() -> [u8; 4] {
 /// (three times, two under `BPF_F_ANY_ALIGNMENT`): the kernel ends the four
 /// loads for the unprivileged loader, and the last three for the privileged
 /// loader too.
+///
+/// The unprivileged loader reads as `spin_lock_test1_success_unprivileged`,
+/// `lock_test2_direct_ld_st_unprivileged`,
+/// `lock_test3_direct_ld_st_unprivileged` and
+/// `lock_test4_direct_ld_st_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
     fn spin_lock_test1_success(value: Option<&mut [u8; 8]>) -> u64 {
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        let r1 = r6.wrapping_add(4);
+        let _r0 = load32(r6, 0);
+        bpf_spin_unlock(r1);
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn spin_lock_test1_success_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
@@ -150,7 +172,41 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn lock_test2_direct_ld_st_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        let r1 = r6.wrapping_add(4);
+        let _r0 = ended();
+        bpf_spin_unlock(r1);
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
     fn lock_test3_direct_ld_st(value: Option<&mut [u8; 8]>) -> u64 {
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        let r1 = r6.wrapping_add(4);
+        let _r0 = ended();
+        bpf_spin_unlock(r1);
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn lock_test3_direct_ld_st_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
@@ -177,11 +233,32 @@ const _: () = {
         bounded(0, 0, 1)
     }
 
+    #[inline(never)]
+    fn lock_test4_direct_ld_st_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        let r1 = r6.wrapping_add(4);
+        let _r0 = ended();
+        bpf_spin_unlock(r1);
+        bounded(0, 0, 1)
+    }
+
+    holds!(spin_lock_test1_success => [LinuxSafe, XDP]);
     breaks!(
-        spin_lock_test1_success,
+        spin_lock_test1_success_unprivileged,
         lock_test2_direct_ld_st,
+        lock_test2_direct_ld_st_unprivileged,
         lock_test3_direct_ld_st,
+        lock_test3_direct_ld_st_unprivileged,
         lock_test4_direct_ld_st,
+        lock_test4_direct_ld_st_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -200,6 +277,14 @@ const _: () = {
 /// different lock")`, each with `__failure_unpriv`, and `__success
 /// __failure_unpriv __msg_unpriv("")`: the kernel ends the six loads for the
 /// unprivileged loader, and the first five for the privileged loader too.
+///
+/// The unprivileged loader reads as `call_within_a_locked_region_unprivileged`,
+/// `spin_lock_test6_missing_unlock_unprivileged`,
+/// `lock_test7_unlock_without_lock_unprivileged`,
+/// `spin_lock_test8_double_lock_unprivileged`,
+/// `spin_lock_test9_different_lock_unprivileged` and
+/// `lock_in_subprog_without_unlock_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn call_within_a_locked_region(value: Option<&mut [u8; 8]>) -> u64 {
@@ -216,7 +301,43 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn call_within_a_locked_region_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        let _r0 = bpf_get_prandom_u32();
+        let r1 = r6.wrapping_add(4);
+        bpf_spin_unlock(r1);
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
     fn spin_lock_test6_missing_unlock(value: Option<&mut [u8; 8]>) -> u64 {
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        let r1 = r6.wrapping_add(4);
+        let r0 = load32(r6, 0);
+        if r0 == 0 {
+            bpf_spin_unlock(r1);
+        }
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn spin_lock_test6_missing_unlock_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
@@ -249,7 +370,45 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn lock_test7_unlock_without_lock_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        let r1 = r6.wrapping_add(4);
+        if r1.is_null() {
+            bpf_spin_lock(r1);
+        }
+        let r1 = r6.wrapping_add(4);
+        let _r0 = load32(r6, 0);
+        bpf_spin_unlock(r1);
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
     fn spin_lock_test8_double_lock(value: Option<&mut [u8; 8]>) -> u64 {
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        bpf_spin_lock(r6.wrapping_add(4));
+        let r1 = r6.wrapping_add(4);
+        let _r0 = load32(r6, 0);
+        bpf_spin_unlock(r1);
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn spin_lock_test8_double_lock_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
@@ -283,6 +442,26 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn spin_lock_test9_different_lock_unprivileged(
+        first: Option<&mut [u8; 8]>,
+        second: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key = key_zero();
+        let Some(r0) = first else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        let Some(r0) = second else {
+            return 0;
+        };
+        let r7 = r0.as_mut_ptr();
+        bpf_spin_lock(r6.wrapping_add(4));
+        bpf_spin_unlock(r7.wrapping_add(4));
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
     #[allow(non_snake_case)]
     fn lock_in_subprog_without_unlock__1(r1: *mut u8) -> u64 {
         bpf_spin_lock(r1);
@@ -301,13 +480,34 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
+    #[inline(never)]
+    fn lock_in_subprog_without_unlock_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key = key_zero();
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr();
+        lock_in_subprog_without_unlock__1(r6.wrapping_add(4));
+        bpf_spin_unlock(r6.wrapping_add(4));
+        bounded(1, 0, 1)
+    }
+
+    holds!(lock_in_subprog_without_unlock => [LinuxSafe, XDP]);
     breaks!(
         call_within_a_locked_region,
+        call_within_a_locked_region_unprivileged,
         spin_lock_test6_missing_unlock,
+        spin_lock_test6_missing_unlock_unprivileged,
         lock_test7_unlock_without_lock,
+        lock_test7_unlock_without_lock_unprivileged,
         spin_lock_test8_double_lock,
+        spin_lock_test8_double_lock_unprivileged,
         spin_lock_test9_different_lock,
-        lock_in_subprog_without_unlock,
+        spin_lock_test9_different_lock_unprivileged,
+        lock_in_subprog_without_unlock_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -328,6 +528,11 @@ const _: () = {
 /// __retval(0) __flag(BPF_F_TEST_STATE_FREQ)` and `__success
 /// __failure_unpriv __msg_unpriv("") __retval(0)`: the kernel ends the first
 /// two loads, and the last two for the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `check_ids_similar_id_mappings_unprivileged` and
+/// `bpf_loop_inside_locked_region_unprivileged`: the kernel ends both loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn test11_ld_abs_under_lock(
@@ -400,6 +605,35 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn check_ids_similar_id_mappings_unprivileged(
+        first: Option<&mut [u8; 8]>,
+        second: Option<&mut [u8; 8]>,
+        ktime_first: u64,
+        ktime_second: u64,
+    ) -> u64 {
+        unprivileged();
+        let _key = key_zero();
+        let Some(r0) = first else {
+            return bounded(0, 0, 1);
+        };
+        let mut r9 = r0.as_mut_ptr();
+        let Some(r0) = second else {
+            return bounded(0, 0, 1);
+        };
+        let r8 = r0.as_mut_ptr();
+        let r7 = ktime_first;
+        let r6 = ktime_second;
+        if r6 > r7 {
+            bpf_spin_lock(r9.wrapping_add(4));
+        } else {
+            bpf_spin_lock(r8.wrapping_add(4));
+            r9 = r8;
+        }
+        bpf_spin_unlock(r9.wrapping_add(4));
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
     fn bpf_loop_inside_locked_region(value: Option<&mut [u8; 8]>) -> u64 {
         let zero: i32 = 0;
         let _ = zero;
@@ -427,11 +661,47 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn bpf_loop_inside_locked_region_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let zero: i32 = 0;
+        let _ = zero;
+        let mut j: i32 = 0;
+        let Some(val) = value else {
+            return i64::from(-1_i32).cast_unsigned();
+        };
+        let l = val.as_mut_ptr().wrapping_add(4);
+        bpf_spin_lock(l);
+        let mut it = MaybeUninit::<[u8; 8]>::uninit();
+        let it = it.as_mut_ptr().cast::<u8>();
+        bpf_iter_num_new(it, 0, 10);
+        loop {
+            let i = bpf_iter_num_next(it);
+            if i.is_null() {
+                break;
+            }
+            j = j.wrapping_add(1);
+            if j == 10 {
+                break;
+            }
+        }
+        bpf_iter_num_destroy(it);
+        bpf_spin_unlock(l);
+        0
+    }
+
+    holds!(
+        check_ids_similar_id_mappings,
+        bpf_loop_inside_locked_region,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         test11_ld_abs_under_lock,
         reg_id_for_map_value,
-        check_ids_similar_id_mappings,
-        bpf_loop_inside_locked_region,
+        check_ids_similar_id_mappings_unprivileged,
+        bpf_loop_inside_locked_region_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -465,7 +735,9 @@ const _: () = {
             return 0;
         };
         let lock = elem.as_mut_ptr();
-        bpf_res_spin_lock(bpf_rdonly_cast(lock, sk_buff_btf_id).cast_mut());
+        bpf_res_spin_lock(
+            bpf_rdonly_cast(lock, u64::from(sk_buff_btf_id)).cast_mut(),
+        );
         bpf_res_spin_lock(lock);
         0
     }
@@ -489,7 +761,7 @@ const _: () = {
             return 0;
         };
         let lock = elem.as_mut_ptr();
-        if bpf_res_spin_lock(lock) != 0 {
+        if low32(bpf_res_spin_lock(lock)).cast_signed() != 0 {
             return 0;
         }
         bpf_res_spin_lock(lock);
@@ -504,7 +776,7 @@ const _: () = {
         let Some(elem) = elem else {
             return 0;
         };
-        if bpf_res_spin_lock(elem.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock(elem.as_mut_ptr())).cast_signed() != 0 {
             return 0;
         }
         bpf_res_spin_unlock(res_lock.as_mut_ptr());
@@ -519,7 +791,7 @@ const _: () = {
         let Some(elem) = elem else {
             return 0;
         };
-        if bpf_res_spin_lock(res_lock.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock(res_lock.as_mut_ptr())).cast_signed() != 0 {
             return 0;
         }
         bpf_res_spin_unlock(elem.as_mut_ptr());
@@ -536,7 +808,7 @@ const _: () = {
             return 0;
         }
         bpf_local_irq_save(f1.as_mut_ptr());
-        if bpf_res_spin_lock(res_lock.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock(res_lock.as_mut_ptr())).cast_signed() != 0 {
             return 0;
         }
         bpf_res_spin_unlock_irqrestore(res_lock.as_mut_ptr(), f1.as_mut_ptr());
@@ -552,7 +824,11 @@ const _: () = {
         if elem.is_none() {
             return 0;
         }
-        if bpf_res_spin_lock_irqsave(res_lock.as_mut_ptr(), f1.as_mut_ptr())
+        if low32(bpf_res_spin_lock_irqsave(
+            res_lock.as_mut_ptr(),
+            f1.as_mut_ptr(),
+        ))
+        .cast_signed()
             != 0
         {
             return 0;
@@ -569,10 +845,10 @@ const _: () = {
         let Some(elem) = elem else {
             return 0;
         };
-        if bpf_res_spin_lock(res_lock.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock(res_lock.as_mut_ptr())).cast_signed() != 0 {
             return 0;
         }
-        if bpf_res_spin_lock(elem.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock(elem.as_mut_ptr())).cast_signed() != 0 {
             bpf_res_spin_unlock(res_lock.as_mut_ptr());
             return 0;
         }
@@ -591,12 +867,22 @@ const _: () = {
         let Some(elem) = elem else {
             return 0;
         };
-        if bpf_res_spin_lock_irqsave(res_lock.as_mut_ptr(), f1.as_mut_ptr())
+        if low32(bpf_res_spin_lock_irqsave(
+            res_lock.as_mut_ptr(),
+            f1.as_mut_ptr(),
+        ))
+        .cast_signed()
             != 0
         {
             return 0;
         }
-        if bpf_res_spin_lock_irqsave(elem.as_mut_ptr(), f2.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock_irqsave(
+            elem.as_mut_ptr(),
+            f2.as_mut_ptr(),
+        ))
+        .cast_signed()
+            != 0
+        {
             bpf_res_spin_unlock_irqrestore(
                 res_lock.as_mut_ptr(),
                 f1.as_mut_ptr(),
@@ -643,10 +929,10 @@ const _: () = {
         lock1: &mut [u8; 4],
         lock2: &mut [u8; 4],
     ) -> u64 {
-        if bpf_res_spin_lock(lock1.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock(lock1.as_mut_ptr())).cast_signed() != 0 {
             return 0;
         }
-        if bpf_res_spin_lock(lock2.as_mut_ptr()) != 0 {
+        if low32(bpf_res_spin_lock(lock2.as_mut_ptr())).cast_signed() != 0 {
             bpf_res_spin_unlock(lock1.as_mut_ptr());
             return 0;
         }
@@ -935,6 +1221,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_local_irq_balance() -> i32 {
+        global();
         local_irq_balance_n();
         0
     }
@@ -1207,12 +1494,20 @@ const _: () = {
     fn irq_ooo_lock_cond_inv(lockA: &mut [u8; 4], lockB: &mut [u8; 4]) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
-        if bpf_res_spin_lock_irqsave(lockA.as_mut_ptr(), flags1.as_mut_ptr())
+        if low32(bpf_res_spin_lock_irqsave(
+            lockA.as_mut_ptr(),
+            flags1.as_mut_ptr(),
+        ))
+        .cast_signed()
             != 0
         {
             return 0;
         }
-        if bpf_res_spin_lock_irqsave(lockB.as_mut_ptr(), flags2.as_mut_ptr())
+        if low32(bpf_res_spin_lock_irqsave(
+            lockB.as_mut_ptr(),
+            flags2.as_mut_ptr(),
+        ))
+        .cast_signed()
             != 0
         {
             bpf_res_spin_unlock_irqrestore(
@@ -1230,7 +1525,11 @@ const _: () = {
     #[allow(non_snake_case)]
     fn irq_wrong_kfunc_class_1(lockA: &mut [u8; 4]) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
-        if bpf_res_spin_lock_irqsave(lockA.as_mut_ptr(), flags1.as_mut_ptr())
+        if low32(bpf_res_spin_lock_irqsave(
+            lockA.as_mut_ptr(),
+            flags1.as_mut_ptr(),
+        ))
+        .cast_signed()
             != 0
         {
             return 0;
@@ -1246,7 +1545,11 @@ const _: () = {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags1.as_mut_ptr());
-        if bpf_res_spin_lock_irqsave(lockA.as_mut_ptr(), flags2.as_mut_ptr())
+        if low32(bpf_res_spin_lock_irqsave(
+            lockA.as_mut_ptr(),
+            flags2.as_mut_ptr(),
+        ))
+        .cast_signed()
             != 0
         {
             return 0;
@@ -1412,6 +1715,7 @@ const _: () = {
 
     #[inline(never)]
     fn preempt_global_subprog() -> i32 {
+        global();
         preempt_balance_subprog();
         0
     }
@@ -1464,7 +1768,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_sleepable_get_stack(context: *const u8) -> u64 {
+    fn preempt_sleepable_get_stack(
+        context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut stack = MaybeUninit::<[u8; 32]>::uninit();
         bpf_preempt_disable();
         bpf_get_stack(
@@ -1493,7 +1800,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sleepable_get_stack(context: *const u8) -> u64 {
+    fn sleepable_get_stack(context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut stack = MaybeUninit::<[u8; 32]>::uninit();
         bpf_get_stack(
             context,
@@ -1825,30 +2133,41 @@ const _: () = {
 /// times: the kernel ends the five loads.
 const _: () = {
     #[inline(never)]
-    fn global_subprog(ctx: &[u8; 192]) -> i32 {
+    fn global_subprog(ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         let mut ret: i32 = 0;
-        let protocol = low32(load32(ctx.as_ptr(), 16)).cast_signed();
+        let protocol =
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 16)).cast_signed();
         if protocol != 0 {
             ret = ret.wrapping_add(protocol);
         }
-        ret.wrapping_add(low32(load32(ctx.as_ptr(), 8)).cast_signed())
+        ret.wrapping_add(
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 8)).cast_signed(),
+        )
     }
 
     #[inline(never)]
-    fn static_subprog_call_global(ctx: &[u8; 192]) -> i32 {
+    fn static_subprog_call_global(
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> i32 {
         let ret: i32 = 0;
-        if load32(ctx.as_ptr(), 16) != 0 {
+        if load32(ptr::from_ref(ctx).cast::<u8>(), 16) != 0 {
             return ret;
         }
-        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
-            .wrapping_add(global_subprog(ctx))
+        ret.wrapping_add(
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 0)).cast_signed(),
+        )
+        .wrapping_add(global_subprog(ctx))
     }
 
     #[inline(never)]
-    fn lock_global_subprog_call1(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+    fn lock_global_subprog_call1(
+        lock_a: &mut [u8; 4],
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
-        if load32(ctx.as_ptr(), 8) == 42 {
+        if load32(ptr::from_ref(ctx).cast::<u8>(), 8) == 42 {
             ret = global_subprog(ctx);
         }
         bpf_spin_unlock(lock_a.as_mut_ptr());
@@ -1856,10 +2175,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lock_global_subprog_call2(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+    fn lock_global_subprog_call2(
+        lock_a: &mut [u8; 4],
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
-        if load32(ctx.as_ptr(), 8) == 42 {
+        if load32(ptr::from_ref(ctx).cast::<u8>(), 8) == 42 {
             ret = static_subprog_call_global(ctx);
         }
         bpf_spin_unlock(lock_a.as_mut_ptr());
@@ -1905,11 +2227,12 @@ const _: () = {
     #[inline(never)]
     fn lock_global_sleepable_helper_subprog(
         lock_a: &mut [u8; 4],
-        ctx: &[u8; 192],
+        ctx: &SkBuff<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
-        let mark = low32(load32(ctx.as_ptr(), 8)).cast_signed();
+        let mark =
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 8)).cast_signed();
         if mark == 42 {
             ret = global_sleepable_helper_subprog(mark);
         }
@@ -1920,11 +2243,12 @@ const _: () = {
     #[inline(never)]
     fn lock_global_sleepable_kfunc_subprog(
         lock_a: &mut [u8; 4],
-        ctx: &[u8; 192],
+        ctx: &SkBuff<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
-        let mark = low32(load32(ctx.as_ptr(), 8)).cast_signed();
+        let mark =
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 8)).cast_signed();
         if mark == 42 {
             ret = global_sleepable_kfunc_subprog(mark);
         }
@@ -1935,11 +2259,12 @@ const _: () = {
     #[inline(never)]
     fn lock_global_sleepable_subprog_indirect(
         lock_a: &mut [u8; 4],
-        ctx: &[u8; 192],
+        ctx: &SkBuff<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
-        let mark = low32(load32(ctx.as_ptr(), 8)).cast_signed();
+        let mark =
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 8)).cast_signed();
         if mark == 42 {
             ret = global_subprog_calling_sleepable_global(mark);
         }
@@ -1971,11 +2296,18 @@ const _: () = {
 /// The map `map_of_maps` a callback looks up reads as the `static` of the
 /// block the callback reaches it through.
 const _: () = {
-    static MAP_OF_MAPS: u8 = 0;
+    static CALLBACK_ARRAY_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0);
+
+    static MAP_OF_MAPS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 2, 0)
+            .inner(&MAP_OF_MAPS_INNER);
+    static MAP_OF_MAPS_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
 
     #[inline(never)]
     extern "C" fn lock_different_value(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         value: *mut u8,
         ctx: *mut u8,
@@ -1989,7 +2321,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn nest_lock_different_value(
-        map: *const u8,
+        map: *const BpfMap,
         _key: *const u8,
         value: *mut u8,
         _data: *mut u8,
@@ -2005,7 +2337,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_value_lock_identity(callback_array_map: *const u8) -> u64 {
+    fn callback_value_lock_identity() -> u64 {
+        let callback_array_map = &raw const CALLBACK_ARRAY_MAP;
         bpf_for_each_map_elem(
             callback_array_map,
             nest_lock_different_value,
@@ -2017,7 +2350,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn nest_lock_different_inner_value(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         value: *mut u8,
         _data: *mut u8,
@@ -2032,7 +2365,7 @@ const _: () = {
             return 0;
         }
         bpf_for_each_map_elem(
-            inner_map,
+            inner_map.cast(),
             lock_different_value,
             (&raw mut ctx).cast(),
             0,
@@ -2041,7 +2374,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_inner_map_value_lock_identity(map_of_maps: *const u8) -> u64 {
+    fn callback_inner_map_value_lock_identity() -> u64 {
+        let map_of_maps = &raw const MAP_OF_MAPS;
         let inner_key: i32 = 0;
         let inner_map =
             bpf_map_lookup_elem(map_of_maps, (&raw const inner_key).cast());
@@ -2049,7 +2383,7 @@ const _: () = {
             return 0;
         }
         bpf_for_each_map_elem(
-            inner_map,
+            inner_map.cast(),
             nest_lock_different_inner_value,
             ptr::null_mut(),
             0,
@@ -2087,15 +2421,19 @@ const _: () = {
 /// `bpf_spin_lock_test` with the return value 0: the kernel loads the four
 /// programs.
 const _: () = {
+    static HMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 12, 1, 0);
+    static CLS_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_CGROUP_STORAGE, 16, 8, 0, 0);
+
     #[inline(never)]
     fn bpf_spin_lock_test(
-        hmap: *const u8,
         first: Option<&mut [u8; 12]>,
         second: Option<&mut [u8; 12]>,
         vqueue: Option<&mut [u8; 24]>,
         curtime: u64,
-        cls_map: *const u8,
     ) -> u64 {
+        let hmap = &raw const HMAP;
+        let cls_map = &raw const CLS_MAP;
         let max_credit: i32 = 100;
         let pkt_len: i32 = 64;
         let zero = [0_u8; 12];
@@ -2153,33 +2491,48 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn static_subprog(ctx: &[u8; 192]) -> i32 {
+    fn static_subprog(ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         let ret: i32 = 0;
-        if load32(ctx.as_ptr(), 16) != 0 {
+        if load32(ptr::from_ref(ctx).cast::<u8>(), 16) != 0 {
             return ret;
         }
-        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
+        ret.wrapping_add(
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 0)).cast_signed(),
+        )
     }
 
     #[inline(never)]
-    fn static_subprog_lock(lock_a: *mut u8, ctx: &[u8; 192]) -> i32 {
+    fn static_subprog_lock(
+        lock_a: *mut u8,
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> i32 {
         let ret = static_subprog(ctx);
         bpf_spin_lock(lock_a);
-        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
+        ret.wrapping_add(
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 0)).cast_signed(),
+        )
     }
 
     #[inline(never)]
-    fn static_subprog_unlock(lock_a: *mut u8, ctx: &[u8; 192]) -> i32 {
+    fn static_subprog_unlock(
+        lock_a: *mut u8,
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> i32 {
         let ret = static_subprog(ctx);
         bpf_spin_unlock(lock_a);
-        ret.wrapping_add(low32(load32(ctx.as_ptr(), 0)).cast_signed())
+        ret.wrapping_add(
+            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 0)).cast_signed(),
+        )
     }
 
     #[inline(never)]
-    fn lock_static_subprog_call(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+    fn lock_static_subprog_call(
+        lock_a: &mut [u8; 4],
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
-        if load32(ctx.as_ptr(), 8) == 42 {
+        if load32(ptr::from_ref(ctx).cast::<u8>(), 8) == 42 {
             ret = static_subprog(ctx);
         }
         bpf_spin_unlock(lock_a.as_mut_ptr());
@@ -2187,7 +2540,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lock_static_subprog_lock(lock_a: &mut [u8; 4], ctx: &[u8; 192]) -> u64 {
+    fn lock_static_subprog_lock(
+        lock_a: &mut [u8; 4],
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let ret = static_subprog_lock(lock_a.as_mut_ptr(), ctx);
         bpf_spin_unlock(lock_a.as_mut_ptr());
         i64::from(ret).cast_unsigned()
@@ -2196,7 +2552,7 @@ const _: () = {
     #[inline(never)]
     fn lock_static_subprog_unlock(
         lock_a: &mut [u8; 4],
-        ctx: &[u8; 192],
+        ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
         bpf_spin_lock(lock_a.as_mut_ptr());
         let ret = static_subprog_unlock(lock_a.as_mut_ptr(), ctx);
@@ -2228,6 +2584,8 @@ const _: () = {
 /// states `ASSERT_OK_PTR(skel, "res_spin_lock__open_and_load")`: the kernel
 /// loads the four programs.
 const _: () = {
+    static ARRMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 64, 0);
+
     #[inline(never)]
     fn res_spin_lock_test(
         elem1: Option<&mut [u8; 4]>,
@@ -2239,11 +2597,11 @@ const _: () = {
         let Some(elem2) = elem2 else {
             return u64::MAX;
         };
-        let r = bpf_res_spin_lock(elem1.as_mut_ptr());
+        let r = low32(bpf_res_spin_lock(elem1.as_mut_ptr())).cast_signed();
         if r != 0 {
             return i64::from(r).cast_unsigned();
         }
-        let r = bpf_res_spin_lock(elem2.as_mut_ptr());
+        let r = low32(bpf_res_spin_lock(elem2.as_mut_ptr())).cast_signed();
         if r == 0 {
             bpf_res_spin_unlock(elem2.as_mut_ptr());
             bpf_res_spin_unlock(elem1.as_mut_ptr());
@@ -2259,11 +2617,11 @@ const _: () = {
         lock_a: &mut [u8; 4],
         lock_b: &mut [u8; 4],
     ) -> u64 {
-        let r = bpf_res_spin_lock(lock_a.as_mut_ptr());
+        let r = low32(bpf_res_spin_lock(lock_a.as_mut_ptr())).cast_signed();
         if r != 0 {
             return u64::from(r == 0);
         }
-        if bpf_res_spin_lock(lock_b.as_mut_ptr()) == 0 {
+        if low32(bpf_res_spin_lock(lock_b.as_mut_ptr())).cast_signed() == 0 {
             bpf_res_spin_unlock(lock_b.as_mut_ptr());
         }
         bpf_res_spin_unlock(lock_a.as_mut_ptr());
@@ -2277,11 +2635,11 @@ const _: () = {
         lock_b: &mut [u8; 4],
         err: &mut i32,
     ) -> u64 {
-        let r = bpf_res_spin_lock(lock_b.as_mut_ptr());
+        let r = low32(bpf_res_spin_lock(lock_b.as_mut_ptr())).cast_signed();
         if r != 0 {
             return u64::from(r == 0);
         }
-        if bpf_res_spin_lock(lock_a.as_mut_ptr()) == 0 {
+        if low32(bpf_res_spin_lock(lock_a.as_mut_ptr())).cast_signed() == 0 {
             bpf_res_spin_unlock(lock_a.as_mut_ptr());
         } else {
             *err = -35;
@@ -2294,7 +2652,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn res_spin_lock_test_held_lock_max(arrmap: *const u8) -> u64 {
+    fn res_spin_lock_test_held_lock_max() -> u64 {
+        let arrmap = &raw const ARRMAP;
         let mut locks: [*mut u8; 48] = [ptr::null_mut(); 48];
         let mut ret: i32 = 0;
         let mut i: i32 = 0;
@@ -2320,12 +2679,14 @@ const _: () = {
         'end: {
             i = 0;
             while i < 34 {
-                if bpf_res_spin_lock(locks[i as usize]) != 0 {
+                if low32(bpf_res_spin_lock(locks[i as usize])).cast_signed()
+                    != 0
+                {
                     break 'end;
                 }
                 i += 1;
             }
-            ret = bpf_res_spin_lock(locks[34]);
+            ret = low32(bpf_res_spin_lock(locks[34])).cast_signed();
             if ret == 0 {
                 bpf_res_spin_unlock(locks[34]);
                 ret = 1;
@@ -2411,13 +2772,11 @@ const _: () = {
 /// `prog_tests/lru_lock_nmi.c` states `ASSERT_OK(err, "skel_load")` on
 /// `lru_lock_nmi__load`: the kernel loads the program.
 const _: () = {
+    static LRU_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_LRU_HASH, 4, 8, 64, 0);
+
     #[inline(never)]
-    fn oncpu(
-        lru_map: *const u8,
-        first: u32,
-        second: u32,
-        hits: &mut i32,
-    ) -> u64 {
+    fn oncpu(first: u32, second: u32, hits: &mut i32) -> u64 {
+        let lru_map = &raw const LRU_MAP;
         let key: u32 = first % 128;
         let do_update = second & 1 != 0;
         let val: u64 = 1;
@@ -2462,6 +2821,9 @@ const _: () = {
 /// used past its region): the kernel loads the fourteen programs and ends
 /// the other fifteen.
 const _: () = {
+    static MAP_A: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 8, 0, BPF_F_NO_PREALLOC);
+
     #[inline(always)]
     fn probe64(base: *const u8, off: usize) -> u64 {
         let mut value: u64 = 0;
@@ -2500,11 +2862,11 @@ const _: () = {
 
     #[inline(never)]
     fn task_succ(
-        map_a: *const u8,
         target_pid: &u32,
         real_parent: Option<&TaskStruct>,
         task_storage_val: &mut u64,
     ) -> u64 {
+        let map_a = &raw const MAP_A;
         let mut init_val: i64 = 2;
         let task = bpf_get_current_task_btf();
         if task.pid.cast_unsigned() != *target_pid {
@@ -2543,7 +2905,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_regions(map_a: *const u8, real_parent: Option<&TaskStruct>) -> u64 {
+    fn two_regions(real_parent: Option<&TaskStruct>) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_unlock();
@@ -2556,10 +2919,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_sleepable_1(
-        map_a: *const u8,
-        real_parent: Option<&TaskStruct>,
-    ) -> u64 {
+    fn non_sleepable_1(real_parent: Option<&TaskStruct>) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         if let Some(real_parent) = real_parent {
@@ -2570,10 +2931,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_sleepable_2(
-        map_a: *const u8,
-        real_parent: Option<&TaskStruct>,
-    ) -> u64 {
+    fn non_sleepable_2(real_parent: Option<&TaskStruct>) -> u64 {
+        let map_a = &raw const MAP_A;
         bpf_rcu_read_lock();
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_unlock();
@@ -2587,10 +2946,10 @@ const _: () = {
 
     #[inline(never)]
     fn task_acquire(
-        map_a: *const u8,
         real_parent: Option<&TaskStruct>,
         gparent: Option<&TaskStruct>,
     ) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         'out: {
@@ -2619,7 +2978,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn miss_lock(map_a: *const u8) -> u64 {
+    fn miss_lock() -> u64 {
+        let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_task_storage_get(map_a, task, ptr::null_mut(), 0);
@@ -2629,7 +2989,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn miss_unlock(map_a: *const u8) -> u64 {
+    fn miss_unlock() -> u64 {
+        let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_task_storage_get(map_a, task, ptr::null_mut(), 0);
@@ -2637,10 +2998,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_sleepable_rcu_mismatch(
-        map_a: *const u8,
-        real_parent: Option<&TaskStruct>,
-    ) -> u64 {
+    fn non_sleepable_rcu_mismatch(real_parent: Option<&TaskStruct>) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         let Some(real_parent) = real_parent else {
@@ -2653,10 +3012,10 @@ const _: () = {
 
     #[inline(never)]
     fn inproper_sleepable_helper(
-        map_a: *const u8,
         real_parent: Option<&TaskStruct>,
         user_data: &mut u32,
     ) -> u64 {
+        let map_a = &raw const MAP_A;
         let mut value: u32 = 0;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -2681,7 +3040,8 @@ const _: () = {
     #[inline(never)]
     fn inproper_sleepable_kfunc(key_serial: &i32, flags: &u64) -> u64 {
         bpf_rcu_read_lock();
-        let bkey = bpf_lookup_user_key(*key_serial, *flags);
+        let bkey =
+            bpf_lookup_user_key(i64::from(*key_serial).cast_unsigned(), *flags);
         bpf_rcu_read_unlock();
         if bkey.is_null() {
             return u64::MAX;
@@ -2691,10 +3051,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nested_rcu_region(
-        map_a: *const u8,
-        real_parent: Option<&TaskStruct>,
-    ) -> u64 {
+    fn nested_rcu_region(real_parent: Option<&TaskStruct>) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_lock();
@@ -2707,10 +3065,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nested_rcu_region_unbalanced_1(
-        map_a: *const u8,
-        real_parent: Option<&TaskStruct>,
-    ) -> u64 {
+    fn nested_rcu_region_unbalanced_1(real_parent: Option<&TaskStruct>) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_lock();
@@ -2724,10 +3080,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nested_rcu_region_unbalanced_2(
-        map_a: *const u8,
-        real_parent: Option<&TaskStruct>,
-    ) -> u64 {
+    fn nested_rcu_region_unbalanced_2(real_parent: Option<&TaskStruct>) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_lock();
@@ -2741,10 +3095,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_trusted_non_rcuptr(
-        map_a: *const u8,
-        group_leader: &TaskStruct,
-    ) -> u64 {
+    fn task_trusted_non_rcuptr(group_leader: &TaskStruct) -> u64 {
+        let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_task_storage_get(map_a, group_leader, ptr::null_mut(), 0);
@@ -2775,14 +3127,15 @@ const _: () = {
     #[inline(never)]
     fn static_subprog() -> i32 {
         let ret: i32 = 0;
-        if bpf_get_prandom_u32() != 0 {
+        if low32(bpf_get_prandom_u32()) != 0 {
             return ret.wrapping_add(42);
         }
-        ret.wrapping_add(bpf_get_prandom_u32().cast_signed())
+        ret.wrapping_add(low32(bpf_get_prandom_u32()).cast_signed())
     }
 
     #[inline(never)]
     fn global_subprog(a: u64) -> i32 {
+        global();
         let ret = low32(a).cast_signed();
         ret.wrapping_add(static_subprog())
     }
@@ -2791,14 +3144,15 @@ const _: () = {
     fn static_subprog_lock() -> i32 {
         let ret: i32 = 0;
         bpf_rcu_read_lock();
-        if bpf_get_prandom_u32() != 0 {
+        if low32(bpf_get_prandom_u32()) != 0 {
             return ret.wrapping_add(42);
         }
-        ret.wrapping_add(bpf_get_prandom_u32().cast_signed())
+        ret.wrapping_add(low32(bpf_get_prandom_u32()).cast_signed())
     }
 
     #[inline(never)]
     fn global_subprog_lock(a: u64) -> i32 {
+        global();
         let ret = low32(a).cast_signed();
         ret.wrapping_add(static_subprog_lock())
     }
@@ -2807,14 +3161,15 @@ const _: () = {
     fn static_subprog_unlock() -> i32 {
         let ret: i32 = 0;
         bpf_rcu_read_unlock();
-        if bpf_get_prandom_u32() != 0 {
+        if low32(bpf_get_prandom_u32()) != 0 {
             return ret.wrapping_add(42);
         }
-        ret.wrapping_add(bpf_get_prandom_u32().cast_signed())
+        ret.wrapping_add(low32(bpf_get_prandom_u32()).cast_signed())
     }
 
     #[inline(never)]
     fn global_subprog_unlock(a: u64) -> i32 {
+        global();
         let ret = low32(a).cast_signed();
         ret.wrapping_add(static_subprog_unlock())
     }
@@ -2954,11 +3309,17 @@ const _: () = {
 
     #[inline(never)]
     fn rcu_untrusted_union_ld(
-        context: &[u8; 8],
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         rcu_untrusted_wq_flags: &mut i64,
     ) -> u64 {
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let sk: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let wq: *const u8 =
             ptr::with_exposed_provenance(offset(probe64(sk, 256)));
         if wq.is_null() {

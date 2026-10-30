@@ -56,6 +56,10 @@
 //!   `xchg`.
 //! - `progs/atomic_bounds.c`, with the verdict `prog_tests/atomic_bounds.c`
 //!   states on `atomic_bounds__open_and_load`: `sub`.
+//!
+//! The family gathers, below `3rd/ubpf/custom_tests`, the atomic of the uBPF
+//! suite: `srcs/ubpf_test_atomic_validate.cc` with
+//! `data/ubpf_test_atomic_validate.input`.
 
 use core::sync::atomic::{AtomicI32, AtomicI64};
 use core::{
@@ -311,6 +315,10 @@ const _: () = {
 /// `.result_unpriv = REJECT`, `.errstr_unpriv = "back-edge"`: the kernel
 /// ends the load for the unprivileged loader, which takes no backward
 /// jump.
+///
+/// The unprivileged loader reads as
+/// `bpf_atomic_bounds_propagation_mem_reg_unprivileged`: the kernel ends the
+/// load for it.
 const _: () = {
     #[inline(never)]
     fn bpf_atomic_bounds_propagation_mem_reg() -> u64 {
@@ -324,7 +332,24 @@ const _: () = {
         r0
     }
 
-    breaks!(bpf_atomic_bounds_propagation_mem_reg => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn bpf_atomic_bounds_propagation_mem_reg_unprivileged() -> u64 {
+        unprivileged();
+        let r0: u64 = 0;
+        let a = AtomicU64::new(r0);
+        let mut r1: u64 = 1;
+        r1 = a.fetch_add(r1, SeqCst);
+        if r1 != 0 {
+            loop {}
+        }
+        r0
+    }
+
+    holds!(bpf_atomic_bounds_propagation_mem_reg => [LinuxSafe, XDP]);
+    breaks!(
+        bpf_atomic_bounds_propagation_mem_reg_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/atomic_xchg.c:1` and `:24`, "atomic exchange smoketest - 64bit"
@@ -489,9 +514,33 @@ const _: () = {
 /// `.result = REJECT` with `.errstr = "invalid size of register fill"` for
 /// check 3 and `.errstr = "R0 invalid mem access"` for check 5: the kernel
 /// ends each load for at least one loader.
+///
+/// The unprivileged loader reads as `dest_pointer_in_r0_fail_unprivileged`,
+/// `dest_pointer_in_r0_succeed_unprivileged`,
+/// `dest_pointer_in_r0_succeed_check_2_unprivileged`,
+/// `dest_pointer_in_r0_succeed_check_3_unprivileged`,
+/// `dest_pointer_in_r0_succeed_check_4_unprivileged` and
+/// `dest_pointer_in_r0_succeed_check_5_unprivileged`: the kernel ends the loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn dest_pointer_in_r0_fail() -> u64 {
+        let val = AtomicU64::new(0);
+        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
+        let r0 = address(r10);
+        let r1: u64 = 1;
+        let r0 = val
+            .compare_exchange(r0, r1, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        if r0 != 0 {
+            return 1;
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn dest_pointer_in_r0_fail_unprivileged() -> u64 {
+        unprivileged();
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = address(r10);
@@ -520,7 +569,37 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn dest_pointer_in_r0_succeed_unprivileged() -> u64 {
+        unprivileged();
+        let val = AtomicU64::new(0);
+        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
+        let r0 = address(r10);
+        val.store(r0, Relaxed);
+        let r1: u64 = 0;
+        let r0 = val
+            .compare_exchange(r0, r1, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        let _r1 = load64(core::ptr::with_exposed_provenance(offset(r0)), -8);
+        0
+    }
+
+    #[inline(never)]
     fn dest_pointer_in_r0_succeed_check_2() -> u64 {
+        let val = AtomicU64::new(0);
+        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
+        let r0 = address(r10);
+        val.store(r0, Relaxed);
+        let r5 = address(r10);
+        let r0 = val
+            .compare_exchange(r0, r5, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        let _r1 = load64(core::ptr::with_exposed_provenance(offset(r0)), -8);
+        0
+    }
+
+    #[inline(never)]
+    fn dest_pointer_in_r0_succeed_check_2_unprivileged() -> u64 {
+        unprivileged();
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = address(r10);
@@ -550,7 +629,39 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn dest_pointer_in_r0_succeed_check_3_unprivileged() -> u64 {
+        unprivileged();
+        let mut val: u64 = 0;
+        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
+        let r0 = address(r10);
+        val = r0;
+        let r5 = address(r10);
+        // SAFETY: the 4-byte atomic addresses the low half of the 8-byte
+        // aligned slot `val`.
+        let half = unsafe { AtomicU32::from_ptr((&raw mut val).cast::<u32>()) };
+        let _r0 = half
+            .compare_exchange(low32(r0), low32(r5), SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        0
+    }
+
+    #[inline(never)]
     fn dest_pointer_in_r0_succeed_check_4() -> u64 {
+        let val = AtomicU32::new(0);
+        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
+        let r0 = low32(address(r10));
+        val.store(r0, Relaxed);
+        let r5 = low32(address(r10));
+        let _r0 = val
+            .compare_exchange(r0, r5, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        let _r1 = val.load(Relaxed);
+        0
+    }
+
+    #[inline(never)]
+    fn dest_pointer_in_r0_succeed_check_4_unprivileged() -> u64 {
+        unprivileged();
         let val = AtomicU32::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = low32(address(r10));
@@ -576,13 +687,36 @@ const _: () = {
         ended()
     }
 
-    breaks!(
+    #[inline(never)]
+    fn dest_pointer_in_r0_succeed_check_5_unprivileged() -> u64 {
+        unprivileged();
+        let val = AtomicU32::new(0);
+        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
+        let r0 = low32(address(r10));
+        val.store(r0, Relaxed);
+        let r5 = low32(address(r10));
+        let _r0 = val
+            .compare_exchange(r0, r5, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        ended()
+    }
+
+    holds!(
         dest_pointer_in_r0_fail,
         dest_pointer_in_r0_succeed,
         dest_pointer_in_r0_succeed_check_2,
-        dest_pointer_in_r0_succeed_check_3,
         dest_pointer_in_r0_succeed_check_4,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        dest_pointer_in_r0_fail_unprivileged,
+        dest_pointer_in_r0_succeed_unprivileged,
+        dest_pointer_in_r0_succeed_check_2_unprivileged,
+        dest_pointer_in_r0_succeed_check_3,
+        dest_pointer_in_r0_succeed_check_3_unprivileged,
+        dest_pointer_in_r0_succeed_check_4_unprivileged,
         dest_pointer_in_r0_succeed_check_5,
+        dest_pointer_in_r0_succeed_check_5_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -598,6 +732,10 @@ const _: () = {
 /// read only"`, `"!read_ok"` (twice) and `"only read is supported"` for the
 /// other four: the kernel loads the smoketests and ends the load of the
 /// rest.
+///
+/// The unprivileged loader reads as
+/// `can_t_use_atm_fetch_add_on_frame_pointer_unprivileged`: the kernel ends the
+/// load for it.
 const _: () = {
     #[inline(never)]
     fn bpf_atomic_fetch_add_smoketest_64bit() -> u64 {
@@ -639,6 +777,14 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn can_t_use_atm_fetch_add_on_frame_pointer_unprivileged() -> u64 {
+        unprivileged();
+        let _r0: u64 = 0;
+        let _val = AtomicU64::new(3);
+        ended()
+    }
+
+    #[inline(never)]
     fn can_t_use_atm_fetch_add_on_uninit_src_reg() -> u64 {
         let _r0: u64 = 0;
         let _val = AtomicU64::new(3);
@@ -668,6 +814,7 @@ const _: () = {
     );
     breaks!(
         can_t_use_atm_fetch_add_on_frame_pointer,
+        can_t_use_atm_fetch_add_on_frame_pointer_unprivileged,
         can_t_use_atm_fetch_add_on_uninit_src_reg,
         can_t_use_atm_fetch_add_on_uninit_dst_reg,
         can_t_use_atm_fetch_add_on_kernel_memory,
@@ -685,12 +832,39 @@ const _: () = {
 /// 8-byte forms; `.result = REJECT`, `.errstr = "invalid size of register
 /// fill"` for the 4-byte forms: the kernel ends each load for at least one
 /// loader.
+///
+/// The unprivileged loader reads as
+/// `atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot_unprivileged`
+/// and
+/// `atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value_unprivileged`:
+/// the kernel ends both loads for it.
 const _: () = {
+    static MAP_ARRAY_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 1, 0);
+
     #[inline(never)]
     fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot(
-        map_array_48b: *const u8,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let r1: u64 = i64::from(-1_i32).cast_unsigned();
+        let _r8 = map_array_48b;
+        let r9 = map_array_48b;
+        let slot = AtomicU64::new(address(r9));
+        let _r1 = slot.fetch_and(r1, SeqCst);
+        let r9 = slot.load(Relaxed);
+        slot.store(0, Relaxed);
+        if let Some(value) = value {
+            store64(value.as_mut_ptr(), 0, r9);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let r1: u64 = i64::from(-1_i32).cast_unsigned();
         let _r8 = map_array_48b;
         let r9 = map_array_48b;
@@ -706,9 +880,28 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value(
-        map_array_48b: *const u8,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let r1: u64 = i64::from(-1_i32).cast_unsigned();
+        let _r8 = map_array_48b;
+        let r9 = map_array_48b;
+        let slot = AtomicU64::new(address(r9));
+        let r1 = slot.fetch_and(r1, SeqCst);
+        let r9 = r1;
+        slot.store(0, Relaxed);
+        if let Some(value) = value {
+            store64(value.as_mut_ptr(), 0, r9);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let r1: u64 = i64::from(-1_i32).cast_unsigned();
         let _r8 = map_array_48b;
         let r9 = map_array_48b;
@@ -724,9 +917,9 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_w_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot(
-        map_array_48b: *const u8,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let r1: u64 = i64::from(-1_i32).cast_unsigned();
         let _r8 = map_array_48b;
         let r9 = map_array_48b;
@@ -747,9 +940,9 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_w_fetch_and_address_leakage_of_map_ptr_1_via_returned_value(
-        map_array_48b: *const u8,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let r1: u64 = i64::from(-1_i32).cast_unsigned();
         let _r8 = map_array_48b;
         let r9 = map_array_48b;
@@ -768,9 +961,14 @@ const _: () = {
         0
     }
 
-    breaks!(
+    holds!(
         atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot,
         atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot_unprivileged,
+        atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value_unprivileged,
         atomic_w_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot,
         atomic_w_fetch_and_address_leakage_of_map_ptr_1_via_returned_value,
         => [LinuxSafe, XDP]
@@ -987,9 +1185,29 @@ const _: () = {
 /// `0x1234567890abcdef` read back by a plain load, each at the top of the
 /// frame, return 0 where the value matches. `__success __success_unpriv
 /// __retval(0)`: the kernel loads each program for both loaders.
+///
+/// The unprivileged loader reads as `load_acquire_8_unprivileged`,
+/// `load_acquire_16_unprivileged`, `load_acquire_32_unprivileged`,
+/// `load_acquire_64_unprivileged`, `store_release_8_unprivileged`,
+/// `store_release_16_unprivileged`, `store_release_32_unprivileged` and
+/// `store_release_64_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
     fn load_acquire_8() -> u64 {
+        let mut r0: u64 = 0;
+        let r1 = u64::from(0xfe_u32);
+        let slot = AtomicU8::new(0);
+        slot.store(low8(r1), Relaxed);
+        let r2 = u64::from(slot.load(Acquire));
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn load_acquire_8_unprivileged() -> u64 {
+        unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfe_u32);
         let slot = AtomicU8::new(0);
@@ -1015,7 +1233,35 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn load_acquire_16_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0;
+        let r1 = u64::from(0xfedc_u32);
+        let slot = AtomicU16::new(0);
+        slot.store(low16(r1), Relaxed);
+        let r2 = u64::from(slot.load(Acquire));
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    #[inline(never)]
     fn load_acquire_32() -> u64 {
+        let mut r0: u64 = 0;
+        let r1 = u64::from(0xfedcba09_u32);
+        let slot = AtomicU32::new(0);
+        slot.store(low32(r1), Relaxed);
+        let r2 = u64::from(slot.load(Acquire));
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn load_acquire_32_unprivileged() -> u64 {
+        unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfedcba09_u32);
         let slot = AtomicU32::new(0);
@@ -1041,7 +1287,35 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn load_acquire_64_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0;
+        let r1: u64 = 0xfedcba0987654321;
+        let slot = AtomicU64::new(0);
+        slot.store(r1, Relaxed);
+        let r2 = slot.load(Acquire);
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    #[inline(never)]
     fn store_release_8() -> u64 {
+        let mut r0: u64 = 0;
+        let r1 = u64::from(0x12_u32);
+        let slot = AtomicU8::new(0);
+        slot.store(low8(r1), Release);
+        let r2 = u64::from(slot.load(Relaxed));
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn store_release_8_unprivileged() -> u64 {
+        unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0x12_u32);
         let slot = AtomicU8::new(0);
@@ -1067,7 +1341,35 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn store_release_16_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0;
+        let r1 = u64::from(0x1234_u32);
+        let slot = AtomicU16::new(0);
+        slot.store(low16(r1), Release);
+        let r2 = u64::from(slot.load(Relaxed));
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    #[inline(never)]
     fn store_release_32() -> u64 {
+        let mut r0: u64 = 0;
+        let r1 = u64::from(0x12345678_u32);
+        let slot = AtomicU32::new(0);
+        slot.store(low32(r1), Release);
+        let r2 = u64::from(slot.load(Relaxed));
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn store_release_32_unprivileged() -> u64 {
+        unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0x12345678_u32);
         let slot = AtomicU32::new(0);
@@ -1092,15 +1394,37 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn store_release_64_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 0;
+        let r1: u64 = 0x1234567890abcdef;
+        let slot = AtomicU64::new(0);
+        slot.store(r1, Release);
+        let r2 = slot.load(Relaxed);
+        if r2 != r1 {
+            r0 = 1;
+        }
+        r0
+    }
+
     holds!(
         load_acquire_8,
+        load_acquire_8_unprivileged,
         load_acquire_16,
+        load_acquire_16_unprivileged,
         load_acquire_32,
+        load_acquire_32_unprivileged,
         load_acquire_64,
+        load_acquire_64_unprivileged,
         store_release_8,
+        store_release_8_unprivileged,
         store_release_16,
+        store_release_16_unprivileged,
         store_release_32,
+        store_release_32_unprivileged,
         store_release_64,
+        store_release_64_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1113,40 +1437,66 @@ const _: () = {
 /// through register 15. `__failure __failure_unpriv` with `__msg("R2
 /// !read_ok")`, `__msg("R1 invalid mem access 'scalar'")`,
 /// `__msg("misaligned stack access off")` and `__msg("R15 is invalid")`:
-/// the kernel ends each load for both loaders.
+/// the kernel ends each load for both loaders. Each row names the body of
+/// the privileged loader and the body of the unprivileged loader.
+///
+/// The unprivileged loader reads as the nine `_unprivileged` bodies: the
+/// kernel ends the loads for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro ends($($name:ident),+ $(,)?) {
+    macro ends($($name:ident / $unprivileged:ident),+ $(,)?) {
         $(
             #[inline(never)]
             fn $name() -> u64 {
+                ended()
+            }
+
+            #[inline(never)]
+            fn $unprivileged() -> u64 {
+                unprivileged();
                 ended()
             }
         )+
     }
 
     ends!(
-        load_acquire_with_uninitialized_src_reg,
-        load_acquire_with_non_pointer_src_reg,
-        load_acquire_misaligned,
-        load_acquire_with_invalid_reg,
-        store_release_with_uninitialized_src_reg,
-        store_release_with_uninitialized_dst_reg,
-        store_release_with_non_pointer_dst_reg,
-        store_release_misaligned,
-        store_release_with_invalid_reg,
+        load_acquire_with_uninitialized_src_reg
+            / load_acquire_with_uninitialized_src_reg_unprivileged,
+        load_acquire_with_non_pointer_src_reg
+            / load_acquire_with_non_pointer_src_reg_unprivileged,
+        load_acquire_misaligned / load_acquire_misaligned_unprivileged,
+        load_acquire_with_invalid_reg
+            / load_acquire_with_invalid_reg_unprivileged,
+        store_release_with_uninitialized_src_reg
+            / store_release_with_uninitialized_src_reg_unprivileged,
+        store_release_with_uninitialized_dst_reg
+            / store_release_with_uninitialized_dst_reg_unprivileged,
+        store_release_with_non_pointer_dst_reg
+            / store_release_with_non_pointer_dst_reg_unprivileged,
+        store_release_misaligned / store_release_misaligned_unprivileged,
+        store_release_with_invalid_reg
+            / store_release_with_invalid_reg_unprivileged,
     );
 
     breaks!(
         load_acquire_with_uninitialized_src_reg,
+        load_acquire_with_uninitialized_src_reg_unprivileged,
         load_acquire_with_non_pointer_src_reg,
+        load_acquire_with_non_pointer_src_reg_unprivileged,
         load_acquire_misaligned,
+        load_acquire_misaligned_unprivileged,
         load_acquire_with_invalid_reg,
+        load_acquire_with_invalid_reg_unprivileged,
         store_release_with_uninitialized_src_reg,
+        store_release_with_uninitialized_src_reg_unprivileged,
         store_release_with_uninitialized_dst_reg,
+        store_release_with_uninitialized_dst_reg_unprivileged,
         store_release_with_non_pointer_dst_reg,
+        store_release_with_non_pointer_dst_reg_unprivileged,
         store_release_misaligned,
+        store_release_misaligned_unprivileged,
         store_release_with_invalid_reg,
+        store_release_with_invalid_reg_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1161,15 +1511,49 @@ const _: () = {
 /// from R1 ctx is not allowed")`, `"... R6 ctx ..."`, `"... R2 pkt ..."`,
 /// `"... R2 flow_keys ..."`, `"... R2 sock ..."` and
 /// `"... R{{[0-9]+}} rdonly_untrusted_mem ..."`: the kernel ends each load.
+///
+/// The unprivileged loader reads as
+/// `load_acquire_from_ctx_pointer_unprivileged` and
+/// `load_acquire_ctx_same_dst_src_unprivileged`: the kernel ends both loads for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn load_acquire_from_ctx_pointer(context: *mut u8) -> u64 {
+    fn load_acquire_from_ctx_pointer(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_mut(context).cast::<u8>();
         // SAFETY: the load-acquire reads 1 byte at the context.
         u64::from(unsafe { AtomicU8::from_ptr(context) }.load(Acquire))
     }
 
     #[inline(never)]
-    fn load_acquire_ctx_same_dst_src(context: *mut u8) -> u64 {
+    fn load_acquire_from_ctx_pointer_unprivileged(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_mut(context).cast::<u8>();
+        // SAFETY: the load-acquire reads 1 byte at the context.
+        u64::from(unsafe { AtomicU8::from_ptr(context) }.load(Acquire))
+    }
+
+    #[inline(never)]
+    fn load_acquire_ctx_same_dst_src(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_mut(context).cast::<u8>();
+        let r6 = context;
+        // SAFETY: the load-acquire reads 4 bytes at the context.
+        let _r6 =
+            unsafe { AtomicU32::from_ptr(r6.cast::<u32>()) }.load(Acquire);
+        0
+    }
+
+    #[inline(never)]
+    fn load_acquire_ctx_same_dst_src_unprivileged(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_mut(context).cast::<u8>();
         let r6 = context;
         // SAFETY: the load-acquire reads 4 bytes at the context.
         let _r6 =
@@ -1218,7 +1602,9 @@ const _: () = {
 
     breaks!(
         load_acquire_from_ctx_pointer,
+        load_acquire_from_ctx_pointer_unprivileged,
         load_acquire_ctx_same_dst_src,
+        load_acquire_ctx_same_dst_src_unprivileged,
         load_acquire_from_pkt_pointer,
         load_acquire_from_flow_keys_pointer,
         load_acquire_from_sock_pointer,
@@ -1236,9 +1622,29 @@ const _: () = {
 /// `__failure __msg("BPF_ATOMIC stores into R2 pkt is not allowed")`,
 /// `__msg("BPF_ATOMIC stores into R2 flow_keys is not allowed")` and
 /// `__msg("R2 cannot write into sock")`: the kernel ends each load.
+///
+/// The unprivileged loader reads as
+/// `store_release_to_ctx_pointer_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn store_release_to_ctx_pointer(context: *mut u8) -> u64 {
+    fn store_release_to_ctx_pointer(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_mut(context).cast::<u8>();
+        let r0 = u64::from(0_u32);
+        // SAFETY: the store-release writes 1 byte at `cb[0]` of the context.
+        unsafe { AtomicU8::from_ptr(context.wrapping_add(48)) }
+            .store(low8(r0), Release);
+        r0
+    }
+
+    #[inline(never)]
+    fn store_release_to_ctx_pointer_unprivileged(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_mut(context).cast::<u8>();
         let r0 = u64::from(0_u32);
         // SAFETY: the store-release writes 1 byte at `cb[0]` of the context.
         unsafe { AtomicU8::from_ptr(context.wrapping_add(48)) }
@@ -1279,6 +1685,7 @@ const _: () = {
 
     breaks!(
         store_release_to_ctx_pointer,
+        store_release_to_ctx_pointer_unprivileged,
         store_release_to_pkt_pointer,
         store_release_to_flow_keys_pointer,
         store_release_to_sock_pointer,
@@ -1295,9 +1702,29 @@ const _: () = {
 /// __failure_unpriv __msg_unpriv("R6 leaks addr into map")`: the kernel
 /// loads the first program for both loaders and ends the load of the
 /// second for the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `store_release_leak_pointer_to_stack_unprivileged` and
+/// `store_release_leak_pointer_to_map_unprivileged`: the kernel loads
+/// `store_release_leak_pointer_to_stack` and ends
+/// `store_release_leak_pointer_to_map` for it.
 const _: () = {
     #[inline(never)]
-    fn store_release_leak_pointer_to_stack(context: *const u8) -> u64 {
+    fn store_release_leak_pointer_to_stack(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let slot = AtomicU64::new(0);
+        slot.store(address(context), Release);
+        0
+    }
+
+    #[inline(never)]
+    fn store_release_leak_pointer_to_stack_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let slot = AtomicU64::new(0);
         slot.store(address(context), Release);
         0
@@ -1305,9 +1732,10 @@ const _: () = {
 
     #[inline(never)]
     fn store_release_leak_pointer_to_map(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let _key: u64 = 0;
         if let Some(value) = value {
@@ -1318,8 +1746,30 @@ const _: () = {
         0
     }
 
-    holds!(store_release_leak_pointer_to_stack => [LinuxSafe, XDP]);
-    breaks!(store_release_leak_pointer_to_map => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn store_release_leak_pointer_to_map_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r6 = context;
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            // SAFETY: the store-release writes the 8 bytes of the value.
+            unsafe { AtomicU64::from_ptr(value.as_mut_ptr().cast::<u64>()) }
+                .store(address(r6), Release);
+        }
+        0
+    }
+
+    holds!(
+        store_release_leak_pointer_to_stack,
+        store_release_leak_pointer_to_stack_unprivileged,
+        store_release_leak_pointer_to_map,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(store_release_leak_pointer_to_map_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/atomics.c:23` and `:49`, `add` and `sub`: each `raw_tp/sys_enter`
@@ -1560,4 +2010,22 @@ const _: () = {
     }
 
     holds!(dummy_test => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/custom_tests/srcs/ubpf_test_atomic_validate.cc` with
+/// `custom_tests/data/ubpf_test_atomic_validate.input`,
+/// `atomic_validate`: `mov32 %r0, 0`, then the 64-bit atomic `0xdb` on
+/// `[%r1+0]` with the immediate `0x42`, an operation outside add, or, and,
+/// xor, exchange and compare-exchange, then `exit`. uBPF ends the load
+/// (`Failed to load program: Invalid immediate value 66 for opcode DB.`,
+/// `ubpf_is_valid_instruction`), and the kernel ends the same form (`BPF_ATOMIC
+/// uses invalid atomic opcode 42`): both checkers end the load.
+const _: () = {
+    #[inline(never)]
+    fn atomic_validate() -> u64 {
+        let _r0 = u64::from(0_u32);
+        ended()
+    }
+
+    breaks!(atomic_validate => [EBPF, LinuxSafe, XDP]);
 };

@@ -1,3 +1,6 @@
+{{- if or (ne .Values.image.tag "latest") (ne .Values.bytecode.image.tag "latest") (ne .Values.public.image.tag "latest") }}
+{{- fail "Product images require the latest tag" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,9 +24,6 @@ spec:
         {{- include "console.selector" . | nindent 8 }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
-        {{- if .Values.streamProxy.enabled }}
-        checksum/streams: {{ include (print $.Template.BasePath "/streams-configmap.yaml") . | sha256sum }}
-        {{- end }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
@@ -33,36 +33,6 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
-        {{- if .Values.streamProxy.enabled }}
-        - name: streams
-          image: {{ .Values.streamProxy.image | quote }}
-          command: [nginx]
-          args: [-c, /etc/nginx/streams.conf, -g, "daemon off;"]
-          ports:
-            - name: streams
-              containerPort: {{ .Values.streamProxy.port }}
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 101
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          readinessProbe:
-            httpGet:
-              path: /healthz
-              port: streams
-            timeoutSeconds: 5
-          resources:
-            {{- toYaml .Values.streamProxy.resources | nindent 12 }}
-          volumeMounts:
-            - name: streams-config
-              mountPath: /etc/nginx/streams.conf
-              subPath: streams.conf
-              readOnly: true
-            - name: streams-temporary
-              mountPath: /tmp
-        {{- end }}
         - name: gateway
           image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -73,6 +43,8 @@ spec:
             - {{ .Values.runtime.edmaKind | quote }}
             - --polytime-mode
             - {{ .Values.runtime.polytimeMode | quote }}
+            - --polytime-aot-directory
+            - /tmp/polytime
             {{- if .Values.runtime.linker }}
             - --polytime-linker
             - {{ .Values.runtime.linker | quote }}
@@ -143,13 +115,6 @@ spec:
             - name: temporary
               mountPath: /tmp
       volumes:
-        {{- if .Values.streamProxy.enabled }}
-        - name: streams-config
-          configMap:
-            name: {{ include "console.fullname" . }}-streams
-        - name: streams-temporary
-          emptyDir: {}
-        {{- end }}
         - name: bytecode
           image:
             reference: {{ printf "%s:%s" (required "bytecode.image.repository is required" .Values.bytecode.image.repository) (required "bytecode.image.tag is required" .Values.bytecode.image.tag) | quote }}

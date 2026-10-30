@@ -1,0 +1,233 @@
+use alloc::{format, string::String, vec, vec::Vec};
+use core::net::SocketAddr;
+use serde::{Deserialize, Serialize};
+use wasm_direct_core::{
+    builtins,
+    error::ErrorKind,
+    fd::RawFd,
+    pipe::{TypedPipe2, TypedTx},
+    result::Result,
+};
+
+use crate::consts;
+
+// 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
+/// Applications supply domain operations and snapshots. The library owns
+/// membership, replication, commit ordering and transport.
+#[allow(async_fn_in_trait)]
+pub trait Application {
+    async fn read(&mut self, operation: Operation) -> Result<Vec<u8>>;
+    async fn apply(&mut self, operation: Operation) -> Result<Vec<u8>>;
+    async fn snapshot(&mut self) -> Result<Vec<u8>>;
+    async fn restore(&mut self, snapshot: Vec<u8>) -> Result<()>;
+}
+
+// 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
+/// The shard library supplies replica placement to the replication owner.
+/// Applications only supply `Application`; discovery and placement remain
+/// inside the two libraries.
+#[allow(async_fn_in_trait)]
+#[cfg(feature = "placement")]
+pub trait Placement {
+    async fn locate(&mut self, operation: &Operation) -> Result<Partition>;
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg(feature = "placement")]
+pub struct Replica {
+    pub id: crate::NodeId,
+    pub endpoint: SocketAddr,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg(feature = "placement")]
+pub struct Partition {
+    pub id: u64,
+    pub replicas: Vec<Replica>,
+}
+
+// 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
+#[derive(Clone)]
+#[cfg_attr(feature = "clap", derive(clap::Args))]
+#[cfg_attr(feature = "clap", group(id = "raft"))]
+pub struct Config {
+    #[cfg_attr(
+        feature = "clap",
+        arg(id = "raft-discovery", long = "raft-discovery", env = "WASM_DIRECT_RAFT_DISCOVERY")
+    )]
+    pub discovery: String,
+    #[cfg_attr(
+        feature = "clap",
+        arg(id = "raft-member", long = "raft-member", env = "WASM_DIRECT_RAFT_MEMBER")
+    )]
+    pub member: String,
+    #[cfg_attr(feature = "clap", arg(id = "raft-peer-port", long = "raft-peer-port", env = "WASM_DIRECT_RAFT_PEER_PORT", default_value_t = consts::PEER_PORT))]
+    pub peer_port: u16,
+    #[cfg_attr(feature = "clap", arg(id = "raft-queue-capacity", long = "raft-queue-capacity", env = "WASM_DIRECT_RAFT_QUEUE_CAPACITY", default_value_t = consts::QUEUE_CAPACITY))]
+    pub queue_capacity: i32,
+    #[cfg_attr(feature = "clap", arg(id = "raft-frame-bytes", long = "raft-frame-bytes", env = "WASM_DIRECT_RAFT_FRAME_BYTES", default_value_t = consts::FRAME_BYTES))]
+    pub frame_bytes: usize,
+    #[cfg_attr(feature = "clap", arg(id = "raft-storage", long = "raft-storage", env = "WASM_DIRECT_RAFT_STORAGE", default_value = consts::JOURNAL_ROOT))]
+    pub storage: String,
+    #[cfg_attr(feature = "clap", arg(id = "raft-tick-milliseconds", long = "raft-tick-milliseconds", env = "WASM_DIRECT_RAFT_TICK_MILLISECONDS", default_value_t = consts::TICK_MILLISECONDS))]
+    pub tick_milliseconds: u64,
+    #[cfg_attr(feature = "clap", arg(id = "raft-heartbeat-ticks", long = "raft-heartbeat-ticks", env = "WASM_DIRECT_RAFT_HEARTBEAT_TICKS", default_value_t = consts::HEARTBEAT_TICKS))]
+    pub heartbeat_ticks: u64,
+    #[cfg_attr(feature = "clap", arg(id = "raft-election-ticks", long = "raft-election-ticks", env = "WASM_DIRECT_RAFT_ELECTION_TICKS", default_value_t = consts::ELECTION_TICKS))]
+    pub election_ticks: u64,
+    #[cfg_attr(feature = "clap", arg(id = "raft-election-jitter-ticks", long = "raft-election-jitter-ticks", env = "WASM_DIRECT_RAFT_ELECTION_JITTER_TICKS", default_value_t = consts::ELECTION_JITTER_TICKS))]
+    pub election_jitter_ticks: u64,
+    #[cfg_attr(feature = "clap", arg(id = "raft-request-ticks", long = "raft-request-ticks", env = "WASM_DIRECT_RAFT_REQUEST_TICKS", default_value_t = consts::REQUEST_TICKS))]
+    pub request_ticks: u64,
+    #[cfg_attr(feature = "clap", arg(id = "raft-placement-ticks", long = "raft-placement-ticks", env = "WASM_DIRECT_RAFT_PLACEMENT_TICKS", default_value_t = consts::PLACEMENT_TICKS))]
+    pub placement_ticks: u64,
+    #[cfg_attr(feature = "clap", arg(id = "raft-snapshot-bytes", long = "raft-snapshot-bytes", env = "WASM_DIRECT_RAFT_SNAPSHOT_BYTES", default_value_t = consts::SNAPSHOT_BYTES))]
+    pub snapshot_bytes: usize,
+}
+
+/// Namespace and key are opaque application input. The relay supplies its
+/// token as the namespace; anonymous links use an empty namespace.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Operation {
+    pub namespace: Vec<u8>,
+    pub key: Vec<u8>,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Request {
+    Read(Operation),
+    Commit(Operation),
+}
+
+impl Request {
+    pub fn operation(&self) -> &Operation {
+        match self {
+            Self::Read(operation) | Self::Commit(operation) => operation,
+        }
+    }
+
+    /// Library owners receive framed application requests on their eDMA
+    /// listeners. Peer replication messages stay in the library transport.
+    pub async fn receive(fd: RawFd, maximum: usize) -> Result<Self> {
+        Ok(serde_json::from_slice(&receive(fd, maximum).await?)?)
+    }
+
+    /// Owners release a commit reply after the committed operation is applied.
+    pub async fn reply(
+        fd: RawFd,
+        payload: &[u8],
+        maximum: usize,
+    ) -> Result<()> {
+        send(fd, payload, maximum).await
+    }
+}
+
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
+// 없다."
+/// Product code submits opaque reads and mutations through this client.
+/// It never drives elections, peer discovery, replication or commit progress.
+#[derive(Clone, Copy)]
+pub struct Client {
+    queue: TypedTx<Submission, RawFd>,
+}
+
+impl Client {
+    pub async fn read(&self, operation: Operation) -> Result<Vec<u8>> {
+        self.request(Request::Read(operation)).await
+    }
+
+    pub async fn commit(&self, operation: Operation) -> Result<Vec<u8>> {
+        self.request(Request::Commit(operation)).await
+    }
+
+    pub async fn request(&self, request: Request) -> Result<Vec<u8>> {
+        let reply = builtins::pipe::pipe2(consts::REPLY_CAPACITY).await?;
+        let submitted = self
+            .queue
+            .send(Submission {
+                request,
+                reply: reply.tx.detach(),
+            })
+            .await;
+        let answer = match submitted {
+            Ok(()) => reply.rx.next().await,
+            Err(error) => Err(error),
+        };
+        let _ = reply.rx.close().await;
+        let _ = reply.tx.close().await;
+        answer?
+    }
+}
+
+pub(crate) struct Submission {
+    pub(crate) request: Request,
+    pub(crate) reply: TypedTx<Result<Vec<u8>>, RawFd>,
+}
+
+// 교시: "shard raft 는 라이브러리라고"
+// The guest retains the library owner and its application. Its consensus
+// implementation consumes this queue and completes committed operations.
+#[cfg(feature = "service")]
+pub struct Service<A, P> {
+    pub(crate) config: Config,
+    pub(crate) application: A,
+    pub(crate) placement: P,
+    pub(crate) queue: TypedPipe2<Submission>,
+}
+
+#[cfg(feature = "service")]
+impl<A: Application, P: Placement> Service<A, P> {
+    pub async fn open(
+        config: Config,
+        application: A,
+        placement: P,
+    ) -> Result<(Client, Self)> {
+        let queue = builtins::pipe::pipe2(config.queue_capacity).await?;
+        let client = Client {
+            queue: queue.tx.detach(),
+        };
+        Ok((
+            client,
+            Self {
+                config,
+                application,
+                placement,
+                queue,
+            },
+        ))
+    }
+
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    /// The product's resident guest work owns and polls this future together
+    /// with its request receivers until every borrowed eDMA operation ends.
+    pub async fn run(self) -> Result<()> {
+        crate::owner::run(self).await
+    }
+}
+
+pub(crate) async fn send(
+    fd: RawFd,
+    bytes: &[u8],
+    maximum: usize,
+) -> Result<()> {
+    if bytes.len() > maximum {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let length =
+        u32::try_from(bytes.len()).map_err(|_| ErrorKind::InvalidInput)?;
+    builtins::socket::send_exact(length.to_be_bytes().as_slice(), fd).await?;
+    builtins::socket::send_exact(bytes, fd).await
+}
+
+pub(crate) async fn receive(fd: RawFd, maximum: usize) -> Result<Vec<u8>> {
+    let mut length = [0; consts::PREFIX_BYTES];
+    builtins::socket::recv_buf_exact(fd, &mut length).await?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length > maximum {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = vec![0; length];
+    builtins::socket::recv_buf_exact(fd, &mut bytes).await?;
+    Ok(bytes)
+}

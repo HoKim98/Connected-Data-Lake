@@ -1,20 +1,100 @@
 extern crate alloc;
 extern crate std;
 
-use alloc::vec::Vec;
-use core::{ffi::c_void, ops};
+use alloc::{string::String, vec::Vec};
+use core::{
+    ffi::c_void,
+    ops,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use crate::core_host::{CorePortableHost, map_result};
 use polytime::RuntimeWorkModule as RawWorkModule;
 use polytime_machine_host::UnsupportedPortableHost;
 use wasm_direct_core::{
     dylib::{
+        Symbol,
         abi::{GuestFutureLayout, GuestPoll},
-        handle::GuestWorkHandle,
+        handle::{GuestWorkHandle, GuestWorkHandleExt, TypedGuestWork},
     },
+    edma::result::Return,
     error::bail,
     result::Result,
+    runtime::WorkHandle,
 };
+
+/// Starts one exported unit work inside the calling runtime's work tree.
+/// The guest owns its state and I/O. This driver holds the guest mapping
+/// until the scheduler has retired every child operation borrowing it.
+pub(crate) fn startup(
+    module: &crate::PolytimeModule,
+    symbol: &Symbol<String>,
+) -> Result<()> {
+    let work = module.get(symbol)?.instantiate()?.typed()?;
+    wasm_direct_core::runtime::spawn_local_work(Startup {
+        work,
+        symbol: symbol.clone(),
+        started: false,
+    });
+    Ok(())
+}
+
+struct Startup {
+    work: TypedGuestWork<(), (), crate::PolytimeWork>,
+    symbol: Symbol<String>,
+    started: bool,
+}
+
+impl Future for Startup {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        let state = if this.started {
+            this.work.poll()
+        } else {
+            this.started = true;
+            // SAFETY: `typed` established the unit parameter layout and
+            // this work owns the parameter block for its whole lifetime.
+            unsafe { this.work.params().cast::<()>().write(()) };
+            this.work.start()
+        };
+        match state {
+            GuestPoll::Pending => Poll::Pending,
+            GuestPoll::Ready => {
+                // SAFETY: the guest finished and `typed` established this
+                // result slot. The work remains owned through retirement.
+                let answer = unsafe {
+                    (*this.work.ret().cast::<Return<()>>()).take()
+                };
+                match answer {
+                    Ok(()) => wasm_direct_core::tracing::info!(
+                        "Guest startup work completed: {}::{}",
+                        this.symbol.namespace,
+                        this.symbol.name,
+                    ),
+                    Err(error) => wasm_direct_core::tracing::error!(
+                        "Guest startup work failed: {}::{}: {error}",
+                        this.symbol.namespace,
+                        this.symbol.name,
+                    ),
+                }
+                Poll::Ready(())
+            }
+            GuestPoll::Trap => {
+                wasm_direct_core::tracing::error!(
+                    "Guest startup work trapped: {}::{}",
+                    this.symbol.namespace,
+                    this.symbol.name,
+                );
+                Poll::Ready(())
+            }
+        }
+    }
+}
+
+impl WorkHandle for Startup {}
 
 /// The fail-closed numeric host provider bound to one fixed-memory work.
 ///

@@ -1,0 +1,57 @@
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+pub const SCORE_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+pub const SCORE_MULTIPLIER: u64 = 0x0000_0100_0000_01b3;
+pub const MIX_FIRST: u64 = 0xbf58_476d_1ce4_e5b9;
+pub const MIX_SECOND: u64 = 0x94d0_49bb_1331_11eb;
+pub const MIX_SHIFT_FIRST: u32 = 30;
+pub const MIX_SHIFT_SECOND: u32 = 27;
+pub const MIX_SHIFT_LAST: u32 = 31;
+// 교시: "shard raft 는 라이브러리라고"
+// Discovery returns the replication owner's listener in each product guest.
+pub const PEER_PORT: u16 = 17948;
+pub const REPLICAS: usize = 3;
+
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+pub const MEMBER_REFRESH_SECONDS: i64 = 5;
+pub const PARTITION_DOMAIN: u64 = 0;
+pub const MEMBER_DOMAIN: u64 = 1;
+pub const MEMBER_NAMESPACE: &[u8] = b"wasm-direct-member";
+pub const FIRST_ID: u64 = 1;
+pub const RESOLVER_PATH: &str = "/etc/resolv.conf";
+pub const HOSTNAME_PATH: &str = "/etc/hostname";
+pub const HOSTS_PATH: &str = "/etc/hosts";
+pub const RESOLVER_NAMESERVER: &str = "nameserver";
+pub const RESOLVER_SEARCH: &str = "search";
+pub const RESOLVER_DOMAIN: &str = "domain";
+pub const RESOLVER_OPTIONS: &str = "options";
+pub const RESOLVER_NDOTS: &str = "ndots:";
+pub const DEFAULT_NDOTS: usize = 1;
+pub const DNS_PORT: u16 = 53;
+pub const DNS_PREFIX_BYTES: usize = 2;
+pub const DNS_HEADER_BYTES: usize = 12;
+pub const DNS_NAME_BYTES: usize = 255;
+pub const DNS_LABEL_BYTES: usize = 63;
+pub const DNS_QUESTION_BYTES: usize = 4;
+pub const DNS_RECORD_BYTES: usize = 10;
+pub const DNS_TYPE_A: u16 = 1;
+pub const DNS_TYPE_CNAME: u16 = 5;
+pub const DNS_TYPE_AAAA: u16 = 28;
+pub const DNS_CLASS_IN: u16 = 1;
+pub const DNS_REQUEST_FLAGS: u16 = 0x0100;
+pub const DNS_RESPONSE_FLAG: u16 = 0x8000;
+pub const DNS_OPCODE_MASK: u16 = 0x7800;
+pub const DNS_TRUNCATED_FLAG: u16 = 0x0200;
+pub const DNS_RESULT_MASK: u16 = 0x000f;
+pub const DNS_NAME_ERROR: u16 = 3;
+pub const DNS_POINTER_MASK: u8 = 0xc0;
+pub const DNS_POINTER_HIGH_MASK: u8 = 0x3f;
+pub const DNS_POINTER_SHIFT: u32 = 8;
+pub const DNS_ID_OFFSET: usize = 0;
+pub const DNS_FLAGS_OFFSET: usize = 2;
+pub const DNS_QUESTIONS_OFFSET: usize = 4;
+pub const DNS_ANSWERS_OFFSET: usize = 6;
+pub const DNS_RECORD_CLASS_OFFSET: usize = 2;
+pub const DNS_RECORD_TTL_OFFSET: usize = 4;
+pub const DNS_RECORD_LENGTH_OFFSET: usize = 8;
+pub const DNS_IPV4_BYTES: usize = 4;
+pub const DNS_IPV6_BYTES: usize = 16;

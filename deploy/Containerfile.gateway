@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+# The framework loads separately mounted PolyASM products.
+FROM ubuntu:26.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates gcc libc6-dev libstdc++6 zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/wasm-direct/bin /opt/wasm-direct/modules \
+    && ln -s /usr/bin/gcc /opt/wasm-direct/bin/polytime-link
+COPY bin/wasm-direct /opt/wasm-direct/bin/wasm-direct
+USER 65532:65532
+EXPOSE 9000
+ENTRYPOINT ["/opt/wasm-direct/bin/wasm-direct"]

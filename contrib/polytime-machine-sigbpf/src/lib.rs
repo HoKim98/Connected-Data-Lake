@@ -9,14 +9,11 @@ use alloc::{string::String, vec::Vec};
 use wasm_direct_core::clap;
 
 mod queue;
-mod consts;
-pub mod linux;
 mod specialize;
 mod types;
 mod generate;
 mod machine;
 use types::{CIRCUIT_INPUT_WIRES, Gate, Options};
-pub use types::{MEMORY_IOCTL, MEMORY_ROW_BYTES, MemoryRequest, memory_span};
 
 /// The scalar callback target and its circuit representations.
 #[derive(clap::Parser)]

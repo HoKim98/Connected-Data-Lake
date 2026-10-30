@@ -82,7 +82,7 @@ impl Link {
     }
 
     pub async fn open(&self, head: Vec<u8>) -> Result<Channel> {
-        let reply = wasm_direct_guest_extension::pipe2(consts::REPLIES).await?;
+        let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self.send(Command::Open(head, reply.tx)).await {
             Ok(()) => reply.rx.next().await.and_then(|answer| answer),
             Err(error) => Err(error),
@@ -95,7 +95,7 @@ impl Link {
 impl Channel {
     pub async fn send(&self, bytes: Vec<u8>) -> Result<()> {
         for bytes in bytes.chunks(consts::CHUNK_BYTES) {
-            let reply = wasm_direct_guest_extension::pipe2(consts::REPLIES).await?;
+            let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
             let result = match self
                 .link
                 .send(Command::Data(self.id, bytes.to_vec(), reply.tx))
@@ -279,7 +279,7 @@ pub struct Session {
 impl Session {
     pub async fn open() -> Result<Self> {
         Ok(Self {
-            commands: wasm_direct_guest_extension::pipe2(consts::COMMANDS).await?,
+            commands: builtins::pipe::pipe2(consts::COMMANDS).await?,
             live: Arc::new(AtomicBool::new(true)),
         })
     }
@@ -376,7 +376,7 @@ impl Session {
                                 continue;
                             }
                             next = next.checked_add(1).ok_or(ErrorKind::InvalidData)?;
-                            let stream = wasm_direct_guest_extension::pipe2(consts::CHUNKS).await?;
+                            let stream = builtins::pipe::pipe2(consts::CHUNKS).await?;
                             streams.insert(next, Stream::new(stream.tx));
                             let answer = packet(fd, consts::OPEN, next, &head).await;
                             let failed = answer.is_err();

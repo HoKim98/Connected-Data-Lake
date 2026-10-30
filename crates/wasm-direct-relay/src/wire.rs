@@ -4,7 +4,7 @@ use alloc::{string::String, vec, vec::Vec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_core::{builtins, error::ErrorKind, fd::RawFd, result::Result};
 
-use crate::consts;
+use crate::{consts, registry::Generation};
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
@@ -22,6 +22,30 @@ pub enum Request {
         fd: RawFd,
         head: Vec<u8>,
         websocket: bool,
+    },
+}
+
+// 교시: "릴레이 서버는 컨트롤러와는 일절 관련없는 일반화된 구현이다."
+// Cross-Pod session requests contain opaque names and bytes; gateway file
+// descriptors appear only on the same-Pod request connection above.
+#[derive(Serialize, Deserialize)]
+pub enum SessionRequest {
+    Open {
+        token: String,
+        key: String,
+        generation: Generation,
+        head: Vec<u8>,
+        websocket: bool,
+    },
+    Alive {
+        token: String,
+        key: String,
+        generation: Generation,
+    },
+    Stop {
+        token: String,
+        key: String,
+        generation: Generation,
     },
 }
 

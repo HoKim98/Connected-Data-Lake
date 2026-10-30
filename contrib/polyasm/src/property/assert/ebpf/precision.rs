@@ -234,7 +234,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_cond_op_r10(context: *const u8) -> u64 {
+    fn bpf_cond_op_r10(
+        context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r3: u64 = 0;
         __bpf_cond_op_r10(context, r3);
         0
@@ -586,8 +589,8 @@ const _: () = {
 /// of 0 leaves unpruned.
 const _: () = {
     #[inline(never)]
-    fn null_mem_arg_zero_size(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn null_mem_arg_zero_size(random: u64) -> u64 {
+        let r0 = random;
         let mut r1: u64 = 42;
         if r0 <= 42 {
             r1 = 0;
@@ -599,6 +602,7 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_mem_arg(p: *const i32) -> i32 {
+        global();
         if !p.is_null() {
             // SAFETY: the kernel takes a non-null `p` as the 4 readable
             // bytes of an `int`.
@@ -608,8 +612,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn null_mem_arg_global_subprog(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn null_mem_arg_global_subprog(random: u64) -> u64 {
+        let r0 = random;
         let mut r1: u64 = 42;
         if r0 <= 42 {
             r1 = 0;
@@ -619,10 +623,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn null_kfunc_arg_dynptr_slice(skb: *const u8, random: u32) -> u64 {
+    fn null_kfunc_arg_dynptr_slice(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random: u64,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut dynptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, dynptr.as_mut_ptr().cast());
-        let r0 = u64::from(random);
+        let r0 = random;
         let mut r3: u64 = 42;
         if r0 <= 42 {
             r3 = 0;
@@ -672,6 +680,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_identity_subprog(x: u64) -> u64 {
+        global();
         x
     }
 
@@ -758,7 +767,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     extern "C" fn loop_callback_bad(_index: u64, _ctx: *mut u8) -> i64 {
-        let mut r0 = u64::from(bpf_get_prandom_u32());
+        let mut r0 = bpf_get_prandom_u32();
         'l1: {
             if r0.cast_signed() > 1000 {
                 break 'l1;
@@ -773,7 +782,7 @@ const _: () = {
         let r1: u64 = 1;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), loop_callback_bad, r3, r4);
+        bpf_loop(u64::from(low32(r1)), loop_callback_bad, r3, r4);
         0
     }
 
@@ -789,8 +798,7 @@ const _: () = {
         let r1 = r6;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        let mut r0 =
-            bpf_loop(low32(r1), callback_subprog, r3, r4).cast_unsigned();
+        let mut r0 = bpf_loop(u64::from(low32(r1)), callback_subprog, r3, r4);
         let mut r6 = r0;
         if r6 > 3 {
             return r0;
@@ -826,6 +834,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_identity_subprog(x: u64) -> u64 {
+        global();
         x
     }
 
@@ -863,7 +872,7 @@ const _: () = {
         let r1: u64 = 1;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), callback_subprog, r3, r4);
+        bpf_loop(u64::from(low32(r1)), callback_subprog, r3, r4);
         r6 = r6.wrapping_mul(4);
         let mut r1 = vals.as_ptr();
         r1 = r1.wrapping_add(offset(r6));
@@ -909,7 +918,7 @@ const _: () = {
         let r1 = r6;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), callback_subprog, r3, r4);
+        bpf_loop(u64::from(low32(r1)), callback_subprog, r3, r4);
         let mut r6 = load64(r10, -8);
         r6 = r6.wrapping_mul(4);
         let mut r1 = vals.as_ptr();
@@ -1041,16 +1050,18 @@ const _: () = {
 /// min value is not allowed")`: the kernel walks the tail call as a return
 /// of an unknown number from the static function and ends the load.
 const _: () = {
+    static MAP_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn identity_tail_call(
         r1: *const u8,
         r2: u64,
-        map_array: *const u8,
+        map_array: *const BpfMap,
         landed: Option<u64>,
     ) -> u64 {
         let r6 = r2;
         let r3: u64 = 0;
-        bpf_tail_call(r1, map_array, low32(r3));
+        bpf_tail_call(r1, map_array, u64::from(low32(r3)));
         if let Some(r0) = landed {
             return r0;
         }
@@ -1061,9 +1072,9 @@ const _: () = {
     fn subprog_result_tail_call(
         context: *const u8,
         vals: &[u8; 16],
-        map_array: *const u8,
         landed: Option<u64>,
     ) -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let r2: u64 = 3;
         let mut r0 = identity_tail_call(context, r2, map_array, landed);
         r0 = r0.wrapping_mul(4);
@@ -1141,12 +1152,20 @@ const _: () = {
         store64(r10, -8, r2);
         let mut r2 = r10;
         r2 = r2.wrapping_offset(-8);
-        bpf_kfunc_call_stack_arg_mem(1, 2, 3, 4, 5, r2, low32(r1).cast_signed())
+        bpf_kfunc_call_stack_arg_mem(
+            1,
+            2,
+            3,
+            4,
+            5,
+            r2,
+            i64::from(low32(r1).cast_signed()).cast_unsigned(),
+        )
     }
 
     #[inline(never)]
-    fn stack_arg_precision_bpf2bpf(random: u32) -> u64 {
-        let r6 = u64::from(random);
+    fn stack_arg_precision_bpf2bpf(random: u64) -> u64 {
+        let r6 = random;
         let arg6 = if r6 >= 2 { 4 } else { 6 };
         subprog_call_mem_kfunc(1, 2, 3, 4, 5, arg6)
     }
@@ -1195,7 +1214,7 @@ const _: () = {
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
         let r3 = ptr::null();
-        bpf_probe_read_kernel(r1, low32(r2), r3).cast_unsigned()
+        bpf_probe_read_kernel(r1, u64::from(low32(r2)), r3)
     }
 
     #[inline(never)]
@@ -1224,7 +1243,7 @@ const _: () = {
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
         let r3 = ptr::null();
-        bpf_probe_read_kernel(r1, low32(r2), r3).cast_unsigned()
+        bpf_probe_read_kernel(r1, u64::from(low32(r2)), r3)
     }
 
     holds!(precise_test_1, precise_test_2 => [LinuxSafe, XDP]);
@@ -1247,13 +1266,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precise_cross_frame_pruning(first: u32, second: u32) -> u64 {
-        let r0 = u64::from(first);
+    fn precise_cross_frame_pruning(first: u64, second: u64) -> u64 {
+        let r0 = first;
         let mut r8: u64 = 0;
         if r0 == 0 {
             r8 = 1;
         }
-        let r0 = u64::from(second);
+        let r0 = second;
         let mut _r9: u64 = 0;
         if r0 == 0 {
             _r9 = 1;
@@ -1301,10 +1320,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precise_stx_insn_causing_spi_allocated_stack(random: u32) -> u64 {
+    fn precise_stx_insn_causing_spi_allocated_stack(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 &= 0xff;
         let r3 = r10;
         'l4: {
@@ -1352,7 +1371,7 @@ const _: () = {
         if r4 != 0 {
             r2 = 0x1000;
         }
-        let r0 = bpf_ringbuf_reserve(r1, r2, r3);
+        let r0 = bpf_ringbuf_reserve(r1.cast(), r2, r3);
         if r0.is_null() {
             return 0;
         }
@@ -1380,12 +1399,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn precise_program_doesn_t_prematurely_prune_branches(
-        random: u32,
+        random: u64,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
-        let mut r6 = u64::from(random);
+        let mut r6 = random;
         let _r7: u64 = 0;
         let _r8: u64 = 0;
         let mut r9 = i64::from(0x80000000_u32.cast_signed()).cast_unsigned();

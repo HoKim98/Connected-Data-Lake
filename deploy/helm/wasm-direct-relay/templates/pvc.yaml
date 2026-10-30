@@ -1,0 +1,17 @@
+{{/* 교시: "필요 시 단일 공유 PVC 를 사용할 수 있다." */}}
+{{- if and .Values.enabled .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "wasm-direct-relay.fullname" . }}
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteMany]
+  {{- with .Values.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size | quote }}
+{{- end }}

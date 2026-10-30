@@ -1,7 +1,11 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub const CONFIG: &str = "/etc/wasm-direct-relay/args";
+pub const SHARD_MEMBER: &str = "--shard-member";
+pub const RAFT_MEMBER: &str = "--raft-member";
 pub const PROGRAM: &str = "wasm-direct-relay";
 pub const OWNER: &str = "127.0.0.1:17944";
+pub const SESSION_PORT: u16 = 17945;
+pub const GENERATION_BYTES: usize = 16;
 pub const TOKEN_BYTES: usize = 4096;
 pub const KEY_BYTES: usize = 1024;
 pub const COMMANDS: i32 = 256;

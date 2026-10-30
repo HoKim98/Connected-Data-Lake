@@ -632,7 +632,6 @@ fn display_base<const A: usize>(text: &mut Text, base: u64, args: [Arg; A]) {
 /// and `$displayb`, and two formats in one task. `read_verilog` prints the
 /// text as it reads the design, `$time` reading 0, and `diff` finds it equal
 /// to the text Icarus Verilog prints: the design holds.
-#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn initial_display(text: &mut Text) {
@@ -878,7 +877,6 @@ const _: () = {
 /// `write_cxxrtl -print-output std::cerr` and the log of Icarus Verilog over
 /// the Verilog `prep` writes each equal the log of Icarus Verilog over the
 /// source: each design holds.
-#[cfg(any())]
 const _: () = {
     #[inline(always)]
     fn always_full(time: u64, text: &mut Text) {

@@ -66,7 +66,7 @@ fn sk_lookup_tcp(context: *const u8, r10: *mut u8) -> *const u8 {
     let r3: u32 = 36;
     let r4: u64 = 0;
     let r5: u64 = 0;
-    bpf_sk_lookup_tcp(context, r2, r3, r4, r5)
+    (bpf_sk_lookup_tcp(context, r2, u64::from(r3), r4, r5)).cast()
 }
 
 /// `progs/verifier_unpriv.c:82`, `pseudo_btf_id_log_masks_address` ("unpriv:
@@ -76,6 +76,10 @@ fn sk_lookup_tcp(context: *const u8, r10: *mut u8) -> *const u8 {
 /// __not_msg_unpriv("0: (18) r1 = 0x{{[1-9a-f][0-9a-f]*}}")
 /// __retval_unpriv(0) __log_level(2)`: the kernel loads the program for the
 /// unprivileged loader, the one the program states.
+///
+/// The unprivileged loader reads as
+/// `pseudo_btf_id_log_masks_address_unprivileged`: the kernel loads the program
+/// for it.
 const _: () = {
     #[inline(never)]
     fn pseudo_btf_id_log_masks_address(bpf_prog_active: &i32) -> u64 {
@@ -83,7 +87,20 @@ const _: () = {
         0
     }
 
-    holds!(pseudo_btf_id_log_masks_address => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn pseudo_btf_id_log_masks_address_unprivileged(
+        bpf_prog_active: &i32,
+    ) -> u64 {
+        unprivileged();
+        let _r1 = ptr::from_ref(bpf_prog_active);
+        0
+    }
+
+    holds!(
+        pseudo_btf_id_log_masks_address,
+        pseudo_btf_id_log_masks_address_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:104`, `unpriv_pseudo_func_policy` ("unpriv:
@@ -95,6 +112,9 @@ const _: () = {
 /// function call") __msg_unpriv("policy check failed for BPF function
 /// reference") __msg_unpriv("avoid BPF function references in
 /// unprivileged")`: the kernel ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `unpriv_pseudo_func_policy_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     extern "C" fn pseudo_func_callback(_index: u64, _ctx: *mut u8) -> i64 {
@@ -107,13 +127,24 @@ const _: () = {
         0
     }
 
-    breaks!(unpriv_pseudo_func_policy => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_pseudo_func_policy_unprivileged() -> u64 {
+        unprivileged();
+        bpf_loop(1, pseudo_func_callback, ptr::null_mut(), 0);
+        0
+    }
+
+    holds!(unpriv_pseudo_func_policy => [LinuxSafe, XDP]);
+    breaks!(unpriv_pseudo_func_policy_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:117`, `unpriv_return_pointer` ("unpriv: return
 /// pointer"): `r0 = r10; exit` returns the frame pointer. `__success
 /// __failure_unpriv __msg_unpriv("R0 leaks addr") __retval(POINTER_VALUE)`:
 /// the kernel ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `unpriv_return_pointer_unprivileged`: the
+/// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn unpriv_return_pointer() -> u64 {
@@ -123,51 +154,121 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(unpriv_return_pointer => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_return_pointer_unprivileged() -> u64 {
+        unprivileged();
+        let frame = [0_u8; 0];
+        let r10 = frame.as_ptr();
+        let r0 = r10;
+        address(r0)
+    }
+
+    holds!(unpriv_return_pointer => [LinuxSafe, XDP]);
+    breaks!(unpriv_return_pointer_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:129`, `unpriv_add_const_to_pointer` ("unpriv:
 /// add const to pointer"): `r1 += 8` moves the context pointer, and the
 /// program returns 0. `__success __success_unpriv __retval(0)`: the kernel
 /// loads the program for both loaders.
+///
+/// The unprivileged loader reads as `unpriv_add_const_to_pointer_unprivileged`:
+/// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_add_const_to_pointer(context: *const u8) -> u64 {
+    fn unpriv_add_const_to_pointer(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let _r1 = context.wrapping_add(8);
         0
     }
 
-    holds!(unpriv_add_const_to_pointer => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_add_const_to_pointer_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let _r1 = context.wrapping_add(8);
+        0
+    }
+
+    holds!(
+        unpriv_add_const_to_pointer,
+        unpriv_add_const_to_pointer_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:141`, `unpriv_add_pointer_to_pointer` ("unpriv:
 /// add pointer to pointer"): `r1 += r10` adds the frame pointer to the
 /// context pointer. `__failure __msg("R1 pointer += pointer")
 /// __failure_unpriv`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as
+/// `unpriv_add_pointer_to_pointer_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_add_pointer_to_pointer(context: *const u8) -> u64 {
+    fn unpriv_add_pointer_to_pointer(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
         let _r1 = context.wrapping_add(offset(address(r10)));
         0
     }
 
-    breaks!(unpriv_add_pointer_to_pointer => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_add_pointer_to_pointer_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let frame = [0_u8; 0];
+        let r10 = frame.as_ptr();
+        let _r1 = context.wrapping_add(offset(address(r10)));
+        0
+    }
+
+    breaks!(
+        unpriv_add_pointer_to_pointer,
+        unpriv_add_pointer_to_pointer_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:154`, `unpriv_neg_pointer` ("unpriv: neg
 /// pointer"): `r1 = -r1` negates the context pointer. `__success
 /// __failure_unpriv __msg_unpriv("R1 pointer arithmetic") __retval(0)`: the
 /// kernel ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `unpriv_neg_pointer_unprivileged`: the
+/// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_neg_pointer(context: *const u8) -> u64 {
+    fn unpriv_neg_pointer(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let _r1 = address(context).wrapping_neg();
         0
     }
 
-    breaks!(unpriv_neg_pointer => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_neg_pointer_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let _r1 = address(context).wrapping_neg();
+        0
+    }
+
+    holds!(unpriv_neg_pointer => [LinuxSafe, XDP]);
+    breaks!(unpriv_neg_pointer_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:167` and `:180`, `unpriv_cmp_pointer_with_const`
@@ -178,9 +279,17 @@ const _: () = {
 /// comparison") __retval(0)` and `__success __failure_unpriv
 /// __msg_unpriv("R10 pointer comparison") __retval(0)`: the kernel ends both
 /// loads for the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `unpriv_cmp_pointer_with_const_unprivileged` and
+/// `unpriv_cmp_pointer_with_pointer_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_cmp_pointer_with_const(context: *const u8) -> u64 {
+    fn unpriv_cmp_pointer_with_const(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         'l0: {
             if r1 == 0 {
@@ -191,7 +300,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_cmp_pointer_with_pointer(context: *const u8) -> u64 {
+    fn unpriv_cmp_pointer_with_const_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let r1 = address(context);
+        'l0: {
+            if r1 == 0 {
+                break 'l0;
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn unpriv_cmp_pointer_with_pointer(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let frame = [0_u8; 0];
         let r10 = address(frame.as_ptr());
         let r1 = address(context);
@@ -203,9 +330,31 @@ const _: () = {
         0
     }
 
-    breaks!(
+    #[inline(never)]
+    fn unpriv_cmp_pointer_with_pointer_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let frame = [0_u8; 0];
+        let r10 = address(frame.as_ptr());
+        let r1 = address(context);
+        'l0: {
+            if r1 == r10 {
+                break 'l0;
+            }
+        }
+        0
+    }
+
+    holds!(
         unpriv_cmp_pointer_with_const,
         unpriv_cmp_pointer_with_pointer,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        unpriv_cmp_pointer_with_const_unprivileged,
+        unpriv_cmp_pointer_with_pointer_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -226,7 +375,7 @@ const _: () = {
         let r1 = r10.wrapping_offset(-8);
         let r2: u64 = 8;
         let _r3 = r1;
-        bpf_trace_printk(r1, low32(r2));
+        bpf_trace_printk(r1, u64::from(low32(r2)));
         0
     }
 
@@ -239,9 +388,16 @@ const _: () = {
 /// and the frame pointer `r4` as `flags`. `__success __failure_unpriv
 /// __msg_unpriv("R4 leaks addr") __retval(0)`: the kernel ends the load for
 /// the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `pass_pointer_to_helper_function_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
+    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
-    fn pass_pointer_to_helper_function(map_hash_8b: *const u8) -> u64 {
+    fn pass_pointer_to_helper_function() -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -253,7 +409,23 @@ const _: () = {
         0
     }
 
-    breaks!(pass_pointer_to_helper_function => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn pass_pointer_to_helper_function_unprivileged() -> u64 {
+        unprivileged();
+        let map_hash_8b = &raw const MAP_HASH_8B;
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let r2 = r10.wrapping_offset(-8);
+        let r3 = r2;
+        let r4 = r2;
+        bpf_map_update_elem(map_hash_8b, r2, r3, address(r4));
+        0
+    }
+
+    holds!(pass_pointer_to_helper_function => [LinuxSafe, XDP]);
+    breaks!(pass_pointer_to_helper_function_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:236`, `on_stack_to_helper_function` ("unpriv:
@@ -262,9 +434,15 @@ const _: () = {
 /// the key. `__success __failure_unpriv __msg_unpriv("invalid read from
 /// stack R2 off -8+0 size 8") __retval(0)`: the kernel ends the load for
 /// the unprivileged loader.
+///
+/// The unprivileged loader reads as `on_stack_to_helper_function_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
+    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
-    fn on_stack_to_helper_function(map_hash_8b: *const u8) -> u64 {
+    fn on_stack_to_helper_function() -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(r10));
@@ -273,7 +451,20 @@ const _: () = {
         0
     }
 
-    breaks!(on_stack_to_helper_function => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn on_stack_to_helper_function_unprivileged() -> u64 {
+        unprivileged();
+        let map_hash_8b = &raw const MAP_HASH_8B;
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, address(r10));
+        let r2 = r10.wrapping_offset(-8);
+        let _r0 = bpf_map_lookup_elem(map_hash_8b, r2);
+        0
+    }
+
+    holds!(on_stack_to_helper_function => [LinuxSafe, XDP]);
+    breaks!(on_stack_to_helper_function_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:257`, `:272` and `:287`,
@@ -286,9 +477,24 @@ const _: () = {
 /// (twice) and `__failure __msg("invalid size") __failure_unpriv`: the
 /// kernel ends the first two loads for the unprivileged loader and the
 /// third for both loaders.
+///
+/// The unprivileged loader reads as `mangle_pointer_on_stack_1_unprivileged`,
+/// `mangle_pointer_on_stack_2_unprivileged` and
+/// `from_stack_in_small_chunks_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
     fn mangle_pointer_on_stack_1() -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, address(r10));
+        let r0: u64 = 0;
+        store32(r10, -8, r0);
+        0
+    }
+
+    #[inline(never)]
+    fn mangle_pointer_on_stack_1_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(r10));
@@ -308,6 +514,17 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn mangle_pointer_on_stack_2_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, address(r10));
+        let r0: u64 = 0;
+        store8(r10, -1, r0);
+        0
+    }
+
+    #[inline(never)]
     fn from_stack_in_small_chunks() -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -316,10 +533,26 @@ const _: () = {
         0
     }
 
-    breaks!(
+    #[inline(never)]
+    fn from_stack_in_small_chunks_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, address(r10));
+        let _r0 = load32(r10, -8);
+        0
+    }
+
+    holds!(
         mangle_pointer_on_stack_1,
         mangle_pointer_on_stack_2,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        mangle_pointer_on_stack_1_unprivileged,
+        mangle_pointer_on_stack_2_unprivileged,
         from_stack_in_small_chunks,
+        from_stack_in_small_chunks_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -330,13 +563,27 @@ const _: () = {
 /// keeps read-only. `__failure __msg("invalid bpf_context access")
 /// __failure_unpriv __msg_unpriv("R1 leaks addr")`: the kernel ends the
 /// load for both loaders.
+///
+/// The unprivileged loader reads as
+/// `unpriv_write_pointer_into_ctx_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn unpriv_write_pointer_into_ctx() -> u64 {
         ended()
     }
 
-    breaks!(unpriv_write_pointer_into_ctx => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_write_pointer_into_ctx_unprivileged() -> u64 {
+        unprivileged();
+        ended()
+    }
+
+    breaks!(
+        unpriv_write_pointer_into_ctx,
+        unpriv_write_pointer_into_ctx_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:314`, `unpriv_spill_fill_of_ctx` ("unpriv:
@@ -344,15 +591,36 @@ const _: () = {
 /// `r6` and fills it back into `r1`, and the program returns 0. `__success
 /// __success_unpriv __retval(0)`: the kernel loads the program for both
 /// loaders.
+///
+/// The unprivileged loader reads as `unpriv_spill_fill_of_ctx_unprivileged`:
+/// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_spill_fill_of_ctx(context: *const u8) -> u64 {
+    fn unpriv_spill_fill_of_ctx(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let slot = context;
         let _r1 = slot;
         0
     }
 
-    holds!(unpriv_spill_fill_of_ctx => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_spill_fill_of_ctx_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let slot = context;
+        let _r1 = slot;
+        0
+    }
+
+    holds!(
+        unpriv_spill_fill_of_ctx,
+        unpriv_spill_fill_of_ctx_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:329`, `:347` and `:365`, `spill_fill_of_ctx_2`
@@ -366,7 +634,8 @@ const _: () = {
 /// the first program and ends the load of the other two.
 const _: () = {
     #[inline(never)]
-    fn spill_fill_of_ctx_2(context: *const u8) -> u64 {
+    fn spill_fill_of_ctx_2(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let slot = context;
         let r1 = slot;
         bpf_get_hash_recalc(r1);
@@ -375,24 +644,24 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn spill_fill_of_ctx_3(context: *const u8) -> u64 {
+    fn spill_fill_of_ctx_3(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let mut slot = context;
         slot = r10;
         let r1 = slot;
-        u64::from(bpf_get_hash_recalc(r1))
+        bpf_get_hash_recalc(r1)
     }
 
     #[inline(never)]
-    fn spill_fill_of_ctx_4(context: *const u8) -> u64 {
+    fn spill_fill_of_ctx_4(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let slot = AtomicU64::new(address(context));
         let r0: u64 = 1;
         slot.fetch_add(r0, Relaxed);
         let r1 = slot.load(Relaxed);
-        u64::from(bpf_get_hash_recalc(ptr::with_exposed_provenance(offset(
-            r1,
-        ))))
+        bpf_get_hash_recalc(ptr::with_exposed_provenance(offset(r1)))
     }
 
     holds!(spill_fill_of_ctx_2 => [LinuxSafe, XDP]);
@@ -412,11 +681,13 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn fill_of_different_pointers_stx(context: &mut [u8; 192]) -> u64 {
+    fn fill_of_different_pointers_stx(
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r3: u64 = 42;
-        let r1 = context.as_mut_ptr();
+        let r1 = ptr::from_mut(context).cast::<u8>();
         let mut slot = ptr::null_mut();
         'l0: {
             if r1.is_null() {
@@ -438,10 +709,12 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn fill_of_different_pointers_st(context: &mut [u8; 192]) -> u64 {
+    fn fill_of_different_pointers_st(
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
-        let r1 = context.as_mut_ptr();
+        let r1 = ptr::from_mut(context).cast::<u8>();
         let mut slot = ptr::null_mut();
         'l0: {
             if r1.is_null() {
@@ -490,10 +763,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn pointers_stx_ctx_and_sock(context: &mut [u8; 192]) -> u64 {
+    fn pointers_stx_ctx_and_sock(
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
-        let r8 = context.as_mut_ptr();
+        let r8 = ptr::from_mut(context).cast::<u8>();
         let r0 = sk_lookup_tcp(r8, r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
@@ -517,17 +792,19 @@ const _: () = {
             if r1.is_null() {
                 break 'l2;
             }
-            bpf_sk_release(r1);
+            bpf_sk_release(r1.cast());
         }
         0
     }
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn different_pointers_stx_leak_sock(context: &mut [u8; 192]) -> u64 {
+    fn different_pointers_stx_leak_sock(
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
-        let r8 = context.as_mut_ptr();
+        let r8 = ptr::from_mut(context).cast::<u8>();
         let r0 = sk_lookup_tcp(r8, r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
@@ -552,10 +829,12 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn stx_sock_and_ctx_read(context: &mut [u8; 192]) -> u64 {
+    fn stx_sock_and_ctx_read(
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
-        let r8 = context.as_mut_ptr();
+        let r8 = ptr::from_mut(context).cast::<u8>();
         let r0 = sk_lookup_tcp(r8, r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
@@ -578,17 +857,19 @@ const _: () = {
                 break 'l2;
             }
             let _r3 = load32(r1, 16);
-            bpf_sk_release(r1);
+            bpf_sk_release(r1.cast());
         }
         0
     }
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn stx_sock_and_ctx_write(context: &mut [u8; 192]) -> u64 {
+    fn stx_sock_and_ctx_write(
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
-        let r8 = context.as_mut_ptr();
+        let r8 = ptr::from_mut(context).cast::<u8>();
         let r0 = sk_lookup_tcp(r8, r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
@@ -612,7 +893,7 @@ const _: () = {
             }
             let r3: u64 = 42;
             store32(r1, 16, r3);
-            bpf_sk_release(r1);
+            bpf_sk_release(r1.cast());
         }
         0
     }
@@ -632,6 +913,9 @@ const _: () = {
 /// bytes past the null check, and `exit` returns `r0`. `__success
 /// __failure_unpriv __msg_unpriv("R0 leaks addr") __retval(0)`: the kernel
 /// ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `pointer_into_map_elem_value_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn pointer_into_map_elem_value(value: Option<&mut [u8; 8]>) -> u64 {
@@ -644,7 +928,22 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(pointer_into_map_elem_value => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn pointer_into_map_elem_value_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_mut_ptr();
+        store64(r0, 0, address(r0));
+        address(r0)
+    }
+
+    holds!(pointer_into_map_elem_value => [LinuxSafe, XDP]);
+    breaks!(pointer_into_map_elem_value_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:610`, `alu32_mov_u32_const` ("alu32: mov u32
@@ -653,6 +952,9 @@ const _: () = {
 /// `__success __success_unpriv __retval(0)`, with the unprivileged
 /// translation `nospec` and `goto pc-1` in place of the dead load: the
 /// kernel loads the program for both loaders.
+///
+/// The unprivileged loader reads as `alu32_mov_u32_const_unprivileged`: the
+/// kernel loads the program for it.
 const _: () = {
     #[inline(never)]
     fn alu32_mov_u32_const() -> u64 {
@@ -665,7 +967,23 @@ const _: () = {
         r0
     }
 
-    holds!(alu32_mov_u32_const => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn alu32_mov_u32_const_unprivileged() -> u64 {
+        unprivileged();
+        let mut w7: u32 = 0;
+        w7 ^= w7;
+        let r0 = u64::from(w7);
+        if r0 != 0 {
+            return ended();
+        }
+        r0
+    }
+
+    holds!(
+        alu32_mov_u32_const,
+        alu32_mov_u32_const_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:632`, `unpriv_partial_copy_of_pointer`
@@ -673,6 +991,10 @@ const _: () = {
 /// the frame pointer. `__success __failure_unpriv __msg_unpriv("R10 partial
 /// copy") __retval(0)`: the kernel ends the load for the unprivileged
 /// loader.
+///
+/// The unprivileged loader reads as
+/// `unpriv_partial_copy_of_pointer_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn unpriv_partial_copy_of_pointer() -> u64 {
@@ -682,7 +1004,17 @@ const _: () = {
         0
     }
 
-    breaks!(unpriv_partial_copy_of_pointer => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_partial_copy_of_pointer_unprivileged() -> u64 {
+        unprivileged();
+        let frame = [0_u8; 0];
+        let r10 = frame.as_ptr();
+        let _w1 = low32(address(r10));
+        0
+    }
+
+    holds!(unpriv_partial_copy_of_pointer => [LinuxSafe, XDP]);
+    breaks!(unpriv_partial_copy_of_pointer_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:645`, `pass_pointer_to_tail_call` ("unpriv: pass
@@ -690,18 +1022,38 @@ const _: () = {
 /// context pointer `r3 = r1` as its index. `__success __failure_unpriv
 /// __msg_unpriv("R3 leaks addr into helper") __retval(0)`: the kernel ends
 /// the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `pass_pointer_to_tail_call_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
+    static MAP_PROG1_SOCKET: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 4, 0);
+
     #[inline(never)]
     fn pass_pointer_to_tail_call(
-        context: *const u8,
-        map_prog1_socket: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
     ) -> u64 {
+        let map_prog1_socket = &raw const MAP_PROG1_SOCKET;
+        let context = ptr::from_ref(context).cast::<u8>();
         let r3 = context;
-        bpf_tail_call(context, map_prog1_socket, low32(address(r3)));
+        bpf_tail_call(context, map_prog1_socket, u64::from(low32(address(r3))));
         0
     }
 
-    breaks!(pass_pointer_to_tail_call => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn pass_pointer_to_tail_call_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let map_prog1_socket = &raw const MAP_PROG1_SOCKET;
+        let context = ptr::from_ref(context).cast::<u8>();
+        let r3 = context;
+        bpf_tail_call(context, map_prog1_socket, u64::from(low32(address(r3))));
+        0
+    }
+
+    holds!(pass_pointer_to_tail_call => [LinuxSafe, XDP]);
+    breaks!(pass_pointer_to_tail_call_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:663` and `:679`, `cmp_map_pointer_with_zero`
@@ -712,7 +1064,13 @@ const _: () = {
 /// `__success __failure_unpriv __msg_unpriv("R1 pointer comparison
 /// prohibited") __retval(0)`: the kernel loads the first program for both
 /// loaders and ends the second for the unprivileged loader.
+///
+/// The unprivileged loader reads as `cmp_map_pointer_with_zero_unprivileged`
+/// and `cmp_map_pointer_with_const_unprivileged`: the kernel loads
+/// `cmp_map_pointer_with_zero` and ends `cmp_map_pointer_with_const` for it.
 const _: () = {
+    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
     fn cmp_map_pointer_with_zero(map_hash_8b: &u8) -> u64 {
         let r1 = ptr::from_ref(map_hash_8b);
@@ -725,7 +1083,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cmp_map_pointer_with_const(map_hash_8b: *const u8) -> u64 {
+    fn cmp_map_pointer_with_zero_unprivileged(map_hash_8b: &u8) -> u64 {
+        unprivileged();
+        let r1 = ptr::from_ref(map_hash_8b);
+        'l0: {
+            if r1.is_null() {
+                break 'l0;
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn cmp_map_pointer_with_const() -> u64 {
+        let map_hash_8b = &raw const MAP_HASH_8B;
         let r1 = address(map_hash_8b);
         'l0: {
             if r1 == 0x0000beef {
@@ -735,8 +1106,26 @@ const _: () = {
         0
     }
 
-    holds!(cmp_map_pointer_with_zero => [LinuxSafe, XDP]);
-    breaks!(cmp_map_pointer_with_const => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn cmp_map_pointer_with_const_unprivileged() -> u64 {
+        unprivileged();
+        let map_hash_8b = &raw const MAP_HASH_8B;
+        let r1 = address(map_hash_8b);
+        'l0: {
+            if r1 == 0x0000beef {
+                break 'l0;
+            }
+        }
+        0
+    }
+
+    holds!(
+        cmp_map_pointer_with_zero,
+        cmp_map_pointer_with_zero_unprivileged,
+        cmp_map_pointer_with_const,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(cmp_map_pointer_with_const_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_unpriv.c:695` and `:708`, `unpriv_write_into_frame_pointer`
@@ -745,9 +1134,20 @@ const _: () = {
 /// spilled at `r10 - 8` through `r6` and filled back into `r10`. `__failure
 /// __msg("frame pointer is read only") __failure_unpriv` (twice): the
 /// kernel ends both loads for both loaders.
+///
+/// The unprivileged loader reads as
+/// `unpriv_write_into_frame_pointer_unprivileged` and
+/// `unpriv_spill_fill_frame_pointer_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn unpriv_write_into_frame_pointer() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn unpriv_write_into_frame_pointer_unprivileged() -> u64 {
+        unprivileged();
         ended()
     }
 
@@ -760,9 +1160,21 @@ const _: () = {
         ended()
     }
 
+    #[inline(never)]
+    fn unpriv_spill_fill_frame_pointer_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r6 = r10.wrapping_offset(-8);
+        store64(r6, 0, address(r10));
+        ended()
+    }
+
     breaks!(
         unpriv_write_into_frame_pointer,
+        unpriv_write_into_frame_pointer_unprivileged,
         unpriv_spill_fill_frame_pointer,
+        unpriv_spill_fill_frame_pointer_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -775,9 +1187,26 @@ const _: () = {
 /// comparison") __retval(0)` and `__success __failure_unpriv
 /// __msg_unpriv("R2 pointer comparison") __retval(0)`: the kernel ends both
 /// loads for the unprivileged loader.
+///
+/// The unprivileged loader reads as `unpriv_cmp_of_frame_pointer_unprivileged`
+/// and `unpriv_cmp_of_stack_pointer_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn unpriv_cmp_of_frame_pointer() -> u64 {
+        let frame = [0_u8; 0];
+        let r10 = frame.as_ptr();
+        'l0: {
+            if address(r10) == 0 {
+                break 'l0;
+            }
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn unpriv_cmp_of_frame_pointer_unprivileged() -> u64 {
+        unprivileged();
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
         'l0: {
@@ -801,9 +1230,28 @@ const _: () = {
         0
     }
 
-    breaks!(
+    #[inline(never)]
+    fn unpriv_cmp_of_stack_pointer_unprivileged() -> u64 {
+        unprivileged();
+        let frame = [0_u8; 8];
+        let r10 = frame.as_ptr().wrapping_add(8);
+        let r2 = r10.wrapping_offset(-8);
+        'l0: {
+            if address(r2) == 0 {
+                break 'l0;
+            }
+        }
+        0
+    }
+
+    holds!(
         unpriv_cmp_of_frame_pointer,
         unpriv_cmp_of_stack_pointer,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        unpriv_cmp_of_frame_pointer_unprivileged,
+        unpriv_cmp_of_stack_pointer_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -815,9 +1263,24 @@ const _: () = {
 /// __msg_unpriv("R1 stack pointer arithmetic goes out of range")
 /// __retval(0)` (twice): the kernel ends both loads for the unprivileged
 /// loader.
+///
+/// The unprivileged loader reads as `unpriv_adding_of_fp_reg_unprivileged` and
+/// `unpriv_adding_of_fp_imm_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
     fn unpriv_adding_of_fp_reg() -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        let r1: u64 = 0;
+        let r1 = r10.wrapping_add(offset(r1));
+        store64(r1, -8, r0);
+        r0
+    }
+
+    #[inline(never)]
+    fn unpriv_adding_of_fp_reg_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
@@ -838,9 +1301,26 @@ const _: () = {
         r0
     }
 
-    breaks!(
+    #[inline(never)]
+    fn unpriv_adding_of_fp_imm_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        let mut r1 = r10;
+        r1 = r1.wrapping_add(0);
+        store64(r1, -8, r0);
+        r0
+    }
+
+    holds!(
         unpriv_adding_of_fp_reg,
         unpriv_adding_of_fp_imm,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        unpriv_adding_of_fp_reg_unprivileged,
+        unpriv_adding_of_fp_imm_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -856,6 +1336,10 @@ const _: () = {
 /// program loads past its null check. `__success __success_unpriv
 /// __retval(0)`, with the unprivileged translation `nospec` before the load
 /// through `r6`: the kernel loads the program for both loaders.
+///
+/// The unprivileged loader reads as
+/// `unpriv_spec_v1_type_confusion_unprivileged`: the kernel loads the program
+/// for it.
 const _: () = {
     #[inline(never)]
     fn unpriv_spec_v1_type_confusion(
@@ -898,7 +1382,53 @@ const _: () = {
         0
     }
 
-    holds!(unpriv_spec_v1_type_confusion => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_spec_v1_type_confusion_unprivileged(
+        first: Option<&[u8; 8]>,
+        second: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let Some(first) = first else {
+            return 0;
+        };
+        let r0 = first.as_ptr();
+        let mut r6 = r10.wrapping_offset(-8).cast_const();
+        let mut r9 = i64::from(0xffffc900_u32.cast_signed()).cast_unsigned();
+        r9 <<= 32;
+        let r0 = load64(r0, 0);
+        'l0: {
+            if r0 != 0x0 {
+                break 'l0;
+            }
+            r6 = ptr::with_exposed_provenance(offset(r9));
+        }
+        'l1: {
+            if r0 != 0x1 {
+                break 'l1;
+            }
+            r9 = load8(r6, 0);
+        }
+        r9 &= 1;
+        r9 <<= 9;
+        store64(r10, -8, r9);
+        'l2: {
+            let Some(second) = second else {
+                break 'l2;
+            };
+            let _r0 = load64(second.as_ptr(), 0);
+        }
+        0
+    }
+
+    holds!(
+        unpriv_spec_v1_type_confusion,
+        unpriv_spec_v1_type_confusion_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:841`, `unpriv_ldimm64_spectre_v4` ("unpriv:
@@ -906,6 +1436,9 @@ const _: () = {
 /// as 8 bytes at `r10 - 8`. `__success __success_unpriv __retval(0)`, with
 /// the unprivileged translation `nospec` past the store: the kernel loads
 /// the program for both loaders.
+///
+/// The unprivileged loader reads as `unpriv_ldimm64_spectre_v4_unprivileged`:
+/// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
     fn unpriv_ldimm64_spectre_v4() -> u64 {
@@ -916,7 +1449,21 @@ const _: () = {
         0
     }
 
-    holds!(unpriv_ldimm64_spectre_v4 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn unpriv_ldimm64_spectre_v4_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x2020200005642020;
+        store64(r10, -8, r1);
+        0
+    }
+
+    holds!(
+        unpriv_ldimm64_spectre_v4,
+        unpriv_ldimm64_spectre_v4_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:860`, `unpriv_spectre_v1_and_v4` ("unpriv:
@@ -928,6 +1475,9 @@ const _: () = {
 /// 8-byte store of `r1` at `r2 - 64`. `__success __success_unpriv
 /// __retval(0)`, with the unprivileged translation `nospec` around the
 /// store: the kernel loads the program for both loaders.
+///
+/// The unprivileged loader reads as `unpriv_spectre_v1_and_v4_unprivileged`:
+/// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
@@ -968,7 +1518,51 @@ const _: () = {
         0
     }
 
-    holds!(unpriv_spectre_v1_and_v4 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    #[allow(unused_assignments)]
+    fn unpriv_spectre_v1_and_v4_unprivileged(
+        first: Option<&[u8; 8]>,
+        second: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 64];
+        let r10 = frame.as_mut_ptr().wrapping_add(64);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let r8 = first;
+        let r9 = second;
+        let mut r0 = r10;
+        let r1: u64 = 0;
+        let mut r2 = r10;
+        'l0: {
+            if r8.is_some() {
+                break 'l0;
+            }
+            if r9.is_some() {
+                break 'l0;
+            }
+            r0 = ptr::null_mut();
+        }
+        'l3: {
+            'l2: {
+                if r8.is_none() {
+                    break 'l2;
+                }
+                if r9.is_none() {
+                    break 'l3;
+                }
+                r2 = r0;
+            }
+            store64(r2, -64, r1);
+        }
+        0
+    }
+
+    holds!(
+        unpriv_spectre_v1_and_v4,
+        unpriv_spectre_v1_and_v4_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_unpriv.c:915` and `:953`, `unpriv_spectre_v1_and_v4_simple`
@@ -982,10 +1576,52 @@ const _: () = {
 /// __success_unpriv __retval(0)` (twice), with the unprivileged translation
 /// `goto pc-1` on the dead path: the kernel loads both programs for both
 /// loaders.
+///
+/// The unprivileged loader reads as
+/// `unpriv_spectre_v1_and_v4_simple_unprivileged` and
+/// `unpriv_ldimm64_spectre_v1_and_v4_simple_unprivileged`: the kernel loads
+/// both programs for it.
 const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
     fn unpriv_spectre_v1_and_v4_simple() -> u64 {
+        let mut frame = [0_u8; 64];
+        let r10 = frame.as_mut_ptr().wrapping_add(64);
+        let mut r8: u64 = 0;
+        r8 ^= r8;
+        let mut r9: u64 = 0;
+        r9 ^= r9;
+        let mut r0 = r10;
+        let r1: u64 = 0;
+        let mut r2 = r10;
+        'l0: {
+            if r8 != 0 {
+                break 'l0;
+            }
+            if r9 != 0 {
+                break 'l0;
+            }
+            r0 = ptr::null_mut();
+        }
+        'l3: {
+            'l2: {
+                if r8 == 0 {
+                    break 'l2;
+                }
+                if r9 == 0 {
+                    break 'l3;
+                }
+                r2 = r0;
+            }
+            store64(r2, -64, r1);
+        }
+        0
+    }
+
+    #[inline(never)]
+    #[allow(unused_assignments)]
+    fn unpriv_spectre_v1_and_v4_simple_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 64];
         let r10 = frame.as_mut_ptr().wrapping_add(64);
         let mut r8: u64 = 0;
@@ -1056,9 +1692,49 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    #[allow(unused_assignments)]
+    fn unpriv_ldimm64_spectre_v1_and_v4_simple_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 64];
+        let r10 = frame.as_mut_ptr().wrapping_add(64);
+        let mut r8: u64 = 0;
+        r8 ^= r8;
+        let mut r9: u64 = 0;
+        r9 ^= r9;
+        let mut r0 = r10;
+        let mut r1: u64 = 0;
+        let mut r2 = r10;
+        'l0: {
+            if r8 != 0 {
+                break 'l0;
+            }
+            if r9 != 0 {
+                break 'l0;
+            }
+            r0 = ptr::null_mut();
+        }
+        'l3: {
+            'l2: {
+                if r8 == 0 {
+                    break 'l2;
+                }
+                if r9 == 0 {
+                    break 'l3;
+                }
+                r2 = r0;
+                r1 = 0x2020200005642020;
+            }
+            store64(r2, -64, r1);
+        }
+        0
+    }
+
     holds!(
         unpriv_spectre_v1_and_v4_simple,
+        unpriv_spectre_v1_and_v4_simple_unprivileged,
         unpriv_ldimm64_spectre_v1_and_v4_simple,
+        unpriv_ldimm64_spectre_v1_and_v4_simple_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1073,9 +1749,17 @@ const _: () = {
 /// (twice), with the call rewritten to `goto -1` and a `nospec` past each
 /// store in the unprivileged translation: the kernel loads both programs
 /// for both loaders.
+///
+/// The unprivileged loader reads as
+/// `unpriv_dead_helper_stack_write_nospec_result_unprivileged` and
+/// `stack_write_nospec_slot_index_unprivileged`: the kernel loads both programs
+/// for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_dead_helper_stack_write_nospec_result(context: *const u8) -> u64 {
+    fn unpriv_dead_helper_stack_write_nospec_result(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let mut r0: u64 = 0;
@@ -1087,8 +1771,45 @@ const _: () = {
             let r3 = r10.wrapping_offset(-16);
             let r4: u32 = 4;
             let r5: u32 = 0;
-            r0 = bpf_skb_load_bytes_relative(context, r2, r3, r4, r5)
-                .cast_unsigned();
+            r0 = bpf_skb_load_bytes_relative(
+                context,
+                u64::from(r2),
+                r3,
+                u64::from(r4),
+                u64::from(r5),
+            )
+            .cast_signed()
+            .cast_unsigned();
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn unpriv_dead_helper_stack_write_nospec_result_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 16];
+        let r10 = frame.as_mut_ptr().wrapping_add(16);
+        let mut r0: u64 = 0;
+        'l0: {
+            if r0 != 1 {
+                break 'l0;
+            }
+            let r2: u32 = 0;
+            let r3 = r10.wrapping_offset(-16);
+            let r4: u32 = 4;
+            let r5: u32 = 0;
+            r0 = bpf_skb_load_bytes_relative(
+                context,
+                u64::from(r2),
+                r3,
+                u64::from(r4),
+                u64::from(r5),
+            )
+            .cast_signed()
+            .cast_unsigned();
         }
         r0
     }
@@ -1103,9 +1824,22 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn stack_write_nospec_slot_index_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        store32(r10, -4, r0);
+        store32(r10, -8, r0);
+        r0
+    }
+
     holds!(
         unpriv_dead_helper_stack_write_nospec_result,
+        unpriv_dead_helper_stack_write_nospec_result_unprivileged,
         stack_write_nospec_slot_index,
+        stack_write_nospec_slot_index_unprivileged,
         => [LinuxSafe, XDP]
     );
 };

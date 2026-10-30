@@ -95,7 +95,11 @@ use super::*;
 /// value the lookup answers, written into `ptr`; `-ENOENT` (-2) where the
 /// lookup answers null.
 #[inline(always)]
-fn get_map_val_dynptr(array_map3: *const u8, val: &i32, ptr: *mut u8) -> i32 {
+fn get_map_val_dynptr(
+    array_map3: *const BpfMap,
+    val: &i32,
+    ptr: *mut u8,
+) -> i32 {
     let key: u32 = 0;
     bpf_map_update_elem(
         array_map3,
@@ -124,15 +128,16 @@ fn get_map_val_dynptr(array_map3: *const u8, val: &i32, ptr: *mut u8) -> i32 {
 /// initialized dynptr as R3")` and `__msg("type=mem expected=ringbuf_mem")`:
 /// the kernel ends the six loads.
 const _: () = {
-    static RINGBUF: u8 = 0;
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
     static mut VAL: i32 = 0;
 
     #[inline(never)]
-    fn ringbuf_missing_release1(ringbuf: *const u8, val: &i32) -> u64 {
+    fn ringbuf_missing_release1(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = [0_u8; 16];
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr(),
         );
@@ -140,7 +145,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ringbuf_missing_release2(ringbuf: *const u8) -> u64 {
+    fn ringbuf_missing_release2() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 32, 0, ptr1.as_mut_ptr().cast());
@@ -167,7 +173,7 @@ const _: () = {
         let size = unsafe { *val }.cast_unsigned();
         bpf_ringbuf_reserve_dynptr(
             &raw const RINGBUF,
-            size,
+            u64::from(size),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -188,7 +194,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn use_after_invalid(ringbuf: *const u8) -> u64 {
+    fn use_after_invalid() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut read_data = MaybeUninit::<[u8; 64]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
@@ -211,7 +218,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ringbuf_invalid_api(ringbuf: *const u8) -> u64 {
+    fn ringbuf_invalid_api() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 32, 0, ptr.as_mut_ptr().cast());
         let sample = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 32);
@@ -249,17 +257,21 @@ const _: () = {
 /// 'scalar'")` (twice) and `__msg("invalid mem access 'mem_or_null'")`
 /// (twice): the kernel ends the ten loads.
 const _: () = {
+    static ARRAY_MAP1: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+    static ARRAY_MAP2: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0);
+    static ARRAY_MAP3: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn add_dynptr_to_map1(
-        ringbuf: *const u8,
-        array_map1: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn add_dynptr_to_map1(val: &i32) -> u64 {
+        let array_map1 = &raw const ARRAY_MAP1;
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let key: i32 = 0;
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -271,15 +283,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn add_dynptr_to_map2(
-        ringbuf: *const u8,
-        array_map2: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn add_dynptr_to_map2(val: &i32) -> u64 {
+        let array_map2 = &raw const ARRAY_MAP2;
+        let ringbuf = &raw const RINGBUF;
         let mut x = MaybeUninit::<[u8; 24]>::uninit();
         let key: i32 = 0;
         let x_ptr = x.as_mut_ptr().cast::<u8>().wrapping_add(8);
-        bpf_ringbuf_reserve_dynptr(ringbuf, (*val).cast_unsigned(), 0, x_ptr);
+        bpf_ringbuf_reserve_dynptr(
+            ringbuf,
+            u64::from((*val).cast_unsigned()),
+            0,
+            x_ptr,
+        );
         let _r1 = array_map2;
         let _r2 = ptr::from_ref(&key);
         ended();
@@ -288,10 +303,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_out_of_bounds_ringbuf(
-        ringbuf: *const u8,
-        val: &mut i32,
-    ) -> u64 {
+    fn data_slice_out_of_bounds_ringbuf(val: &mut i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 8, 0, ptr.as_mut_ptr().cast());
         let data = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 8);
@@ -303,7 +316,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_out_of_bounds_skb(skb: *const u8) -> u64 {
+    fn data_slice_out_of_bounds_skb(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
@@ -321,7 +337,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_out_of_bounds_skb_meta(skb: *const u8) -> u64 {
+    fn data_slice_out_of_bounds_skb_meta(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast());
         let md =
@@ -334,12 +353,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_out_of_bounds_map_value(
-        array_map3: *const u8,
-        val: &mut i32,
-    ) -> u64 {
+    fn data_slice_out_of_bounds_map_value(val: &mut i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast());
+        get_map_val_dynptr(array_map3.cast(), val, ptr.as_mut_ptr().cast());
         let data = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 4);
         if data.is_null() {
             return 0;
@@ -349,7 +366,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_use_after_release1(ringbuf: *const u8, val: &mut i32) -> u64 {
+    fn data_slice_use_after_release1(val: &mut i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 32, 0, ptr.as_mut_ptr().cast());
         let sample = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 32);
@@ -364,7 +382,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_use_after_release2(ringbuf: *const u8) -> u64 {
+    fn data_slice_use_after_release2() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr1.as_mut_ptr().cast());
@@ -383,7 +402,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_missing_null_check1(ringbuf: *const u8) -> u64 {
+    fn data_slice_missing_null_check1() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 8, 0, ptr.as_mut_ptr().cast());
         let data = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 8);
@@ -393,7 +413,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn data_slice_missing_null_check2(ringbuf: *const u8) -> u64 {
+    fn data_slice_missing_null_check2() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 16, 0, ptr.as_mut_ptr().cast());
         let data1 = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 8);
@@ -437,35 +458,43 @@ const _: () = {
 /// offset=0")` and `__msg("Expected an initialized dynptr as R1")`: the
 /// kernel ends the eleven loads.
 const _: () = {
+    static ARRAY_MAP3: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn invalid_helper1(array_map3: *const u8, val: &i32) -> u64 {
+    fn invalid_helper1(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast());
+        get_map_val_dynptr(array_map3.cast(), val, ptr.as_mut_ptr().cast());
         ended();
         0
     }
 
     #[inline(never)]
-    fn invalid_helper2(array_map3: *const u8, val: &i32) -> u64 {
+    fn invalid_helper2(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _read_data = MaybeUninit::<[u8; 64]>::uninit();
-        get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast());
+        get_map_val_dynptr(array_map3.cast(), val, ptr.as_mut_ptr().cast());
         ended();
         0
     }
 
     #[inline(never)]
-    fn invalid_write1(array_map3: *const u8, val: &i32) -> u64 {
+    fn invalid_write1(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let x: u8 = 0;
-        get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast());
+        get_map_val_dynptr(array_map3.cast(), val, ptr.as_mut_ptr().cast());
         store8(ptr.as_mut_ptr().cast(), 0, u64::from(x));
         let _data = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 1);
         0
     }
 
     #[inline(never)]
-    fn invalid_write2(ringbuf: *const u8) -> u64 {
+    fn invalid_write2() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut read_data = MaybeUninit::<[u8; 64]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
@@ -482,7 +511,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_write3(ringbuf: *const u8, val: &i32) -> u64 {
+    fn invalid_write3(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut stack_buf = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 8, 0, ptr.as_mut_ptr().cast());
@@ -499,7 +529,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn global(ringbuf: *const u8, global_dynptr: &mut [u8; 16]) -> u64 {
+    fn global(global_dynptr: &mut [u8; 16]) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let _r1 = ringbuf;
         let _r4 = global_dynptr.as_mut_ptr();
         ended();
@@ -508,7 +539,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_read1(ringbuf: *const u8, val: &mut i32) -> u64 {
+    fn invalid_read1(val: &mut i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
         *val = low32(ended()).cast_signed();
@@ -517,16 +549,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_read2(array_map3: *const u8, val: &i32) -> u64 {
+    fn invalid_read2(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _read_data = MaybeUninit::<[u8; 64]>::uninit();
-        get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast());
+        get_map_val_dynptr(array_map3.cast(), val, ptr.as_mut_ptr().cast());
         ended();
         0
     }
 
     #[inline(never)]
-    fn invalid_read3(ringbuf: *const u8, val: &mut i32) -> u64 {
+    fn invalid_read3(val: &mut i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 16, 0, ptr1.as_mut_ptr().cast());
@@ -538,7 +572,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_offset(ringbuf: *const u8) -> u64 {
+    fn invalid_offset() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _r1 = ringbuf;
         ended();
@@ -547,7 +582,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn release_twice(ringbuf: *const u8) -> u64 {
+    fn release_twice() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 16, 0, ptr.as_mut_ptr().cast());
         bpf_ringbuf_discard_dynptr(ptr.as_mut_ptr().cast(), 0);
@@ -579,6 +615,8 @@ const _: () = {
 /// dynptr")`, `__msg("invalid read from stack")` and `__msg("Expected an
 /// initialized dynptr as R1")`: the kernel ends the three loads.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     static mut VAL: i32 = 0;
 
     #[inline(never)]
@@ -589,7 +627,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_write4(ringbuf: *const u8) -> u64 {
+    fn invalid_write4() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
         bpf_loop(10, invalid_write4_callback, ptr.as_mut_ptr().cast(), 0);
@@ -609,7 +648,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_read4(ringbuf: *const u8) -> u64 {
+    fn invalid_read4() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
         bpf_loop(10, invalid_read4_callback, ptr.as_mut_ptr().cast(), 0);
@@ -624,7 +664,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn release_twice_callback(ringbuf: *const u8) -> u64 {
+    fn release_twice_callback() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 32, 0, ptr.as_mut_ptr().cast());
         bpf_ringbuf_discard_dynptr(ptr.as_mut_ptr().cast(), 0);
@@ -648,6 +689,8 @@ const _: () = {
 /// data")` and `__msg("Unsupported reg type mem for bpf_dynptr_from_mem
 /// data")` (twice): the kernel ends the three loads.
 const _: () = {
+    static ARRAY_MAP3: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn dynptr_from_mem_invalid_api() -> u64 {
         let _ptr = MaybeUninit::<[u8; 16]>::uninit();
@@ -658,10 +701,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_from_dynptr_data(array_map3: *const u8, val: &i32) -> u64 {
+    fn dynptr_from_dynptr_data(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _ptr2 = MaybeUninit::<[u8; 16]>::uninit();
-        if get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast()) != 0 {
+        if get_map_val_dynptr(array_map3.cast(), val, ptr.as_mut_ptr().cast())
+            != 0
+        {
             return 0;
         }
         let data = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 4);
@@ -673,7 +719,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_from_dynptr_slice(skb: *const u8) -> u64 {
+    fn dynptr_from_dynptr_slice(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
@@ -718,13 +765,23 @@ const _: () = {
 /// dynptr") __log_level(2)`: the kernel loads the second program and ends
 /// the other four.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+    static ARRAY_MAP4: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn dynptr_pruning_overwrite(ringbuf: *const u8) -> u64 {
+    fn dynptr_pruning_overwrite() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let _r9: u64 = 0xeB9F;
         let r6 = ringbuf;
-        let r0 = bpf_ringbuf_reserve_dynptr(r6, 8, 0, r10.wrapping_offset(-16));
+        let r0 = bpf_ringbuf_reserve_dynptr(
+            r6.cast(),
+            8,
+            0,
+            r10.wrapping_offset(-16),
+        )
+        .cast_signed();
         if r0 == 0 {
             ended();
         }
@@ -734,12 +791,19 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn dynptr_pruning_stacksafe(ringbuf: *const u8) -> u64 {
+    fn dynptr_pruning_stacksafe() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let mut r9: u64 = 0xeB9F;
         let r6 = ringbuf;
-        let r0 = bpf_ringbuf_reserve_dynptr(r6, 8, 0, r10.wrapping_offset(-16));
+        let r0 = bpf_ringbuf_reserve_dynptr(
+            r6.cast(),
+            8,
+            0,
+            r10.wrapping_offset(-16),
+        )
+        .cast_signed();
         if r0 == 0 {
             r9 = identity(r9);
         }
@@ -749,10 +813,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn dynptr_pruning_type_confusion(
-        array_map4: *const u8,
-        ringbuf: *const u8,
-    ) -> u64 {
+    fn dynptr_pruning_type_confusion() -> u64 {
+        let array_map4 = &raw const ARRAY_MAP4;
+        let ringbuf = &raw const RINGBUF;
         let mut frame = [0_u8; 24];
         let r10 = frame.as_mut_ptr().wrapping_add(24);
         let r6 = array_map4;
@@ -761,20 +824,26 @@ const _: () = {
         let r9: u64 = 0;
         store64(r2, 0, r9);
         let r3 = r10.wrapping_offset(-24);
-        let r9: u64 = 0xeB9FeB9F;
+        let r9 = i64::from(0xeB9FeB9F_u32.cast_signed()).cast_unsigned();
         store64(r10, -16, r9);
         store64(r10, -24, r9);
         let r9: u64 = 0;
         let r4: u64 = 0;
         let r8 = r2;
-        bpf_map_update_elem(r6, r2, r3, r4);
-        let r0 = bpf_map_lookup_elem(r6, r8);
+        bpf_map_update_elem(r6.cast(), r2, r3, r4);
+        let r0 = bpf_map_lookup_elem(r6.cast(), r8);
         if r0.is_null() {
             return 0;
         }
         let mut r8 = r0;
         let _r0 = load64(r0, 0);
-        let r0 = bpf_ringbuf_reserve_dynptr(r7, 8, 0, r10.wrapping_offset(-16));
+        let r0 = bpf_ringbuf_reserve_dynptr(
+            r7.cast(),
+            8,
+            0,
+            r10.wrapping_offset(-16),
+        )
+        .cast_signed();
         if r0 == 0 {
             ended();
             store64(r10, -16, r9);
@@ -794,7 +863,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_var_off_overwrite(ringbuf: *const u8) -> u64 {
+    fn dynptr_var_off_overwrite() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         let r9: u64 = 16;
@@ -815,10 +885,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_partial_slot_invalidate(
-        ringbuf: *const u8,
-        array_map4: *const u8,
-    ) -> u64 {
+    fn dynptr_partial_slot_invalidate() -> u64 {
+        let ringbuf = &raw const RINGBUF;
+        let array_map4 = &raw const ARRAY_MAP4;
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r6 = ringbuf;
@@ -827,13 +896,13 @@ const _: () = {
         let r9: u64 = 0;
         store64(r2, 0, r9);
         let r8 = r2;
-        bpf_map_update_elem(r7, r2, r2, 0);
-        let r0 = bpf_map_lookup_elem(r7, r8);
+        bpf_map_update_elem(r7.cast(), r2, r2, 0);
+        let r0 = bpf_map_lookup_elem(r7.cast(), r8);
         if r0.is_null() {
             return 0;
         }
         let r7 = r0;
-        bpf_ringbuf_reserve_dynptr(r6, 8, 0, r10.wrapping_offset(-24));
+        bpf_ringbuf_reserve_dynptr(r6.cast(), 8, 0, r10.wrapping_offset(-24));
         ended();
         bpf_dynptr_from_mem(r7, 8, 0, r10.wrapping_offset(-16));
         let r0 = bpf_dynptr_read(
@@ -842,7 +911,8 @@ const _: () = {
             r10.wrapping_offset(-24),
             0,
             0,
-        );
+        )
+        .cast_signed();
         let _r8 = u64::from(r0 != 0);
         bpf_ringbuf_discard_dynptr(r10.wrapping_offset(-24), 0);
         0
@@ -873,8 +943,12 @@ const _: () = {
 /// (twice): the kernel loads the first and the fifth programs and ends the
 /// other five.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+    static ARRAY_MAP3: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
-    fn dynptr_overwrite_unref(array_map3: *const u8, val: &i32) -> u64 {
+    fn dynptr_overwrite_unref(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         if get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast()) != 0 {
             return 0;
@@ -889,7 +963,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_invalidate_slice_reinit(array_map3: *const u8, val: &i32) -> u64 {
+    fn dynptr_invalidate_slice_reinit(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         if get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast()) != 0 {
             return 0;
@@ -905,10 +980,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_invalidate_slice_or_null(
-        array_map3: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn dynptr_invalidate_slice_or_null(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         if get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast()) != 0 {
             return 0;
@@ -920,10 +993,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_invalidate_slice_failure(
-        array_map3: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn dynptr_invalidate_slice_failure(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         if get_map_val_dynptr(array_map3, val, ptr1.as_mut_ptr().cast()) != 0 {
@@ -945,10 +1016,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_invalidate_slice_success(
-        array_map3: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn dynptr_invalidate_slice_success(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         if get_map_val_dynptr(array_map3, val, ptr1.as_mut_ptr().cast()) != 0 {
@@ -970,11 +1039,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_overwrite_ref(
-        ringbuf: *const u8,
-        array_map3: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn dynptr_overwrite_ref(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
         let key: u32 = 0;
@@ -999,7 +1066,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_read_into_slot(ringbuf: *const u8) -> u64 {
+    fn dynptr_read_into_slot() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut data = MaybeUninit::<[u8; 64]>::uninit();
         let data_ptr = data.as_mut_ptr().cast::<u8>().wrapping_add(48);
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, data_ptr);
@@ -1042,7 +1110,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_invalid_slice_write(skb: *const u8) -> u64 {
+    fn skb_invalid_slice_write(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
@@ -1056,7 +1125,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_meta_invalid_slice_write(skb: *const u8) -> u64 {
+    fn skb_meta_invalid_slice_write(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast());
         let md = bpf_dynptr_slice(meta.as_ptr().cast(), 0, ptr::null_mut(), 1);
@@ -1068,17 +1140,29 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_invalid_data_slice1(skb: &[u8; 192], val: &mut i32) -> u64 {
+    fn skb_invalid_data_slice1(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        val: &mut i32,
+    ) -> u64 {
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
-        bpf_dynptr_from_skb(skb.as_ptr(), 0, ptr.as_mut_ptr().cast());
+        bpf_dynptr_from_skb(
+            ptr::from_ref(skb).cast::<u8>(),
+            0,
+            ptr.as_mut_ptr().cast(),
+        );
         let hdr =
             bpf_dynptr_slice(ptr.as_ptr().cast(), 0, buffer.as_mut_ptr(), 14);
         if hdr.is_null() {
             return 0;
         }
         *val = low32(load16(hdr, 12)).cast_signed();
-        if bpf_skb_pull_data(skb.as_ptr(), low32(load32(skb.as_ptr(), 0))) != 0
+        if bpf_skb_pull_data(
+            ptr::from_ref(skb).cast::<u8>(),
+            u64::from(low32(load32(ptr::from_ref(skb).cast::<u8>(), 0))),
+        )
+        .cast_signed()
+            != 0
         {
             return 0;
         }
@@ -1087,10 +1171,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_invalid_data_slice2(skb: &[u8; 192]) -> u64 {
+    fn skb_invalid_data_slice2(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
-        bpf_dynptr_from_skb(skb.as_ptr(), 0, ptr.as_mut_ptr().cast());
+        bpf_dynptr_from_skb(
+            ptr::from_ref(skb).cast::<u8>(),
+            0,
+            ptr.as_mut_ptr().cast(),
+        );
         let hdr = bpf_dynptr_slice_rdwr(
             ptr.as_ptr().cast(),
             0,
@@ -1101,7 +1189,12 @@ const _: () = {
             return 0;
         }
         store16(hdr, 12, 123);
-        if bpf_skb_pull_data(skb.as_ptr(), low32(load32(skb.as_ptr(), 0))) != 0
+        if bpf_skb_pull_data(
+            ptr::from_ref(skb).cast::<u8>(),
+            u64::from(low32(load32(ptr::from_ref(skb).cast::<u8>(), 0))),
+        )
+        .cast_signed()
+            != 0
         {
             return 0;
         }
@@ -1110,7 +1203,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_invalid_data_slice3(skb: *const u8, val: &mut i32) -> u64 {
+    fn skb_invalid_data_slice3(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        val: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let write_data = write_data();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
@@ -1127,7 +1224,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_invalid_data_slice4(skb: *const u8) -> u64 {
+    fn skb_invalid_data_slice4(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let write_data = write_data();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
@@ -1149,9 +1247,10 @@ const _: () = {
 
     #[inline(never)]
     fn ro_skb_slice_invalid_after_metadata_write(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         val: &mut i32,
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut data = MaybeUninit::<[u8; 16]>::uninit();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, data.as_mut_ptr().cast());
@@ -1166,7 +1265,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rw_skb_slice_invalid_after_metadata_write(skb: *const u8) -> u64 {
+    fn rw_skb_slice_invalid_after_metadata_write(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut data = MaybeUninit::<[u8; 16]>::uninit();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, data.as_mut_ptr().cast());
@@ -1183,9 +1285,10 @@ const _: () = {
 
     #[inline(never)]
     fn ro_skb_meta_slice_invalid_after_payload_write(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         val: &mut i32,
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut data = MaybeUninit::<[u8; 16]>::uninit();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, data.as_mut_ptr().cast());
@@ -1200,7 +1303,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rw_skb_meta_slice_invalid_after_payload_write(skb: *const u8) -> u64 {
+    fn rw_skb_meta_slice_invalid_after_payload_write(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut data = MaybeUninit::<[u8; 16]>::uninit();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, data.as_mut_ptr().cast());
@@ -1217,16 +1323,25 @@ const _: () = {
 
     #[inline(never)]
     fn ro_skb_meta_slice_invalid_after_payload_helper(
-        skb: &[u8; 192],
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         val: &mut i32,
     ) -> u64 {
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
-        bpf_dynptr_from_skb_meta(skb.as_ptr(), 0, meta.as_mut_ptr().cast());
+        bpf_dynptr_from_skb_meta(
+            ptr::from_ref(skb).cast::<u8>(),
+            0,
+            meta.as_mut_ptr().cast(),
+        );
         let md = bpf_dynptr_slice(meta.as_ptr().cast(), 0, ptr::null_mut(), 1);
         if md.is_null() {
             return 0;
         }
-        if bpf_skb_pull_data(skb.as_ptr(), low32(load32(skb.as_ptr(), 0))) != 0
+        if bpf_skb_pull_data(
+            ptr::from_ref(skb).cast::<u8>(),
+            u64::from(low32(load32(ptr::from_ref(skb).cast::<u8>(), 0))),
+        )
+        .cast_signed()
+            != 0
         {
             return 0;
         }
@@ -1235,15 +1350,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rw_skb_meta_slice_invalid_after_payload_helper(skb: &[u8; 192]) -> u64 {
+    fn rw_skb_meta_slice_invalid_after_payload_helper(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
-        bpf_dynptr_from_skb_meta(skb.as_ptr(), 0, meta.as_mut_ptr().cast());
+        bpf_dynptr_from_skb_meta(
+            ptr::from_ref(skb).cast::<u8>(),
+            0,
+            meta.as_mut_ptr().cast(),
+        );
         let md =
             bpf_dynptr_slice_rdwr(meta.as_ptr().cast(), 0, ptr::null_mut(), 1);
         if md.is_null() {
             return 0;
         }
-        if bpf_skb_pull_data(skb.as_ptr(), low32(load32(skb.as_ptr(), 0))) != 0
+        if bpf_skb_pull_data(
+            ptr::from_ref(skb).cast::<u8>(),
+            u64::from(low32(load32(ptr::from_ref(skb).cast::<u8>(), 0))),
+        )
+        .cast_signed()
+            != 0
         {
             return 0;
         }
@@ -1253,9 +1379,10 @@ const _: () = {
 
     #[inline(never)]
     fn ro_skb_meta_slice_invalid_after_metadata_write(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         val: &mut i32,
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast());
         let md = bpf_dynptr_slice(meta.as_ptr().cast(), 0, ptr::null_mut(), 1);
@@ -1268,7 +1395,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rw_skb_meta_slice_invalid_after_metadata_write(skb: *const u8) -> u64 {
+    fn rw_skb_meta_slice_invalid_after_metadata_write(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast());
         let md =
@@ -1307,7 +1437,11 @@ const _: () = {
 /// (twice): the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn xdp_invalid_data_slice1(xdp: *const u8, val: &mut i32) -> u64 {
+    fn xdp_invalid_data_slice1(
+        xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        val: &mut i32,
+    ) -> u64 {
+        let xdp = ptr::from_ref(xdp).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
         bpf_dynptr_from_xdp(xdp, 0, ptr.as_mut_ptr().cast());
@@ -1317,7 +1451,10 @@ const _: () = {
             return 0;
         }
         *val = low32(load16(hdr, 12)).cast_signed();
-        if bpf_xdp_adjust_head(xdp, 0 - 14) != 0 {
+        if bpf_xdp_adjust_head(xdp, i64::from(0 - 14).cast_unsigned())
+            .cast_signed()
+            != 0
+        {
             return 1;
         }
         *val = low32(load16(hdr, 12)).cast_signed();
@@ -1325,7 +1462,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_invalid_data_slice2(xdp: *const u8) -> u64 {
+    fn xdp_invalid_data_slice2(xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+        let xdp = ptr::from_ref(xdp).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 14];
         bpf_dynptr_from_xdp(xdp, 0, ptr.as_mut_ptr().cast());
@@ -1339,7 +1477,10 @@ const _: () = {
             return 0;
         }
         store16(hdr, 12, 9);
-        if bpf_xdp_adjust_head(xdp, 0 - 14) != 0 {
+        if bpf_xdp_adjust_head(xdp, i64::from(0 - 14).cast_unsigned())
+            .cast_signed()
+            != 0
+        {
             return 1;
         }
         store16(hdr, 12, 1);
@@ -1371,8 +1512,11 @@ const _: () = {
 /// constant") __msg("requires this memory size to be a verifier-known
 /// constant")` (twice): the kernel ends the eight loads.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn skb_invalid_ctx(context: *const u8) -> u64 {
+    fn skb_invalid_ctx(context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let _ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _r1 = context;
         ended();
@@ -1380,7 +1524,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_meta_invalid_ctx(context: *const u8) -> u64 {
+    fn skb_meta_invalid_ctx(
+        context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let _meta = MaybeUninit::<[u8; 16]>::uninit();
         let _r1 = context;
         ended();
@@ -1388,7 +1535,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_invalid_ctx_fentry(skb: *const u8) -> u64 {
+    fn skb_invalid_ctx_fentry(
+        skb: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let _ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _r1 = skb;
         ended();
@@ -1396,7 +1546,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_invalid_ctx_fexit(skb: *const u8) -> u64 {
+    fn skb_invalid_ctx_fexit(
+        skb: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let _ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _r1 = skb;
         ended();
@@ -1404,7 +1557,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uninit_write_into_slot(ringbuf: *const u8) -> u64 {
+    fn uninit_write_into_slot() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut data = MaybeUninit::<[u8; 80]>::uninit();
         let data_ptr = data.as_mut_ptr().cast::<u8>().wrapping_add(64);
         bpf_ringbuf_reserve_dynptr(ringbuf, 80, 0, data_ptr);
@@ -1414,7 +1568,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_invalid_ctx(context: *const u8) -> u64 {
+    fn xdp_invalid_ctx(
+        context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let _ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _r1 = context;
         ended();
@@ -1422,7 +1579,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_slice_var_len1(skb: *const u8, hdr_size: &u32) -> u64 {
+    fn dynptr_slice_var_len1(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        hdr_size: &u32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let _buffer = [0_u8; 14];
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
@@ -1435,7 +1596,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_slice_var_len2(skb: *const u8, hdr_size: &u32) -> u64 {
+    fn dynptr_slice_var_len2(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        hdr_size: &u32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let _buffer = [0_u8; 14];
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
@@ -1474,6 +1639,10 @@ const _: () = {
 /// access 'scalar'")` (twice) and `__msg("the prog does not allow writes to
 /// packet data")`: the kernel ends the three loads.
 const _: () = {
+    static ARRAY_MAP3: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
     extern "C" fn callback(_index: u64, data: *mut u8) -> i64 {
         store32(data, 0, 123);
@@ -1481,10 +1650,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_slice_commuted_invalidate(
-        ringbuf: *const u8,
-        val: &mut i32,
-    ) -> u64 {
+    fn dynptr_slice_commuted_invalidate(val: &mut i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 4, 0, ptr.as_mut_ptr().cast());
         let slice = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 4);
@@ -1502,9 +1669,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_data_slices(array_map3: *const u8, val: &i32) -> u64 {
+    fn invalid_data_slices(val: &i32) -> u64 {
+        let array_map3 = &raw const ARRAY_MAP3;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        if get_map_val_dynptr(array_map3, val, ptr.as_mut_ptr().cast()) != 0 {
+        if get_map_val_dynptr(array_map3.cast(), val, ptr.as_mut_ptr().cast())
+            != 0
+        {
             return 0;
         }
         let slice = bpf_dynptr_data(ptr.as_ptr().cast(), 0, 4);
@@ -1517,7 +1687,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_slice_rdwr_rdonly(skb: *const u8) -> u64 {
+    fn invalid_slice_rdwr_rdonly(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let _buffer = [0_u8; 14];
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
@@ -1542,6 +1715,8 @@ const _: () = {
 /// `__msg("cannot overwrite referenced dynptr")`: the kernel ends the six
 /// loads.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
     fn dynptr_adjust_invalid() -> u64 {
         let mut ptr = [0_u8; 16];
@@ -1579,7 +1754,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_invalid2(xdp: *const u8, ringbuf: *const u8) -> u64 {
+    fn clone_invalid2(xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+        let ringbuf = &raw const RINGBUF;
+        let xdp = ptr::from_ref(xdp).cast::<u8>();
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_xdp(xdp, 0, ptr1.as_mut_ptr().cast());
@@ -1613,14 +1790,17 @@ const _: () = {
 /// times) and `__msg("invalid mem access 'scalar'")` (six times): the kernel
 /// ends the nine loads.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn clone_invalidate1(ringbuf: *const u8, val: &i32) -> u64 {
+    fn clone_invalidate1(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut read_data = MaybeUninit::<[u8; 64]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -1637,13 +1817,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_invalidate2(ringbuf: *const u8, val: &i32) -> u64 {
+    fn clone_invalidate2(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         let mut read_data = MaybeUninit::<[u8; 64]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -1660,14 +1841,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_invalidate3(ringbuf: *const u8, val: &i32) -> u64 {
+    fn clone_invalidate3(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone2 = MaybeUninit::<[u8; 16]>::uninit();
         let mut read_data = MaybeUninit::<[u8; 64]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -1685,12 +1867,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_invalidate4(ringbuf: *const u8, val: &i32) -> u64 {
+    fn clone_invalidate4(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -1705,12 +1888,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_invalidate5(ringbuf: *const u8, val: &i32) -> u64 {
+    fn clone_invalidate5(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -1725,13 +1909,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_invalidate6(ringbuf: *const u8, val: &i32) -> u64 {
+    fn clone_invalidate6(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone2 = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -1747,11 +1932,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_skb_packet_data(skb: &[u8; 192]) -> u64 {
+    fn clone_skb_packet_data(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut buffer = [0_u8; 4];
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        bpf_dynptr_from_skb(skb.as_ptr(), 0, ptr.as_mut_ptr().cast());
+        bpf_dynptr_from_skb(
+            ptr::from_ref(skb).cast::<u8>(),
+            0,
+            ptr.as_mut_ptr().cast(),
+        );
         bpf_dynptr_clone(ptr.as_ptr().cast(), clone.as_mut_ptr().cast());
         let data = bpf_dynptr_slice_rdwr(
             clone.as_ptr().cast(),
@@ -1762,7 +1951,12 @@ const _: () = {
         if data.is_null() {
             return 1;
         }
-        if bpf_skb_pull_data(skb.as_ptr(), low32(load32(skb.as_ptr(), 0))) != 0
+        if bpf_skb_pull_data(
+            ptr::from_ref(skb).cast::<u8>(),
+            u64::from(low32(load32(ptr::from_ref(skb).cast::<u8>(), 0))),
+        )
+        .cast_signed()
+            != 0
         {
             return 0;
         }
@@ -1771,17 +1965,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_skb_packet_meta(skb: &[u8; 192]) -> u64 {
+    fn clone_skb_packet_meta(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
-        bpf_dynptr_from_skb_meta(skb.as_ptr(), 0, meta.as_mut_ptr().cast());
+        bpf_dynptr_from_skb_meta(
+            ptr::from_ref(skb).cast::<u8>(),
+            0,
+            meta.as_mut_ptr().cast(),
+        );
         bpf_dynptr_clone(meta.as_ptr().cast(), clone.as_mut_ptr().cast());
         let md =
             bpf_dynptr_slice_rdwr(clone.as_ptr().cast(), 0, ptr::null_mut(), 1);
         if md.is_null() {
             return 0;
         }
-        if bpf_skb_pull_data(skb.as_ptr(), low32(load32(skb.as_ptr(), 0))) != 0
+        if bpf_skb_pull_data(
+            ptr::from_ref(skb).cast::<u8>(),
+            u64::from(low32(load32(ptr::from_ref(skb).cast::<u8>(), 0))),
+        )
+        .cast_signed()
+            != 0
         {
             return 0;
         }
@@ -1790,7 +1993,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clone_xdp_packet_data(xdp: *const u8) -> u64 {
+    fn clone_xdp_packet_data(xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+        let xdp = ptr::from_ref(xdp).cast::<u8>();
         let mut buffer = [0_u8; 4];
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
@@ -1805,7 +2009,10 @@ const _: () = {
         if data.is_null() {
             return 1;
         }
-        if bpf_xdp_adjust_head(xdp, 0 - 14) != 0 {
+        if bpf_xdp_adjust_head(xdp, i64::from(0 - 14).cast_unsigned())
+            .cast_signed()
+            != 0
+        {
             return 1;
         }
         store32(data, 0, 123);
@@ -1844,11 +2051,20 @@ const _: () = {
 /// mem access 'scalar'")` and `__success`: the kernel loads the third, the
 /// fifth and the seventh programs and ends the other four.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn test_dynptr_skb_small_buff(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_skb_small_buff(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut buffer = [0_u8; 8];
-        if bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return 1;
         }
@@ -1859,6 +2075,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_call_bpf_dynptr(_dynptr: *const u8) -> i64 {
+        global();
         let ret: i64 = 0;
         ret
     }
@@ -1872,7 +2089,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_overwrite_ref_with_clone(ringbuf: *const u8) -> u64 {
+    fn dynptr_overwrite_ref_with_clone() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
@@ -1883,7 +2101,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_overwrite_ref_last_clone(ringbuf: *const u8) -> u64 {
+    fn dynptr_overwrite_ref_last_clone() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
@@ -1894,7 +2113,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_overwrite_clone_with_original(ringbuf: *const u8) -> u64 {
+    fn dynptr_overwrite_clone_with_original() -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(ringbuf, 64, 0, ptr.as_mut_ptr().cast());
@@ -1905,15 +2125,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_overwrite_ref_invalidate_slice(
-        ringbuf: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn dynptr_overwrite_ref_invalidate_slice(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -1928,15 +2146,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dynptr_overwrite_ref_clone_slice_valid(
-        ringbuf: *const u8,
-        val: &i32,
-    ) -> u64 {
+    fn dynptr_overwrite_ref_clone_slice_valid(val: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            (*val).cast_unsigned(),
+            u64::from((*val).cast_unsigned()),
             0,
             ptr.as_mut_ptr().cast(),
         );
@@ -2080,6 +2296,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_call_bpf_dynptr_data(dynptr: *const u8) -> i64 {
+        global();
         bpf_dynptr_data(dynptr, 0xA, 0xA);
         0
     }
@@ -2101,7 +2318,7 @@ const _: () = {
             #[inline(never)]
             fn $name(user_ringbuf: *const u8) -> u64 {
                 bpf_user_ringbuf_drain(
-                    user_ringbuf,
+                    user_ringbuf.cast(),
                     $callback,
                     ptr::null_mut(),
                     0,
@@ -2188,7 +2405,8 @@ const _: () = {
             4,
             !0_u64,
             ptr.as_mut_ptr().cast(),
-        );
+        )
+        .cast_signed();
         if ret != -22 {
             return 0;
         }
@@ -2196,11 +2414,12 @@ const _: () = {
         if trusted_keyring.is_null() {
             return 0;
         }
-        *err = bpf_verify_pkcs7_signature(
+        *err = low32(bpf_verify_pkcs7_signature(
             ptr.as_ptr().cast(),
             ptr.as_ptr().cast(),
             trusted_keyring,
-        );
+        ))
+        .cast_signed();
         bpf_key_put(trusted_keyring);
         0
     }
@@ -2229,12 +2448,14 @@ const _: () = {
         if file.is_null() {
             return 0;
         }
-        *err = bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast());
+        *err = low32(bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()))
+            .cast_signed();
         u64::from(*err != 0)
     }
 
     #[inline(never)]
-    fn xdp_wrong_dynptr_type(xdp: *const u8) -> u64 {
+    fn xdp_wrong_dynptr_type(xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+        let xdp = ptr::from_ref(xdp).cast::<u8>();
         let mut dynptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_xdp(xdp, 0, dynptr.as_mut_ptr().cast());
         ended();
@@ -2257,7 +2478,10 @@ const _: () = {
         if file.is_null() {
             return 0;
         }
-        if bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             bpf_dynptr_file_discard(dynptr.as_mut_ptr().cast());
             bpf_put_file(file);
             return 0;
@@ -2283,7 +2507,10 @@ const _: () = {
             return 0;
         }
         'out: {
-            if bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()) != 0 {
+            if low32(bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()))
+                .cast_signed()
+                != 0
+            {
                 break 'out;
             }
             let data = bpf_dynptr_slice(
@@ -2369,10 +2596,11 @@ const _: () = {
 
     #[inline(never)]
     fn dynptr_use_after_invalidate_clone(
-        skb: *mut u8,
+        skb: &mut BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
         to_free: *mut u8,
         proto: &mut i32,
     ) -> u64 {
+        let skb = ptr::from_mut(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr_clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
@@ -2390,7 +2618,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_dynptr(skb: *mut u8, to_free: *mut u8, proto: &mut i32) -> u64 {
+    fn invalid_dynptr(
+        skb: &mut BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+        to_free: *mut u8,
+        proto: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_mut(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
         bpf_qdisc_skb_drop(skb, to_free);
@@ -2403,7 +2636,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_dynptr_cross_frame(skb: *mut u8, proto: &mut i32) -> u64 {
+    fn invalid_dynptr_cross_frame(
+        skb: &mut BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+        proto: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_mut(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
         let hdr = bpf_dynptr_slice(ptr.as_ptr().cast(), 0, ptr::null_mut(), 14);
@@ -2417,10 +2654,11 @@ const _: () = {
 
     #[inline(never)]
     fn invalid_dynptr_slice(
-        skb: *mut u8,
+        skb: &mut BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
         to_free: *mut u8,
         proto: &mut i32,
     ) -> u64 {
+        let skb = ptr::from_mut(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
         let hdr = bpf_dynptr_slice(ptr.as_ptr().cast(), 0, ptr::null_mut(), 14);
@@ -2448,7 +2686,11 @@ const _: () = {
 macro bpf_for($i:ident in $start:expr, $end:expr => $body:block) {{
     let mut it = MaybeUninit::<u64>::uninit();
     let it = it.as_mut_ptr().cast::<u8>();
-    bpf_iter_num_new(it, $start, $end);
+    bpf_iter_num_new(
+        it,
+        i64::from($start).cast_unsigned(),
+        i64::from($end).cast_unsigned(),
+    );
     loop {
         let t = bpf_iter_num_next(it);
         if t.is_null() {
@@ -2494,9 +2736,12 @@ fn or_else(err: i32, value: impl FnOnce() -> i32) -> i32 {
 /// `ASSERT_OK(err, "dynptr_success__load")` for each table row: the kernel
 /// loads the programs.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+    static ARRAY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn test_read_write(
-        ringbuf: *const u8,
+        ringbuf: *const BpfMap,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
@@ -2517,6 +2762,7 @@ const _: () = {
                 64,
                 0,
             )
+            .cast_signed()
             .cast_unsigned(),
         )
         .cast_signed();
@@ -2529,6 +2775,7 @@ const _: () = {
                     0,
                     0,
                 )
+                .cast_signed()
                 .cast_unsigned(),
             )
             .cast_signed()
@@ -2547,7 +2794,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_dynptr_data(
-        array_map: *const u8,
+        array_map: *const BpfMap,
         map_val: Option<&mut [u8; 4]>,
         pid_tgid: u64,
         pid: &i32,
@@ -2602,6 +2849,7 @@ const _: () = {
         store32(data, 0, 999);
         *err = low32(
             bpf_probe_read_kernel((&raw mut val).cast(), 4, data)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -2630,7 +2878,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_ringbuf(
-        ringbuf: *const u8,
+        ringbuf: *const BpfMap,
         pid_tgid: u64,
         pid: &i32,
         val: &mut i32,
@@ -2643,10 +2891,11 @@ const _: () = {
         let err = low32(
             bpf_ringbuf_reserve_dynptr(
                 ringbuf,
-                val.cast_unsigned(),
+                u64::from(val.cast_unsigned()),
                 0,
                 ptr.as_mut_ptr().cast(),
             )
+            .cast_signed()
             .cast_unsigned(),
         )
         .cast_signed();
@@ -2675,15 +2924,23 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_skb_readonly(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_skb_readonly(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let write_data: [u8; 2] = [1, 2];
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        if bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return bounded(1, 0, 1);
         }
         let ret =
-            bpf_dynptr_write(ptr.as_ptr().cast(), 0, write_data.as_ptr(), 2, 0);
+            bpf_dynptr_write(ptr.as_ptr().cast(), 0, write_data.as_ptr(), 2, 0)
+                .cast_signed();
         if ret != -22 {
             *err = 2;
             return bounded(1, 0, 1);
@@ -2692,9 +2949,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_skb_data(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_skb_data(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        if bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return bounded(1, 0, 1);
         }
@@ -2707,9 +2971,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_skb_slice_non_linear(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_skb_slice_non_linear(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        if bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return 1;
         }
@@ -2726,10 +2997,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_skb_meta_data(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_skb_meta_data(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         *err = 1;
-        let ret = bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast());
+        let ret =
+            low32(bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast()))
+                .cast_signed();
         if ret != 0 {
             return 1;
         }
@@ -2743,21 +3020,28 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_skb_meta_flags(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_skb_meta_flags(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         const INVALID_FLAGS: u64 = !0;
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         let mut buf = MaybeUninit::<u8>::uninit();
         *err = 1;
-        let ret = bpf_dynptr_from_skb_meta(
+        let ret = low32(bpf_dynptr_from_skb_meta(
             skb,
             INVALID_FLAGS,
             meta.as_mut_ptr().cast(),
-        );
+        ))
+        .cast_signed();
         if ret != -22 {
             return 1;
         }
         *err = 2;
-        let ret = bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast());
+        let ret =
+            low32(bpf_dynptr_from_skb_meta(skb, 0, meta.as_mut_ptr().cast()))
+                .cast_signed();
         if ret != 0 {
             return 1;
         }
@@ -2768,7 +3052,8 @@ const _: () = {
             meta.as_ptr().cast(),
             0,
             INVALID_FLAGS,
-        );
+        )
+        .cast_signed();
         if ret != -22 {
             return 1;
         }
@@ -2779,7 +3064,8 @@ const _: () = {
             buf.as_ptr(),
             0,
             INVALID_FLAGS,
-        );
+        )
+        .cast_signed();
         if ret != -22 {
             return 1;
         }
@@ -2789,7 +3075,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_adjust(
-        ringbuf: *const u8,
+        ringbuf: *const BpfMap,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
@@ -2805,10 +3091,11 @@ const _: () = {
             *err = low32(
                 bpf_ringbuf_reserve_dynptr(
                     ringbuf,
-                    bytes,
+                    u64::from(bytes),
                     0,
                     ptr.as_mut_ptr().cast(),
                 )
+                .cast_signed()
                 .cast_unsigned(),
             )
             .cast_signed();
@@ -2820,11 +3107,12 @@ const _: () = {
                 *err = 2;
                 break 'done;
             }
-            *err = bpf_dynptr_adjust(
+            *err = low32(bpf_dynptr_adjust(
                 ptr.as_mut_ptr().cast(),
                 u64::from(off),
                 bpf_dynptr_size(ptr.as_ptr().cast()),
-            );
+            ))
+            .cast_signed();
             if *err != 0 {
                 *err = 3;
                 break 'done;
@@ -2833,8 +3121,12 @@ const _: () = {
                 *err = 4;
                 break 'done;
             }
-            *err =
-                bpf_dynptr_adjust(ptr.as_mut_ptr().cast(), u64::from(off), 15);
+            *err = low32(bpf_dynptr_adjust(
+                ptr.as_mut_ptr().cast(),
+                u64::from(off),
+                15,
+            ))
+            .cast_signed();
             if *err != 0 {
                 *err = 5;
                 break 'done;
@@ -2850,7 +3142,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_adjust_err(
-        ringbuf: *const u8,
+        ringbuf: *const BpfMap,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
@@ -2866,41 +3158,52 @@ const _: () = {
         'done: {
             if bpf_ringbuf_reserve_dynptr(
                 ringbuf,
-                size,
+                u64::from(size),
                 0,
                 ptr.as_mut_ptr().cast(),
-            ) != 0
+            )
+            .cast_signed()
+                != 0
             {
                 *err = 1;
                 break 'done;
             }
-            if bpf_dynptr_adjust(ptr.as_mut_ptr().cast(), 5, 1) != -22 {
+            if low32(bpf_dynptr_adjust(ptr.as_mut_ptr().cast(), 5, 1))
+                .cast_signed()
+                != -22
+            {
                 *err = 2;
                 break 'done;
             }
-            if bpf_dynptr_adjust(
+            if low32(bpf_dynptr_adjust(
                 ptr.as_mut_ptr().cast(),
                 u64::from(size + 1),
                 u64::from(size + 1),
-            ) != -34
+            ))
+            .cast_signed()
+                != -34
             {
                 *err = 3;
                 break 'done;
             }
-            if bpf_dynptr_adjust(
+            if low32(bpf_dynptr_adjust(
                 ptr.as_mut_ptr().cast(),
                 0,
                 u64::from(size + 1),
-            ) != -34
+            ))
+            .cast_signed()
+                != -34
             {
                 *err = 4;
                 break 'done;
             }
-            if bpf_dynptr_adjust(
+            if low32(bpf_dynptr_adjust(
                 ptr.as_mut_ptr().cast(),
                 u64::from(off),
                 u64::from(size),
-            ) != 0
+            ))
+            .cast_signed()
+                != 0
             {
                 *err = 5;
                 break 'done;
@@ -2911,7 +3214,9 @@ const _: () = {
                 write_data.as_ptr(),
                 45,
                 0,
-            ) != -7
+            )
+            .cast_signed()
+                != -7
             {
                 *err = 6;
                 break 'done;
@@ -2925,7 +3230,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_zero_size_dynptr(
-        ringbuf: *const u8,
+        ringbuf: *const BpfMap,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
@@ -2940,19 +3245,23 @@ const _: () = {
         'done: {
             if bpf_ringbuf_reserve_dynptr(
                 ringbuf,
-                size,
+                u64::from(size),
                 0,
                 ptr.as_mut_ptr().cast(),
-            ) != 0
+            )
+            .cast_signed()
+                != 0
             {
                 *err = 1;
                 break 'done;
             }
-            if bpf_dynptr_adjust(
+            if low32(bpf_dynptr_adjust(
                 ptr.as_mut_ptr().cast(),
                 u64::from(size),
                 u64::from(size),
-            ) != 0
+            ))
+            .cast_signed()
+                != 0
             {
                 *err = 2;
                 break 'done;
@@ -2963,7 +3272,9 @@ const _: () = {
                 ptr.as_ptr().cast(),
                 0,
                 0,
-            ) != -7
+            )
+            .cast_signed()
+                != -7
             {
                 *err = 3;
                 break 'done;
@@ -2974,7 +3285,9 @@ const _: () = {
                 &raw const write_data,
                 1,
                 0,
-            ) != -7
+            )
+            .cast_signed()
+                != -7
             {
                 *err = 4;
                 break 'done;
@@ -2985,7 +3298,9 @@ const _: () = {
                 ptr.as_ptr().cast(),
                 0,
                 0,
-            ) != 0
+            )
+            .cast_signed()
+                != 0
             {
                 *err = 5;
                 break 'done;
@@ -2996,7 +3311,9 @@ const _: () = {
                 &raw const write_data,
                 0,
                 0,
-            ) != 0
+            )
+            .cast_signed()
+                != 0
             {
                 *err = 6;
                 break 'done;
@@ -3009,7 +3326,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_dynptr_is_null(
-        ringbuf: *const u8,
+        ringbuf: *const BpfMap,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
@@ -3023,30 +3340,34 @@ const _: () = {
         'exit_early: {
             if bpf_ringbuf_reserve_dynptr(
                 ringbuf,
-                low32(size),
+                u64::from(low32(size)),
                 123,
                 ptr1.as_mut_ptr().cast(),
-            ) != -22
+            )
+            .cast_signed()
+                != -22
             {
                 *err = 1;
                 break 'exit_early;
             }
-            if !bpf_dynptr_is_null(ptr1.as_ptr().cast()) {
+            if !(bpf_dynptr_is_null(ptr1.as_ptr().cast()) != 0) {
                 *err = 2;
                 break 'exit_early;
             }
             'exit: {
                 if bpf_ringbuf_reserve_dynptr(
                     ringbuf,
-                    low32(size),
+                    u64::from(low32(size)),
                     0,
                     ptr2.as_mut_ptr().cast(),
-                ) != 0
+                )
+                .cast_signed()
+                    != 0
                 {
                     *err = 3;
                     break 'exit;
                 }
-                if bpf_dynptr_is_null(ptr2.as_ptr().cast()) {
+                if bpf_dynptr_is_null(ptr2.as_ptr().cast()) != 0 {
                     *err = 4;
                     break 'exit;
                 }
@@ -3059,26 +3380,33 @@ const _: () = {
 
     #[inline(never)]
     fn test_dynptr_is_rdonly(
-        skb: *const u8,
-        ringbuf: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        ringbuf: *const BpfMap,
         err: &mut i32,
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr3 = MaybeUninit::<[u8; 16]>::uninit();
-        if bpf_dynptr_from_skb(skb, 123, ptr1.as_mut_ptr().cast()) != -22 {
+        if low32(bpf_dynptr_from_skb(skb, 123, ptr1.as_mut_ptr().cast()))
+            .cast_signed()
+            != -22
+        {
             *err = 1;
             return bounded(0, 0, 1);
         }
-        if bpf_dynptr_is_rdonly(ptr1.as_ptr().cast()) {
+        if bpf_dynptr_is_rdonly(ptr1.as_ptr().cast()) != 0 {
             *err = 2;
             return bounded(0, 0, 1);
         }
-        if bpf_dynptr_from_skb(skb, 0, ptr2.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr2.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 3;
             return bounded(0, 0, 1);
         }
-        if !bpf_dynptr_is_rdonly(ptr2.as_ptr().cast()) {
+        if !(bpf_dynptr_is_rdonly(ptr2.as_ptr().cast()) != 0) {
             *err = 4;
             return bounded(0, 0, 1);
         }
@@ -3088,12 +3416,14 @@ const _: () = {
                 64,
                 0,
                 ptr3.as_mut_ptr().cast(),
-            ) != 0
+            )
+            .cast_signed()
+                != 0
             {
                 *err = 5;
                 break 'done;
             }
-            if bpf_dynptr_is_rdonly(ptr3.as_ptr().cast()) {
+            if bpf_dynptr_is_rdonly(ptr3.as_ptr().cast()) != 0 {
                 *err = 6;
                 break 'done;
             }
@@ -3103,24 +3433,38 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_clone(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_clone(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr1 = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr2 = MaybeUninit::<[u8; 16]>::uninit();
         let off: u32 = 2;
-        if bpf_dynptr_from_skb(skb, 0, ptr1.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr1.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return bounded(0, 0, 1);
         }
-        if bpf_dynptr_adjust(
+        if low32(bpf_dynptr_adjust(
             ptr1.as_mut_ptr().cast(),
             u64::from(off),
             bpf_dynptr_size(ptr1.as_ptr().cast()),
-        ) != 0
+        ))
+        .cast_signed()
+            != 0
         {
             *err = 2;
             return bounded(0, 0, 1);
         }
-        if bpf_dynptr_clone(ptr1.as_ptr().cast(), ptr2.as_mut_ptr().cast()) != 0
+        if low32(bpf_dynptr_clone(
+            ptr1.as_ptr().cast(),
+            ptr2.as_mut_ptr().cast(),
+        ))
+        .cast_signed()
+            != 0
         {
             *err = 3;
             return bounded(0, 0, 1);
@@ -3130,8 +3474,8 @@ const _: () = {
             *err = 4;
             return bounded(0, 0, 1);
         }
-        if bpf_dynptr_is_rdonly(ptr2.as_ptr().cast())
-            != bpf_dynptr_is_rdonly(ptr1.as_ptr().cast())
+        if (bpf_dynptr_is_rdonly(ptr2.as_ptr().cast()) != 0)
+            != (bpf_dynptr_is_rdonly(ptr1.as_ptr().cast()) != 0)
         {
             *err = 5;
             return bounded(0, 0, 1);
@@ -3145,9 +3489,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_skb_no_buff(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_skb_no_buff(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        if bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return bounded(1, 0, 1);
         }
@@ -3156,9 +3507,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_skb_strcmp(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_skb_strcmp(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        if bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return bounded(1, 0, 1);
         }
@@ -3172,17 +3530,30 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_skb_tp_btf(context: &[u8; 16], err: &mut i32) -> u64 {
-        let skb: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+    fn test_dynptr_skb_tp_btf(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        err: &mut i32,
+    ) -> u64 {
+        let skb: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let write_data: [u8; 2] = [1, 2];
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        if bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()) != 0 {
+        if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed()
+            != 0
+        {
             *err = 1;
             return 1;
         }
         let ret =
-            bpf_dynptr_write(ptr.as_ptr().cast(), 0, write_data.as_ptr(), 2, 0);
+            bpf_dynptr_write(ptr.as_ptr().cast(), 0, write_data.as_ptr(), 2, 0)
+                .cast_signed();
         if ret != -22 {
             *err = 2;
             return 1;
@@ -3243,6 +3614,8 @@ const _: () = {
 /// `prog_tests/dynptr.c` states `ASSERT_OK(err, "dynptr_success__load")`
 /// for each row: the kernel loads the eighteen programs.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(always)]
     fn at(i: i32) -> isize {
         isize::try_from(i).unwrap_or(isize::MAX)
@@ -3268,57 +3641,72 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_copy(ringbuf: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_copy(ringbuf: *const BpfMap, err: &mut i32) -> u64 {
         let data = *b"hello there, world!!\0";
         let mut buf = [0_u8; 32];
         let sz: u32 = 21;
         let mut src = MaybeUninit::<[u8; 16]>::uninit();
         let mut dst = MaybeUninit::<[u8; 16]>::uninit();
-        bpf_ringbuf_reserve_dynptr(ringbuf, sz, 0, src.as_mut_ptr().cast());
-        bpf_ringbuf_reserve_dynptr(ringbuf, sz, 0, dst.as_mut_ptr().cast());
+        bpf_ringbuf_reserve_dynptr(
+            ringbuf,
+            u64::from(sz),
+            0,
+            src.as_mut_ptr().cast(),
+        );
+        bpf_ringbuf_reserve_dynptr(
+            ringbuf,
+            u64::from(sz),
+            0,
+            dst.as_mut_ptr().cast(),
+        );
         *err = int(bpf_dynptr_write(
             src.as_ptr().cast(),
             0,
             data.as_ptr(),
-            sz,
+            u64::from(sz),
             0,
-        ));
+        )
+        .cast_signed());
         *err = or_else(*err, || {
-            bpf_dynptr_copy(
+            low32(bpf_dynptr_copy(
                 dst.as_ptr().cast(),
                 0,
                 src.as_ptr().cast(),
                 0,
                 u64::from(sz),
-            )
+            ))
+            .cast_signed()
         });
         *err = or_else(*err, || {
             int(bpf_dynptr_read(
                 buf.as_mut_ptr(),
-                sz,
+                u64::from(sz),
                 dst.as_ptr().cast(),
                 0,
                 0,
-            ))
+            )
+            .cast_signed())
         });
         *err = or_else(*err, || bpf_memcmp(data.as_ptr(), buf.as_ptr(), sz));
         *err = or_else(*err, || {
-            bpf_dynptr_copy(
+            low32(bpf_dynptr_copy(
                 dst.as_ptr().cast(),
                 3,
                 src.as_ptr().cast(),
                 5,
                 u64::from(sz - 5),
-            )
+            ))
+            .cast_signed()
         });
         *err = or_else(*err, || {
             int(bpf_dynptr_read(
                 buf.as_mut_ptr(),
-                sz - 5,
+                u64::from(sz - 5),
                 dst.as_ptr().cast(),
                 3,
                 0,
-            ))
+            )
+            .cast_signed())
         });
         *err = or_else(*err, || {
             bpf_memcmp(data.as_ptr().wrapping_add(5), buf.as_ptr(), sz - 5)
@@ -3330,10 +3718,11 @@ const _: () = {
 
     #[inline(never)]
     fn test_dynptr_copy_xdp(
-        xdp: *const u8,
-        ringbuf: *const u8,
+        xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        ringbuf: *const BpfMap,
         err: &mut i32,
     ) -> u64 {
+        let xdp = ptr::from_ref(xdp).cast::<u8>();
         let mut ptr_buf = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr_xdp = MaybeUninit::<[u8; 16]>::uninit();
         let data = *b"qwertyuiopasdfghjkl\0";
@@ -3344,7 +3733,7 @@ const _: () = {
         let xdp_data_size = low32(bpf_dynptr_size(ptr_xdp.as_ptr().cast()));
         bpf_ringbuf_reserve_dynptr(
             ringbuf,
-            len.wrapping_mul(chunks.cast_unsigned()),
+            u64::from(len.wrapping_mul(chunks.cast_unsigned())),
             0,
             ptr_buf.as_mut_ptr().cast(),
         );
@@ -3353,11 +3742,11 @@ const _: () = {
             bpf_for!(i in 0, chunks => {
                 *err = int(bpf_dynptr_write(
                     ptr_buf.as_ptr().cast(),
-                    i.cast_unsigned().wrapping_mul(len),
+                    u64::from(i.cast_unsigned().wrapping_mul(len)),
                     data.as_ptr(),
-                    len,
+                    u64::from(len),
                     0,
-                ));
+                ).cast_signed());
                 if *err != 0 {
                     failed = true;
                     break;
@@ -3366,13 +3755,14 @@ const _: () = {
             if failed {
                 break 'out;
             }
-            *err = bpf_dynptr_copy(
+            *err = low32(bpf_dynptr_copy(
                 ptr_xdp.as_ptr().cast(),
                 0,
                 ptr_buf.as_ptr().cast(),
                 0,
                 u64::from(len.wrapping_mul(chunks.cast_unsigned())),
-            );
+            ))
+            .cast_signed();
             if *err != 0 {
                 break 'out;
             }
@@ -3380,11 +3770,11 @@ const _: () = {
                 buf = [0; 32];
                 *err = int(bpf_dynptr_read(
                     buf.as_mut_ptr(),
-                    len,
+                    u64::from(len),
                     ptr_xdp.as_ptr().cast(),
-                    i.cast_unsigned().wrapping_mul(len),
+                    u64::from(i.cast_unsigned().wrapping_mul(len)),
                     0,
-                ));
+                ).cast_signed());
                 if *err != 0 || bpf_memcmp(data.as_ptr(), buf.as_ptr(), len) != 0 {
                     failed = true;
                     break;
@@ -3397,11 +3787,11 @@ const _: () = {
             bpf_for!(i in 0, chunks => {
                 *err = int(bpf_dynptr_write(
                     ptr_buf.as_ptr().cast(),
-                    i.cast_unsigned().wrapping_mul(len),
+                    u64::from(i.cast_unsigned().wrapping_mul(len)),
                     buf.as_ptr(),
-                    len,
+                    u64::from(len),
                     0,
-                ));
+                ).cast_signed());
                 if *err != 0 {
                     failed = true;
                     break;
@@ -3410,13 +3800,14 @@ const _: () = {
             if failed {
                 break 'out;
             }
-            *err = bpf_dynptr_copy(
+            *err = low32(bpf_dynptr_copy(
                 ptr_buf.as_ptr().cast(),
                 0,
                 ptr_xdp.as_ptr().cast(),
                 0,
                 u64::from(len.wrapping_mul(chunks.cast_unsigned())),
-            );
+            ))
+            .cast_signed();
             if *err != 0 {
                 break 'out;
             }
@@ -3424,11 +3815,11 @@ const _: () = {
                 buf = [0; 32];
                 *err = int(bpf_dynptr_read(
                     buf.as_mut_ptr(),
-                    len,
+                    u64::from(len),
                     ptr_buf.as_ptr().cast(),
-                    i.cast_unsigned().wrapping_mul(len),
+                    u64::from(i.cast_unsigned().wrapping_mul(len)),
                     0,
-                ));
+                ).cast_signed());
                 if *err != 0 || bpf_memcmp(data.as_ptr(), buf.as_ptr(), len) != 0 {
                     failed = true;
                     break;
@@ -3437,13 +3828,14 @@ const _: () = {
             if failed {
                 break 'out;
             }
-            *err = bpf_dynptr_copy(
+            *err = low32(bpf_dynptr_copy(
                 ptr_xdp.as_ptr().cast(),
                 2,
                 ptr_xdp.as_ptr().cast(),
                 u64::from(len),
                 u64::from(len.wrapping_mul((chunks - 1).cast_unsigned())),
-            );
+            ))
+            .cast_signed();
             if *err != 0 {
                 break 'out;
             }
@@ -3451,11 +3843,11 @@ const _: () = {
                 buf = [0; 32];
                 *err = int(bpf_dynptr_read(
                     buf.as_mut_ptr(),
-                    len,
+                    u64::from(len),
                     ptr_xdp.as_ptr().cast(),
-                    2_u32.wrapping_add(i.cast_unsigned().wrapping_mul(len)),
+                    u64::from(2_u32.wrapping_add(i.cast_unsigned().wrapping_mul(len))),
                     0,
-                ));
+                ).cast_signed());
                 if *err != 0 || bpf_memcmp(data.as_ptr(), buf.as_ptr(), len) != 0 {
                     failed = true;
                     break;
@@ -3464,13 +3856,15 @@ const _: () = {
             if failed {
                 break 'out;
             }
-            if bpf_dynptr_copy(
+            if low32(bpf_dynptr_copy(
                 ptr_xdp.as_ptr().cast(),
                 u64::from(xdp_data_size.wrapping_sub(3000)),
                 ptr_xdp.as_ptr().cast(),
                 0,
                 u64::from(len.wrapping_mul(chunks.cast_unsigned())),
-            ) != -7
+            ))
+            .cast_signed()
+                != -7
             {
                 *err = 1;
             }
@@ -3492,9 +3886,16 @@ const _: () = {
             u64::from(data_sz),
             0,
             ptr.as_mut_ptr().cast(),
-        ));
+        )
+        .cast_signed());
         *err = or_else(*err, || {
-            bpf_dynptr_memset(ptr.as_ptr().cast(), 0, u64::from(data_sz), 0)
+            low32(bpf_dynptr_memset(
+                ptr.as_ptr().cast(),
+                0,
+                u64::from(data_sz),
+                0,
+            ))
+            .cast_signed()
         });
         *err = or_else(*err, || {
             bpf_memcmp(zeroes.as_ptr(), memset_zero_data.as_ptr(), data_sz)
@@ -3521,9 +3922,16 @@ const _: () = {
             u64::from(data_sz),
             0,
             ptr.as_mut_ptr().cast(),
-        ));
+        )
+        .cast_signed());
         *err = or_else(*err, || {
-            bpf_dynptr_memset(ptr.as_ptr().cast(), 0, u64::from(data_sz), 42)
+            low32(bpf_dynptr_memset(
+                ptr.as_ptr().cast(),
+                0,
+                u64::from(data_sz),
+                42,
+            ))
+            .cast_signed()
         });
         *err = or_else(*err, || {
             bpf_memcmp(expected, memset_notzero_data.as_ptr(), data_sz)
@@ -3544,9 +3952,11 @@ const _: () = {
             u64::from(data_sz),
             0,
             ptr.as_mut_ptr().cast(),
-        ));
-        *err =
-            or_else(*err, || bpf_dynptr_memset(ptr.as_ptr().cast(), 8, 4, 0));
+        )
+        .cast_signed());
+        *err = or_else(*err, || {
+            low32(bpf_dynptr_memset(ptr.as_ptr().cast(), 8, 4, 0)).cast_signed()
+        });
         *err = or_else(*err, || {
             bpf_memcmp(
                 expected.as_ptr(),
@@ -3570,16 +3980,20 @@ const _: () = {
             u64::from(data_sz),
             0,
             ptr.as_mut_ptr().cast(),
-        ));
-        *err =
-            or_else(*err, || bpf_dynptr_adjust(ptr.as_mut_ptr().cast(), 4, 8));
+        )
+        .cast_signed());
         *err = or_else(*err, || {
-            bpf_dynptr_memset(
+            low32(bpf_dynptr_adjust(ptr.as_mut_ptr().cast(), 4, 8))
+                .cast_signed()
+        });
+        *err = or_else(*err, || {
+            low32(bpf_dynptr_memset(
                 ptr.as_ptr().cast(),
                 0,
                 bpf_dynptr_size(ptr.as_ptr().cast()),
                 0,
-            )
+            ))
+            .cast_signed()
         });
         *err = or_else(*err, || {
             bpf_memcmp(
@@ -3603,13 +4017,15 @@ const _: () = {
             u64::from(data_sz),
             0,
             ptr.as_mut_ptr().cast(),
-        ));
-        let ret = bpf_dynptr_memset(
+        )
+        .cast_signed());
+        let ret = low32(bpf_dynptr_memset(
             ptr.as_ptr().cast(),
             0,
             u64::from(data_sz + 1),
             0,
-        );
+        ))
+        .cast_signed();
         if ret != -7 {
             *err = 1;
         }
@@ -3628,9 +4044,15 @@ const _: () = {
             u64::from(data_sz),
             0,
             ptr.as_mut_ptr().cast(),
-        ));
-        let ret =
-            bpf_dynptr_memset(ptr.as_ptr().cast(), 1, u64::from(data_sz), 0);
+        )
+        .cast_signed());
+        let ret = low32(bpf_dynptr_memset(
+            ptr.as_ptr().cast(),
+            1,
+            u64::from(data_sz),
+            0,
+        ))
+        .cast_signed();
         if ret != -7 {
             *err = 1;
         }
@@ -3638,15 +4060,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_memset_readonly(skb: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_memset_readonly(
+        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+        err: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
-        *err = bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
-        let ret = bpf_dynptr_memset(
+        *err = low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
+            .cast_signed();
+        let ret = low32(bpf_dynptr_memset(
             ptr.as_ptr().cast(),
             0,
             bpf_dynptr_size(ptr.as_ptr().cast()),
             0,
-        );
+        ))
+        .cast_signed();
         if ret != -22 {
             *err = 1;
         }
@@ -3654,7 +4082,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_dynptr_memset_xdp_chunks(xdp: *const u8, err: &mut i32) -> u64 {
+    fn test_dynptr_memset_xdp_chunks(
+        xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        err: &mut i32,
+    ) -> u64 {
+        let xdp = ptr::from_ref(xdp).cast::<u8>();
         let max_chunks: i32 = 200;
         let mut ptr_xdp = MaybeUninit::<[u8; 16]>::uninit();
         let expected_buf = [42_u8; 32];
@@ -3662,12 +4094,13 @@ const _: () = {
         bpf_dynptr_from_xdp(xdp, 0, ptr_xdp.as_mut_ptr().cast());
         let data_sz = low32(bpf_dynptr_size(ptr_xdp.as_ptr().cast()));
         'out: {
-            *err = bpf_dynptr_memset(
+            *err = low32(bpf_dynptr_memset(
                 ptr_xdp.as_ptr().cast(),
                 0,
                 u64::from(data_sz),
                 42,
-            );
+            ))
+            .cast_signed();
             if *err != 0 {
                 if data_sz >= 65536 {
                     *err = 0;
@@ -3682,11 +4115,11 @@ const _: () = {
                 let chunk_sz = 32_u32.min(data_sz - offset);
                 *err = int(bpf_dynptr_read(
                     buf.as_mut_ptr().cast(),
-                    chunk_sz,
+                    u64::from(chunk_sz),
                     ptr_xdp.as_ptr().cast(),
-                    offset,
+                    u64::from(offset),
                     0,
-                ));
+                ).cast_signed());
                 if *err != 0 {
                     break;
                 }
@@ -3701,6 +4134,7 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_near_frag_end_offset() -> u32 {
+        global();
         let headroom: u32 = 256;
         let max_frag_size: u32 = 4096 - headroom - 320;
         max_frag_size - 32
@@ -3711,22 +4145,22 @@ const _: () = {
         let mut buf = MaybeUninit::<[u8; 384]>::uninit();
         let mut ptr_buf = MaybeUninit::<[u8; 16]>::uninit();
         if $pid_tgid >> 32 == i64::from(*$pid).cast_unsigned() {
-            *$err = int(bpf_ringbuf_reserve_dynptr($ringbuf, 384, 0, ptr_buf.as_mut_ptr().cast()));
+            *$err = int(bpf_ringbuf_reserve_dynptr($ringbuf, 384, 0, ptr_buf.as_mut_ptr().cast()).cast_signed());
             bpf_for!(i in 0, 7 => {
                 let len = $test_len[offset(i64::from(i).cast_unsigned())];
-                *$err = or_else(*$err, || $read(ptr_buf.as_ptr().cast(), 0, u64::from(len), $ptr));
+                *$err = or_else(*$err, || low32($read(ptr_buf.as_ptr().cast(), 0, u64::from(len), $ptr)).cast_signed());
                 if len > 384 {
                     break;
                 }
                 *$err = or_else(*$err, || {
-                    int(bpf_dynptr_read(buf.as_mut_ptr().cast(), len, ptr_buf.as_ptr().cast(), 0, 0))
+                    int(bpf_dynptr_read(buf.as_mut_ptr().cast(), u64::from(len), ptr_buf.as_ptr().cast(), 0, 0).cast_signed())
                 });
                 if *$err != 0 || bpf_memcmp($expected_str.as_ptr(), buf.as_ptr().cast(), len) != 0 {
                     *$err = 1;
                 }
                 buf = MaybeUninit::new([0; 384]);
                 *$err = or_else(*$err, || {
-                    int(bpf_dynptr_write(ptr_buf.as_ptr().cast(), 0, buf.as_ptr().cast(), len, 0))
+                    int(bpf_dynptr_write(ptr_buf.as_ptr().cast(), 0, buf.as_ptr().cast(), u64::from(len), 0).cast_signed())
                 });
             });
             bpf_ringbuf_discard_dynptr(ptr_buf.as_mut_ptr().cast(), 0);
@@ -3741,7 +4175,7 @@ const _: () = {
             bpf_ringbuf_reserve_dynptr($ringbuf, 384, 0, ptr_buf.as_mut_ptr().cast());
             bpf_for!(i in 0, 7 => {
                 let len = $test_len[offset(i64::from(i).cast_unsigned())];
-                let cnt = $read(ptr_buf.as_ptr().cast(), 0, u64::from(len), $ptr).cast_unsigned();
+                let cnt = low32($read(ptr_buf.as_ptr().cast(), 0, u64::from(len), $ptr));
                 if cnt != len {
                     *$err = 1;
                 }
@@ -3749,7 +4183,7 @@ const _: () = {
                     continue;
                 }
                 *$err = or_else(*$err, || {
-                    int(bpf_dynptr_read(buf.as_mut_ptr().cast(), len, ptr_buf.as_ptr().cast(), 0, 0))
+                    int(bpf_dynptr_read(buf.as_mut_ptr().cast(), u64::from(len), ptr_buf.as_ptr().cast(), 0, 0).cast_signed())
                 });
                 if len == 0 {
                     continue;
@@ -3771,22 +4205,22 @@ const _: () = {
         let mut buf = MaybeUninit::<[u8; 384]>::uninit();
         if $pid_tgid >> 32 == i64::from(*$pid).cast_unsigned() {
             let off = xdp_near_frag_end_offset();
-            *$err = bpf_dynptr_from_xdp($xdp, 0, ptr_xdp.as_mut_ptr().cast());
+            *$err = low32(bpf_dynptr_from_xdp($xdp, 0, ptr_xdp.as_mut_ptr().cast())).cast_signed();
             bpf_for!(i in 0, 7 => {
                 let len = $test_len[offset(i64::from(i).cast_unsigned())];
-                *$err = or_else(*$err, || $read(ptr_xdp.as_ptr().cast(), u64::from(off), u64::from(len), $ptr));
+                *$err = or_else(*$err, || low32($read(ptr_xdp.as_ptr().cast(), u64::from(off), u64::from(len), $ptr)).cast_signed());
                 if len > 384 {
                     continue;
                 }
                 *$err = or_else(*$err, || {
-                    int(bpf_dynptr_read(buf.as_mut_ptr().cast(), len, ptr_xdp.as_ptr().cast(), off, 0))
+                    int(bpf_dynptr_read(buf.as_mut_ptr().cast(), u64::from(len), ptr_xdp.as_ptr().cast(), u64::from(off), 0).cast_signed())
                 });
                 if *$err != 0 || bpf_memcmp($expected_str.as_ptr(), buf.as_ptr().cast(), len) != 0 {
                     *$err = 1;
                 }
                 buf = MaybeUninit::new([0; 384]);
                 *$err = or_else(*$err, || {
-                    int(bpf_dynptr_write(ptr_xdp.as_ptr().cast(), off, buf.as_ptr().cast(), len, 0))
+                    int(bpf_dynptr_write(ptr_xdp.as_ptr().cast(), u64::from(off), buf.as_ptr().cast(), u64::from(len), 0).cast_signed())
                 });
             });
         }
@@ -3798,11 +4232,11 @@ const _: () = {
         let mut buf = MaybeUninit::<[u8; 384]>::uninit();
         if $pid_tgid >> 32 == i64::from(*$pid).cast_unsigned() {
             let off = xdp_near_frag_end_offset();
-            *$err = bpf_dynptr_from_xdp($xdp, 0, ptr_xdp.as_mut_ptr().cast());
+            *$err = low32(bpf_dynptr_from_xdp($xdp, 0, ptr_xdp.as_mut_ptr().cast())).cast_signed();
             if *$err == 0 {
                 bpf_for!(i in 0, 7 => {
                     let len = $test_len[offset(i64::from(i).cast_unsigned())];
-                    let cnt = $read(ptr_xdp.as_ptr().cast(), u64::from(off), u64::from(len), $ptr).cast_unsigned();
+                    let cnt = low32($read(ptr_xdp.as_ptr().cast(), u64::from(off), u64::from(len), $ptr));
                     if cnt != len {
                         *$err = 1;
                     }
@@ -3810,7 +4244,7 @@ const _: () = {
                         continue;
                     }
                     *$err = or_else(*$err, || {
-                        int(bpf_dynptr_read(buf.as_mut_ptr().cast(), len, ptr_xdp.as_ptr().cast(), off, 0))
+                        int(bpf_dynptr_read(buf.as_mut_ptr().cast(), u64::from(len), ptr_xdp.as_ptr().cast(), u64::from(off), 0).cast_signed())
                     });
                     if len == 0 {
                         continue;
@@ -3823,7 +4257,7 @@ const _: () = {
                     }
                     buf = MaybeUninit::new([0; 384]);
                     *$err = or_else(*$err, || {
-                        int(bpf_dynptr_write(ptr_xdp.as_ptr().cast(), off, buf.as_ptr().cast(), len, 0))
+                        int(bpf_dynptr_write(ptr_xdp.as_ptr().cast(), u64::from(off), buf.as_ptr().cast(), u64::from(len), 0).cast_signed())
                     });
                 });
             }
@@ -3836,7 +4270,7 @@ const _: () = {
         off: u64,
         size: u64,
         unsafe_ptr: *const u8,
-    ) -> i32 {
+    ) -> u64 {
         let task = bpf_get_current_task_btf();
         bpf_copy_from_user_task_dynptr(dptr, off, size, unsafe_ptr, task)
     }
@@ -3847,7 +4281,7 @@ const _: () = {
         off: u64,
         size: u64,
         unsafe_ptr: *const u8,
-    ) -> i32 {
+    ) -> u64 {
         let task = bpf_get_current_task_btf();
         bpf_copy_from_user_task_str_dynptr(dptr, off, size, unsafe_ptr, task)
     }
@@ -3861,7 +4295,6 @@ const _: () = {
             #[allow(clippy::too_many_arguments)]
             fn $name(
                 xdp: *const u8,
-                ringbuf: *const u8,
                 test_len: &[u32; 7],
                 expected_str: &[u8; 384],
                 user_ptr: &u64,
@@ -3869,6 +4302,7 @@ const _: () = {
                 pid: &i32,
                 err: &mut i32,
             ) -> u64 {
+                let ringbuf = &raw const RINGBUF;
                 let user_ptr: *const u8 = ptr::with_exposed_provenance(offset(*user_ptr));
                 let source = $source!(user_ptr, expected_str);
                 $probe!(source, $read, ringbuf, test_len, expected_str, pid_tgid, pid, err);
@@ -3913,7 +4347,6 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name(
-                ringbuf: *const u8,
                 test_len: &[u32; 7],
                 expected_str: &[u8; 384],
                 user_ptr: &u64,
@@ -3921,6 +4354,7 @@ const _: () = {
                 pid: &i32,
                 err: &mut i32,
             ) -> u64 {
+                let ringbuf = &raw const RINGBUF;
                 let user_ptr: *const u8 = ptr::with_exposed_provenance(offset(*user_ptr));
                 $probe!(user_ptr, $read, ringbuf, test_len, expected_str, pid_tgid, pid, err);
                 0
@@ -3977,15 +4411,21 @@ const _: () = {
 /// `expected_user_mutated` equals `user_mutated`; and
 /// `test_user_ringbuf_epoll` drains it through `do_nothing_cb`. The globals
 /// the callbacks reach read as `static mut` items of the block.
-/// `prog_tests/user_ringbuf.c` states `ASSERT_OK(err, "skel_load")` on
+/// `prog_tests/user_ringbuf.c` sets `max_entries` of both ring buffers to
+/// `c_ringbuf_size`, one 4096-byte page (`getpagesize()`), through
+/// `bpf_map__set_max_entries` and states `ASSERT_OK(err, "skel_load")` on
 /// `user_ringbuf_success__load`: the kernel loads the three programs.
 const _: () = {
+    static USER_RINGBUF: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_USER_RINGBUF, 0, 0, 4096, 0);
+
     static mut ERR: i32 = 0;
     static mut READ: i32 = 0;
     static mut KERN_MUTATED: u64 = 0;
     static mut EXPECTED_USER_MUTATED: u64 = 0;
     static mut NUM_CALLS: i32 = 0;
-    static KERNEL_RINGBUF: u8 = 0;
+    static KERNEL_RINGBUF: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
 
     #[inline(always)]
     fn set_err(value: i32) {
@@ -4019,7 +4459,8 @@ const _: () = {
                 dynptr,
                 0,
                 0,
-            );
+            )
+            .cast_signed();
             if status != 0 {
                 let _status = status;
                 bpf_trace_printk(
@@ -4149,11 +4590,11 @@ const _: () = {
 
     #[inline(never)]
     fn test_user_ringbuf_protocol(
-        user_ringbuf: *const u8,
         pid_tgid: u64,
         pid: &i32,
         user_mutated: &u64,
     ) -> u64 {
+        let user_ringbuf = &raw const USER_RINGBUF;
         if is_test_process(pid_tgid, pid) == 0 {
             return 0;
         }
@@ -4162,7 +4603,8 @@ const _: () = {
             read_protocol_msg,
             ptr::null_mut(),
             0,
-        );
+        )
+        .cast_signed();
         if status < 0 {
             bpf_trace_printk(b"Drain returned: %ld\n\0".as_ptr(), 21);
             set_err(1);
@@ -4173,11 +4615,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_user_ringbuf(
-        user_ringbuf: *const u8,
-        pid_tgid: u64,
-        pid: &i32,
-    ) -> u64 {
+    fn test_user_ringbuf(pid_tgid: u64, pid: &i32) -> u64 {
+        let user_ringbuf = &raw const USER_RINGBUF;
         if is_test_process(pid_tgid, pid) == 0 {
             return 0;
         }
@@ -4186,7 +4625,8 @@ const _: () = {
             record_sample,
             ptr::null_mut(),
             0,
-        );
+        )
+        .cast_signed();
         set_err(low32(status.cast_unsigned()).cast_signed());
         0
     }
@@ -4197,11 +4637,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_user_ringbuf_epoll(
-        user_ringbuf: *const u8,
-        pid_tgid: u64,
-        pid: &i32,
-    ) -> u64 {
+    fn test_user_ringbuf_epoll(pid_tgid: u64, pid: &i32) -> u64 {
+        let user_ringbuf = &raw const USER_RINGBUF;
         if is_test_process(pid_tgid, pid) == 0 {
             return 0;
         }
@@ -4210,7 +4647,8 @@ const _: () = {
             do_nothing_cb,
             ptr::null_mut(),
             0,
-        );
+        )
+        .cast_signed();
         if num_samples <= 0 {
             set_err(1);
         }
@@ -4242,6 +4680,8 @@ const _: () = {
 /// subtests `on_open_expect_fault` and `on_open_validate_file_read` state
 /// `ASSERT_OK(err, "file_reader__load")`: the kernel loads both programs.
 const _: () = {
+    static ARRMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+
     static mut USER_BUF: [u8; 256_000] = [0; 256_000];
     static mut TMP_BUF: [u8; 256_000] = [0; 256_000];
     static mut ERR: i32 = 0;
@@ -4266,17 +4706,21 @@ const _: () = {
             return bounded(0, -4095, 0);
         }
         'out: {
-            if bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()) != 0 {
+            if low32(bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()))
+                .cast_signed()
+                != 0
+            {
                 break 'out;
             }
             local_err = low32(
                 bpf_dynptr_read(
                     tmp_buf.as_mut_ptr(),
-                    user_buf_sz,
+                    u64::from(user_buf_sz),
                     dynptr.as_ptr().cast(),
-                    user_buf_sz,
+                    u64::from(user_buf_sz),
                     0,
                 )
+                .cast_signed()
                 .cast_unsigned(),
             )
             .cast_signed();
@@ -4301,7 +4745,10 @@ const _: () = {
         len: u32,
     ) -> i32 {
         let tmp_buf = (&raw mut TMP_BUF).cast::<u8>();
-        if bpf_dynptr_read(tmp_buf, len, ptr, off, 0) != 0 {
+        if bpf_dynptr_read(tmp_buf, u64::from(len), ptr, u64::from(off), 0)
+            .cast_signed()
+            != 0
+        {
             return 1;
         }
         let mut ret = 0;
@@ -4323,7 +4770,10 @@ const _: () = {
         let user_buf = (&raw const USER_BUF).cast::<u8>();
         let ptr = dynptr.as_ptr().cast::<u8>();
         'cleanup: {
-            if bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()) != 0 {
+            if low32(bpf_dynptr_from_file(file, 0, dynptr.as_mut_ptr().cast()))
+                .cast_signed()
+                != 0
+            {
                 break 'cleanup;
             }
             loc_err = verify_dynptr_read(ptr, 0, user_buf, user_buf_sz);
@@ -4355,11 +4805,12 @@ const _: () = {
                 )
             });
             loc_err = or_else(loc_err, || {
-                bpf_dynptr_adjust(
+                low32(bpf_dynptr_adjust(
                     dynptr.as_mut_ptr().cast(),
                     i64::from(off).cast_unsigned(),
                     i64::from(off + 1).cast_unsigned(),
-                )
+                ))
+                .cast_signed()
             });
             loc_err = or_else(loc_err, || {
                 verify_dynptr_read(ptr, 0, user_buf.wrapping_add(4097), 1)
@@ -4382,7 +4833,7 @@ const _: () = {
     }
 
     extern "C" fn task_work_callback(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut u8,
         _value: *mut u8,
     ) -> i32 {
@@ -4404,12 +4855,12 @@ const _: () = {
 
     #[inline(never)]
     fn on_open_validate_file_read(
-        arrmap: *const u8,
         work: Option<&mut [u8; 16]>,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
     ) -> u64 {
+        let arrmap = &raw const ARRMAP;
         let task = bpf_get_current_task_btf();
         let _key: i32 = 0;
         if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {

@@ -102,10 +102,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_write_join(random: u32) -> u64 {
+    fn read_write_join(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 40]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(40);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         if r0 > 42 {
             r0 = load64(r10, -16);
             store64(r10, -32, r0);
@@ -118,10 +118,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn must_write_not_same_slot(random: u32) -> u64 {
+    fn must_write_not_same_slot(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
-        let r0 = u64::from(random);
+        let r0 = random;
         let mut r1 = i64::from(-8_i32).cast_unsigned();
         if r0 <= 42 {
             r1 = i64::from(-16_i32).cast_unsigned();
@@ -232,6 +232,8 @@ const _: () = {
 /// expected=map_ptr")`: the kernel loads the first program and ends the
 /// second.
 const _: () = {
+    static MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1, 0);
+
     #[inline(never)]
     fn read_first_param2(r1: *const u8) -> u64 {
         let _r0 = load64(r1, 0);
@@ -240,10 +242,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn caller_stack_pruning(random: u32, map: *const u8) -> u64 {
+    fn caller_stack_pruning(random: u64) -> u64 {
+        let map = &raw const MAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         if r0 != 42 {
             r0 = address(map);
         }
@@ -268,7 +271,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn caller_stack_pruning_callback(map: *const u8) -> u64 {
+    fn caller_stack_pruning_callback() -> u64 {
+        let map = &raw const MAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0 = address(map);
@@ -277,7 +281,7 @@ const _: () = {
         let mut r3 = r10;
         r3 = r3.wrapping_offset(-8);
         let r4: u64 = 0;
-        bpf_loop(low32(r1), loop_cb, r3, r4);
+        bpf_loop(u64::from(low32(r1)), loop_cb, r3, r4);
         42
     }
 
@@ -309,16 +313,18 @@ const _: () = {
 /// __flag(BPF_F_TEST_STATE_FREQ)`: the kernel ends the load on the path
 /// where the tail call lands and the slot keeps -1024.
 const _: () = {
+    static MAP_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn write_tail_call(
         r1: *const u8,
         r2: *mut u8,
-        map_array: *const u8,
+        map_array: *const BpfMap,
         landed: Option<u64>,
     ) -> u64 {
         let r6 = r2;
         let r3: u64 = 0;
-        bpf_tail_call(r1, map_array, low32(r3));
+        bpf_tail_call(r1, map_array, u64::from(low32(r3)));
         if let Some(r0) = landed {
             return r0;
         }
@@ -328,16 +334,17 @@ const _: () = {
 
     #[inline(never)]
     fn caller_stack_write_tail_call(
-        context: *const u8,
-        random: u32,
-        map_array: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
         landed: Option<u64>,
     ) -> u64 {
+        let map_array = &raw const MAP_ARRAY;
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r6 = context;
         store64(r10, -8, i64::from(-8_i32).cast_unsigned());
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 != 42 {
             store64(r10, -8, i64::from(-1024_i32).cast_unsigned());
         }
@@ -426,6 +433,8 @@ const _: () = {
 /// __success` with `__msg(" 7: (85) call pc+{{.*}}                   ; use:
 /// fp0-8")`: the kernel loads the program.
 const _: () = {
+    static MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1, 0);
+
     #[inline(never)]
     fn do_nothing2() -> u64 {
         0
@@ -439,10 +448,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callee_consumed_caller_stack(random: u32, map: *const u8) -> u64 {
+    fn callee_consumed_caller_stack(random: u64) -> u64 {
+        let map = &raw const MAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         if r0 != 42 {
             r0 = address(map);
         }
@@ -467,15 +477,15 @@ const _: () = {
 /// mem access 'map_value_or_null'")` (both): the kernel ends both loads, the
 /// key unknown on the path of the overwrite.
 const _: () = {
+    static ARRAY_MAP_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn stack_zero_to_misc_unsound_array_lookup(
-        random: u32,
-        array_map_8b: *const u8,
-    ) -> u64 {
+    fn stack_zero_to_misc_unsound_array_lookup(random: u64) -> u64 {
+        let array_map_8b = &raw const ARRAY_MAP_8B;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 != 0 {
             store8(r10, -4, r0);
         }
@@ -488,7 +498,7 @@ const _: () = {
     #[inline(never)]
     fn maybe_clobber_key(r1: *mut u8) -> u64 {
         let r6 = r1;
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         if r0 != 0 {
             store8(r6, 0, r0);
         }
@@ -496,7 +506,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_stack_zero_to_misc_unsound(array_map_8b: *const u8) -> u64 {
+    fn subprog_stack_zero_to_misc_unsound() -> u64 {
+        let array_map_8b = &raw const ARRAY_MAP_8B;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -528,7 +539,7 @@ const _: () = {
     #[inline(never)]
     fn modifier2(r1: *mut u8) -> u64 {
         let r6 = r1;
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         if r0 != 0 {
             store64(r6, 8, r0);
             return 0;
@@ -546,7 +557,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_reload_inflates_stack_liveness(context: *const u8) -> u64 {
+    fn spill_reload_inflates_stack_liveness(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 24];
         let r10 = frame.as_mut_ptr().wrapping_add(24);
         store64(r10, -24, address(context));
@@ -609,7 +623,7 @@ const _: () = {
     #[inline(never)]
     fn spill_ptr_liveness_type_confusion(
         value: Option<&[u8; 8]>,
-        random: u32,
+        random: u64,
     ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
@@ -618,7 +632,7 @@ const _: () = {
             return 0;
         };
         let r6 = r0.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 != 0 {
             let r1: u64 = 42;
             store64(r10, -8, r1);
@@ -753,11 +767,13 @@ const _: () = {
 /// __log_level(2) __msg("6: safe")`: the kernel loads the first and the
 /// third program and ends the second.
 const _: () = {
+    static ARRAY_MAP_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn both_branches_kill_slot(random: u32) -> u64 {
+    fn both_branches_kill_slot(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 == 0 {
             store64(r10, -8, 0);
         } else {
@@ -768,15 +784,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn half_spi_clean_preserves_stack_zero(
-        random: u32,
-        array_map_8b: *const u8,
-    ) -> u64 {
+    fn half_spi_clean_preserves_stack_zero(random: u64) -> u64 {
+        let array_map_8b = &raw const ARRAY_MAP_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store32(r10, -4, 0);
         store32(r10, -8, 0);
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 != 0 {
             store8(r10, -4, r0);
         }
@@ -787,10 +801,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_spill_at_merge_enables_pruning(random: u32) -> u64 {
+    fn dead_spill_at_merge_enables_pruning(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r0 = u64::from(random);
+        let r0 = random;
         let mut r6: u64 = 7;
         if r0 == 0 {
             store64(r10, -8, r6);
@@ -820,10 +834,10 @@ const _: () = {
 /// 42.
 const _: () = {
     #[inline(never)]
-    fn fp_add_loses_precision_kills_liveness(random: u32) -> u64 {
+    fn fp_add_loses_precision_kills_liveness(random: u64) -> u64 {
         let mut frame = [0_u8; 24];
         let r10 = frame.as_mut_ptr().wrapping_add(24);
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 == 0 {
             let r1: u64 = 0;
             store64(r10, -8, r1);
@@ -845,10 +859,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn fp_spill_loses_precision_kills_liveness(random: u32) -> u64 {
+    fn fp_spill_loses_precision_kills_liveness(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 160]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(160);
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 == 0 {
             let r1: u64 = 0;
             store64(r10, -8, r1);
@@ -899,7 +913,7 @@ const _: () = {
     #[inline(never)]
     fn cond_writer(r1: *mut u8) -> u64 {
         let r6 = r1;
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         if r0 != 0 {
             store64(r6, 0, r0);
         }
@@ -1026,7 +1040,7 @@ const _: () = {
     #[inline(never)]
     extern "C" fn cb_cond_read(_index: u64, r2: *mut u8) -> i64 {
         let r6 = r2;
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         if r0 != 0 {
             let _r0 = load64(r6, -8);
         }
@@ -1044,7 +1058,7 @@ const _: () = {
         let mut r3 = r10;
         r3 = r3.wrapping_offset(-8);
         let r4: u64 = 0;
-        bpf_loop(low32(r1), cb_cond_read, r3, r4);
+        bpf_loop(u64::from(low32(r1)), cb_cond_read, r3, r4);
         0
     }
 
@@ -1068,14 +1082,14 @@ const _: () = {
         let mut r3 = r10;
         r3 = r3.wrapping_offset(-8);
         let r4: u64 = 0;
-        bpf_loop(low32(r1), cb_write_read, r3, r4);
+        bpf_loop(u64::from(low32(r1)), cb_write_read, r3, r4);
         0
     }
 
     #[inline(never)]
     extern "C" fn cb_cond_write_read(_index: u64, r2: *mut u8) -> i64 {
         let r6 = r2;
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         if r0 != 0 {
             store64(r6, -8, r0);
         }
@@ -1094,7 +1108,7 @@ const _: () = {
         let mut r3 = r10;
         r3 = r3.wrapping_offset(-8);
         let r4: u64 = 0;
-        bpf_loop(low32(r1), cb_cond_write_read, r3, r4);
+        bpf_loop(u64::from(low32(r1)), cb_cond_write_read, r3, r4);
         0
     }
 
@@ -1114,11 +1128,11 @@ const _: () = {
         let mut r3 = r10;
         r3 = r3.wrapping_offset(-8);
         let r4: u64 = 0;
-        bpf_loop(low32(r1), cb_read_ctx, r3, r4);
+        bpf_loop(u64::from(low32(r1)), cb_read_ctx, r3, r4);
         let r1: u64 = 1;
         let mut r3 = r10;
         r3 = r3.wrapping_offset(-24);
-        bpf_loop(low32(r1), cb_read_ctx, r3, r4);
+        bpf_loop(u64::from(low32(r1)), cb_read_ctx, r3, r4);
         0
     }
 
@@ -1160,7 +1174,7 @@ const _: () = {
     #[inline(never)]
     fn transitive_parent_stack_read_unsound(
         value: Option<&[u8; 8]>,
-        random: u32,
+        random: u64,
     ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
@@ -1169,7 +1183,7 @@ const _: () = {
             return 0;
         };
         let r6 = r0.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 != 0 {
             let r1: u64 = 42;
             store64(r10, -8, r1);
@@ -1207,7 +1221,7 @@ const _: () = {
     #[inline(never)]
     fn propagate_callee_ancestor_chain(
         value: Option<&[u8; 8]>,
-        random: u32,
+        random: u64,
     ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
@@ -1216,7 +1230,7 @@ const _: () = {
             return 0;
         };
         let r6 = r0.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 != 0 {
             let r1: u64 = 42;
             store64(r10, -8, r1);
@@ -1329,8 +1343,13 @@ const _: () = {
 /// `__flag(BPF_F_TEST_STATE_FREQ) __failure __msg("R0 invalid mem access
 /// 'map_value_or_null'")`: the kernel ends the load.
 const _: () = {
+    static ARRAY_MAP_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn fwd_parent_key_to_helper(r1: *const u8, array_map_8b: *const u8) -> u64 {
+    fn fwd_parent_key_to_helper(
+        r1: *const u8,
+        array_map_8b: *const BpfMap,
+    ) -> u64 {
         let r2 = r1;
         let r0 = bpf_map_lookup_elem(array_map_8b, r2);
         let _r0 = load64(r0, 0);
@@ -1338,14 +1357,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn helper_parent_stack_read_unsound(
-        random: u32,
-        array_map_8b: *const u8,
-    ) -> u64 {
+    fn helper_parent_stack_read_unsound(random: u64) -> u64 {
+        let array_map_8b = &raw const ARRAY_MAP_8B;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 != 0 {
             store8(r10, -4, r0);
         }
@@ -1374,7 +1391,7 @@ const _: () = {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let r6 = r1;
-        let mut r0 = u64::from(bpf_get_prandom_u32());
+        let mut r0 = bpf_get_prandom_u32();
         r0 &= 8;
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-16);
@@ -1383,7 +1400,7 @@ const _: () = {
         let r3 = snprintf_u64_fmt.as_ptr();
         let r4 = r6.cast::<u64>();
         let r5: u64 = 8;
-        bpf_snprintf(r1, low32(r2), r3, r4, low32(r5));
+        bpf_snprintf(r1, u64::from(low32(r2)), r3, r4, u64::from(low32(r5)));
         0
     }
 
@@ -1509,13 +1526,13 @@ const _: () = {
     #[inline(never)]
     fn mid_dynamic_cb(r1: *mut u8) -> u64 {
         let r6 = r1;
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         let r2: extern "C" fn(u64, *mut u8) -> i64 =
             if r0 != 0 { dyn_cb_a } else { dyn_cb_b };
         let r1: u64 = 1;
         let r3 = r6;
         let r4: u64 = 0;
-        bpf_loop(low32(r1), r2, r3, r4);
+        bpf_loop(u64::from(low32(r1)), r2, r3, r4);
         0
     }
 
@@ -1729,7 +1746,7 @@ const _: () = {
 /// and ends the third, whose load reads through the 0 on one path.
 const _: () = {
     #[inline(never)]
-    fn spill_join_with_multi_off(random: u32) -> u64 {
+    fn spill_join_with_multi_off(random: u64) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -24, 0);
@@ -1740,7 +1757,7 @@ const _: () = {
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-32);
         store64(r10, -16, address(r1));
-        let r0 = u64::from(random);
+        let r0 = random;
         let r1 = if r0 != 0 {
             r10.wrapping_offset(-8)
         } else {
@@ -1779,7 +1796,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn st_imm_join_with_multi_off(random: u32) -> u64 {
+    fn st_imm_join_with_multi_off(random: u64) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -24, 0);
@@ -1790,7 +1807,7 @@ const _: () = {
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-32);
         store64(r10, -16, address(r1));
-        let r0 = u64::from(random);
+        let r0 = random;
         let r1 = if r0 != 0 {
             r10.wrapping_offset(-8)
         } else {
@@ -1866,7 +1883,7 @@ const _: () = {
         let mut r7 = r10;
         r7 = r7.wrapping_offset(-16);
         store64(r10, -8, address(r7));
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         let mut r1 = r6;
         if r0 != 0 {
             r1 = r10;
@@ -1905,7 +1922,6 @@ const _: () = {
 /// `exp_sub7` returns 0, so the call tree holds `50^7` calls of `exp_sub7`.
 /// `SEC("?raw_tp") __failure __log_level(2) __msg("liveness analysis
 /// exceeded complexity limit")`: the kernel ends the load.
-#[cfg(any())]
 const _: () = {
     macro calls_50 {
         ($r10:ident, $callee:ident) => {
@@ -1998,9 +2014,27 @@ const _: () = {
 /// __failure_unpriv __msg_unpriv("R0 leaks addr as return value")
 /// __retval(POINTER_VALUE)` (both): the kernel loads both programs for the
 /// privileged loader and ends both for the unprivileged loader.
+///
+/// The unprivileged loader reads as `state_equality_check_way_1_unprivileged`
+/// and `state_equality_check_way_2_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn state_equality_check_way_1(value: Option<&[u8; 8]>) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let r0 = match value {
+            Some(value) => load64(value.as_ptr(), 0),
+            None => address(r10),
+        };
+        r0
+    }
+
+    #[inline(never)]
+    fn state_equality_check_way_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -2024,9 +2058,27 @@ const _: () = {
         load64(r0.as_ptr(), 0)
     }
 
-    breaks!(
+    #[inline(never)]
+    fn state_equality_check_way_2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let Some(r0) = value else {
+            return address(r10);
+        };
+        load64(r0.as_ptr(), 0)
+    }
+
+    holds!(
         state_equality_check_way_1,
         state_equality_check_way_2,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        state_equality_check_way_1_unprivileged,
+        state_equality_check_way_2_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -2067,6 +2119,10 @@ const _: () = {
 /// `__failure __msg("R0 unbounded memory access") __failure_unpriv
 /// __msg_unpriv("R0 leaks addr") __flag(BPF_F_ANY_ALIGNMENT)`: the kernel
 /// ends the load for both loaders.
+///
+/// The unprivileged loader reads as
+/// `varlen_map_value_access_pruning_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn varlen_map_value_access_pruning(value: Option<&mut [u8; 48]>) -> u64 {
@@ -2090,7 +2146,36 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(varlen_map_value_access_pruning => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn varlen_map_value_access_pruning_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let Some(r0) = value else {
+            return 0;
+        };
+        let mut r1 = load64(r0.as_ptr(), 0);
+        let r2 = u64::from(11_u32);
+        if r2.cast_signed() <= r1.cast_signed() {
+            r1 = u64::from(0_u32);
+        }
+        r1 = u64::from(low32(r1) << 2);
+        let mut r0 = r0.as_mut_ptr();
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    breaks!(
+        varlen_map_value_access_pruning,
+        varlen_map_value_access_pruning_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_search_pruning.c:129` and `:162`, "search pruning: all
@@ -2105,6 +2190,10 @@ const _: () = {
 /// __failure_unpriv __msg_unpriv("invalid read from stack off -16+0 size
 /// 8") __retval(0)`: the kernel ends the first load, and the second for the
 /// unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `be_verified_invalid_stack_access_unprivileged`: the kernel ends the load
+/// for it.
 const _: () = {
     #[inline(never)]
     fn should_be_verified_nop_operation(
@@ -2159,9 +2248,37 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn be_verified_invalid_stack_access_unprivileged(
+        value: Option<&[u8; 8]>,
+        ktime: u64,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = MaybeUninit::<[u8; 24]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(24);
+        let mut r2 = r10;
+        r2 = r2.wrapping_offset(-8);
+        let r1: u64 = 0;
+        store64(r2, 0, r1);
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r3 = load64(r0.as_ptr(), 0);
+        let r4: u64 = 0;
+        if r3 == 0xbeef {
+            store64(r10, -24, r4);
+        } else {
+            store64(r10, -16, r4);
+        }
+        let r0 = ktime;
+        let _r5 = load64(r10, -16);
+        r0
+    }
+
+    holds!(be_verified_invalid_stack_access => [LinuxSafe, XDP]);
     breaks!(
         should_be_verified_nop_operation,
-        be_verified_invalid_stack_access,
+        be_verified_invalid_stack_access_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -2180,18 +2297,18 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn tracking_for_u32_spill_fill(
-        first: u32,
-        second: u32,
+        first: u64,
+        second: u64,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
-        let r0 = u64::from(first);
+        let r0 = first;
         let mut r6 = u64::from(32_u32);
         if r0 != 0 {
             r6 = u64::from(4_u32);
         }
-        let r0 = u64::from(second);
+        let r0 = second;
         let mut _r3: u64 = 0;
         if r0 != 0 {
             _r3 = 0;
@@ -2210,10 +2327,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn for_u32_spills_u64_fill(first: u32, second: u32) -> u64 {
-        let _r6 = u64::from(first);
+    fn for_u32_spills_u64_fill(first: u64, second: u64) -> u64 {
+        let _r6 = first;
         let _r7 = u64::from(0xffffffff_u32);
-        let r0 = u64::from(second);
+        let r0 = second;
         let mut _r3: u64 = 1;
         if r0 != 0 {
             _r3 = 1;
@@ -2240,13 +2357,64 @@ const _: () = {
 /// __msg_unpriv("invalid read from stack off -8+1 size 8") __retval(0)
 /// __flag(BPF_F_TEST_STATE_FREQ)`: the kernel loads the first program for
 /// both loaders and ends the second for the unprivileged loader.
+///
+/// The unprivileged loader reads as `allocated_stack_unprivileged` and
+/// `and_register_parent_chain_bug_unprivileged`: the kernel loads
+/// `allocated_stack` and ends `and_register_parent_chain_bug` for it.
 const _: () = {
     #[inline(never)]
-    fn allocated_stack(context: *const u8, random: u32) -> u64 {
+    fn allocated_stack(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 9];
         let r10 = frame.as_mut_ptr().wrapping_add(9);
         let mut r6 = context;
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
+        let mut r7 = r0;
+        if r0 != 0 {
+            r0 = 0;
+            let spilled = r6;
+            r6 = spilled;
+            store8(r10, -9, r7);
+            r7 = load8(r10, -9);
+        }
+        let _ = (r6, r7);
+        'l1: {
+            if r0 != 0 {
+                break 'l1;
+            }
+        }
+        'l2: {
+            if r0 != 0 {
+                break 'l2;
+            }
+        }
+        'l3: {
+            if r0 != 0 {
+                break 'l3;
+            }
+        }
+        'l4: {
+            if r0 != 0 {
+                break 'l4;
+            }
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn allocated_stack_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 9];
+        let r10 = frame.as_mut_ptr().wrapping_add(9);
+        let mut r6 = context;
+        let mut r0 = random;
         let mut r7 = r0;
         if r0 != 0 {
             r0 = 0;
@@ -2295,8 +2463,33 @@ const _: () = {
         0
     }
 
-    holds!(allocated_stack => [LinuxSafe, XDP]);
-    breaks!(and_register_parent_chain_bug => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn and_register_parent_chain_bug_unprivileged(
+        first: u64,
+        second: u64,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let r6 = first;
+        let r0 = second;
+        if r0 <= r6 {
+            let r0 = i64::from(0xdeadbeef_u32.cast_signed()).cast_unsigned();
+            store64(r10, -8, r0);
+        }
+        let r1: u64 = 42;
+        store8(r10, -8, r1);
+        let _r2 = load64(r10, -8);
+        0
+    }
+
+    holds!(
+        allocated_stack,
+        allocated_stack_unprivileged,
+        and_register_parent_chain_bug,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(and_register_parent_chain_bug_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_search_pruning.c:343`, `short_loop1`: a `kprobe` program
@@ -2308,8 +2501,8 @@ const _: () = {
 /// walking past the instruction limit.
 const _: () = {
     #[inline(never)]
-    fn short_loop1(context: &[u8; 168]) -> u64 {
-        let r1 = context.as_ptr();
+    fn short_loop1(context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
         let mut r7 = load16(r1, 0);
         loop {
             r7 = r7.wrapping_add(0x1ab064b9);
@@ -2471,13 +2664,14 @@ const _: () = {
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
         let r2: u64 = 1;
-        let mut r0 = bpf_trace_printk(r1, low32(r2)).cast_unsigned();
+        let mut r0 = bpf_trace_printk(r1, u64::from(low32(r2)));
         r0 = r0.wrapping_add(r7);
         r0
     }
 
     #[inline(never)]
-    fn if1(context: *const u8) -> u64 {
+    fn if1(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         let mut r0: u64 = 1;
         let r2: u64 = 2;
@@ -2488,7 +2682,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn if2(context: *const u8) -> u64 {
+    fn if2(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         let mut r0: u64 = 1;
         let r2: u64 = 2;
@@ -2500,7 +2695,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn if3_jset_bug(context: *const u8) -> u64 {
+    fn if3_jset_bug(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         let mut r0: u64 = 1;
         let r2: u64 = 2;
@@ -2537,7 +2733,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn gotol(context: *const u8) -> u64 {
+    fn gotol(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         let r2: u64 = 42;
         let r3: u64 = 24;

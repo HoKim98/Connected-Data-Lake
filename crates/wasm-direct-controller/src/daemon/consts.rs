@@ -14,7 +14,12 @@ pub(super) mod dispatch {
     pub(crate) const INFO: &str = "/v1/info";
     pub(crate) const HEALTH: &str = "/healthz";
     pub(crate) const LOGIN: &str = "/v1/login";
+    pub(crate) const WORKSPACE: &str = "/v1/workspace";
+    pub(crate) const CATALOG: &str = "/v1/catalog/controllers/";
+    pub(crate) const STATUS: &str = "status";
     pub(crate) const LOGOUT: &str = "/v1/logout";
+    #[cfg(feature = "filesystem")]
+    pub(crate) const FILES: &str = "/v1/files";
     #[cfg(feature = "desktop")]
     pub(crate) const FILE_DRAG: &str = "/v1/files/drag";
 }

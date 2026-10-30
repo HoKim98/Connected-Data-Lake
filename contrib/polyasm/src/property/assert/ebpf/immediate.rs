@@ -13,6 +13,22 @@
 //!   2".
 //! - `progs/verifier_call_large_imm.c`: `call_large_imm_test` with its local
 //!   functions `padding_subprog` and `target_subprog`.
+//! - `test_tag.c`, the runner of the program tags, with the verdict it states
+//!   through `assert(fd_prog > 0)` on each program it generates:
+//!   `bpf_gen_imm_prog_2` to `bpf_gen_imm_prog_11` and `bpf_gen_imm_prog_4096`,
+//!   `bpf_gen_map_prog_3` to `bpf_gen_map_prog_22`, `bpf_gen_map_prog_4095` and
+//!   `bpf_gen_map_prog_4096`, the lengths that cover every length the runner
+//!   loads.
+//!
+//! The family gathers, below `3rd/ubpf/tests/errors`, the 64-bit immediate
+//! loads of the uBPF suite: `err-incomplete-lddw.data`,
+//! `err-incomplete-lddw2.data`, `err-lddw-invalid-src.data`,
+//! `err-lddw-second-half-invalid.data`,
+//! `err-lddw-second-half-invalid-all.data`,
+//! `err-lddw-second-half-invalid-dst-offset.data`,
+//! `err-lddw-second-half-invalid-offset.data`,
+//! `err-lddw-second-half-invalid-src.data` and
+//! `err-lddw-second-half-invalid-src-offset.data`.
 
 use super::*;
 
@@ -21,9 +37,18 @@ use super::*;
 /// `r0 = 0 ll`. `.errstr = "jump into the middle of ldimm64 insn 1"`,
 /// `.errstr_unpriv` the same, `.result = REJECT`: the kernel ends the load
 /// for both loaders in `check_cfg`, before it walks a single path.
+///
+/// The unprivileged loader reads as `test1_ld_imm64_unprivileged` and
+/// `test2_ld_imm64_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
     fn test1_ld_imm64() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn test1_ld_imm64_unprivileged() -> u64 {
+        unprivileged();
         ended()
     }
 
@@ -32,7 +57,19 @@ const _: () = {
         ended()
     }
 
-    breaks!(test1_ld_imm64, test2_ld_imm64 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn test2_ld_imm64_unprivileged() -> u64 {
+        unprivileged();
+        ended()
+    }
+
+    breaks!(
+        test1_ld_imm64,
+        test1_ld_imm64_unprivileged,
+        test2_ld_imm64,
+        test2_ld_imm64_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/ld_imm64.c:30` to `:52`, "test3 ld_imm64" and "test4 ld_imm64":
@@ -173,7 +210,6 @@ const _: () = {
 ///
 /// Each immediate reads as `0x000000ff00000000`, the first pattern of
 /// `bpf_semi_rand_get` with its random byte at zero.
-#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn ld_dw_xor_semi_random_64_bit_imms_test_1() -> u64 {
@@ -301,7 +337,6 @@ const _: () = {
 /// `call_happened` turns a call that lands on the first instructions into
 /// the return value `-1`. `SEC("syscall") __success __retval(3)`: the kernel
 /// loads the program.
-#[cfg(any())]
 const _: () = {
     #[inline(never)]
     fn padding_subprog() {
@@ -335,4 +370,539 @@ const _: () = {
     }
 
     holds!(call_large_imm_test => [LinuxSafe, XDP]);
+};
+
+/// `test_tag.c:27` to `:63` and `:178` to `:214`, the runner of the program
+/// tags: five rounds of `do_test`, each loading through `bpf_try_load_prog`
+/// one `sched_cls` program per length from 2 to `BPF_MAXINSNS` (4096)
+/// instructions that `bpf_gen_imm_prog` fills (`BPF_ALU64_IMM(BPF_MOV, i %
+/// BPF_REG_10, rand())` for each instruction but the last, `exit` last) and
+/// one per length from 3 to 4096 that `bpf_gen_map_prog` fills (a
+/// `BPF_LD_MAP_FD(j++ % BPF_REG_10, fd_map)` of the hash map `fd_map` per
+/// two instructions, the last pair of an even length overwritten by
+/// `BPF_ALU64_IMM(BPF_MOV, i % BPF_REG_10, 42)`, `i` the length, and `exit`).
+/// Each body takes the name of its filler and its length. A `rand()`
+/// immediate reads as 0, the answer with its random bits at zero, and `map`
+/// as the hash map the instructions load; each move binds the register it
+/// writes, the last write of `r0` the one `exit` returns. The programs of
+/// one filler differ in the length of their run alone once the run reaches
+/// every register the generator writes (`r0` to `r9`, 11 instructions for
+/// `bpf_gen_imm_prog` and 22 for `bpf_gen_map_prog`), so the block carries
+/// every length up to that point and the longest lengths, 4096 and, for the
+/// map filler, 4095, a run of 10 moves repeated through [`rept`] standing
+/// for the cycle of the registers; these lengths cover the rest. The runner
+/// states `assert(fd_prog > 0)` on each load: the kernel loads every
+/// program, the map pointer in `r0` included, which the privileged loader
+/// returns (`allow_ptr_leaks`).
+const _: () = {
+    #[inline(never)]
+    fn bpf_gen_imm_prog_2() -> u64 {
+        let r0: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_3() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_4() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_5() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_6() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        let _r4: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_7() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        let _r4: u64 = 0;
+        let _r5: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_8() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        let _r4: u64 = 0;
+        let _r5: u64 = 0;
+        let _r6: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_9() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        let _r4: u64 = 0;
+        let _r5: u64 = 0;
+        let _r6: u64 = 0;
+        let _r7: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_10() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        let _r4: u64 = 0;
+        let _r5: u64 = 0;
+        let _r6: u64 = 0;
+        let _r7: u64 = 0;
+        let _r8: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_11() -> u64 {
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        let _r4: u64 = 0;
+        let _r5: u64 = 0;
+        let _r6: u64 = 0;
+        let _r7: u64 = 0;
+        let _r8: u64 = 0;
+        let _r9: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_imm_prog_4096() -> u64 {
+        rept!([1 0 0 1 1 0 0 1 1]
+            let _r0: u64 = 0;
+            let _r1: u64 = 0;
+            let _r2: u64 = 0;
+            let _r3: u64 = 0;
+            let _r4: u64 = 0;
+            let _r5: u64 = 0;
+            let _r6: u64 = 0;
+            let _r7: u64 = 0;
+            let _r8: u64 = 0;
+            let _r9: u64 = 0;
+        );
+        let r0: u64 = 0;
+        let _r1: u64 = 0;
+        let _r2: u64 = 0;
+        let _r3: u64 = 0;
+        let _r4: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_3(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_4(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r4: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_5(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_6(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r6: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_7(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_8(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r8: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_9(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_10(map: *const u8) -> u64 {
+        let _r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let r0: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_11(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_12(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r2: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_13(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_14(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r4: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_15(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_16(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r6: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_17(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r7: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_18(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r7: u64 = address(map);
+        let _r8: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_19(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r7: u64 = address(map);
+        let _r8: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_20(map: *const u8) -> u64 {
+        let _r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r7: u64 = address(map);
+        let _r8: u64 = address(map);
+        let r0: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_21(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r7: u64 = address(map);
+        let _r8: u64 = address(map);
+        let _r9: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_22(map: *const u8) -> u64 {
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r7: u64 = address(map);
+        let _r8: u64 = address(map);
+        let _r9: u64 = address(map);
+        let _r2: u64 = 42;
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_4095(map: *const u8) -> u64 {
+        rept!([0 0 1 1 0 0 1 1]
+            let _r0: u64 = address(map);
+            let _r1: u64 = address(map);
+            let _r2: u64 = address(map);
+            let _r3: u64 = address(map);
+            let _r4: u64 = address(map);
+            let _r5: u64 = address(map);
+            let _r6: u64 = address(map);
+            let _r7: u64 = address(map);
+            let _r8: u64 = address(map);
+            let _r9: u64 = address(map);
+        );
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_gen_map_prog_4096(map: *const u8) -> u64 {
+        rept!([0 0 1 1 0 0 1 1]
+            let _r0: u64 = address(map);
+            let _r1: u64 = address(map);
+            let _r2: u64 = address(map);
+            let _r3: u64 = address(map);
+            let _r4: u64 = address(map);
+            let _r5: u64 = address(map);
+            let _r6: u64 = address(map);
+            let _r7: u64 = address(map);
+            let _r8: u64 = address(map);
+            let _r9: u64 = address(map);
+        );
+        let r0: u64 = address(map);
+        let _r1: u64 = address(map);
+        let _r2: u64 = address(map);
+        let _r3: u64 = address(map);
+        let _r4: u64 = address(map);
+        let _r5: u64 = address(map);
+        let _r6: u64 = address(map);
+        let _r6: u64 = 42;
+        r0
+    }
+
+    holds!(
+        bpf_gen_imm_prog_2,
+        bpf_gen_imm_prog_3,
+        bpf_gen_imm_prog_4,
+        bpf_gen_imm_prog_5,
+        bpf_gen_imm_prog_6,
+        bpf_gen_imm_prog_7,
+        bpf_gen_imm_prog_8,
+        bpf_gen_imm_prog_9,
+        bpf_gen_imm_prog_10,
+        bpf_gen_imm_prog_11,
+        bpf_gen_imm_prog_4096,
+        bpf_gen_map_prog_3,
+        bpf_gen_map_prog_4,
+        bpf_gen_map_prog_5,
+        bpf_gen_map_prog_6,
+        bpf_gen_map_prog_7,
+        bpf_gen_map_prog_8,
+        bpf_gen_map_prog_9,
+        bpf_gen_map_prog_10,
+        bpf_gen_map_prog_11,
+        bpf_gen_map_prog_12,
+        bpf_gen_map_prog_13,
+        bpf_gen_map_prog_14,
+        bpf_gen_map_prog_15,
+        bpf_gen_map_prog_16,
+        bpf_gen_map_prog_17,
+        bpf_gen_map_prog_18,
+        bpf_gen_map_prog_19,
+        bpf_gen_map_prog_20,
+        bpf_gen_map_prog_21,
+        bpf_gen_map_prog_22,
+        bpf_gen_map_prog_4095,
+        bpf_gen_map_prog_4096,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `3rd/ubpf/tests/errors/err-incomplete-lddw.data` and
+/// `err-incomplete-lddw2.data` (both `0x5566778800000018`, then `exit`
+/// `0x0000000000000095`), `err-lddw-invalid-src.data` (`0x5566778800001118`,
+/// `src` 1, then `0x0000000000000000`) and the six
+/// `err-lddw-second-half-invalid*.data` (`lddw` `0x0000000000000018`, then a
+/// second half `0x0000000000000100` with `dst` 1, `0x0000000000011100` with
+/// `dst` 1, `src` 1 and `offset` 1, `0x0000000000010100` with `dst` 1 and
+/// `offset` 1, `0x0000000000010000` with `offset` 1, `0x0000000000001000`
+/// with `src` 1, `0x0000000000011000` with `src` 1 and `offset` 1, each
+/// before `exit`). uBPF `validate` ends each load (`-- error Failed to load
+/// code: incomplete lddw at PC 0` twice, `invalid source register for LDDW at
+/// PC 0`, and `invalid lddw second half at PC 1` six times). The kernel ends
+/// the same forms (`invalid bpf_ld_imm64 insn`, `verifier/ld_imm64.c`, "test4
+/// ld_imm64" for a first half without its second half, "test9 ld_imm64",
+/// "test10 ld_imm64" and "test11 ld_imm64" for an `offset`, a `dst` or a
+/// `src` in the second half, and `not pointing to valid bpf_map`, "test12
+/// ld_imm64", for the `src` 1 of `BPF_PSEUDO_MAP_FD`): both checkers end the
+/// nine loads.
+const _: () = {
+    #[inline(never)]
+    fn err_incomplete_lddw() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_incomplete_lddw2() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_invalid_src() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_all() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_dst_offset() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_offset() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_src() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_src_offset() -> u64 {
+        ended()
+    }
+
+    breaks!(
+        err_incomplete_lddw,
+        err_incomplete_lddw2,
+        err_lddw_invalid_src,
+        err_lddw_second_half_invalid,
+        err_lddw_second_half_invalid_all,
+        err_lddw_second_half_invalid_dst_offset,
+        err_lddw_second_half_invalid_offset,
+        err_lddw_second_half_invalid_src,
+        err_lddw_second_half_invalid_src_offset,
+        => [EBPF, LinuxSafe, XDP]
+    );
 };

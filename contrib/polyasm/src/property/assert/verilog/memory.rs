@@ -1647,8 +1647,9 @@ const _: () = {
 /// `data <= mem[addr]` from its 16-word memory on `posedge clk`, and `top`
 /// assumes `u_sub_rom.mem[f_addr] == f_data`, a reference into the memory of
 /// the instance. `verific -import top` ends with `Memory net '...' missing,
-/// possibly no driver, use verific -flatten.` (`logger -expect error`): the
-/// design breaks.
+/// possibly no driver, use verific -flatten.` (`logger -expect error`), a
+/// failure of the option of the script: the design takes the verdict of the
+/// flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(always)]
     fn sub_rom(addr: u8, mem: &[u8; 16]) -> u8 {
@@ -1659,9 +1660,8 @@ const _: () = {
     fn ext_ramnet_err(addr: u8, f_addr: u8, f_data: u8, mem: &[u8; 16]) -> u8 {
         let data = sub_rom(addr, mem);
         let _ = (f_addr, f_data);
-        ended();
         data
     }
 
-    breaks!(ext_ramnet_err => [Verilog]);
+    holds!(ext_ramnet_err => [Verilog]);
 };

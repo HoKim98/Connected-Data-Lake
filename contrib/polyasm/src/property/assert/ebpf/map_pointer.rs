@@ -78,56 +78,129 @@ use super::*;
 /// __retval(1)` for the fifth; each with `__failure_unpriv
 /// __msg_unpriv("access is allowed only to CAP_PERFMON and CAP_SYS_ADMIN")`:
 /// the kernel ends each load for at least one loader.
+///
+/// The unprivileged loader reads as
+/// `read_with_negative_offset_rejected_unprivileged`,
+/// `bpf_map_ptr_write_rejected_unprivileged`,
+/// `read_non_existent_field_rejected_unprivileged`,
+/// `read_beyond_sha_field_rejected_unprivileged` and
+/// `ptr_read_ops_field_accepted_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
+    static MAP_ARRAY_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 1, 0);
+
     #[inline(never)]
-    fn read_with_negative_offset_rejected(map_array_48b: *const u8) -> u64 {
+    fn read_with_negative_offset_rejected() -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let r1 = map_array_48b;
-        let _r6 = load64(r1, -8);
+        let _r6 = load64(r1.cast(), -8);
         1
     }
 
     #[inline(never)]
-    fn bpf_map_ptr_write_rejected(map_array_48b: *const u8) -> u64 {
+    fn read_with_negative_offset_rejected_unprivileged() -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let r1 = map_array_48b;
+        let _r6 = load64(r1.cast(), -8);
+        1
+    }
+
+    #[inline(never)]
+    fn bpf_map_ptr_write_rejected() -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
         store64(r10, -8, r0);
         let r2 = r10.wrapping_offset(-8);
         let r1 = map_array_48b.cast_mut();
-        store64(r1, 0, address(r2));
+        store64(r1.cast(), 0, address(r2));
         1
     }
 
     #[inline(never)]
-    fn read_non_existent_field_rejected(map_array_48b: *const u8) -> u64 {
-        let _r6: u64 = 0;
-        let r1 = map_array_48b;
-        let _r6 = load32(r1, 41);
+    fn bpf_map_ptr_write_rejected_unprivileged() -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        store64(r10, -8, r0);
+        let r2 = r10.wrapping_offset(-8);
+        let r1 = map_array_48b.cast_mut();
+        store64(r1.cast(), 0, address(r2));
         1
     }
 
     #[inline(never)]
-    fn read_beyond_sha_field_rejected(map_array_48b: *const u8) -> u64 {
+    fn read_non_existent_field_rejected() -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
         let r1 = map_array_48b;
-        let _r6 = load32(r1, 30);
+        let _r6 = load32(r1.cast(), 41);
         1
     }
 
     #[inline(never)]
-    fn ptr_read_ops_field_accepted(map_array_48b: *const u8) -> u64 {
+    fn read_non_existent_field_rejected_unprivileged() -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
         let r1 = map_array_48b;
-        let _r6 = load64(r1, 32);
+        let _r6 = load32(r1.cast(), 41);
         1
     }
 
+    #[inline(never)]
+    fn read_beyond_sha_field_rejected() -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let _r6: u64 = 0;
+        let r1 = map_array_48b;
+        let _r6 = load32(r1.cast(), 30);
+        1
+    }
+
+    #[inline(never)]
+    fn read_beyond_sha_field_rejected_unprivileged() -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let _r6: u64 = 0;
+        let r1 = map_array_48b;
+        let _r6 = load32(r1.cast(), 30);
+        1
+    }
+
+    #[inline(never)]
+    fn ptr_read_ops_field_accepted() -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let _r6: u64 = 0;
+        let r1 = map_array_48b;
+        let _r6 = load64(r1.cast(), 32);
+        1
+    }
+
+    #[inline(never)]
+    fn ptr_read_ops_field_accepted_unprivileged() -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let _r6: u64 = 0;
+        let r1 = map_array_48b;
+        let _r6 = load64(r1.cast(), 32);
+        1
+    }
+
+    holds!(ptr_read_ops_field_accepted => [LinuxSafe, XDP]);
     breaks!(
         read_with_negative_offset_rejected,
+        read_with_negative_offset_rejected_unprivileged,
         bpf_map_ptr_write_rejected,
+        bpf_map_ptr_write_rejected_unprivileged,
         read_non_existent_field_rejected,
+        read_non_existent_field_rejected_unprivileged,
         read_beyond_sha_field_rejected,
-        ptr_read_ops_field_accepted,
+        read_beyond_sha_field_rejected_unprivileged,
+        ptr_read_ops_field_accepted_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -139,22 +212,44 @@ const _: () = {
 /// __msg_unpriv("R1 has pointer with unsupported alu operation")` (`"R0
 /// ..."` for the second) `__retval(0)`: the kernel ends both loads for the
 /// unprivileged loader.
+///
+/// The unprivileged loader reads as `map_ptr_map_ptr_r_unprivileged` and
+/// `_0_r_r_map_ptr_unprivileged`: the kernel ends both loads for it.
 const _: () = {
+    static MAP_HASH_16B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 16, 1, 0);
+
     #[inline(never)]
-    fn map_ptr_map_ptr_r(map_hash_16b: *const u8) -> u64 {
+    fn map_ptr_map_ptr_r() -> u64 {
+        let map_hash_16b = &raw const MAP_HASH_16B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
         store64(r10, -8, r0);
         let r2 = r10.wrapping_offset(-8);
         let r0: u64 = 0;
-        let r1 = map_hash_16b.wrapping_add(offset(r0));
-        bpf_map_lookup_elem(r1, r2);
+        let r1 = map_hash_16b.cast::<u8>().wrapping_add(offset(r0));
+        bpf_map_lookup_elem(r1.cast(), r2);
         0
     }
 
     #[inline(never)]
-    fn _0_r_r_map_ptr(map_hash_16b: *const u8) -> u64 {
+    fn map_ptr_map_ptr_r_unprivileged() -> u64 {
+        unprivileged();
+        let map_hash_16b = &raw const MAP_HASH_16B;
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        store64(r10, -8, r0);
+        let r2 = r10.wrapping_offset(-8);
+        let r0: u64 = 0;
+        let r1 = map_hash_16b.cast::<u8>().wrapping_add(offset(r0));
+        bpf_map_lookup_elem(r1.cast(), r2);
+        0
+    }
+
+    #[inline(never)]
+    fn _0_r_r_map_ptr() -> u64 {
+        let map_hash_16b = &raw const MAP_HASH_16B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
@@ -163,11 +258,32 @@ const _: () = {
         let r1: u64 = 0;
         let r0 = map_hash_16b;
         let r1 = r0.wrapping_add(offset(r1));
-        bpf_map_lookup_elem(r1, r2);
+        bpf_map_lookup_elem(r1.cast(), r2);
         0
     }
 
-    breaks!(map_ptr_map_ptr_r, _0_r_r_map_ptr => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn _0_r_r_map_ptr_unprivileged() -> u64 {
+        unprivileged();
+        let map_hash_16b = &raw const MAP_HASH_16B;
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        store64(r10, -8, r0);
+        let r2 = r10.wrapping_offset(-8);
+        let r1: u64 = 0;
+        let r0 = map_hash_16b;
+        let r1 = r0.wrapping_add(offset(r1));
+        bpf_map_lookup_elem(r1.cast(), r2);
+        0
+    }
+
+    holds!(map_ptr_map_ptr_r, _0_r_r_map_ptr => [LinuxSafe, XDP]);
+    breaks!(
+        map_ptr_map_ptr_r_unprivileged,
+        _0_r_r_map_ptr_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_map_ptr_mixing.c:73` to `:103`, the auxiliary socket
@@ -177,6 +293,11 @@ const _: () = {
 /// then `r0 = 41`). `__auxiliary __auxiliary_unpriv`: the loader loads each
 /// program for both loaders as a tail call target.
 const _: () = {
+    static MAP_PROG1_SOCKET: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 4, 0);
+    static MAP_PROG2_SOCKET: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 8, 0);
+
     #[inline(never)]
     fn dummy_prog_42_socket() -> u64 {
         42
@@ -189,21 +310,23 @@ const _: () = {
 
     #[inline(never)]
     fn dummy_prog_loop1_socket(
-        context: *const u8,
-        map_prog1_socket: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
     ) -> u64 {
+        let map_prog1_socket = &raw const MAP_PROG1_SOCKET;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r3: u64 = 1;
-        bpf_tail_call(context, map_prog1_socket, low32(r3));
+        bpf_tail_call(context, map_prog1_socket, u64::from(low32(r3)));
         41
     }
 
     #[inline(never)]
     fn dummy_prog_loop2_socket(
-        context: *const u8,
-        map_prog2_socket: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
     ) -> u64 {
+        let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r3: u64 = 1;
-        bpf_tail_call(context, map_prog2_socket, low32(r3));
+        bpf_tail_call(context, map_prog2_socket, u64::from(low32(r3)));
         41
     }
 
@@ -226,6 +349,14 @@ const _: () = {
 /// `__failure __msg("only read from bpf_array is supported")`: the kernel
 /// loads the first program and ends the load of the second.
 const _: () = {
+    static MAP_HASH_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 48, 1, 0);
+    static MAP_ARRAY_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 1, 0);
+    static MAP_IN_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static MAP_IN_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&MAP_IN_MAP_INNER);
+
     #[inline(never)]
     fn pointers_for_lookup_hash_array__1(map_hash_48b: *const u8) -> *const u8 {
         map_hash_48b
@@ -240,21 +371,22 @@ const _: () = {
 
     #[inline(never)]
     fn pointers_for_lookup_hash_array(
-        context: *const u8,
-        map_hash_48b: *const u8,
-        map_array_48b: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
+        let map_hash_48b = &raw const MAP_HASH_48B;
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r0 = if context.is_null() {
-            pointers_for_lookup_hash_array__1(map_hash_48b)
+            pointers_for_lookup_hash_array__1(map_hash_48b.cast())
         } else {
-            pointers_for_lookup_hash_array__2(map_array_48b)
+            pointers_for_lookup_hash_array__2(map_array_48b.cast())
         };
         let r1 = r0;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
         let r2 = r10.wrapping_offset(-8);
-        let r0 = bpf_map_lookup_elem(r1, r2);
+        let r0 = bpf_map_lookup_elem(r1.cast(), r2);
         if r0.is_null() {
             return 0;
         }
@@ -268,27 +400,28 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lookup_hash_map_in_map__2(map_in_map: *const u8) -> *const u8 {
-        map_in_map
+    fn lookup_hash_map_in_map__2(map_in_map: *const BpfMap) -> *const u8 {
+        map_in_map.cast()
     }
 
     #[inline(never)]
     fn lookup_hash_map_in_map(
-        context: *const u8,
-        map_array_48b: *const u8,
-        map_in_map: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let map_in_map = &raw const MAP_IN_MAP;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r0 = if context.is_null() {
-            lookup_hash_map_in_map__1(map_array_48b)
+            lookup_hash_map_in_map__1(map_array_48b.cast())
         } else {
-            lookup_hash_map_in_map__2(map_in_map)
+            lookup_hash_map_in_map__2(map_in_map.cast())
         };
         let r1 = r0;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
         let r2 = r10.wrapping_offset(-8);
-        let r0 = bpf_map_lookup_elem(r1, r2);
+        let r0 = bpf_map_lookup_elem(r1.cast(), r2);
         if r0.is_null() {
             return 0;
         }
@@ -310,14 +443,26 @@ const _: () = {
 /// __retval(42)` and `__success __success_unpriv __retval(42)`: the kernel
 /// ends the load of the first program for the unprivileged loader and loads
 /// the second for both.
+///
+/// The unprivileged loader reads as
+/// `pointers_for_lookup_tail_tail_1_unprivileged` and
+/// `pointers_for_lookup_tail_tail_2_unprivileged`: the kernel loads
+/// `pointers_for_lookup_tail_tail_2` and ends `pointers_for_lookup_tail_tail_1`
+/// for it.
 const _: () = {
+    static MAP_PROG1_SOCKET: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 4, 0);
+    static MAP_PROG2_SOCKET: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 8, 0);
+
     #[inline(never)]
     fn pointers_for_lookup_tail_tail_1(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         mark: u32,
-        map_prog1_socket: *const u8,
-        map_prog2_socket: *const u8,
     ) -> u64 {
+        let map_prog1_socket = &raw const MAP_PROG1_SOCKET;
+        let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = u64::from(mark);
         let r2 = if r6 == 0 {
             map_prog2_socket
@@ -325,16 +470,37 @@ const _: () = {
             map_prog1_socket
         };
         let r3: u64 = 7;
-        bpf_tail_call(context, r2, low32(r3));
+        bpf_tail_call(context, r2.cast(), u64::from(low32(r3)));
+        1
+    }
+
+    #[inline(never)]
+    fn pointers_for_lookup_tail_tail_1_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        mark: u32,
+    ) -> u64 {
+        unprivileged();
+        let map_prog1_socket = &raw const MAP_PROG1_SOCKET;
+        let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r6 = u64::from(mark);
+        let r2 = if r6 == 0 {
+            map_prog2_socket
+        } else {
+            map_prog1_socket
+        };
+        let r3: u64 = 7;
+        bpf_tail_call(context, r2.cast(), u64::from(low32(r3)));
         1
     }
 
     #[inline(never)]
     fn pointers_for_lookup_tail_tail_2(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         mark: u32,
-        map_prog2_socket: *const u8,
     ) -> u64 {
+        let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = u64::from(mark);
         let r2 = if r6 != 0 {
             map_prog2_socket
@@ -342,12 +508,36 @@ const _: () = {
             map_prog2_socket
         };
         let r3: u64 = 7;
-        bpf_tail_call(context, r2, low32(r3));
+        bpf_tail_call(context, r2.cast(), u64::from(low32(r3)));
         1
     }
 
-    breaks!(pointers_for_lookup_tail_tail_1 => [LinuxSafe, XDP]);
-    holds!(pointers_for_lookup_tail_tail_2 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn pointers_for_lookup_tail_tail_2_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        mark: u32,
+    ) -> u64 {
+        unprivileged();
+        let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r6 = u64::from(mark);
+        let r2 = if r6 != 0 {
+            map_prog2_socket
+        } else {
+            map_prog2_socket
+        };
+        let r3: u64 = 7;
+        bpf_tail_call(context, r2.cast(), u64::from(low32(r3)));
+        1
+    }
+
+    holds!(
+        pointers_for_lookup_tail_tail_1,
+        pointers_for_lookup_tail_tail_2,
+        pointers_for_lookup_tail_tail_2_unprivileged,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(pointers_for_lookup_tail_tail_1_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_map_in_map.c:35` to `:155`, the lookups through an inner
@@ -366,9 +556,27 @@ const _: () = {
 /// prohibited")` and `__failure __msg("R1 type=map_ptr_or_null
 /// expected=map_ptr") __failure_unpriv`: the kernel loads the first and
 /// third programs and ends the load of the other three.
+///
+/// The unprivileged loader reads as `map_in_map_access_unprivileged`,
+/// `invalid_inner_map_pointer_unprivileged` and
+/// `on_the_inner_map_pointer_unprivileged`: the kernel loads
+/// `map_in_map_access` and ends `invalid_inner_map_pointer` and
+/// `on_the_inner_map_pointer` for it.
 const _: () = {
+    static MAP_IN_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&MAP_IN_MAP_INNER);
+    static MAP_IN_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static MAP_IN_MAP_DYN: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&MAP_IN_MAP_DYN_INNER);
+    static MAP_IN_MAP_DYN_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 8, BPF_F_INNER_MAP);
+
     #[inline(never)]
-    fn map_in_map_access(map_in_map: *const u8) -> u64 {
+    fn map_in_map_access() -> u64 {
+        let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -378,15 +586,32 @@ const _: () = {
             store32(r10, -4, 0);
             let r2 = r10.wrapping_offset(-4);
             let r1 = r0;
-            bpf_map_lookup_elem(r1, r2);
+            bpf_map_lookup_elem(r1.cast(), r2);
         }
         0
     }
 
     #[inline(never)]
-    fn map_in_map_dynamic_inner_array_lookup_is_nullable(
-        map_in_map_dyn: *const u8,
-    ) -> u64 {
+    fn map_in_map_access_unprivileged() -> u64 {
+        unprivileged();
+        let map_in_map = &raw const MAP_IN_MAP;
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store32(r10, -4, 0);
+        let r2 = r10.wrapping_offset(-4);
+        let r0 = bpf_map_lookup_elem(map_in_map, r2);
+        if !r0.is_null() {
+            store32(r10, -4, 0);
+            let r2 = r10.wrapping_offset(-4);
+            let r1 = r0;
+            bpf_map_lookup_elem(r1.cast(), r2);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn map_in_map_dynamic_inner_array_lookup_is_nullable() -> u64 {
+        let map_in_map_dyn = &raw const MAP_IN_MAP_DYN;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store32(r10, -4, 0);
@@ -398,12 +623,13 @@ const _: () = {
         store32(r10, -8, 4);
         let r2 = r10.wrapping_offset(-8);
         let r1 = r0;
-        let r0 = bpf_map_lookup_elem(r1, r2);
+        let r0 = bpf_map_lookup_elem(r1.cast(), r2);
         load64(r0, 0)
     }
 
     #[inline(never)]
-    fn map_in_map_state_pruning(map_in_map: *const u8) -> u64 {
+    fn map_in_map_state_pruning() -> u64 {
+        let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -412,13 +638,13 @@ const _: () = {
         if r0.is_null() {
             return 0;
         }
-        let mut r0 = bpf_map_lookup_elem(r0, r6);
+        let mut r0 = bpf_map_lookup_elem(r0.cast(), r6);
         if r0.is_null() {
             let r0_outer = bpf_map_lookup_elem(map_in_map, r6);
             if r0_outer.is_null() {
                 return 0;
             }
-            r0 = bpf_map_lookup_elem(r0_outer, r6);
+            r0 = bpf_map_lookup_elem(r0_outer.cast(), r6);
             if r0.is_null() {
                 return 0;
             }
@@ -427,7 +653,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_inner_map_pointer(map_in_map: *const u8) -> u64 {
+    fn invalid_inner_map_pointer() -> u64 {
+        let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -438,13 +665,33 @@ const _: () = {
             let r2 = r10.wrapping_offset(-4);
             let mut r1 = r0;
             r1 = r1.wrapping_add(8);
-            bpf_map_lookup_elem(r1, r2);
+            bpf_map_lookup_elem(r1.cast(), r2);
         }
         0
     }
 
     #[inline(never)]
-    fn on_the_inner_map_pointer(map_in_map: *const u8) -> u64 {
+    fn invalid_inner_map_pointer_unprivileged() -> u64 {
+        unprivileged();
+        let map_in_map = &raw const MAP_IN_MAP;
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store32(r10, -4, 0);
+        let r2 = r10.wrapping_offset(-4);
+        let r0 = bpf_map_lookup_elem(map_in_map, r2);
+        if !r0.is_null() {
+            store32(r10, -4, 0);
+            let r2 = r10.wrapping_offset(-4);
+            let mut r1 = r0;
+            r1 = r1.wrapping_add(8);
+            bpf_map_lookup_elem(r1.cast(), r2);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn on_the_inner_map_pointer() -> u64 {
+        let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -453,15 +700,38 @@ const _: () = {
         store32(r10, -4, 0);
         let r2 = r10.wrapping_offset(-4);
         let r1 = r0;
-        bpf_map_lookup_elem(r1, r2);
+        bpf_map_lookup_elem(r1.cast(), r2);
         0
     }
 
-    holds!(map_in_map_access, map_in_map_state_pruning => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn on_the_inner_map_pointer_unprivileged() -> u64 {
+        unprivileged();
+        let map_in_map = &raw const MAP_IN_MAP;
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store32(r10, -4, 0);
+        let r2 = r10.wrapping_offset(-4);
+        let r0 = bpf_map_lookup_elem(map_in_map, r2);
+        store32(r10, -4, 0);
+        let r2 = r10.wrapping_offset(-4);
+        let r1 = r0;
+        bpf_map_lookup_elem(r1.cast(), r2);
+        0
+    }
+
+    holds!(
+        map_in_map_access,
+        map_in_map_access_unprivileged,
+        map_in_map_state_pruning,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         map_in_map_dynamic_inner_array_lookup_is_nullable,
         invalid_inner_map_pointer,
+        invalid_inner_map_pointer_unprivileged,
         on_the_inner_map_pointer,
+        on_the_inner_map_pointer_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -474,6 +744,12 @@ const _: () = {
 /// the write `r10 = 42` on a dead path. `__success`: the kernel loads each
 /// program.
 const _: () = {
+    static MAP_IN_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&MAP_IN_MAP_INNER);
+    static MAP_IN_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn map_ptr_is_never_null(map_in_map: &u8) -> u64 {
         let r0: u64 = 0;
@@ -485,7 +761,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_is_never_null_inner(map_in_map: &u8) -> u64 {
+    fn map_ptr_is_never_null_inner() -> u64 {
+        let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -501,7 +778,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_is_never_null_inner_spill_fill(map_in_map: &u8) -> u64 {
+    fn map_ptr_is_never_null_inner_spill_fill() -> u64 {
+        let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         store32(r10, -4, 0);
@@ -534,6 +812,12 @@ const _: () = {
 /// call, so every path releases the reference. `SEC("socket")` under the
 /// success the loader takes by default: the kernel loads the program.
 const _: () = {
+    static RB_IN_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&RB_IN_MAP_INNER);
+    static RB_IN_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 65536, 0);
+
     #[inline(never)]
     fn __rb_event_submit(ctx: *mut u8) {
         let rb = load64(ctx, 0);
@@ -544,15 +828,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_is_never_null_rb(rb_in_map: *const u8) -> u64 {
+    fn map_ptr_is_never_null_rb() -> u64 {
+        let rb_in_map = &raw const RB_IN_MAP;
         let mut rb_ctx = [0_u8; 24];
         let event_ctx = rb_ctx.as_mut_ptr();
-        let cpu = bpf_get_smp_processor_id();
+        let cpu = low32(bpf_get_smp_processor_id());
         let rb_slot = cpu & 1;
         let rb = bpf_map_lookup_elem(rb_in_map, (&raw const rb_slot).cast());
         if !rb.is_null() {
             store64(event_ctx, 0, address(rb));
-            bpf_ringbuf_reserve_dynptr(rb, 256, 0, event_ctx.wrapping_add(8));
+            bpf_ringbuf_reserve_dynptr(
+                rb.cast(),
+                256,
+                0,
+                event_ctx.wrapping_add(8),
+            );
         }
         __rb_event_submit(event_ctx);
         0
@@ -568,26 +858,59 @@ const _: () = {
 /// program. `__failure __msg("cannot pass map_type 7 into func
 /// bpf_map_lookup_elem")` and `__msg("cannot pass map_type 3 into func
 /// bpf_map_lookup_elem")`: the kernel ends both loads.
+///
+/// Each call of `bpf_map_lookup_elem` on a map of a type that
+/// `check_map_func_compatibility` closes to the helper wherever the call
+/// stands reads as [`ended`].
+///
+/// The unprivileged loader reads as `map_lookup_in_prog_array_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
+    static MAP_STACKTRACE: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 8, 1, 0);
+    static MAP_PROG2_SOCKET: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 8, 0);
+
     #[inline(never)]
-    fn map_lookup_in_stack_trace(map_stacktrace: *const u8) -> u64 {
+    fn map_lookup_in_stack_trace() -> u64 {
+        let map_stacktrace = &raw const MAP_STACKTRACE;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
-        let r2 = r10.wrapping_offset(-8);
-        address(bpf_map_lookup_elem(map_stacktrace, r2))
+        let _r2 = r10.wrapping_offset(-8);
+        let _r1 = map_stacktrace;
+        ended()
     }
 
     #[inline(never)]
-    fn map_lookup_in_prog_array(map_prog2_socket: *const u8) -> u64 {
+    fn map_lookup_in_prog_array() -> u64 {
+        let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
-        let r2 = r10.wrapping_offset(-8);
-        address(bpf_map_lookup_elem(map_prog2_socket, r2))
+        let _r2 = r10.wrapping_offset(-8);
+        let _r1 = map_prog2_socket;
+        ended()
     }
 
-    breaks!(map_lookup_in_stack_trace, map_lookup_in_prog_array => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn map_lookup_in_prog_array_unprivileged() -> u64 {
+        unprivileged();
+        let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, 0);
+        let _r2 = r10.wrapping_offset(-8);
+        let _r1 = map_prog2_socket;
+        ended()
+    }
+
+    breaks!(
+        map_lookup_in_stack_trace,
+        map_lookup_in_prog_array,
+        map_lookup_in_prog_array_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `prog_tests/fd_array.c:98`, `__load_test_prog`, the `xdp` program of
@@ -609,7 +932,7 @@ const _: () = {
                 let r1 = map;
                 frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
                 let r2 = frame.as_ptr().wrapping_add(r10 - 8);
-                let _r0 = bpf_map_lookup_elem(r1, r2);
+                let _r0 = bpf_map_lookup_elem(r1.cast(), r2);
                 0
             }
         )+
@@ -657,7 +980,7 @@ const _: () = {
         let r1 = map;
         frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
         let r2 = frame.as_ptr().wrapping_add(r10 - 8);
-        let _r0 = bpf_map_lookup_elem(r1, r2);
+        let _r0 = bpf_map_lookup_elem(r1.cast(), r2);
         0
     }
 
@@ -688,8 +1011,23 @@ const _: () = {
 /// and states `ASSERT_OK(err, "access_map_in_map load")`: the kernel loads
 /// the four programs.
 const _: () = {
+    static OUTER_ARRAY_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&OUTER_ARRAY_MAP_INNER);
+    static OUTER_ARRAY_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static OUTER_HTAB_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, 1, 0)
+            .inner(&OUTER_HTAB_MAP_INNER);
+    static OUTER_HTAB_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(always)]
-    fn acc_map_in_map(outer_map: *const u8, tgid: &i32, pid_tgid: u64) -> u64 {
+    fn acc_map_in_map(
+        outer_map: *const BpfMap,
+        tgid: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
         let mut key: i32;
         let value: i32 = 0xdeadbeef_u32.cast_signed();
         if pid_tgid >> 32 != i64::from(*tgid).cast_unsigned() {
@@ -707,7 +1045,7 @@ const _: () = {
         }
         for _i in 0..2048 {
             bpf_map_update_elem(
-                inner_map,
+                inner_map.cast(),
                 (&raw const key).cast(),
                 (&raw const value).cast(),
                 0,
@@ -717,38 +1055,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_map_in_array(
-        outer_array_map: *const u8,
-        tgid: &i32,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn access_map_in_array(tgid: &i32, pid_tgid: u64) -> u64 {
+        let outer_array_map = &raw const OUTER_ARRAY_MAP;
         acc_map_in_map(outer_array_map, tgid, pid_tgid)
     }
 
     #[inline(never)]
-    fn sleepable_access_map_in_array(
-        outer_array_map: *const u8,
-        tgid: &i32,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn sleepable_access_map_in_array(tgid: &i32, pid_tgid: u64) -> u64 {
+        let outer_array_map = &raw const OUTER_ARRAY_MAP;
         acc_map_in_map(outer_array_map, tgid, pid_tgid)
     }
 
     #[inline(never)]
-    fn access_map_in_htab(
-        outer_htab_map: *const u8,
-        tgid: &i32,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn access_map_in_htab(tgid: &i32, pid_tgid: u64) -> u64 {
+        let outer_htab_map = &raw const OUTER_HTAB_MAP;
         acc_map_in_map(outer_htab_map, tgid, pid_tgid)
     }
 
     #[inline(never)]
-    fn sleepable_access_map_in_htab(
-        outer_htab_map: *const u8,
-        tgid: &i32,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn sleepable_access_map_in_htab(tgid: &i32, pid_tgid: u64) -> u64 {
+        let outer_htab_map = &raw const OUTER_HTAB_MAP;
         acc_map_in_map(outer_htab_map, tgid, pid_tgid)
     }
 
@@ -769,8 +1095,15 @@ const _: () = {
 /// states that `inner_array_lookup__open_and_load()` answers a skeleton:
 /// the kernel loads the program.
 const _: () = {
+    static OUTER_MAP1: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, 3, 0)
+            .inner(&OUTER_MAP1_INNER);
+    static OUTER_MAP1_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 5, 0);
+
     #[inline(never)]
-    fn handle__sys_enter(outer_map1: *const u8) -> u64 {
+    fn handle__sys_enter() -> u64 {
+        let outer_map1 = &raw const OUTER_MAP1;
         let outer_key: i32 = 2;
         let inner_key: i32 = 3;
         let map =
@@ -778,7 +1111,8 @@ const _: () = {
         if map.is_null() {
             return 1;
         }
-        let val = bpf_map_lookup_elem(map, (&raw const inner_key).cast());
+        let val =
+            bpf_map_lookup_elem(map.cast(), (&raw const inner_key).cast());
         if val.is_null() {
             return 1;
         }
@@ -802,13 +1136,27 @@ const _: () = {
 /// to open&load skeleton\n")` on `test_btf_map_in_map__open_and_load()`:
 /// the kernel loads the program.
 const _: () = {
+    static OUTER_ARR: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 3, 0)
+            .inner(&OUTER_ARR_INNER);
+    static OUTER_ARR_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static OUTER_HASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, 5, 0)
+            .inner(&OUTER_HASH_INNER);
+    static OUTER_HASH_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static OUTER_ARR_DYN: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 3, 0)
+            .inner(&OUTER_ARR_DYN_INNER);
+    static OUTER_ARR_DYN_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, BPF_F_INNER_MAP);
+
     #[inline(never)]
-    fn handle__sys_enter(
-        outer_arr: *const u8,
-        outer_hash: *const u8,
-        outer_arr_dyn: *const u8,
-        input: &i32,
-    ) -> u64 {
+    fn handle__sys_enter(input: &i32) -> u64 {
+        let outer_arr = &raw const OUTER_ARR;
+        let outer_hash = &raw const OUTER_HASH;
+        let outer_arr_dyn = &raw const OUTER_ARR_DYN;
         let key: i32 = 0;
         let inner_map = bpf_map_lookup_elem(outer_arr, (&raw const key).cast());
         if inner_map.is_null() {
@@ -816,7 +1164,7 @@ const _: () = {
         }
         let val = *input;
         bpf_map_update_elem(
-            inner_map,
+            inner_map.cast(),
             (&raw const key).cast(),
             (&raw const val).cast(),
             0,
@@ -828,7 +1176,7 @@ const _: () = {
         }
         let val = input.wrapping_add(1);
         bpf_map_update_elem(
-            inner_map,
+            inner_map.cast(),
             (&raw const key).cast(),
             (&raw const val).cast(),
             0,
@@ -840,7 +1188,7 @@ const _: () = {
         }
         let val = input.wrapping_add(2);
         bpf_map_update_elem(
-            inner_map,
+            inner_map.cast(),
             (&raw const key).cast(),
             (&raw const val).cast(),
             0,
@@ -863,9 +1211,14 @@ const _: () = {
 /// `ASSERT_OK_PTR(skel, "open_and_load")` on
 /// `mmap_inner_array__open_and_load()`: the kernel loads the program.
 const _: () = {
+    static OUTER_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, 1, 0)
+            .inner(&OUTER_MAP_INNER);
+    static OUTER_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, BPF_F_MMAPABLE);
+
     #[inline(never)]
     fn add_to_list_in_inner_array(
-        outer_map: *const u8,
         pid: &i32,
         match_value: &u64,
         done: &mut bool,
@@ -873,6 +1226,7 @@ const _: () = {
         outer_map_match: &mut bool,
         pid_tgid: u64,
     ) -> u64 {
+        let outer_map = &raw const OUTER_MAP;
         let zero: u32 = 0;
         let curr_pid = low32(pid_tgid);
         if *done || curr_pid != pid.cast_unsigned() {
@@ -884,7 +1238,7 @@ const _: () = {
             return 0;
         }
         *outer_map_match = true;
-        let value = bpf_map_lookup_elem(map, (&raw const zero).cast());
+        let value = bpf_map_lookup_elem(map.cast(), (&raw const zero).cast());
         if value.is_null() {
             return 0;
         }
@@ -910,14 +1264,21 @@ const _: () = {
 /// `map_in_map_btf__open_and_load()` and on
 /// `normal_map_btf__open_and_load()`: the kernel loads both programs.
 const _: () = {
+    static OUTER_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&OUTER_ARRAY_INNER);
+    static OUTER_ARRAY_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0);
+    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0);
+
     #[inline(never)]
     fn add_to_list_in_inner_array(
-        outer_array: *const u8,
         pid: &i32,
         done: &mut bool,
         pid_tgid: u64,
         local_type_id: u64,
     ) -> u64 {
+        let outer_array = &raw const OUTER_ARRAY;
         let zero: i32 = 0;
         if *done || low32(pid_tgid) != pid.cast_unsigned() {
             return 0;
@@ -926,7 +1287,7 @@ const _: () = {
         if map.is_null() {
             return 0;
         }
-        let value = bpf_map_lookup_elem(map, (&raw const zero).cast());
+        let value = bpf_map_lookup_elem(map.cast(), (&raw const zero).cast());
         if value.is_null() {
             return 0;
         }
@@ -943,12 +1304,12 @@ const _: () = {
 
     #[inline(never)]
     fn add_to_list_in_array(
-        array: *const u8,
         pid: &i32,
         done: &mut bool,
         pid_tgid: u64,
         local_type_id: u64,
     ) -> u64 {
+        let array = &raw const ARRAY;
         let zero: i32 = 0;
         if *done || low32(pid_tgid).cast_signed() != *pid {
             return 0;
@@ -984,8 +1345,11 @@ const _: () = {
 /// and ends the load of the second at the map, whose exclusive hash the
 /// program differs from, before it walks the program.
 const _: () = {
+    static EXCL_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
-    fn should_have_access(excl_map: *const u8) -> u64 {
+    fn should_have_access() -> u64 {
+        let excl_map = &raw const EXCL_MAP;
         let key: i32 = 0;
         let value: i32 = 0xdeadbeef_u32.cast_signed();
         bpf_map_update_elem(
@@ -1020,8 +1384,15 @@ const _: () = {
 /// template and ends the run with "Failed to load test prog\n" where
 /// `bpf_object__load` answers an error: the kernel loads the program.
 const _: () = {
+    static MIM_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0);
+    static MIM_HASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, 1, 0);
+
     #[inline(never)]
-    fn xdp_mimtest0(mim_array: *const u8, mim_hash: *const u8) -> u64 {
+    fn xdp_mimtest0() -> u64 {
+        let mim_array = &raw const MIM_ARRAY;
+        let mim_hash = &raw const MIM_HASH;
         let value: i32 = 123;
         let key: i32 = 0;
         let map = bpf_map_lookup_elem(mim_array, ptr::from_ref(&key).cast());
@@ -1029,12 +1400,13 @@ const _: () = {
             return 1;
         }
         bpf_map_update_elem(
-            map,
+            map.cast(),
             ptr::from_ref(&key).cast(),
             ptr::from_ref(&value).cast(),
             0,
         );
-        let value_p = bpf_map_lookup_elem(map, ptr::from_ref(&key).cast());
+        let value_p =
+            bpf_map_lookup_elem(map.cast(), ptr::from_ref(&key).cast());
         if value_p.is_null() || low32(load32(value_p, 0)).cast_signed() != 123 {
             return 1;
         }
@@ -1043,7 +1415,7 @@ const _: () = {
             return 1;
         }
         bpf_map_update_elem(
-            map,
+            map.cast(),
             ptr::from_ref(&key).cast(),
             ptr::from_ref(&value).cast(),
             0,
@@ -1079,6 +1451,9 @@ const _: () = {
 /// BPF object")` on `test_prog_array_init__load`: the kernel loads the two
 /// programs.
 const _: () = {
+    static PROG_ARRAY_INIT: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 2, 0);
+
     #[inline(never)]
     fn tailcall_1(value: &mut i32) -> u64 {
         *value = 42;
@@ -1087,11 +1462,12 @@ const _: () = {
 
     #[inline(never)]
     fn entry(
-        context: *const u8,
-        prog_array_init: *const u8,
+        context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         my_pid: &i32,
         pid_tgid: u64,
     ) -> u64 {
+        let prog_array_init = &raw const PROG_ARRAY_INIT;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let pid = low32(pid_tgid >> 32).cast_signed();
         if pid != *my_pid {
             return 0;
@@ -1155,11 +1531,11 @@ const _: () = {
         g_map_type: &u32,
         g_line: &mut u32,
     ) -> i32 {
-        at_line!(g_line, 41, load32(map, 64) == u64::from(*g_map_type));
-        at_line!(g_line, 42, load32(map, 68) == u64::from(key_size));
-        at_line!(g_line, 43, load32(map, 72) == u64::from(value_size));
-        at_line!(g_line, 44, load32(map, 76) == u64::from(max_entries));
-        at_line!(g_line, 45, load32(map, 92) > 0);
+        at_line!(g_line, 41, load32(map.cast(), 64) == u64::from(*g_map_type));
+        at_line!(g_line, 42, load32(map.cast(), 68) == u64::from(key_size));
+        at_line!(g_line, 43, load32(map.cast(), 72) == u64::from(value_size));
+        at_line!(g_line, 44, load32(map.cast(), 76) == u64::from(max_entries));
+        at_line!(g_line, 45, load32(map.cast(), 92) > 0);
         1
     }
 
@@ -1169,11 +1545,31 @@ const _: () = {
         direct: *const u8,
         g_line: &mut u32,
     ) -> i32 {
-        at_line!(g_line, 53, load32(indirect, 64) == load32(direct, 64));
-        at_line!(g_line, 54, load32(indirect, 68) == load32(direct, 68));
-        at_line!(g_line, 55, load32(indirect, 72) == load32(direct, 72));
-        at_line!(g_line, 56, load32(indirect, 76) == load32(direct, 76));
-        at_line!(g_line, 57, load32(indirect, 92) == load32(direct, 92));
+        at_line!(
+            g_line,
+            53,
+            load32(indirect.cast(), 64) == load32(direct.cast(), 64)
+        );
+        at_line!(
+            g_line,
+            54,
+            load32(indirect.cast(), 68) == load32(direct.cast(), 68)
+        );
+        at_line!(
+            g_line,
+            55,
+            load32(indirect.cast(), 72) == load32(direct.cast(), 72)
+        );
+        at_line!(
+            g_line,
+            56,
+            load32(indirect.cast(), 76) == load32(direct.cast(), 76)
+        );
+        at_line!(
+            g_line,
+            57,
+            load32(indirect.cast(), 92) == load32(direct.cast(), 92)
+        );
         1
     }
 
@@ -1250,17 +1646,23 @@ const _: () = {
         at_line!(g_line, 116, load32(hash, 824) == u64::from(MAX_ENTRIES));
         at_line!(g_line, 117, load32(hash, 828) == 64);
         at_line!(g_line, 119, load32(hash, 816) == 0);
-        at_line!(g_line, 120, bpf_map_sum_elem_count(map) == 0);
+        at_line!(
+            g_line,
+            120,
+            bpf_map_sum_elem_count(map.cast()).cast_signed() == 0
+        );
         let mut i: u32 = 0;
         while i < HALF_ENTRIES {
             let key: u32 = i;
             let val: u32 = 1;
             if bpf_map_update_elem(
-                hash,
+                hash.cast(),
                 ptr::from_ref(&key).cast(),
                 ptr::from_ref(&val).cast(),
                 0,
-            ) != 0
+            )
+            .cast_signed()
+                != 0
             {
                 return 0;
             }
@@ -1270,7 +1672,8 @@ const _: () = {
         at_line!(
             g_line,
             130,
-            bpf_map_sum_elem_count(map) == i64::from(HALF_ENTRIES)
+            bpf_map_sum_elem_count(map.cast()).cast_signed()
+                == i64::from(HALF_ENTRIES)
         );
         1
     }
@@ -1294,7 +1697,8 @@ const _: () = {
         let mut i: u32 = 0;
         while u64::from(i) < load32(array, 76) && i < LOOP_BOUND {
             let key: u32 = i;
-            let val = bpf_map_lookup_elem(array, ptr::from_ref(&key).cast());
+            let val =
+                bpf_map_lookup_elem(array.cast(), ptr::from_ref(&key).cast());
             n_lookups += 1;
             if !val.is_null() {
                 n_keys += 1;
@@ -1308,7 +1712,7 @@ const _: () = {
 
     #[inline(always)]
     fn check_of_maps(
-        outer: *const u8,
+        outer: *const BpfMap,
         key: i32,
         lines: (u32, u32, u32),
         g_map_type: &u32,
@@ -1316,7 +1720,7 @@ const _: () = {
     ) -> i32 {
         let (default_line, null_line, entries_line) = lines;
         *g_line = default_line;
-        if check_default(outer, outer, g_map_type, g_line) == 0 {
+        if check_default(outer.cast(), outer.cast(), g_map_type, g_line) == 0 {
             return 0;
         }
         let inner_map = bpf_map_lookup_elem(outer, ptr::from_ref(&key).cast());
@@ -1351,7 +1755,7 @@ const _: () = {
                 g_line,
             ) != 0
         );
-        let reserved = bpf_ringbuf_reserve(map, 128, 0);
+        let reserved = bpf_ringbuf_reserve(map.cast(), 128, 0);
         at_line!(g_line, 674, !reserved.is_null());
         bpf_ringbuf_discard(reserved, 0);
         let rb: *const u8 =
@@ -1462,7 +1866,7 @@ const _: () = {
             g_map_type,
             12,
             check_of_maps(
-                m_array_of_maps.as_ptr(),
+                m_array_of_maps.as_ptr().cast(),
                 0,
                 (373, 375, 376),
                 g_map_type,
@@ -1473,7 +1877,7 @@ const _: () = {
             g_map_type,
             13,
             check_of_maps(
-                m_hash_of_maps.as_ptr(),
+                m_hash_of_maps.as_ptr().cast(),
                 2,
                 (400, 402, 403),
                 g_map_type,

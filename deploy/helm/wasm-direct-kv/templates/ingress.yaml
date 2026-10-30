@@ -1,0 +1,32 @@
+{{/* 교시: "Cilium Gateway 대신 Ingress 를 다시 임시로 사용한다." */}}
+{{/* 교시: "게이트웨이 구성에서도 Envoy 는 안 쓴다고 했을텐데?" */}}
+{{- if and .Values.enabled .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "wasm-direct-kv.fullname" . }}
+  labels:
+    {{- include "wasm-direct-kv.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className | quote }}
+  {{- with .Values.ingress.tlsSecretName }}
+  tls:
+    - hosts: [{{ $.Values.ingress.host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "wasm-direct-kv.fullname" . }}
+                port:
+                  number: {{ .Values.service.port }}
+{{- end }}

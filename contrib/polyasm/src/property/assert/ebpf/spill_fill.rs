@@ -54,16 +54,35 @@ use super::*;
 /// into `r2` as the same pointer, and `exit` returns it. `__success
 /// __failure_unpriv __msg_unpriv("R0 leaks addr") __retval(POINTER_VALUE)`:
 /// the kernel ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `check_valid_spill_fill_unprivileged`: the
+/// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn check_valid_spill_fill(context: *const u8) -> u64 {
+    fn check_valid_spill_fill(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let slot = context;
         let r2 = slot;
         let r0 = r2;
         address(r0)
     }
 
-    breaks!(check_valid_spill_fill => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn check_valid_spill_fill_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let slot = context;
+        let r2 = slot;
+        let r0 = r2;
+        address(r0)
+    }
+
+    holds!(check_valid_spill_fill => [LinuxSafe, XDP]);
+    breaks!(check_valid_spill_fill_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_spill_fill.c:32`, `valid_spill_fill_skb_mark` ("check
@@ -71,16 +90,40 @@ const _: () = {
 /// fills back into `r0`, which reads `skb->mark`. `__success
 /// __success_unpriv __retval(0)`: the kernel loads the program for both
 /// loaders.
+///
+/// The unprivileged loader reads as `valid_spill_fill_skb_mark_unprivileged`:
+/// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn valid_spill_fill_skb_mark(context: *const u8, mark: u32) -> u64 {
+    fn valid_spill_fill_skb_mark(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        mark: u32,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let slot = r6;
         let _r0 = slot;
         u64::from(mark)
     }
 
-    holds!(valid_spill_fill_skb_mark => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn valid_spill_fill_skb_mark_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        mark: u32,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r6 = context;
+        let slot = r6;
+        let _r0 = slot;
+        u64::from(mark)
+    }
+
+    holds!(
+        valid_spill_fill_skb_mark,
+        valid_spill_fill_skb_mark_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_spill_fill.c:48` and `:85`, `spill_fill_ptr_to_mem`
@@ -93,9 +136,17 @@ const _: () = {
 /// __msg("R0 pointer arithmetic on ringbuf_mem_or_null prohibited")
 /// __failure_unpriv`: the kernel loads the first program and ends the load
 /// of the second.
+///
+/// The unprivileged loader reads as `spill_fill_ptr_to_mem_unprivileged` and
+/// `with_invalid_reg_offset_0_unprivileged`: the kernel loads
+/// `spill_fill_ptr_to_mem` and ends `with_invalid_reg_offset_0` for it.
 const _: () = {
+    static MAP_RINGBUF: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn spill_fill_ptr_to_mem(map_ringbuf: *const u8) -> u64 {
+    fn spill_fill_ptr_to_mem() -> u64 {
+        let map_ringbuf = &raw const MAP_RINGBUF;
         let _key: u64 = 0;
         let r0 = bpf_ringbuf_reserve(map_ringbuf, 8, 0);
         let r6 = r0;
@@ -109,7 +160,24 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_invalid_reg_offset_0(map_ringbuf: *const u8) -> u64 {
+    fn spill_fill_ptr_to_mem_unprivileged() -> u64 {
+        unprivileged();
+        let map_ringbuf = &raw const MAP_RINGBUF;
+        let _key: u64 = 0;
+        let r0 = bpf_ringbuf_reserve(map_ringbuf, 8, 0);
+        let r6 = r0;
+        if !r0.is_null() {
+            let slot = r6;
+            let r7 = slot;
+            store64(r7, 0, 0);
+            bpf_ringbuf_submit(r7, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn with_invalid_reg_offset_0() -> u64 {
+        let map_ringbuf = &raw const MAP_RINGBUF;
         let _key: u64 = 0;
         let mut r0 = bpf_ringbuf_reserve(map_ringbuf, 8, 0);
         let r6 = r0;
@@ -121,8 +189,31 @@ const _: () = {
         0
     }
 
-    holds!(spill_fill_ptr_to_mem => [LinuxSafe, XDP]);
-    breaks!(with_invalid_reg_offset_0 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn with_invalid_reg_offset_0_unprivileged() -> u64 {
+        unprivileged();
+        let map_ringbuf = &raw const MAP_RINGBUF;
+        let _key: u64 = 0;
+        let mut r0 = bpf_ringbuf_reserve(map_ringbuf, 8, 0);
+        let r6 = r0;
+        r0 = r0.wrapping_add(1);
+        if !r0.is_null() {
+            store32(r6, 0, 0);
+            bpf_ringbuf_submit(r6, 0);
+        }
+        0
+    }
+
+    holds!(
+        spill_fill_ptr_to_mem,
+        spill_fill_ptr_to_mem_unprivileged,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        with_invalid_reg_offset_0,
+        with_invalid_reg_offset_0_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_spill_fill.c:121`, `check_corrupted_spill_fill` ("check
@@ -131,9 +222,15 @@ const _: () = {
 /// `r0 = *(u64 *)(r0 + 8)` goes through it. `__failure __msg("R0 invalid
 /// mem access 'scalar'") __msg_unpriv("attempt to corrupt spilled")
 /// __flag(BPF_F_ANY_ALIGNMENT)`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as `check_corrupted_spill_fill_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn check_corrupted_spill_fill(context: *const u8) -> u64 {
+    fn check_corrupted_spill_fill(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(context));
@@ -143,7 +240,26 @@ const _: () = {
         ended()
     }
 
-    breaks!(check_corrupted_spill_fill => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn check_corrupted_spill_fill_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, address(context));
+        let r0: u64 = 0x23;
+        store8(r10, -7, r0);
+        let _r0 = load64(r10, -8);
+        ended()
+    }
+
+    breaks!(
+        check_corrupted_spill_fill,
+        check_corrupted_spill_fill_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_spill_fill.c:144` and `:159`,
@@ -154,9 +270,17 @@ const _: () = {
 /// the fill. `__success __failure_unpriv __msg_unpriv("attempt to corrupt
 /// spilled") __retval(POINTER_VALUE)`: the kernel ends both loads for the
 /// unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `check_corrupted_spill_fill_lsb_unprivileged` and
+/// `check_corrupted_spill_fill_msb_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
-    fn check_corrupted_spill_fill_lsb(context: *const u8) -> u64 {
+    fn check_corrupted_spill_fill_lsb(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(context));
@@ -166,7 +290,24 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_corrupted_spill_fill_msb(context: *const u8) -> u64 {
+    fn check_corrupted_spill_fill_lsb_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, address(context));
+        let r0: u64 = 0xcafe;
+        store16(r10, -8, r0);
+        load64(r10, -8)
+    }
+
+    #[inline(never)]
+    fn check_corrupted_spill_fill_msb(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(context));
@@ -175,9 +316,28 @@ const _: () = {
         load64(r10, -8)
     }
 
-    breaks!(
+    #[inline(never)]
+    fn check_corrupted_spill_fill_msb_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store64(r10, -8, address(context));
+        let r0: u64 = 0x12345678;
+        store32(r10, -4, r0);
+        load64(r10, -8)
+    }
+
+    holds!(
         check_corrupted_spill_fill_lsb,
         check_corrupted_spill_fill_msb,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        check_corrupted_spill_fill_lsb_unprivileged,
+        check_corrupted_spill_fill_msb_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -213,6 +373,9 @@ const _: () = {
 /// reads the unwritten half. `__success __failure_unpriv
 /// __msg_unpriv("invalid read from stack off -4+0 size 4") __retval(0)`: the
 /// kernel ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as `uninit_u32_from_the_stack_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn uninit_u32_from_the_stack() -> u64 {
@@ -224,7 +387,19 @@ const _: () = {
         0
     }
 
-    breaks!(uninit_u32_from_the_stack => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn uninit_u32_from_the_stack_unprivileged() -> u64 {
+        unprivileged();
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let r4 = u64::from(20_u32);
+        store32(r10, -8, r4);
+        let _r4 = load32(r10, -4);
+        0
+    }
+
+    holds!(uninit_u32_from_the_stack => [LinuxSafe, XDP]);
+    breaks!(uninit_u32_from_the_stack_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_spill_fill.c:218` to `:335`, the narrow and wide fills
@@ -383,13 +558,17 @@ const _: () = {
 /// disallowed")` and the first message again: the kernel ends each load.
 const _: () = {
     #[inline(never)]
-    fn spill_32bit_of_64bit_fail(context: *const u8, random: u32) -> u64 {
+    fn spill_32bit_of_64bit_fail(
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        random: u64,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r6 = context;
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 &= 0x8;
-        let mut r1: u64 = 0xffffffff;
+        let mut r1 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
         r1 <<= 32;
         r1 = r1.wrapping_add(r0);
         let _r2 = r1;
@@ -407,11 +586,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_16bit_of_32bit_fail(context: *const u8, random: u32) -> u64 {
+    fn spill_16bit_of_32bit_fail(
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        random: u64,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r6 = context;
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 &= 0x8;
         let mut r1 = u64::from(0xffff0000_u32);
         r1 = r1.wrapping_add(r0);
@@ -431,15 +614,16 @@ const _: () = {
 
     #[inline(never)]
     fn fill_32bit_after_spill_64bit_clear_id(
-        context: *const u8,
-        random: u32,
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        random: u64,
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r6 = context;
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 &= 0x8;
-        let mut r1: u64 = 0xffffffff;
+        let mut r1 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
         r1 <<= 32;
         r1 = r1.wrapping_add(r0);
         store64(r10, -8, r1);
@@ -472,10 +656,10 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn spill_subregs_preserve_stack_zero(random: u32) -> u64 {
+    fn spill_subregs_preserve_stack_zero(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 24]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(24);
-        let r0 = u64::from(random);
+        let r0 = random;
         store8(r10, -1, 0);
         store8(r10, -2, r0);
         store32(r10, -8, r0);
@@ -653,11 +837,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_64bit_of_64bit_ok(random: u32) -> u64 {
+    fn spill_64bit_of_64bit_ok(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
-        r0 &= 0x80000000;
+        let mut r0 = random;
+        r0 &= i64::from(0x80000000_u32.cast_signed()).cast_unsigned();
         r0 <<= 32;
         store64(r10, -8, r0);
         let r1 = load64(r10, -8);
@@ -684,10 +868,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_16bit_of_16bit_ok(random: u32) -> u64 {
+    fn spill_16bit_of_16bit_ok(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 &= 0x8000;
         store16(r10, -8, r0);
         let r1 = load16(r10, -8);
@@ -699,10 +883,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_8bit_of_8bit_ok(random: u32) -> u64 {
+    fn spill_8bit_of_8bit_ok(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 &= 0x80;
         store8(r10, -8, r0);
         let r1 = load8(r10, -8);
@@ -714,10 +898,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_unbounded(random: u32) -> u64 {
+    fn spill_unbounded(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r0 = u64::from(random);
+        let r0 = random;
         store64(r10, -8, r0);
         if r0 <= 16 {
             let r0 = load64(r10, -8);
@@ -729,10 +913,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn fill_32bit_after_spill_64bit(random: u32) -> u64 {
+    fn fill_32bit_after_spill_64bit(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 <<= 32;
         store64(r10, -8, r0);
         let r0 = load32(r10, -8);
@@ -784,9 +968,34 @@ const _: () = {
 /// `SEC("socket") __success __log_level(2) __flag(BPF_F_TEST_STATE_FREQ)`, with
 /// `__failure_unpriv` for the first: the kernel loads the other four programs
 /// and ends the load of the first for the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `old_imprecise_scalar_vs_cur_stack_misc_unprivileged`: the kernel ends the
+/// load for it.
 const _: () = {
     #[inline(never)]
     fn old_imprecise_scalar_vs_cur_stack_misc(time_1: u64, time_2: u64) -> u64 {
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let mut r0 = time_1;
+        if r0 == 0 {
+            r0 = time_2;
+            store16(r10, -8, r0);
+            store16(r10, -4, r0);
+        } else {
+            r0 = 42;
+            store64(r10, -8, r0);
+        }
+        let _r1 = load64(r10, -8);
+        r0
+    }
+
+    #[inline(never)]
+    fn old_imprecise_scalar_vs_cur_stack_misc_unprivileged(
+        time_1: u64,
+        time_2: u64,
+    ) -> u64 {
+        unprivileged();
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r0 = time_1;
@@ -842,10 +1051,11 @@ const _: () = {
 
     #[inline(never)]
     fn old_stack_misc_vs_cur_ctx_ptr(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time_1: u64,
         time_2: u64,
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r9 = context;
@@ -881,12 +1091,16 @@ const _: () = {
         r0
     }
 
-    breaks!(old_imprecise_scalar_vs_cur_stack_misc => [LinuxSafe, XDP]);
     holds!(
+        old_imprecise_scalar_vs_cur_stack_misc,
         old_precise_scalar_vs_cur_stack_misc,
         old_stack_misc_vs_cur_scalar,
         old_stack_misc_vs_cur_ctx_ptr,
         old_imprecise_scalar32_vs_cur_stack_misc,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        old_imprecise_scalar_vs_cur_stack_misc_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -902,9 +1116,28 @@ const _: () = {
 /// 8")` and `__success __caps_unpriv(CAP_BPF) __success_unpriv`: the kernel
 /// ends the load of the first program for that loader and loads the second
 /// for both.
+///
+/// The unprivileged loader with `CAP_BPF` reads as
+/// `stack_noperfmon_reject_invalid_read_unprivileged` and
+/// `stack_noperfmon_spill_32bit_onto_64bit_slot_unprivileged`: the kernel loads
+/// `stack_noperfmon_spill_32bit_onto_64bit_slot` and ends
+/// `stack_noperfmon_reject_invalid_read` for it.
 const _: () = {
     #[inline(never)]
     fn stack_noperfmon_reject_invalid_read() -> u64 {
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let r2: u64 = 1;
+        let r6 = r10.wrapping_offset(-8);
+        store8(r6, 0, r2);
+        let _r2 = load64(r6, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn stack_noperfmon_reject_invalid_read_unprivileged() -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r2: u64 = 1;
@@ -924,8 +1157,28 @@ const _: () = {
         r0
     }
 
-    breaks!(stack_noperfmon_reject_invalid_read => [LinuxSafe, XDP]);
-    holds!(stack_noperfmon_spill_32bit_onto_64bit_slot => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn stack_noperfmon_spill_32bit_onto_64bit_slot_unprivileged() -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 0;
+        store64(r10, -8, r0);
+        store32(r10, -8, r0);
+        r0
+    }
+
+    holds!(
+        stack_noperfmon_reject_invalid_read,
+        stack_noperfmon_spill_32bit_onto_64bit_slot,
+        stack_noperfmon_spill_32bit_onto_64bit_slot_unprivileged,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        stack_noperfmon_reject_invalid_read_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_spill_fill.c:1347`, `var_off_write_over_scalar_spill`:
@@ -962,7 +1215,10 @@ const _: () = {
 /// register fill") __flag(BPF_F_TEST_STATE_FREQ)`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn partial_fill_from_cleaned_pointer_spill(context: *const u8) -> u64 {
+    fn partial_fill_from_cleaned_pointer_spill(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(context));
@@ -983,11 +1239,11 @@ const _: () = {
     #[inline(never)]
     fn imprecise_scalar_spill_half_dead(
         single_byte_buf: &[u8; 1],
-        random: u32,
+        random: u64,
     ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r0 = u64::from(random);
+        let r0 = random;
         let r6: u64 = if r0 > 42 { 100500 } else { 0 };
         store64(r10, -8, r6);
         let r7 = load32(r10, -4);
@@ -1028,6 +1284,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn spill_fill_dynptr_subprog(dptr: *const u8) -> i32 {
+        global();
         let slot = dptr;
         let dptr = slot;
         let p = bpf_dynptr_data(dptr, 0, 8);
@@ -1057,11 +1314,35 @@ const _: () = {
 /// pointer, which takes an 8-byte store of 42, and `exit` returns the value
 /// pointer. `__success __failure_unpriv __msg_unpriv("R0 leaks addr")
 /// __retval(0)`: the kernel ends both loads for the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `is_marked_on_register_spilling_unprivileged` and
+/// `is_preserved_across_register_spilling_unprivileged`: the kernel ends both
+/// loads for it.
 const _: () = {
     #[inline(never)]
     fn is_preserved_across_register_spilling(
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_mut_ptr();
+        let r1: u64 = 42;
+        store64(r0, 0, r1);
+        let slot = r0;
+        let r3 = slot;
+        let r1: u64 = 42;
+        store64(r3, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn is_preserved_across_register_spilling_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1091,9 +1372,32 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(
+    #[inline(never)]
+    fn is_marked_on_register_spilling_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let slot = r0;
+        if r0.is_null() {
+            return 0;
+        }
+        let r3 = slot;
+        let r1: u64 = 42;
+        store64(r3, 0, r1);
+        address(r0)
+    }
+
+    holds!(
         is_preserved_across_register_spilling,
         is_marked_on_register_spilling,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        is_preserved_across_register_spilling_unprivileged,
+        is_marked_on_register_spilling_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1108,7 +1412,10 @@ const _: () = {
 /// different pointers")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn fill_of_different_pointers_ldx(context: *const u8) -> u64 {
+    fn fill_of_different_pointers_ldx(
+        context: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 176];
         let r10 = frame.as_mut_ptr().wrapping_add(176);
         let r6 = r10.wrapping_offset(-8);
@@ -1170,14 +1477,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_st_mem_stack_imm_zero_variable_offset(random: u32) -> u64 {
+    fn bpf_st_mem_stack_imm_zero_variable_offset(random: u64) -> u64 {
         let mut frame = [0_u8; 32];
         let r10: u64 = 32;
         let index = offset(r10.wrapping_sub(16));
         frame[index..index + 8].copy_from_slice(&0_u64.to_le_bytes());
         let index = offset(r10.wrapping_sub(24));
         frame[index..index + 8].copy_from_slice(&0_u64.to_le_bytes());
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         if r0 > 16 {
             return 0;
         }

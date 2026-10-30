@@ -1,0 +1,34 @@
+{{/* 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다." */}}
+{{- if .Values.enabled }}
+{{- $name := include "wasm-direct-relay.fullname" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+data:
+  args: |
+    --owner
+    {{ .Values.relay.owner }}
+    --session-port
+    {{ .Values.relay.sessionPort }}
+    --max-token-bytes
+    {{ .Values.relay.maxTokenBytes }}
+    --max-key-bytes
+    {{ .Values.relay.maxKeyBytes }}
+    --shard-discovery
+    {{ $name }}-peers
+    --shard-peer-port
+    {{ .Values.cluster.peerPort }}
+    --shard-replicas
+    {{ .Values.cluster.replicas }}
+    --raft-discovery
+    {{ $name }}-peers
+    --raft-peer-port
+    {{ .Values.cluster.peerPort }}
+    --raft-queue-capacity
+    {{ .Values.cluster.queueCapacity }}
+    --raft-frame-bytes
+    {{ .Values.cluster.frameBytes | int64 }}
+{{- end }}

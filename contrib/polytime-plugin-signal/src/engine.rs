@@ -357,7 +357,7 @@ pub(crate) fn admit_with<M: Memory + ?Sized>(
     options: Options,
     memory: &M,
 ) -> Outcome {
-    analyze_with(Some(image), None, rules, options, memory, None)
+    analyze_with(Some(image), None, rules, options, memory, None, false)
 }
 
 pub(crate) fn synthesize_with<M: Memory + ?Sized>(
@@ -367,7 +367,7 @@ pub(crate) fn synthesize_with<M: Memory + ?Sized>(
     memory: &M,
     emit: &mut dyn FnMut(Circuit<'_>) -> bool,
 ) -> Outcome {
-    analyze_with(Some(image), None, rules, options, memory, Some(emit))
+    analyze_with(Some(image), None, rules, options, memory, Some(emit), false)
 }
 
 /// Establishes signal relations directly over a combinational gate network.
@@ -379,7 +379,7 @@ pub(crate) fn admit_circuit_with<M: Memory + ?Sized>(
     options: Options,
     memory: &M,
 ) -> Outcome {
-    analyze_with(None, Some((gates, outputs)), rules, options, memory, None)
+    analyze_with(None, Some((gates, outputs)), rules, options, memory, None, false)
 }
 
 /// Establishes signal relations and full output equality between an eBPF
@@ -400,7 +400,22 @@ pub(crate) fn equivalent_circuit_with<M: Memory + ?Sized>(
         options,
         memory,
         None,
+        false,
     )
+}
+
+/// The replacement either returns the preceding operation's complete result
+/// or retains input word zero. In particular every preceding HOLD remains a
+/// HOLD, so a caller may retain its cached held inputs across replacement.
+pub(crate) fn restrict_circuit_with<M: Memory + ?Sized>(
+    image: &[u8],
+    gates: &[Gate],
+    outputs: &[u32; 64],
+    rules: &[Rule],
+    options: Options,
+    memory: &M,
+) -> Outcome {
+    analyze_with(Some(image), Some((gates, outputs)), rules, options, memory, None, true)
 }
 
 fn analyze_with<M: Memory + ?Sized>(
@@ -410,6 +425,7 @@ fn analyze_with<M: Memory + ?Sized>(
     options: Options,
     memory: &M,
     emit: Option<&mut dyn FnMut(Circuit<'_>) -> bool>,
+    restriction: bool,
 ) -> Outcome {
     let mut result = Outcome::default();
     if !parameters(rules, options)
@@ -427,6 +443,7 @@ fn analyze_with<M: Memory + ?Sized>(
         memory: &M,
         result: &mut Outcome,
         emit: Option<&mut dyn FnMut(Circuit<'_>) -> bool>,
+        restriction: bool,
     ) -> Option<()> {
         let count = image.map_or(1, |image| image.len() / 8);
         let mut engine = Engine::new(
@@ -470,9 +487,24 @@ fn analyze_with<M: Memory + ?Sized>(
                             engine.apply(XOR, expected, word.bits[bit]);
                         different = engine.apply(OR, different, changed);
                     }
+                    if restriction {
+                        let mut advances = 0;
+                        for bit in 0..64 {
+                            let output = engine.output.as_ref().unwrap()[bit];
+                            let state = engine.arguments[0].bits[bit];
+                            let changed = engine.apply(XOR, output, state);
+                            advances = engine.apply(OR, advances, changed);
+                        }
+                        different = engine.apply(AND, different, advances);
+                    }
                     if engine.result.status == 0 && different != 0 {
                         engine.result.rule = u32::MAX;
-                        engine.assignment(different, &word);
+                        let output = if restriction {
+                            let mut output = Word::literal(0);
+                            output.bits.copy_from_slice(engine.output.as_ref().unwrap());
+                            output
+                        } else { word };
+                        engine.assignment(different, &output);
                         engine.fail(1);
                     }
                 } else {
@@ -496,7 +528,7 @@ fn analyze_with<M: Memory + ?Sized>(
         }
         Some(())
     }
-    if run(image, circuit, rules, options, memory, &mut result, emit).is_none()
+    if run(image, circuit, rules, options, memory, &mut result, emit, restriction).is_none()
     {
         result.status = 3;
     }

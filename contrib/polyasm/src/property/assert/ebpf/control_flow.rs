@@ -59,6 +59,14 @@
 //!
 //! A `socket` program of `test_verifier` with no separate unprivileged
 //! verdict takes its verdict for both loaders.
+//!
+//! The family gathers, below `3rd/ubpf`, the control flow programs of the
+//! uBPF suite: `tests/early-exit.data`, `tests/errors/err-infinite-loop.data`,
+//! `tests/errors/err-jmp-out.data`, `tests/errors/err-jmp-lddw.data`,
+//! `tests/errors/err-unknown-opcode.data`,
+//! `tests/errors/err-invalid-reg-dst.data`,
+//! `tests/errors/err-invalid-reg-src.data`, `tests/err-write-r10.dst` and the
+//! program of `custom_tests/srcs/ubpf_test_jit_unexpected_instruction.cc`.
 
 use super::*;
 
@@ -71,24 +79,81 @@ use super::*;
 /// `__failure __msg("jump out of range") __failure_unpriv` (twice) and
 /// `__failure __msg("BUG_ldx_99")`: the kernel ends the five loads before it
 /// walks a path.
+///
+/// The second `exit` of "unreachable", the second `goto l0` of
+/// "unreachable2" and the `exit` past each jump out of range read as the
+/// block [`unreachable_instruction`] guards, and the `exit` that reads `r0`
+/// the program leaves unwritten as [`ended`].
+///
+/// The unprivileged loader reads as `unreachable_unprivileged`,
+/// `unreachable2_unprivileged`, `out_of_range_jump_unprivileged` and
+/// `out_of_range_jump2_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
     fn unreachable() -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn unreachable_unprivileged() -> u64 {
+        unprivileged();
+        if unreachable_instruction() {
+            return ended();
+        }
         ended()
     }
 
     #[inline(never)]
     fn unreachable2() -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn unreachable2_unprivileged() -> u64 {
+        unprivileged();
+        if unreachable_instruction() {
+            return ended();
+        }
         ended()
     }
 
     #[inline(never)]
     fn out_of_range_jump() -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn out_of_range_jump_unprivileged() -> u64 {
+        unprivileged();
+        if unreachable_instruction() {
+            return ended();
+        }
         ended()
     }
 
     #[inline(never)]
     fn out_of_range_jump2() -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn out_of_range_jump2_unprivileged() -> u64 {
+        unprivileged();
+        if unreachable_instruction() {
+            return ended();
+        }
         ended()
     }
 
@@ -99,9 +164,13 @@ const _: () = {
 
     breaks!(
         unreachable,
+        unreachable_unprivileged,
         unreachable2,
+        unreachable2_unprivileged,
         out_of_range_jump,
+        out_of_range_jump_unprivileged,
         out_of_range_jump2,
+        out_of_range_jump2_unprivileged,
         invalid_dw_ldsx,
         => [LinuxSafe, XDP]
     );
@@ -112,18 +181,67 @@ const _: () = {
 /// l0; exit`, whose `exit` no path reaches. `__failure __msg("unreachable insn
 /// 1")` and `__msg("unreachable insn 4")`, each with `__msg_unpriv("back-
 /// edge")`: the kernel ends both loads before it walks a path.
+///
+/// The `exit` past each `goto l0` reads as the block
+/// [`unreachable_instruction`] guards, inside the loop the jump closes, and
+/// the reads of `r0` the program leaves unwritten as [`ended`].
+///
+/// The unprivileged loader reads as `loop_back_edge_unprivileged` and
+/// `loop2_back_edge_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
     fn loop_back_edge() -> u64 {
-        ended()
+        loop {
+            if unreachable_instruction() {
+                return ended();
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn loop_back_edge_unprivileged() -> u64 {
+        unprivileged();
+        loop {
+            if unreachable_instruction() {
+                return ended();
+            }
+        }
     }
 
     #[inline(never)]
     fn loop2_back_edge() -> u64 {
-        ended()
+        loop {
+            let r0 = ended();
+            let _r1 = r0;
+            let _r2 = r0;
+            let _r3 = r0;
+            if unreachable_instruction() {
+                return r0;
+            }
+        }
     }
 
-    breaks!(loop_back_edge, loop2_back_edge => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn loop2_back_edge_unprivileged() -> u64 {
+        unprivileged();
+        loop {
+            let r0 = ended();
+            let _r1 = r0;
+            let _r2 = r0;
+            let _r3 = r0;
+            if unreachable_instruction() {
+                return r0;
+            }
+        }
+    }
+
+    breaks!(
+        loop_back_edge,
+        loop_back_edge_unprivileged,
+        loop2_back_edge,
+        loop2_back_edge_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_cfg.c:103` to `:174`, "conditional loop", "conditional
@@ -139,9 +257,32 @@ const _: () = {
 /// __msg_unpriv("back-edge from insn 3 to 2")` and `__failure
 /// __msg("infinite loop detected")`: the kernel ends the four loads, the
 /// second for the unprivileged loader alone.
+///
+/// The unprivileged loader reads as `conditional_loop_unprivileged`,
+/// `conditional_loop2_unprivileged` and
+/// `uncond_loop_after_cond_jmp_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
-    fn conditional_loop(context: *const u8) -> u64 {
+    fn conditional_loop(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r1 = context;
+        let r0 = r1;
+        loop {
+            let _r2 = r0;
+            let _r3 = r0;
+            if address(r1) != 0 {
+                break;
+            }
+        }
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn conditional_loop_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r1 = context;
         let r0 = r1;
         loop {
@@ -173,7 +314,39 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn conditional_loop2_unprivileged() -> u64 {
+        unprivileged();
+        let mut r9: u64 = 2;
+        let r3: u64 = 0x20;
+        let r4: u64 = 0x35;
+        let mut r8 = r4;
+        loop {
+            r8 = r8.wrapping_add(r4);
+            if r8 >= 0x64 {
+                break;
+            }
+            r9 = r9.wrapping_sub(r3);
+            r9 = r9.wrapping_sub(r4);
+            r9 = r9.wrapping_sub(r8);
+        }
+        r9
+    }
+
+    #[inline(never)]
     fn uncond_loop_after_cond_jmp() -> u64 {
+        let mut r0: u64 = 0;
+        if r0 > 0 {
+            return r0;
+        }
+        loop {
+            r0 = 1;
+            let _ = r0;
+        }
+    }
+
+    #[inline(never)]
+    fn uncond_loop_after_cond_jmp_unprivileged() -> u64 {
+        unprivileged();
         let mut r0: u64 = 0;
         if r0 > 0 {
             return r0;
@@ -202,10 +375,13 @@ const _: () = {
         never_ending_subprog(r1)
     }
 
+    holds!(conditional_loop2 => [LinuxSafe, XDP]);
     breaks!(
         conditional_loop,
-        conditional_loop2,
+        conditional_loop_unprivileged,
+        conditional_loop2_unprivileged,
         uncond_loop_after_cond_jmp,
+        uncond_loop_after_cond_jmp_unprivileged,
         uncond_loop_in_subprog_after_cond_jmp,
         => [LinuxSafe, XDP]
     );
@@ -683,8 +859,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_mid_2(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn dead_code_mid_2(random: u64) -> u64 {
+        let mut r0 = random;
         'insn6: {
             if r0 & 1 != 0 {
                 break 'insn6;
@@ -752,6 +928,13 @@ const _: () = {
 /// "loading/calling other bpf or kernel functions are allowed for"`, and
 /// `.result = ACCEPT` with `.retval = 0`: the kernel loads the six programs
 /// for the privileged loader, the last for both loaders.
+///
+/// The unprivileged loader reads as `dead_code_tail_of_main_func_unprivileged`,
+/// `dead_code_tail_of_main_two_functions_unprivileged`,
+/// `dead_code_function_in_the_middle_and_mid_of_another_func_unprivileged`,
+/// `dead_code_middle_of_main_before_call_unprivileged` and
+/// `dead_code_start_of_a_function_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn subprog_5() -> u64 {
@@ -760,6 +943,16 @@ const _: () = {
 
     #[inline(never)]
     fn dead_code_tail_of_main_func() -> u64 {
+        let r0: u64 = 7;
+        if r0 >= 8 {
+            return subprog_5();
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn dead_code_tail_of_main_func_unprivileged() -> u64 {
+        unprivileged();
         let r0: u64 = 7;
         if r0 >= 8 {
             return subprog_5();
@@ -779,6 +972,16 @@ const _: () = {
 
     #[inline(never)]
     fn dead_code_tail_of_main_two_functions() -> u64 {
+        let r0: u64 = 7;
+        if r0 >= 8 {
+            return subprog_5_two();
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn dead_code_tail_of_main_two_functions_unprivileged() -> u64 {
+        unprivileged();
         let r0: u64 = 7;
         if r0 >= 8 {
             return subprog_5_two();
@@ -807,12 +1010,30 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn dead_code_function_in_the_middle_and_mid_of_another_func_unprivileged()
+    -> u64 {
+        unprivileged();
+        let r1: u64 = 7;
+        subprog_5_mid(r1)
+    }
+
+    #[inline(never)]
     fn subprog_5_args(r1: u64) -> u64 {
         r1
     }
 
     #[inline(never)]
     fn dead_code_middle_of_main_before_call() -> u64 {
+        let mut r1: u64 = 2;
+        if r1 < 2 {
+            r1 = 5;
+        }
+        subprog_5_args(r1)
+    }
+
+    #[inline(never)]
+    fn dead_code_middle_of_main_before_call_unprivileged() -> u64 {
+        unprivileged();
         let mut r1: u64 = 2;
         if r1 < 2 {
             r1 = 5;
@@ -831,6 +1052,13 @@ const _: () = {
         subprog_3_start(r1)
     }
 
+    #[inline(never)]
+    fn dead_code_start_of_a_function_unprivileged() -> u64 {
+        unprivileged();
+        let r1: u64 = 2;
+        subprog_3_start(r1)
+    }
+
     #[allow(unused_comparisons)]
     #[inline(never)]
     fn dead_code_zero_extension() -> u64 {
@@ -844,13 +1072,21 @@ const _: () = {
         r0
     }
 
-    holds!(dead_code_zero_extension => [LinuxSafe, XDP]);
-    breaks!(
+    holds!(
+        dead_code_zero_extension,
         dead_code_tail_of_main_func,
         dead_code_tail_of_main_two_functions,
         dead_code_function_in_the_middle_and_mid_of_another_func,
         dead_code_middle_of_main_before_call,
         dead_code_start_of_a_function,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        dead_code_tail_of_main_func_unprivileged,
+        dead_code_tail_of_main_two_functions_unprivileged,
+        dead_code_function_in_the_middle_and_mid_of_another_func_unprivileged,
+        dead_code_middle_of_main_before_call_unprivileged,
+        dead_code_start_of_a_function_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1394,7 +1630,7 @@ const _: () = {
         let r1 = map;
         frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
         let r2 = frame.as_ptr().wrapping_add(r10 - 8);
-        address(bpf_map_lookup_elem(r1, r2))
+        address(bpf_map_lookup_elem(r1.cast(), r2))
     }
 
     holds!(bpf_insn_array_bpf_side_ops_array => [LinuxSafe, XDP]);
@@ -1646,6 +1882,7 @@ const _: () = {
 
     #[inline(never)]
     fn __nonstatic_global(x: u64) -> i32 {
+        global();
         switch(x);
         0
     }
@@ -1742,5 +1979,116 @@ const _: () = {
         use_nonstatic_global_other_sec,
         load_with_nonzero_offset,
         => [LinuxSafe, XDP]
+    );
+};
+
+/// `3rd/ubpf/tests/early-exit.data`, `early_exit`: `mov %r0, 3; exit; mov
+/// %r0, 4; exit`, two instructions past the first `exit` that no path
+/// reaches. uBPF `validate` admits them and the run returns 3 (`-- result
+/// 0x3`): uBPF loads the program. The kernel ends the same form before it
+/// walks a path (`unreachable insn 2`, `progs/verifier_cfg.c`,
+/// "unreachable"): the kernel ends the load.
+///
+/// The second `mov %r0, 4; exit` reads as the block
+/// [`unreachable_instruction`] guards.
+const _: () = {
+    #[inline(never)]
+    fn early_exit() -> u64 {
+        let r0: u64 = 3;
+        if unreachable_instruction() {
+            let r0: u64 = 4;
+            return r0;
+        }
+        r0
+    }
+
+    holds!(early_exit => [EBPF]);
+    breaks!(early_exit => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/errors/err-infinite-loop.data`,
+/// `errors/err-jmp-out.data`, `errors/err-jmp-lddw.data`,
+/// `errors/err-unknown-opcode.data`, `errors/err-invalid-reg-dst.data`,
+/// `errors/err-invalid-reg-src.data`, `err-write-r10.dst` and
+/// `custom_tests/srcs/ubpf_test_jit_unexpected_instruction.cc` with
+/// `custom_tests/data/ubpf_test_jit_unexpected_instruction.input`: `ja -1;
+/// exit`, `ja +2; exit`, `ja +1` into the second half of `lddw %r0,
+/// 0x1122334455667788`, the opcode `0x06` before `exit`, `mov %r11, 1`, `mov
+/// %r0, %r11`, `mov %r10, 1`, and the opcode `0x8f` alone. uBPF `validate`
+/// ends each load at its first instruction (`-- error Failed to load code:
+/// infinite loop at PC 0`, `jump out of bounds at PC 0`, `jump to middle of
+/// lddw at PC 0`, `unknown opcode 0x06 at PC 0`, `invalid destination
+/// register at PC 0`, `invalid source register at PC 0`, `invalid
+/// destination register at PC 0`, and `Failed to load program: unknown
+/// opcode 0x8f at PC 0` with a null JIT function). The kernel ends the same
+/// forms (`unreachable insn 1` past `l0: goto l0` in `progs/verifier_cfg.c`,
+/// "loop (back-edge)"; `jump out of range`, "out of range jump"; `jump into
+/// the middle of ldimm64 insn 1`, `verifier/ld_imm64.c`, "test1 ld_imm64";
+/// `unknown opcode`, `verifier/junk_insn.c`; `R11 is invalid`; `frame
+/// pointer is read only`): both checkers end the eight loads.
+///
+/// The `exit` past `ja -1` and past `ja +2`, and the first half of the
+/// `lddw` past `ja +1` (`unreachable insn 1` of the kernel), read as the
+/// block [`unreachable_instruction`] guards.
+const _: () = {
+    #[inline(never)]
+    fn err_infinite_loop() -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_jmp_out() -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_jmp_lddw() -> u64 {
+        if unreachable_instruction() {
+            let _r0: u64 = 0x1122_3344_5566_7788;
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_unknown_opcode() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_invalid_reg_dst() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_invalid_reg_src() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_write_r10() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn jit_unexpected_instruction() -> u64 {
+        ended()
+    }
+
+    breaks!(
+        err_infinite_loop,
+        err_jmp_out,
+        err_jmp_lddw,
+        err_unknown_opcode,
+        err_invalid_reg_dst,
+        err_invalid_reg_src,
+        err_write_r10,
+        jit_unexpected_instruction,
+        => [EBPF, LinuxSafe, XDP]
     );
 };

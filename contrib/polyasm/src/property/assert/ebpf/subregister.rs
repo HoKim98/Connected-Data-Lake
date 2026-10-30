@@ -44,10 +44,25 @@ use super::*;
 /// check"). Each zero-extends its result, so `r0 >>= 32` answers 0.
 /// `__success __success_unpriv __retval(0)`: the kernel loads each program
 /// for both loaders.
+///
+/// The unprivileged loader reads as `add32_reg_zero_extend_check_unprivileged`,
+/// `sub32_reg_zero_extend_check_unprivileged`,
+/// `mul32_reg_zero_extend_check_unprivileged`,
+/// `div32_reg_zero_extend_check_unprivileged`,
+/// `or32_reg_zero_extend_check_unprivileged`,
+/// `and32_reg_zero_extend_check_unprivileged`,
+/// `lsh32_reg_zero_extend_check_unprivileged`,
+/// `rsh32_reg_zero_extend_check_unprivileged`,
+/// `neg32_reg_zero_extend_check_unprivileged`,
+/// `mod32_reg_zero_extend_check_unprivileged`,
+/// `xor32_reg_zero_extend_check_unprivileged`,
+/// `mov32_reg_zero_extend_check_unprivileged` and
+/// `arsh32_reg_zero_extend_check_unprivileged`: the kernel loads the programs
+/// for it.
 const _: () = {
     #[inline(never)]
-    fn add32_reg_zero_extend_check(random: u32) -> u64 {
-        let r1 = u64::from(random);
+    fn add32_reg_zero_extend_check(random: u64) -> u64 {
+        let r1 = random;
         let mut r0: u64 = 0x100000000;
         r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
         r0 >>= 32;
@@ -55,8 +70,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub32_reg_zero_extend_check(random: u32) -> u64 {
-        let r1 = u64::from(random);
+    fn add32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r1 = random;
+        let mut r0: u64 = 0x100000000;
+        r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn sub32_reg_zero_extend_check(random: u64) -> u64 {
+        let r1 = random;
         let mut r0: u64 = 0x1ffffffff;
         r0 = u64::from(low32(r0).wrapping_sub(low32(r1)));
         r0 >>= 32;
@@ -64,8 +89,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mul32_reg_zero_extend_check(random: u32) -> u64 {
-        let r1 = u64::from(random);
+    fn sub32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r1 = random;
+        let mut r0: u64 = 0x1ffffffff;
+        r0 = u64::from(low32(r0).wrapping_sub(low32(r1)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn mul32_reg_zero_extend_check(random: u64) -> u64 {
+        let r1 = random;
         let mut r0: u64 = 0x100000001;
         r0 = u64::from(low32(r0).wrapping_mul(low32(r1)));
         r0 >>= 32;
@@ -73,8 +108,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn div32_reg_zero_extend_check(random: u32) -> u64 {
-        let r1 = u64::from(random);
+    fn mul32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r1 = random;
+        let mut r0: u64 = 0x100000001;
+        r0 = u64::from(low32(r0).wrapping_mul(low32(r1)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn div32_reg_zero_extend_check(random: u64) -> u64 {
+        let r1 = random;
         let mut r0 = (-1_i64).cast_unsigned();
         r0 = u64::from(div32(low32(r0), low32(r1)));
         r0 >>= 32;
@@ -82,8 +127,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn or32_reg_zero_extend_check(random: u32) -> u64 {
-        let r1 = u64::from(random);
+    fn div32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r1 = random;
+        let mut r0 = (-1_i64).cast_unsigned();
+        r0 = u64::from(div32(low32(r0), low32(r1)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn or32_reg_zero_extend_check(random: u64) -> u64 {
+        let r1 = random;
         let mut r0: u64 = 0x100000001;
         r0 = u64::from(low32(r0) | low32(r1));
         r0 >>= 32;
@@ -91,9 +146,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn and32_reg_zero_extend_check(random: u32) -> u64 {
+    fn or32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r1 = random;
+        let mut r0: u64 = 0x100000001;
+        r0 = u64::from(low32(r0) | low32(r1));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn and32_reg_zero_extend_check(random: u64) -> u64 {
         let mut r1: u64 = 0x100000000;
-        r1 |= u64::from(random);
+        r1 |= random;
         let mut r0: u64 = 0x1ffffffff;
         r0 = u64::from(low32(r0) & low32(r1));
         r0 >>= 32;
@@ -101,8 +166,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lsh32_reg_zero_extend_check(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn and32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r1: u64 = 0x100000000;
+        r1 |= random;
+        let mut r0: u64 = 0x1ffffffff;
+        r0 = u64::from(low32(r0) & low32(r1));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn lsh32_reg_zero_extend_check(random: u64) -> u64 {
+        let mut r0 = random;
         let mut r1: u64 = 0x100000000;
         r0 |= r1;
         r1 = 1;
@@ -112,8 +188,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rsh32_reg_zero_extend_check(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn lsh32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r0 = random;
+        let mut r1: u64 = 0x100000000;
+        r0 |= r1;
+        r1 = 1;
+        r0 = u64::from(low32(r0).wrapping_shl(low32(r1)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn rsh32_reg_zero_extend_check(random: u64) -> u64 {
+        let mut r0 = random;
         let mut r1: u64 = 0x1000000000;
         r0 |= r1;
         r1 = 1;
@@ -123,8 +211,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn neg32_reg_zero_extend_check(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn rsh32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r0 = random;
+        let mut r1: u64 = 0x1000000000;
+        r0 |= r1;
+        r1 = 1;
+        r0 = u64::from(low32(r0).wrapping_shr(low32(r1)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn neg32_reg_zero_extend_check(random: u64) -> u64 {
+        let mut r0 = random;
         let r1: u64 = 0x1000000000;
         r0 |= r1;
         r0 = u64::from(low32(r0).wrapping_neg());
@@ -133,8 +233,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mod32_reg_zero_extend_check(random: u32) -> u64 {
-        let r1 = u64::from(random);
+    fn neg32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r0 = random;
+        let r1: u64 = 0x1000000000;
+        r0 |= r1;
+        r0 = u64::from(low32(r0).wrapping_neg());
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn mod32_reg_zero_extend_check(random: u64) -> u64 {
+        let r1 = random;
         let mut r0 = (-1_i64).cast_unsigned();
         r0 = u64::from(mod32(low32(r0), low32(r1)));
         r0 >>= 32;
@@ -142,8 +253,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xor32_reg_zero_extend_check(random: u32) -> u64 {
-        let r1 = u64::from(random);
+    fn mod32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r1 = random;
+        let mut r0 = (-1_i64).cast_unsigned();
+        r0 = u64::from(mod32(low32(r0), low32(r1)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn xor32_reg_zero_extend_check(random: u64) -> u64 {
+        let r1 = random;
         let mut r0: u64 = 0x100000000;
         r0 = u64::from(low32(r0) ^ low32(r1));
         r0 >>= 32;
@@ -151,9 +272,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32_reg_zero_extend_check(random: u32) -> u64 {
+    fn xor32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r1 = random;
+        let mut r0: u64 = 0x100000000;
+        r0 = u64::from(low32(r0) ^ low32(r1));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn mov32_reg_zero_extend_check(random: u64) -> u64 {
         let mut r1: u64 = 0x100000000;
-        r1 |= u64::from(random);
+        r1 |= random;
         let _r0: u64 = 0x100000000;
         let mut r0 = u64::from(low32(r1));
         r0 >>= 32;
@@ -161,8 +292,36 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh32_reg_zero_extend_check(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn mov32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r1: u64 = 0x100000000;
+        r1 |= random;
+        let _r0: u64 = 0x100000000;
+        let mut r0 = u64::from(low32(r1));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn arsh32_reg_zero_extend_check(random: u64) -> u64 {
+        let mut r0 = random;
+        let mut r1: u64 = 0x1000000000;
+        r0 |= r1;
+        r1 = 1;
+        r0 = u64::from(
+            low32(r0)
+                .cast_signed()
+                .wrapping_shr(low32(r1))
+                .cast_unsigned(),
+        );
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn arsh32_reg_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r0 = random;
         let mut r1: u64 = 0x1000000000;
         r0 |= r1;
         r1 = 1;
@@ -178,18 +337,31 @@ const _: () = {
 
     holds!(
         add32_reg_zero_extend_check,
+        add32_reg_zero_extend_check_unprivileged,
         sub32_reg_zero_extend_check,
+        sub32_reg_zero_extend_check_unprivileged,
         mul32_reg_zero_extend_check,
+        mul32_reg_zero_extend_check_unprivileged,
         div32_reg_zero_extend_check,
+        div32_reg_zero_extend_check_unprivileged,
         or32_reg_zero_extend_check,
+        or32_reg_zero_extend_check_unprivileged,
         and32_reg_zero_extend_check,
+        and32_reg_zero_extend_check_unprivileged,
         lsh32_reg_zero_extend_check,
+        lsh32_reg_zero_extend_check_unprivileged,
         rsh32_reg_zero_extend_check,
+        rsh32_reg_zero_extend_check_unprivileged,
         neg32_reg_zero_extend_check,
+        neg32_reg_zero_extend_check_unprivileged,
         mod32_reg_zero_extend_check,
+        mod32_reg_zero_extend_check_unprivileged,
         xor32_reg_zero_extend_check,
+        xor32_reg_zero_extend_check_unprivileged,
         mov32_reg_zero_extend_check,
+        mov32_reg_zero_extend_check_unprivileged,
         arsh32_reg_zero_extend_check,
+        arsh32_reg_zero_extend_check_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -203,23 +375,30 @@ const _: () = {
 /// `w0 = 0`, `w0 s>>= 0`) and one that changes it, and both clear the upper
 /// half; `xor32_imm_zero_extend_check` applies `w0 ^= 1` alone. `__success
 /// __success_unpriv __retval(0)`: the kernel loads each program for both
-/// loaders.
+/// loaders. Each row names the body of the privileged loader and the body of
+/// the unprivileged loader.
+///
+/// The unprivileged loader reads as the ten `_unprivileged` bodies the rows
+/// name, `xor32_imm_zero_extend_check_unprivileged` and
+/// `mov32_imm_zero_extend_check_unprivileged`: the kernel loads the twelve
+/// programs for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro immediate($(
-        $line:literal $name:ident: |$w0:ident| $first:expr, $second:expr;
+        $line:literal $name:ident / $unprivileged:ident:
+            |$w0:ident| $first:expr, $second:expr;
     )+) {
         $(
             #[inline(never)]
-            fn $name(first: u32, second: u32) -> u64 {
-                let mut r0 = u64::from(first);
+            fn $name(first: u64, second: u64) -> u64 {
+                let mut r0 = first;
                 let mut r1: u64 = 0x1000000000;
                 r0 |= r1;
                 let $w0 = low32(r0);
                 r0 = u64::from($first);
                 r0 >>= 32;
                 let r6 = r0;
-                r0 = u64::from(second);
+                r0 = second;
                 r1 = 0x1000000000;
                 r0 |= r1;
                 let $w0 = low32(r0);
@@ -229,35 +408,70 @@ const _: () = {
                 r0
             }
 
-            holds!($name => [LinuxSafe, XDP]);
+            #[inline(never)]
+            fn $unprivileged(first: u64, second: u64) -> u64 {
+                unprivileged();
+                let mut r0 = first;
+                let mut r1: u64 = 0x1000000000;
+                r0 |= r1;
+                let $w0 = low32(r0);
+                r0 = u64::from($first);
+                r0 >>= 32;
+                let r6 = r0;
+                r0 = second;
+                r1 = 0x1000000000;
+                r0 |= r1;
+                let $w0 = low32(r0);
+                r0 = u64::from($second);
+                r0 >>= 32;
+                r0 |= r6;
+                r0
+            }
+
+            holds!($name, $unprivileged => [LinuxSafe, XDP]);
         )+
     }
 
     immediate! {
-        38 add32_imm_zero_extend_check:
+        38 add32_imm_zero_extend_check
+            / add32_imm_zero_extend_check_unprivileged:
             |w0| w0.wrapping_add(0),
             w0.wrapping_add((-2_i32).cast_unsigned());
-        85 sub32_imm_zero_extend_check:
+        85 sub32_imm_zero_extend_check
+            / sub32_imm_zero_extend_check_unprivileged:
             |w0| w0.wrapping_sub(0), w0.wrapping_sub(1);
-        126 mul32_imm_zero_extend_check:
+        126 mul32_imm_zero_extend_check
+            / mul32_imm_zero_extend_check_unprivileged:
             |w0| w0.wrapping_mul(1),
             w0.wrapping_mul((-1_i32).cast_unsigned());
-        167 div32_imm_zero_extend_check: |w0| div32(w0, 1), div32(w0, 2);
-        208 or32_imm_zero_extend_check: |w0| w0 | 0, w0 | 1;
-        250 and32_imm_zero_extend_check:
+        167 div32_imm_zero_extend_check
+            / div32_imm_zero_extend_check_unprivileged:
+            |w0| div32(w0, 1), div32(w0, 2);
+        208 or32_imm_zero_extend_check
+            / or32_imm_zero_extend_check_unprivileged:
+            |w0| w0 | 0, w0 | 1;
+        250 and32_imm_zero_extend_check
+            / and32_imm_zero_extend_check_unprivileged:
             |w0| w0 & (-1_i32).cast_unsigned(),
             w0 & (-2_i32).cast_unsigned();
-        292 lsh32_imm_zero_extend_check: |w0| w0 << 0, w0 << 1;
-        334 rsh32_imm_zero_extend_check: |w0| w0 >> 0, w0 >> 1;
-        392 mod32_imm_zero_extend_check: |w0| mod32(w0, 1), mod32(w0, 2);
-        510 arsh32_imm_zero_extend_check:
+        292 lsh32_imm_zero_extend_check
+            / lsh32_imm_zero_extend_check_unprivileged:
+            |w0| w0 << 0, w0 << 1;
+        334 rsh32_imm_zero_extend_check
+            / rsh32_imm_zero_extend_check_unprivileged:
+            |w0| w0 >> 0, w0 >> 1;
+        392 mod32_imm_zero_extend_check
+            / mod32_imm_zero_extend_check_unprivileged:
+            |w0| mod32(w0, 1), mod32(w0, 2);
+        510 arsh32_imm_zero_extend_check
+            / arsh32_imm_zero_extend_check_unprivileged:
             |w0| (w0.cast_signed() >> 0).cast_unsigned(),
             (w0.cast_signed() >> 1).cast_unsigned();
     }
 
     #[inline(never)]
-    fn xor32_imm_zero_extend_check(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn xor32_imm_zero_extend_check(random: u64) -> u64 {
+        let mut r0 = random;
         let r1: u64 = 0x1000000000;
         r0 |= r1;
         r0 = u64::from(low32(r0) ^ 1);
@@ -266,23 +480,57 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32_imm_zero_extend_check(first: u32, second: u32) -> u64 {
+    fn xor32_imm_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r0 = random;
         let r1: u64 = 0x1000000000;
-        let _r0 = u64::from(first) | r1;
+        r0 |= r1;
+        r0 = u64::from(low32(r0) ^ 1);
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn mov32_imm_zero_extend_check(first: u64, second: u64) -> u64 {
+        let r1: u64 = 0x1000000000;
+        let _r0 = first | r1;
         let mut r0 = u64::from(0_u32);
         r0 >>= 32;
         let r6 = r0;
         let r1: u64 = 0x1000000000;
-        let _r0 = u64::from(second) | r1;
+        let _r0 = second | r1;
         let mut r0 = u64::from(1_u32);
         r0 >>= 32;
         r0 |= r6;
         r0
     }
 
-    holds!(xor32_imm_zero_extend_check, mov32_imm_zero_extend_check => [
-        LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn mov32_imm_zero_extend_check_unprivileged(
+        first: u64,
+        second: u64,
+    ) -> u64 {
+        unprivileged();
+        let r1: u64 = 0x1000000000;
+        let _r0 = first | r1;
+        let mut r0 = u64::from(0_u32);
+        r0 >>= 32;
+        let r6 = r0;
+        let r1: u64 = 0x1000000000;
+        let _r0 = second | r1;
+        let mut r0 = u64::from(1_u32);
+        r0 >>= 32;
+        r0 |= r6;
+        r0
+    }
+
+    holds!(
+        xor32_imm_zero_extend_check,
+        xor32_imm_zero_extend_check_unprivileged,
+        mov32_imm_zero_extend_check,
+        mov32_imm_zero_extend_check_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_subreg.c:534`, `:556` and `:580`, the arithmetic right
@@ -296,8 +544,8 @@ const _: () = {
 /// `__success __retval(0) __log_level(2)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn arsh32_imm_sign_extend_positive_check(random: u32) -> u64 {
-        let mut r6 = u64::from(random);
+    fn arsh32_imm_sign_extend_positive_check(random: u64) -> u64 {
+        let mut r6 = random;
         r6 &= 4095;
         r6 <<= 32;
         r6 = (r6.cast_signed() >> 32).cast_unsigned();
@@ -306,8 +554,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh32_imm_sign_extend_negative_check(random: u32) -> u64 {
-        let mut r6 = u64::from(random);
+    fn arsh32_imm_sign_extend_negative_check(random: u64) -> u64 {
+        let mut r6 = random;
         r6 &= 4095;
         r6 = r6.wrapping_sub(4095);
         r6 <<= 32;
@@ -317,8 +565,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh32_imm_sign_extend_check(random: u32) -> u64 {
-        let mut r6 = u64::from(random);
+    fn arsh32_imm_sign_extend_check(random: u64) -> u64 {
+        let mut r6 = random;
         r6 &= 4095;
         r6 = r6.wrapping_sub(2047);
         r6 <<= 32;
@@ -342,12 +590,18 @@ const _: () = {
 /// `le32`, `be16` and `be32` clear the upper half. `__success
 /// __success_unpriv __retval(0)`: the kernel loads each program for both
 /// loaders.
+///
+/// The unprivileged loader reads as `le_reg_zero_extend_check_1_unprivileged`,
+/// `le_reg_zero_extend_check_2_unprivileged`,
+/// `be_reg_zero_extend_check_1_unprivileged` and
+/// `be_reg_zero_extend_check_2_unprivileged`: the kernel loads the programs for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn le_reg_zero_extend_check_1(high: u32, low: u32) -> u64 {
-        let mut r6 = u64::from(high);
+    fn le_reg_zero_extend_check_1(high: u64, low: u64) -> u64 {
+        let mut r6 = high;
         r6 <<= 32;
-        let mut r0 = u64::from(low);
+        let mut r0 = low;
         r0 |= r6;
         r0 = u64::from(low16(r0));
         r0 >>= 32;
@@ -355,10 +609,22 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn le_reg_zero_extend_check_2(high: u32, low: u32) -> u64 {
-        let mut r6 = u64::from(high);
+    fn le_reg_zero_extend_check_1_unprivileged(high: u64, low: u64) -> u64 {
+        unprivileged();
+        let mut r6 = high;
         r6 <<= 32;
-        let mut r0 = u64::from(low);
+        let mut r0 = low;
+        r0 |= r6;
+        r0 = u64::from(low16(r0));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn le_reg_zero_extend_check_2(high: u64, low: u64) -> u64 {
+        let mut r6 = high;
+        r6 <<= 32;
+        let mut r0 = low;
         r0 |= r6;
         r0 = u64::from(low32(r0));
         r0 >>= 32;
@@ -366,10 +632,22 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be_reg_zero_extend_check_1(high: u32, low: u32) -> u64 {
-        let mut r6 = u64::from(high);
+    fn le_reg_zero_extend_check_2_unprivileged(high: u64, low: u64) -> u64 {
+        unprivileged();
+        let mut r6 = high;
         r6 <<= 32;
-        let mut r0 = u64::from(low);
+        let mut r0 = low;
+        r0 |= r6;
+        r0 = u64::from(low32(r0));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn be_reg_zero_extend_check_1(high: u64, low: u64) -> u64 {
+        let mut r6 = high;
+        r6 <<= 32;
+        let mut r0 = low;
         r0 |= r6;
         r0 = u64::from(low16(r0).swap_bytes());
         r0 >>= 32;
@@ -377,10 +655,34 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be_reg_zero_extend_check_2(high: u32, low: u32) -> u64 {
-        let mut r6 = u64::from(high);
+    fn be_reg_zero_extend_check_1_unprivileged(high: u64, low: u64) -> u64 {
+        unprivileged();
+        let mut r6 = high;
         r6 <<= 32;
-        let mut r0 = u64::from(low);
+        let mut r0 = low;
+        r0 |= r6;
+        r0 = u64::from(low16(r0).swap_bytes());
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn be_reg_zero_extend_check_2(high: u64, low: u64) -> u64 {
+        let mut r6 = high;
+        r6 <<= 32;
+        let mut r0 = low;
+        r0 |= r6;
+        r0 = u64::from(low32(r0).swap_bytes());
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn be_reg_zero_extend_check_2_unprivileged(high: u64, low: u64) -> u64 {
+        unprivileged();
+        let mut r6 = high;
+        r6 <<= 32;
+        let mut r0 = low;
         r0 |= r6;
         r0 = u64::from(low32(r0).swap_bytes());
         r0 >>= 32;
@@ -389,9 +691,13 @@ const _: () = {
 
     holds!(
         le_reg_zero_extend_check_1,
+        le_reg_zero_extend_check_1_unprivileged,
         le_reg_zero_extend_check_2,
+        le_reg_zero_extend_check_2_unprivileged,
         be_reg_zero_extend_check_1,
+        be_reg_zero_extend_check_1_unprivileged,
         be_reg_zero_extend_check_2,
+        be_reg_zero_extend_check_2_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -402,35 +708,76 @@ const _: () = {
 /// extend check", "ldx_w zero extend check"): each load clears the upper
 /// half. `__success __success_unpriv __retval(0)`: the kernel loads each
 /// program for both loaders.
+///
+/// The unprivileged loader reads as `ldx_b_zero_extend_check_unprivileged`,
+/// `ldx_h_zero_extend_check_unprivileged` and
+/// `ldx_w_zero_extend_check_unprivileged`: the kernel loads the programs for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn ldx_b_zero_extend_check(random: u32) -> u64 {
+    fn ldx_b_zero_extend_check(random: u64) -> u64 {
         let r7 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
         let slot = low32(r7);
         let r1: u64 = 0x1000000000;
-        let _r0 = u64::from(random) | r1;
+        let _r0 = random | r1;
         let mut r0 = u64::from(low8(u64::from(slot)));
         r0 >>= 32;
         r0
     }
 
     #[inline(never)]
-    fn ldx_h_zero_extend_check(random: u32) -> u64 {
+    fn ldx_b_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
         let r7 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
         let slot = low32(r7);
         let r1: u64 = 0x1000000000;
-        let _r0 = u64::from(random) | r1;
+        let _r0 = random | r1;
+        let mut r0 = u64::from(low8(u64::from(slot)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn ldx_h_zero_extend_check(random: u64) -> u64 {
+        let r7 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
+        let slot = low32(r7);
+        let r1: u64 = 0x1000000000;
+        let _r0 = random | r1;
         let mut r0 = u64::from(low16(u64::from(slot)));
         r0 >>= 32;
         r0
     }
 
     #[inline(never)]
-    fn ldx_w_zero_extend_check(random: u32) -> u64 {
+    fn ldx_h_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
         let r7 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
         let slot = low32(r7);
         let r1: u64 = 0x1000000000;
-        let _r0 = u64::from(random) | r1;
+        let _r0 = random | r1;
+        let mut r0 = u64::from(low16(u64::from(slot)));
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn ldx_w_zero_extend_check(random: u64) -> u64 {
+        let r7 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
+        let slot = low32(r7);
+        let r1: u64 = 0x1000000000;
+        let _r0 = random | r1;
+        let mut r0 = u64::from(slot);
+        r0 >>= 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn ldx_w_zero_extend_check_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r7 = i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned();
+        let slot = low32(r7);
+        let r1: u64 = 0x1000000000;
+        let _r0 = random | r1;
         let mut r0 = u64::from(slot);
         r0 >>= 32;
         r0
@@ -438,8 +785,11 @@ const _: () = {
 
     holds!(
         ldx_b_zero_extend_check,
+        ldx_b_zero_extend_check_unprivileged,
         ldx_h_zero_extend_check,
+        ldx_h_zero_extend_check_unprivileged,
         ldx_w_zero_extend_check,
+        ldx_w_zero_extend_check_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -451,6 +801,10 @@ const _: () = {
 /// or 134, so the division by the immediate zero stands on a dead path.
 /// `__success __success_unpriv __retval(0)`: the kernel loads each program
 /// for both loaders.
+///
+/// The unprivileged loader reads as `arsh_31_and_unprivileged`,
+/// `arsh_63_and_unprivileged`, `arsh_31_or_unprivileged` and
+/// `arsh_63_or_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
     fn arsh_31_and(random: u32) -> u64 {
@@ -468,8 +822,41 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh_63_and(random: u32) -> u64 {
+    fn arsh_31_and_unprivileged(random: u32) -> u64 {
+        unprivileged();
         let r0 = u64::from(random);
+        let mut r2 = u64::from(low32(r0));
+        r2 = u64::from((low32(r2).cast_signed() >> 31).cast_unsigned());
+        r2 = u64::from(low32(r2) & (-134_i32).cast_unsigned());
+        if low32(r2).cast_signed() > -1 {
+            return u64::from(0_u32);
+        }
+        if low32(r2) != (-136_i32).cast_unsigned() {
+            return u64::from(0_u32);
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn arsh_63_and(random: u64) -> u64 {
+        let r0 = random;
+        let mut r2 = r0;
+        r2 <<= 32;
+        r2 = (r2.cast_signed() >> 63).cast_unsigned();
+        r2 &= (-134_i64).cast_unsigned();
+        if r2.cast_signed() > -1 {
+            return 0;
+        }
+        if r2 != (-136_i64).cast_unsigned() {
+            return 0;
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn arsh_63_and_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r0 = random;
         let mut r2 = r0;
         r2 <<= 32;
         r2 = (r2.cast_signed() >> 63).cast_unsigned();
@@ -499,8 +886,24 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh_63_or(random: u32) -> u64 {
+    fn arsh_31_or_unprivileged(random: u32) -> u64 {
+        unprivileged();
         let r0 = u64::from(random);
+        let mut r2 = u64::from(low32(r0));
+        r2 = u64::from((low32(r2).cast_signed() >> 31).cast_unsigned());
+        r2 = u64::from(low32(r2) | 134);
+        if low32(r2).cast_signed() > -1 {
+            return u64::from(0_u32);
+        }
+        if low32(r2) == (-1_i32).cast_unsigned() {
+            return u64::from(0_u32);
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn arsh_63_or(random: u64) -> u64 {
+        let r0 = random;
         let mut r2 = r0;
         r2 <<= 32;
         r2 = (r2.cast_signed() >> 63).cast_unsigned();
@@ -514,9 +917,34 @@ const _: () = {
         ended()
     }
 
-    holds!(arsh_31_and, arsh_63_and, arsh_31_or, arsh_63_or => [
-        LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn arsh_63_or_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r0 = random;
+        let mut r2 = r0;
+        r2 <<= 32;
+        r2 = (r2.cast_signed() >> 63).cast_unsigned();
+        r2 |= 134;
+        if r2.cast_signed() > -1 {
+            return 0;
+        }
+        if r2 == (-1_i64).cast_unsigned() {
+            return 0;
+        }
+        ended()
+    }
+
+    holds!(
+        arsh_31_and,
+        arsh_31_and_unprivileged,
+        arsh_63_and,
+        arsh_63_and_unprivileged,
+        arsh_31_or,
+        arsh_31_or_unprivileged,
+        arsh_63_or,
+        arsh_63_or_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_subreg.c:828` to `:976`, the shift values ("arsh32_imm1
@@ -542,9 +970,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lsh32_reg0_zero_extend_check(random: u32) -> u64 {
+    fn lsh32_reg0_zero_extend_check(random: u64) -> u64 {
         let r6: u64 = 1;
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         let mut r1: u64 = 0x1000000000;
         r0 |= r1;
         r1 = u64::from(0_u32);
@@ -557,9 +985,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rsh32_reg0_zero_extend_check(random: u32) -> u64 {
+    fn rsh32_reg0_zero_extend_check(random: u64) -> u64 {
         let r6: u64 = 1;
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         let mut r1: u64 = 0x1000000000;
         r0 |= r1;
         r1 = u64::from(0_u32);
@@ -572,9 +1000,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh32_reg0_zero_extend_check(random: u32) -> u64 {
+    fn arsh32_reg0_zero_extend_check(random: u64) -> u64 {
         let r6: u64 = 1;
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         let mut r1: u64 = 0x1000000000;
         r0 |= r1;
         r1 = u64::from(0_u32);
@@ -744,8 +1172,8 @@ const _: () = {
 /// `__success __log_level(2)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn zext_alu32_hi_used(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn zext_alu32_hi_used(random: u64) -> u64 {
+        let mut r0 = random;
         let r1 = u64::from(low32(r0));
         r0 = r1;
         r0
@@ -764,8 +1192,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn no_zext_mov64(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn no_zext_mov64(random: u64) -> u64 {
+        let mut r0 = random;
         let r1 = r0;
         r0 = r1;
         r0
@@ -804,8 +1232,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn zext_cfg_hi_used_one_branch(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn zext_cfg_hi_used_one_branch(random: u64) -> u64 {
+        let r0 = random;
         let r6 = u64::from(32_u32);
         if r0 == 0 {
             return 0;
@@ -814,8 +1242,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn no_zext_other_reg_hi_used(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn no_zext_other_reg_hi_used(random: u64) -> u64 {
+        let r0 = random;
         let mut r6 = r0;
         r6 <<= 32;
         let _r1 = u64::from(1_u32);
@@ -866,7 +1294,7 @@ const _: () = {
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
         let r1 = r10.wrapping_offset(-8);
         let r2 = u64::from(1_u32);
-        bpf_trace_printk(r1, low32(r2));
+        bpf_trace_printk(r1, u64::from(low32(r2)));
         0
     }
 
@@ -908,10 +1336,10 @@ const _: () = {
         let r3 = u64::from(1_u32);
         let r4 = u64::from(1_u32);
         bpf_kfunc_call_test4(
-            low8(r1).cast_signed(),
-            low16(r2).cast_signed(),
-            low32(r3).cast_signed(),
-            r4.cast_signed(),
+            i64::from(low8(r1).cast_signed()).cast_unsigned(),
+            i64::from(low16(r2).cast_signed()).cast_unsigned(),
+            i64::from(low32(r3).cast_signed()).cast_unsigned(),
+            r4,
         );
         0
     }
@@ -956,8 +1384,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn alu64_and_conditionals(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn alu64_and_conditionals(random: u64) -> u64 {
+        let r0 = random;
         let r1 = r0;
         if low32(r1) > 42 {
             return r0;

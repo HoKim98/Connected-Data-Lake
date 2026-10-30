@@ -1,0 +1,131 @@
+{{/* 교시: "릴레이 서버를 \"crates/wasm-direct-relay\" 로 단일 PolyASM guest 로 구현한다." */}}
+{{/* 교시: "한 poly 바이트코드는 반드시 하나의 컨테이너 이미지의 1:1 관계를 가져야만 한다." */}}
+{{- if .Values.enabled }}
+{{- if or (not (hasSuffix ":latest" .Values.image.runtime)) (not (hasSuffix ":latest" .Values.image.guest)) }}
+{{- fail "Relay images require the latest tag" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wasm-direct-relay.fullname" . }}
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "wasm-direct-relay.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "wasm-direct-relay.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: gateway
+          image: {{ .Values.image.runtime | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/opt/wasm-direct/bin/wasm-direct]
+          args:
+            - gateway
+            - --edma-kind
+            - {{ .Values.runtime.edmaKind | quote }}
+            - --polytime-mode
+            - {{ .Values.runtime.polytimeMode | quote }}
+            - --polytime-startup
+            - service::owner
+            - --polytime-aot-directory
+            - /tmp/polytime
+            - --polytime-linker
+            - {{ .Values.runtime.linker | quote }}
+            - --addr
+            - {{ printf "0.0.0.0:%v" .Values.runtime.httpPort | quote }}
+            - --watcher-dir
+            - /opt/wasm-direct/modules
+            - --max-local-threads
+            - {{ .Values.runtime.workers | quote }}
+            {{- range .Values.runtime.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /opt/wasm-direct/lib
+          ports:
+            - name: http
+              containerPort: {{ .Values.runtime.httpPort }}
+            - name: peers
+              containerPort: {{ .Values.cluster.peerPort }}
+            - name: sessions
+              containerPort: {{ .Values.relay.sessionPort }}
+          readinessProbe:
+            tcpSocket:
+              port: sessions
+            periodSeconds: 2
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            seccompProfile:
+              type: Unconfined
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: guest
+              mountPath: /opt/wasm-direct/modules
+              readOnly: true
+            - name: config
+              mountPath: /etc/wasm-direct-relay
+              readOnly: true
+            - name: temporary
+              mountPath: /tmp
+            - name: records
+              mountPath: /tmp/wasm-direct-raft
+      volumes:
+        - name: guest
+          image:
+            reference: {{ .Values.image.guest | quote }}
+            pullPolicy: {{ .Values.image.pullPolicy }}
+        - name: config
+          configMap:
+            name: {{ include "wasm-direct-relay.fullname" . }}
+        - name: temporary
+          emptyDir:
+            medium: Memory
+        - name: records
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (include "wasm-direct-relay.fullname" .) .Values.persistence.existingClaim }}
+          {{- else }}
+          emptyDir:
+            medium: Memory
+          {{- end }}
+{{- end }}

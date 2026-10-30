@@ -60,6 +60,12 @@ use super::*;
 /// comparison")` for the JNE true and JEQ false branches: the kernel ends the
 /// four loads for the unprivileged loader, which compares no pointers, and
 /// the second and the fourth for the privileged loader too.
+///
+/// The unprivileged loader reads as `socket_for_jne_false_branch_unprivileged`,
+/// `unchanged_for_jne_true_branch_unprivileged`,
+/// `socket_for_jeq_true_branch_unprivileged` and
+/// `unchanged_for_jeq_false_branch_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn socket_for_jne_false_branch(sk: *const u8) -> u64 {
@@ -68,11 +74,28 @@ const _: () = {
             return bounded(0, 0, 1);
         }
         let r1 = r6;
-        let r7 = bpf_sk_fullsock(r1);
+        let r7 = bpf_sk_fullsock(r1.cast());
         let r1 = r6;
-        let r0 = bpf_sk_fullsock(r1);
+        let r0 = bpf_sk_fullsock(r1.cast());
         if !r0.is_null() && r0 == r7 {
-            let _r0 = load32(r7, 8);
+            let _r0 = load32(r7.cast(), 8);
+        }
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn socket_for_jne_false_branch_unprivileged(sk: *const u8) -> u64 {
+        unprivileged();
+        let r6 = sk;
+        if r6.is_null() {
+            return bounded(0, 0, 1);
+        }
+        let r1 = r6;
+        let r7 = bpf_sk_fullsock(r1.cast());
+        let r1 = r6;
+        let r0 = bpf_sk_fullsock(r1.cast());
+        if !r0.is_null() && r0 == r7 {
+            let _r0 = load32(r7.cast(), 8);
         }
         bounded(0, 0, 1)
     }
@@ -84,11 +107,28 @@ const _: () = {
             return bounded(0, 0, 1);
         }
         let r1 = r6;
-        let r7 = bpf_sk_fullsock(r1);
+        let r7 = bpf_sk_fullsock(r1.cast());
         let r1 = r6;
-        let r0 = bpf_sk_fullsock(r1);
+        let r0 = bpf_sk_fullsock(r1.cast());
         if r0.is_null() && r0 != r7 {
-            let _r0 = load32(r7, 8);
+            let _r0 = load32(r7.cast(), 8);
+        }
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn unchanged_for_jne_true_branch_unprivileged(sk: *const u8) -> u64 {
+        unprivileged();
+        let r6 = sk;
+        if r6.is_null() {
+            return bounded(0, 0, 1);
+        }
+        let r1 = r6;
+        let r7 = bpf_sk_fullsock(r1.cast());
+        let r1 = r6;
+        let r0 = bpf_sk_fullsock(r1.cast());
+        if r0.is_null() && r0 != r7 {
+            let _r0 = load32(r7.cast(), 8);
         }
         bounded(0, 0, 1)
     }
@@ -100,11 +140,28 @@ const _: () = {
             return bounded(0, 0, 1);
         }
         let r1 = r6;
-        let r7 = bpf_sk_fullsock(r1);
+        let r7 = bpf_sk_fullsock(r1.cast());
         let r1 = r6;
-        let r0 = bpf_sk_fullsock(r1);
+        let r0 = bpf_sk_fullsock(r1.cast());
         if !r0.is_null() && r0 == r7 {
-            let _r0 = load32(r7, 8);
+            let _r0 = load32(r7.cast(), 8);
+        }
+        bounded(0, 0, 1)
+    }
+
+    #[inline(never)]
+    fn socket_for_jeq_true_branch_unprivileged(sk: *const u8) -> u64 {
+        unprivileged();
+        let r6 = sk;
+        if r6.is_null() {
+            return bounded(0, 0, 1);
+        }
+        let r1 = r6;
+        let r7 = bpf_sk_fullsock(r1.cast());
+        let r1 = r6;
+        let r0 = bpf_sk_fullsock(r1.cast());
+        if !r0.is_null() && r0 == r7 {
+            let _r0 = load32(r7.cast(), 8);
         }
         bounded(0, 0, 1)
     }
@@ -116,20 +173,44 @@ const _: () = {
             return bounded(0, 0, 1);
         }
         let r1 = r6;
-        let r7 = bpf_sk_fullsock(r1);
+        let r7 = bpf_sk_fullsock(r1.cast());
         let r1 = r6;
-        let r0 = bpf_sk_fullsock(r1);
+        let r0 = bpf_sk_fullsock(r1.cast());
         if !r0.is_null() && r0 != r7 {
-            let _r0 = load32(r7, 8);
+            let _r0 = load32(r7.cast(), 8);
         }
         bounded(0, 0, 1)
     }
 
-    breaks!(
+    #[inline(never)]
+    fn unchanged_for_jeq_false_branch_unprivileged(sk: *const u8) -> u64 {
+        unprivileged();
+        let r6 = sk;
+        if r6.is_null() {
+            return bounded(0, 0, 1);
+        }
+        let r1 = r6;
+        let r7 = bpf_sk_fullsock(r1.cast());
+        let r1 = r6;
+        let r0 = bpf_sk_fullsock(r1.cast());
+        if !r0.is_null() && r0 != r7 {
+            let _r0 = load32(r7.cast(), 8);
+        }
+        bounded(0, 0, 1)
+    }
+
+    holds!(
         socket_for_jne_false_branch,
-        unchanged_for_jne_true_branch,
         socket_for_jeq_true_branch,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        socket_for_jne_false_branch_unprivileged,
+        unchanged_for_jne_true_branch,
+        unchanged_for_jne_true_branch_unprivileged,
+        socket_for_jeq_true_branch_unprivileged,
         unchanged_for_jeq_false_branch,
+        unchanged_for_jeq_false_branch_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -145,8 +226,11 @@ const _: () = {
 /// with `__msg("r0 = *(u32 *)(r0 +0)") __msg("from 7 to 9")` (twice): the
 /// kernel loads the three programs.
 const _: () = {
+    static MAP_XSKMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_XSKMAP, 4, 4, 1, 0);
+
     #[inline(never)]
-    fn null_ptr_to_map_value(map_xskmap: *const u8) -> u64 {
+    fn null_ptr_to_map_value() -> u64 {
+        let map_xskmap = &raw const MAP_XSKMAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -163,7 +247,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jeq_reg_reg_null_check(map_xskmap: *const u8) -> u64 {
+    fn jeq_reg_reg_null_check() -> u64 {
+        let map_xskmap = &raw const MAP_XSKMAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store32(r10, -8, 0);
@@ -178,7 +263,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne_reg_reg_null_check(map_xskmap: *const u8) -> u64 {
+    fn jne_reg_reg_null_check() -> u64 {
+        let map_xskmap = &raw const MAP_XSKMAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store32(r10, -8, 0);
@@ -220,10 +306,11 @@ const _: () = {
 /// invalid dereference of R0 (a nullable map value pointer)")`: the kernel
 /// loads the third program and ends the other four.
 const _: () = {
+    static MAP_HASH: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 1, 0);
+
     #[inline(never)]
-    fn untrusted_mem_does_not_infer_map_value_non_null(
-        map_hash: *const u8,
-    ) -> u64 {
+    fn untrusted_mem_does_not_infer_map_value_non_null() -> u64 {
+        let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r6 = bpf_rdonly_cast(ptr::null(), 0);
@@ -238,9 +325,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unbounded_offset_does_not_infer_map_value_non_null(
-        map_hash: *const u8,
-    ) -> u64 {
+    fn unbounded_offset_does_not_infer_map_value_non_null() -> u64 {
+        let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -267,7 +353,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounded_offset_infers_map_value_non_null(map_hash: *const u8) -> u64 {
+    fn bounded_offset_infers_map_value_non_null() -> u64 {
+        let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -293,7 +380,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_ptr_vs_zero_jne(map_hash: *const u8) -> u64 {
+    fn jmp32_ptr_vs_zero_jne() -> u64 {
+        let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -310,13 +398,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn imprecise_zero_does_not_infer_map_value_non_null(
-        random: u32,
-        map_hash: *const u8,
-    ) -> u64 {
+    fn imprecise_zero_does_not_infer_map_value_non_null(random: u64) -> u64 {
+        let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r0 = u64::from(random);
+        let r0 = random;
         let mut r6: u64 = 1;
         if r0 != 0 {
             r6 = 0;
@@ -348,11 +434,11 @@ const _: () = {
 /// `__failure __msg("R8 invalid mem access 'map_value_or_null")`: the kernel
 /// ends the load, a comparison with a kernel pointer proving nothing.
 const _: () = {
+    static M_HASH: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
-    fn jeq_infer_not_null_ptr_to_btfid(
-        m_hash: *const u8,
-        inner_map_meta: *const u8,
-    ) -> u64 {
+    fn jeq_infer_not_null_ptr_to_btfid(inner_map_meta: *const u8) -> u64 {
+        let m_hash = &raw const M_HASH;
         let key = 0_u64;
         let mut ret: u64 = 0;
         let val = bpf_map_lookup_elem(m_hash, ptr::from_ref(&key).cast());
@@ -503,7 +589,10 @@ const _: () = {
 /// the third.
 const _: () = {
     #[inline(never)]
-    fn kfunc_dynptr_nullable_test1(skb: *const u8) -> u64 {
+    fn kfunc_dynptr_nullable_test1(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut data = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, data.as_mut_ptr().cast());
         bpf_kfunc_dynptr_test(data.as_mut_ptr().cast(), ptr::null_mut());
@@ -511,7 +600,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn kfunc_dynptr_nullable_test2(skb: *const u8) -> u64 {
+    fn kfunc_dynptr_nullable_test2(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut data = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, data.as_mut_ptr().cast());
         let data = data.as_mut_ptr().cast();
@@ -520,7 +612,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn kfunc_dynptr_nullable_test3(skb: *const u8) -> u64 {
+    fn kfunc_dynptr_nullable_test3(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut data = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, data.as_mut_ptr().cast());
         bpf_kfunc_dynptr_test(ptr::null_mut(), data.as_mut_ptr().cast());
@@ -545,7 +640,12 @@ const _: () = {
 /// program, walking both sides of the comparison.
 const _: () = {
     #[inline(never)]
-    fn test_raw_tp_null(skb: *const u8, tid: &i32, i: &mut i32) -> u64 {
+    fn test_raw_tp_null(
+        skb: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>,
+        tid: &i32,
+        i: &mut i32,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let task = bpf_get_current_task_btf();
         if task.pid != *tid {
             return 0;

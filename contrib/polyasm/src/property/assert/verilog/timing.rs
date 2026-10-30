@@ -650,14 +650,15 @@ const _: () = {
 
 /// `verilog/specify-ifnone.ys`, `dut2`: the same block under `read_verilog
 /// -specify`, which ends the read at `ifnone` (`syntax error`, `logger
-/// -expect error`), so the block reads as [`ended`]: the design breaks.
+/// -expect error`), a failure of the option of the script: the block reads
+/// as nothing in the flow of the Verilog lane, where the design holds.
 const _: () = {
     #[inline(never)]
     fn dut2(_i: bool) -> bool {
-        ended() != 0
+        false
     }
 
-    breaks!(dut2 => [Verilog]);
+    holds!(dut2 => [Verilog]);
 };
 
 /// `various/specify.ys` (`specify.v`): `test` loads the 4-bit `Q` from `D`

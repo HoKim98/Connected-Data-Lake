@@ -21,6 +21,47 @@ let view = "overview", controller = false, search = "", groupBy = "category", bu
 let renewal, localInfo, localId = "", selected = "", historical, loadingWorkspace, detecting, connecting, enrolling;
 // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
 const accounts = new AccountWorkspace({escape, icon});
+// 교시: "숨겨진 탭의 갱신과 기존 로그인 세션을 유지한다."
+const accountSessions=editor.active?null:new BroadcastChannel("cdl-account-sessions");
+let sharedSession, credentialTimer, workspaceTimer;
+const accountOwner=session=>session?.provider && session?.user?`${session.provider.issuer}\n${session.provider.clientId}\n${session.user.sub}`:"";
+if(accountSessions)accountSessions.onmessage=({data})=>{
+  if(!config?.accounts)return;
+  if(data?.type==="request") {
+    if(tokens?.refresh_token)accountSessions.postMessage({type:"reply",request:data.request,session:tokens});
+    return;
+  }
+  const next=data?.session,owner=accountOwner(next);
+  if(!owner || !next.refresh_token || tokens && accountOwner(tokens)!==owner)return;
+  if(data.type==="reply" && data.request!==sharedSession?.id)return;
+  if(data.type!=="reply" && (data.type!=="renewed" || data.previous!==tokens?.access_token))return;
+  try {
+    if(!tokens || data.type==="renewed" || claims(next.access_token).iat>claims(tokens.access_token).iat)remember(next,false);
+    if(data.type==="reply")sharedSession?.finish();
+  }catch { /* The owner keeps its current credentials while a peer reconnects. */ }
+};
+function restoreAccountSession() {
+  if(!accountSessions || !config.accounts)return Promise.resolve();
+  if(sharedSession)return sharedSession.waiting;
+  const id=crypto.randomUUID();
+  let finish;
+  const waiting=new Promise(resolve=>finish=resolve);
+  const timer=setTimeout(finish,100);
+  sharedSession={id,waiting,finish};
+  accountSessions.postMessage({type:"request",request:id});
+  return waiting.finally(()=>{clearTimeout(timer);if(sharedSession?.id===id)sharedSession=undefined;});
+}
+function scheduleCredentials(delay) {
+  clearTimeout(credentialTimer);
+  if(editor.active || !config?.accounts || !tokens)return;
+  const identity=claims(tokens.access_token),lifetime=(Number(tokens.expires_in) || identity.exp-identity.iat || 60)*1000;
+  credentialTimer=setTimeout(async()=>{
+    let retry;
+    try {await access(lifetime/2+1000);}
+    catch {retry=5000;}
+    scheduleCredentials(retry);
+  },delay ?? Math.max(1000,identity.exp*1000-Date.now()-lifetime/2));
+}
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
 let backendBase = "", relayMachine = "";
 let relayAccount = "", installRedirected = false;
@@ -502,9 +543,16 @@ function claims(token) {
   return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(part), character => character.charCodeAt(0))));
 }
 
-function remember(value) {
+function remember(value,publish=true) {
+  const previous=tokens;
   tokens = value;
+  // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다."
+  if(previous?.access_token!==value.access_token)relayAccount="";
   if(!editor.active)sessionStorage.setItem(config?.accounts?"cdl-accounts":"cdl-session", JSON.stringify(value));
+  scheduleCredentials();
+  if(publish && config?.accounts && previous && accountOwner(previous)===accountOwner(value)) {
+    accountSessions?.postMessage({type:"renewed",previous:previous.access_token,session:value});
+  }
 }
 
 async function access(minimumLifetime=30000) {
@@ -519,21 +567,28 @@ async function access(minimumLifetime=30000) {
     }
     if(config.accounts) {
       // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-      const session=tokens;
-      renewal ??= accounts.renew(session,controller&&!relayMachine?backendBase:"")
-        .then(next=>{if(tokens===session)remember({...session,...next});}).finally(()=>renewal=undefined);
-      await renewal;return tokens.access_token;
+      const refresh=async()=>{
+        await restoreAccountSession();
+        const session=tokens;
+        if(!session || claims(session.access_token).exp*1000>=Date.now()+minimumLifetime)return;
+        try {
+          const next=await accounts.renew(session,controller&&!relayMachine?backendBase:"");
+          if(tokens===session)remember({...session,...next});
+        }catch(error) {error.session=session;if(tokens===session)throw error;}
+      };
+      renewal ??= (navigator.locks?navigator.locks.request("cdl-account-renewal",refresh):refresh()).finally(()=>renewal=undefined);
+      await renewal;return tokens?.access_token || "";
     }
-    const proxySession = !tokens.refresh_token && config.authProxyLogin;
+    const session=tokens,proxySession = !session.refresh_token && config.authProxyLogin;
     renewal ??= fetch(proxySession ? "/api/auth/session" : "/api/auth/token", proxySession ? {} : {method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({grant_type:"refresh_token",refresh_token:tokens.refresh_token})})
+      body:JSON.stringify({grant_type:"refresh_token",refresh_token:session.refresh_token})})
       .then(async response => {
         if (!response.ok) {
           const error=new Error(response.status===401?"The sign-in expired. Sign in again.":"The sign-in server connection failed. Connect again.");
-          error.status=response.status;throw error;
+          error.status=response.status;error.session=session;if(tokens===session)throw error;return;
         }
         const next = await response.json();
-        remember({...tokens,...next});
+        if(tokens===session)remember({...session,...next});
       }).finally(() => renewal = undefined);
     await renewal;
   }
@@ -581,7 +636,7 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
     signal:deadline,
   }).catch(cause=>{throw new Error("The server connection failed. Check the connection and run the action again.",{cause});});
   const result=await response.json().catch(()=>({}));
-  if(!response.ok) {const error=new Error(result.error || `The request failed (${response.status}).`);error.status=response.status;throw error;}
+  if(!response.ok) {const error=new Error(result.error || `The request failed (${response.status}).`);error.status=response.status;error.authorization=authorization;throw error;}
   return result;
 }
 
@@ -665,6 +720,7 @@ async function logout() {releaseFilePreview();modec.clearFiles();
   const id = tokens?.id_token;
   const accountMode=config.accounts;
   tokens = undefined;
+  clearTimeout(credentialTimer);
   sessionStorage.removeItem(accountMode?"cdl-accounts":"cdl-session");
   sessionStorage.removeItem("cdl-login");
   // 교시: "console.mobilex.kr 링크로 접속해서는 로그인할 수 없고, 로그인 기능 자체가 없어야 한다."
@@ -722,16 +778,19 @@ async function detect() {
     // 교시: "GET 으로 현재 사용자의 살아있는 컨트롤러를 조회한 다음, 그 중 하나를 활용하고, 하나도 없으면 설치 안내 페이지로 리디렉션한다."
     if(tokens) {
       const authorization=await access();
-      const response=await fetch("/relay",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(10000)});
+      // 교시: "Authorization Bearer token 헤더 값이 없으면 모든 종류의 요청을 거절한다."
+      // The consumer ingress exposes the generic HTTP route on this origin.
+      // Native controllers own authenticated WebSocket registrations.
+      const response=await fetch("/remote",{headers:{Authorization:`Bearer ${authorization}`},signal:AbortSignal.timeout(10000)});
       if(!response.ok) {
-        const error=new Error("Loading the controller connections.");error.status=response.status;throw error;
+        const error=new Error("Loading the controller connections.");error.status=response.status;error.authorization=authorization;throw error;
       }
       const controllers=await response.json();
       if(!Array.isArray(controllers))throw new Error("Loading the controller connections.");
       if(!controllers.length)return;
-      const candidates=controllers.filter(remote=>typeof remote.machine==="string" && remote.machine);
+      const candidates=controllers.filter(key=>typeof key==="string" && key);
       if(!candidates.length)throw new Error("Connecting to the registered controller.");
-      select(await Promise.any(candidates.map(remote=>probe(location.origin+"/relay/"+encodeURIComponent(remote.machine),remote.machine,authorization))));
+      select(await Promise.any(candidates.map(key=>probe(location.origin+"/remote/"+encodeURIComponent(key),key,authorization))));
     }
   })();
   Promise.allSettled([localDiscovery,relayDiscovery]).then(([,remote])=>{
@@ -1859,7 +1918,7 @@ function connect({detection,status,opened}={}) {
     await (detection || detect());
     if(!controller)return;
     if(user) {
-      if((!config.accounts || tokens) && !relayMachine && localInfo?.subsystems?.includes("relay") && relayAccount!==`${localId}/${user.sub}`) {
+      if(!relayMachine && localInfo?.subsystems?.includes("relay") && relayAccount!==`${localId}/${user.sub}`) {
         await request("/v1/login","POST",{background:true},true,localId);
         relayAccount=`${localId}/${user.sub}`;
       }
@@ -2206,7 +2265,11 @@ async function start() {
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   readInstallationPackages().catch(()=>{installationCatalog="failed";if($(".installation"))render();});
   await callback();
-  if(!editor.active)tokens ??= JSON.parse(sessionStorage.getItem(config.accounts?"cdl-accounts":"cdl-session") || "null");
+  if(!editor.active && !tokens) {
+    const saved=JSON.parse(sessionStorage.getItem(config.accounts?"cdl-accounts":"cdl-session") || "null");
+    if(saved)remember(saved,false);
+    await restoreAccountSession();
+  }
   if(config.accounts && tokens)user=tokens.user;
   // 교시: "오직 로컬 컨트롤러 제어만 가능하다." "익명링크로 접속한다."
   if(config.accounts) {
@@ -2269,14 +2332,7 @@ async function start() {
   try {await restoreRoute();}finally {open();}
   if(user)refreshNotifications().catch(()=>{});
   clearInterval(fileSyncTimer);fileSyncTimer=setInterval(refreshFiles,2000);
-  setInterval(async()=>{
-    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
-    // Renew with half of the credential lifetime remaining, including
-    // background tabs whose resource views wait for visibility.
-    if(config.accounts && tokens) {
-      try {await access(tokens.expires_in*1000/2);}
-      catch { /* The same account can resume when its provider reconnects. */ }
-    }
+  clearInterval(workspaceTimer);workspaceTimer=setInterval(async()=>{
     if(!user || busy || dashboards.draft || dashboards.saving || document.hidden || historical)return;
     // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
     if(subsystem("inventory")) {
@@ -2304,9 +2360,11 @@ async function start() {
 function initialize() {
   clearTimeout(startupTimer);
   starting ??= start().catch(error=>{
-    startupFailed=error.status!==401;
+    // 교시: "만료 요청이 유효한 로그인 상태를 덮는 경로를 정리한다."
+    const expired=error.status===401 && tokens && (error.session===tokens || error.authorization && error.authorization===tokens.access_token);
+    startupFailed=!expired || !!error.preserveSession;
     startupLogin=!!error.reauthenticate;
-    if(!startupFailed && !error.preserveSession) {tokens=undefined;sessionStorage.removeItem(config?.accounts?"cdl-accounts":"cdl-session");}
+    if(expired && !error.preserveSession) {tokens=undefined;clearTimeout(credentialTimer);sessionStorage.removeItem(config?.accounts?"cdl-accounts":"cdl-session");}
     if(startupLogin || !startupFailed)notice(error.message,true);
     else console.warn("Workspace connection",error);
     render();
@@ -2327,5 +2385,8 @@ editor.navigate=page=>{
   if(user)restoreRoute().catch(error=>notice(error.message,true));
 };
 initialize();
+
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)scheduleCredentials(0);});
+window.addEventListener("pageshow",()=>scheduleCredentials(0));
 
 window.addEventListener("pagehide",()=>{for(const session of fileSessions.values())session.close();});

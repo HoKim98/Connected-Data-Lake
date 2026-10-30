@@ -14,6 +14,11 @@
 //! - `prog_tests/log_buf.c`: `bpf_prog_load_log_buf` (`good_fd1`, `good_fd2`,
 //!   `bad_fd`) and `obj_load_log_buf`, with `good_prog` and `bad_prog` of
 //!   `progs/test_log_buf.c`.
+//! - `prog_tests/verifier_log.c`: the runs `good_prog-level1`,
+//!   `good_prog-level2`, `bad_prog-level1` and `bad_prog-level2`, each load
+//!   under the run and the label of its load, with `good_prog` and `bad_prog`
+//!   of `progs/test_log_buf.c`; the runs `bad_btf` and `good_btf` load BTF
+//!   alone.
 //! - `prog_tests/token.c`: `prog_token` (`userns_prog_load`, its four loads).
 //! - `prog_tests/unpriv_bpf_disabled.c`: `unpriv_bpf_disabled_negative`.
 //! - `prog_tests/signed_loader.c`: `signed_no_fd_array` (`signed`, `tampered`),
@@ -52,6 +57,19 @@
 //! - `progs/syscall.c`, with the verdicts `prog_tests/syscall.c` states:
 //!   `load_prog`, `update_outer_map` and the program `insns` that `load_prog`
 //!   loads (`load_prog_insns`).
+//! - outside `tools/testing/selftests/bpf`:
+//!   `tools/testing/selftests/net/sample_ret0.bpf.c` and
+//!   `tools/testing/selftests/net/sample_map_ret0.bpf.c`, with the verdicts
+//!   `tools/testing/selftests/net/bpf_offload.py` states on their loads, plain
+//!   and offloaded to `netdevsim`: `func` of each, and the two loads under
+//!   `bpf_bind_verifier_accept` 0 (`func_xdp_load_failure`,
+//!   `func_tc_offloads_failure`).
+//!
+//! The family gathers, below `3rd/ubpf`, the loads of the uBPF suite:
+//! `tests/reload.data`, `tests/unload_reload.data`,
+//! `tests/errors/err-too-many-instructions.data`, the 21 files of
+//! `tests/elf` over the ELF object of `test_framework/test_elf.py`, and
+//! `custom_tests/srcs/ubpf_test_custom_local_function_stack_size_unaligned.cc`.
 
 use super::*;
 
@@ -203,6 +221,196 @@ const _: () = {
 
     holds!(log_buf_obj_load_log_buf_good_prog => [LinuxSafe, XDP]);
     breaks!(log_buf_obj_load_log_buf_bad_prog => [LinuxSafe, XDP]);
+};
+
+/// `prog_tests/verifier_log.c:47` to `:251`, `verif_log_subtest`: each
+/// run loads `progs/test_log_buf.c` with one program autoloaded (the
+/// label `good_prog` or `bad_prog`), then loads the instructions of
+/// `good_prog` as a `raw_tracepoint` program again and again under log
+/// buffers of every size: `log_prog` with the full fixed log
+/// (`prog_load`), `log_fixed25` with a fixed log of 25 bytes (for
+/// `log_level` 2 and for `bad_prog`), `log_roll_<i>` and `log_fixed_<i>`
+/// with a rolling and a fixed log of each size `i` below the full log
+/// (`log_roll` and `log_fixed` stand for every `i`), and the eight loads
+/// of `log_true_size` (`prog_load_res_fixed`, `_fixed_null`, `_rolling`,
+/// `_rolling_null`, `_too_short_fixed`, `_just_right_fixed`,
+/// `_too_short_rolling`, `_just_right_rolling`). The runs
+/// `good_prog-level1` and `good_prog-level2` state `ASSERT_OK(err,
+/// "unexpected_load_failure")` and `ASSERT_GT(prog_fd, 0, tag)` on the
+/// loads with the full log or with a log of `log_true_size` bytes: the
+/// kernel loads `good_prog`; they state `ASSERT_EQ(prog_fd, -ENOSPC, ...)`
+/// on the loads whose log falls short of the log the walk writes: the
+/// kernel ends those loads at their log buffer, the attribute of the load,
+/// and each reads as a body of [`ended`] alone. The runs
+/// `bad_prog-level1` and `bad_prog-level2` state `ASSERT_ERR(err,
+/// "unexpected_load_success")` on `bad_prog` (`a[off]` at 16000 of the 16
+/// bytes of `a`) and `ASSERT_LT(prog_fd, 0, tag)` on every load of the
+/// instructions of `good_prog`, which libbpf leaves unrelocated where the
+/// object loads `bad_prog` alone: `a[0] = (int)(long)ctx` stores through
+/// the scalar `r1 = 0 ll` (`R1 invalid mem access 'scalar'`), which reads
+/// as [`ended`]: the kernel ends every load of both runs.
+const _: () = {
+    const OFF: isize = 4000;
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro admitted($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(context: *const u8, a: &mut [u8; 16]) -> u64 {
+                store32(a.as_mut_ptr(), 0, address(context));
+                load32(a.as_ptr(), 4)
+            }
+        )+
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro short_log($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+        )+
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro bad_prog($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(a: &[u8; 16]) -> u64 {
+                load32(a.as_ptr(), OFF * 4)
+            }
+        )+
+    }
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro unrelocated($($name:ident),+ $(,)?) {
+        $(
+            #[inline(never)]
+            fn $name(_context: *const u8) -> u64 {
+                let _r1: u64 = 0;
+                ended()
+            }
+        )+
+    }
+
+    admitted!(
+        verifier_log_good_prog_level1_good_prog,
+        verifier_log_good_prog_level1_log_prog,
+        verifier_log_good_prog_level1_prog_load_res_fixed,
+        verifier_log_good_prog_level1_prog_load_res_fixed_null,
+        verifier_log_good_prog_level1_prog_load_res_rolling,
+        verifier_log_good_prog_level1_prog_load_res_rolling_null,
+        verifier_log_good_prog_level1_prog_load_res_just_right_fixed,
+        verifier_log_good_prog_level1_prog_load_res_just_right_rolling,
+        verifier_log_good_prog_level2_good_prog,
+        verifier_log_good_prog_level2_log_prog,
+        verifier_log_good_prog_level2_prog_load_res_fixed,
+        verifier_log_good_prog_level2_prog_load_res_fixed_null,
+        verifier_log_good_prog_level2_prog_load_res_rolling,
+        verifier_log_good_prog_level2_prog_load_res_rolling_null,
+        verifier_log_good_prog_level2_prog_load_res_just_right_fixed,
+        verifier_log_good_prog_level2_prog_load_res_just_right_rolling,
+    );
+    short_log!(
+        verifier_log_good_prog_level1_log_roll,
+        verifier_log_good_prog_level1_log_fixed,
+        verifier_log_good_prog_level1_prog_load_res_too_short_fixed,
+        verifier_log_good_prog_level1_prog_load_res_too_short_rolling,
+        verifier_log_good_prog_level2_log_roll,
+        verifier_log_good_prog_level2_log_fixed,
+        verifier_log_good_prog_level2_prog_load_res_too_short_fixed,
+        verifier_log_good_prog_level2_prog_load_res_too_short_rolling,
+        verifier_log_good_prog_level2_log_fixed25,
+    );
+    bad_prog!(
+        verifier_log_bad_prog_level1_bad_prog,
+        verifier_log_bad_prog_level2_bad_prog,
+    );
+    unrelocated!(
+        verifier_log_bad_prog_level1_log_prog,
+        verifier_log_bad_prog_level1_log_fixed25,
+        verifier_log_bad_prog_level1_log_roll,
+        verifier_log_bad_prog_level1_log_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_fixed_null,
+        verifier_log_bad_prog_level1_prog_load_res_rolling,
+        verifier_log_bad_prog_level1_prog_load_res_rolling_null,
+        verifier_log_bad_prog_level1_prog_load_res_too_short_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_just_right_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_too_short_rolling,
+        verifier_log_bad_prog_level1_prog_load_res_just_right_rolling,
+        verifier_log_bad_prog_level2_log_prog,
+        verifier_log_bad_prog_level2_log_fixed25,
+        verifier_log_bad_prog_level2_log_roll,
+        verifier_log_bad_prog_level2_log_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_fixed_null,
+        verifier_log_bad_prog_level2_prog_load_res_rolling,
+        verifier_log_bad_prog_level2_prog_load_res_rolling_null,
+        verifier_log_bad_prog_level2_prog_load_res_too_short_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_just_right_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_too_short_rolling,
+        verifier_log_bad_prog_level2_prog_load_res_just_right_rolling,
+    );
+
+    holds!(
+        verifier_log_good_prog_level1_good_prog,
+        verifier_log_good_prog_level1_log_prog,
+        verifier_log_good_prog_level1_prog_load_res_fixed,
+        verifier_log_good_prog_level1_prog_load_res_fixed_null,
+        verifier_log_good_prog_level1_prog_load_res_rolling,
+        verifier_log_good_prog_level1_prog_load_res_rolling_null,
+        verifier_log_good_prog_level1_prog_load_res_just_right_fixed,
+        verifier_log_good_prog_level1_prog_load_res_just_right_rolling,
+        verifier_log_good_prog_level2_good_prog,
+        verifier_log_good_prog_level2_log_prog,
+        verifier_log_good_prog_level2_prog_load_res_fixed,
+        verifier_log_good_prog_level2_prog_load_res_fixed_null,
+        verifier_log_good_prog_level2_prog_load_res_rolling,
+        verifier_log_good_prog_level2_prog_load_res_rolling_null,
+        verifier_log_good_prog_level2_prog_load_res_just_right_fixed,
+        verifier_log_good_prog_level2_prog_load_res_just_right_rolling,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        verifier_log_good_prog_level1_log_roll,
+        verifier_log_good_prog_level1_log_fixed,
+        verifier_log_good_prog_level1_prog_load_res_too_short_fixed,
+        verifier_log_good_prog_level1_prog_load_res_too_short_rolling,
+        verifier_log_good_prog_level2_log_roll,
+        verifier_log_good_prog_level2_log_fixed,
+        verifier_log_good_prog_level2_prog_load_res_too_short_fixed,
+        verifier_log_good_prog_level2_prog_load_res_too_short_rolling,
+        verifier_log_good_prog_level2_log_fixed25,
+        verifier_log_bad_prog_level1_bad_prog,
+        verifier_log_bad_prog_level2_bad_prog,
+        verifier_log_bad_prog_level1_log_prog,
+        verifier_log_bad_prog_level1_log_fixed25,
+        verifier_log_bad_prog_level1_log_roll,
+        verifier_log_bad_prog_level1_log_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_fixed_null,
+        verifier_log_bad_prog_level1_prog_load_res_rolling,
+        verifier_log_bad_prog_level1_prog_load_res_rolling_null,
+        verifier_log_bad_prog_level1_prog_load_res_too_short_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_just_right_fixed,
+        verifier_log_bad_prog_level1_prog_load_res_too_short_rolling,
+        verifier_log_bad_prog_level1_prog_load_res_just_right_rolling,
+        verifier_log_bad_prog_level2_log_prog,
+        verifier_log_bad_prog_level2_log_fixed25,
+        verifier_log_bad_prog_level2_log_roll,
+        verifier_log_bad_prog_level2_log_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_fixed_null,
+        verifier_log_bad_prog_level2_prog_load_res_rolling,
+        verifier_log_bad_prog_level2_prog_load_res_rolling_null,
+        verifier_log_bad_prog_level2_prog_load_res_too_short_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_just_right_fixed,
+        verifier_log_bad_prog_level2_prog_load_res_too_short_rolling,
+        verifier_log_bad_prog_level2_prog_load_res_just_right_rolling,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `prog_tests/token.c:643` to `:719`, `userns_prog_load` of `prog_token`:
@@ -450,6 +658,7 @@ const _: () = {
 
     #[inline(never)]
     fn token_ksym_subprog() -> i32 {
+        global();
         0
     }
 
@@ -477,7 +686,10 @@ const _: () = {
 /// `obj_priv_implicit_token_envvar`, without a token twice
 /// (`obj_tokenless_load`, `obj_tokenless_load2`), with the token
 /// `LIBBPF_BPF_TOKEN_PATH` names (`obj_implicit_token_load`) and with an
-/// empty `bpf_token_path` (`obj_empty_token_path_load`). The kernel ends the
+/// empty `bpf_token_path` (`obj_empty_token_path_load`). The `struct_ops`
+/// programs take the arguments of their `struct bpf_dummy_ops` member as
+/// their context (`test_2` the 5 of `test_2(struct bpf_dummy_ops_state *cb,
+/// int a1, unsigned short a2, char a3, unsigned long a4)`). The kernel ends the
 /// seven loads that lack the token the BTF and the `struct_ops` programs
 /// ask for before it walks a program, and loads the programs of the other
 /// three.
@@ -498,7 +710,12 @@ const _: () = {
     macro admitted($($test_1:ident, $test_2:ident, $test_sleepable:ident;)+) {
         $(
             #[inline(never)]
-            fn $test_1(state: *mut u8) -> u64 {
+            fn $test_1(
+                context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
+                let state: *mut u8 = core::ptr::with_exposed_provenance_mut(offset(
+                    load64(core::ptr::from_ref(context).cast::<u8>(), 0),
+                ));
                 if state.is_null() {
                     return i64::from(0xf2f3_f4f5_u32.cast_signed()).cast_unsigned();
                 }
@@ -509,13 +726,16 @@ const _: () = {
 
             #[inline(never)]
             fn $test_2(
-                state: *const u8,
-                a1: i32,
-                a2: u16,
-                a3: i8,
-                a4: u64,
+                context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_STRUCT_OPS>,
                 test_2_args: &mut [u64; 5],
             ) -> u64 {
+                let context = core::ptr::from_ref(context).cast::<u8>();
+                let state: *const u8 =
+                    core::ptr::with_exposed_provenance(offset(load64(context, 0)));
+                let a1 = low32(load32(context, 8)).cast_signed();
+                let a2 = low16(load16(context, 16));
+                let a3 = low8(load8(context, 24)).cast_signed();
+                let a4 = load64(context, 32);
                 test_2_args[0] = i64::from(low32(load32(state, 0)).cast_signed()).cast_unsigned();
                 test_2_args[1] = i64::from(a1).cast_unsigned();
                 test_2_args[2] = u64::from(a2);
@@ -525,7 +745,9 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn $test_sleepable(_state: *const u8) -> u64 {
+            fn $test_sleepable(
+                _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
                 0
             }
 
@@ -565,16 +787,20 @@ const _: () = {
 /// "skel_open")` on `test_unpriv_bpf_disabled__open_and_load`, loaded with
 /// the capabilities of the test: the kernel loads both programs.
 const _: () = {
+    static PERFBUF: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 0, 0);
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
     fn sys_nanosleep_enter(
         ctx: *const u8,
-        perfbuf: *const u8,
-        ringbuf: *const u8,
         test_pid: &i32,
         perfbuf_val: &u32,
         ringbuf_val: &u32,
         pid_tgid: u64,
     ) -> u64 {
+        let perfbuf = &raw const PERFBUF;
+        let ringbuf = &raw const RINGBUF;
         let cur_pid = low32(pid_tgid >> 32).cast_signed();
         if cur_pid != *test_pid {
             return 0;
@@ -596,7 +822,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn handle_perf_event(_ctx: *const u8) -> u64 {
+    fn handle_perf_event(
+        _ctx: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+    ) -> u64 {
         0
     }
 
@@ -610,9 +838,12 @@ const _: () = {
 /// "test_libbpf_get_fd_by_id_opts__open_and_load")`: the kernel loads the
 /// program, each exit inside `[-4095, 0]`.
 const _: () = {
+    static DATA_INPUT: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
-    fn check_access(map: *const u8, fmode: u32, data_input: *const u8) -> u64 {
-        if !core::ptr::eq(map, data_input) {
+    fn check_access(map: *const u8, fmode: u32) -> u64 {
+        let data_input = &raw const DATA_INPUT;
+        if !core::ptr::eq(map, data_input.cast()) {
             return bounded(0, -4095, 0);
         }
         if fmode & 0x2 != 0 {
@@ -634,7 +865,7 @@ const _: () = {
 /// kernel loads loads the program.
 const _: () = {
     #[inline(never)]
-    fn probe(_ctx: *const u8) -> u64 {
+    fn probe(_ctx: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         0
     }
 
@@ -649,7 +880,7 @@ const _: () = {
 /// the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn probe(_ctx: *const u8, magic: &u64) -> u64 {
+    fn probe(_ctx: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>, magic: &u64) -> u64 {
         i64::from(low32(*magic).cast_signed()).cast_unsigned()
     }
 
@@ -664,7 +895,10 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn probe(_ctx: *const u8, val: Option<&[u8; 8]>) -> u64 {
+    fn probe(
+        _ctx: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        val: Option<&[u8; 8]>,
+    ) -> u64 {
         match val {
             Some(val) => {
                 i64::from(low32(load64(val.as_ptr(), 0)).cast_signed())
@@ -683,9 +917,11 @@ const _: () = {
 /// and otherwise adds 1 to `seen` and stores `prog->aux->sig.keyring_serial`,
 /// `keyring_type` and `verdict` into globals, the probe loads of `aux` (80
 /// of `struct bpf_prog`) and of the three `int` fields of `sig` in `struct
-/// bpf_prog_aux` at the offsets the loader relocates them to.
-/// `lsm_signature_verdict` of `prog_tests/signed_loader.c` states
-/// `ASSERT_OK_PTR(lsm, "lsm_skel_load")` on
+/// bpf_prog_aux` at the offsets the loader relocates them to. Its context
+/// holds the 4 arguments of `bpf_prog_load(struct bpf_prog *prog, union
+/// bpf_attr *attr, struct bpf_token *token, bool kernel)` and the return
+/// slot, `prog` at 0. `lsm_signature_verdict` of `prog_tests/signed_loader.c`
+/// states `ASSERT_OK_PTR(lsm, "lsm_skel_load")` on
 /// `test_signed_loader_lsm__open_and_load()`: the kernel loads the program.
 const _: () = {
     #[repr(C)]
@@ -710,14 +946,14 @@ const _: () = {
 
     #[inline(never)]
     fn inspect_prog_load(
-        prog: *const u8,
-        _attr: *const u8,
-        _token: *const u8,
-        _kernel: bool,
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         pid_tgid: u64,
         sig_keyring_serial_off: isize,
         bss: &mut Bss,
     ) -> u64 {
+        let prog: *const u8 = core::ptr::with_exposed_provenance(offset(
+            load64(core::ptr::from_ref(context).cast::<u8>(), 0),
+        ));
         let tid = low32(pid_tgid & 0xffffffff);
         if bss.monitored_tid == 0 || tid != bss.monitored_tid {
             return 0;
@@ -781,7 +1017,7 @@ const _: () = {
             address(raw_btf.as_ptr()),
         );
         store32(btf_load_attr.as_mut_ptr().cast(), 16, 60);
-        bpf_sys_bpf(18, btf_load_attr.as_mut_ptr().cast(), 144)
+        bpf_sys_bpf(18, btf_load_attr.as_mut_ptr().cast(), 144).cast_signed()
     }
 
     #[inline(never)]
@@ -814,7 +1050,7 @@ const _: () = {
         store64(load, 32, load64(ctx, 0));
         store32(load, 28, load32(ctx, 8));
         store32(load, 24, 1);
-        let ret = bpf_sys_bpf(0, create, 144);
+        let ret = bpf_sys_bpf(0, create, 144).cast_signed();
         if ret <= 0 {
             return ret.cast_unsigned();
         }
@@ -824,11 +1060,11 @@ const _: () = {
         store32(update, 0, ret.cast_unsigned());
         store64(update, 8, address(&raw const key));
         store64(update, 16, address(&raw const value));
-        let ret = bpf_sys_bpf(2, update, 144);
+        let ret = bpf_sys_bpf(2, update, 144).cast_signed();
         if ret < 0 {
             return ret.cast_unsigned();
         }
-        let ret = bpf_sys_bpf(5, load, 144);
+        let ret = bpf_sys_bpf(5, load, 144).cast_signed();
         if ret <= 0 {
             return ret.cast_unsigned();
         }
@@ -852,7 +1088,7 @@ const _: () = {
             let a = attr.as_mut_ptr();
             *attr = [0; 144];
             store32(a, 0, u64::from(outer_map_id));
-            outer_fd = bpf_sys_bpf(14, a, 144);
+            outer_fd = bpf_sys_bpf(14, a, 144).cast_signed();
             if outer_fd < 0 {
                 break 'out;
             }
@@ -861,7 +1097,7 @@ const _: () = {
             store32(a, 4, 4);
             store32(a, 8, 4);
             store32(a, 12, 1);
-            inner_fd = bpf_sys_bpf(0, a, 144);
+            inner_fd = bpf_sys_bpf(0, a, 144).cast_signed();
             if inner_fd < 0 {
                 break 'out;
             }
@@ -870,32 +1106,229 @@ const _: () = {
             store32(a, 0, outer_fd.cast_unsigned());
             store64(a, 8, address(&raw const zero));
             store64(a, 16, address(&raw const inner));
-            if bpf_sys_bpf(2, a, 144) != 0 {
+            if bpf_sys_bpf(2, a, 144).cast_signed() != 0 {
                 break 'out;
             }
             *attr = [0; 144];
             store32(a, 0, outer_fd.cast_unsigned());
             store64(a, 8, address(&raw const zero));
-            if bpf_sys_bpf(3, a, 144) != 0 {
+            if bpf_sys_bpf(3, a, 144).cast_signed() != 0 {
                 break 'out;
             }
             ret = 1;
         }
         if inner_fd >= 0 {
-            bpf_sys_close(low32(inner_fd.cast_unsigned()));
+            bpf_sys_close(u64::from(low32(inner_fd.cast_unsigned())));
         }
         if outer_fd >= 0 {
-            bpf_sys_close(low32(outer_fd.cast_unsigned()));
+            bpf_sys_close(u64::from(low32(outer_fd.cast_unsigned())));
         }
         ret
     }
 
     #[inline(never)]
-    fn load_prog_insns(_ctx: *const u8, map: *const u8) -> u64 {
+    fn load_prog_insns(_ctx: *const u8, map: *const BpfMap) -> u64 {
         let slot: u64 = 0;
         bpf_map_lookup_elem(map, (&raw const slot).cast());
         0
     }
 
     holds!(load_prog, update_outer_map, load_prog_insns => [LinuxSafe, XDP]);
+};
+
+/// `tools/testing/selftests/net/sample_ret0.bpf.c:6` to `:10`, `func`: an
+/// `xdp` program that returns 0. `bpf_offload.py` loads it through `ip link
+/// set ... xdp`, `tc filter add ... bpf` and `bpftool prog load`, plain,
+/// offloaded to a `netdevsim` device and bound to it, and states each load as
+/// succeeding where the device file `bpf_bind_verifier_accept` reads 1; "Test
+/// XDP load failure" and "Test TC offloads failure" set it to 0, under which
+/// the offload verifier of `netdevsim` (`nsim_bpf_verify_insn`) ends the walk
+/// at the first instruction, and state `fail(ret == 0, "verifier should fail
+/// on load")` and `fail(ret == 0, "TC filter did not reject with TC offloads
+/// enabled")` with the log line `[netdevsim] Hello from netdevsim!`: the
+/// kernel loads `func` and ends the two loads at the device, which read as
+/// bodies of [`ended`] alone.
+const _: () = {
+    #[inline(never)]
+    fn func() -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn func_xdp_load_failure() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn func_tc_offloads_failure() -> u64 {
+        ended()
+    }
+
+    holds!(func => [LinuxSafe, XDP]);
+    breaks!(
+        func_xdp_load_failure,
+        func_tc_offloads_failure,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `tools/testing/selftests/net/sample_map_ret0.bpf.c:5` to `:34`, `func`:
+/// an `xdp` program that looks the 4-byte key 0 up in the
+/// `BPF_MAP_TYPE_HASH` `htab` and the 8-byte frame key 0 up in the
+/// `BPF_MAP_TYPE_ARRAY` `array` (2 `long` values each, 4-byte keys),
+/// returning 1 at the first null answer and 0 past both. "Test loading
+/// program with maps..." of `bpf_offload.py` loads it offloaded to a
+/// `netdevsim` device and states the load as succeeding: the kernel loads
+/// the program.
+const _: () = {
+    static HTAB: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 2, 0);
+    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0);
+
+    #[inline(never)]
+    fn func() -> u64 {
+        let htab = &raw const HTAB;
+        let array = &raw const ARRAY;
+        let key64: u64 = 0;
+        let key: u32 = 0;
+        let value = bpf_map_lookup_elem(htab, (&raw const key).cast());
+        if value.is_null() {
+            return 1;
+        }
+        let value = bpf_map_lookup_elem(array, (&raw const key64).cast());
+        if value.is_null() {
+            return 1;
+        }
+        0
+    }
+
+    holds!(func => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/unload_reload.data` and `reload.data`: `mov %r0, 0; exit`
+/// loaded, run, unloaded through `ubpf_unload_code` and loaded again (`--
+/// unload`, `-- result 0x0`), and loaded a second time into the machine
+/// that holds it (`-- reload`, `-- error Failed to load code: code has
+/// already been loaded into this VM. Use ubpf_unload_code() if you need to
+/// reuse this VM`). uBPF loads the first and ends the second at the loader,
+/// before `validate`; the kernel loads the program of `unload_reload`.
+const _: () = {
+    #[inline(never)]
+    fn unload_reload() -> u64 {
+        let r0: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
+    fn reload() -> u64 {
+        ended()
+    }
+
+    holds!(unload_reload => [EBPF, LinuxSafe, XDP]);
+    breaks!(reload => [EBPF]);
+};
+
+/// `3rd/ubpf/tests/errors/err-too-many-instructions.data`,
+/// `err_too_many_instructions`: 65536 copies of `0x00000000000001b7` (`mov
+/// %r1, 0`), then `exit` with `r0` unwritten, 65537 instructions. uBPF
+/// `validate` ends the load at its limit of `UBPF_MAX_INSTS` (`-- error
+/// Failed to load code: too many instructions (max 65536)`), and the kernel
+/// ends the same program at its `exit` (`R0 !read_ok`): both checkers end
+/// the load.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro twice($($body:tt)*) {
+        $($body)* $($body)*
+    }
+
+    #[inline(never)]
+    fn err_too_many_instructions() -> u64 {
+        let mut _r1: u64;
+        twice! { twice! { twice! { twice! {
+        twice! { twice! { twice! { twice! {
+        twice! { twice! { twice! { twice! {
+        twice! { twice! { twice! { twice! {
+            _r1 = 0;
+        } } } }
+        } } } }
+        } } } }
+        } } } }
+        ended()
+    }
+
+    breaks!(err_too_many_instructions => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/elf/ok.data` and the 20 other files of `tests/elf`: the
+/// ELF object `template` of `test_framework/test_elf.py` builds (`mov %r1,
+/// 1764; call 0xffffffff; exit`, the call relocated against the symbol
+/// `sqrti`), patched by the `-- pyelf` section of each file. `ok.data` keeps
+/// it and runs to the square root of 1764 (`-- result 0x2a`); the others
+/// patch a field `ubpf_load_elf` ends the load at, before `validate`: `--
+/// error Failed to load code: bad relocation offset`, `bad string table
+/// section index`, `bad symbol index`, `bad symbol name`, `bad symbol table
+/// section index`, `bad relocation type 3`, `bad section header offset or
+/// size` (twice), `bad section offset or size` (twice), `not enough data for
+/// ELF header`, `text section not found`, `function 'qrti' not found`, `too
+/// many sections`, `wrong byte order`, `wrong class`, `wrong machine,
+/// expected none or BPF, got 1`, `wrong OS ABI`, `wrong type, expected
+/// relocatable` and `wrong version`. uBPF loads `ok.data` and ends the 20
+/// loads. Each row names one file.
+const _: () = {
+    #[inline(never)]
+    fn elf_ok() -> u64 {
+        let r1: u64 = 1764;
+        sqrti(r1)
+    }
+
+    holds!(elf_ok => [EBPF]);
+
+    #[rustc_macro_transparency = "semiopaque"]
+    macro elf($($name:ident;)+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+
+            breaks!($name => [EBPF]);
+        )+
+    }
+
+    elf! {
+        elf_bad_rel_offset;
+        elf_bad_rel_strtab_index;
+        elf_bad_rel_symbol_index;
+        elf_bad_rel_symbol_name;
+        elf_bad_rel_symbol_table_section_index;
+        elf_bad_rel_type;
+        elf_bad_section_header_offset;
+        elf_bad_section_header_size;
+        elf_bad_section_offset;
+        elf_bad_section_size;
+        elf_ehdr_short;
+        elf_no_text_section;
+        elf_rel_sym_not_found;
+        elf_too_many_sections;
+        elf_wrong_byte_order;
+        elf_wrong_class;
+        elf_wrong_machine;
+        elf_wrong_osabi;
+        elf_wrong_type;
+        elf_wrong_version;
+    }
+};
+
+/// `ubpf_test_custom_local_function_stack_size_unaligned.cc` of
+/// `3rd/ubpf/custom_tests/srcs`, `custom_local_function_stack_size_unaligned`:
+/// the empty program under a `stack_usage_calculator` that answers 17 bytes,
+/// a size off the 16-byte alignment of a frame. uBPF ends the load (`Failed
+/// to load program: local function (at PC 0) has improperly sized stack use
+/// (17)`, `ubpf_calculate_stack_usage_for_local_func`).
+const _: () = {
+    #[inline(never)]
+    fn custom_local_function_stack_size_unaligned() -> u64 {
+        ended()
+    }
+
+    breaks!(custom_local_function_stack_size_unaligned => [EBPF]);
 };

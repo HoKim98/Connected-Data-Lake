@@ -1,0 +1,17 @@
+[package]
+name = "wasm-direct-service-device-proxy"
+authors = { workspace = true }
+description = "Retained device policies over native proxy socket owners"
+edition = { workspace = true }
+license = { workspace = true }
+version = { workspace = true }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = { workspace = true }
+wasm-direct-service-device-smartssd = { path = "../smartssd", features = ["kernel"] }

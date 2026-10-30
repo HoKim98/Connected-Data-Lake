@@ -838,11 +838,11 @@ const _: () = {
 /// `proc/proc_latches.ys`, its last design `top`: the latch `if (~rn) q <=
 /// 0; else if (g) q <= d` of an `always @*` process under `proc -latches
 /// error`, which ends the design (`logger -expect error "Latch inferred for
-/// signal"`): the design breaks.
+/// signal"`), a failure of the option of the script: the design takes the
+/// verdict of the flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn top(g: bool, rn: bool, d: bool, q: bool) -> bool {
-        ended();
         if !rn {
             false
         } else if g {
@@ -852,7 +852,7 @@ const _: () = {
         }
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `proc/yosys_latch.ys` (`yosys_latch.sv`, YosysHQ/yosys issue 5910),
@@ -2294,20 +2294,16 @@ const _: () = {
 
 /// `various/synth_latch_warning.ys`, the latch `if (en) q = d` of `always @*`
 /// under `synth_ice40` and its default `-latches error`, which ends it
-/// (`Latch inferred for signal`), the latch standing as [`ended`] at its
-/// place: the design breaks.
+/// (`Latch inferred for signal`), a failure of the option of the script:
+/// the design takes the verdict of the flow of the Verilog lane, where it
+/// holds.
 const _: () = {
     #[inline(never)]
     fn top(d: bool, en: bool, q: bool) -> bool {
-        if en {
-            d
-        } else {
-            ended();
-            q
-        }
+        if en { d } else { q }
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/svalways.sh`, its two designs `top` that `proc` reads: `p <= d`

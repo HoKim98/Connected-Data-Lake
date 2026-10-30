@@ -8,7 +8,6 @@ pub(super) const SESSION_REQUESTS: i32 = 64;
 pub(super) const CONTROL_REQUESTS: i32 = 8;
 pub(super) const INPUT_REQUESTS: i32 = 64;
 pub(super) const CLIPBOARD_REQUESTS: i32 = 8;
-pub(super) const VIEWER_TIMEOUT_MS: u64 = 20_000;
 pub(super) const WATCH_TICK_MS: u64 = 100;
 pub(super) const REPLY_MESSAGES: i32 = 1;
 pub(super) const INFO_PATH: &str = "/v1/info";

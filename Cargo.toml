@@ -162,7 +162,6 @@ polyverse-render = { path = "contrib/polyverse-render" }
 polyverse-window = { path = "contrib/polyverse-window" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-console = { path = "crates/wasm-direct-console" }
-wasm-direct-console-relay = { path = "crates/wasm-direct-console-relay" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
 wasm-direct-dylib-polytime = { path = "crates/wasm-direct-dylib-polytime" }
 wasm-direct-fs = { path = "contrib/wasm-direct-fs" }
@@ -171,7 +170,9 @@ wasm-direct-fs-websocket = { path = "crates/wasm-direct-fs-websocket" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
 wasm-direct-http-bindgen = { path = "crates/wasm-direct-http-bindgen" }
+wasm-direct-raft = { path = "crates/wasm-direct-raft", default-features = false }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
+wasm-direct-shard = { path = "crates/wasm-direct-shard", default-features = false }
 wasm-direct-tls = { path = "contrib/wasm-direct-tls" }
 wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
 wasm-direct-vpn = { path = "contrib/wasm-direct-vpn" }

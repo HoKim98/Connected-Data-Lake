@@ -39,6 +39,8 @@ crate::stable_enum! {
         PipeGetPipeSize = 37,
         PipeReadRaw = 38,
         PipeWriteRaw = 39,
+        // 교시: "기존 syscall 및 eDMA 연결에 pipe2 생성 호출을 등록한다."
+        Pipe2Raw = 40,
         SocketRecvRaw = 48,
         SocketSendRaw = 49,
         SocketAcceptMultishotRaw = 50,

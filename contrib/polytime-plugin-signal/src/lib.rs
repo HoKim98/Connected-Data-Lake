@@ -6,7 +6,9 @@
 extern crate alloc;
 extern crate std;
 
+mod consts;
 mod engine;
+mod linux;
 mod memory;
 mod program;
 mod types;

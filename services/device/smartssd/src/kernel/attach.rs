@@ -24,6 +24,7 @@ pub struct Device(File);
 pub struct Image {
     device: Device,
     _link: OwnedFd,
+    program: OwnedFd,
     channel: u32,
     circuit: Vec<u8>,
 }
@@ -33,8 +34,49 @@ impl Image {
         invoke(&self.device, 2, self.channel, arguments)
     }
 
+    /// Execute the retained functions in one kernel entry and expose the new
+    /// result only when every preceding image agrees or the result is HOLD.
+    pub fn invoke_restricted<'a>(&self, previous: impl IntoIterator<Item = &'a Self>, arguments: [u64; 5]) -> io::Result<u64> {
+        let mut request = [0u8; 312];
+        for (value, bytes) in arguments.into_iter().zip(request[..40].chunks_exact_mut(8)) {
+            bytes.copy_from_slice(&value.to_ne_bytes());
+        }
+        let mut count = 0u32;
+        for image in previous {
+            if count == 64 { return Err(io::ErrorKind::InvalidInput.into()); }
+            let offset = 56 + count as usize * 4;
+            request[offset..offset + 4].copy_from_slice(&image.channel.to_ne_bytes());
+            count += 1;
+        }
+        request[48..52].copy_from_slice(&count.to_ne_bytes());
+        request[52..56].copy_from_slice(&self.channel.to_ne_bytes());
+        let command = 0xc0005306u32 | ((56 + count * 4) << 16);
+        // SAFETY: All registration owners remain live during one synchronous
+        // call. The request is initialized and exclusively writable throughout.
+        if unsafe { libc::ioctl(self.device.0.as_raw_fd(),
+            libc::c_ulong::from(command), request.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(u64::from_ne_bytes(request[40..48].try_into().unwrap()))
+    }
+
     pub fn circuit(&self) -> &[u8] {
         &self.circuit
+    }
+
+    /// Compare the two retained loaded images over every input. Status zero
+    /// means this operation adds only full-state HOLD decisions to `previous`.
+    pub fn restricts(&self, previous: &Self) -> io::Result<[u8; 72]> {
+        let mut request = [0u8; 96];
+        request[..4].copy_from_slice(&previous.program.as_raw_fd().to_ne_bytes());
+        request[4..8].copy_from_slice(&self.program.as_raw_fd().to_ne_bytes());
+        // SAFETY: Both immutable program owners and the exclusive request
+        // remain live throughout the synchronous complete-input comparison.
+        if unsafe { libc::ioctl(self.device.0.as_raw_fd(),
+            libc::c_ulong::from(0xc0605305u32), request.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(request[16..88].try_into().unwrap())
     }
 }
 
@@ -90,8 +132,11 @@ pub fn attach_generated(
     declaration_count(declarations)?;
     let device = Device(device.0.try_clone()?);
     let mut circuit = Vec::new();
-    let link = attach_inner(image, 2, channel, declarations, log, None, Some((&device, &mut circuit)))?;
-    Ok(Image { device, _link: link, channel, circuit })
+    let mut program = None;
+    let link = attach_inner(image, 2, channel, declarations, log, None,
+        Some((&device, &mut circuit, &mut program)))?;
+    let program = program.ok_or_else(|| io::Error::from_raw_os_error(libc::EIO))?;
+    Ok(Image { device, _link: link, program, channel, circuit })
 }
 
 fn declaration_count(declarations: &[u8]) -> io::Result<u32> {
@@ -574,7 +619,7 @@ fn attach_inner(
     declarations: &[u8],
     log: &mut [u8],
     circuit: Option<(&Device, &[u8])>,
-    generated: Option<(&Device, &mut Vec<u8>)>,
+    mut generated: Option<(&Device, &mut Vec<u8>, &mut Option<OwnedFd>)>,
 ) -> io::Result<OwnedFd> {
     if image.is_empty()
         || !image.len().is_multiple_of(8)
@@ -638,9 +683,9 @@ fn attach_inner(
         }
         result => result?,
     };
-    let source_id = if let Some((device, circuit)) = generated {
+    let source_id = if let Some((device, circuit, _)) = generated.as_mut() {
         let (bytes, id) = generate_circuit(device, program.as_fd(), declarations)?;
-        *circuit = bytes;
+        **circuit = bytes;
         id
     } else { 0 };
     if let Some((device, circuit)) = circuit {
@@ -775,7 +820,9 @@ fn attach_inner(
     let mut attributes = Attributes([0; 144]);
     attributes.word(0, map.as_raw_fd().to_unsigned());
     attributes.word(8, 44); // BPF_STRUCT_OPS
-    descriptor(attributes.call(28)) // BPF_LINK_CREATE
+    let link = descriptor(attributes.call(28))?; // BPF_LINK_CREATE
+    if let Some((_, _, retained)) = generated { *retained = Some(program); }
+    Ok(link)
 }
 
 /// Loads an ordinary Linux syscall program for the scalar comparison path.

@@ -2,13 +2,13 @@
 
 mod consts;
 
-use alloc::{boxed::Box, collections::BTreeSet};
+use alloc::{boxed::Box, collections::BTreeMap};
 use core::future::pending;
 use wasm_direct_core::{
     builtins,
     fd::{AsRawFd, OwnedFd, RawFd},
-    future::DynFuture,
-    futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
+    future::{DynFuture, LocalJoinHandle, spawn_local},
+    futures::{self, FutureExt},
     pipe::{TypedRx, TypedTx},
     result::Result,
 };
@@ -26,14 +26,16 @@ pub(crate) struct Connections {
 
 enum Command {
     Seal(TypedTx<Result<()>>),
+    Completed(RawFd),
     Close,
 }
 
 enum Event {
     Command(Result<Command>),
     Accepted(Result<Option<OwnedFd>>),
-    Completed(Result<OwnedFd>),
 }
+
+type Worker = LocalJoinHandle<(OwnedFd, Result<()>)>;
 
 impl Connections {
     pub(crate) async fn open(
@@ -47,8 +49,14 @@ impl Connections {
         // wasm-direct-core 의 eDMA 체계를 따르라."
         // Accept submission and stream consumption remain in the same
         // daemon owner task. The command SQ is polled beside its lifetime.
-        let work =
-            Box::pin(run(server, once, commands.rx, ended.tx, finished.tx));
+        let work = Box::pin(run(
+            server,
+            once,
+            commands.tx.detach(),
+            commands.rx,
+            ended.tx,
+            finished.tx,
+        ));
         Ok((
             Self {
                 commands: commands.tx,
@@ -95,14 +103,14 @@ async fn complete(reply: TypedTx<Result<()>>, value: Result<()>) {
 async fn run(
     server: HttpServer<StaticHttpRouter>,
     once: bool,
+    completions: TypedTx<Command, RawFd>,
     commands: TypedRx<Command>,
     ended: TypedTx<Result<()>>,
     finished: TypedTx<Result<()>>,
 ) -> Result<()> {
     let mut server = Some(server);
     let mut ended = Some(ended);
-    let mut active = BTreeSet::new();
-    let mut workers = FuturesUnordered::new();
+    let mut workers = BTreeMap::<RawFd, Worker>::new();
     let mut answer = Ok(());
     {
         let command = commands.next().fuse();
@@ -116,19 +124,10 @@ async fn run(
                     }
                 }
                 .fuse();
-                let completed = async {
-                    if workers.is_empty() {
-                        pending().await
-                    } else {
-                        workers.next().await
-                    }
-                }
-                .fuse();
-                futures::pin_mut!(accepted, completed);
+                futures::pin_mut!(accepted);
                 futures::select! {
                     value = command => Event::Command(value),
                     value = accepted => Event::Accepted(value),
-                    value = completed => Event::Completed(value.unwrap()),
                 }
             };
             match event {
@@ -144,29 +143,36 @@ async fn run(
                     command.set(commands.next().fuse());
                 }
                 Event::Command(Ok(Command::Close)) => break,
+                Event::Command(Ok(Command::Completed(fd))) => {
+                    if let Some(work) = workers.remove(&fd) {
+                        let (socket, completed) = work.await;
+                        answer = answer.and(completed).and(socket.close().await);
+                    }
+                    command.set(commands.next().fuse());
+                }
                 Event::Command(Err(error)) => {
                     answer = Err(error);
                     break;
                 }
                 Event::Accepted(Ok(Some(socket))) => {
                     let server = server.as_ref().unwrap();
-                    active.insert(socket.as_raw_fd());
-                    let work: DynFuture<'static, Result<OwnedFd>> = if once {
-                        let response =
-                            server.handle_raw_once(socket.as_raw_fd());
-                        Box::pin(crate::task::run(async move {
-                            response.await;
-                            Ok(socket)
-                        }))
+                    let fd = socket.as_raw_fd();
+                    let response: DynFuture<'static, ()> = if once {
+                        Box::pin(server.handle_raw_once(fd))
                     } else {
-                        let response =
-                            server.handle_raw_many(socket.as_raw_fd());
-                        Box::pin(crate::task::run(async move {
-                            response.await;
-                            Ok(socket)
-                        }))
+                        Box::pin(server.handle_raw_many(fd))
                     };
-                    workers.push(work);
+                    // 교시: "wasm-direct-core task spawn + pipe2 로"
+                    // The core task owns every submitted request operation.
+                    // Completion enters this owner's SQ without a separate
+                    // future collection between eDMA and the task scheduler.
+                    let work = spawn_local(async move {
+                        response.await;
+                        let completed =
+                            completions.send(Command::Completed(fd)).await;
+                        (socket, completed)
+                    });
+                    workers.insert(fd, work);
                 }
                 Event::Accepted(result) => {
                     if let Some(server) = server.take() {
@@ -176,14 +182,6 @@ async fn run(
                                 .await;
                         }
                     }
-                }
-                Event::Completed(Ok(socket)) => {
-                    active.remove(&socket.as_raw_fd());
-                    answer = answer.and(socket.close().await);
-                }
-                Event::Completed(Err(error)) => {
-                    answer = Err(error);
-                    break;
                 }
             }
         }
@@ -196,14 +194,28 @@ async fn run(
     }
     // The worker retains the descriptor until the owner receives its join.
     // A completed handler therefore cannot leave a reused raw descriptor here.
-    for fd in active {
-        shutdown(fd);
+    for fd in workers.keys() {
+        shutdown(*fd);
     }
-    while let Some(socket) = workers.next().await {
-        match socket {
-            Ok(socket) => answer = answer.and(socket.close().await),
-            Err(error) => answer = answer.and(Err(error)),
+    while !workers.is_empty() {
+        match commands.next().await {
+            Ok(Command::Completed(fd)) => {
+                if let Some(work) = workers.remove(&fd) {
+                    let (socket, completed) = work.await;
+                    answer = answer.and(completed).and(socket.close().await);
+                }
+            }
+            Ok(Command::Seal(reply)) => complete(reply, Ok(())).await,
+            Ok(Command::Close) => (),
+            Err(error) => {
+                answer = answer.and(Err(error));
+                break;
+            }
         }
+    }
+    for work in workers.into_values() {
+        let (socket, completed) = work.await;
+        answer = answer.and(completed).and(socket.close().await);
     }
     let answer = answer.and(commands.close().await);
     complete(finished, answer).await;

@@ -235,7 +235,7 @@ use super::*;
 #[inline(always)]
 fn task_kfunc_load_test() {
     let current = bpf_get_current_task_btf();
-    let ref_1 = bpf_task_from_pid(current.pid);
+    let ref_1 = bpf_task_from_pid(i64::from(current.pid).cast_unsigned());
     if ref_1.is_null() {
         return;
     }
@@ -326,16 +326,37 @@ const _: () = {
 /// `__msg_unpriv("bpf_rdonly_cast is allowed only to CAP_PERFMON and
 /// CAP_SYS_ADMIN")` and the matching messages of
 /// `bpf_probe_read_kernel_dynptr`, `bpf_stream_vprintk`,
-/// `bpf_get_kmem_cache` and `rdonly_untrusted_mem access`: the loader
-/// holding `CAP_BPF` alone ends each call.
+/// `bpf_get_kmem_cache` and `rdonly_untrusted_mem access`: the kernel loads
+/// the five programs and ends each call for the loader holding `CAP_BPF`
+/// alone.
+///
+/// The unprivileged loader with `CAP_BPF` reads as
+/// `rdonly_cast_noperfmon_unprivileged`,
+/// `probe_read_kernel_dynptr_noperfmon_unprivileged`,
+/// `stream_vprintk_noperfmon_unprivileged`,
+/// `get_kmem_cache_noperfmon_unprivileged` and
+/// `arg_untrusted_read_noperfmon_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn rdonly_cast_noperfmon() -> u64 {
-        ended()
+        let p = bpf_rdonly_cast(ptr::null(), 0);
+        i64::from(low8(probe8(p, 0x7fff)).cast_signed()).cast_unsigned()
     }
 
     #[inline(never)]
-    fn probe_read_kernel_dynptr_noperfmon(dynptr_buf: &mut [u8; 8]) -> u64 {
+    fn rdonly_cast_noperfmon_unprivileged() -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
+        let p = bpf_rdonly_cast(ptr::null(), 0);
+        i64::from(low8(probe8(p, 0x7fff)).cast_signed()).cast_unsigned()
+    }
+
+    #[inline(never)]
+    fn probe_read_kernel_dynptr_noperfmon(
+        dynptr_buf: &mut [u8; 8],
+        user_ptr: &*const u8,
+    ) -> u64 {
         let mut dptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_mem(
             dynptr_buf.as_mut_ptr(),
@@ -343,27 +364,62 @@ const _: () = {
             0,
             dptr.as_mut_ptr().cast(),
         );
-        ended();
+        bpf_probe_read_kernel_dynptr(dptr.as_ptr().cast(), 0, 8, *user_ptr);
+        0
+    }
+
+    #[inline(never)]
+    fn probe_read_kernel_dynptr_noperfmon_unprivileged(
+        dynptr_buf: &mut [u8; 8],
+        user_ptr: &*const u8,
+    ) -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
+        let mut dptr = MaybeUninit::<[u8; 16]>::uninit();
+        bpf_dynptr_from_mem(
+            dynptr_buf.as_mut_ptr(),
+            8,
+            0,
+            dptr.as_mut_ptr().cast(),
+        );
+        bpf_probe_read_kernel_dynptr(dptr.as_ptr().cast(), 0, 8, *user_ptr);
         0
     }
 
     #[inline(never)]
     fn stream_vprintk_noperfmon(kaddr: &u64) -> u64 {
-        let _kaddr = *kaddr;
-        ended();
+        static FMT: [u8; 4] = *b"%pB\0";
+        let param: [u64; 1] = [*kaddr];
+        bpf_stream_vprintk(1, FMT.as_ptr(), param.as_ptr().cast(), 8);
+        0
+    }
+
+    #[inline(never)]
+    fn stream_vprintk_noperfmon_unprivileged(kaddr: &u64) -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
+        static FMT: [u8; 4] = *b"%pB\0";
+        let param: [u64; 1] = [*kaddr];
+        bpf_stream_vprintk(1, FMT.as_ptr(), param.as_ptr().cast(), 8);
         0
     }
 
     #[inline(never)]
     fn get_kmem_cache_noperfmon(kaddr: &u64) -> u64 {
-        let _kaddr = *kaddr;
-        ended()
+        u64::from(!bpf_get_kmem_cache(*kaddr).is_null())
     }
 
     #[inline(never)]
-    fn subprog_untrusted_read(_p: *const u8) -> i32 {
-        ended();
-        0
+    fn get_kmem_cache_noperfmon_unprivileged(kaddr: &u64) -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
+        u64::from(!bpf_get_kmem_cache(*kaddr).is_null())
+    }
+
+    #[inline(never)]
+    fn subprog_untrusted_read(p: *const u8) -> i32 {
+        global();
+        i32::from(low8(probe8(p, 0)).cast_signed())
     }
 
     #[inline(never)]
@@ -371,12 +427,27 @@ const _: () = {
         i64::from(subprog_untrusted_read(ptr::null())).cast_unsigned()
     }
 
-    breaks!(
+    #[inline(never)]
+    fn arg_untrusted_read_noperfmon_unprivileged() -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
+        i64::from(subprog_untrusted_read(ptr::null())).cast_unsigned()
+    }
+
+    holds!(
         rdonly_cast_noperfmon,
         probe_read_kernel_dynptr_noperfmon,
         stream_vprintk_noperfmon,
         get_kmem_cache_noperfmon,
         arg_untrusted_read_noperfmon,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        rdonly_cast_noperfmon_unprivileged,
+        probe_read_kernel_dynptr_noperfmon_unprivileged,
+        stream_vprintk_noperfmon_unprivileged,
+        get_kmem_cache_noperfmon_unprivileged,
+        arg_untrusted_read_noperfmon_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -457,7 +528,8 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test_kfunc_implicit_arg() -> u64 {
-        i64::from(bpf_kfunc_implicit_arg(5)).cast_unsigned()
+        i64::from(low32(bpf_kfunc_implicit_arg(5)).cast_signed())
+            .cast_unsigned()
     }
 
     #[inline(never)]
@@ -467,13 +539,17 @@ const _: () = {
 
     #[inline(never)]
     fn test_kfunc_implicit_arg_legacy() -> u64 {
-        i64::from(bpf_kfunc_implicit_arg_legacy(3, 4)).cast_unsigned()
+        i64::from(low32(bpf_kfunc_implicit_arg_legacy(3, 4)).cast_signed())
+            .cast_unsigned()
     }
 
     #[inline(never)]
     fn test_kfunc_implicit_arg_legacy_impl() -> u64 {
-        i64::from(bpf_kfunc_implicit_arg_legacy_impl(5, 6, ptr::null_mut()))
-            .cast_unsigned()
+        i64::from(
+            low32(bpf_kfunc_implicit_arg_legacy_impl(5, 6, ptr::null_mut()))
+                .cast_signed(),
+        )
+        .cast_unsigned()
     }
 
     holds!(
@@ -513,9 +589,13 @@ const _: () = {
 /// `BPF_MAP_TYPE_HASH` map `__cgrps_kfunc_map`, whose 8-byte value holds the
 /// `struct cgroup __kptr *cgrp` at 0.
 #[inline(always)]
-fn cgrps_kfunc_map_value_lookup(map: *const u8, self_id: *const u8) -> *mut u8 {
+fn cgrps_kfunc_map_value_lookup(
+    map: *const BpfMap,
+    self_id: *const u8,
+) -> *mut u8 {
     let mut id: i32 = 0;
-    let status = bpf_probe_read_kernel((&raw mut id).cast(), 4, self_id);
+    let status =
+        bpf_probe_read_kernel((&raw mut id).cast(), 4, self_id).cast_signed();
     if status != 0 {
         return ptr::null_mut();
     }
@@ -529,18 +609,20 @@ fn cgrps_kfunc_map_value_lookup(map: *const u8, self_id: *const u8) -> *mut u8 {
 /// where it stands nonnull.
 #[inline(always)]
 fn cgrps_kfunc_map_insert(
-    map: *const u8,
+    map: *const BpfMap,
     cgrp: *mut u8,
     self_id: *const u8,
 ) -> i64 {
     let mut id: i32 = 0;
-    let mut status = bpf_probe_read_kernel((&raw mut id).cast(), 4, self_id);
+    let mut status =
+        bpf_probe_read_kernel((&raw mut id).cast(), 4, self_id).cast_signed();
     if status != 0 {
         return status;
     }
     let local = [0_u8; 8];
     status =
-        bpf_map_update_elem(map, (&raw const id).cast(), local.as_ptr(), 1);
+        bpf_map_update_elem(map, (&raw const id).cast(), local.as_ptr(), 1)
+            .cast_signed();
     if status != 0 {
         return status;
     }
@@ -566,7 +648,7 @@ fn cgrps_kfunc_map_insert(
 /// `cgrp` inserted and looked up, null where the insert answers an error.
 #[inline(always)]
 fn insert_lookup_cgrp(
-    map: *const u8,
+    map: *const BpfMap,
     cgrp: *mut u8,
     self_id: *const u8,
 ) -> *mut u8 {
@@ -595,14 +677,28 @@ fn insert_lookup_cgrp(
 /// `__msg("cgrp_kfunc_acquire_trusted_walked")`, `__msg("Unreleased
 /// reference")` and `__msg("release kfunc bpf_cgroup_release expects
 /// referenced PTR_TO_BTF_ID passed to R1")`: the kernel ends the thirteen
-/// programs.
+/// programs. Each `tp_btf/cgroup_mkdir` program takes the 2 arguments of the
+/// tracepoint (`cgrp` at 0, `path` at 8) as its context; `self_id` stands 72
+/// bytes past `cgrp`, and `__cgrps_kfunc_map` reads as the static of the
+/// block.
 const _: () = {
+    static __CGRPS_KFUNC_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1, 0);
+
     #[inline(never)]
     fn cgrp_kfunc_acquire_untrusted(
-        map: *const u8,
-        cgrp: *mut u8,
-        self_id: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
     ) -> u64 {
+        let map = &raw const __CGRPS_KFUNC_MAP;
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
+        let self_id = cgrp.wrapping_add(72).cast_const();
         let v = insert_lookup_cgrp(map, cgrp, self_id);
         if v.is_null() {
             return 0;
@@ -615,14 +711,34 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgrp_kfunc_acquire_no_null_check(cgrp: *mut u8) -> u64 {
+    fn cgrp_kfunc_acquire_no_null_check(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let acquired = bpf_cgroup_acquire(cgrp);
         bpf_cgroup_release(acquired);
         0
     }
 
     #[inline(never)]
-    fn cgrp_kfunc_acquire_fp(path: *const u8) -> u64 {
+    fn cgrp_kfunc_acquire_fp(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let path: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            8,
+        )));
         let _stack_cgrp = ptr::from_ref(&path);
         ended();
         0
@@ -635,7 +751,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgrp_kfunc_acquire_trusted_walked(_cgrp: *mut u8) -> u64 {
+    fn cgrp_kfunc_acquire_trusted_walked(
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>,
+    ) -> u64 {
         ended();
         0
     }
@@ -650,17 +768,35 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgrp_kfunc_acquire_unreleased(cgrp: *mut u8) -> u64 {
+    fn cgrp_kfunc_acquire_unreleased(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let _acquired = bpf_cgroup_acquire(cgrp);
         0
     }
 
     #[inline(never)]
     fn cgrp_kfunc_xchg_unreleased(
-        map: *const u8,
-        cgrp: *mut u8,
-        self_id: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
     ) -> u64 {
+        let map = &raw const __CGRPS_KFUNC_MAP;
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
+        let self_id = cgrp.wrapping_add(72).cast_const();
         let v = insert_lookup_cgrp(map, cgrp, self_id);
         if v.is_null() {
             return 0;
@@ -674,10 +810,18 @@ const _: () = {
 
     #[inline(never)]
     fn cgrp_kfunc_rcu_get_release(
-        map: *const u8,
-        cgrp: *mut u8,
-        self_id: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
     ) -> u64 {
+        let map = &raw const __CGRPS_KFUNC_MAP;
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
+        let self_id = cgrp.wrapping_add(72).cast_const();
         let v = insert_lookup_cgrp(map, cgrp, self_id);
         if v.is_null() {
             return 0;
@@ -693,10 +837,18 @@ const _: () = {
 
     #[inline(never)]
     fn cgrp_kfunc_release_untrusted(
-        map: *const u8,
-        cgrp: *mut u8,
-        self_id: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
     ) -> u64 {
+        let map = &raw const __CGRPS_KFUNC_MAP;
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
+        let self_id = cgrp.wrapping_add(72).cast_const();
         let v = insert_lookup_cgrp(map, cgrp, self_id);
         if v.is_null() {
             return 0;
@@ -706,7 +858,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgrp_kfunc_release_fp(path: *const u8) -> u64 {
+    fn cgrp_kfunc_release_fp(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let path: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            8,
+        )));
         let _acquired = ptr::from_ref(&path);
         ended();
         0
@@ -714,19 +876,29 @@ const _: () = {
 
     #[inline(never)]
     fn cgrp_kfunc_release_null(
-        map: *const u8,
-        cgrp: *mut u8,
-        self_id: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
     ) -> u64 {
+        let map = &raw const __CGRPS_KFUNC_MAP;
+        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
+        let self_id = cgrp.wrapping_add(72).cast_const();
         let mut id: i32 = 0;
         let mut status =
-            bpf_probe_read_kernel((&raw mut id).cast(), 4, self_id);
+            bpf_probe_read_kernel((&raw mut id).cast(), 4, self_id)
+                .cast_signed();
         if status != 0 {
             return 0;
         }
         let local = [0_u8; 8];
         status =
-            bpf_map_update_elem(map, (&raw const id).cast(), local.as_ptr(), 1);
+            bpf_map_update_elem(map, (&raw const id).cast(), local.as_ptr(), 1)
+                .cast_signed();
         if status != 0 {
             return status.cast_unsigned();
         }
@@ -744,7 +916,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgrp_kfunc_release_unacquired(_cgrp: *mut u8) -> u64 {
+    fn cgrp_kfunc_release_unacquired(
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>,
+    ) -> u64 {
         ended();
         0
     }
@@ -772,13 +946,14 @@ const _: () = {
 /// `BPF_MAP_TYPE_HASH` map `__tasks_kfunc_map`, whose 8-byte value holds the
 /// `struct task_struct __kptr *task` at 0.
 #[inline(always)]
-fn tasks_kfunc_map_value_lookup(map: *const u8, p: &TaskStruct) -> *mut u8 {
+fn tasks_kfunc_map_value_lookup(map: *const BpfMap, p: &TaskStruct) -> *mut u8 {
     let mut pid: i32 = 0;
     let status = bpf_probe_read_kernel(
         (&raw mut pid).cast(),
         4,
         ptr::from_ref(&p.pid).cast(),
-    );
+    )
+    .cast_signed();
     if status != 0 {
         return ptr::null_mut();
     }
@@ -790,19 +965,21 @@ fn tasks_kfunc_map_value_lookup(map: *const u8, p: &TaskStruct) -> *mut u8 {
 /// a new reference to `p` swapped into it, the entry deleted where the
 /// lookup answers null and the old kptr released where it stands nonnull.
 #[inline(always)]
-fn tasks_kfunc_map_insert(map: *const u8, p: &TaskStruct) -> i64 {
+fn tasks_kfunc_map_insert(map: *const BpfMap, p: &TaskStruct) -> i64 {
     let mut pid: i32 = 0;
     let mut status = bpf_probe_read_kernel(
         (&raw mut pid).cast(),
         4,
         ptr::from_ref(&p.pid).cast(),
-    );
+    )
+    .cast_signed();
     if status != 0 {
         return status;
     }
     let local = [0_u8; 8];
     status =
-        bpf_map_update_elem(map, (&raw const pid).cast(), local.as_ptr(), 1);
+        bpf_map_update_elem(map, (&raw const pid).cast(), local.as_ptr(), 1)
+            .cast_signed();
     if status != 0 {
         return status;
     }
@@ -826,7 +1003,7 @@ fn tasks_kfunc_map_insert(map: *const u8, p: &TaskStruct) -> i64 {
 /// `insert_lookup_task(task)` of `progs/task_kfunc_failure.c`: the entry of
 /// `task` inserted and looked up, null where the insert answers an error.
 #[inline(always)]
-fn insert_lookup_task(map: *const u8, task: &TaskStruct) -> *mut u8 {
+fn insert_lookup_task(map: *const BpfMap, task: &TaskStruct) -> *mut u8 {
     let status = low32(tasks_kfunc_map_insert(map, task).cast_unsigned());
     if status != 0 {
         return ptr::null_mut();
@@ -848,10 +1025,31 @@ fn insert_lookup_task(map: *const u8, task: &TaskStruct) -> *mut u8 {
 /// `__msg("calling kernel function bpf_task_acquire is not allowed")`,
 /// `__msg("Unreleased reference")` and `__msg("release kfunc
 /// bpf_task_release expects referenced PTR_TO_BTF_ID passed to R1")`: the
-/// kernel ends the twelve programs.
+/// kernel ends the twelve programs. Each `tp_btf/task_newtask` program takes
+/// the 2 arguments of the tracepoint (`struct task_struct *task` at 0, `u64
+/// clone_flags` at 8) as its context, and `__tasks_kfunc_map` reads as the
+/// static of the block.
 const _: () = {
+    static __TASKS_KFUNC_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn task_kfunc_acquire_untrusted(map: *const u8, task: &TaskStruct) -> u64 {
+    fn task_kfunc_acquire_untrusted(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let map = &raw const __TASKS_KFUNC_MAP;
+        // SAFETY: the 8 bytes at 0 of the context hold the trusted task the
+        // tracepoint passes.
+        let task: &TaskStruct = unsafe {
+            &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+                ptr::from_ref(context).cast::<u8>(),
+                0,
+            )))
+        };
         let v = insert_lookup_task(map, task);
         if v.is_null() {
             return 0;
@@ -862,7 +1060,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_kfunc_acquire_fp(clone_flags: u64) -> u64 {
+    fn task_kfunc_acquire_fp(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let clone_flags = load64(ptr::from_ref(context).cast::<u8>(), 8);
         let _stack_task = ptr::from_ref(&clone_flags);
         ended();
         0
@@ -892,13 +1097,42 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_kfunc_acquire_unreleased(task: &TaskStruct) -> u64 {
+    fn task_kfunc_acquire_unreleased(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        // SAFETY: the 8 bytes at 0 of the context hold the trusted task the
+        // tracepoint passes.
+        let task: &TaskStruct = unsafe {
+            &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+                ptr::from_ref(context).cast::<u8>(),
+                0,
+            )))
+        };
         let _acquired = bpf_task_acquire(task);
         0
     }
 
     #[inline(never)]
-    fn task_kfunc_xchg_unreleased(map: *const u8, task: &TaskStruct) -> u64 {
+    fn task_kfunc_xchg_unreleased(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let map = &raw const __TASKS_KFUNC_MAP;
+        // SAFETY: the 8 bytes at 0 of the context hold the trusted task the
+        // tracepoint passes.
+        let task: &TaskStruct = unsafe {
+            &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+                ptr::from_ref(context).cast::<u8>(),
+                0,
+            )))
+        };
         let v = insert_lookup_task(map, task);
         if v.is_null() {
             return 0;
@@ -911,14 +1145,43 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_kfunc_acquire_release_no_null_check(task: &TaskStruct) -> u64 {
+    fn task_kfunc_acquire_release_no_null_check(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        // SAFETY: the 8 bytes at 0 of the context hold the trusted task the
+        // tracepoint passes.
+        let task: &TaskStruct = unsafe {
+            &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+                ptr::from_ref(context).cast::<u8>(),
+                0,
+            )))
+        };
         let acquired = bpf_task_acquire(task);
         bpf_task_release(acquired);
         0
     }
 
     #[inline(never)]
-    fn task_kfunc_release_untrusted(map: *const u8, task: &TaskStruct) -> u64 {
+    fn task_kfunc_release_untrusted(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let map = &raw const __TASKS_KFUNC_MAP;
+        // SAFETY: the 8 bytes at 0 of the context hold the trusted task the
+        // tracepoint passes.
+        let task: &TaskStruct = unsafe {
+            &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+                ptr::from_ref(context).cast::<u8>(),
+                0,
+            )))
+        };
         let v = insert_lookup_task(map, task);
         if v.is_null() {
             return 0;
@@ -928,20 +1191,43 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_kfunc_release_fp(clone_flags: u64) -> u64 {
+    fn task_kfunc_release_fp(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let clone_flags = load64(ptr::from_ref(context).cast::<u8>(), 8);
         let _acquired = ptr::from_ref(&clone_flags);
         ended();
         0
     }
 
     #[inline(never)]
-    fn task_kfunc_release_null(map: *const u8, task: &TaskStruct) -> u64 {
+    fn task_kfunc_release_null(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let map = &raw const __TASKS_KFUNC_MAP;
+        // SAFETY: the 8 bytes at 0 of the context hold the trusted task the
+        // tracepoint passes.
+        let task: &TaskStruct = unsafe {
+            &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+                ptr::from_ref(context).cast::<u8>(),
+                0,
+            )))
+        };
         let mut pid: i32 = 0;
         let mut status = bpf_probe_read_kernel(
             (&raw mut pid).cast(),
             4,
             ptr::from_ref(&task.pid).cast(),
-        );
+        )
+        .cast_signed();
         if status != 0 {
             return 0;
         }
@@ -951,7 +1237,8 @@ const _: () = {
             (&raw const pid).cast(),
             local.as_ptr(),
             1,
-        );
+        )
+        .cast_signed();
         if status != 0 {
             return status.cast_unsigned();
         }
@@ -969,7 +1256,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_kfunc_release_unacquired(_task: &TaskStruct) -> u64 {
+    fn task_kfunc_release_unacquired(
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>,
+    ) -> u64 {
         ended();
         0
     }
@@ -1034,14 +1323,14 @@ const _: () = {
 
     #[inline(never)]
     fn task_kfunc_from_pid_no_null_check(task: &TaskStruct) -> u64 {
-        let acquired = bpf_task_from_pid(task.pid);
+        let acquired = bpf_task_from_pid(i64::from(task.pid).cast_unsigned());
         bpf_task_release(acquired);
         0
     }
 
     #[inline(never)]
     fn task_kfunc_from_vpid_no_null_check(task: &TaskStruct) -> u64 {
-        let acquired = bpf_task_from_vpid(task.pid);
+        let acquired = bpf_task_from_vpid(i64::from(task.pid).cast_unsigned());
         bpf_task_release(acquired);
         0
     }
@@ -1104,10 +1393,10 @@ const _: () = {
 
     #[inline(never)]
     fn task_kfunc_release_in_map(map: *const u8, task: &TaskStruct) -> u64 {
-        if tasks_kfunc_map_insert(map, task) != 0 {
+        if tasks_kfunc_map_insert(map.cast(), task) != 0 {
             return 0;
         }
-        let v = tasks_kfunc_map_value_lookup(map, task);
+        let v = tasks_kfunc_map_value_lookup(map.cast(), task);
         if v.is_null() {
             return 0;
         }
@@ -1198,7 +1487,7 @@ fn create_cpumask(err: &mut i32) -> *mut u8 {
         *err = 1;
         return ptr::null_mut();
     }
-    if !bpf_cpumask_empty(cpumask) {
+    if !(bpf_cpumask_empty(cpumask) != 0) {
         *err = 2;
         bpf_cpumask_release(cpumask);
         return ptr::null_mut();
@@ -1212,11 +1501,12 @@ fn create_cpumask(err: &mut i32) -> *mut u8 {
 /// `mask` swapped into it, `mask` released where the update or the lookup
 /// fails and the old kptr released where it stands nonnull.
 #[inline(always)]
-fn cpumask_map_insert(map: *const u8, mask: *mut u8) -> i64 {
+fn cpumask_map_insert(map: *const BpfMap, mask: *mut u8) -> i64 {
     let local = [0_u8; 8];
     let key: u32 = 0;
     let status =
-        bpf_map_update_elem(map, (&raw const key).cast(), local.as_ptr(), 0);
+        bpf_map_update_elem(map, (&raw const key).cast(), local.as_ptr(), 0)
+            .cast_signed();
     if status != 0 {
         bpf_cpumask_release(mask);
         return status;
@@ -1287,7 +1577,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_insert_remove_no_release(map: *const u8, err: &mut i32) -> u64 {
+    fn test_insert_remove_no_release(map: *const BpfMap, err: &mut i32) -> u64 {
         let cpumask = create_cpumask(err);
         if cpumask.is_null() {
             return 0;
@@ -1453,7 +1743,8 @@ const _: () = {
 /// to trusted R4")` (twice each): the kernel ends the twelve programs.
 const _: () = {
     #[inline(never)]
-    fn alloc_release(context: *const u8) -> u64 {
+    fn alloc_release(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let ct = bpf_skb_ct_alloc(
@@ -1471,7 +1762,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn insert_insert(context: *const u8) -> u64 {
+    fn insert_insert(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let mut ct = bpf_skb_ct_alloc(
@@ -1493,7 +1785,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lookup_insert(context: *const u8) -> u64 {
+    fn lookup_insert(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let ct = bpf_skb_ct_lookup(
@@ -1511,7 +1804,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn write_not_allowlisted_field(context: *const u8) -> u64 {
+    fn write_not_allowlisted_field(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let ct = bpf_skb_ct_lookup(
@@ -1529,7 +1825,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn set_timeout_after_insert(context: *const u8) -> u64 {
+    fn set_timeout_after_insert(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let mut ct = bpf_skb_ct_alloc(
@@ -1551,7 +1850,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn set_status_after_insert(context: *const u8) -> u64 {
+    fn set_status_after_insert(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let mut ct = bpf_skb_ct_alloc(
@@ -1573,7 +1875,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn change_timeout_after_alloc(context: *const u8) -> u64 {
+    fn change_timeout_after_alloc(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let ct = bpf_skb_ct_alloc(
@@ -1591,7 +1896,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn change_status_after_alloc(context: *const u8) -> u64 {
+    fn change_status_after_alloc(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let mut tup = [0_u8; 36];
         let ct = bpf_skb_ct_alloc(
@@ -1609,7 +1917,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lookup_null_bpf_tuple(context: *const u8) -> u64 {
+    fn lookup_null_bpf_tuple(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let ct = bpf_skb_ct_lookup(
             context,
@@ -1625,7 +1934,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lookup_null_bpf_opts(context: *const u8) -> u64 {
+    fn lookup_null_bpf_opts(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut tup = [0_u8; 36];
         let ct = bpf_skb_ct_lookup(
             context,
@@ -1641,7 +1951,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_lookup_null_bpf_tuple(context: *const u8) -> u64 {
+    fn xdp_lookup_null_bpf_tuple(
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 12];
         let ct = bpf_xdp_ct_lookup(
             context,
@@ -1657,7 +1970,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_lookup_null_bpf_opts(context: *const u8) -> u64 {
+    fn xdp_lookup_null_bpf_opts(
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut tup = [0_u8; 36];
         let ct = bpf_xdp_ct_lookup(
             context,
@@ -1905,11 +2221,12 @@ const _: () = {
             0,
             value_ptr.as_mut_ptr().cast(),
         );
-        *read_ret = bpf_sock_read_xattr(
+        *read_ret = low32(bpf_sock_read_xattr(
             sock,
             b"user.bpf_test\0".as_ptr(),
             value_ptr.as_mut_ptr().cast(),
-        );
+        ))
+        .cast_signed();
         0
     }
 
@@ -1945,55 +2262,55 @@ const _: () = {
     }
 
     strings!(
-        test_strcmp_eq(s) bpf_strcmp(s.as_ptr(), b"hello world\0".as_ptr());
-        test_strcmp_neq(s) bpf_strcmp(s.as_ptr(), b"hello\0".as_ptr());
-        test_strcasecmp_eq1(s) bpf_strcasecmp(s.as_ptr(), b"hello world\0".as_ptr());
-        test_strcasecmp_eq2(s) bpf_strcasecmp(s.as_ptr(), b"HELLO WORLD\0".as_ptr());
-        test_strcasecmp_eq3(s) bpf_strcasecmp(s.as_ptr(), b"HELLO world\0".as_ptr());
-        test_strcasecmp_neq1(s) bpf_strcasecmp(s.as_ptr(), b"hello\0".as_ptr());
-        test_strcasecmp_neq2(s) bpf_strcasecmp(s.as_ptr(), b"HELLO\0".as_ptr());
-        test_strncasecmp_eq1(s) bpf_strncasecmp(s.as_ptr(), b"hello world\0".as_ptr(), 11);
-        test_strncasecmp_eq2(s) bpf_strncasecmp(s.as_ptr(), b"HELLO WORLD\0".as_ptr(), 11);
-        test_strncasecmp_eq3(s) bpf_strncasecmp(s.as_ptr(), b"HELLO world\0".as_ptr(), 11);
-        test_strncasecmp_eq4(s) bpf_strncasecmp(s.as_ptr(), b"hello\0".as_ptr(), 5);
-        test_strncasecmp_eq5(s) bpf_strncasecmp(s.as_ptr(), b"hello world!\0".as_ptr(), 11);
-        test_strncasecmp_neq1(s) bpf_strncasecmp(s.as_ptr(), b"hello!\0".as_ptr(), 6);
-        test_strncasecmp_neq2(s) bpf_strncasecmp(s.as_ptr(), b"abc\0".as_ptr(), 3);
-        test_strchr_found(s) bpf_strchr(s.as_ptr(), b'e');
-        test_strchr_null(s) bpf_strchr(s.as_ptr(), b'\0');
-        test_strchr_notfound(s) bpf_strchr(s.as_ptr(), b'x');
-        test_strchrnul_found(s) bpf_strchrnul(s.as_ptr(), b'e');
-        test_strchrnul_notfound(s) bpf_strchrnul(s.as_ptr(), b'x');
-        test_strnchr_found(s) bpf_strnchr(s.as_ptr(), 5, b'e');
-        test_strnchr_null(s) bpf_strnchr(s.as_ptr(), 12, b'\0');
-        test_strnchr_notfound(s) bpf_strnchr(s.as_ptr(), 5, b'w');
-        test_strrchr_found(s) bpf_strrchr(s.as_ptr(), i32::from(b'l'));
-        test_strrchr_null(s) bpf_strrchr(s.as_ptr(), i32::from(b'\0'));
-        test_strrchr_notfound(s) bpf_strrchr(s.as_ptr(), i32::from(b'x'));
-        test_strlen(s) bpf_strlen(s.as_ptr());
-        test_strnlen(s) bpf_strnlen(s.as_ptr(), 12);
-        test_strspn(s) bpf_strspn(s.as_ptr(), b"ehlo\0".as_ptr());
-        test_strcspn(s) bpf_strcspn(s.as_ptr(), b"lo\0".as_ptr());
-        test_strstr_found(s) bpf_strstr(s.as_ptr(), b"world\0".as_ptr());
-        test_strcasestr_found(s) bpf_strcasestr(s.as_ptr(), b"woRLD\0".as_ptr());
-        test_strstr_notfound(s) bpf_strstr(s.as_ptr(), b"hi\0".as_ptr());
-        test_strcasestr_notfound(s) bpf_strcasestr(s.as_ptr(), b"hi\0".as_ptr());
-        test_strstr_empty(s) bpf_strstr(s.as_ptr(), b"\0".as_ptr());
-        test_strcasestr_empty(s) bpf_strcasestr(s.as_ptr(), b"\0".as_ptr());
-        test_strnstr_found1(_s) bpf_strnstr(b"\0".as_ptr(), b"\0".as_ptr(), 0);
-        test_strnstr_found2(s) bpf_strnstr(s.as_ptr(), b"hello\0".as_ptr(), 5);
-        test_strnstr_found3(s) bpf_strnstr(s.as_ptr(), b"hello\0".as_ptr(), 6);
-        test_strnstr_notfound1(s) bpf_strnstr(s.as_ptr(), b"hi\0".as_ptr(), 10);
-        test_strnstr_notfound2(s) bpf_strnstr(s.as_ptr(), b"hello\0".as_ptr(), 4);
-        test_strnstr_notfound3(_s) bpf_strnstr(b"\0".as_ptr(), b"a\0".as_ptr(), 0);
-        test_strnstr_empty(s) bpf_strnstr(s.as_ptr(), b"\0".as_ptr(), 1);
-        test_strncasestr_found1(_s) bpf_strncasestr(b"\0".as_ptr(), b"\0".as_ptr(), 0);
-        test_strncasestr_found2(s) bpf_strncasestr(s.as_ptr(), b"heLLO\0".as_ptr(), 5);
-        test_strncasestr_found3(s) bpf_strncasestr(s.as_ptr(), b"heLLO\0".as_ptr(), 6);
-        test_strncasestr_notfound1(s) bpf_strncasestr(s.as_ptr(), b"hi\0".as_ptr(), 10);
-        test_strncasestr_notfound2(s) bpf_strncasestr(s.as_ptr(), b"hello\0".as_ptr(), 4);
-        test_strncasestr_notfound3(_s) bpf_strncasestr(b"\0".as_ptr(), b"a\0".as_ptr(), 0);
-        test_strncasestr_empty(s) bpf_strncasestr(s.as_ptr(), b"\0".as_ptr(), 1);
+        test_strcmp_eq(s) low32(bpf_strcmp(s.as_ptr(), b"hello world\0".as_ptr())).cast_signed();
+        test_strcmp_neq(s) low32(bpf_strcmp(s.as_ptr(), b"hello\0".as_ptr())).cast_signed();
+        test_strcasecmp_eq1(s) low32(bpf_strcasecmp(s.as_ptr(), b"hello world\0".as_ptr())).cast_signed();
+        test_strcasecmp_eq2(s) low32(bpf_strcasecmp(s.as_ptr(), b"HELLO WORLD\0".as_ptr())).cast_signed();
+        test_strcasecmp_eq3(s) low32(bpf_strcasecmp(s.as_ptr(), b"HELLO world\0".as_ptr())).cast_signed();
+        test_strcasecmp_neq1(s) low32(bpf_strcasecmp(s.as_ptr(), b"hello\0".as_ptr())).cast_signed();
+        test_strcasecmp_neq2(s) low32(bpf_strcasecmp(s.as_ptr(), b"HELLO\0".as_ptr())).cast_signed();
+        test_strncasecmp_eq1(s) low32(bpf_strncasecmp(s.as_ptr(), b"hello world\0".as_ptr(), 11)).cast_signed();
+        test_strncasecmp_eq2(s) low32(bpf_strncasecmp(s.as_ptr(), b"HELLO WORLD\0".as_ptr(), 11)).cast_signed();
+        test_strncasecmp_eq3(s) low32(bpf_strncasecmp(s.as_ptr(), b"HELLO world\0".as_ptr(), 11)).cast_signed();
+        test_strncasecmp_eq4(s) low32(bpf_strncasecmp(s.as_ptr(), b"hello\0".as_ptr(), 5)).cast_signed();
+        test_strncasecmp_eq5(s) low32(bpf_strncasecmp(s.as_ptr(), b"hello world!\0".as_ptr(), 11)).cast_signed();
+        test_strncasecmp_neq1(s) low32(bpf_strncasecmp(s.as_ptr(), b"hello!\0".as_ptr(), 6)).cast_signed();
+        test_strncasecmp_neq2(s) low32(bpf_strncasecmp(s.as_ptr(), b"abc\0".as_ptr(), 3)).cast_signed();
+        test_strchr_found(s) low32(bpf_strchr(s.as_ptr(), u64::from(b'e'))).cast_signed();
+        test_strchr_null(s) low32(bpf_strchr(s.as_ptr(), u64::from(b'\0'))).cast_signed();
+        test_strchr_notfound(s) low32(bpf_strchr(s.as_ptr(), u64::from(b'x'))).cast_signed();
+        test_strchrnul_found(s) low32(bpf_strchrnul(s.as_ptr(), u64::from(b'e'))).cast_signed();
+        test_strchrnul_notfound(s) low32(bpf_strchrnul(s.as_ptr(), u64::from(b'x'))).cast_signed();
+        test_strnchr_found(s) low32(bpf_strnchr(s.as_ptr(), 5, u64::from(b'e'))).cast_signed();
+        test_strnchr_null(s) low32(bpf_strnchr(s.as_ptr(), 12, u64::from(b'\0'))).cast_signed();
+        test_strnchr_notfound(s) low32(bpf_strnchr(s.as_ptr(), 5, u64::from(b'w'))).cast_signed();
+        test_strrchr_found(s) low32(bpf_strrchr(s.as_ptr(), i64::from(i32::from(b'l')).cast_unsigned())).cast_signed();
+        test_strrchr_null(s) low32(bpf_strrchr(s.as_ptr(), i64::from(i32::from(b'\0')).cast_unsigned())).cast_signed();
+        test_strrchr_notfound(s) low32(bpf_strrchr(s.as_ptr(), i64::from(i32::from(b'x')).cast_unsigned())).cast_signed();
+        test_strlen(s) low32(bpf_strlen(s.as_ptr())).cast_signed();
+        test_strnlen(s) low32(bpf_strnlen(s.as_ptr(), 12)).cast_signed();
+        test_strspn(s) low32(bpf_strspn(s.as_ptr(), b"ehlo\0".as_ptr())).cast_signed();
+        test_strcspn(s) low32(bpf_strcspn(s.as_ptr(), b"lo\0".as_ptr())).cast_signed();
+        test_strstr_found(s) low32(bpf_strstr(s.as_ptr(), b"world\0".as_ptr())).cast_signed();
+        test_strcasestr_found(s) low32(bpf_strcasestr(s.as_ptr(), b"woRLD\0".as_ptr())).cast_signed();
+        test_strstr_notfound(s) low32(bpf_strstr(s.as_ptr(), b"hi\0".as_ptr())).cast_signed();
+        test_strcasestr_notfound(s) low32(bpf_strcasestr(s.as_ptr(), b"hi\0".as_ptr())).cast_signed();
+        test_strstr_empty(s) low32(bpf_strstr(s.as_ptr(), b"\0".as_ptr())).cast_signed();
+        test_strcasestr_empty(s) low32(bpf_strcasestr(s.as_ptr(), b"\0".as_ptr())).cast_signed();
+        test_strnstr_found1(_s) low32(bpf_strnstr(b"\0".as_ptr(), b"\0".as_ptr(), 0)).cast_signed();
+        test_strnstr_found2(s) low32(bpf_strnstr(s.as_ptr(), b"hello\0".as_ptr(), 5)).cast_signed();
+        test_strnstr_found3(s) low32(bpf_strnstr(s.as_ptr(), b"hello\0".as_ptr(), 6)).cast_signed();
+        test_strnstr_notfound1(s) low32(bpf_strnstr(s.as_ptr(), b"hi\0".as_ptr(), 10)).cast_signed();
+        test_strnstr_notfound2(s) low32(bpf_strnstr(s.as_ptr(), b"hello\0".as_ptr(), 4)).cast_signed();
+        test_strnstr_notfound3(_s) low32(bpf_strnstr(b"\0".as_ptr(), b"a\0".as_ptr(), 0)).cast_signed();
+        test_strnstr_empty(s) low32(bpf_strnstr(s.as_ptr(), b"\0".as_ptr(), 1)).cast_signed();
+        test_strncasestr_found1(_s) low32(bpf_strncasestr(b"\0".as_ptr(), b"\0".as_ptr(), 0)).cast_signed();
+        test_strncasestr_found2(s) low32(bpf_strncasestr(s.as_ptr(), b"heLLO\0".as_ptr(), 5)).cast_signed();
+        test_strncasestr_found3(s) low32(bpf_strncasestr(s.as_ptr(), b"heLLO\0".as_ptr(), 6)).cast_signed();
+        test_strncasestr_notfound1(s) low32(bpf_strncasestr(s.as_ptr(), b"hi\0".as_ptr(), 10)).cast_signed();
+        test_strncasestr_notfound2(s) low32(bpf_strncasestr(s.as_ptr(), b"hello\0".as_ptr(), 4)).cast_signed();
+        test_strncasestr_notfound3(_s) low32(bpf_strncasestr(b"\0".as_ptr(), b"a\0".as_ptr(), 0)).cast_signed();
+        test_strncasestr_empty(s) low32(bpf_strncasestr(s.as_ptr(), b"\0".as_ptr(), 1)).cast_signed();
     );
 };
 
@@ -2003,7 +2320,13 @@ const _: () = {
 #[inline(always)]
 fn stream_printk(stream_id: i32, fmt: &[u8]) -> i32 {
     let param: [u64; 0] = [];
-    bpf_stream_vprintk(stream_id, fmt.as_ptr(), param.as_ptr().cast(), 0)
+    low32(bpf_stream_vprintk(
+        i64::from(stream_id).cast_unsigned(),
+        fmt.as_ptr(),
+        param.as_ptr().cast(),
+        0,
+    ))
+    .cast_signed()
 }
 
 /// `bpf_repeat(n) body`: a `bpf_iter_num` iterator over `0` to `n`, the body
@@ -2013,7 +2336,7 @@ fn stream_printk(stream_id: i32, fmt: &[u8]) -> i32 {
 macro repeat($n:expr => $body:block) {{
     let mut it = MaybeUninit::<u64>::uninit();
     let it = it.as_mut_ptr().cast::<u8>();
-    bpf_iter_num_new(it, 0, $n);
+    bpf_iter_num_new(it, 0, i64::from($n).cast_unsigned());
     loop {
         if bpf_iter_num_next(it).is_null() {
             break;
@@ -2037,6 +2360,8 @@ macro repeat($n:expr => $body:block) {{
 /// `fault_addr`. `__success __retval(0)` with the `__stderr` lines of each
 /// fault: the kernel loads the nine programs.
 const _: () = {
+    static ARRMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn stream_exhaust(size: &mut i32) -> u64 {
         *size = 0;
@@ -2058,7 +2383,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stream_deadlock(arrmap: *const u8) -> u64 {
+    fn stream_deadlock() -> u64 {
+        let arrmap = &raw const ARRMAP;
         let key0: i32 = 0;
         let lock = bpf_map_lookup_elem(arrmap, (&raw const key0).cast());
         if lock.is_null() {
@@ -2069,10 +2395,10 @@ const _: () = {
         if nlock.is_null() {
             return 1;
         }
-        if bpf_res_spin_lock(lock) != 0 {
+        if low32(bpf_res_spin_lock(lock)).cast_signed() != 0 {
             return 1;
         }
-        if bpf_res_spin_lock(nlock) != 0 {
+        if low32(bpf_res_spin_lock(nlock)).cast_signed() != 0 {
             bpf_res_spin_unlock(lock);
             return 0;
         }
@@ -2168,8 +2494,11 @@ const _: () = {
 /// __success` with `__retval(0)`, `__retval(0)`, `__retval(0)`,
 /// `__retval(-2)` and `__retval(0)`: the kernel loads the five programs.
 const _: () = {
-    static ARENA: u8 = 0;
-    static mut ARENA_PTR: *const u8 = ptr::null();
+    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+
+    static ARENA: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 1, BPF_F_MMAPABLE);
+    static mut ARENA_PTR: *const BpfMap = ptr::null();
 
     #[inline(never)]
     fn subprog() {
@@ -2188,7 +2517,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn timer_cb(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -2201,7 +2530,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stream_arena_callback_fault(array: *const u8) -> u64 {
+    fn stream_arena_callback_fault() -> u64 {
+        let array = &raw const ARRAY;
         let key: i32 = 0;
         let arr_timer = bpf_map_lookup_elem(array, (&raw const key).cast());
         if arr_timer.is_null() {
@@ -2215,12 +2545,14 @@ const _: () = {
 
     #[inline(never)]
     fn stream_print_stack_kfunc() -> u64 {
-        i64::from(bpf_stream_print_stack(2)).cast_unsigned()
+        i64::from(low32(bpf_stream_print_stack(2)).cast_signed())
+            .cast_unsigned()
     }
 
     #[inline(never)]
     fn stream_print_stack_invalid_id() -> u64 {
-        i64::from(bpf_stream_print_stack(0xbadcafe)).cast_unsigned()
+        i64::from(low32(bpf_stream_print_stack(0xbadcafe)).cast_signed())
+            .cast_unsigned()
     }
 
     #[inline(never)]
@@ -2231,7 +2563,7 @@ const _: () = {
             b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\0",
         );
         if ret == 0 {
-            ret = bpf_stream_print_stack(2);
+            ret = low32(bpf_stream_print_stack(2)).cast_signed();
         }
         bpf_spin_unlock(block.as_mut_ptr());
         i64::from(ret).cast_unsigned()
@@ -2376,7 +2708,7 @@ const _: () = {
         let mut s: i32 = 0;
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
-        bpf_iter_num_new(it, 0, 1000 * 1000 * 1000);
+        bpf_iter_num_new(it, 0, i64::from(1000 * 1000 * 1000).cast_unsigned());
         loop {
             let t = bpf_iter_num_next(it);
             if t.is_null() {
@@ -2432,8 +2764,8 @@ const _: () = {
 
     #[inline(never)]
     fn get_some_addr(sock_id: u32) -> *const u8 {
-        if bpf_get_prandom_u32() != 0 {
-            bpf_rdonly_cast(ptr::null(), sock_id)
+        if low32(bpf_get_prandom_u32()) != 0 {
+            bpf_rdonly_cast(ptr::null(), u64::from(sock_id))
         } else {
             bpf_rdonly_cast(ptr::null(), 0)
         }
@@ -2476,18 +2808,17 @@ const _: () = {
 /// pointers")` twice: the kernel loads the first four programs, probing the
 /// untrusted side of the load, and ends the load of the last two.
 const _: () = {
+    static RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn mixed_mem_untrusted_btf_id_type(
-        ringbuf: *const u8,
-        zero: &i32,
-        sock_id: u32,
-    ) -> u64 {
+    fn mixed_mem_untrusted_btf_id_type(zero: &i32, sock_id: u32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let p = bpf_ringbuf_reserve(ringbuf, 8, 0);
         if p.is_null() {
             return 1;
         }
         store64(p, 0, 42);
-        let q = bpf_rdonly_cast(ptr::null(), sock_id);
+        let q = bpf_rdonly_cast(ptr::null(), u64::from(sock_id));
         let v = if *zero != 0 {
             load64(p, 0)
         } else {
@@ -2498,11 +2829,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mixed_mem_btf_id_type(
-        ringbuf: *const u8,
-        zero: &i32,
-        nameidata_flags: *const u8,
-    ) -> u64 {
+    fn mixed_mem_btf_id_type(zero: &i32, nameidata_flags: *const u8) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let p = bpf_ringbuf_reserve(ringbuf, 4, 0);
         if p.is_null() {
             return 1;
@@ -2532,7 +2860,9 @@ const _: () = {
             8,
             0,
             dptr.as_mut_ptr().cast(),
-        ) != 0
+        )
+        .cast_signed()
+            != 0
         {
             return 1;
         }
@@ -2550,7 +2880,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mixed_mem_mem_type(ringbuf: *const u8, zero: &i32) -> u64 {
+    fn mixed_mem_mem_type(zero: &i32) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let p = bpf_ringbuf_reserve(ringbuf, 8, 0);
         if p.is_null() {
             return 1;
@@ -2635,6 +2966,7 @@ const _: () = {
 
     #[inline(never)]
     fn return_one() -> i32 {
+        global();
         1
     }
 
@@ -2680,8 +3012,11 @@ const _: () = {
 /// past the loop. `SEC("syscall") __success __retval(0)`: the kernel loads
 /// the program.
 const _: () = {
+    static RB: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 65536, 0);
+
     #[inline(never)]
-    fn iterate_wakeupsources(rb: *const u8) -> u64 {
+    fn iterate_wakeupsources() -> u64 {
+        let rb = &raw const RB;
         let head = bpf_wakeup_sources_get_head();
         let mut pos = head;
         let lock = bpf_wakeup_sources_read_lock();
@@ -2701,7 +3036,9 @@ const _: () = {
                 break;
             }
             let next: *const u8 = ptr::with_exposed_provenance(offset(pos));
-            if bpf_probe_read_kernel((&raw mut pos).cast(), 8, next) != 0
+            if bpf_probe_read_kernel((&raw mut pos).cast(), 8, next)
+                .cast_signed()
+                != 0
                 || pos == 0
                 || pos == head
             {
@@ -2749,7 +3086,10 @@ const _: () = {
             store64(e, 64, probe64(ws, 168));
             let name: *const u8 =
                 ptr::with_exposed_provenance(offset(probe64(ws, 0)));
-            if bpf_probe_read_kernel_str(e.wrapping_add(72), 128, name) < 0 {
+            if bpf_probe_read_kernel_str(e.wrapping_add(72), 128, name)
+                .cast_signed()
+                < 0
+            {
                 store8(e, 72, 0);
             }
             bpf_ringbuf_submit(e, 0);
@@ -2856,7 +3196,10 @@ const _: () = {
 
     #[inline(never)]
     fn kfunc_syscall_test_fail(context: &mut [u8; 65535]) -> u64 {
-        bpf_kfunc_call_test_mem_len_pass1(context.as_mut_ptr(), 24 + 1);
+        bpf_kfunc_call_test_mem_len_pass1(
+            context.as_mut_ptr(),
+            i64::from(24 + 1).cast_unsigned(),
+        );
         0
     }
 
@@ -2872,7 +3215,10 @@ const _: () = {
         let mut ret: i32 = 0;
         let pt = bpf_kfunc_call_test_acquire(&raw mut s);
         if !pt.is_null() {
-            let p = bpf_kfunc_call_test_get_rdonly_mem(pt, 2 * 4);
+            let p = bpf_kfunc_call_test_get_rdonly_mem(
+                pt,
+                i64::from(2 * 4).cast_unsigned(),
+            );
             if p.is_null() {
                 ret = -1;
             } else {
@@ -2890,7 +3236,10 @@ const _: () = {
         let mut ret: u64 = 0;
         let pt = bpf_kfunc_call_test_acquire(&raw mut s);
         if !pt.is_null() {
-            p = bpf_kfunc_call_test_get_rdwr_mem(pt, 2 * 4);
+            p = bpf_kfunc_call_test_get_rdwr_mem(
+                pt,
+                i64::from(2 * 4).cast_unsigned(),
+            );
             if p.is_null() {
                 ret = i64::from(-1_i32).cast_unsigned();
             } else {
@@ -2911,7 +3260,10 @@ const _: () = {
         let mut ret: u64 = 0;
         let pt = bpf_kfunc_call_test_acquire(&raw mut s);
         if !pt.is_null() {
-            let p = bpf_kfunc_call_test_get_rdonly_mem(pt, 2 * 4);
+            let p = bpf_kfunc_call_test_get_rdonly_mem(
+                pt,
+                i64::from(2 * 4).cast_unsigned(),
+            );
             if p.is_null() {
                 ret = i64::from(-1_i32).cast_unsigned();
             } else {
@@ -2968,7 +3320,10 @@ const _: () = {
         let mut s: u64 = 0;
         let pt = bpf_kfunc_call_test_acquire(&raw mut s);
         if !pt.is_null() {
-            bpf_kfunc_call_test_acq_rdonly_mem(pt, 2 * 4);
+            bpf_kfunc_call_test_acq_rdonly_mem(
+                pt,
+                i64::from(2 * 4).cast_unsigned(),
+            );
             ended();
             bpf_kfunc_call_test_release(pt);
         }
@@ -3047,26 +3402,33 @@ const _: () = {
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let sk = bpf_sk_fullsock(sk);
+        let sk = bpf_sk_fullsock(sk.cast());
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let ret = bpf_kfunc_call_test5(0xFF, 0xFFFF, 0xFFFFffff);
+        let ret =
+            low32(bpf_kfunc_call_test5(0xFF, 0xFFFF, 0xFFFFffff)).cast_signed();
         if ret != 0 {
             return i64::from(ret).cast_unsigned();
         }
         let val32 = prandom;
         let val16 = low16(u64::from(val32 & 0xFFFF));
         let val8 = low8(u64::from(val32 & 0xFF));
-        let ret = bpf_kfunc_call_test5(val8, val16, val32);
+        let ret = low32(bpf_kfunc_call_test5(
+            u64::from(val8),
+            u64::from(val16),
+            u64::from(val32),
+        ))
+        .cast_signed();
         if ret != 0 {
             return i64::from(ret).cast_unsigned();
         }
-        let ret = bpf_kfunc_call_test5(
-            val8.wrapping_mul(0xFF),
-            val16.wrapping_mul(0xFFFF),
-            val32.wrapping_mul(0xFFFFffff),
-        );
+        let ret = low32(bpf_kfunc_call_test5(
+            u64::from(val8.wrapping_mul(0xFF)),
+            u64::from(val16.wrapping_mul(0xFFFF)),
+            u64::from(val32.wrapping_mul(0xFFFFffff)),
+        ))
+        .cast_signed();
         if ret != 0 {
             return i64::from(ret).cast_unsigned();
         }
@@ -3074,8 +3436,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn kfunc_call_test5_asm(prandom: u32) -> u64 {
-        let r6 = u64::from(prandom);
+    fn kfunc_call_test5_asm(prandom: u64) -> u64 {
+        let r6 = prandom;
         let mut r1 = r6;
         r1 &= 0xFF;
         let r7 = i64::from(0xFF_i32).cast_unsigned();
@@ -3087,7 +3449,12 @@ const _: () = {
         let mut r3 = r6;
         let r7 = i64::from(0xFFFFffff_u32.cast_signed()).cast_unsigned();
         r3 = r3.wrapping_mul(r7);
-        let r0 = bpf_kfunc_call_test5(low8(r1), low16(r2), low32(r3));
+        let r0 = low32(bpf_kfunc_call_test5(
+            u64::from(low8(r1)),
+            u64::from(low16(r2)),
+            u64::from(low32(r3)),
+        ))
+        .cast_signed();
         let r0 = u64::from(r0.cast_unsigned());
         if r0 != 0 {
             return r0;
@@ -3100,11 +3467,17 @@ const _: () = {
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let sk = bpf_sk_fullsock(sk);
+        let sk = bpf_sk_fullsock(sk.cast());
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let tmp = bpf_kfunc_call_test4(-3, -30, -200, -1000);
+        let tmp = bpf_kfunc_call_test4(
+            (-3_i64).cast_unsigned(),
+            (-30_i64).cast_unsigned(),
+            (-200_i64).cast_unsigned(),
+            (-1000_i64).cast_unsigned(),
+        )
+        .cast_signed();
         (tmp >> 32).wrapping_add(tmp).cast_unsigned()
     }
 
@@ -3113,11 +3486,12 @@ const _: () = {
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let sk = bpf_sk_fullsock(sk);
+        let sk = bpf_sk_fullsock(sk.cast());
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        i64::from(bpf_kfunc_call_test2(sk, 1, 2)).cast_unsigned()
+        i64::from(low32(bpf_kfunc_call_test2(sk.cast(), 1, 2)).cast_signed())
+            .cast_unsigned()
     }
 
     #[inline(never)]
@@ -3126,11 +3500,11 @@ const _: () = {
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let sk = bpf_sk_fullsock(sk);
+        let sk = bpf_sk_fullsock(sk.cast());
         if sk.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let a = bpf_kfunc_call_test1(sk, 1, a | 2, 3, a | 4);
+        let a = bpf_kfunc_call_test1(sk.cast(), 1, a | 2, 3, a | 4);
         let mut ret = low32(a >> 32);
         ret = ret.wrapping_add(low32(a));
         u64::from(ret)
@@ -3151,7 +3525,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn kfunc_call_test_pass(context: *const u8) -> u64 {
+    fn kfunc_call_test_pass(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut p1 = [0_u8; 16];
         let mut p2 = [0_u8; 88];
         let mut a: i16 = 0;
@@ -3167,7 +3542,7 @@ const _: () = {
         bpf_kfunc_call_test_mem_len_pass1((&raw mut c).cast(), 8);
         bpf_kfunc_call_test_mem_len_pass1((&raw mut d).cast(), 1);
         bpf_kfunc_call_test_mem_len_pass1((&raw mut e).cast(), 4);
-        bpf_kfunc_call_test_mem_len_fail2(&raw mut b, -1);
+        bpf_kfunc_call_test_mem_len_fail2(&raw mut b, (-1_i64).cast_unsigned());
         0
     }
 
@@ -3180,7 +3555,10 @@ const _: () = {
         let data = context.as_mut_ptr();
         bpf_kfunc_call_test_mem_len_pass1(data, 16);
         bpf_kfunc_call_test_mem_len_pass1(data, 24);
-        bpf_kfunc_call_test_mem_len_pass1(data, low32(size).cast_signed());
+        bpf_kfunc_call_test_mem_len_pass1(
+            data,
+            i64::from(low32(size).cast_signed()).cast_unsigned(),
+        );
         0
     }
 
@@ -3196,7 +3574,10 @@ const _: () = {
         let mut ret: i32 = 0;
         let pt = bpf_kfunc_call_test_acquire(&raw mut s);
         if !pt.is_null() {
-            let p = bpf_kfunc_call_test_get_rdwr_mem(pt, 2 * 4);
+            let p = bpf_kfunc_call_test_get_rdwr_mem(
+                pt,
+                i64::from(2 * 4).cast_unsigned(),
+            );
             if p.is_null() {
                 ret = -1;
             } else {
@@ -3204,7 +3585,10 @@ const _: () = {
                 ret = low32(load32(p.cast(), 4)).cast_signed();
             }
             if ret >= 0 {
-                let p = bpf_kfunc_call_test_get_rdonly_mem(pt, 2 * 4);
+                let p = bpf_kfunc_call_test_get_rdonly_mem(
+                    pt,
+                    i64::from(2 * 4).cast_unsigned(),
+                );
                 if p.is_null() {
                     ret = -1;
                 } else {
@@ -3219,8 +3603,10 @@ const _: () = {
     #[inline(never)]
     fn kfunc_call_test_static_unused_arg() -> u64 {
         let expected: u32 = 5;
-        let actual =
-            bpf_kfunc_call_test_static_unused_arg(expected, 0xdeadbeef);
+        let actual = low32(bpf_kfunc_call_test_static_unused_arg(
+            u64::from(expected),
+            0xdeadbeef,
+        ));
         if actual != expected {
             return i64::from(-1_i32).cast_unsigned();
         }
@@ -3280,10 +3666,11 @@ const _: () = {
 
     #[inline(never)]
     fn f1(sk: *const u8, bpf_prog_active: &i32) -> i32 {
+        global();
         if sk.is_null() {
             return -1;
         }
-        let sk = bpf_sk_fullsock(sk);
+        let sk = bpf_sk_fullsock(sk.cast());
         if sk.is_null() {
             return -1;
         }
@@ -3301,13 +3688,13 @@ const _: () = {
         bpf_probe_read_kernel(
             &raw mut skc_state,
             1,
-            bpf_kfunc_call_test3(sk).wrapping_add(18),
+            bpf_kfunc_call_test3(sk.cast()).wrapping_add(18),
         );
         let sk_state_res = &raw mut SK_STATE_RES;
         // SAFETY: `sk_state_res` names the global `sk_state_res` of the
         // program, which `f1` writes alone.
         unsafe { *sk_state_res = i32::from(skc_state) };
-        low32(bpf_kfunc_call_test1(sk, 1, 2, 3, 4)).cast_signed()
+        low32(bpf_kfunc_call_test1(sk.cast(), 1, 2, 3, 4)).cast_signed()
     }
 
     #[inline(never)]
@@ -3368,78 +3755,78 @@ const _: () = {
     }
 
     strings!(
-        test_strcmp_null1(_p) bpf_strcmp(ptr::null(), b"hello\0".as_ptr());
-        test_strcmp_null2(_p) bpf_strcmp(b"hello\0".as_ptr(), ptr::null());
-        test_strcasecmp_null1(_p) bpf_strcasecmp(ptr::null(), b"HELLO\0".as_ptr());
-        test_strcasecmp_null2(_p) bpf_strcasecmp(b"HELLO\0".as_ptr(), ptr::null());
-        test_strncasecmp_null1(_p) bpf_strncasecmp(ptr::null(), b"HELLO\0".as_ptr(), 5);
-        test_strncasecmp_null2(_p) bpf_strncasecmp(b"HELLO\0".as_ptr(), ptr::null(), 5);
-        test_strchr_null(_p) bpf_strchr(ptr::null(), b'a');
-        test_strchrnul_null(_p) bpf_strchrnul(ptr::null(), b'a');
-        test_strnchr_null(_p) bpf_strnchr(ptr::null(), 1, b'a');
-        test_strrchr_null(_p) bpf_strrchr(ptr::null(), i32::from(b'a'));
-        test_strlen_null(_p) bpf_strlen(ptr::null());
-        test_strnlen_null(_p) bpf_strnlen(ptr::null(), 1);
-        test_strspn_null1(_p) bpf_strspn(ptr::null(), b"hello\0".as_ptr());
-        test_strspn_null2(_p) bpf_strspn(b"hello\0".as_ptr(), ptr::null());
-        test_strcspn_null1(_p) bpf_strcspn(ptr::null(), b"hello\0".as_ptr());
-        test_strcspn_null2(_p) bpf_strcspn(b"hello\0".as_ptr(), ptr::null());
-        test_strstr_null1(_p) bpf_strstr(ptr::null(), b"hello\0".as_ptr());
-        test_strstr_null2(_p) bpf_strstr(b"hello\0".as_ptr(), ptr::null());
-        test_strcasestr_null1(_p) bpf_strcasestr(ptr::null(), b"hello\0".as_ptr());
-        test_strcasestr_null2(_p) bpf_strcasestr(b"hello\0".as_ptr(), ptr::null());
-        test_strnstr_null1(_p) bpf_strnstr(ptr::null(), b"hello\0".as_ptr(), 1);
-        test_strnstr_null2(_p) bpf_strnstr(b"hello\0".as_ptr(), ptr::null(), 1);
-        test_strncasestr_null1(_p) bpf_strncasestr(ptr::null(), b"hello\0".as_ptr(), 1);
-        test_strncasestr_null2(_p) bpf_strncasestr(b"hello\0".as_ptr(), ptr::null(), 1);
-        test_strcmp_user_ptr1(p) bpf_strcmp(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strcmp_user_ptr2(p) bpf_strcmp(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strcasecmp_user_ptr1(p) bpf_strcasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr());
-        test_strcasecmp_user_ptr2(p) bpf_strcasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strncasecmp_user_ptr1(p) bpf_strncasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr(), 5);
-        test_strncasecmp_user_ptr2(p) bpf_strncasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 5);
-        test_strchr_user_ptr(p) bpf_strchr(ptr::with_exposed_provenance(offset(*p)), b'a');
-        test_strchrnul_user_ptr(p) bpf_strchrnul(ptr::with_exposed_provenance(offset(*p)), b'a');
-        test_strnchr_user_ptr(p) bpf_strnchr(ptr::with_exposed_provenance(offset(*p)), 1, b'a');
-        test_strrchr_user_ptr(p) bpf_strrchr(ptr::with_exposed_provenance(offset(*p)), i32::from(b'a'));
-        test_strlen_user_ptr(p) bpf_strlen(ptr::with_exposed_provenance(offset(*p)));
-        test_strnlen_user_ptr(p) bpf_strnlen(ptr::with_exposed_provenance(offset(*p)), 1);
-        test_strspn_user_ptr1(p) bpf_strspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strspn_user_ptr2(p) bpf_strspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strcspn_user_ptr1(p) bpf_strcspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strcspn_user_ptr2(p) bpf_strcspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strstr_user_ptr1(p) bpf_strstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strstr_user_ptr2(p) bpf_strstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strcasestr_user_ptr1(p) bpf_strcasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strcasestr_user_ptr2(p) bpf_strcasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strnstr_user_ptr1(p) bpf_strnstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1);
-        test_strnstr_user_ptr2(p) bpf_strnstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1);
-        test_strncasestr_user_ptr1(p) bpf_strncasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1);
-        test_strncasestr_user_ptr2(p) bpf_strncasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1);
-        test_strcmp_pagefault1(p) bpf_strcmp(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strcmp_pagefault2(p) bpf_strcmp(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strcasecmp_pagefault1(p) bpf_strcasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr());
-        test_strcasecmp_pagefault2(p) bpf_strcasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strncasecmp_pagefault1(p) bpf_strncasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr(), 5);
-        test_strncasecmp_pagefault2(p) bpf_strncasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 5);
-        test_strchr_pagefault(p) bpf_strchr(ptr::with_exposed_provenance(offset(*p)), b'a');
-        test_strchrnul_pagefault(p) bpf_strchrnul(ptr::with_exposed_provenance(offset(*p)), b'a');
-        test_strnchr_pagefault(p) bpf_strnchr(ptr::with_exposed_provenance(offset(*p)), 1, b'a');
-        test_strrchr_pagefault(p) bpf_strrchr(ptr::with_exposed_provenance(offset(*p)), i32::from(b'a'));
-        test_strlen_pagefault(p) bpf_strlen(ptr::with_exposed_provenance(offset(*p)));
-        test_strnlen_pagefault(p) bpf_strnlen(ptr::with_exposed_provenance(offset(*p)), 1);
-        test_strspn_pagefault1(p) bpf_strspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strspn_pagefault2(p) bpf_strspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strcspn_pagefault1(p) bpf_strcspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strcspn_pagefault2(p) bpf_strcspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strstr_pagefault1(p) bpf_strstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strstr_pagefault2(p) bpf_strstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strcasestr_pagefault1(p) bpf_strcasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr());
-        test_strcasestr_pagefault2(p) bpf_strcasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)));
-        test_strnstr_pagefault1(p) bpf_strnstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1);
-        test_strnstr_pagefault2(p) bpf_strnstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1);
-        test_strncasestr_pagefault1(p) bpf_strncasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1);
-        test_strncasestr_pagefault2(p) bpf_strncasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1);
+        test_strcmp_null1(_p) low32(bpf_strcmp(ptr::null(), b"hello\0".as_ptr())).cast_signed();
+        test_strcmp_null2(_p) low32(bpf_strcmp(b"hello\0".as_ptr(), ptr::null())).cast_signed();
+        test_strcasecmp_null1(_p) low32(bpf_strcasecmp(ptr::null(), b"HELLO\0".as_ptr())).cast_signed();
+        test_strcasecmp_null2(_p) low32(bpf_strcasecmp(b"HELLO\0".as_ptr(), ptr::null())).cast_signed();
+        test_strncasecmp_null1(_p) low32(bpf_strncasecmp(ptr::null(), b"HELLO\0".as_ptr(), 5)).cast_signed();
+        test_strncasecmp_null2(_p) low32(bpf_strncasecmp(b"HELLO\0".as_ptr(), ptr::null(), 5)).cast_signed();
+        test_strchr_null(_p) low32(bpf_strchr(ptr::null(), u64::from(b'a'))).cast_signed();
+        test_strchrnul_null(_p) low32(bpf_strchrnul(ptr::null(), u64::from(b'a'))).cast_signed();
+        test_strnchr_null(_p) low32(bpf_strnchr(ptr::null(), 1, u64::from(b'a'))).cast_signed();
+        test_strrchr_null(_p) low32(bpf_strrchr(ptr::null(), i64::from(i32::from(b'a')).cast_unsigned())).cast_signed();
+        test_strlen_null(_p) low32(bpf_strlen(ptr::null())).cast_signed();
+        test_strnlen_null(_p) low32(bpf_strnlen(ptr::null(), 1)).cast_signed();
+        test_strspn_null1(_p) low32(bpf_strspn(ptr::null(), b"hello\0".as_ptr())).cast_signed();
+        test_strspn_null2(_p) low32(bpf_strspn(b"hello\0".as_ptr(), ptr::null())).cast_signed();
+        test_strcspn_null1(_p) low32(bpf_strcspn(ptr::null(), b"hello\0".as_ptr())).cast_signed();
+        test_strcspn_null2(_p) low32(bpf_strcspn(b"hello\0".as_ptr(), ptr::null())).cast_signed();
+        test_strstr_null1(_p) low32(bpf_strstr(ptr::null(), b"hello\0".as_ptr())).cast_signed();
+        test_strstr_null2(_p) low32(bpf_strstr(b"hello\0".as_ptr(), ptr::null())).cast_signed();
+        test_strcasestr_null1(_p) low32(bpf_strcasestr(ptr::null(), b"hello\0".as_ptr())).cast_signed();
+        test_strcasestr_null2(_p) low32(bpf_strcasestr(b"hello\0".as_ptr(), ptr::null())).cast_signed();
+        test_strnstr_null1(_p) low32(bpf_strnstr(ptr::null(), b"hello\0".as_ptr(), 1)).cast_signed();
+        test_strnstr_null2(_p) low32(bpf_strnstr(b"hello\0".as_ptr(), ptr::null(), 1)).cast_signed();
+        test_strncasestr_null1(_p) low32(bpf_strncasestr(ptr::null(), b"hello\0".as_ptr(), 1)).cast_signed();
+        test_strncasestr_null2(_p) low32(bpf_strncasestr(b"hello\0".as_ptr(), ptr::null(), 1)).cast_signed();
+        test_strcmp_user_ptr1(p) low32(bpf_strcmp(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strcmp_user_ptr2(p) low32(bpf_strcmp(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strcasecmp_user_ptr1(p) low32(bpf_strcasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr())).cast_signed();
+        test_strcasecmp_user_ptr2(p) low32(bpf_strcasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strncasecmp_user_ptr1(p) low32(bpf_strncasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr(), 5)).cast_signed();
+        test_strncasecmp_user_ptr2(p) low32(bpf_strncasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 5)).cast_signed();
+        test_strchr_user_ptr(p) low32(bpf_strchr(ptr::with_exposed_provenance(offset(*p)), u64::from(b'a'))).cast_signed();
+        test_strchrnul_user_ptr(p) low32(bpf_strchrnul(ptr::with_exposed_provenance(offset(*p)), u64::from(b'a'))).cast_signed();
+        test_strnchr_user_ptr(p) low32(bpf_strnchr(ptr::with_exposed_provenance(offset(*p)), 1, u64::from(b'a'))).cast_signed();
+        test_strrchr_user_ptr(p) low32(bpf_strrchr(ptr::with_exposed_provenance(offset(*p)), i64::from(i32::from(b'a')).cast_unsigned())).cast_signed();
+        test_strlen_user_ptr(p) low32(bpf_strlen(ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strnlen_user_ptr(p) low32(bpf_strnlen(ptr::with_exposed_provenance(offset(*p)), 1)).cast_signed();
+        test_strspn_user_ptr1(p) low32(bpf_strspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strspn_user_ptr2(p) low32(bpf_strspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strcspn_user_ptr1(p) low32(bpf_strcspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strcspn_user_ptr2(p) low32(bpf_strcspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strstr_user_ptr1(p) low32(bpf_strstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strstr_user_ptr2(p) low32(bpf_strstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strcasestr_user_ptr1(p) low32(bpf_strcasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strcasestr_user_ptr2(p) low32(bpf_strcasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strnstr_user_ptr1(p) low32(bpf_strnstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1)).cast_signed();
+        test_strnstr_user_ptr2(p) low32(bpf_strnstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1)).cast_signed();
+        test_strncasestr_user_ptr1(p) low32(bpf_strncasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1)).cast_signed();
+        test_strncasestr_user_ptr2(p) low32(bpf_strncasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1)).cast_signed();
+        test_strcmp_pagefault1(p) low32(bpf_strcmp(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strcmp_pagefault2(p) low32(bpf_strcmp(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strcasecmp_pagefault1(p) low32(bpf_strcasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr())).cast_signed();
+        test_strcasecmp_pagefault2(p) low32(bpf_strcasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strncasecmp_pagefault1(p) low32(bpf_strncasecmp(ptr::with_exposed_provenance(offset(*p)), b"HELLO\0".as_ptr(), 5)).cast_signed();
+        test_strncasecmp_pagefault2(p) low32(bpf_strncasecmp(b"HELLO\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 5)).cast_signed();
+        test_strchr_pagefault(p) low32(bpf_strchr(ptr::with_exposed_provenance(offset(*p)), u64::from(b'a'))).cast_signed();
+        test_strchrnul_pagefault(p) low32(bpf_strchrnul(ptr::with_exposed_provenance(offset(*p)), u64::from(b'a'))).cast_signed();
+        test_strnchr_pagefault(p) low32(bpf_strnchr(ptr::with_exposed_provenance(offset(*p)), 1, u64::from(b'a'))).cast_signed();
+        test_strrchr_pagefault(p) low32(bpf_strrchr(ptr::with_exposed_provenance(offset(*p)), i64::from(i32::from(b'a')).cast_unsigned())).cast_signed();
+        test_strlen_pagefault(p) low32(bpf_strlen(ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strnlen_pagefault(p) low32(bpf_strnlen(ptr::with_exposed_provenance(offset(*p)), 1)).cast_signed();
+        test_strspn_pagefault1(p) low32(bpf_strspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strspn_pagefault2(p) low32(bpf_strspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strcspn_pagefault1(p) low32(bpf_strcspn(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strcspn_pagefault2(p) low32(bpf_strcspn(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strstr_pagefault1(p) low32(bpf_strstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strstr_pagefault2(p) low32(bpf_strstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strcasestr_pagefault1(p) low32(bpf_strcasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr())).cast_signed();
+        test_strcasestr_pagefault2(p) low32(bpf_strcasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)))).cast_signed();
+        test_strnstr_pagefault1(p) low32(bpf_strnstr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1)).cast_signed();
+        test_strnstr_pagefault2(p) low32(bpf_strnstr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1)).cast_signed();
+        test_strncasestr_pagefault1(p) low32(bpf_strncasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1)).cast_signed();
+        test_strncasestr_pagefault2(p) low32(bpf_strncasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1)).cast_signed();
     );
 };
 
@@ -3464,23 +3851,23 @@ const _: () = {
     }
 
     strings!(
-        test_strcmp_too_long(long_str) bpf_strcmp(long_str.as_ptr(), long_str.as_ptr());
-        test_strcasecmp_too_long(long_str) bpf_strcasecmp(long_str.as_ptr(), long_str.as_ptr());
-        test_strncasecmp_too_long(long_str) bpf_strncasecmp(long_str.as_ptr(), long_str.as_ptr(), 65537);
-        test_strchr_too_long(long_str) bpf_strchr(long_str.as_ptr(), b'b');
-        test_strchrnul_too_long(long_str) bpf_strchrnul(long_str.as_ptr(), b'b');
-        test_strnchr_too_long(long_str) bpf_strnchr(long_str.as_ptr(), 65537, b'b');
-        test_strrchr_too_long(long_str) bpf_strrchr(long_str.as_ptr(), i32::from(b'b'));
-        test_strlen_too_long(long_str) bpf_strlen(long_str.as_ptr());
-        test_strnlen_too_long(long_str) bpf_strnlen(long_str.as_ptr(), 65537);
-        test_strspn_str_too_long(long_str) bpf_strspn(long_str.as_ptr(), b"a\0".as_ptr());
-        test_strspn_accept_too_long(long_str) bpf_strspn(b"b\0".as_ptr(), long_str.as_ptr());
-        test_strcspn_str_too_long(long_str) bpf_strcspn(long_str.as_ptr(), b"b\0".as_ptr());
-        test_strcspn_reject_too_long(long_str) bpf_strcspn(b"b\0".as_ptr(), long_str.as_ptr());
-        test_strstr_too_long(long_str) bpf_strstr(long_str.as_ptr(), b"hello\0".as_ptr());
-        test_strcasestr_too_long(long_str) bpf_strcasestr(long_str.as_ptr(), b"hello\0".as_ptr());
-        test_strnstr_too_long(long_str) bpf_strnstr(long_str.as_ptr(), b"hello\0".as_ptr(), 65537);
-        test_strncasestr_too_long(long_str) bpf_strncasestr(long_str.as_ptr(), b"hello\0".as_ptr(), 65537);
+        test_strcmp_too_long(long_str) low32(bpf_strcmp(long_str.as_ptr(), long_str.as_ptr())).cast_signed();
+        test_strcasecmp_too_long(long_str) low32(bpf_strcasecmp(long_str.as_ptr(), long_str.as_ptr())).cast_signed();
+        test_strncasecmp_too_long(long_str) low32(bpf_strncasecmp(long_str.as_ptr(), long_str.as_ptr(), 65537)).cast_signed();
+        test_strchr_too_long(long_str) low32(bpf_strchr(long_str.as_ptr(), u64::from(b'b'))).cast_signed();
+        test_strchrnul_too_long(long_str) low32(bpf_strchrnul(long_str.as_ptr(), u64::from(b'b'))).cast_signed();
+        test_strnchr_too_long(long_str) low32(bpf_strnchr(long_str.as_ptr(), 65537, u64::from(b'b'))).cast_signed();
+        test_strrchr_too_long(long_str) low32(bpf_strrchr(long_str.as_ptr(), i64::from(i32::from(b'b')).cast_unsigned())).cast_signed();
+        test_strlen_too_long(long_str) low32(bpf_strlen(long_str.as_ptr())).cast_signed();
+        test_strnlen_too_long(long_str) low32(bpf_strnlen(long_str.as_ptr(), 65537)).cast_signed();
+        test_strspn_str_too_long(long_str) low32(bpf_strspn(long_str.as_ptr(), b"a\0".as_ptr())).cast_signed();
+        test_strspn_accept_too_long(long_str) low32(bpf_strspn(b"b\0".as_ptr(), long_str.as_ptr())).cast_signed();
+        test_strcspn_str_too_long(long_str) low32(bpf_strcspn(long_str.as_ptr(), b"b\0".as_ptr())).cast_signed();
+        test_strcspn_reject_too_long(long_str) low32(bpf_strcspn(b"b\0".as_ptr(), long_str.as_ptr())).cast_signed();
+        test_strstr_too_long(long_str) low32(bpf_strstr(long_str.as_ptr(), b"hello\0".as_ptr())).cast_signed();
+        test_strcasestr_too_long(long_str) low32(bpf_strcasestr(long_str.as_ptr(), b"hello\0".as_ptr())).cast_signed();
+        test_strnstr_too_long(long_str) low32(bpf_strnstr(long_str.as_ptr(), b"hello\0".as_ptr(), 65537)).cast_signed();
+        test_strncasestr_too_long(long_str) low32(bpf_strncasestr(long_str.as_ptr(), b"hello\0".as_ptr(), 65537)).cast_signed();
     );
 };
 
@@ -3538,12 +3925,12 @@ const _: () = {
 /// argument `dfl_cgrp`, RCU-trusted inside the region and untrusted outside
 /// it, where its pass to `bpf_cgrp_storage_get` reads as [`ended`].
 const _: () = {
+    static MAP_A: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_CGRP_STORAGE, 4, 8, 0, BPF_F_NO_PREALLOC);
+
     #[inline(never)]
-    fn cgroup_iter(
-        map_a: *const u8,
-        cgroup_id: &mut u64,
-        cgrp: *mut u8,
-    ) -> u64 {
+    fn cgroup_iter(cgroup_id: &mut u64, cgrp: *mut u8) -> u64 {
+        let map_a = &raw const MAP_A;
         if cgrp.is_null() {
             return 0;
         }
@@ -3556,16 +3943,17 @@ const _: () = {
 
     #[inline(never)]
     fn cgrp1_no_rcu_lock(
-        map_a: *const u8,
         cgroup_id: &mut u64,
         target_pid: &i32,
         target_hid: &i32,
     ) -> u64 {
+        let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         if task.pid != *target_pid {
             return 0;
         }
-        let cgrp = bpf_task_get_cgroup1(task, *target_hid);
+        let cgrp =
+            bpf_task_get_cgroup1(task, i64::from(*target_hid).cast_unsigned());
         if cgrp.is_null() {
             return 0;
         }
@@ -3589,20 +3977,23 @@ const _: () = {
 
     #[inline(never)]
     fn yes_rcu_lock(
-        map_a: *const u8,
         cgroup_id: &mut u64,
         target_pid: &i32,
         target_hid: &i32,
         is_cgroup1: &bool,
         dfl_cgrp: *mut u8,
     ) -> u64 {
+        let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         if task.pid != *target_pid {
             return 0;
         }
         if *is_cgroup1 {
             bpf_rcu_read_lock();
-            let cgrp = bpf_task_get_cgroup1(task, *target_hid);
+            let cgrp = bpf_task_get_cgroup1(
+                task,
+                i64::from(*target_hid).cast_unsigned(),
+            );
             if cgrp.is_null() {
                 bpf_rcu_read_unlock();
                 return 0;
@@ -3731,12 +4122,12 @@ const _: () = {
         }
         'release_exit: {
             bpf_cpumask_set_cpu(0, cpumask);
-            if !bpf_cpumask_test_cpu(0, cpumask) {
+            if !(bpf_cpumask_test_cpu(0, cpumask) != 0) {
                 *err = 3;
                 break 'release_exit;
             }
             bpf_cpumask_clear_cpu(0, cpumask);
-            if bpf_cpumask_test_cpu(0, cpumask) {
+            if bpf_cpumask_test_cpu(0, cpumask) != 0 {
                 *err = 4;
                 break 'release_exit;
             }
@@ -3756,12 +4147,12 @@ const _: () = {
         }
         'release_exit: {
             bpf_cpumask_setall(cpumask);
-            if !bpf_cpumask_full(cpumask) {
+            if !(bpf_cpumask_full(cpumask) != 0) {
                 *err = 3;
                 break 'release_exit;
             }
             bpf_cpumask_clear(cpumask);
-            if !bpf_cpumask_empty(cpumask) {
+            if !(bpf_cpumask_empty(cpumask) != 0) {
                 *err = 4;
                 break 'release_exit;
             }
@@ -3785,22 +4176,22 @@ const _: () = {
             return 0;
         }
         'release_exit: {
-            if bpf_cpumask_first(cpumask) < nr_cpus.cast_unsigned() {
+            if low32(bpf_cpumask_first(cpumask)) < nr_cpus.cast_unsigned() {
                 *err = 3;
                 break 'release_exit;
             }
-            if bpf_cpumask_first_zero(cpumask) != 0 {
-                let _first_zero = bpf_cpumask_first_zero(cpumask);
+            if low32(bpf_cpumask_first_zero(cpumask)) != 0 {
+                let _first_zero = low32(bpf_cpumask_first_zero(cpumask));
                 bpf_trace_printk(b"first zero: %d\0".as_ptr(), 15);
                 *err = 4;
                 break 'release_exit;
             }
             bpf_cpumask_set_cpu(0, cpumask);
-            if bpf_cpumask_first(cpumask) != 0 {
+            if low32(bpf_cpumask_first(cpumask)) != 0 {
                 *err = 5;
                 break 'release_exit;
             }
-            if bpf_cpumask_first_zero(cpumask) != 1 {
+            if low32(bpf_cpumask_first_zero(cpumask)) != 1 {
                 *err = 6;
                 break 'release_exit;
             }
@@ -3825,7 +4216,7 @@ const _: () = {
             }
             bpf_cpumask_set_cpu(0, mask1);
             bpf_cpumask_set_cpu(1, mask2);
-            let first = bpf_cpumask_first_and(mask1, mask2);
+            let first = low32(bpf_cpumask_first_and(mask1, mask2));
             if first <= 1 {
                 *err = 3;
             }
@@ -3849,15 +4240,15 @@ const _: () = {
             return 0;
         }
         'release_exit: {
-            if bpf_cpumask_test_and_set_cpu(0, cpumask) {
+            if bpf_cpumask_test_and_set_cpu(0, cpumask) != 0 {
                 *err = 3;
                 break 'release_exit;
             }
-            if !bpf_cpumask_test_and_set_cpu(0, cpumask) {
+            if !(bpf_cpumask_test_and_set_cpu(0, cpumask) != 0) {
                 *err = 4;
                 break 'release_exit;
             }
-            if !bpf_cpumask_test_and_clear_cpu(0, cpumask) {
+            if !(bpf_cpumask_test_and_clear_cpu(0, cpumask) != 0) {
                 *err = 5;
                 break 'release_exit;
             }
@@ -3886,25 +4277,25 @@ const _: () = {
         'release_exit: {
             bpf_cpumask_set_cpu(0, mask1);
             bpf_cpumask_set_cpu(1, mask2);
-            if bpf_cpumask_and(dst1, mask1, mask2) {
+            if bpf_cpumask_and(dst1, mask1, mask2) != 0 {
                 *err = 6;
                 break 'release_exit;
             }
-            if !bpf_cpumask_empty(dst1) {
+            if !(bpf_cpumask_empty(dst1) != 0) {
                 *err = 7;
                 break 'release_exit;
             }
             bpf_cpumask_or(dst1, mask1, mask2);
-            if !bpf_cpumask_test_cpu(0, dst1) {
+            if !(bpf_cpumask_test_cpu(0, dst1) != 0) {
                 *err = 8;
                 break 'release_exit;
             }
-            if !bpf_cpumask_test_cpu(1, dst1) {
+            if !(bpf_cpumask_test_cpu(1, dst1) != 0) {
                 *err = 9;
                 break 'release_exit;
             }
             bpf_cpumask_xor(dst2, mask1, mask2);
-            if !bpf_cpumask_equal(dst1, dst2) {
+            if !(bpf_cpumask_equal(dst1, dst2) != 0) {
                 *err = 10;
                 break 'release_exit;
             }
@@ -3925,20 +4316,20 @@ const _: () = {
         'release_exit: {
             bpf_cpumask_set_cpu(0, mask1);
             bpf_cpumask_set_cpu(1, mask2);
-            if bpf_cpumask_intersects(mask1, mask2) {
+            if bpf_cpumask_intersects(mask1, mask2) != 0 {
                 *err = 6;
                 break 'release_exit;
             }
             bpf_cpumask_or(dst1, mask1, mask2);
-            if !bpf_cpumask_subset(mask1, dst1) {
+            if !(bpf_cpumask_subset(mask1, dst1) != 0) {
                 *err = 7;
                 break 'release_exit;
             }
-            if !bpf_cpumask_subset(mask2, dst1) {
+            if !(bpf_cpumask_subset(mask2, dst1) != 0) {
                 *err = 8;
                 break 'release_exit;
             }
-            if bpf_cpumask_subset(dst1, mask1) {
+            if bpf_cpumask_subset(dst1, mask1) != 0 {
                 *err = 9;
                 break 'release_exit;
             }
@@ -3965,28 +4356,28 @@ const _: () = {
             bpf_cpumask_set_cpu(0, mask1);
             bpf_cpumask_set_cpu(1, mask2);
             bpf_cpumask_or(dst1, mask1, mask2);
-            let cpu = bpf_cpumask_any_distribute(mask1).cast_signed();
+            let cpu = low32(bpf_cpumask_any_distribute(mask1)).cast_signed();
             if cpu != 0 {
                 *err = 6;
                 break 'release_exit;
             }
-            let cpu = bpf_cpumask_any_distribute(dst2).cast_signed();
+            let cpu = low32(bpf_cpumask_any_distribute(dst2)).cast_signed();
             if cpu < *nr_cpus {
                 *err = 7;
                 break 'release_exit;
             }
             bpf_cpumask_copy(dst2, dst1);
-            if !bpf_cpumask_equal(dst1, dst2) {
+            if !(bpf_cpumask_equal(dst1, dst2) != 0) {
                 *err = 8;
                 break 'release_exit;
             }
-            let cpu = bpf_cpumask_any_distribute(dst2).cast_signed();
+            let cpu = low32(bpf_cpumask_any_distribute(dst2)).cast_signed();
             if cpu > 1 {
                 *err = 9;
                 break 'release_exit;
             }
-            let cpu =
-                bpf_cpumask_any_and_distribute(mask1, mask2).cast_signed();
+            let cpu = low32(bpf_cpumask_any_and_distribute(mask1, mask2))
+                .cast_signed();
             if cpu < *nr_cpus {
                 *err = 10;
                 break 'release_exit;
@@ -4002,7 +4393,7 @@ const _: () = {
         if cpumask.is_null() {
             return 0;
         }
-        if cpumask_map_insert(cpumask_map, cpumask) != 0 {
+        if cpumask_map_insert(cpumask_map.cast(), cpumask) != 0 {
             *err = 3;
         }
         0
@@ -4010,7 +4401,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_insert_remove_release(
-        cpumask_map: *const u8,
+        cpumask_map: *const BpfMap,
         err: &mut i32,
     ) -> u64 {
         let cpumask = create_cpumask(err);
@@ -4307,23 +4698,24 @@ const _: () = {
             return 0;
         }
         'out: {
-            if bpf_cpumask_weight(local) != 0 {
+            if low32(bpf_cpumask_weight(local)) != 0 {
                 *err = 3;
                 break 'out;
             }
             bpf_cpumask_set_cpu(0, local);
-            if bpf_cpumask_weight(local) != 1 {
+            if low32(bpf_cpumask_weight(local)) != 1 {
                 *err = 4;
                 break 'out;
             }
             bpf_cpumask_set_cpu(1, local);
-            if bpf_cpumask_test_cpu(1, local) && bpf_cpumask_weight(local) != 2
+            if (bpf_cpumask_test_cpu(1, local) != 0)
+                && low32(bpf_cpumask_weight(local)) != 2
             {
                 *err = 5;
                 break 'out;
             }
             bpf_cpumask_clear(local);
-            if bpf_cpumask_weight(local) != 0 {
+            if low32(bpf_cpumask_weight(local)) != 0 {
                 *err = 6;
                 break 'out;
             }
@@ -4363,7 +4755,9 @@ const _: () = {
         if local.is_null() {
             return 0;
         }
-        let ret = bpf_cpumask_populate(local, toofewbits.as_mut_ptr(), 1);
+        let ret =
+            low32(bpf_cpumask_populate(local, toofewbits.as_mut_ptr(), 1))
+                .cast_signed();
         if ret != -13 {
             *err = 2;
         }
@@ -4391,7 +4785,7 @@ const _: () = {
             return 0;
         }
         let src = bits.as_mut_ptr().cast::<u8>().wrapping_add(1);
-        let ret = bpf_cpumask_populate(mask, src, 1024);
+        let ret = low32(bpf_cpumask_populate(mask, src, 1024)).cast_signed();
         if ret != -22 {
             *err = 2;
         }
@@ -4421,8 +4815,12 @@ const _: () = {
             return 0;
         }
         'out: {
-            let ret =
-                bpf_cpumask_populate(mask, bits.as_mut_ptr().cast(), 1024);
+            let ret = low32(bpf_cpumask_populate(
+                mask,
+                bits.as_mut_ptr().cast(),
+                1024,
+            ))
+            .cast_signed();
             if ret != 0 {
                 *err = 2;
                 break 'out;
@@ -4433,7 +4831,7 @@ const _: () = {
             }
             let mut it = MaybeUninit::<u64>::uninit();
             let it = it.as_mut_ptr().cast::<u8>();
-            bpf_iter_num_new(it, 0, *nr_cpus);
+            bpf_iter_num_new(it, 0, i64::from(*nr_cpus).cast_unsigned());
             loop {
                 let t = bpf_iter_num_next(it);
                 if t.is_null() {
@@ -4443,7 +4841,9 @@ const _: () = {
                 if !(0..*nr_cpus).contains(&i) {
                     break;
                 }
-                let bit = bpf_cpumask_test_cpu(i.cast_unsigned(), mask);
+                let bit =
+                    bpf_cpumask_test_cpu(u64::from(i.cast_unsigned()), mask)
+                        != 0;
                 if bit == (i % 2 != 0) {
                     continue;
                 }
@@ -4617,7 +5017,7 @@ const _: () = {
         if !is_test_kfunc_task(pid_tgid, pid) {
             return 0;
         }
-        let status = tasks_kfunc_map_insert(map, task);
+        let status = tasks_kfunc_map_insert(map.cast(), task);
         if status != 0 {
             *err = 1;
         }
@@ -4633,12 +5033,12 @@ const _: () = {
         let mut refcnt: i32 = 0;
         let mut refcnt_after_drop: i32 = 0;
         let task = bpf_get_current_task_btf();
-        let status = tasks_kfunc_map_insert(map, task);
+        let status = tasks_kfunc_map_insert(map.cast(), task);
         if status != 0 {
             *err = 1;
             return 0;
         }
-        let v = tasks_kfunc_map_value_lookup(map, task);
+        let v = tasks_kfunc_map_value_lookup(map.cast(), task);
         if v.is_null() {
             *err = 2;
             return 0;
@@ -4715,12 +5115,12 @@ const _: () = {
         if !is_test_kfunc_task(pid_tgid, pid) {
             return 0;
         }
-        let status = tasks_kfunc_map_insert(map, task);
+        let status = tasks_kfunc_map_insert(map.cast(), task);
         if status != 0 {
             *err = 1;
             return 0;
         }
-        let v = tasks_kfunc_map_value_lookup(map, task);
+        let v = tasks_kfunc_map_value_lookup(map.cast(), task);
         if v.is_null() {
             *err = 2;
             return 0;
@@ -4764,7 +5164,7 @@ const _: () = {
 
     #[inline(never)]
     fn lookup_compare_pid(p: &TaskStruct, err: &mut i32) {
-        let acquired = bpf_task_from_pid(p.pid);
+        let acquired = bpf_task_from_pid(i64::from(p.pid).cast_unsigned());
         if acquired.is_null() {
             *err = 1;
             return;
@@ -4806,7 +5206,7 @@ const _: () = {
 
     #[inline(never)]
     fn is_pid_lookup_valid(pid: i32) -> i32 {
-        let acquired = bpf_task_from_pid(pid);
+        let acquired = bpf_task_from_pid(i64::from(pid).cast_unsigned());
         if !acquired.is_null() {
             bpf_task_release(acquired);
             return 1;
@@ -5025,7 +5425,7 @@ const _: () = {
     fn test_task_from_vpid_invalid(err: &mut i32) -> u64 {
         let mut v_task;
         'err: {
-            v_task = bpf_task_from_vpid(-1);
+            v_task = bpf_task_from_vpid((-1_i64).cast_unsigned());
             if !v_task.is_null() {
                 *err = 1;
                 break 'err;
@@ -5084,246 +5484,303 @@ const _: () = {
 /// and exchange it out, take the ancestors at `cgrp->level` (216) and below
 /// with `bpf_cgroup_ancestor` and compare `self.id`, and look up the parent
 /// by `parent->kn->id` (`kn` 256, `id` 96 of `struct kernfs_node`) with
-/// `bpf_cgroup_from_id`. `prog_tests/cgrp_kfunc.c` states `ASSERT_OK(err,
-/// "skel_load")` on `cgrp_kfunc_success__load`: the kernel loads the seven
-/// programs.
-const _: () = {
-    #[inline(never)]
-    fn is_test_kfunc_task(
-        pid_tgid: u64,
-        pid: &i32,
-        invocations: &mut i32,
-    ) -> bool {
-        let cur_pid = low32(pid_tgid >> 32).cast_signed();
-        let same = *pid == cur_pid;
-        if same {
-            // SAFETY: `invocations` names the 4-byte `.bss` global.
-            unsafe {
-                core::sync::atomic::AtomicI32::from_ptr(ptr::from_mut(
-                    invocations,
-                ))
+/// `bpf_cgroup_from_id`. Each `tp_btf/cgroup_mkdir` program takes the 2
+/// arguments of the tracepoint (`struct cgroup *cgrp`, `const char *path`)
+/// as its context and reads `cgrp` at 0. `prog_tests/cgrp_kfunc.c` states
+/// `ASSERT_OK(err, "skel_load")` on `cgrp_kfunc_success__load`: the kernel
+/// loads the seven programs.
+const _: () =
+    {
+        static __CGRPS_KFUNC_MAP: BpfMap =
+            BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1, 0);
+
+        #[inline(never)]
+        fn is_test_kfunc_task(
+            pid_tgid: u64,
+            pid: &i32,
+            invocations: &mut i32,
+        ) -> bool {
+            let cur_pid = low32(pid_tgid >> 32).cast_signed();
+            let same = *pid == cur_pid;
+            if same {
+                // SAFETY: `invocations` names the 4-byte `.bss` global.
+                unsafe {
+                    core::sync::atomic::AtomicI32::from_ptr(ptr::from_mut(
+                        invocations,
+                    ))
+                }
+                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
             }
-            .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            same
         }
-        same
-    }
 
-    #[inline(never)]
-    fn test_cgrp_acquire_release_argument(
-        cgrp: *mut u8,
-        pid_tgid: u64,
-        pid: &i32,
-        invocations: &mut i32,
-        err: &mut i32,
-    ) -> u64 {
-        if !is_test_kfunc_task(pid_tgid, pid, invocations) {
-            return 0;
+        #[inline(never)]
+        fn test_cgrp_acquire_release_argument(
+            context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
+            pid_tgid: u64,
+            pid: &i32,
+            invocations: &mut i32,
+            err: &mut i32,
+        ) -> u64 {
+            let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(
+                load64(ptr::from_ref(context).cast::<u8>(), 0),
+            ));
+            if !is_test_kfunc_task(pid_tgid, pid, invocations) {
+                return 0;
+            }
+            let acquired = bpf_cgroup_acquire(cgrp);
+            if acquired.is_null() {
+                *err = 1;
+            } else {
+                bpf_cgroup_release(acquired);
+            }
+            0
         }
-        let acquired = bpf_cgroup_acquire(cgrp);
-        if acquired.is_null() {
-            *err = 1;
-        } else {
-            bpf_cgroup_release(acquired);
-        }
-        0
-    }
 
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn test_cgrp_acquire_leave_in_map(
-        map: *const u8,
-        cgrp: *mut u8,
-        pid_tgid: u64,
-        pid: &i32,
-        invocations: &mut i32,
-        err: &mut i32,
-    ) -> u64 {
-        if !is_test_kfunc_task(pid_tgid, pid, invocations) {
-            return 0;
+        #[inline(never)]
+        fn test_cgrp_acquire_leave_in_map(
+            context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
+            pid_tgid: u64,
+            pid: &i32,
+            invocations: &mut i32,
+            err: &mut i32,
+        ) -> u64 {
+            let map = &raw const __CGRPS_KFUNC_MAP;
+            let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(
+                load64(ptr::from_ref(context).cast::<u8>(), 0),
+            ));
+            if !is_test_kfunc_task(pid_tgid, pid, invocations) {
+                return 0;
+            }
+            let status =
+                cgrps_kfunc_map_insert(map, cgrp, cgrp.wrapping_add(72));
+            if status != 0 {
+                *err = 1;
+            }
+            0
         }
-        let status = cgrps_kfunc_map_insert(map, cgrp, cgrp.wrapping_add(72));
-        if status != 0 {
-            *err = 1;
-        }
-        0
-    }
 
-    #[inline(never)]
-    fn test_cgrp_xchg_release(
-        map: *const u8,
-        cgrp: *mut u8,
-        pid_tgid: u64,
-        pid: &i32,
-        invocations: &mut i32,
-        err: &mut i32,
-    ) -> u64 {
-        if !is_test_kfunc_task(pid_tgid, pid, invocations) {
-            return 0;
+        #[inline(never)]
+        fn test_cgrp_xchg_release(
+            context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
+            pid_tgid: u64,
+            pid: &i32,
+            invocations: &mut i32,
+            err: &mut i32,
+        ) -> u64 {
+            let map = &raw const __CGRPS_KFUNC_MAP;
+            let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(
+                load64(ptr::from_ref(context).cast::<u8>(), 0),
+            ));
+            if !is_test_kfunc_task(pid_tgid, pid, invocations) {
+                return 0;
+            }
+            let status =
+                cgrps_kfunc_map_insert(map, cgrp, cgrp.wrapping_add(72));
+            if status != 0 {
+                *err = 1;
+                return 0;
+            }
+            let v = cgrps_kfunc_map_value_lookup(map, cgrp.wrapping_add(72));
+            if v.is_null() {
+                *err = 2;
+                return 0;
+            }
+            let kptr = load_kptr(v, 0);
+            if kptr.is_null() {
+                *err = 4;
+                return 0;
+            }
+            let cg = bpf_cgroup_ancestor(kptr, 1);
+            if !cg.is_null() {
+                bpf_cgroup_release(cg);
+            }
+            let kptr = bpf_kptr_xchg(v, ptr::null_mut());
+            if kptr.is_null() {
+                *err = 3;
+                return 0;
+            }
+            bpf_cgroup_release(kptr);
+            0
         }
-        let status = cgrps_kfunc_map_insert(map, cgrp, cgrp.wrapping_add(72));
-        if status != 0 {
-            *err = 1;
-            return 0;
-        }
-        let v = cgrps_kfunc_map_value_lookup(map, cgrp.wrapping_add(72));
-        if v.is_null() {
-            *err = 2;
-            return 0;
-        }
-        let kptr = load_kptr(v, 0);
-        if kptr.is_null() {
-            *err = 4;
-            return 0;
-        }
-        let cg = bpf_cgroup_ancestor(kptr, 1);
-        if !cg.is_null() {
-            bpf_cgroup_release(cg);
-        }
-        let kptr = bpf_kptr_xchg(v, ptr::null_mut());
-        if kptr.is_null() {
-            *err = 3;
-            return 0;
-        }
-        bpf_cgroup_release(kptr);
-        0
-    }
 
-    #[inline(never)]
-    fn test_cgrp_get_release(
-        map: *const u8,
-        cgrp: *mut u8,
-        pid_tgid: u64,
-        pid: &i32,
-        invocations: &mut i32,
-        err: &mut i32,
-    ) -> u64 {
-        if !is_test_kfunc_task(pid_tgid, pid, invocations) {
-            return 0;
+        #[inline(never)]
+        fn test_cgrp_get_release(
+            context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
+            pid_tgid: u64,
+            pid: &i32,
+            invocations: &mut i32,
+            err: &mut i32,
+        ) -> u64 {
+            let map = &raw const __CGRPS_KFUNC_MAP;
+            let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(
+                load64(ptr::from_ref(context).cast::<u8>(), 0),
+            ));
+            if !is_test_kfunc_task(pid_tgid, pid, invocations) {
+                return 0;
+            }
+            let status =
+                cgrps_kfunc_map_insert(map, cgrp, cgrp.wrapping_add(72));
+            if status != 0 {
+                *err = 1;
+                return 0;
+            }
+            let v = cgrps_kfunc_map_value_lookup(map, cgrp.wrapping_add(72));
+            if v.is_null() {
+                *err = 2;
+                return 0;
+            }
+            bpf_rcu_read_lock();
+            let kptr = load_kptr(v, 0);
+            if kptr.is_null() {
+                *err = 3;
+            }
+            bpf_rcu_read_unlock();
+            0
         }
-        let status = cgrps_kfunc_map_insert(map, cgrp, cgrp.wrapping_add(72));
-        if status != 0 {
-            *err = 1;
-            return 0;
-        }
-        let v = cgrps_kfunc_map_value_lookup(map, cgrp.wrapping_add(72));
-        if v.is_null() {
-            *err = 2;
-            return 0;
-        }
-        bpf_rcu_read_lock();
-        let kptr = load_kptr(v, 0);
-        if kptr.is_null() {
-            *err = 3;
-        }
-        bpf_rcu_read_unlock();
-        0
-    }
 
-    #[inline(never)]
-    fn test_cgrp_get_ancestors(
-        cgrp: *mut u8,
-        pid_tgid: u64,
-        pid: &i32,
-        invocations: &mut i32,
-        err: &mut i32,
-    ) -> u64 {
-        if !is_test_kfunc_task(pid_tgid, pid, invocations) {
-            return 0;
-        }
-        let level = low32(probe32(cgrp, 216)).cast_signed();
-        let this = bpf_cgroup_ancestor(cgrp, level);
-        if this.is_null() {
-            *err = 1;
-            return 0;
-        }
-        if probe32(this, 72) != probe32(cgrp, 72) {
+        #[inline(never)]
+        fn test_cgrp_get_ancestors(
+            context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
+            pid_tgid: u64,
+            pid: &i32,
+            invocations: &mut i32,
+            err: &mut i32,
+        ) -> u64 {
+            let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(
+                load64(ptr::from_ref(context).cast::<u8>(), 0),
+            ));
+            if !is_test_kfunc_task(pid_tgid, pid, invocations) {
+                return 0;
+            }
+            let level = low32(probe32(cgrp, 216)).cast_signed();
+            let this =
+                bpf_cgroup_ancestor(cgrp, i64::from(level).cast_unsigned());
+            if this.is_null() {
+                *err = 1;
+                return 0;
+            }
+            if probe32(this, 72) != probe32(cgrp, 72) {
+                bpf_cgroup_release(this);
+                *err = 2;
+                return 0;
+            }
             bpf_cgroup_release(this);
-            *err = 2;
-            return 0;
+            let ancestor1 = bpf_cgroup_ancestor(
+                cgrp,
+                i64::from(level.wrapping_sub(1)).cast_unsigned(),
+            );
+            if ancestor1.is_null() {
+                *err = 3;
+                return 0;
+            }
+            bpf_cgroup_release(ancestor1);
+            let invalid = bpf_cgroup_ancestor(cgrp, 10000);
+            if !invalid.is_null() {
+                bpf_cgroup_release(invalid);
+                *err = 4;
+                return 0;
+            }
+            let invalid = bpf_cgroup_ancestor(cgrp, (-1_i64).cast_unsigned());
+            if !invalid.is_null() {
+                bpf_cgroup_release(invalid);
+                *err = 5;
+                return 0;
+            }
+            0
         }
-        bpf_cgroup_release(this);
-        let ancestor1 = bpf_cgroup_ancestor(cgrp, level.wrapping_sub(1));
-        if ancestor1.is_null() {
-            *err = 3;
-            return 0;
-        }
-        bpf_cgroup_release(ancestor1);
-        let invalid = bpf_cgroup_ancestor(cgrp, 10000);
-        if !invalid.is_null() {
-            bpf_cgroup_release(invalid);
-            *err = 4;
-            return 0;
-        }
-        let invalid = bpf_cgroup_ancestor(cgrp, -1);
-        if !invalid.is_null() {
-            bpf_cgroup_release(invalid);
-            *err = 5;
-            return 0;
-        }
-        0
-    }
 
-    #[inline(never)]
-    fn test_cgrp_from_id(
-        cgrp: *mut u8,
-        pid_tgid: u64,
-        pid: &i32,
-        invocations: &mut i32,
-        err: &mut i32,
-    ) -> u64 {
-        if !is_test_kfunc_task(pid_tgid, pid, invocations) {
-            return 0;
-        }
-        let level = low32(probe32(cgrp, 216)).cast_signed();
-        let parent = bpf_cgroup_ancestor(cgrp, level.wrapping_sub(1));
-        if parent.is_null() {
-            *err = 1;
-            return 0;
-        }
-        let kn: *const u8 =
-            ptr::with_exposed_provenance(offset(probe64(parent, 256)));
-        let parent_cgid = probe64(kn, 96);
-        bpf_cgroup_release(parent);
-        let res = bpf_cgroup_from_id(parent_cgid);
-        if res.is_null() {
-            *err = 2;
-            return 0;
-        }
-        bpf_cgroup_release(res);
-        if res != parent {
-            *err = 3;
-            return 0;
-        }
-        let res = bpf_cgroup_from_id(u64::MAX);
-        if !res.is_null() {
+        #[inline(never)]
+        fn test_cgrp_from_id(
+            context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
+            pid_tgid: u64,
+            pid: &i32,
+            invocations: &mut i32,
+            err: &mut i32,
+        ) -> u64 {
+            let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(
+                load64(ptr::from_ref(context).cast::<u8>(), 0),
+            ));
+            if !is_test_kfunc_task(pid_tgid, pid, invocations) {
+                return 0;
+            }
+            let level = low32(probe32(cgrp, 216)).cast_signed();
+            let parent = bpf_cgroup_ancestor(
+                cgrp,
+                i64::from(level.wrapping_sub(1)).cast_unsigned(),
+            );
+            if parent.is_null() {
+                *err = 1;
+                return 0;
+            }
+            let kn: *const u8 =
+                ptr::with_exposed_provenance(offset(probe64(parent, 256)));
+            let parent_cgid = probe64(kn, 96);
+            bpf_cgroup_release(parent);
+            let res = bpf_cgroup_from_id(parent_cgid);
+            if res.is_null() {
+                *err = 2;
+                return 0;
+            }
             bpf_cgroup_release(res);
-            *err = 4;
-            return 0;
+            if res != parent {
+                *err = 3;
+                return 0;
+            }
+            let res = bpf_cgroup_from_id(u64::MAX);
+            if !res.is_null() {
+                bpf_cgroup_release(res);
+                *err = 4;
+                return 0;
+            }
+            0
         }
-        0
-    }
 
-    #[inline(never)]
-    fn test_cgrp_from_id_ns() -> u64 {
-        let cg = bpf_cgroup_from_id(1);
-        if cg.is_null() {
-            return 42;
+        #[inline(never)]
+        fn test_cgrp_from_id_ns() -> u64 {
+            let cg = bpf_cgroup_from_id(1);
+            if cg.is_null() {
+                return 42;
+            }
+            bpf_cgroup_release(cg);
+            0
         }
-        bpf_cgroup_release(cg);
-        0
-    }
 
-    holds!(
-        test_cgrp_acquire_release_argument,
-        test_cgrp_acquire_leave_in_map,
-        test_cgrp_xchg_release,
-        test_cgrp_get_release,
-        test_cgrp_get_ancestors,
-        test_cgrp_from_id,
-        test_cgrp_from_id_ns,
-        => [LinuxSafe, XDP]
-    );
-};
+        holds!(
+            test_cgrp_acquire_release_argument,
+            test_cgrp_acquire_leave_in_map,
+            test_cgrp_xchg_release,
+            test_cgrp_get_release,
+            test_cgrp_get_ancestors,
+            test_cgrp_from_id,
+            test_cgrp_from_id_ns,
+            => [LinuxSafe, XDP]
+        );
+    };
 
 /// `progs/kfunc_module_order.c:7` to `:30`: `call_kfunc_xy` and
 /// `call_kfunc_yx`, `classifier` programs that call the kfuncs of two
@@ -5334,8 +5791,8 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn call_kfunc_xy() -> u64 {
-        let ret1 = bpf_test_modorder_retx();
-        let ret2 = bpf_test_modorder_rety();
+        let ret1 = low32(bpf_test_modorder_retx()).cast_signed();
+        let ret2 = low32(bpf_test_modorder_rety()).cast_signed();
         if ret1 == i32::from(b'x') && ret2 == i32::from(b'y') {
             0
         } else {
@@ -5345,8 +5802,8 @@ const _: () = {
 
     #[inline(never)]
     fn call_kfunc_yx() -> u64 {
-        let ret1 = bpf_test_modorder_rety();
-        let ret2 = bpf_test_modorder_retx();
+        let ret1 = low32(bpf_test_modorder_rety()).cast_signed();
+        let ret2 = low32(bpf_test_modorder_retx()).cast_signed();
         if ret1 == i32::from(b'y') && ret2 == i32::from(b'x') {
             0
         } else {
@@ -5363,7 +5820,7 @@ const _: () = {
 /// into its kptr; every path past a failure releases `ctx` or the context
 /// the exchange answers (`-ENOENT` -2, `-EEXIST` -17).
 #[inline(always)]
-fn crypto_ctx_insert(map: *const u8, ctx: *mut u8) -> i32 {
+fn crypto_ctx_insert(map: *const BpfMap, ctx: *mut u8) -> i32 {
     let key: u32 = 0;
     let local: u64 = 0;
     let err = bpf_map_update_elem(
@@ -5371,7 +5828,8 @@ fn crypto_ctx_insert(map: *const u8, ctx: *mut u8) -> i32 {
         (&raw const key).cast(),
         (&raw const local).cast(),
         0,
-    );
+    )
+    .cast_signed();
     if err != 0 {
         bpf_crypto_ctx_release(ctx);
         return low32(err.cast_unsigned()).cast_signed();
@@ -5454,14 +5912,18 @@ const _: () = {
             return -1;
         }
         let mut ip6h = [0_u8; 40];
-        if bpf_skb_load_bytes(skb, 14, ip6h.as_mut_ptr(), 40) != 0 {
+        if bpf_skb_load_bytes(skb, 14, ip6h.as_mut_ptr(), 40).cast_signed() != 0
+        {
             return -1;
         }
         if ip6h[6] != 17 {
             return -1;
         }
         let mut udph = [0_u8; 8];
-        if bpf_skb_load_bytes(skb, 14 + 40, udph.as_mut_ptr(), 8) != 0 {
+        if bpf_skb_load_bytes(skb, u64::from(14_u32 + 40), udph.as_mut_ptr(), 8)
+            .cast_signed()
+            != 0
+        {
             return -1;
         }
         if load16(udph.as_ptr(), 2) != u64::from(udp_test_port.swap_bytes()) {
@@ -5471,7 +5933,7 @@ const _: () = {
         if len < offset + 16 {
             return -1;
         }
-        bpf_skb_pull_data(skb, offset + 16);
+        bpf_skb_pull_data(skb, u64::from(offset + 16));
         bpf_dynptr_from_skb(skb, 0, psrc);
         bpf_dynptr_adjust(psrc, u64::from(offset), u64::from(offset + 16));
         0
@@ -5498,7 +5960,7 @@ const _: () = {
             *status = err;
             return 0;
         }
-        let err = crypto_ctx_insert(map, cctx);
+        let err = crypto_ctx_insert(map.cast(), cctx);
         if err != 0 && err != -17 {
             *status = err;
         }
@@ -5531,7 +5993,7 @@ const _: () = {
                     return 2;
                 }
                 let key: u32 = 0;
-                let v = bpf_map_lookup_elem(map, (&raw const key).cast());
+                let v = bpf_map_lookup_elem(map.cast(), (&raw const key).cast());
                 if v.is_null() {
                     *status = -2;
                     return 2;
@@ -5542,7 +6004,7 @@ const _: () = {
                     return 2;
                 }
                 bpf_dynptr_from_mem(dst_bad.as_mut_ptr(), 8, 0, pdst);
-                *status = $kfunc(ctx, psrc, pdst, ptr::null());
+                *status = low32($kfunc(ctx, psrc, pdst, ptr::null())).cast_signed();
                 if *status == 0 {
                     *status = -5;
                 }
@@ -5550,7 +6012,7 @@ const _: () = {
                     return 2;
                 }
                 bpf_dynptr_from_mem(dst.as_mut_ptr(), 16, 0, pdst);
-                *status = $kfunc(ctx, psrc, pdst, ptr::null());
+                *status = low32($kfunc(ctx, psrc, pdst, ptr::null())).cast_signed();
                 2
             }
         )+
@@ -5601,7 +6063,7 @@ const _: () = {
             *status = err;
             return 0;
         }
-        err = crypto_ctx_insert(map, cctx);
+        err = crypto_ctx_insert(map.cast(), cctx);
         if err != 0 && err != -17 {
             *status = err;
         }
@@ -5610,12 +6072,13 @@ const _: () = {
 
     #[inline(never)]
     fn crypto_encrypt(
-        skb: *const u8,
-        map: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        map: *const BpfMap,
         dst: &mut [u8; 256],
         status: &mut i32,
         hits: &AtomicU64,
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let len: u32 = 16;
         let mut psrc = MaybeUninit::<[u64; 2]>::uninit();
         let mut pdst = MaybeUninit::<[u64; 2]>::uninit();
@@ -5634,19 +6097,21 @@ const _: () = {
         }
         bpf_dynptr_from_skb(skb, 0, psrc);
         bpf_dynptr_from_mem(dst.as_mut_ptr(), u64::from(len), 0, pdst);
-        *status = bpf_crypto_encrypt(ctx, psrc, pdst, ptr::null());
+        *status = low32(bpf_crypto_encrypt(ctx, psrc, pdst, ptr::null()))
+            .cast_signed();
         hits.fetch_add(1, SeqCst);
         0
     }
 
     #[inline(never)]
     fn crypto_decrypt(
-        skb: *const u8,
-        map: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        map: *const BpfMap,
         dst: &mut [u8; 256],
         status: &mut i32,
         hits: &AtomicU64,
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let len: u32 = 16;
         let mut psrc = MaybeUninit::<[u64; 2]>::uninit();
         let mut pdst = MaybeUninit::<[u64; 2]>::uninit();
@@ -5663,7 +6128,8 @@ const _: () = {
         }
         bpf_dynptr_from_skb(skb, 0, psrc);
         bpf_dynptr_from_mem(dst.as_mut_ptr(), u64::from(len), 0, pdst);
-        *status = bpf_crypto_decrypt(ctx, psrc, pdst, ptr::null());
+        *status = low32(bpf_crypto_decrypt(ctx, psrc, pdst, ptr::null()))
+            .cast_signed();
         hits.fetch_add(1, SeqCst);
         0
     }
@@ -5695,48 +6161,51 @@ const _: () = {
         let mut z: u64 = 0;
         *arg_cnt = bpf_get_func_arg_cnt(ctx);
         let mut result = u64::from(*arg_cnt == 2);
-        let err = bpf_get_func_arg(ctx, 0, &raw mut a);
+        let err = bpf_get_func_arg(ctx, 0, &raw mut a).cast_signed();
         result &= u64::from(err == 0 && low32(a).cast_signed() == 5);
-        let err = bpf_get_func_arg(ctx, 1, &raw mut aux);
+        let err = bpf_get_func_arg(ctx, 1, &raw mut aux).cast_signed();
         *aux_arg = aux;
         result &= u64::from(err == 0 && aux != 0);
-        let err = bpf_get_func_arg(ctx, 2, &raw mut z);
+        let err = bpf_get_func_arg(ctx, 2, &raw mut z).cast_signed();
         result &= u64::from(err == -22);
         result
     }
 
     #[inline(never)]
     fn trace_implicit_arg_fentry(
-        ctx: *const u8,
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         fentry_result: &mut u64,
         fentry_arg_cnt: &mut u64,
         fentry_aux_arg: &mut u64,
     ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let mut ret: u64 = 0;
         *fentry_result =
             check_implicit_args(ctx, fentry_arg_cnt, fentry_aux_arg);
-        let err = bpf_get_func_ret(ctx, &raw mut ret);
+        let err = bpf_get_func_ret(ctx, &raw mut ret).cast_signed();
         *fentry_result &= u64::from(err == -95);
         0
     }
 
     #[inline(never)]
     fn trace_implicit_arg_fexit(
-        ctx: *const u8,
+        ctx: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
         fexit_result: &mut u64,
         fexit_arg_cnt: &mut u64,
         fexit_aux_arg: &mut u64,
     ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let mut ret: u64 = 0;
         *fexit_result = check_implicit_args(ctx, fexit_arg_cnt, fexit_aux_arg);
-        let err = bpf_get_func_ret(ctx, &raw mut ret);
+        let err = bpf_get_func_ret(ctx, &raw mut ret).cast_signed();
         *fexit_result &= u64::from(err == 0 && ret == 5);
         0
     }
 
     #[inline(never)]
     fn trigger_implicit_arg() -> u64 {
-        i64::from(bpf_kfunc_implicit_arg(5)).cast_unsigned()
+        i64::from(low32(bpf_kfunc_implicit_arg(5)).cast_signed())
+            .cast_unsigned()
     }
 
     holds!(
@@ -5765,15 +6234,24 @@ const _: () = {
 /// `prog_tests/sock_destroy.c` states `ASSERT_OK_PTR(skel, "skel_open")` on
 /// `sock_destroy_prog__open_and_load()`: the kernel loads the six programs.
 const _: () = {
+    static TCP_CONN_SOCKETS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+    static UDP_CONN_SOCKETS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
     fn sock_connect(
-        ctx: *const u8,
+        ctx: &BpfSockAddr<
+            BPF_PROG_TYPE_CGROUP_SOCK_ADDR,
+            BPF_CGROUP_INET6_CONNECT,
+        >,
         family: u32,
         user_family: u32,
         protocol: u32,
-        tcp_conn_sockets: *const u8,
-        udp_conn_sockets: *const u8,
     ) -> u64 {
+        let tcp_conn_sockets = &raw const TCP_CONN_SOCKETS;
+        let udp_conn_sockets = &raw const UDP_CONN_SOCKETS;
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let key: i32 = 0;
         let keyc: u32 = 0;
         if family != 10 || user_family != 10 {
@@ -5801,10 +6279,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_tcp6_client(
-        sk_common: *const u8,
-        tcp_conn_sockets: *const u8,
-    ) -> u64 {
+    fn iter_tcp6_client(sk_common: *const u8) -> u64 {
+        let tcp_conn_sockets = &raw const TCP_CONN_SOCKETS;
         let key: i32 = 0;
         if sk_common.is_null() {
             return 0;
@@ -5832,7 +6308,7 @@ const _: () = {
         if probe16(sk_common, 16) != 10 {
             return 0;
         }
-        let tcp_sk = bpf_skc_to_tcp6_sock(sk_common);
+        let tcp_sk = bpf_skc_to_tcp6_sock(sk_common.cast());
         if tcp_sk.is_null() {
             return 0;
         }
@@ -5846,10 +6322,10 @@ const _: () = {
     #[inline(never)]
     fn iter_tcp6_timewait(
         sk_common: *const u8,
-        tcp_conn_sockets: *const u8,
         tw_found: &mut i32,
         tw_destroy_err: &mut i32,
     ) -> u64 {
+        let tcp_conn_sockets = &raw const TCP_CONN_SOCKETS;
         let key: i32 = 0;
         if sk_common.is_null() {
             return 0;
@@ -5857,7 +6333,7 @@ const _: () = {
         if probe16(sk_common, 16) != 10 {
             return 0;
         }
-        if bpf_skc_to_tcp_timewait_sock(sk_common).is_null() {
+        if bpf_skc_to_tcp_timewait_sock(sk_common.cast()).is_null() {
             return 0;
         }
         let val =
@@ -5869,12 +6345,13 @@ const _: () = {
             return 0;
         }
         *tw_found = tw_found.wrapping_add(1);
-        *tw_destroy_err = bpf_sock_destroy(sk_common);
+        *tw_destroy_err = low32(bpf_sock_destroy(sk_common)).cast_signed();
         0
     }
 
     #[inline(never)]
-    fn iter_udp6_client(udp_sk: *const u8, udp_conn_sockets: *const u8) -> u64 {
+    fn iter_udp6_client(udp_sk: *const u8) -> u64 {
+        let udp_conn_sockets = &raw const UDP_CONN_SOCKETS;
         let key: i32 = 0;
         if udp_sk.is_null() {
             return 0;
@@ -5991,12 +6468,12 @@ const _: () = {
 
         #[inline(always)]
         fn lookup(ctx: *const u8, tuple: &mut [u8; 36], tuple_sz: u32, opts: &mut [u8; 16], opts_sz: u32) -> *mut u8 {
-            $lookup_fn(ctx, tuple.as_mut_ptr(), tuple_sz, opts.as_mut_ptr(), opts_sz)
+            $lookup_fn(ctx, tuple.as_mut_ptr(), u64::from(tuple_sz), opts.as_mut_ptr(), u64::from(opts_sz))
         }
 
         #[inline(always)]
         fn alloc(ctx: *const u8, tuple: &mut [u8; 36], tuple_sz: u32, opts: &mut [u8; 16], opts_sz: u32) -> *mut u8 {
-            $alloc_fn(ctx, tuple.as_mut_ptr(), tuple_sz, opts.as_mut_ptr(), opts_sz)
+            $alloc_fn(ctx, tuple.as_mut_ptr(), u64::from(tuple_sz), opts.as_mut_ptr(), u64::from(opts_sz))
         }
 
         #[inline(always)]
@@ -6095,23 +6572,23 @@ const _: () = {
             }
 
             let tuple = bpf_tuple.as_mut_ptr();
-            store32(tuple, 0, u64::from(bpf_get_prandom_u32()));
-            store32(tuple, 4, u64::from(bpf_get_prandom_u32()));
-            store16(tuple, 8, u64::from(bpf_get_prandom_u32()));
-            store16(tuple, 10, u64::from(bpf_get_prandom_u32()));
+            store32(tuple, 0, bpf_get_prandom_u32());
+            store32(tuple, 4, bpf_get_prandom_u32());
+            store16(tuple, 8, bpf_get_prandom_u32());
+            store16(tuple, 10, bpf_get_prandom_u32());
 
             let ct = alloc(ctx, &mut bpf_tuple, 12, &mut opts_def, 12);
             if !ct.is_null() {
-                let sport = low16(u64::from(bpf_get_prandom_u32() % 65535 + 1));
-                let dport = low16(u64::from(bpf_get_prandom_u32() % 65535 + 1));
+                let sport = low16(u64::from(low32(bpf_get_prandom_u32()) % 65535 + 1));
+                let dport = low16(u64::from(low32(bpf_get_prandom_u32()) % 65535 + 1));
                 let mut saddr = [0_u8; 16];
                 let mut daddr = [0_u8; 16];
                 bpf_ct_set_timeout(ct, 10000);
                 store32(ct, 168, 77);
-                store32(saddr.as_mut_ptr(), 0, u64::from(bpf_get_prandom_u32()));
-                bpf_ct_set_nat_info(ct, saddr.as_ptr(), i32::from(sport), 0);
-                store32(daddr.as_mut_ptr(), 0, u64::from(bpf_get_prandom_u32()));
-                bpf_ct_set_nat_info(ct, daddr.as_ptr(), i32::from(dport), 1);
+                store32(saddr.as_mut_ptr(), 0, bpf_get_prandom_u32());
+                bpf_ct_set_nat_info(ct, saddr.as_ptr(), i64::from(i32::from(sport)).cast_unsigned(), 0);
+                store32(daddr.as_mut_ptr(), 0, bpf_get_prandom_u32());
+                bpf_ct_set_nat_info(ct, daddr.as_ptr(), i64::from(i32::from(dport)).cast_unsigned(), 1);
                 let ct_ins = bpf_ct_insert_entry(ct);
                 if !ct_ins.is_null() {
                     let ct_lk = lookup(ctx, &mut bpf_tuple, 12, &mut opts_def, 12);
@@ -6132,7 +6609,7 @@ const _: () = {
                         bss.test_delta_timeout =
                             low32(div64(u64::from(bss.test_delta_timeout), config_hz));
                         bss.test_insert_lookup_mark = low32(probe32(ct_lk, 168));
-                        bpf_ct_change_status(ct_lk, 0x8 | 0x2);
+                        bpf_ct_change_status(ct_lk, u64::from(0x8_u32 | 0x2));
                         bss.test_status = low32(probe64(ct_lk, 128));
                         bpf_ct_release(ct_lk);
                         bss.test_succ_lookup = 0;
@@ -6183,24 +6660,24 @@ const _: () = {
             }
 
             let tuple = bpf_tuple.as_mut_ptr();
-            store32(tuple, 0, u64::from(bpf_get_prandom_u32()));
-            store32(tuple, 4, u64::from(bpf_get_prandom_u32()));
-            store16(tuple, 8, u64::from(bpf_get_prandom_u32()));
-            store16(tuple, 10, u64::from(bpf_get_prandom_u32()));
+            store32(tuple, 0, bpf_get_prandom_u32());
+            store32(tuple, 4, bpf_get_prandom_u32());
+            store16(tuple, 8, bpf_get_prandom_u32());
+            store16(tuple, 10, bpf_get_prandom_u32());
 
             store16(opts_def.as_mut_ptr(), 10, 10);
             opts_def[12] = 1;
             let ct = alloc(ctx, &mut bpf_tuple, 12, &mut opts_def, 16);
             if !ct.is_null() {
-                let sport = low16(u64::from(bpf_get_prandom_u32() % 65535 + 1));
-                let dport = low16(u64::from(bpf_get_prandom_u32() % 65535 + 1));
+                let sport = low16(u64::from(low32(bpf_get_prandom_u32()) % 65535 + 1));
+                let dport = low16(u64::from(low32(bpf_get_prandom_u32()) % 65535 + 1));
                 let mut saddr = [0_u8; 16];
                 let mut daddr = [0_u8; 16];
                 bpf_ct_set_timeout(ct, 10000);
-                store32(saddr.as_mut_ptr(), 0, u64::from(bpf_get_prandom_u32()));
-                bpf_ct_set_nat_info(ct, saddr.as_ptr(), i32::from(sport), 0);
-                store32(daddr.as_mut_ptr(), 0, u64::from(bpf_get_prandom_u32()));
-                bpf_ct_set_nat_info(ct, daddr.as_ptr(), i32::from(dport), 1);
+                store32(saddr.as_mut_ptr(), 0, bpf_get_prandom_u32());
+                bpf_ct_set_nat_info(ct, saddr.as_ptr(), i64::from(i32::from(sport)).cast_unsigned(), 0);
+                store32(daddr.as_mut_ptr(), 0, bpf_get_prandom_u32());
+                bpf_ct_set_nat_info(ct, daddr.as_ptr(), i64::from(i32::from(dport)).cast_unsigned(), 1);
                 let ct_ins = bpf_ct_insert_entry(ct);
                 if !ct_ins.is_null() {
                     let ct_lk = lookup(ctx, &mut bpf_tuple, 12, &mut opts_def, 16);
@@ -6305,11 +6782,12 @@ const _: () = {
             if tmp.is_null() {
                 break;
             }
-            let ret = bpf_cgroup_read_xattr(
+            let ret = low32(bpf_cgroup_read_xattr(
                 ptr::with_exposed_provenance_mut(offset(load64(tmp, 0))),
                 b"user.bpf_test\0".as_ptr(),
                 value_ptr,
-            );
+            ))
+            .cast_signed();
             if ret < 0 {
                 continue;
             }
@@ -6318,7 +6796,9 @@ const _: () = {
                     xattr_value.as_ptr(),
                     21,
                     expected_value_a.as_ptr(),
-                ) == 0
+                )
+                .cast_signed()
+                    == 0
             {
                 *found_value_a = true;
             }
@@ -6327,7 +6807,9 @@ const _: () = {
                     xattr_value.as_ptr(),
                     21,
                     expected_value_b.as_ptr(),
-                ) == 0
+                )
+                .cast_signed()
+                    == 0
             {
                 *found_value_b = true;
             }
@@ -6403,7 +6885,7 @@ const _: () = {
             if ret != 6 {
                 return 0;
             }
-            if bpf_strncmp(value.as_ptr(), 6, expected_value.as_ptr()) != 0 {
+            if bpf_strncmp(value.as_ptr(), 6, expected_value.as_ptr()).cast_signed() != 0 {
                 return 0;
             }
             *found = 1;
@@ -6430,7 +6912,12 @@ const _: () = {
 /// negative write it from a dynptr over the 6-byte global `value_bar`
 /// (`"world"`) and write `"security.selinux"`, or otherwise remove both,
 /// setting the four globals of the outcomes; the kernel turns the calls of
-/// the second into their `_locked` forms. `prog_tests/fs_kfuncs.c` states
+/// the second into their `_locked` forms. The first takes the 2 arguments of
+/// `inode_getxattr(struct dentry *dentry, const char *name)` and the return
+/// slot as its context, and the second the 6 arguments of
+/// `inode_setxattr(struct mnt_idmap *idmap, struct dentry *dentry, const
+/// char *name, const void *value, size_t size, int flags)` and the return
+/// slot, `dentry` at 8 and `name` at 16. `prog_tests/fs_kfuncs.c` states
 /// `ASSERT_OK_PTR(skel, "test_set_remove_xattr__open_and_load")`: the kernel
 /// loads both programs.
 const _: () = {
@@ -6449,7 +6936,9 @@ const _: () = {
     #[inline(always)]
     fn name_match_foo(name: *const u8, name_buf: &mut [u8; 32]) -> bool {
         bpf_probe_read_kernel(name_buf.as_mut_ptr(), 32, name);
-        bpf_strncmp(name_buf.as_ptr(), 17, b"security.bpf.foo\0".as_ptr()) == 0
+        bpf_strncmp(name_buf.as_ptr(), 17, b"security.bpf.foo\0".as_ptr())
+            .cast_signed()
+            == 0
     }
 
     #[inline(always)]
@@ -6458,39 +6947,48 @@ const _: () = {
         let mut value_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let value_ptr = value_ptr.as_mut_ptr().cast::<u8>();
         bpf_dynptr_from_mem(bss.read_value.as_mut_ptr(), 32, 0, value_ptr);
-        let ret = bpf_get_dentry_xattr(
+        let ret = low32(bpf_get_dentry_xattr(
             dentry,
             b"security.bpf.bar\0".as_ptr(),
             value_ptr,
-        );
+        ))
+        .cast_signed();
         if ret < 0 {
             bpf_dynptr_from_mem(bss.value_bar.as_mut_ptr(), 6, 0, value_ptr);
-            let ret = bpf_set_dentry_xattr(
+            let ret = low32(bpf_set_dentry_xattr(
                 dentry,
                 b"security.bpf.bar\0".as_ptr(),
                 value_ptr,
                 0,
-            );
+            ))
+            .cast_signed();
             if ret == 0 {
                 outcome[0] = true;
             }
-            let ret = bpf_set_dentry_xattr(
+            let ret = low32(bpf_set_dentry_xattr(
                 dentry,
                 b"security.selinux\0".as_ptr(),
                 value_ptr,
                 0,
-            );
+            ))
+            .cast_signed();
             if ret != 0 {
                 outcome[2] = true;
             }
         } else {
-            let ret =
-                bpf_remove_dentry_xattr(dentry, b"security.bpf.bar\0".as_ptr());
+            let ret = low32(bpf_remove_dentry_xattr(
+                dentry,
+                b"security.bpf.bar\0".as_ptr(),
+            ))
+            .cast_signed();
             if ret == 0 {
                 outcome[1] = true;
             }
-            let ret =
-                bpf_remove_dentry_xattr(dentry, b"security.selinux\0".as_ptr());
+            let ret = low32(bpf_remove_dentry_xattr(
+                dentry,
+                b"security.selinux\0".as_ptr(),
+            ))
+            .cast_signed();
             if ret != 0 {
                 outcome[3] = true;
             }
@@ -6500,11 +6998,15 @@ const _: () = {
 
     #[inline(never)]
     fn test_inode_getxattr(
-        dentry: *const u8,
-        name: *const u8,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         pid_tgid: u64,
         bss: &mut Bss,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let dentry: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 0)));
+        let name: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 8)));
         let pid = low32(pid_tgid >> 32);
         if pid != bss.monitored_pid {
             return 0;
@@ -6522,16 +7024,16 @@ const _: () = {
 
     #[inline(never)]
     fn test_inode_setxattr(
-        _idmap: *const u8,
-        dentry: *const u8,
-        name: *const u8,
-        _value: *const u8,
-        _size: u64,
-        _flags: i32,
+        context: &BpfRawTracepointArgs<7, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         pid_tgid: u64,
         bss: &mut Bss,
         locked: &mut [bool; 4],
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let dentry: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 8)));
+        let name: *const u8 =
+            ptr::with_exposed_provenance(offset(load64(context, 16)));
         let pid = low32(pid_tgid >> 32);
         if pid != bss.monitored_pid {
             return 0;
@@ -6557,12 +7059,14 @@ const _: () = {
 /// (`SIZEOF_STRUCT_FSVERITY_DIGEST` 4 plus `SHA256_DIGEST_SIZE` 32), returns
 /// 0 past a negative `bpf_get_fsverity_digest`, sets `got_fsverity`, compares
 /// the 36 bytes with `expected_digest` one by one and sets
-/// `digest_matches`. `prog_tests/fs_kfuncs.c` states `ASSERT_OK_PTR(skel,
+/// `digest_matches`; its context holds the file of `file_open(struct file
+/// *file)` and the return slot. `prog_tests/fs_kfuncs.c` states
+/// `ASSERT_OK_PTR(skel,
 /// "test_fsverity__open_and_load")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
     fn test_file_open(
-        f: *const u8,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         pid_tgid: u64,
         monitored_pid: &u32,
         expected_digest: &[u8; 36],
@@ -6570,6 +7074,10 @@ const _: () = {
         got_fsverity: &mut u32,
         digest_matches: &mut u32,
     ) -> u64 {
+        let f: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let mut digest_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let digest_ptr = digest_ptr.as_mut_ptr().cast::<u8>();
         let pid = low32(pid_tgid >> 32);
@@ -6577,7 +7085,7 @@ const _: () = {
             return 0;
         }
         bpf_dynptr_from_mem(digest.as_mut_ptr(), 36, 0, digest_ptr);
-        let ret = bpf_get_fsverity_digest(f, digest_ptr);
+        let ret = low32(bpf_get_fsverity_digest(f, digest_ptr)).cast_signed();
         if ret < 0 {
             return 0;
         }
@@ -6606,19 +7114,25 @@ const _: () = {
 /// into the second, returns `-EPERM` (-1) past a negative answer, looks up
 /// the user key of `user_keyring_serial` (`-ENOENT` -2 at null), checks
 /// the PKCS#7 signature, puts the key and returns the answer through
-/// `set_if_not_errno_or_zero(ret, -EFAULT)`. `prog_tests/verify_pkcs7_sig.c`
-/// states `ASSERT_OK(ret, "test_sig_in_xattr__load")`: the kernel loads the
+/// `set_if_not_errno_or_zero(ret, -EFAULT)`; its context holds the file of
+/// `file_open(struct file *file)` and the return slot.
+/// `prog_tests/verify_pkcs7_sig.c` states `ASSERT_OK(ret,
+/// "test_sig_in_xattr__load")`: the kernel loads the
 /// program.
 const _: () = {
     #[inline(never)]
     fn test_file_open(
-        f: *const u8,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         pid_tgid: u64,
         monitored_pid: &u32,
         digest: &mut [u8; 44],
         sig: &mut [u8; 1024],
         user_keyring_serial: &i32,
     ) -> u64 {
+        let f: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let mut digest_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let mut sig_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let digest_ptr = digest_ptr.as_mut_ptr().cast::<u8>();
@@ -6633,22 +7147,30 @@ const _: () = {
             0,
             digest_ptr,
         );
-        let ret = bpf_get_fsverity_digest(f, digest_ptr);
+        let ret = low32(bpf_get_fsverity_digest(f, digest_ptr)).cast_signed();
         if ret < 0 {
             return 0;
         }
         bpf_dynptr_from_mem(digest.as_mut_ptr(), 44, 0, digest_ptr);
         bpf_dynptr_from_mem(sig.as_mut_ptr(), 1024, 0, sig_ptr);
-        let ret = bpf_get_file_xattr(f, b"user.sig\0".as_ptr(), sig_ptr);
+        let ret = low32(bpf_get_file_xattr(f, b"user.sig\0".as_ptr(), sig_ptr))
+            .cast_signed();
         if ret < 0 {
             return bounded((-1_i64).cast_unsigned(), -4095, 0);
         }
-        let trusted_keyring = bpf_lookup_user_key(*user_keyring_serial, 0);
+        let trusted_keyring = bpf_lookup_user_key(
+            i64::from(*user_keyring_serial).cast_unsigned(),
+            0,
+        );
         if trusted_keyring.is_null() {
             return bounded((-2_i64).cast_unsigned(), -4095, 0);
         }
-        let ret =
-            bpf_verify_pkcs7_signature(digest_ptr, sig_ptr, trusted_keyring);
+        let ret = low32(bpf_verify_pkcs7_signature(
+            digest_ptr,
+            sig_ptr,
+            trusted_keyring,
+        ))
+        .cast_signed();
         bpf_key_put(trusted_keyring);
         let ret = set_if_not_errno_or_zero(ret);
         bounded(i64::from(ret).cast_unsigned(), -4095, 0)
@@ -6661,15 +7183,13 @@ const _: () = {
 /// returns 0 for a pid apart from the global `monitored_pid`, looks up the
 /// user key of `key_serial` with `flags` where `key_serial` stands nonzero
 /// and the system key of `key_id` otherwise, returns `-ENOENT` (-2) at null
-/// and puts the key. `prog_tests/lookup_key.c` states `ASSERT_OK(ret,
+/// and puts the key; its context holds the 4 arguments of the `bpf` hook
+/// and the return slot. `prog_tests/lookup_key.c` states `ASSERT_OK(ret,
 /// "test_lookup_key__load")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
     fn bpf(
-        _cmd: i32,
-        _attr: *const u8,
-        _size: u32,
-        _kernel: bool,
+        _ctx: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         pid_tgid: u64,
         monitored_pid: &u32,
         key_serial: &i32,
@@ -6681,7 +7201,7 @@ const _: () = {
             return 0;
         }
         let bkey = if *key_serial != 0 {
-            bpf_lookup_user_key(*key_serial, *flags)
+            bpf_lookup_user_key(i64::from(*key_serial).cast_unsigned(), *flags)
         } else {
             bpf_lookup_system_key(u64::from(*key_id))
         };
@@ -6707,22 +7227,25 @@ const _: () = {
 /// looks up the user key of `user_keyring_serial` where it stands nonzero and
 /// the system key of `system_keyring_id` otherwise (`-ENOENT` -2 at null),
 /// checks the signature and puts the key; every exit past the probe
-/// returns its answer through `set_if_not_errno_or_zero(ret, -EFAULT)`.
-/// `prog_tests/verify_pkcs7_sig.c` states `ASSERT_OK(ret,
-/// "test_verify_pkcs7_sig__load")`: the kernel loads the program.
+/// returns its answer through `set_if_not_errno_or_zero(ret, -EFAULT)`. Its
+/// context holds the 4 arguments of the `bpf` hook (`union bpf_attr *attr`
+/// at 8) and the return slot. `prog_tests/verify_pkcs7_sig.c` states
+/// `ASSERT_OK(ret, "test_verify_pkcs7_sig__load")`: the kernel loads the
+/// program.
 const _: () = {
     #[inline(never)]
     fn bpf(
-        _cmd: i32,
-        attr: *const u8,
-        _size: u32,
-        _kernel: bool,
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         pid_tgid: u64,
         monitored_pid: &u32,
         user_keyring_serial: &i32,
         system_keyring_id: &u64,
         data_val: Option<&mut [u8; 1049608]>,
     ) -> u64 {
+        let attr: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            8,
+        )));
         let mut data_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let mut sig_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let data_ptr = data_ptr.as_mut_ptr().cast::<u8>();
@@ -6741,6 +7264,7 @@ const _: () = {
                 8,
                 attr.wrapping_add(16),
             )
+            .cast_signed()
             .cast_unsigned(),
         )
         .cast_signed();
@@ -6754,6 +7278,7 @@ const _: () = {
                     1049608,
                     ptr::with_exposed_provenance(offset(value)),
                 )
+                .cast_signed()
                 .cast_unsigned(),
             )
             .cast_signed();
@@ -6777,15 +7302,22 @@ const _: () = {
                 sig_ptr,
             );
             let trusted_keyring = if *user_keyring_serial != 0 {
-                bpf_lookup_user_key(*user_keyring_serial, 0)
+                bpf_lookup_user_key(
+                    i64::from(*user_keyring_serial).cast_unsigned(),
+                    0,
+                )
             } else {
                 bpf_lookup_system_key(*system_keyring_id)
             };
             if trusted_keyring.is_null() {
                 return bounded((-2_i64).cast_unsigned(), -4095, 0);
             }
-            ret =
-                bpf_verify_pkcs7_signature(data_ptr, sig_ptr, trusted_keyring);
+            ret = low32(bpf_verify_pkcs7_signature(
+                data_ptr,
+                sig_ptr,
+                trusted_keyring,
+            ))
+            .cast_signed();
             bpf_key_put(trusted_keyring);
         }
         let ret = set_if_not_errno_or_zero(ret);
@@ -6804,19 +7336,33 @@ const _: () = {
 /// task; and `lsm_run` (`lsm.s/bpf`), which returns 0 for a current task
 /// whose `pid` stands apart from `local_pid` or a `cmd` apart from
 /// `BPF_LINK_CREATE` (28), takes the root cgroup of id 1 and returns -1
-/// where the current task runs outside it. `prog_tests/task_under_cgroup.c`
+/// where the current task runs outside it. `tp_btf_run` takes the 2 arguments
+/// of the tracepoint (`struct task_struct *task`, `u64 clone_flags`) as its
+/// context and `lsm_run` the 4 arguments of the `bpf` hook (`int cmd` at 0)
+/// and the return slot. `prog_tests/task_under_cgroup.c`
 /// states `ASSERT_OK(ret, "test_task_under_cgroup__load")`: the kernel loads
 /// both programs.
 const _: () = {
     #[inline(never)]
     fn tp_btf_run(
-        task: &TaskStruct,
-        _clone_flags: u64,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         pid_tgid: u64,
         local_pid: &i32,
         cgid: &u64,
         remote_pid: &mut i32,
     ) -> u64 {
+        // SAFETY: the 8 bytes at 0 of the context hold the trusted task the
+        // tracepoint passes.
+        let task: &TaskStruct = unsafe {
+            &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+                ptr::from_ref(context).cast::<u8>(),
+                0,
+            )))
+        };
         let mut cgrp: *mut u8 = ptr::null_mut();
         if i64::from(*local_pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
@@ -6837,7 +7383,9 @@ const _: () = {
                 break 'out;
             }
             // SAFETY: as above.
-            if bpf_task_under_cgroup(unsafe { &*acquired }, cgrp) != 0 {
+            if bpf_task_under_cgroup(unsafe { &*acquired }, cgrp).cast_signed()
+                != 0
+            {
                 *remote_pid = tgid;
             }
         }
@@ -6850,12 +7398,11 @@ const _: () = {
 
     #[inline(never)]
     fn lsm_run(
-        cmd: i32,
-        _attr: *const u8,
-        _size: u32,
-        _kernel: bool,
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         local_pid: &i32,
     ) -> u64 {
+        let cmd =
+            low32(load32(ptr::from_ref(context).cast::<u8>(), 0)).cast_signed();
         let mut ret: i32 = 0;
         let task = bpf_get_current_task_btf();
         if *local_pid != task.pid {
@@ -6866,7 +7413,7 @@ const _: () = {
         }
         let cgrp = bpf_cgroup_from_id(1);
         if !cgrp.is_null() {
-            if bpf_task_under_cgroup(task, cgrp) == 0 {
+            if bpf_task_under_cgroup(task, cgrp).cast_signed() == 0 {
                 ret = -1;
             }
             bpf_cgroup_release(cgrp);
@@ -6884,9 +7431,11 @@ const _: () = {
 /// hierarchy `target_hid` (0 at null), sets -1 where its `kn->id` equals
 /// `target_ancestor_cgid`, takes its ancestor of `target_ancestor_level` and
 /// sets -1 where that `kn->id` equals it, releasing both; and `fentry_run`
-/// (`fentry`, its target set by the loader), which returns 0.
-/// `prog_tests/cgroup1_hierarchy.c` states `ASSERT_OK(err, "load")` on
-/// `test_cgroup1_hierarchy__load`: the kernel loads the three programs.
+/// (`fentry`, its target set by the loader), which returns 0. `lsm_run` and
+/// `lsm_s_run` take the 4 arguments of the `bpf` hook (`int cmd` at 0) and
+/// the return slot as their context. `prog_tests/cgroup1_hierarchy.c` states
+/// `ASSERT_OK(err, "load")` on `test_cgroup1_hierarchy__load`: the kernel loads
+/// the three programs.
 const _: () = {
     #[inline(always)]
     fn bpf_link_create_verify(
@@ -6904,15 +7453,18 @@ const _: () = {
         if task.pid != *target_pid {
             return 0;
         }
-        let cgrp = bpf_task_get_cgroup1(task, *target_hid);
+        let cgrp =
+            bpf_task_get_cgroup1(task, i64::from(*target_hid).cast_unsigned());
         if cgrp.is_null() {
             return 0;
         }
         if cgroup_kn_id(cgrp) == *target_ancestor_cgid {
             ret = -1;
         }
-        let ancestor =
-            bpf_cgroup_ancestor(cgrp, target_ancestor_level.cast_signed());
+        let ancestor = bpf_cgroup_ancestor(
+            cgrp,
+            i64::from(target_ancestor_level.cast_signed()).cast_unsigned(),
+        );
         if !ancestor.is_null() {
             if cgroup_kn_id(ancestor) == *target_ancestor_cgid {
                 ret = -1;
@@ -6928,15 +7480,21 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name(
-                cmd: i32,
-                _attr: *const u8,
-                _size: u32,
-                _kernel: bool,
+                context: &BpfRawTracepointArgs<
+                    5,
+                    BPF_PROG_TYPE_LSM,
+                    BPF_LSM_MAC,
+                >,
                 target_pid: &i32,
                 target_hid: &i32,
                 target_ancestor_level: &u32,
                 target_ancestor_cgid: &u64,
             ) -> u64 {
+                let cmd = low32(load32(
+                    ptr::from_ref(context).cast::<u8>(),
+                    0,
+                ))
+                .cast_signed();
                 let ret = bpf_link_create_verify(
                     cmd,
                     target_pid,
@@ -6980,9 +7538,14 @@ const _: () = {
 /// "cgroup_hierarchical_stats__open_and_load")`: the kernel loads the three
 /// programs.
 const _: () = {
+    static PERCPU_ATTACH_COUNTERS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 8, 16, 1024, 0);
+    static ATTACH_COUNTERS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 8, 16, 1024, 0);
+
     #[inline(always)]
     fn create_percpu_attach_counter(
-        map: *const u8,
+        map: *const BpfMap,
         cg_id: u64,
         state: u64,
     ) -> i64 {
@@ -6993,11 +7556,12 @@ const _: () = {
             pcpu_init.as_ptr().cast(),
             1,
         )
+        .cast_signed()
     }
 
     #[inline(always)]
     fn create_attach_counter(
-        map: *const u8,
+        map: *const BpfMap,
         cg_id: u64,
         state: u64,
         pending: u64,
@@ -7009,6 +7573,7 @@ const _: () = {
             init.as_ptr().cast(),
             1,
         )
+        .cast_signed()
     }
 
     #[inline(never)]
@@ -7017,8 +7582,8 @@ const _: () = {
         _path: *const u8,
         _task: &TaskStruct,
         _threadgroup: bool,
-        percpu_attach_counters: *const u8,
     ) -> u64 {
+        let percpu_attach_counters = &raw const PERCPU_ATTACH_COUNTERS;
         let cg_id = cgroup_kn_id(dst_cgrp);
         let pcpu_counter = bpf_map_lookup_elem(
             percpu_attach_counters,
@@ -7031,18 +7596,18 @@ const _: () = {
         {
             return 0;
         }
-        css_rstat_updated(dst_cgrp, bpf_get_smp_processor_id().cast_signed());
+        css_rstat_updated(
+            dst_cgrp,
+            i64::from(low32(bpf_get_smp_processor_id()).cast_signed())
+                .cast_unsigned(),
+        );
         0
     }
 
     #[inline(never)]
-    fn flusher(
-        cgrp: *mut u8,
-        parent: *mut u8,
-        cpu: i32,
-        percpu_attach_counters: *const u8,
-        attach_counters: *const u8,
-    ) -> u64 {
+    fn flusher(cgrp: *mut u8, parent: *mut u8, cpu: i32) -> u64 {
+        let percpu_attach_counters = &raw const PERCPU_ATTACH_COUNTERS;
+        let attach_counters = &raw const ATTACH_COUNTERS;
         let cg_id = cgroup_kn_id(cgrp);
         let parent_cg_id = if parent.is_null() {
             0
@@ -7053,7 +7618,7 @@ const _: () = {
         let pcpu_counter = bpf_map_lookup_percpu_elem(
             percpu_attach_counters,
             (&raw const cg_id).cast(),
-            cpu.cast_unsigned(),
+            u64::from(cpu.cast_unsigned()),
         );
         if !pcpu_counter.is_null() {
             let state = load64(pcpu_counter, 8);
@@ -7101,11 +7666,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dumper(
-        meta: *const u8,
-        cgrp: *mut u8,
-        attach_counters: *const u8,
-    ) -> u64 {
+    fn dumper(meta: *const u8, cgrp: *mut u8) -> u64 {
+        let attach_counters = &raw const ATTACH_COUNTERS;
         let seq: *const u8 =
             ptr::with_exposed_provenance(offset(load64(meta, 0)));
         let cg_id = if cgrp.is_null() {
@@ -7168,7 +7730,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn md_xdp(ctx: *const u8, ingress_ifindex: u32, bss: &mut Bss) -> u64 {
+    fn md_xdp(
+        ctx: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        ingress_ifindex: u32,
+        bss: &mut Bss,
+    ) -> u64 {
+        let ctx = ptr::from_ref(ctx).cast::<u8>();
         let kctx = bpf_cast_to_kern_ctx(ctx);
         let rxq: *const u8 =
             ptr::with_exposed_provenance(offset(probe64(kctx, 32)));
@@ -7189,24 +7756,25 @@ const _: () = {
 
     #[inline(never)]
     fn md_skb(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         skb_shared_info_id: u32,
         sk_buff_id: u32,
         bss: &mut Bss,
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let kskb = bpf_cast_to_kern_ctx(skb);
         bss.kskb_len = low32(probe32(kskb, 112));
         let head = probe64(kskb, 200);
         let end = probe32(kskb, 192);
         let shared_info = bpf_rdonly_cast(
             ptr::with_exposed_provenance(offset(head.wrapping_add(end))),
-            skb_shared_info_id,
+            u64::from(skb_shared_info_id),
         );
         bss.meta_len = low32(probe8(shared_info, 1));
         let frag_list: *const u8 =
             ptr::with_exposed_provenance(offset(probe64(shared_info, 8)));
         bss.frag0_len = low32(probe32(frag_list, 112));
-        let kskb2 = bpf_rdonly_cast(kskb, sk_buff_id);
+        let kskb2 = bpf_rdonly_cast(kskb, u64::from(sk_buff_id));
         bss.kskb2_len = low32(probe32(kskb2, 112));
         0
     }
@@ -7214,8 +7782,10 @@ const _: () = {
     #[inline(never)]
     fn untrusted_ptr(_regs: *const u8, _id: i64, task_struct_id: u32) -> u64 {
         let task = bpf_get_current_task_btf();
-        let _task_dup =
-            bpf_rdonly_cast(ptr::from_ref(task).cast(), task_struct_id);
+        let _task_dup = bpf_rdonly_cast(
+            ptr::from_ref(task).cast(),
+            u64::from(task_struct_id),
+        );
         ended();
         0
     }
@@ -7241,7 +7811,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test_jit_probe_mem(
-        _ctx: *const u8,
+        _ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         v: &mut [u8; 8],
         total_sum: &mut i64,
     ) -> u64 {
@@ -7294,7 +7864,7 @@ const _: () = {
         if cmd == 17 {
             bpf_copy_from_user(
                 tp_name.as_mut_ptr(),
-                128 - 1,
+                u64::from(128_u32 - 1),
                 ptr::with_exposed_provenance(offset(probe64(attr, 0))),
             );
         }

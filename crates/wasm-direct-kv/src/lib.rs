@@ -2,6 +2,10 @@
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
+// 교시: "host 는 절대로 사용할 수 없고, 1:1:1 관계만 허용한다고 했을텐데?"
+#[cfg(not(target_abi = "polyasm"))]
+compile_error!("wasm-direct-kv requires the PolyASM guest target");
+
 extern crate alloc;
 #[cfg(feature = "links")]
 extern crate std;

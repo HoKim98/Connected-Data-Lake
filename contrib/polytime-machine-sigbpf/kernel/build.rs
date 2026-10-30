@@ -35,9 +35,10 @@ fn main() -> io::Result<()> {
     fs::create_dir(output.join("kernel"))?;
     fs::create_dir(output.join("src"))?;
     fs::create_dir(output.join("plugin"))?;
-    fs::create_dir(output.join("plugin/engine"))?;
+    fs::create_dir(output.join("plugin/src"))?;
+    fs::create_dir(output.join("plugin/src/engine"))?;
+    fs::create_dir(output.join("plugin/kernel"))?;
     for name in [
-        "circuit.rs",
         "memory.rs",
         "abi.rs",
         "btf.rs",
@@ -52,20 +53,23 @@ fn main() -> io::Result<()> {
     fs::write(
         output.join("kernel/sigbpf.rs"),
         source.replace(
-            "../../polytime-plugin-signal/src/engine.rs",
-            "../plugin/engine.rs",
+            "../../polytime-plugin-signal/kernel/admission.rs",
+            "../plugin/kernel/admission.rs",
         ),
     )?;
     fs::copy(component.join("src/types.rs"), output.join("src/types.rs"))?;
     let plugin = component
         .parent()
         .ok_or_else(|| io::Error::other("component parent"))?
-        .join("polytime-plugin-signal/src");
+        .join("polytime-plugin-signal");
     for name in [
-        "engine.rs",
-        "engine/boolean.rs",
-        "engine/bpf.rs",
-        "engine/judgment.rs",
+        "kernel/admission.rs",
+        "kernel/circuit.rs",
+        "kernel/memo.rs",
+        "src/engine.rs",
+        "src/engine/boolean.rs",
+        "src/engine/bpf.rs",
+        "src/engine/judgment.rs",
     ] {
         fs::copy(
             plugin.join(name),

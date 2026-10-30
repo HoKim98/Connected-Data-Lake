@@ -133,7 +133,10 @@ const _: () = {
 /// register R1 has smin=64 smax=64")`: the kernel ends the six programs.
 const _: () = {
     #[inline(never)]
-    fn check_assert_range_s64(context: &[u8; 192], sk: *const u8) -> u64 {
+    fn check_assert_range_s64(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        sk: *const u8,
+    ) -> u64 {
         if sk.is_null() {
             return 0;
         }
@@ -145,26 +148,35 @@ const _: () = {
             bpf_throw(0);
         }
         load8(
-            context.as_ptr().wrapping_add(offset(num.cast_unsigned())),
+            core::ptr::from_ref(context)
+                .cast::<u8>()
+                .wrapping_add(offset(num.cast_unsigned())),
             0,
         )
     }
 
     #[inline(never)]
-    fn check_assert_range_u64(context: &[u8; 192]) -> u64 {
-        let num = load32(context.as_ptr(), 0);
+    fn check_assert_range_u64(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let num = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
         if !(num >= 4096) {
             bpf_throw(0);
         }
         if !(num <= 8192) {
             bpf_throw(0);
         }
-        load8(context.as_ptr().wrapping_add(offset(num)), 0)
+        load8(
+            core::ptr::from_ref(context)
+                .cast::<u8>()
+                .wrapping_add(offset(num)),
+            0,
+        )
     }
 
     #[inline(never)]
     fn check_assert_single_range_s64(
-        context: &[u8; 192],
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         sk: *const u8,
     ) -> u64 {
         if sk.is_null() {
@@ -178,21 +190,30 @@ const _: () = {
             bpf_throw(0);
         }
         load8(
-            context.as_ptr().wrapping_add(offset(num.cast_unsigned())),
+            core::ptr::from_ref(context)
+                .cast::<u8>()
+                .wrapping_add(offset(num.cast_unsigned())),
             0,
         )
     }
 
     #[inline(never)]
-    fn check_assert_single_range_u64(context: &[u8; 192]) -> u64 {
-        let num = load32(context.as_ptr(), 0);
+    fn check_assert_single_range_u64(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let num = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
         if !(num >= 4096) {
             bpf_throw(0);
         }
         if !(num <= 4096) {
             bpf_throw(0);
         }
-        load8(context.as_ptr().wrapping_add(offset(num)), 0)
+        load8(
+            core::ptr::from_ref(context)
+                .cast::<u8>()
+                .wrapping_add(offset(num)),
+            0,
+        )
     }
 
     #[inline(never)]
@@ -207,7 +228,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_assert_with_return(context: *const u8) -> u64 {
+    fn check_assert_with_return(
+        context: &BpfRawTracepointArgs<
+            0,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         if !context.is_null() {
             bpf_throw(bounded(64, 0, 0));
         }
@@ -254,6 +282,7 @@ const _: () = {
 
     #[inline(never)]
     fn exception_cb_ok_arg_small(_a: i32) -> i32 {
+        global();
         0
     }
 
@@ -291,9 +320,11 @@ const _: () = {
 /// `__msg("function calls are not allowed while holding a lock")`: the
 /// kernel ends the six throws.
 const _: () = {
+    static HMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 16, 64, 0);
+
     #[inline(never)]
     extern "C" fn timer_cb(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -302,13 +333,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_async_callback_throw(hmap: *const u8) -> u64 {
+    fn reject_async_callback_throw() -> u64 {
+        let hmap = &raw const HMAP;
         let key: i32 = 0;
         let elem = bpf_map_lookup_elem(hmap, (&raw const key).cast());
         if elem.is_null() {
             return 0;
         }
-        bpf_timer_set_callback(elem, timer_cb).cast_unsigned()
+        bpf_timer_set_callback(elem, timer_cb)
     }
 
     #[inline(never)]
@@ -319,10 +351,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_lock(context: &[u8; 192], lock: &mut [u8; 4]) -> i32 {
+    fn subprog_lock(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock: &mut [u8; 4],
+    ) -> i32 {
         let ret: i32 = 0;
         bpf_spin_lock(lock.as_mut_ptr());
-        if load32(context.as_ptr(), 0) != 0 {
+        if load32(core::ptr::from_ref(context).cast::<u8>(), 0) != 0 {
             ended();
         }
         ret
@@ -330,7 +365,7 @@ const _: () = {
 
     #[inline(never)]
     fn reject_subprog_with_lock(
-        context: &[u8; 192],
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         lock: &mut [u8; 4],
     ) -> u64 {
         i64::from(subprog_lock(context, lock)).cast_unsigned()
@@ -344,15 +379,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn throwing_subprog(context: &[u8; 192]) -> i32 {
-        if load32(context.as_ptr(), 0) != 0 {
+    fn throwing_subprog(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        if load32(core::ptr::from_ref(context).cast::<u8>(), 0) != 0 {
             ended();
         }
         0
     }
 
     #[inline(never)]
-    fn reject_subprog_with_rcu_read_lock(context: &[u8; 192]) -> u64 {
+    fn reject_subprog_with_rcu_read_lock(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_rcu_read_lock();
         throwing_subprog(context);
         bpf_rcu_read_unlock();
@@ -412,8 +449,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn global_subprog_may_throw(context: &[u8; 192]) -> i32 {
-        if load32(context.as_ptr(), 0) != 0 {
+    fn global_subprog_may_throw(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> i32 {
+        global();
+        if load32(core::ptr::from_ref(context).cast::<u8>(), 0) != 0 {
             bpf_throw(0);
         }
         0
@@ -421,14 +461,14 @@ const _: () = {
 
     #[inline(never)]
     fn reject_global_subprog_throw_with_reference(
-        context: &[u8; 192],
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
     ) -> u64 {
         let f = bpf_obj_new(local_type_id);
         if f.is_null() {
             return 0;
         }
-        if load32(context.as_ptr(), 16) != 0 {
+        if load32(core::ptr::from_ref(context).cast::<u8>(), 16) != 0 {
             global_subprog_may_throw(context);
         }
         bpf_obj_drop(f);
@@ -497,6 +537,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn throwing_exception_cb(_c: u64) -> i32 {
+        global();
         ended();
         0
     }
@@ -508,24 +549,29 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn global_func(_context: &[u8; 192]) -> i32 {
+    fn global_func(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         ended();
         0
     }
 
     #[inline(never)]
-    fn reject_exception_cb_call_global_func(context: &[u8; 192]) -> u64 {
+    fn reject_exception_cb_call_global_func(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         i64::from(global_func(context)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn static_func(_context: &[u8; 192]) -> i32 {
+    fn static_func(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         ended();
         0
     }
 
     #[inline(never)]
-    fn reject_exception_cb_call_static_func(context: &[u8; 192]) -> u64 {
+    fn reject_exception_cb_call_static_func(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         i64::from(static_func(context)).cast_unsigned()
     }
 
@@ -537,6 +583,7 @@ const _: () = {
 
     #[inline(never)]
     fn exception_cb_bad_ret(c: u64) -> i32 {
+        global();
         low32(bounded(
             i64::from(low32(c).cast_signed()).cast_unsigned(),
             0,
@@ -600,8 +647,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_exception_throw_cb_diff(context: &[u8; 192]) -> u64 {
-        if load32(context.as_ptr(), 16) != 0 {
+    fn reject_exception_throw_cb_diff(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        if load32(core::ptr::from_ref(context).cast::<u8>(), 16) != 0 {
             bpf_loop(5, loop_cb1, ptr::null_mut(), 0);
         } else {
             bpf_loop(5, loop_cb2, ptr::null_mut(), 0);
@@ -611,6 +660,7 @@ const _: () = {
 
     #[inline(never)]
     fn foo() {
+        global();
         bpf_throw(bounded(1, 0, 0));
     }
 
@@ -699,6 +749,8 @@ const _: () = {
 /// `prog_tests/exceptions.c` states `ASSERT_OK(ret, "exceptions__load")`:
 /// the kernel loads the thirteen programs.
 const _: () = {
+    static JMP_TABLE: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 4, 0);
+
     static mut EXCEPTION_CB_STACK_SRC: u64 = 0x1234;
 
     #[inline(never)]
@@ -708,12 +760,14 @@ const _: () = {
 
     #[inline(never)]
     fn global2static_simple(i: u64) -> i32 {
+        global();
         static_func(i.wrapping_add(2));
         low32(i.wrapping_sub(1)).cast_signed()
     }
 
     #[inline(never)]
     fn global2static(i: u64) -> i32 {
+        global();
         if i == 0x0800 {
             bpf_throw(16);
         }
@@ -726,44 +780,66 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_throw_always_1(context: *const u8) -> u64 {
+    fn exception_throw_always_1(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
         bpf_throw(64)
     }
 
     #[inline(never)]
-    fn exception_throw_always_2(context: &[u8; 192]) -> u64 {
-        let protocol = load32(context.as_ptr(), 16);
+    fn exception_throw_always_2(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let protocol = load32(core::ptr::from_ref(context).cast::<u8>(), 16);
         i64::from(global2static_simple(protocol)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn exception_throw_unwind_1(context: &[u8; 192]) -> u64 {
-        let protocol = low16(load32(context.as_ptr(), 16)).swap_bytes();
+    fn exception_throw_unwind_1(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let protocol =
+            low16(load32(core::ptr::from_ref(context).cast::<u8>(), 16))
+                .swap_bytes();
         i64::from(static2global(u64::from(protocol))).cast_unsigned()
     }
 
     #[inline(never)]
-    fn exception_throw_unwind_2(context: &[u8; 192]) -> u64 {
-        let protocol = low16(load32(context.as_ptr(), 16)).swap_bytes();
+    fn exception_throw_unwind_2(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let protocol =
+            low16(load32(core::ptr::from_ref(context).cast::<u8>(), 16))
+                .swap_bytes();
         let i = i64::from(i32::from(protocol) - 1).cast_unsigned();
         i64::from(static2global(i)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn exception_throw_default(context: *const u8) -> u64 {
+    fn exception_throw_default(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
         bpf_throw(0)
     }
 
     #[inline(never)]
-    fn exception_throw_default_value(context: *const u8) -> u64 {
+    fn exception_throw_default_value(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
         bpf_throw(5)
     }
 
     #[inline(never)]
-    fn exception_tail_call_target(context: *const u8) -> u64 {
+    fn exception_tail_call_target(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
         bpf_throw(16)
     }
@@ -771,7 +847,7 @@ const _: () = {
     #[inline(never)]
     fn exception_tail_call_subprog(
         ctx: *const u8,
-        jmp_table: *const u8,
+        jmp_table: *const BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let ret: i32 = 10;
@@ -784,21 +860,26 @@ const _: () = {
 
     #[inline(never)]
     fn exception_tail_call(
-        context: *const u8,
-        jmp_table: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         landed: Option<u64>,
     ) -> u64 {
+        let jmp_table = &raw const JMP_TABLE;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let ret = exception_tail_call_subprog(context, jmp_table, landed);
         i64::from(ret.wrapping_add(8)).cast_unsigned()
     }
 
     #[inline(never)]
     fn throw_11() {
+        global();
         bpf_throw(11)
     }
 
     #[inline(never)]
-    fn exception_throw_from_void_global(context: *const u8) -> u64 {
+    fn exception_throw_from_void_global(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
         throw_11();
         0
@@ -806,6 +887,7 @@ const _: () = {
 
     #[inline(never)]
     fn exception_ext_global(ctx: *const u8) -> i32 {
+        global();
         let _ = ctx;
         let ret: i32 = 0;
         ret
@@ -817,25 +899,32 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_ext(context: *const u8) -> u64 {
+    fn exception_ext(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         i64::from(exception_ext_static(context)).cast_unsigned()
     }
 
     #[inline(never)]
     fn exception_cb_mod_global(_cookie: u64) -> i32 {
+        global();
         let ret: i32 = 0;
         ret
     }
 
     #[inline(never)]
     fn exception_cb_mod(cookie: u64) -> i32 {
+        global();
         exception_cb_mod_global(cookie)
             .wrapping_add(low32(cookie).cast_signed())
             .wrapping_add(10)
     }
 
     #[inline(never)]
-    fn exception_ext_mod_cb_runtime(context: *const u8, cookie: u64) -> u64 {
+    fn exception_ext_mod_cb_runtime(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        cookie: u64,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
         exception_cb_mod(cookie);
         bpf_throw(25)
@@ -848,8 +937,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn throwing_subprog(ctx: &[u8; 192]) -> i32 {
-        if load64(ctx.as_ptr(), 152) != 0 {
+    fn throwing_subprog(ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        if load64(core::ptr::from_ref(ctx).cast::<u8>(), 152) != 0 {
             bpf_throw(0);
         }
         low32(bpf_ktime_get_ns()).cast_signed()
@@ -857,23 +946,27 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog(ctx: *const u8) -> i32 {
+        global();
         let _ = ctx;
         low32(bpf_ktime_get_ns()).cast_signed()
     }
 
     #[inline(never)]
-    fn throwing_global_subprog(ctx: &[u8; 192]) -> i32 {
-        if load64(ctx.as_ptr(), 152) != 0 {
+    fn throwing_global_subprog(ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
+        if load64(core::ptr::from_ref(ctx).cast::<u8>(), 152) != 0 {
             bpf_throw(0);
         }
         low32(bpf_ktime_get_ns()).cast_signed()
     }
 
     #[inline(never)]
-    fn exception_throw_subprog(context: &[u8; 192]) -> u64 {
-        let ret = match load32(context.as_ptr(), 16) {
-            1 => subprog(context.as_ptr()),
-            2 => global_subprog(context.as_ptr()),
+    fn exception_throw_subprog(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let ret = match load32(core::ptr::from_ref(context).cast::<u8>(), 16) {
+            1 => subprog(core::ptr::from_ref(context).cast::<u8>()),
+            2 => global_subprog(core::ptr::from_ref(context).cast::<u8>()),
             3 => throwing_subprog(context),
             4 => throwing_global_subprog(context),
             _ => bpf_throw(1),
@@ -883,6 +976,7 @@ const _: () = {
 
     #[inline(never)]
     fn exception_cb_stack(_cookie: u64) -> i32 {
+        global();
         let mut val: u64 = 0xdead;
         bpf_probe_read_kernel(
             (&raw mut val).cast(),
@@ -901,9 +995,10 @@ const _: () = {
 
     #[inline(never)]
     fn exception_throw_subprog_stack_cb(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         cookie: u64,
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         exception_cb_stack(cookie);
         i64::from(throwing_subprog_stack(context)).cast_unsigned()
     }
@@ -1073,6 +1168,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn exception_cb_sa(cookie: u64) -> i32 {
+        global();
         low32(cookie.wrapping_add(1)).cast_signed()
     }
 
@@ -1289,6 +1385,7 @@ const _: () = {
 
     #[inline(never)]
     fn exception_cb(cookie: u64) -> i32 {
+        global();
         low32(cookie.wrapping_add(64)).cast_signed()
     }
 
@@ -1356,13 +1453,19 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn trace_task_newtask(
-        context: &[u8; 16],
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         pid_tgid: u64,
         test_pid: &i32,
         exception_triggered: &mut u32,
     ) -> u64 {
-        let task: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
+        let task: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let pid = low32(pid_tgid >> 32).cast_signed();
         if *test_pid != pid {
             return 0;

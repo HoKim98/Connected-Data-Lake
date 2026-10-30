@@ -241,7 +241,7 @@ async fn process(
         // 로그 파일은 하나 뿐이다."
         // A named capture selects the eDMA memory output owner.
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        return settings
+        let process = settings
             .processes
             .spawn(
                 program,
@@ -250,8 +250,15 @@ async fn process(
                 name,
                 name,
             )
-            .await
-            .map(Some);
+            .await?;
+        // 교시: "모든 기능이 바로 수행되고"
+        // The independent stop task owns termination during encoder startup.
+        if stop.attach(process).await? {
+            return Ok(Some(process));
+        }
+        stop.detach(process).await?;
+        settings.processes.release(process).await?;
+        return Ok(None);
     }
     #[cfg(not(windows))]
     {
@@ -420,7 +427,14 @@ async fn start_video(
             }
             Err(error) => {
                 let _ = settings.processes.terminate(process).await;
-                let _ = settings.processes.release(process).await;
+                #[cfg(windows)]
+                let _ = stop.detach(process).await;
+                let error = settings
+                    .processes
+                    .release(process)
+                    .await
+                    .err()
+                    .unwrap_or(error);
                 if let Some(diagnostics) = &settings.diagnostics {
                     let _ = diagnostics
                         .write(
@@ -455,6 +469,12 @@ async fn run(
     .await?;
     let mut socket =
         wasm_direct_tls::websocket::Client::connect(&start.relay).await?;
+    #[cfg(windows)]
+    let transport = socket.take_socket().ok_or(ErrorKind::NotConnected)?;
+    #[cfg(windows)]
+    stop.socket(Some(transport.as_raw_fd())).await?;
+    #[cfg(windows)]
+    let closing = stop.clone();
     let mut stage = "capture";
     let result = async {
         {
@@ -501,6 +521,11 @@ async fn run(
     .await;
     // Authentication and capture share the same owned socket cleanup.
     let _ = socket.close().await;
+    #[cfg(windows)]
+    {
+        closing.socket(None).await?;
+        transport.close().await?;
+    }
     let (_, key) = storage::read::<Value>(settings.filesystem, &path).await?;
     storage::write(settings.filesystem, &path,
         &json!({"owner":owner,"state":"closed","error":result.as_ref().err().map(ToString::to_string)}), key.as_deref()).await?;
@@ -620,7 +645,6 @@ async fn stream(
         {
             let (mut receiver, sender) = socket.split();
             send_json(&sender,&json!({"type":"ready","encoder":encoder,"monitor":monitor,"options":start.options,"audio":audio_source.is_some(),"capabilities":cap})).await?;
-            stop.activity(crate::tool::now_ms().await).await?;
             let clipboard_commands = builtins::pipe::pipe2(consts::CLIPBOARD_REQUESTS).await?;
             let answer = {
             let video = async {
@@ -780,7 +804,6 @@ async fn stream(
                     // Retain the pending receive until the viewer stops.
                     if matches!(event, Input::Stop) { return Ok(true); }
                     if stop.stopped().await? { continue; }
-                    stop.activity(crate::tool::now_ms().await).await?;
                     let clipboard = matches!(&event, Input::ClipboardGet | Input::ClipboardSet { .. });
                     let clipboard_set = matches!(&event, Input::ClipboardSet { .. });
                     let handled = trace::measure!(timing, 4, message.bytes.len() as u64, 0, async {
@@ -814,13 +837,13 @@ async fn stream(
             }.fuse();
             let watch = async {
                 loop {
-                    let current = crate::tool::now_ms().await;
                     if stopping(settings, &stop).await? {
                         return Ok(());
                     }
-                    if current.saturating_sub(stop.last_activity().await?) > consts::VIEWER_TIMEOUT_MS {
-                        bail!(TimedOut, "desktop viewer disconnected");
-                    }
+                    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
+                    // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                    // A live stream belongs to its socket and explicit stop.
+                    // Background viewer input cadence has no closing deadline.
                     #[cfg(windows)]
                     gstreamer::check_desktop()?;
                     if settings.processes.status(video_process).await? != -1 {
@@ -883,7 +906,9 @@ async fn stream(
     .await;
     let _ = controls.release().await;
     let _ = settings.processes.terminate(video_process).await;
-    let _ = settings.processes.release(video_process).await;
+    #[cfg(windows)]
+    let _ = stop.detach(video_process).await;
+    let released = settings.processes.release(video_process).await;
     if let Some(audio) = audio_process {
         audio.close().await;
     }
@@ -891,7 +916,7 @@ async fn stream(
     if let Some(listener) = audio_listener {
         let _ = listener.close().await;
     }
-    result
+    result.and(released)
     }.await;
     let closed = controls.close().await;
     let joined = controls_work.await;

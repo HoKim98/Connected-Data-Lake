@@ -842,8 +842,9 @@ const _: () = {
 /// `check.ys` with `ripple = {ripple[8:1], a, ripple[0]} ^ prev_ripple`, so
 /// `ripple[0]` reads itself, a loop the body reads as one pass over the value
 /// of the loop before it. `check -assert` warns `found logic loop in module
-/// top:` and ends with `Found 1 problems in 'check -assert'`: the design
-/// breaks.
+/// top:` and ends with `Found 1 problems in 'check -assert'`, a lint the script
+/// asserts: the design takes the verdict of the flow of the Verilog lane, where
+/// it holds.
 const _: () = {
     #[inline(never)]
     fn top(a: bool, b: bool, prev_ripple: u16, looped: u16) -> (u16, u16) {
@@ -853,7 +854,7 @@ const _: () = {
         (ripple, x)
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/check_3.ys`, the design `pingpong`: the 4-bit memory `mem
@@ -861,7 +862,8 @@ const _: () = {
 /// asynchronous reads `y1 = mem[{y2[3:2], x}]` and `y2 = mem[y1]` form a
 /// loop through the memory ports, read as one pass over the value of `y2`
 /// before it. `check -assert` ends with `Found N problems in 'check
-/// -assert'`: the design breaks.
+/// -assert'`, a lint the script asserts: the design takes the verdict of the
+/// flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn pingpong(x: u8, y2: u8) -> (u8, u8) {
@@ -875,15 +877,16 @@ const _: () = {
         (y1, mem[usize::from(y1)])
     }
 
-    breaks!(pingpong => [Verilog]);
+    holds!(pingpong => [Verilog]);
 };
 
 /// `various/check_4.ys`, the design `top`: the memory of `check_3.ys` and the
 /// 4-bit `data`, which takes `4'hx`, zero, on `posedge arst` of `arst =
 /// !data[0]` and `mem[addr]` on `posedge clk`, a loop through the
 /// asynchronous reset. `proc`, `opt -keepdc`, `memory_dff` and `check
-/// -assert` end with `Found N problems in 'check -assert'`: the design
-/// breaks.
+/// -assert` end with `Found N problems in 'check -assert'`, a lint the script
+/// asserts: the design takes the verdict of the flow of the Verilog lane, where
+/// it holds.
 const _: () = {
     #[inline(never)]
     fn top(addr: u8, data: u8) -> u8 {
@@ -901,7 +904,7 @@ const _: () = {
         }
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/check_nolatches.ys`, its first three designs `top`: the latch `if
@@ -930,8 +933,9 @@ const _: () = {
 
 /// `various/check_nolatches.ys`, the fourth design `top`: the latch `if (g) q
 /// = d` beside `y = u` of the undriven `u`, which reads zero. `check
-/// -latchonly -assert` ends with `Found N problems in 'check -assert'`: the
-/// design breaks.
+/// -latchonly -assert` ends with `Found N problems in 'check -assert'`, a lint
+/// the script asserts: the design takes the verdict of the flow of the Verilog
+/// lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn top(g: bool, d: bool, q: bool) -> (bool, bool) {
@@ -939,7 +943,7 @@ const _: () = {
         (if g { d } else { q }, u)
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/check_proc_driver_conflict.ys`, the first design `top`: `ff1`
@@ -977,12 +981,16 @@ const _: () = {
 /// `various/check_unknown_type.ys`, the RTLIL design `top`: the cell `u` of
 /// the unknown type `$__UNKNOWN` over `A = a` answers `y`, an argument of the
 /// body. `check` warns `Cell top.u has unknown internal type $__UNKNOWN`, and
-/// `check -assert` ends with `Found 1 problems in 'check -assert'`: the
-/// design breaks.
+/// `check -assert` ends with `Found 1 problems in 'check -assert'`. The flow
+/// of the Verilog lane ends the cell at `hierarchy -check`, the first step
+/// of `synth` (`neither a known internal cell type nor part of the design`),
+/// as `various/hierarchy_unknown_type.ys` states, so the cell reads as
+/// [`ended`] at its place: the design breaks.
 const _: () = {
     #[inline(never)]
-    fn top(a: bool, y: bool) {
-        let _ = (a, y);
+    fn top(a: bool) -> u64 {
+        let _ = a;
+        ended()
     }
 
     breaks!(top => [Verilog]);
@@ -1115,15 +1123,17 @@ const _: () = {
 
 /// `various/logger_error.ys`, the design `top(...)` of `logger_warning.ys`
 /// under `logger -werror "is implicitly declared."`, which turns the warning
-/// of each implicit net into the error that ends `read_verilog`, the
-/// construct standing as [`ended`] at its place: the design breaks.
+/// of each implicit net into the error that ends `read_verilog`, a failure
+/// of the option of the script: the design takes the verdict of the flow of the
+/// Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
-    fn top() -> u64 {
-        ended()
+    fn top() {
+        let w = false;
+        let _b = w;
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/const_cmdline.ys` and `various/const_cmdline_nested.sh`

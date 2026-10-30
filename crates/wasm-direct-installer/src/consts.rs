@@ -3,6 +3,22 @@ pub const FOOTER_BYTES: usize = 32;
 pub const LENGTH_BYTES: usize = 16;
 pub const MAGIC: &[u8] = b"DataPondPackage!";
 pub const TEMP_ENV: &str = "TEMP";
+pub const SYSTEM_ROOT_ENV: &str = "SystemRoot";
+pub const TASKKILL: &str = "System32/taskkill.exe";
+pub const TASKLIST: &str = "System32/tasklist.exe";
+pub const TASKLIST_ARGUMENTS: [&str; 5] = [
+    "/FI",
+    "IMAGENAME eq wasm-direct-controller.exe",
+    "/FO",
+    "CSV",
+    "/NH",
+];
+pub const RECOVERY_CONCURRENCY: usize = 1;
+pub const PROCESS_NAME_FIELD: usize = 1;
+pub const PROCESS_ID_FIELD: usize = 3;
+pub const RECOVERY_POLL_MILLISECONDS: u64 = 250;
+pub const RECOVERY_POLLS: usize = 8;
+pub const RECOVERY_PROCESS_WAIT_MILLISECONDS: u32 = 10000;
 pub const TEMP_PREFIX: &str = "data-pond-install-";
 pub const PACKAGE: &str = "controller.msix";
 pub const TEMP_MODE: u32 = 0o700;
@@ -19,8 +35,7 @@ pub const DRIVERS: [&str; 2] = ["winfsp.msi", "winspd.msi"];
 // 한다."
 // Windows Installer receives the package and properties without a command
 // line, so its usage window never reaches the desktop.
-pub const MSI_PROPERTIES: &str =
-    "ADDLOCAL=F.Main,F.User REBOOT=ReallySuppress";
+pub const MSI_PROPERTIES: &str = "ADDLOCAL=F.Main,F.User REBOOT=ReallySuppress";
 pub const REBOOT_REQUIRED: u32 = 3010;
 pub const ARGUMENTS: [&str; 3] = [
     "--subsystem",

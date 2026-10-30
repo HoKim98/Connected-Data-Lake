@@ -126,11 +126,12 @@
  use futures::{
      compat::Future01CompatExt,
      future::{Either, Future, TryFutureExt, select},
-@@ -209,6 +211,11 @@
+@@ -209,6 +211,12 @@
          }
      };
  
-+    let offload = offload::Sender::open(&chunks.snap, !security_mgr.get_config().cert_path.is_empty())?;
++    let destination = chunks.first.as_ref().unwrap().get_message().get_to_peer().get_store_id();
++    let offload = offload::Sender::open(&chunks.snap, !security_mgr.get_config().cert_path.is_empty(), destination)?;
 +    if let Some(sender) = &offload {
 +        chunks.first.as_mut().unwrap().set_data(sender.header());
 +    }
@@ -138,7 +139,7 @@
      let cb = ChannelBuilder::new(env)
          .stream_initial_window_size(cfg.grpc_stream_initial_window_size.0 as i32)
          .keepalive_time(cfg.grpc_keepalive_time.0)
-@@ -222,6 +229,8 @@
+@@ -222,6 +230,8 @@
      let (sink, receiver) = client.snapshot()?;
  
      let send_task = async move {
@@ -147,7 +148,7 @@
          let send_and_recv = async {
              let mut sink = sink.sink_map_err(Error::from);
  
-@@ -241,7 +250,16 @@
+@@ -241,7 +251,16 @@
                          .await;
                  }
              }
@@ -165,29 +166,30 @@
              sink.close().await?;
              Ok(receiver.map_err(Error::from).await)
          };
-@@ -377,11 +395,15 @@
+@@ -377,11 +396,16 @@
      let recv_task = async move {
          let mut stream = stream.map_err(Error::from);
          let head = stream.next().await.transpose()?;
 +        let offer = offload::Offer::parse(head.as_ref().map_or(&[], |head| head.get_data()))?;
          let mut context = RecvSnapContext::new(head, &snap_mgr)?;
++        let destination = context.raft_msg.get_to_peer().get_store_id();
          let _guard = set_panic_context! {"snap_key" => context.key.to_string()};
          // Record the region_id for later cleanup.
          region_id.store(context.raft_msg.region_id, Ordering::SeqCst);
          if context.file.is_none() {
 +            if let Some(offer) = offer {
-+                tokio::task::block_in_place(|| offer.run(None, &context.key))?;
++                tokio::task::block_in_place(|| offer.run(None, &context.key, destination))?;
 +            }
              return context.finish(raft_router);
          }
          let context_key = context.key.clone();
-@@ -391,12 +413,20 @@
+@@ -391,12 +415,20 @@
              .inc_by(total_size);
          snap_mgr.register(context.key.clone(), SnapEntry::Receiving);
          defer!(snap_mgr.deregister(&context_key, &SnapEntry::Receiving));
 +        let transferred = if let Some(offer) = offer {
 +            tokio::task::block_in_place(|| {
-+                offer.run(context.file.as_deref_mut(), &context.key)
++                offer.run(context.file.as_deref_mut(), &context.key, destination)
 +            })?
 +        } else { false };
          while let Some(item) = stream.next().await {
@@ -202,7 +204,7 @@
              let data = chunk.take_data();
              if data.is_empty() {
                  return Err(box_err!("{} receive chunk with empty data", context.key));
-@@ -470,6 +500,7 @@
+@@ -470,6 +502,7 @@
          security_mgr: Arc<SecurityManager>,
          cfg: Arc<VersionTrack<Config>>,
      ) -> Self {
@@ -210,9 +212,9 @@
          let cfg_tracker = cfg.clone().tracker(SNAP_SENDER_THREAD.to_owned());
          let config = cfg.value().clone();
          let snap_worker = Runner {
---- /dev/null
+--- a/src/server/snap_offload.rs
 +++ b/src/server/snap_offload.rs
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,198 @@
 +// Copyright 2026 TiKV Project Authors. Licensed under Apache-2.0.
 +
 +use std::{
@@ -232,11 +234,16 @@
 +struct FileSpec { path: *const u8, path_len: usize, bytes: u64 }
 +type Record = unsafe extern "C" fn(*mut libc::c_void, *const u8, usize) -> i32;
 +type Transfer = unsafe extern "C" fn(i32, u32, *const FileSpec, usize, Record, *mut libc::c_void, *mut u64) -> i32;
++#[repr(C)]
++struct SnapshotIdentity { region: u64, term: u64, index: u64, destination: u64 }
++type SnapshotTransfer = unsafe extern "C" fn(i32, u32, *const FileSpec, usize, Record,
++    *mut libc::c_void, *mut u64, *const SnapshotIdentity) -> i32;
 +
 +pub struct Sender {
 +    listener: TcpListener,
 +    token: [u8; 32],
 +    address: SocketAddr,
++    destination: u64,
 +}
 +
 +pub struct Offer { token: [u8; 32], address: SocketAddr }
@@ -294,29 +301,38 @@
 +}
 +
 +fn transfer(stream: &TcpStream, sending: bool, snapshot: &mut Snapshot,
-+    paths: &[(PathBuf, u64)], key: &SnapKey) -> io::Result<()> {
-+    let entry: libloading::Symbol<'_, Transfer> = unsafe { library()?.get(b"sigbpf_replica_transfer\0") }
-+        .map_err(io::Error::other)?;
++    paths: &[(PathBuf, u64)], key: &SnapKey, destination: u64) -> io::Result<()> {
 +    let files: Vec<_> = paths.iter().map(|(path, bytes)| {
 +        let path = path.as_os_str().as_bytes();
 +        FileSpec { path: path.as_ptr(), path_len: path.len(), bytes: *bytes }
 +    }).collect();
 +    let mut words = [0u64; 24];
-+    let result = unsafe { entry(stream.as_raw_fd(), u32::from(sending), files.as_ptr(), files.len(),
-+        record, (snapshot as *mut Snapshot).cast(), words.as_mut_ptr()) };
++    let result = if env::var_os("SIGBPF_TIKV_METADATA").is_some() {
++        let entry: libloading::Symbol<'_, SnapshotTransfer> =
++            unsafe { library()?.get(b"sigbpf_replica_transfer_snapshot\0") }.map_err(io::Error::other)?;
++        let identity = SnapshotIdentity { region: key.region_id, term: key.term,
++            index: key.idx, destination };
++        unsafe { entry(stream.as_raw_fd(), u32::from(sending), files.as_ptr(), files.len(),
++            record, (snapshot as *mut Snapshot).cast(), words.as_mut_ptr(), &identity) }
++    } else {
++        let entry: libloading::Symbol<'_, Transfer> =
++            unsafe { library()?.get(b"sigbpf_replica_transfer\0") }.map_err(io::Error::other)?;
++        unsafe { entry(stream.as_raw_fd(), u32::from(sending), files.as_ptr(), files.len(),
++            record, (snapshot as *mut Snapshot).cast(), words.as_mut_ptr()) }
++    };
 +    if result != 0 { return Err(io::Error::from_raw_os_error(result)); }
 +    info!("sigBPF snapshot movement"; "snap_key" => %key, "words" => ?words);
 +    if let Some(path) = env::var_os("SIGBPF_TIKV_METRICS") {
 +        let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
-+        let row = format!("{{\"region\":{},\"term\":{},\"index\":{},\"words\":{:?}}}\n",
-+            key.region_id, key.term, key.idx, words);
++        let row = format!("{{\"region\":{},\"term\":{},\"index\":{},\"destination\":{},\"words\":{:?}}}\n",
++            key.region_id, key.term, key.idx, destination, words);
 +        file.write_all(row.as_bytes())?;
 +    }
 +    Ok(())
 +}
 +
 +impl Sender {
-+    pub fn open(snapshot: &Snapshot, secure: bool) -> io::Result<Option<Self>> {
++    pub fn open(snapshot: &Snapshot, secure: bool, destination: u64) -> io::Result<Option<Self>> {
 +        if secure || !matches!(env::var("SIGBPF_TIKV_MODE").as_deref(), Ok("rdma-native" | "rdma-sigbpf")) {
 +            return Ok(None);
 +        }
@@ -331,7 +347,7 @@
 +        listener.set_nonblocking(true)?;
 +        let address = listener.local_addr()?;
 +        let mut token = [0; 32]; fs::File::open("/dev/urandom")?.read_exact(&mut token)?;
-+        Ok(Some(Self { listener, token, address }))
++        Ok(Some(Self { listener, token, address, destination }))
 +    }
 +
 +    pub fn header(&self) -> Vec<u8> {
@@ -363,7 +379,7 @@
 +            2 => Ok(false),
 +            1 => {
 +                let paths = snapshot.direct_transfer_files(true)?;
-+                transfer(&peer, true, snapshot, &paths, key)?;
++                transfer(&peer, true, snapshot, &paths, key, self.destination)?;
 +                Ok(true)
 +            }
 +            _ => Err(io::ErrorKind::InvalidData.into()),
@@ -383,7 +399,7 @@
 +        Ok(Some(Self { token, address }))
 +    }
 +
-+    pub fn run(self, snapshot: Option<&mut Snapshot>, key: &SnapKey) -> io::Result<bool> {
++    pub fn run(self, snapshot: Option<&mut Snapshot>, key: &SnapKey, destination: u64) -> io::Result<bool> {
 +        let mut peer = stream(self.address)?;
 +        peer.write_all(&self.token)?;
 +        let Some(snapshot) = snapshot else { peer.write_all(&[0])?; return Ok(true); };
@@ -393,7 +409,7 @@
 +            Err(e) => return Err(e),
 +        };
 +        peer.write_all(&[1])?;
-+        transfer(&peer, false, snapshot, &paths, key)?;
++        transfer(&peer, false, snapshot, &paths, key, destination)?;
 +        Ok(true)
 +    }
 +}

@@ -184,22 +184,13 @@ async fn collect_accounts(
     user: &User,
     token: &str,
 ) -> Result<Value> {
-    use wasm_direct_console::control::ControllerInfo;
     use wasm_direct_core::futures::{StreamExt, stream::FuturesUnordered};
 
     let mut document = Document {
         owner: user.sub.clone(),
         ..Document::default()
     };
-    let catalog = crate::peer::request(
-        &state.settings,
-        token,
-        &format!("{}{}", state.settings.config.console_origin, consts::RELAY),
-        "GET",
-        &[],
-    )
-    .await?;
-    let controllers: Vec<ControllerInfo> = serde_json::from_value(catalog)?;
+    let controllers = crate::peer::controllers(&state.settings, token).await?;
     let now = builtins::clock::wall_clock_now().await?.as_second();
     let mut pending = FuturesUnordered::new();
     for info in controllers
@@ -208,8 +199,7 @@ async fn collect_accounts(
     {
         pending.push(async move {
             let url = format!(
-                "{}{}/{}/v1/local",
-                state.settings.config.console_origin,
+                "{}/{}/v1/local",
                 consts::RELAY,
                 info.machine
             );

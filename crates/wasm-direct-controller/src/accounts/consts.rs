@@ -5,6 +5,16 @@ pub(super) const KEYS_SECONDS: i64 = 300;
 pub(super) const SESSION_SECONDS: i64 = 30;
 pub(super) const SESSION_COUNT: usize = 64;
 pub(super) const TOKEN_BYTES: usize = 16_384;
+// 교시: "token 의 보안성, TTL 등은 Ops 가 알아서 잘 챙겨야 한다."
+// Registered relay calls own these memory credentials through completion.
+pub(super) const RELAY_SESSION_EXPIRY: i64 = i64::MAX - 1;
+pub(super) const RELAY_OWNER_EXPIRY: i64 = i64::MAX;
+#[cfg(feature = "relay")]
+pub(crate) const RELAY: &str = "/v1/accounts/relay";
+#[cfg(feature = "relay")]
+pub(super) const POST: &str = "POST";
+#[cfg(feature = "relay")]
+pub(super) const DELETE: &str = "DELETE";
 pub(crate) const PATH: &str = "/v1/accounts";
 pub(crate) const PREFIX: &str = "/v1/accounts/";
 pub(super) const PROVIDERS: &str = "/v1/accounts/providers";

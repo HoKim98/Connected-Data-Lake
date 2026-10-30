@@ -46,9 +46,9 @@ struct Owner {
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
 // 끊기지 않게 하는 것을 포함한다."
 // A join result precedes the scheduler's destruction of the task. The local
-// retirement signal is observed after that destruction returns to the scheduler.
-// Desktop capture owns spawn and release in the same resident local task;
-// HTTP stop requests reach that task through its session command pipe.
+// retirement signal is observed after that destruction returns to the
+// scheduler. Desktop capture owns spawn and release in the same resident local
+// task; HTTP stop requests reach that task through its session command pipe.
 #[derive(Default)]
 struct Retirement {
     complete: Cell<bool>,
@@ -272,7 +272,8 @@ async fn run(
     let mut out = None;
     let mut err = None;
     let mut command = Box::pin(commands.rx.next());
-    let mut pending = Vec::new();
+    let mut exit = None;
+    let mut terminated = false;
     let mut release = None;
     let result = async {
         loop {
@@ -303,16 +304,26 @@ async fn run(
                     command = Box::pin(commands.rx.next());
                     match operation {
                         consts::STATUS => {
-                            match builtins::process::status(process).await {
-                                Ok(code)
-                                    if code != 0 && code != consts::RUNNING =>
-                                {
-                                    pending.push((reply, code));
-                                }
-                                result => complete(reply, result).await,
+                            // 교시: "모든 기능이 바로 수행되고"
+                            // The supervisor receives process state before
+                            // output retirement. Release owns both drains.
+                            let result =
+                                builtins::process::status(process).await;
+                            if let Ok(code) = result.as_ref()
+                                && *code != consts::RUNNING
+                            {
+                                exit = Some(*code);
                             }
+                            complete(reply, result).await;
                         }
                         consts::TERMINATE => {
+                            let code =
+                                builtins::process::status(process).await?;
+                            if code == consts::RUNNING {
+                                terminated = true;
+                            } else {
+                                exit = Some(code);
+                            }
                             complete(
                                 reply,
                                 builtins::process::terminate(process)
@@ -322,10 +333,13 @@ async fn run(
                             .await;
                         }
                         consts::RELEASE => {
-                            if builtins::process::status(process).await?
-                                == consts::RUNNING
-                            {
+                            let code =
+                                builtins::process::status(process).await?;
+                            if code == consts::RUNNING {
+                                terminated = true;
                                 builtins::process::terminate(process).await?;
+                            } else {
+                                exit = Some(code);
                             }
                             release = Some(reply);
                         }
@@ -337,26 +351,32 @@ async fn run(
                 }
             }
             if let (Some(stdout), Some(stderr)) = (&out, &err) {
-                for (reply, code) in pending.drain(..) {
-                    let message = match (stdout, stderr) {
-                        (Ok(stdout), Ok(stderr)) => {
-                            let bytes =
-                                if stderr.is_empty() { stdout } else { stderr };
-                            format!(
-                                "process exits {code}: {}",
-                                String::from_utf8_lossy(bytes)
-                            )
-                        }
-                        (Err(error), _) | (_, Err(error)) => error.to_string(),
-                    };
-                    complete(
-                        reply,
-                        Err(error!(ConnectionAborted, "{message}")),
-                    )
-                    .await;
-                }
                 if let Some(reply) = release.take() {
-                    let result = builtins::process::release(process).await;
+                    let released = builtins::process::release(process).await;
+                    let result =
+                        if !terminated && exit.is_some_and(|code| code != 0) {
+                            let code = exit.unwrap();
+                            let message = match (stdout, stderr) {
+                                (Ok(stdout), Ok(stderr)) => {
+                                    let bytes = if stderr.is_empty() {
+                                        stdout
+                                    } else {
+                                        stderr
+                                    };
+                                    format!(
+                                        "process exits {code}: {}",
+                                        String::from_utf8_lossy(bytes)
+                                    )
+                                }
+                                (Err(error), _) | (_, Err(error)) => {
+                                    error.to_string()
+                                }
+                            };
+                            Err(error!(ConnectionAborted, "{message}"))
+                        } else {
+                            Ok(())
+                        }
+                        .and(released);
                     complete(reply, result.map(|()| 0)).await;
                     return Ok(());
                 }
@@ -367,9 +387,6 @@ async fn run(
     drop(command);
     drop(stdout);
     drop(stderr);
-    for (reply, _) in pending {
-        complete(reply, Err(ErrorKind::ConnectionAborted.into())).await;
-    }
     if let Some(reply) = release {
         complete(reply, Err(ErrorKind::ConnectionAborted.into())).await;
     }

@@ -10,6 +10,18 @@ use wasm_direct_console::User;
 use wasm_direct_core::result::Result;
 use wasm_direct_fs::Filesystem;
 
+// 교시: "자동 업데이트 기능으로 컨트롤러를 무중단 배포하라."
+#[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
+pub(crate) use consts::OPERATION;
+
+#[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
+pub(crate) fn contains(path: &str) -> bool {
+    path == consts::DASHBOARDS_PATH
+        || path == consts::NOTIFICATIONS_PATH
+        || path.starts_with(consts::NOTIFICATIONS_PAGES_PATH)
+        || path == consts::NOTIFICATIONS_READ_PATH
+}
+
 pub(crate) async fn dispatch(
     settings: &crate::Settings,
     user: &User,

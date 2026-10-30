@@ -1,0 +1,47 @@
+[package]
+name = "wasm-direct-shard"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# 교시: "샤딩과 RAFT의 경우, 각각 wasm-direct-shard, wasm-direct-raft crate 로 library 를 만들어 의존성으로 사용한다."
+[features]
+default = []
+routing = []
+serde = ["dep:serde"]
+# 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
+client = ["dep:wasm-direct-core", "dep:wasm-direct-raft"]
+service = [
+    "routing",
+    "client",
+    "wasm-direct-core/builtins-clock",
+    "wasm-direct-core/builtins-socket",
+    "wasm-direct-raft/placement",
+]
+clap = ["client", "dep:clap", "wasm-direct-raft/clap"]
+
+[dependencies]
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "std",
+] }
+serde = { workspace = true, optional = true, features = ["alloc", "derive"] }
+wasm-direct-core = { workspace = true, optional = true, features = [
+    "alloc",
+    "builtins-fs",
+] }
+wasm-direct-raft = { workspace = true, optional = true, features = ["client"] }
+

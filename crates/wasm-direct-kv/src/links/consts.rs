@@ -1,12 +1,16 @@
 // 교시: "서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
 pub const CONFIG: &str = "/etc/wasm-direct-kv/args";
+pub const SHARD_MEMBER: &str = "--shard-member";
+pub const RAFT_MEMBER: &str = "--raft-member";
 pub const PROGRAM: &str = "wasm-direct-kv";
 pub const OWNER: &str = "127.0.0.1:17942";
-pub const LINKS_FILE: &str = "/var/lib/wasm-direct-kv/links.json";
-pub const LINKS_PENDING: &str = "/var/lib/wasm-direct-kv/links.pending";
 pub const LINKS_ROUTE: &str = "/v1/links";
 pub const QUEUE: i32 = 128;
 pub const KEY_BYTES: usize = 12;
+// 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는
+// 서비스를 그대로 사용할 계획이다."
+pub const KEY_REFERENCE: &str = "{key}";
+pub const PUBLIC_ORIGIN: &str = "*";
 pub const PREFIXES: &[u8] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
 pub const FRAME_BYTES: usize = 16 << 20;
@@ -29,4 +33,5 @@ pub const ALLOW: &str = "Allow";
 pub const ALLOW_ORIGIN: &str = "Access-Control-Allow-Origin";
 pub const ALLOW_METHODS: &str = "Access-Control-Allow-Methods";
 pub const ALLOW_HEADERS: &str = "Access-Control-Allow-Headers";
-pub const METHODS: &str = "GET, POST, OPTIONS";
+pub const REQUEST_HEADERS: &str = "Content-Type, Authorization";
+pub const METHODS: &str = "GET, POST, PUT, OPTIONS";

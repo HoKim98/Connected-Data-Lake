@@ -17,7 +17,8 @@ pub(super) const URI_FACTORY_IID: GUID =
     GUID::from_u128(0x44a9796f_723e_4fdf_a218_033e75b0c084);
 pub(super) const ASYNC_INFO_IID: GUID =
     GUID::from_u128(0x00000036_0000_0000_c000_000000000046);
-pub(super) const ADD_OPTIONS_METHODS_BEFORE_UNSIGNED: usize = 27;
+pub(super) const ADD_OPTIONS_METHODS_BEFORE_TARGET_SHUTDOWN: usize = 15;
+pub(super) const ADD_OPTIONS_METHODS_BEFORE_UNSIGNED: usize = 11;
 pub(super) const ASYNC_HANDLERS: usize = 4;
 pub(super) const DEPLOYMENT_POLL_MILLISECONDS: u64 = 100;
 pub(super) const URI_HEX: &[u8; 16] = b"0123456789ABCDEF";

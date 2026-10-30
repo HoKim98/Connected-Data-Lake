@@ -41,21 +41,36 @@ use super::*;
 /// five.
 const _: () = {
     #[inline(never)]
-    fn with_invalid_return_code_test1(context: &[u8; 80]) -> u64 {
-        let r0 = load32(context.as_ptr(), 0);
+    fn with_invalid_return_code_test1(
+        context: &BpfSock<
+            BPF_PROG_TYPE_CGROUP_SOCK,
+            BPF_CGROUP_INET_SOCK_CREATE,
+        >,
+    ) -> u64 {
+        let r0 = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
         bounded(r0, 0, 1)
     }
 
     #[inline(never)]
-    fn with_invalid_return_code_test2(context: &[u8; 80]) -> u64 {
-        let mut r0 = load32(context.as_ptr(), 0);
+    fn with_invalid_return_code_test2(
+        context: &BpfSock<
+            BPF_PROG_TYPE_CGROUP_SOCK,
+            BPF_CGROUP_INET_SOCK_CREATE,
+        >,
+    ) -> u64 {
+        let mut r0 = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
         r0 &= 1;
         bounded(r0, 0, 1)
     }
 
     #[inline(never)]
-    fn with_invalid_return_code_test3(context: &[u8; 80]) -> u64 {
-        let mut r0 = load32(context.as_ptr(), 0);
+    fn with_invalid_return_code_test3(
+        context: &BpfSock<
+            BPF_PROG_TYPE_CGROUP_SOCK,
+            BPF_CGROUP_INET_SOCK_CREATE,
+        >,
+    ) -> u64 {
+        let mut r0 = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
         r0 &= 3;
         bounded(r0, 0, 1)
     }
@@ -73,15 +88,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_invalid_return_code_test6(context: &[u8; 80]) -> u64 {
-        let r0 = address(context.as_ptr());
+    fn with_invalid_return_code_test6(
+        context: &BpfSock<
+            BPF_PROG_TYPE_CGROUP_SOCK,
+            BPF_CGROUP_INET_SOCK_CREATE,
+        >,
+    ) -> u64 {
+        let r0 = address(core::ptr::from_ref(context).cast::<u8>());
         bounded(r0, 0, 1)
     }
 
     #[inline(never)]
-    fn with_invalid_return_code_test7(context: &[u8; 80]) -> u64 {
-        let mut r0 = load32(context.as_ptr(), 0);
-        let r2 = load32(context.as_ptr(), 4);
+    fn with_invalid_return_code_test7(
+        context: &BpfSock<
+            BPF_PROG_TYPE_CGROUP_SOCK,
+            BPF_CGROUP_INET_SOCK_CREATE,
+        >,
+    ) -> u64 {
+        let mut r0 = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
+        let r2 = load32(core::ptr::from_ref(context).cast::<u8>(), 4);
         r0 = r0.wrapping_mul(r2);
         bounded(r0, 0, 1)
     }
@@ -110,8 +135,10 @@ const _: () = {
 /// kernel loads test2 and test3 and ends the load of test1 and test4.
 const _: () = {
     #[inline(never)]
-    fn with_invalid_return_code_test1(context: &[u8; 16]) -> u64 {
-        let r0 = load64(context.as_ptr(), 0);
+    fn with_invalid_return_code_test1(
+        context: &BpfNfCtx<BPF_PROG_TYPE_NETFILTER, BPF_NETFILTER>,
+    ) -> u64 {
+        let r0 = load64(core::ptr::from_ref(context).cast::<u8>(), 0);
         bounded(r0, 0, 1)
     }
 
@@ -161,56 +188,80 @@ const _: () = {
     #[inline(never)]
     fn lsm_cgroup_set_retval_zero_valid() -> u64 {
         let r1: u64 = 0;
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(0, 0, 1)
     }
 
     #[inline(never)]
     fn lsm_cgroup_set_retval_negative_valid() -> u64 {
         let r1: u64 = (-12_i64).cast_unsigned();
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(0, 0, 1)
     }
 
     #[inline(never)]
     fn lsm_cgroup_set_retval_negative_invalid() -> u64 {
         let r1: u64 = (-4096_i64).cast_unsigned();
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(0, 0, 1)
     }
 
     #[inline(never)]
     fn lsm_cgroup_set_retval_positive_invalid() -> u64 {
         let r1: u64 = 1;
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(0, 0, 1)
     }
 
     #[inline(never)]
     fn cgroup_dev_set_retval_0() -> u64 {
         let r1: u64 = 0;
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(1, 0, 1)
     }
 
     #[inline(never)]
     fn cgroup_dev_set_retval_neg_maxerrno() -> u64 {
         let r1: u64 = (-4095_i64).cast_unsigned();
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(1, 0, 1)
     }
 
     #[inline(never)]
     fn cgroup_dev_set_retval_1() -> u64 {
         let r1: u64 = 1;
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(1, 0, 1)
     }
 
     #[inline(never)]
     fn cgroup_dev_set_retval_neg_4096() -> u64 {
         let r1: u64 = (-4096_i64).cast_unsigned();
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(1, 0, 1)
     }
 
@@ -239,10 +290,10 @@ const _: () = {
 /// the kernel ends the load on the second path.
 const _: () = {
     #[inline(never)]
-    fn cgroup_dev_set_retval_pruning_bypass(first: u32, second: u32) -> u64 {
-        let mut r0 = u64::from(first);
+    fn cgroup_dev_set_retval_pruning_bypass(first: u64, second: u64) -> u64 {
+        let mut r0 = first;
         if r0 != 0 {
-            r0 = u64::from(second);
+            r0 = second;
         } else {
             r0 = identity(r0);
             r0 = identity(r0);
@@ -250,7 +301,10 @@ const _: () = {
             r0 = identity(r0);
         }
         let r1 = r0;
-        bpf_set_retval(low32(bounded32(r1, -4095, 0)).cast_signed());
+        bpf_set_retval(
+            i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
+                .cast_unsigned(),
+        );
         bounded(1, 0, 1)
     }
 

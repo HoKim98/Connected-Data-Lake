@@ -11,6 +11,8 @@ pub(super) struct Capture {
     process: u64,
     #[cfg(not(target_os = "macos"))]
     processes: crate::process::Processes,
+    #[cfg(windows)]
+    stop: super::control::Signal,
 }
 
 impl Capture {
@@ -38,6 +40,8 @@ impl Capture {
                 .map(|process| Self {
                     process,
                     processes: settings.processes.clone(),
+                    #[cfg(windows)]
+                    stop: stop.clone(),
                 }))
         }
     }
@@ -70,6 +74,8 @@ impl Capture {
 
     pub(super) async fn close(self) {
         self.stop().await;
+        #[cfg(windows)]
+        let _ = self.stop.detach(self.process).await;
         #[cfg(not(target_os = "macos"))]
         {
             let _ = self.processes.release(self.process).await;

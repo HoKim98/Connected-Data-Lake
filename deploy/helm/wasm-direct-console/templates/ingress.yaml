@@ -1,47 +1,42 @@
+{{/* 교시: "Cilium Gateway 대신 Ingress 를 다시 임시로 사용한다. 직접 만든 Cilium Gateway 는 다시 제거한다." */}}
 {{- if .Values.ingress.enabled }}
+{{- $root := . }}
+{{- $ingress := .Values.ingress }}
+{{- range $edge := list (dict "host" $ingress.consoleHost "secret" $ingress.consoleTlsSecret "service" (include "console.fullname" .)) (dict "host" $ingress.releaseHost "secret" $ingress.releaseTlsSecret "service" (include "console.releases.name" .)) }}
+---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: {{ include "console.fullname" . }}
-  labels:
-    {{- include "console.labels" . | nindent 4 }}
+  name: {{ $edge.service }}
+  {{- with $ingress.annotations }}
   annotations:
-    {{- if .Values.ingress.tls.clusterIssuer }}
-    cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
-    {{- end }}
-    {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
-    {{- end }}
+  {{- end }}
 spec:
-  {{- if .Values.ingress.className }}
-  ingressClassName: {{ .Values.ingress.className }}
-  {{- end }}
-  {{- if .Values.ingress.tls.enabled }}
+  ingressClassName: {{ $ingress.className }}
   tls:
-    - hosts:
-        - {{ required "ingress.host is required" .Values.ingress.host | quote }}
-      secretName: {{ default (printf "%s-tls" (include "console.fullname" .)) .Values.ingress.tls.secretName }}
-  {{- end }}
+    - hosts: [{{ $edge.host | quote }}]
+      secretName: {{ $edge.secret }}
   rules:
-    - host: {{ required "ingress.host is required" .Values.ingress.host | quote }}
+    - host: {{ $edge.host | quote }}
       http:
         paths:
-          {{- if and .Values.streamProxy.enabled .Values.streamProxy.compressResources }}
-          {{- range list "/api/workspace" "/api/resources" }}
-          - path: {{ . }}
-            pathType: Exact
+          {{- if and (eq $edge.host $ingress.consoleHost) $ingress.relayServiceName }}
+          {{/* 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는 서비스를 그대로 사용할 계획이다." */}}
+          - path: /remote
+            pathType: Prefix
             backend:
               service:
-                name: {{ include "console.fullname" $ }}
+                name: {{ $ingress.relayServiceName }}
                 port:
-                  name: streams
-          {{- end }}
+                  number: {{ $ingress.relayServicePort }}
           {{- end }}
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: {{ include "console.fullname" . }}
+                name: {{ $edge.service }}
                 port:
-                  name: http
+                  number: {{ $root.Values.service.port }}
+{{- end }}
 {{- end }}

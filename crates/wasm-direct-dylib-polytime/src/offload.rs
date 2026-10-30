@@ -127,6 +127,7 @@ pub(crate) fn host_call_ranges(
         | Id::PipeClose
         | Id::PipeGetMaxPipeSize
         | Id::PipeGetPipeSize
+        | Id::Pipe2Raw
         | Id::SocketAcceptMultishotRaw
         | Id::SocketAcceptRaw
         | Id::SocketBindTcpRaw

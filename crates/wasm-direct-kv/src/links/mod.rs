@@ -6,11 +6,9 @@ mod owner;
 mod store;
 mod transport;
 
-use alloc::{format, string::ToString, vec::Vec};
+use alloc::{string::ToString, vec::Vec};
 use wasm_direct_core::{
-    error::ErrorKind,
-    futures::TryStreamExt,
-    result::Result,
+    error::ErrorKind, futures::TryStreamExt, result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
@@ -29,25 +27,20 @@ async fn body(handle: &mut HttpHandle, maximum: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn response(
-    handle: HttpHandle,
-    config: &Config,
-    answer: Answer,
-) -> Result<HttpResponse> {
+async fn response(handle: HttpHandle, answer: Answer) -> Result<HttpResponse> {
     let mut response = handle.response(answer.status).await?;
     response.append_header(consts::CONTENT_TYPE, consts::HEADER_JSON);
     response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
-    response.append_header(consts::ALLOW_ORIGIN, &config.console_origin);
+    response.append_header(consts::ALLOW_ORIGIN, consts::PUBLIC_ORIGIN);
     response.append_header(consts::ALLOW_METHODS, consts::METHODS);
-    response.append_header(consts::ALLOW_HEADERS, consts::CONTENT_TYPE);
+    response.append_header(consts::ALLOW_HEADERS, consts::REQUEST_HEADERS);
     response.append_header(consts::CONNECTION, consts::CLOSE);
     response.body(serde_json::to_vec(&answer.body)?).await
 }
 
 // 교시: "https://go.mobilex.kr/<짧은 TTL key> 형식으로 익명링크 공유 기능을 구현한다."
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
-    let config = Config::read().await?;
-    dispatch(handle, &config).await
+    dispatch(handle).await
 }
 
 pub async fn owner() -> Result<()> {
@@ -55,19 +48,14 @@ pub async fn owner() -> Result<()> {
     owner::run(config).await
 }
 
-async fn dispatch(
-    mut handle: HttpHandle,
-    config: &Config,
-) -> Result<HttpResponse> {
+async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
     let method = handle.method().to_string();
     let path = handle.path().split('?').next().unwrap().to_string();
-    if path == consts::LINKS_ROUTE && method == consts::OPTIONS {
-        return response(
-            handle,
-            &config,
-            Answer::new(200, serde_json::Value::Null),
-        )
-        .await;
+    if (path == consts::LINKS_ROUTE || path.starts_with(consts::LINK_PREFIX))
+        && method == consts::OPTIONS
+    {
+        return response(handle, Answer::new(200, serde_json::Value::Null))
+            .await;
     }
     let public_key = path.strip_prefix('/').filter(|key| !key.contains('/'));
     let api_key = path.strip_prefix(consts::LINK_PREFIX);
@@ -106,26 +94,38 @@ async fn dispatch(
         } else {
             return response(
                 handle,
-                &config,
                 Answer::new(404, serde_json::json!({"error":"Link expired"})),
             )
             .await;
         };
+    // 교시: "익명링크: 다른 URL 로 리디렉션."
+    // Each destination occupies one Location header value.
+    let destination = match &request {
+        Client::Create(create) => Some(create.destination.as_str()),
+        Client::Put(_, link) => Some(link.destination.as_str()),
+        _ => None,
+    };
+    if destination.is_some_and(|value| {
+        value.is_empty()
+            || value.bytes().any(|byte| byte <= b' ' || byte == 127)
+    }) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
     let answer = transport::client(request).await?;
-    if let Some(key) = public_key
+    if public_key.is_some()
         && answer.status == 200
         && path != crate::consts::HEALTH_ROUTE
     {
-        // 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록
-        // 구현한다."
-        let location = format!("{}/?invite={key}", config.console_origin);
+        // 교시: "익명링크: 다른 URL 로 리디렉션. GET 요청만 접수.
+        // Authorization 헤더 불필요 (무시)."
+        let link: Link = serde_json::from_value(answer.body)?;
         let mut response = handle.response(307).await?;
-        response.append_header(consts::LOCATION, &location);
+        response.append_header(consts::LOCATION, &link.destination);
         response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
         response.append_header(consts::CONNECTION, consts::CLOSE);
         return response.body(Vec::new()).await;
     }
-    response(handle, &config, answer).await
+    response(handle, answer).await
 }
 
 fn key_is_valid(key: &str) -> bool {

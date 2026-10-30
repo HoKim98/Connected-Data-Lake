@@ -1,0 +1,46 @@
+[package]
+name = "wasm-direct-raft"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# 교시: "샤딩과 RAFT의 경우, 각각 wasm-direct-shard, wasm-direct-raft crate 로 library 를 만들어 의존성으로 사용한다."
+[features]
+default = []
+consensus = []
+serde = ["dep:serde"]
+# 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
+client = ["serde", "dep:serde-json", "dep:wasm-direct-core"]
+placement = ["client"]
+service = [
+    "consensus",
+    "placement",
+    "wasm-direct-core/builtins-clock",
+    "wasm-direct-core/builtins-time",
+]
+clap = ["client", "dep:clap", "wasm-direct-core/foreign-lang-items"]
+
+[dependencies]
+clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
+serde = { workspace = true, optional = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, optional = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true, optional = true, features = [
+    "alloc",
+    "builtins-fs",
+    "builtins-pipe",
+    "builtins-socket",
+    "serde-json",
+] }
+

@@ -122,6 +122,17 @@
 //! A `raw_tp` program takes the 96 bytes of 12 raw tracepoint arguments as
 //! its context and returns any value, and a `cgroup/getsockname_unix`
 //! program returns 1.
+//!
+//! The family gathers, below `3rd/ubpf`, the local calls of the uBPF suite:
+//! `tests/call-local-tail-jump.data`, `tests/factorial.data`,
+//! `tests/extensions/call_local_use_stack.data`,
+//! `tests/errors/err-call0.data`, `tests/errors/err-call-invalid-jump.data`,
+//! `tests/errors/err-call-tail-conditional.data`,
+//! `tests/errors/err-call-unreg.data`, `tests/errors/err-call-bad-imm.data`,
+//! and the programs of `custom_tests/srcs/ubpf_test_frame_pointer.cc`,
+//! `ubpf_test_default_local_function_stack_size.cc`,
+//! `ubpf_test_custom_local_function_stack_size.cc` and
+//! `ubpf_test_custom_local_function_stack_size_zero.cc`.
 
 use core::{mem::MaybeUninit, ptr};
 
@@ -212,6 +223,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_a(_x: i32) -> i32 {
+        global();
         low32(static_leaf()).cast_signed()
     }
 
@@ -228,6 +240,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_b(_x: i32) -> i32 {
+        global();
         low32(shared_leaf()).cast_signed()
     }
 
@@ -339,6 +352,7 @@ const _: () = {
 
     #[inline(never)]
     fn stats_global_root() -> i32 {
+        global();
         low32(stats_shared_leaf()).cast_signed()
     }
 
@@ -377,9 +391,11 @@ const _: () = {
 /// (stats_async_nested_leaf) static insns_self 2 insns_total 2 stack 0")
 /// __msg("processed 25 insns")`: the kernel loads both programs.
 const _: () = {
+    static TIMER_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+
     #[inline(never)]
     extern "C" fn stats_async_leaf(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -388,7 +404,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn stats_async_schedule(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         value: *mut u8,
         _ctx: *mut u8,
@@ -399,7 +415,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stats_async_direct(timer_map: *const u8) -> u64 {
+    fn stats_async_direct() -> u64 {
+        let timer_map = &raw const TIMER_MAP;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
         bpf_for_each_map_elem(timer_map, stats_async_schedule, r3, r4);
@@ -408,7 +425,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn stats_async_nested_leaf(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -417,7 +434,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn stats_async_outer(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         timer: *mut u8,
     ) -> i32 {
@@ -428,7 +445,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn stats_async_nested_schedule(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         value: *mut u8,
         _ctx: *mut u8,
@@ -439,7 +456,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stats_async_nested(timer_map: *const u8) -> u64 {
+    fn stats_async_nested() -> u64 {
+        let timer_map = &raw const TIMER_MAP;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
         bpf_for_each_map_elem(timer_map, stats_async_nested_schedule, r3, r4);
@@ -482,7 +500,7 @@ const _: () = {
         store64(r10, -32, r3);
         store64(r10, -40, r4);
         store64(r10, -48, r5);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r5 = load64(r10, -48);
         let _r4 = load64(r10, -40);
         let _r3 = load64(r10, -32);
@@ -497,14 +515,14 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store64(r10, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -16);
         r0
     }
 
     #[inline(never)]
     fn canary_zero_spills() -> u64 {
-        u64::from(bpf_get_smp_processor_id())
+        bpf_get_smp_processor_id()
     }
 
     #[inline(never)]
@@ -513,7 +531,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store64(r10, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r2 = load64(r10, -16);
         r0
     }
@@ -524,7 +542,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r6: u64 = 1;
         store64(r10, -16, r6);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r6 = load64(r10, -16);
         r0
     }
@@ -535,7 +553,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r0: u64 = 1;
         store64(r10, -16, r0);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         load64(r10, -16)
     }
 
@@ -546,7 +564,7 @@ const _: () = {
         let r1: u64 = 1;
         let r2 = r10;
         store64(r2, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -16);
         r0
     }
@@ -557,7 +575,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store64(r10, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r2: u64 = 1;
         let _r1 = load64(r10, -16);
         r0
@@ -570,7 +588,7 @@ const _: () = {
         let r1: u64 = 1;
         store64(r10, -8, r1);
         store64(r10, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -8);
         r0
     }
@@ -581,7 +599,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         let r1: u64 = 1;
         store32(r10, -4, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load32(r10, -4);
         r0
     }
@@ -592,7 +610,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store32(r10, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load32(r10, -16);
         r0
     }
@@ -605,7 +623,7 @@ const _: () = {
         let r2: u64 = 2;
         store32(r10, -8, r1);
         store64(r10, -16, r2);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r2 = load64(r10, -16);
         let _r1 = load32(r10, -8);
         r0
@@ -653,12 +671,12 @@ const _: () = {
         let r2: u64 = 2;
         store64(r10, -8, r1);
         store64(r10, -16, r2);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let r2 = load64(r10, -16);
         let r1 = load64(r10, -8);
         store64(r10, -24, r1);
         store64(r10, -32, r2);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r2 = load64(r10, -32);
         let _r1 = load64(r10, -24);
         r0
@@ -670,7 +688,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 1;
         store64(r10, -8, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -8);
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
@@ -684,7 +702,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 1;
         store64(r10, -8, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -8);
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
@@ -693,17 +711,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bad_varying_read(context: &[u8; 96]) -> u64 {
+    fn bad_varying_read(
+        context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10: u64 = 16;
-        let mut r6 = load64(context.as_ptr(), 0);
+        let mut r6 = load64(ptr::from_ref(context).cast::<u8>(), 0);
         r6 &= 0x7;
         r6 = r6.wrapping_add(0x2);
         let mut r7: u64 = 0;
         r7 = r7.wrapping_sub(r6);
         let r1: u64 = 1;
         store64(frame.as_mut_ptr(), 0, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(frame.as_ptr(), 0);
         let mut r1 = r10;
         r1 = r1.wrapping_add(r7);
@@ -713,17 +733,19 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn bad_varying_write(context: &[u8; 96]) -> u64 {
+    fn bad_varying_write(
+        context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10: u64 = 16;
-        let mut r6 = load64(context.as_ptr(), 0);
+        let mut r6 = load64(ptr::from_ref(context).cast::<u8>(), 0);
         r6 &= 0x7;
         r6 = r6.wrapping_add(0x2);
         let mut r7: u64 = 0;
         r7 = r7.wrapping_sub(r6);
         let r1: u64 = 1;
         store64(frame.as_mut_ptr(), 0, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(frame.as_ptr(), 0);
         let mut r1 = r10;
         r1 = r1.wrapping_add(r7);
@@ -744,7 +766,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 1;
         store64(r10, -8, r1);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let _r1 = load64(r10, -8);
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
@@ -757,14 +779,19 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 1;
         store64(r10, -8, r1);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let _r1 = load64(r10, -8);
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
         let r2: u32 = 1;
         let r3: u64 = 42;
-        bpf_probe_read_kernel(r1, r2, ptr::with_exposed_provenance(offset(r3)))
-            .cast_unsigned()
+        bpf_probe_read_kernel(
+            r1,
+            u64::from(r2),
+            ptr::with_exposed_provenance(offset(r3)),
+        )
+        .cast_signed()
+        .cast_unsigned()
     }
 
     #[inline(never)]
@@ -773,7 +800,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 1;
         store64(r10, -8, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -8);
         r0
     }
@@ -784,7 +811,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 1;
         store64(r10, -8, r1);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let _r1 = load64(r10, -8);
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
@@ -798,7 +825,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(24);
         let r1: u64 = 1;
         store64(r10, -24, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let r1 = load64(r10, -24);
         store64(r10, -16, r1);
         r0
@@ -810,7 +837,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store64(r10, -16, r1);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let _r1 = load64(r10, -16);
         subprogs_use_independent_offsets_aux()
     }
@@ -851,19 +878,19 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 1;
         store64(r10, -8, r1);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let r1 = load64(r10, -8);
         store64(r10, -8, r1);
-        let r0 = u64::from(bpf_get_prandom_u32());
+        let r0 = bpf_get_prandom_u32();
         let _r1 = load64(r10, -8);
         r0
     }
 
     #[inline(never)]
-    fn jump_to_first_spill(random: u32) -> u64 {
+    fn jump_to_first_spill(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r0 = u64::from(random);
+        let r0 = random;
         let r1: u64 = 1;
         'l0: {
             if r0 == 42 {
@@ -871,16 +898,16 @@ const _: () = {
             }
         }
         store64(r10, -8, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -8);
         r0
     }
 
     #[inline(never)]
-    fn jump_to_call(random: u32) -> u64 {
+    fn jump_to_call(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
-        let r0 = u64::from(random);
+        let r0 = random;
         let r1: u64 = 1;
         'l0: {
             if r0 == 42 {
@@ -888,40 +915,40 @@ const _: () = {
             }
             store64(r10, -8, r1);
         }
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -8);
         r0
     }
 
     #[inline(never)]
-    fn jump_to_fill(random: u32) -> u64 {
+    fn jump_to_fill(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         let r1: u64 = 1;
         'l0: {
             if r0 == 42 {
                 break 'l0;
             }
             store64(r10, -8, r1);
-            r0 = u64::from(bpf_get_smp_processor_id());
+            r0 = bpf_get_smp_processor_id();
         }
         let _r1 = load64(r10, -8);
         r0
     }
 
     #[inline(never)]
-    fn unconditional_jump_to_fill(random: u32) -> u64 {
+    fn unconditional_jump_to_fill(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         let r1: u64 = 1;
         'l1: {
             if r0 == 42 {
                 break 'l1;
             }
             store64(r10, -8, r1);
-            r0 = u64::from(bpf_get_smp_processor_id());
+            r0 = bpf_get_smp_processor_id();
         }
         let _r1 = load64(r10, -8);
         r0
@@ -953,7 +980,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store64(r10, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let r1 = load64(r10, -16);
         if !exhausted {
             store64(r10, -8, r1);
@@ -967,7 +994,7 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store64(r10, -16, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let r1 = load64(r10, -16);
         if !exhausted {
             store64(r10, -8, r1);
@@ -1005,11 +1032,11 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
         store64(r10, -16, r1);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let r1 = load64(r10, -16);
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), dummy_loop_callback, r3, r4);
+        bpf_loop(u64::from(low32(r1)), dummy_loop_callback, r3, r4);
         0
     }
 
@@ -1019,14 +1046,14 @@ const _: () = {
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 42;
         store64(r10, -16, r1);
-        let _r0 = bpf_get_smp_processor_id();
+        let _r0 = low32(bpf_get_smp_processor_id());
         let r1 = load64(r10, -16);
         store64(r10, -16, r1);
         let _r0 = bpf_get_prandom_u32();
         let r1 = load64(r10, -16);
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), dummy_loop_callback, r3, r4);
+        bpf_loop(u64::from(low32(r1)), dummy_loop_callback, r3, r4);
         0
     }
 
@@ -1047,7 +1074,7 @@ const _: () = {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, r1);
-        let r0 = u64::from(bpf_get_smp_processor_id());
+        let r0 = bpf_get_smp_processor_id();
         let _r1 = load64(r10, -8);
         r0
     }
@@ -1075,7 +1102,13 @@ const _: () = {
 /// both programs, each returning 1.
 const _: () = {
     #[inline(never)]
-    fn kfunc_bpf_cast_to_kern_ctx(context: *const u8) -> u64 {
+    fn kfunc_bpf_cast_to_kern_ctx(
+        context: &BpfSockAddr<
+            BPF_PROG_TYPE_CGROUP_SOCK_ADDR,
+            BPF_CGROUP_UNIX_GETSOCKNAME,
+        >,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         let r2: u64 = 1;
@@ -1087,13 +1120,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn kfunc_bpf_rdonly_cast(context: *const u8, btf_id: u32) -> u64 {
+    fn kfunc_bpf_rdonly_cast(
+        context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        btf_id: u32,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         let r2 = btf_id;
         let r3: u64 = 1;
         store64(r10, -32, r3);
-        let _r0 = bpf_rdonly_cast(context, r2);
+        let _r0 = bpf_rdonly_cast(context, u64::from(r2));
         let r3 = load64(r10, -32);
         r3
     }
@@ -1130,8 +1167,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_argument_register(classid: u32) -> u64 {
-        let _r0 = u64::from(classid);
+    fn invalid_argument_register(classid: u64) -> u64 {
+        let _r0 = classid;
         ended()
     }
 
@@ -1152,14 +1189,15 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn non_invalid_argument_register(
-        context: *const u8,
-        first: u32,
-        second: u32,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        first: u64,
+        second: u64,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r6 = context;
-        let _r0 = u64::from(first);
+        let _r0 = first;
         let _r1 = r6;
-        u64::from(second)
+        second
     }
 
     holds!(non_invalid_argument_register => [LinuxSafe, XDP]);
@@ -1176,7 +1214,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn bpf_pseudo_func_reference_to_the_main_program(
-        timer_map: *const u8,
+        timer_map: *const BpfMap,
         value: Option<&mut [u8; 16]>,
     ) -> u64 {
         let _key: u32 = 0;
@@ -1309,10 +1347,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_arg_pruning_type_mismatch(random: u32) -> u64 {
+    fn stack_arg_pruning_type_mismatch(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r6 = u64::from(random);
+        let r6 = random;
         let r7: u64 = 0;
         store64(r10, -8, r7);
         let arg6: *const i64;
@@ -1360,7 +1398,8 @@ const _: () = {
 /// stack arg1 is not initialized")` (twice): the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn stack_arg_release_ref(context: *const u8) -> u64 {
+    fn stack_arg_release_ref(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r6 = context;
@@ -1378,12 +1417,16 @@ const _: () = {
             return 0;
         }
         let _arg6 = r0;
-        bpf_sk_release(r0);
+        bpf_sk_release(r0.cast());
         ended()
     }
 
     #[inline(never)]
-    fn stack_arg_stale_pkt_ptr(context: *const u8, packet: &[u8]) -> u64 {
+    fn stack_arg_stale_pkt_ptr(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let range = packet.as_ptr_range();
         let r7 = range.start;
@@ -1434,8 +1477,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_arg_missing_store_one_branch(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn stack_arg_missing_store_one_branch(random: u64) -> u64 {
+        let r0 = random;
         let arg7: i32 = 20;
         'l1: {
             if r0 > 0 {
@@ -1449,8 +1492,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_arg_shared_store(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn stack_arg_shared_store(random: u64) -> u64 {
+        let r0 = random;
         let arg7: i32 = 20;
         'l1: {
             if r0 > 0 {
@@ -1572,14 +1615,14 @@ const _: () = {
 
     #[inline(never)]
     fn subprog_pruning_call_before_load_6args(
-        a: i32,
+        a: i64,
         _b: i32,
         _c: i32,
         _d: i32,
         _e: i32,
         _f: i32,
     ) -> i32 {
-        let r1 = i64::from(a);
+        let r1 = a;
         'l1: {
             if r1 <= 0 {
                 break 'l1;
@@ -1590,12 +1633,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_arg_pruning_load_after_call(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn stack_arg_pruning_load_after_call(random: u64) -> u64 {
+        let r0 = random;
         let r1 = r0;
         u64::from(
             subprog_pruning_call_before_load_6args(
-                low32(r1).cast_signed(),
+                r1.cast_signed(),
                 2,
                 3,
                 4,
@@ -1842,7 +1885,10 @@ const _: () = {
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
-        bpf_kfunc_call_test_mem_len_fail1(r1, low32(ended()).cast_signed());
+        bpf_kfunc_call_test_mem_len_fail1(
+            r1,
+            i64::from(low32(ended()).cast_signed()).cast_unsigned(),
+        );
         ended()
     }
 
@@ -1871,6 +1917,10 @@ const _: () = {
 /// zero offset when passed to release func"`, `"kernel function
 /// bpf_kfunc_call_memb1_release R1 expected pointer"` and `"ptr R1 off=-4
 /// disallowed"`: the kernel ends the four loads.
+///
+/// The unprivileged loader reads as
+/// `calls_invalid_kfunc_call_ptr_to_btf_id_with_negative_offset_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn calls_trigger_reg2btf_ids_reg_type_for_reg_type_bpf_reg_type_max() -> u64
@@ -1937,11 +1987,34 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn calls_invalid_kfunc_call_ptr_to_btf_id_with_negative_offset_unprivileged()
+    -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let mut r1 = r10;
+        r1 = r1.wrapping_offset(-8);
+        store64(r1, 0, 0);
+        let r0 = bpf_kfunc_call_test_acquire(r1.cast());
+        let r2 = r0;
+        if r0.is_null() {
+            return address(r0);
+        }
+        let mut r1 = r0;
+        r1 = r1.wrapping_offset(-4);
+        bpf_kfunc_call_test_offset(r1);
+        let r1 = r2;
+        bpf_kfunc_call_test_release(r1);
+        0
+    }
+
     breaks!(
         calls_trigger_reg2btf_ids_reg_type_for_reg_type_bpf_reg_type_max,
         calls_invalid_kfunc_call_reg_off_must_be_zero_when_passed_to_release_kfunc,
         calls_invalid_kfunc_call_don_t_match_first_member_type_when_passed_to_release_kfunc,
         calls_invalid_kfunc_call_ptr_to_btf_id_with_negative_offset,
+        calls_invalid_kfunc_call_ptr_to_btf_id_with_negative_offset_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1953,6 +2026,10 @@ const _: () = {
 /// `r2 >= 0`, releases it moved by `r2`. `.result = REJECT`, `.errstr = "R1
 /// must have zero offset when passed to release func or trusted arg to
 /// kfunc"`: the kernel ends the load.
+///
+/// The unprivileged loader reads as
+/// `calls_invalid_kfunc_call_ptr_to_btf_id_with_variable_offset_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     #[allow(unused_comparisons)]
@@ -1987,10 +2064,45 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    #[allow(unused_comparisons)]
+    fn calls_invalid_kfunc_call_ptr_to_btf_id_with_variable_offset_unprivileged()
+    -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let mut r1 = r10;
+        r1 = r1.wrapping_offset(-8);
+        store64(r1, 0, 0);
+        let r0 = bpf_kfunc_call_test_acquire(r1.cast());
+        if r0.is_null() {
+            return address(r0);
+        }
+        let mut r1 = r0;
+        let r2 = load32(r0, 4);
+        'insn12: {
+            if r2 <= 4 {
+                break 'insn12;
+            }
+            bpf_kfunc_call_test_release(r1);
+            return 0;
+        }
+        'insn16: {
+            if r2 >= 0 {
+                break 'insn16;
+            }
+            bpf_kfunc_call_test_release(r1);
+            return 0;
+        }
+        r1 = r1.wrapping_add(offset(r2));
+        bpf_kfunc_call_test_release(r1);
+        0
+    }
+
     breaks!(
-        calls_invalid_kfunc_call_ptr_to_btf_id_with_variable_offset => [
-            LinuxSafe, XDP,
-        ]
+        calls_invalid_kfunc_call_ptr_to_btf_id_with_variable_offset,
+        calls_invalid_kfunc_call_ptr_to_btf_id_with_variable_offset_unprivileged,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -2003,10 +2115,37 @@ const _: () = {
 /// `.errstr = "R1 must be"` and `.result = ACCEPT`, each with
 /// `.result_unpriv = REJECT` for a `tc` program the unprivileged loader
 /// leaves aside: the kernel ends the first load and loads the second.
+///
+/// The unprivileged loader reads as
+/// `calls_invalid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id_unprivileged`
+/// and
+/// `calls_valid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id_unprivileged`:
+/// the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
     fn calls_invalid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id()
     -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let mut r1 = r10;
+        r1 = r1.wrapping_offset(-8);
+        store64(r1, 0, 0);
+        let r0 = bpf_kfunc_call_test_acquire(r1.cast());
+        if r0.is_null() {
+            return address(r0);
+        }
+        let r6 = r0;
+        let r1 = r0;
+        bpf_kfunc_call_test_ref(r1);
+        let r1 = ptr::with_exposed_provenance_mut(offset(load64(r6, 16)));
+        bpf_kfunc_call_test_ref(r1);
+        0
+    }
+
+    #[inline(never)]
+    fn calls_invalid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id_unprivileged()
+    -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r1 = r10;
@@ -2044,15 +2183,36 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn calls_valid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id_unprivileged()
+    -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let mut r1 = r10;
+        r1 = r1.wrapping_offset(-8);
+        store64(r1, 0, 0);
+        let r0 = bpf_kfunc_call_test_acquire(r1.cast());
+        if r0.is_null() {
+            return address(r0);
+        }
+        let r6 = r0;
+        let r1 = r0;
+        bpf_kfunc_call_test_ref(r1);
+        let r1 = r6;
+        bpf_kfunc_call_test_release(r1);
+        0
+    }
+
     holds!(
-        calls_valid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id => [
-            LinuxSafe, XDP,
-        ]
+        calls_valid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id,
+        => [LinuxSafe, XDP]
     );
     breaks!(
-        calls_invalid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id => [
-            LinuxSafe, XDP,
-        ]
+        calls_valid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id_unprivileged,
+        calls_invalid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id,
+        calls_invalid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id_unprivileged,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -2083,6 +2243,9 @@ const _: () = {
 /// with `.errstr_unpriv = "loading/calling other bpf or kernel functions are
 /// allowed for"`, `.result_unpriv = REJECT`: the kernel loads the first
 /// program and ends the second for the unprivileged loader.
+///
+/// The unprivileged loader reads as `calls_not_on_unprivileged_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn subprog_3() -> u64 {
@@ -2101,8 +2264,15 @@ const _: () = {
         1
     }
 
-    holds!(calls_basic_sanity => [LinuxSafe, XDP]);
-    breaks!(calls_not_on_unprivileged => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn calls_not_on_unprivileged_unprivileged() -> u64 {
+        unprivileged();
+        subprog_3();
+        1
+    }
+
+    holds!(calls_basic_sanity, calls_not_on_unprivileged => [LinuxSafe, XDP]);
+    breaks!(calls_not_on_unprivileged_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `verifier/calls.c:318`, `:343` and `:367`, "calls: div by 0 in subprog",
@@ -2271,6 +2441,9 @@ const _: () = {
 /// REJECT, .errstr = "infinite loop detected"`: the kernel loads the
 /// second, fourth and fifth programs, ends the third for the unprivileged
 /// loader and ends the first and sixth.
+///
+/// The unprivileged loader reads as `calls_conditional_call_3_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn calls_conditional_call() -> u64 {
@@ -2293,8 +2466,27 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn calls_conditional_call_3(context: &[u8; 192]) -> u64 {
-        let mut r0 = load32(context.as_ptr(), 8);
+    fn calls_conditional_call_3(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0 = load32(ptr::from_ref(context).cast::<u8>(), 8);
+        loop {
+            if r0 == 0 {
+                r0 = 1;
+                continue;
+            }
+            break;
+        }
+        let _r0: u64 = 3;
+        1
+    }
+
+    #[inline(never)]
+    fn calls_conditional_call_3_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let mut r0 = load32(ptr::from_ref(context).cast::<u8>(), 8);
         loop {
             if r0 == 0 {
                 r0 = 1;
@@ -2317,8 +2509,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn calls_conditional_call_5(context: &[u8; 192]) -> u64 {
-        let mut r0 = load32(context.as_ptr(), 8);
+    fn calls_conditional_call_5(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let mut r0 = load32(ptr::from_ref(context).cast::<u8>(), 8);
         loop {
             if r0 == 0 {
                 r0 = 1;
@@ -2331,12 +2525,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_5(context: &[u8; 192]) -> u64 {
-        load32(context.as_ptr(), 8)
+    fn subprog_5(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        load32(ptr::from_ref(context).cast::<u8>(), 8)
     }
 
     #[inline(never)]
-    fn calls_conditional_call_6(context: &[u8; 192]) -> u64 {
+    fn calls_conditional_call_6(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r6 = context;
         loop {
             let r1 = r6;
@@ -2351,11 +2547,12 @@ const _: () = {
         calls_conditional_call_2,
         calls_conditional_call_4,
         calls_conditional_call_5,
+        calls_conditional_call_3,
         => [LinuxSafe, XDP]
     );
     breaks!(
         calls_conditional_call,
-        calls_conditional_call_3,
+        calls_conditional_call_3_unprivileged,
         calls_conditional_call_6,
         => [LinuxSafe, XDP]
     );
@@ -2377,6 +2574,10 @@ const _: () = {
 /// `.result_unpriv = REJECT`: the kernel loads the first and third, ends
 /// the fourth and sixth for the unprivileged loader, and ends the second and
 /// fifth.
+///
+/// The unprivileged loader reads as `calls_callee_using_args1_unprivileged` and
+/// `calls_callee_using_two_args_unprivileged`: the kernel ends both loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn subprog_2_two() -> u64 {
@@ -2398,12 +2599,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_2_len(context: &[u8; 192]) -> u64 {
-        load32(context.as_ptr(), 0)
+    fn subprog_2_len(context: &SkBuff<BPF_PROG_TYPE_SCHED_ACT>) -> u64 {
+        load32(ptr::from_ref(context).cast::<u8>(), 0)
     }
 
     #[inline(never)]
-    fn calls_callee_is_using_r1(context: &[u8; 192]) -> u64 {
+    fn calls_callee_is_using_r1(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_ACT>,
+    ) -> u64 {
         subprog_2_len(context)
     }
 
@@ -2414,7 +2617,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn calls_callee_using_args1(context: *const u8) -> u64 {
+    fn calls_callee_using_args1(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        subprog_2_args1(context)
+    }
+
+    #[inline(never)]
+    fn calls_callee_using_args1_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
         subprog_2_args1(context)
     }
 
@@ -2436,8 +2651,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn calls_callee_using_two_args(context: &[u8; 192]) -> u64 {
-        let r6 = context.as_ptr();
+    fn calls_callee_using_two_args(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r6 = ptr::from_ref(context).cast::<u8>();
+        let r1 = load32(r6, 0);
+        let r2 = load32(r6, 0);
+        subprog_6_two_args(r1, r2)
+    }
+
+    #[inline(never)]
+    fn calls_callee_using_two_args_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let r6 = ptr::from_ref(context).cast::<u8>();
         let r1 = load32(r6, 0);
         let r2 = load32(r6, 0);
         subprog_6_two_args(r1, r2)
@@ -2446,13 +2674,15 @@ const _: () = {
     holds!(
         calls_using_r0_returned_by_callee,
         calls_callee_is_using_r1,
+        calls_callee_using_args1,
+        calls_callee_using_two_args,
         => [LinuxSafe, XDP]
     );
     breaks!(
         calls_using_uninit_r0_from_callee,
-        calls_callee_using_args1,
+        calls_callee_using_args1_unprivileged,
         calls_callee_using_wrong_args2,
-        calls_callee_using_two_args,
+        calls_callee_using_two_args_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -2468,14 +2698,15 @@ const _: () = {
     #[inline(never)]
     fn subprog_9(context: *const u8) -> u64 {
         let r2: i32 = 0;
-        bpf_xdp_adjust_head(context, r2).cast_unsigned()
+        bpf_xdp_adjust_head(context, i64::from(r2).cast_unsigned())
     }
 
     #[inline(never)]
     fn calls_callee_changing_pkt_pointers(
-        context: *const u8,
+        context: &XdpMd<BPF_PROG_TYPE_XDP>,
         packet: &[u8],
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let range = packet.as_ptr_range();
         let r6 = range.start;
         let r7 = range.end;
@@ -2503,6 +2734,10 @@ const _: () = {
 /// are allowed for"`, `.result_unpriv = REJECT`: the kernel carries the
 /// null check of the callee into the caller and ends the load for the
 /// unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `calls_ptr_null_check_in_subprog_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn subprog_12(r1: *const u8) -> u64 {
@@ -2532,7 +2767,27 @@ const _: () = {
         r0
     }
 
-    breaks!(calls_ptr_null_check_in_subprog => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn calls_ptr_null_check_in_subprog_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let r0 = value.map_or(ptr::null(), |value| value.as_ptr());
+        let r1 = r0;
+        let r6 = r0;
+        let mut r0 = subprog_12(r1);
+        'insn11: {
+            if r0 == 0 {
+                break 'insn11;
+            }
+            r0 = load8(r6, 0);
+        }
+        r0
+    }
+
+    holds!(calls_ptr_null_check_in_subprog => [LinuxSafe, XDP]);
+    breaks!(calls_ptr_null_check_in_subprog_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `verifier/calls.c:697`, "calls: two calls with args": the main program
@@ -2542,12 +2797,12 @@ const _: () = {
 /// TEST_DATA_LEN`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn subprog_10(context: &[u8; 192]) -> u64 {
-        load32(context.as_ptr(), 0)
+    fn subprog_10(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        load32(ptr::from_ref(context).cast::<u8>(), 0)
     }
 
     #[inline(never)]
-    fn subprog_2(context: &[u8; 192]) -> u64 {
+    fn subprog_2(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r6 = context;
         let r0 = subprog_10(context);
         let mut r7 = r0;
@@ -2558,7 +2813,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn calls_two_calls_with_args(context: &[u8; 192]) -> u64 {
+    fn calls_two_calls_with_args(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         subprog_2(context)
     }
 
@@ -2666,6 +2923,11 @@ const _: () = {
 /// `"invalid destination"` (twice), `"jump out of range"` (twice), `"not an
 /// exit"` and `"last insn"` (twice): the kernel ends the eleven loads before
 /// it walks a path.
+///
+/// "calls: unreachable code" reads as its three functions: the program
+/// calls `subprog_2`, which calls `subprog_4`, whose `r0 = 0; exit` past its
+/// own `exit` (insns 6 and 7) reads as the block [`unreachable_instruction`]
+/// guards.
 const _: () = {
     #[inline(never)]
     fn calls_two_calls_with_bad_jump() -> u64 {
@@ -2683,8 +2945,23 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn subprog_4() -> u64 {
+        let r0: u64 = 0;
+        if unreachable_instruction() {
+            let r0: u64 = 0;
+            return r0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn subprog_2() -> u64 {
+        subprog_4()
+    }
+
+    #[inline(never)]
     fn calls_unreachable_code() -> u64 {
-        ended()
+        subprog_2()
     }
 
     #[inline(never)]
@@ -2748,14 +3025,15 @@ const _: () = {
     fn subprog_12(skb: *const u8) -> u64 {
         let r2: u64 = 1;
         let r3: u64 = 2;
-        bpf_skb_vlan_push(skb, low16(r2), low16(r3)).cast_unsigned()
+        bpf_skb_vlan_push(skb, u64::from(low16(r2)), u64::from(low16(r3)))
     }
 
     #[inline(never)]
     fn calls_subprog_call_with_ld_abs_in_main_prog(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let Some(_r0) = legacy_load::<1>(packet, 0) else {
             return 0;
@@ -3009,8 +3287,9 @@ const _: () = {
     #[inline(never)]
     #[allow(unused_comparisons)]
     fn calls_stack_depth_check_using_three_frames_test3(
-        context: *const u8,
+        context: &XdpMd<BPF_PROG_TYPE_XDP>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 64];
         let r10 = frame.as_mut_ptr().wrapping_add(64);
         let r6 = context;
@@ -3371,6 +3650,10 @@ const _: () = {
 /// reads its `r0` right after the call. `.result = REJECT`, `.errstr = "R0
 /// !read_ok"`, with `.errstr_unpriv = "allowed for"`, `.result_unpriv =
 /// REJECT`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as
+/// `calls_ambiguous_return_value_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn subprog_7(r1: *const u8) -> u64 {
@@ -3381,7 +3664,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn calls_ambiguous_return_value(context: *const u8) -> u64 {
+    fn calls_ambiguous_return_value(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let r0 = subprog_7(context);
         let _r1 = r0;
@@ -3391,7 +3677,26 @@ const _: () = {
         r0
     }
 
-    breaks!(calls_ambiguous_return_value => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn calls_ambiguous_return_value_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let r6 = context;
+        let r0 = subprog_7(context);
+        let _r1 = r0;
+        let r1 = r6;
+        let r0 = subprog_7(r1);
+        let _r1 = r0;
+        r0
+    }
+
+    breaks!(
+        calls_ambiguous_return_value,
+        calls_ambiguous_return_value_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/calls.c:1421`, "calls: two calls that return map_value": the
@@ -3468,6 +3773,10 @@ const _: () = {
 /// and `.result = REJECT, .errstr = "R0 invalid mem access 'scalar'"`: the
 /// kernel loads the first XDP program and ends the second, whose fill reads
 /// the slot the callee leaves unwritten.
+///
+/// The unprivileged loader reads as
+/// `calls_two_calls_that_return_map_value_with_incorrect_bool_check_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn subprog_19(r1: *mut u8, value: Option<&mut [u8; 8]>) -> u64 {
@@ -3570,15 +3879,30 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn calls_two_calls_that_return_map_value_with_incorrect_bool_check_unprivileged(
+        first: Option<&mut [u8; 8]>,
+        second: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        let mut r1 = r10;
+        r1 = r1.wrapping_offset(-8);
+        let mut r2 = r10;
+        r2 = r2.wrapping_offset(-16);
+        subprog_7_incorrect(r1, r2, first, second);
+        0
+    }
+
     holds!(
-        calls_two_calls_that_return_map_value_with_bool_condition => [
-            LinuxSafe, XDP,
-        ]
+        calls_two_calls_that_return_map_value_with_bool_condition,
+        => [LinuxSafe, XDP]
     );
     breaks!(
-        calls_two_calls_that_return_map_value_with_incorrect_bool_check => [
-            LinuxSafe, XDP,
-        ]
+        calls_two_calls_that_return_map_value_with_incorrect_bool_check,
+        calls_two_calls_that_return_map_value_with_incorrect_bool_check_unprivileged,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -4099,9 +4423,10 @@ const _: () = {
 
     #[inline(never)]
     fn calls_pkt_ptr_spill_into_caller_stack_5(
-        context: *mut u8,
+        context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &mut [u8],
     ) -> u64 {
+        let context = ptr::from_mut(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r4 = r10;
@@ -4219,6 +4544,10 @@ const _: () = {
 /// `.errstr_unpriv = "invalid read from stack R2 off -8+0 size 8"`,
 /// `.result_unpriv = REJECT`: the kernel loads the first program and ends
 /// the second for the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `calls_stack_init_to_zero_and_pruning_unprivileged`: the kernel ends the
+/// load for it.
 const _: () = {
     #[inline(never)]
     fn subprog_9(r1: *const u8, r2: *mut u8, value: Option<&mut [u8; 8]>) {
@@ -4233,9 +4562,10 @@ const _: () = {
 
     #[inline(never)]
     fn calls_caller_stack_init_to_zero_or_map_value_or_null(
-        context: *const u8,
+        context: &XdpMd<BPF_PROG_TYPE_XDP>,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
@@ -4255,13 +4585,13 @@ const _: () = {
 
     #[inline(never)]
     fn calls_stack_init_to_zero_and_pruning(
-        map_hash_48b: *const u8,
-        random: u32,
+        map_hash_48b: *const BpfMap,
+        random: u64,
     ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         store64(r10, -16, 0);
-        let r0 = u64::from(random);
+        let r0 = random;
         if r0 <= 2 {
             store64(r10, -8, 0);
         }
@@ -4271,8 +4601,34 @@ const _: () = {
         0
     }
 
-    holds!(calls_caller_stack_init_to_zero_or_map_value_or_null => [LinuxSafe, XDP]);
-    breaks!(calls_stack_init_to_zero_and_pruning => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn calls_stack_init_to_zero_and_pruning_unprivileged(
+        map_hash_48b: *const BpfMap,
+        random: u64,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        store64(r10, -16, 0);
+        let r0 = random;
+        if r0 <= 2 {
+            store64(r10, -8, 0);
+        }
+        let mut r2 = r10;
+        r2 = r2.wrapping_offset(-8);
+        let _r0 = bpf_map_lookup_elem(map_hash_48b, r2);
+        0
+    }
+
+    holds!(
+        calls_caller_stack_init_to_zero_or_map_value_or_null,
+        calls_stack_init_to_zero_and_pruning,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        calls_stack_init_to_zero_and_pruning_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/calls.c:2320`, "calls: ctx read at start of subprog": a
@@ -4282,15 +4638,21 @@ const _: () = {
 /// "loading/calling other bpf or kernel functions are allowed for"`,
 /// `.result_unpriv = REJECT`: the kernel ends the load for the unprivileged
 /// loader.
+///
+/// The unprivileged loader reads as
+/// `calls_ctx_read_at_start_of_subprog_unprivileged`: the kernel ends the load
+/// for it.
 const _: () = {
     #[inline(never)]
-    fn subprog_7(context: &[u8; 192]) -> u64 {
-        let _r9 = load8(context.as_ptr(), 0);
+    fn subprog_7(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let _r9 = load8(ptr::from_ref(context).cast::<u8>(), 0);
         0
     }
 
     #[inline(never)]
-    fn calls_ctx_read_at_start_of_subprog(context: &[u8; 192]) -> u64 {
+    fn calls_ctx_read_at_start_of_subprog(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r6 = context;
         let r0 = subprog_7(context);
         'insn3: {
@@ -4304,7 +4666,29 @@ const _: () = {
         r0
     }
 
-    breaks!(calls_ctx_read_at_start_of_subprog => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn calls_ctx_read_at_start_of_subprog_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let r6 = context;
+        let r0 = subprog_7(context);
+        'insn3: {
+            if r0.cast_signed() > r0.cast_signed() {
+                break 'insn3;
+            }
+        }
+        let r1 = r6;
+        let r0 = subprog_7(r1);
+        let _r1 = r0;
+        r0
+    }
+
+    holds!(calls_ctx_read_at_start_of_subprog => [LinuxSafe, XDP]);
+    breaks!(
+        calls_ctx_read_at_start_of_subprog_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/calls.c:2339` and `:2365`, "calls: cross frame pruning" and
@@ -4315,6 +4699,10 @@ const _: () = {
 /// REJECT`, `.errstr = "!read_ok"` (twice), with `.errstr_unpriv =
 /// "loading/calling other bpf or kernel functions are allowed for"`: the
 /// kernel ends both `socket` loads, the pruning keeping the frames apart.
+///
+/// The unprivileged loader reads as `calls_cross_frame_pruning_unprivileged`
+/// and `calls_cross_frame_pruning_liveness_propagation_unprivileged`: the
+/// kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
     fn subprog_10(r1: u64) {
@@ -4326,8 +4714,27 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn calls_cross_frame_pruning(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn calls_cross_frame_pruning(random: u64) -> u64 {
+        let r0 = random;
+        let mut r8: u64 = 0;
+        if r0 == 0 {
+            r8 = 1;
+        }
+        let r1 = r8;
+        subprog_10(r1);
+        'insn8: {
+            if r8 == 1 {
+                break 'insn8;
+            }
+            let _r9 = ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn calls_cross_frame_pruning_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let r0 = random;
         let mut r8: u64 = 0;
         if r0 == 0 {
             r8 = 1;
@@ -4354,15 +4761,43 @@ const _: () = {
 
     #[inline(never)]
     fn calls_cross_frame_pruning_liveness_propagation(
-        first: u32,
-        second: u32,
+        first: u64,
+        second: u64,
     ) -> u64 {
-        let r0 = u64::from(first);
+        let r0 = first;
         let mut r8: u64 = 0;
         if r0 == 0 {
             r8 = 1;
         }
-        let r0 = u64::from(second);
+        let r0 = second;
+        let mut r9: u64 = 0;
+        if r0 == 0 {
+            r9 = 1;
+        }
+        let _ = r9;
+        let r1 = r0;
+        subprog_14(r1);
+        'insn12: {
+            if r8 == 1 {
+                break 'insn12;
+            }
+            let _r1 = ended();
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn calls_cross_frame_pruning_liveness_propagation_unprivileged(
+        first: u64,
+        second: u64,
+    ) -> u64 {
+        unprivileged();
+        let r0 = first;
+        let mut r8: u64 = 0;
+        if r0 == 0 {
+            r8 = 1;
+        }
+        let r0 = second;
         let mut r9: u64 = 0;
         if r0 == 0 {
             r9 = 1;
@@ -4381,7 +4816,9 @@ const _: () = {
 
     breaks!(
         calls_cross_frame_pruning,
+        calls_cross_frame_pruning_unprivileged,
         calls_cross_frame_pruning_liveness_propagation,
+        calls_cross_frame_pruning_liveness_propagation_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -4396,6 +4833,10 @@ const _: () = {
 /// bytes at `&fp[-32]`. `BPF_F_TEST_STATE_FREQ`, `.result = REJECT`,
 /// `.errstr = "R8 invalid mem access 'map_value_or_null'"`, `.result_unpriv
 /// = REJECT`: the kernel ends the `cgroup/skb` load for both loaders.
+///
+/// The unprivileged loader reads as
+/// `calls_check_ids_across_call_boundary_unprivileged`: the kernel ends the
+/// load for it.
 const _: () = {
     #[inline(never)]
     fn foo(r1: *mut u8, r2: *mut u8, first_ns: u64, second_ns: u64) -> u64 {
@@ -4442,7 +4883,34 @@ const _: () = {
         0
     }
 
-    breaks!(calls_check_ids_across_call_boundary => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn calls_check_ids_across_call_boundary_unprivileged(
+        first: Option<&mut [u8; 8]>,
+        second: Option<&mut [u8; 8]>,
+        first_ns: u64,
+        second_ns: u64,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = MaybeUninit::<[u8; 32]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(32);
+        store64(r10, -8, 0);
+        let r0 = first.map_or(ptr::null_mut(), |value| value.as_mut_ptr());
+        spill(r10.wrapping_offset(-24), r0);
+        let r0 = second.map_or(ptr::null_mut(), |value| value.as_mut_ptr());
+        spill(r10.wrapping_offset(-32), r0);
+        let mut r1 = r10;
+        r1 = r1.wrapping_offset(-24);
+        let mut r2 = r10;
+        r2 = r2.wrapping_offset(-32);
+        foo(r1, r2, first_ns, second_ns);
+        0
+    }
+
+    breaks!(
+        calls_check_ids_across_call_boundary,
+        calls_check_ids_across_call_boundary_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/stack_arg.c:8` to `:177`, the programs of an x86-64 target
@@ -4465,6 +4933,8 @@ const _: () = {
 /// states `ASSERT_OK(stack_arg__load(skel), "load")`: the kernel loads the
 /// seven `tc` programs.
 const _: () = {
+    static TIMER_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+
     const TIMER_BASE: i32 = 10;
 
     static mut TIMER_RESULT: i32 = 0;
@@ -4499,6 +4969,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_calls_many_args(a: i32, b: i32, c: i32) -> i32 {
+        global();
         static_func_many_args(
             a,
             b,
@@ -4537,6 +5008,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_ptr_stack_arg(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+        global();
         let data = TestData { x: 10, y: 20 };
         func_with_ptr_stack_arg(
             a,
@@ -4576,6 +5048,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_mix_stack_args(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+        global();
         let p = TestData { x: 10, y: 0 };
         let q = TestData { x: 0, y: 20 };
         func_with_mix_stack_args(
@@ -4644,6 +5117,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_nesting_ptr(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 {
+        global();
         let data = TestData { x: 10, y: 20 };
         func_outer_ptr(
             a,
@@ -4700,6 +5174,7 @@ const _: () = {
         c: i64,
         d: i64,
     ) -> i64 {
+        global();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(ctx, 0, ptr.as_mut_ptr().cast());
         func_with_dynptr(
@@ -4717,7 +5192,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_bpf2bpf_dynptr_stack_arg(skb: *const u8) -> u64 {
+    fn test_bpf2bpf_dynptr_stack_arg(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         u64::from(low32(
             global_dynptr_stack_arg(skb, 1, 2, 3, 4).cast_unsigned(),
         ))
@@ -4761,6 +5239,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_two_callees(a: i32, b: i32, c: i32, d: i32, e: i32) -> i32 {
+        global();
         let ret = foo1(
             a,
             b,
@@ -4796,7 +5275,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn timer_cb_many_args(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *mut i32,
         _timer: *mut u8,
     ) -> i32 {
@@ -4819,7 +5298,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_async_cb_many_args(timer_map: *const u8) -> u64 {
+    fn test_async_cb_many_args() -> u64 {
+        let timer_map = &raw const TIMER_MAP;
         let key: i32 = 0;
         let elem = bpf_map_lookup_elem(timer_map, (&raw const key).cast());
         if elem.is_null() {
@@ -4916,9 +5396,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test_stack_arg_scalar(_skb: *const u8) -> u64 {
-        u64::from(low32(bpf_kfunc_call_stack_arg(
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
-        )))
+        bpf_kfunc_call_stack_arg(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
     }
 
     #[inline(never)]
@@ -4926,7 +5404,7 @@ const _: () = {
         let mut p = [0_i32; 4];
         p[0] = 10;
         p[1] = 20;
-        u64::from(low32(bpf_kfunc_call_stack_arg_ptr(
+        bpf_kfunc_call_stack_arg_ptr(
             1,
             2,
             3,
@@ -4937,7 +5415,7 @@ const _: () = {
             8,
             9,
             p.as_mut_ptr().cast(),
-        )))
+        )
     }
 
     #[inline(never)]
@@ -4946,7 +5424,7 @@ const _: () = {
         let mut q = [0_i32; 4];
         p[0] = 10;
         q[1] = 20;
-        u64::from(low32(bpf_kfunc_call_stack_arg_mix(
+        bpf_kfunc_call_stack_arg_mix(
             1,
             2,
             3,
@@ -4957,14 +5435,15 @@ const _: () = {
             p.as_mut_ptr().cast(),
             8,
             q.as_mut_ptr().cast(),
-        )))
+        )
     }
 
     #[inline(never)]
-    fn test_stack_arg_dynptr(skb: *const u8) -> u64 {
+    fn test_stack_arg_dynptr(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast());
-        u64::from(low32(bpf_kfunc_call_stack_arg_dynptr(
+        bpf_kfunc_call_stack_arg_dynptr(
             1,
             2,
             3,
@@ -4975,22 +5454,14 @@ const _: () = {
             8,
             9,
             ptr.as_ptr().cast(),
-        )))
+        )
     }
 
     #[inline(never)]
     fn test_stack_arg_mem(_skb: *const u8) -> u64 {
         let mut buf: [u8; 16] =
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
-        u64::from(low32(bpf_kfunc_call_stack_arg_mem(
-            1,
-            2,
-            3,
-            4,
-            5,
-            buf.as_mut_ptr(),
-            16,
-        )))
+        bpf_kfunc_call_stack_arg_mem(1, 2, 3, 4, 5, buf.as_mut_ptr(), 16)
     }
 
     #[inline(never)]
@@ -5005,7 +5476,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_stack_arg_const_str(_skb: *const u8, cstr: &[u8; 6]) -> u64 {
-        u64::from(low32(bpf_kfunc_call_stack_arg_const_str(
+        bpf_kfunc_call_stack_arg_const_str(
             1,
             2,
             3,
@@ -5016,22 +5487,20 @@ const _: () = {
             8,
             9,
             cstr.as_ptr(),
-        )))
+        )
     }
 
     #[inline(never)]
     fn test_stack_arg_timer(
         _skb: *const u8,
-        kfunc_timer_map: *const u8,
+        kfunc_timer_map: *const BpfMap,
     ) -> u64 {
         let key: i32 = 0;
         let val = bpf_map_lookup_elem(kfunc_timer_map, (&raw const key).cast());
         if val.is_null() {
             return 0;
         }
-        u64::from(low32(bpf_kfunc_call_stack_arg_timer(
-            1, 2, 3, 4, 5, 6, 7, 8, 9, val,
-        )))
+        bpf_kfunc_call_stack_arg_timer(1, 2, 3, 4, 5, 6, 7, 8, 9, val)
     }
 
     holds!(
@@ -5065,6 +5534,8 @@ const _: () = {
 /// `test_subprogs_unused__open_and_load`: the kernel loads the five
 /// programs.
 const _: () = {
+    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(always)]
     fn core_read32(t: u64, off: usize) -> i32 {
         let mut value: i32 = 0;
@@ -5078,36 +5549,39 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub1(array: *const u8, x: i32) -> i32 {
+    fn sub1(array: *const BpfMap, x: i32) -> i32 {
+        global();
         let key: i32 = 0;
         bpf_map_lookup_elem(array, (&raw const key).cast());
         x.wrapping_add(1)
     }
 
     #[inline(never)]
-    fn sub2(array: *const u8, y: i32) -> i32 {
+    fn sub2(array: *const BpfMap, y: i32) -> i32 {
+        global();
         sub5(array, y.wrapping_add(2))
     }
 
     #[inline(never)]
-    fn sub3(array: *const u8, z: i32) -> i32 {
+    fn sub3(array: *const BpfMap, z: i32) -> i32 {
         z.wrapping_add(3).wrapping_add(sub1(array, 4))
     }
 
     #[inline(never)]
-    fn sub4(array: *const u8, w: i32) -> i32 {
+    fn sub4(array: *const BpfMap, w: i32) -> i32 {
         let key: i32 = 0;
         bpf_map_lookup_elem(array, (&raw const key).cast());
         w.wrapping_add(sub3(array, 5)).wrapping_add(sub1(array, 6))
     }
 
     #[inline(never)]
-    fn sub5(array: *const u8, v: i32) -> i32 {
+    fn sub5(array: *const BpfMap, v: i32) -> i32 {
         sub1(array, v).wrapping_sub(1)
     }
 
     #[inline(never)]
     fn get_task_tgid(t: u64) -> i32 {
+        global();
         core_read32(t, 2804)
     }
 
@@ -5122,7 +5596,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn prog1(_ctx: *const u8, array: *const u8, res1: &mut i32) -> u64 {
+    fn prog1(_ctx: *const u8, res1: &mut i32) -> u64 {
+        let array = &raw const ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
@@ -5131,7 +5606,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn prog2(_ctx: *const u8, array: *const u8, res2: &mut i32) -> u64 {
+    fn prog2(_ctx: *const u8, res2: &mut i32) -> u64 {
+        let array = &raw const ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
@@ -5140,7 +5616,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn prog3(_ctx: *const u8, array: *const u8, res3: &mut i32) -> u64 {
+    fn prog3(_ctx: *const u8, res3: &mut i32) -> u64 {
+        let array = &raw const ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
@@ -5150,7 +5627,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn prog4(_ctx: *const u8, array: *const u8, res4: &mut i32) -> u64 {
+    fn prog4(_ctx: *const u8, res4: &mut i32) -> u64 {
+        let array = &raw const ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
@@ -5204,6 +5682,7 @@ const _: () = {
 
     #[inline(never)]
     fn set_output_val1(x: i32) -> i32 {
+        global();
         // SAFETY: the global functions alone write the globals.
         unsafe { *(&raw mut OUTPUT_VAL1) = x.wrapping_add(subprog1(x)) };
         x
@@ -5211,6 +5690,7 @@ const _: () = {
 
     #[inline(never)]
     fn set_output_val2(x: i32) -> i32 {
+        global();
         // SAFETY: the global functions alone write the globals.
         unsafe {
             *(&raw mut OUTPUT_VAL2) =
@@ -5220,25 +5700,32 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn set_output_ctx1(ctx: &[u8; 96]) {
+    fn set_output_ctx1(
+        ctx: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) {
+        global();
         // SAFETY: the functions of the object alone write the globals.
         unsafe {
             *(&raw mut OUTPUT_CTX1) =
-                low32(load64(ctx.as_ptr(), 8)).cast_signed()
+                low32(load64(ptr::from_ref(ctx).cast::<u8>(), 8)).cast_signed()
         };
     }
 
     #[inline(never)]
-    fn set_output_ctx2(ctx: &[u8; 96]) {
+    fn set_output_ctx2(
+        ctx: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) {
+        global();
         // SAFETY: the functions of the object alone write the globals.
         unsafe {
             *(&raw mut OUTPUT_CTX2) =
-                low32(load64(ctx.as_ptr(), 8)).cast_signed()
+                low32(load64(ptr::from_ref(ctx).cast::<u8>(), 8)).cast_signed()
         };
     }
 
     #[inline(never)]
     fn set_output_weak(x: i32) -> i32 {
+        global();
         // SAFETY: the global functions alone write the globals.
         unsafe {
             (&raw mut WHATEVER).write_volatile(9920);
@@ -5249,13 +5736,13 @@ const _: () = {
 
     #[inline(never)]
     fn handler1(
-        ctx: &[u8; 96],
+        ctx: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
         my_tid: u32,
         syscall_id: &i64,
         whatever: &mut i32,
     ) -> u64 {
-        let id = load64(ctx.as_ptr(), 8).cast_signed();
+        let id = load64(ptr::from_ref(ctx).cast::<u8>(), 8).cast_signed();
         if my_tid != low32(pid_tgid) || id != *syscall_id {
             return 0;
         }
@@ -5269,13 +5756,13 @@ const _: () = {
 
     #[inline(never)]
     fn handler2(
-        ctx: &[u8; 96],
+        ctx: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
         my_tid: i32,
         syscall_id: &i64,
         whatever: &mut i32,
     ) -> u64 {
-        let id = load64(ctx.as_ptr(), 8).cast_signed();
+        let id = load64(ptr::from_ref(ctx).cast::<u8>(), 8).cast_signed();
         if my_tid != low32(pid_tgid).cast_signed() || id != *syscall_id {
             return 0;
         }
@@ -5288,4 +5775,330 @@ const _: () = {
     }
 
     holds!(handler1, handler2, => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/factorial.data`, `factorial`: `mov %r1, 1; mov %r2, 20;
+/// call local exponential; exit`, and `exponential: mul %r1, %r2; sub %r2,
+/// 1; jne %r2, 0, exponential; mov %r0, %r1; exit`, the product of 20 down to
+/// 1 (`-- result 0x21C3677C82B40000`); and
+/// `3rd/ubpf/tests/extensions/call_local_use_stack.data`,
+/// `call_local_use_stack`: `mov %r0, 0x55; stxw [%r10-4], %r0; call local
+/// func1; ldxw %r0, [%r10-4]; exit`, and `func1: mov %r0, 0x66; stxw
+/// [%r10-4], %r0; exit`, whose frame lies 256 bytes below the frame of the
+/// program (`-- result 0x55`): uBPF loads both programs. The kernel loads the
+/// same forms, a local call that loops on a counter it bounds and a local
+/// function with a frame of its own.
+const _: () = {
+    #[inline(never)]
+    fn exponential(r1: u64, r2: u64) -> u64 {
+        let mut r1 = r1;
+        let mut r2 = r2;
+        loop {
+            r1 = r1.wrapping_mul(r2);
+            r2 = r2.wrapping_sub(1);
+            if r2 == 0 {
+                break;
+            }
+        }
+        let r0 = r1;
+        r0
+    }
+
+    #[inline(never)]
+    fn factorial() -> u64 {
+        let r1: u64 = 1;
+        let r2: u64 = 20;
+        exponential(r1, r2)
+    }
+
+    #[inline(never)]
+    fn func1() -> u64 {
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        let r0: u64 = 0x66;
+        store32(r10, -4, r0);
+        r0
+    }
+
+    #[inline(never)]
+    fn call_local_use_stack() -> u64 {
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        let r0: u64 = 0x55;
+        store32(r10, -4, r0);
+        let _r0 = func1();
+        load32(r10, -4)
+    }
+
+    holds!(factorial, call_local_use_stack => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/call-local-tail-jump.data`, `call_local_tail_jump`: `mov
+/// %r0, 0; call local body; exit`, and `body: mov %r0, 1; exit; add %r0, 1;
+/// ja body`, two instructions past the `exit` of `body` that no path reaches,
+/// the local function ending in the unconditional jump uBPF admits as its
+/// end (`-- result 0x1`): uBPF loads the program. The kernel ends the same
+/// form before it walks a path (`unreachable insn`, `progs/verifier_cfg.c`,
+/// "unreachable"): the kernel ends the load.
+///
+/// `add %r0, 1; ja body` reads as the block [`unreachable_instruction`]
+/// guards, inside the loop `ja body` closes onto the start of `body`.
+const _: () = {
+    #[inline(never)]
+    fn body() -> u64 {
+        loop {
+            let r0: u64 = 1;
+            if unreachable_instruction() {
+                let _r0 = r0.wrapping_add(1);
+                continue;
+            }
+            return r0;
+        }
+    }
+
+    #[inline(never)]
+    fn call_local_tail_jump() -> u64 {
+        let _r0: u64 = 0;
+        body()
+    }
+
+    holds!(call_local_tail_jump => [EBPF]);
+    breaks!(call_local_tail_jump => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/errors/err-call0.data`, `err-call-invalid-jump.data`,
+/// `err-call-tail-conditional.data`, `err-call-unreg.data` and
+/// `err-call-bad-imm.data`: `mov %r0, 0x12345678; call local next; next:
+/// exit`, whose program ends in the call; `begin: mov %r1, 0x12345678; call
+/// local next; exit; next: add %r1, 1; ja begin; exit`, whose local function
+/// jumps back into the program; `mov %r0, 0; call local body; exit; body: mov
+/// %r0, 1; exit; jne %r0, 0, body`, whose local function ends in a
+/// conditional jump; and `mov %r1, 1` to `mov %r5, 5` before `call 63` and
+/// `call 64`, helpers the runner leaves unregistered. uBPF ends each load
+/// (`-- error Failed to load code: sub-program does not end with EXIT or
+/// unconditional jump at PC 1`, `jump out of bounds at PC 4`, `sub-program
+/// does not end with EXIT or unconditional jump at PC 5`, `call to
+/// nonexistent function 63 at PC 5`, `call to nonexistent function 64 at PC
+/// 5`; `err-call0.data` and `err-call-invalid-jump.data` state a `--
+/// result 0x12345678` beside the error). The kernel ends the same forms
+/// (`last insn is not an exit or jmp`, `jump out of range from insn 4 to 0`,
+/// `invalid func unknown#63`, `invalid func unknown#64`): both checkers end
+/// the five loads.
+///
+/// The `exit` past `ja begin` and the `jne %r0, 0, body` past the `exit` of
+/// `body` read as the block [`unreachable_instruction`] guards; the jump
+/// back into the program, the call of `body` and its last instruction, a
+/// conditional jump, read as [`ended`].
+const _: () = {
+    #[inline(never)]
+    fn err_call0() -> u64 {
+        let _r0: u64 = 0x12345678;
+        ended()
+    }
+
+    #[inline(never)]
+    fn next(r1: u64) -> u64 {
+        let _r1 = r1.wrapping_add(1);
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_call_invalid_jump() -> u64 {
+        let r1: u64 = 0x12345678;
+        next(r1)
+    }
+
+    #[inline(never)]
+    fn err_call_tail_conditional() -> u64 {
+        let _r0: u64 = 0;
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_call_unreg() -> u64 {
+        let _r1: u64 = 1;
+        let _r2: u64 = 2;
+        let _r3: u64 = 3;
+        let _r4: u64 = 4;
+        let _r5: u64 = 5;
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_call_bad_imm() -> u64 {
+        let _r1: u64 = 1;
+        let _r2: u64 = 2;
+        let _r3: u64 = 3;
+        let _r4: u64 = 4;
+        let _r5: u64 = 5;
+        ended()
+    }
+
+    breaks!(
+        err_call0,
+        err_call_invalid_jump,
+        err_call_tail_conditional,
+        err_call_unreg,
+        err_call_bad_imm,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `ubpf_test_default_local_function_stack_size.cc` and
+/// `ubpf_test_custom_local_function_stack_size.cc` of
+/// `3rd/ubpf/custom_tests/srcs` with their programs
+/// of `custom_tests/data/*.input`: four byte stores into `r10 - 1` to `r10 -
+/// 4` (1 to 4), `call local` of a local function that stores 0x11 to 0x14
+/// (or 5 to 8) into its own `r10 - 1` to `r10 - 4`, then `mov %r0, 0;
+/// exit`. The local function takes the 256 bytes of
+/// `UBPF_EBPF_LOCAL_FUNCTION_STACK_SIZE`, or the 16 bytes the registered
+/// `stack_usage_calculator` answers, and the stack holds both frames apart
+/// (the source compares the bytes of `external_stack`): uBPF loads both
+/// programs. The kernel loads the same form, a local function with a frame
+/// of its own that leaves `r0` unwritten (`prepare_func_exit` reads no
+/// `r0` of a static function).
+const _: () = {
+    #[inline(never)]
+    fn func1() {
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store8(r10, -1, 0x11);
+        store8(r10, -2, 0x12);
+        store8(r10, -3, 0x13);
+        store8(r10, -4, 0x14);
+    }
+
+    #[inline(never)]
+    fn default_local_function_stack_size() -> u64 {
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store8(r10, -1, 0x1);
+        store8(r10, -2, 0x2);
+        store8(r10, -3, 0x3);
+        store8(r10, -4, 0x4);
+        func1();
+        0
+    }
+
+    #[inline(never)]
+    fn inner() {
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store8(r10, -4, 0x05);
+        store8(r10, -3, 0x06);
+        store8(r10, -2, 0x07);
+        store8(r10, -1, 0x08);
+    }
+
+    #[inline(never)]
+    fn custom_local_function_stack_size() -> u64 {
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store8(r10, -4, 0x01);
+        store8(r10, -3, 0x02);
+        store8(r10, -2, 0x03);
+        store8(r10, -1, 0x04);
+        inner();
+        0
+    }
+
+    holds!(
+        default_local_function_stack_size,
+        custom_local_function_stack_size,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `ubpf_test_custom_local_function_stack_size_zero.cc` of
+/// `3rd/ubpf/custom_tests/srcs` with its program of
+/// `custom_tests/data/*.input`: the program of
+/// `ubpf_test_custom_local_function_stack_size.cc` with a
+/// `stack_usage_calculator` that answers 0, so the local function shares the
+/// frame of the program and its four stores land on the bytes the program
+/// wrote (the source compares the bytes of `external_stack`): uBPF loads the
+/// program.
+const _: () = {
+    #[inline(never)]
+    fn inner(r10: *mut u8) {
+        store8(r10, -4, 0x05);
+        store8(r10, -3, 0x06);
+        store8(r10, -2, 0x07);
+        store8(r10, -1, 0x08);
+    }
+
+    #[inline(never)]
+    fn custom_local_function_stack_size_zero() -> u64 {
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        store8(r10, -4, 0x01);
+        store8(r10, -3, 0x02);
+        store8(r10, -2, 0x03);
+        store8(r10, -1, 0x04);
+        inner(r10);
+        0
+    }
+
+    holds!(custom_local_function_stack_size_zero => [EBPF]);
+};
+
+/// `3rd/ubpf/custom_tests/srcs/ubpf_test_frame_pointer.cc` with
+/// `custom_tests/data/ubpf_test_frame_pointer.input`: `mov` 10 into `r6` to
+/// `r9`, `mov %r1, 5; stxdw [%r10-8], %r1`, `call local` of a function that
+/// runs `mov %r1, 0x37; stxdw [%r10-8], %r1; exit`, then `ldxdw %r0,
+/// [%r10-8]; exit`, run under a `stack_usage_calculator` of 16 bytes
+/// (`frame_pointer`, its own frame, the program answering 5) and of 0 bytes
+/// (`frame_pointer_overwrite`, the frame of the program, answering `0x37`):
+/// uBPF loads the program under both. The kernel loads the form of
+/// `frame_pointer`, a local function with a frame of its own.
+const _: () = {
+    #[inline(never)]
+    fn callee() {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x37;
+        store64(r10, -8, r1);
+    }
+
+    #[inline(never)]
+    fn frame_pointer() -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let _r6: u64 = 10;
+        let _r7: u64 = 10;
+        let _r8: u64 = 10;
+        let _r9: u64 = 10;
+        let r1: u64 = 5;
+        store64(r10, -8, r1);
+        callee();
+        load64(r10, -8)
+    }
+
+    #[inline(never)]
+    fn callee_overwrite(r10: *mut u8) {
+        let r1: u64 = 0x37;
+        store64(r10, -8, r1);
+    }
+
+    #[inline(never)]
+    fn frame_pointer_overwrite() -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let _r6: u64 = 10;
+        let _r7: u64 = 10;
+        let _r8: u64 = 10;
+        let _r9: u64 = 10;
+        let r1: u64 = 5;
+        store64(r10, -8, r1);
+        callee_overwrite(r10);
+        load64(r10, -8)
+    }
+
+    holds!(frame_pointer => [EBPF, LinuxSafe, XDP]);
+    holds!(frame_pointer_overwrite => [EBPF]);
 };

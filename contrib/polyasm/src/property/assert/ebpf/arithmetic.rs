@@ -18,6 +18,10 @@
 //! - `progs/verifier_masking.c`: `test_out_of_bounds_1` to
 //!   `test_out_of_bounds_12`, `masking_test_in_bounds_1` to
 //!   `masking_test_in_bounds_8`.
+//!
+//! The family gathers, below `3rd/ubpf/tests`, the shifts of the uBPF suite:
+//! `arsh32-high-shift.data`, `arsh64.data`, `arsh.data`, `arsh-reg.data`,
+//! `rsh-reg.data`.
 
 use super::*;
 
@@ -230,7 +234,8 @@ const _: () = {
 /// the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn mov64_src_dst(context: *const u8) -> u64 {
+    fn mov64_src_dst(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r2: u64 = 0;
         r2 = core::convert::identity(r2);
         let _r1 = context.wrapping_add(offset(r2));
@@ -373,6 +378,10 @@ const _: () = {
 /// of a missing element writes through a scalar. `__failure __msg("R0 max
 /// value is outside of the allowed memory range") __failure_unpriv
 /// __flag(BPF_F_ANY_ALIGNMENT)`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as
+/// `invalid_and_of_negative_number_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn invalid_and_of_negative_number(value: Option<&mut [u8; 48]>) -> u64 {
@@ -391,7 +400,31 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(invalid_and_of_negative_number => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn invalid_and_of_negative_number_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(r0) = value else {
+            return ended();
+        };
+        let mut r1 = u64::from(r0[0]);
+        r1 &= (-4_i64).cast_unsigned();
+        r1 <<= 2;
+        let r0 = r0.as_mut_ptr().wrapping_add(offset(r1));
+        r1 = 4;
+        // SAFETY: the store writes 8 bytes at `r0`, the access the kernel
+        // checks against the 48 bytes of the value.
+        unsafe { r0.cast::<u64>().write_unaligned(r1) };
+        address(r0)
+    }
+
+    breaks!(
+        invalid_and_of_negative_number,
+        invalid_and_of_negative_number_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_and.c:51`, `invalid_range_check` ("invalid range
@@ -400,6 +433,9 @@ const _: () = {
 /// the store through `r0 + r3` writes into. `__failure __msg("R0 max value
 /// is outside of the allowed memory range") __failure_unpriv
 /// __flag(BPF_F_ANY_ALIGNMENT)`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as `invalid_range_check_unprivileged`: the
+/// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn invalid_range_check(value: Option<&mut [u8; 48]>) -> u64 {
@@ -425,7 +461,36 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(invalid_range_check => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn invalid_range_check_unprivileged(value: Option<&mut [u8; 48]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(r0) = value else {
+            return 0;
+        };
+        let mut r1 =
+            u64::from(u32::from_le_bytes([r0[0], r0[1], r0[2], r0[3]]));
+        let mut r9: u64 = 1;
+        r1 = u64::from(mod32(low32(r1), 2));
+        r1 = u64::from(low32(r1).wrapping_add(1));
+        r9 = u64::from(low32(r9) & low32(r1));
+        r9 = u64::from(low32(r9).wrapping_add(1));
+        r9 = u64::from(low32(r9) >> 1);
+        let mut r3 = u64::from(1_u32);
+        r3 = u64::from(low32(r3).wrapping_sub(low32(r9)));
+        r3 = u64::from(low32(r3).wrapping_mul(0x10000000));
+        let r0 = r0.as_mut_ptr().wrapping_add(offset(r3));
+        // SAFETY: the store writes 4 bytes at `r0`, the access the kernel
+        // checks against the 48 bytes of the value.
+        unsafe { r0.cast::<u32>().write_unaligned(low32(r3)) };
+        address(r0)
+    }
+
+    breaks!(
+        invalid_range_check,
+        invalid_range_check_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_and.c:86`, `known_subreg_with_unknown_reg` ("check known
@@ -435,10 +500,14 @@ const _: () = {
 /// a dead path. `__success __success_unpriv __retval(0)` (the unprivileged
 /// form translates the dead load to `nospec; goto pc-1`): the kernel loads
 /// the program for both loaders.
+///
+/// The unprivileged loader reads as
+/// `known_subreg_with_unknown_reg_unprivileged`: the kernel loads the program
+/// for it.
 const _: () = {
     #[inline(never)]
-    fn known_subreg_with_unknown_reg(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn known_subreg_with_unknown_reg(random: u64) -> u64 {
+        let mut r0 = random;
         r0 <<= 32;
         r0 = r0.wrapping_add(1);
         r0 &= i64::from(0xFFFF1234_u32.cast_signed()).cast_unsigned();
@@ -448,7 +517,24 @@ const _: () = {
         0
     }
 
-    holds!(known_subreg_with_unknown_reg => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn known_subreg_with_unknown_reg_unprivileged(random: u64) -> u64 {
+        unprivileged();
+        let mut r0 = random;
+        r0 <<= 32;
+        r0 = r0.wrapping_add(1);
+        r0 &= i64::from(0xFFFF1234_u32.cast_signed()).cast_unsigned();
+        if low32(r0) >= 1 {
+            return ended();
+        }
+        0
+    }
+
+    holds!(
+        known_subreg_with_unknown_reg,
+        known_subreg_with_unknown_reg_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_mul.c:11`, `mul_precise`: `((r0 & 0x2) | 0x1) * 0x3`
@@ -458,8 +544,8 @@ const _: () = {
 /// loader expects the load: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn mul_precise(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn mul_precise(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x2;
         r0 |= 0x1;
         r0 = r0.wrapping_mul(0x3);
@@ -480,11 +566,15 @@ const _: () = {
 /// bounds 1" to "6"). Each row spells one program: its line, its name, the
 /// index register and its value, the limit `w2` takes, then its
 /// `__retval`. `__success __success_unpriv`: the kernel loads each program
-/// for both loaders.
+/// for both loaders. Each row names the body of the privileged loader and
+/// the body of the unprivileged loader.
+///
+/// The unprivileged loader reads as the eighteen `_unprivileged` bodies: the
+/// kernel loads the programs for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro masking($(
-        $line:literal $name:ident:
+        $line:literal $name:ident / $unprivileged:ident:
             $index:ident = $value:expr, w2 = $limit:expr => $retval:literal;
     )+) {
         $(
@@ -500,49 +590,82 @@ const _: () = {
                 $index
             }
 
-            holds!($name => [LinuxSafe, XDP]);
+            #[inline(never)]
+            fn $unprivileged() -> u64 {
+                unprivileged();
+                let mut $index: u64 = $value;
+                let mut r2 = u64::from($limit);
+                r2 = r2.wrapping_sub($index);
+                r2 |= $index;
+                r2 = r2.wrapping_neg();
+                r2 = (r2.cast_signed() >> 63).cast_unsigned();
+                $index &= r2;
+                $index
+            }
+
+            holds!($name, $unprivileged => [LinuxSafe, XDP]);
         )+
     }
 
     masking! {
-        8 test_out_of_bounds_1: r1 = u64::from(5_u32), w2 = 5_u32 - 1 => 0;
-        28 test_out_of_bounds_2: r1 = u64::from(1_u32), w2 = 1_u32 - 1 => 0;
-        48 test_out_of_bounds_3:
+        8 test_out_of_bounds_1
+            / test_out_of_bounds_1_unprivileged:
+            r1 = u64::from(5_u32), w2 = 5_u32 - 1 => 0;
+        28 test_out_of_bounds_2
+            / test_out_of_bounds_2_unprivileged:
+            r1 = u64::from(1_u32), w2 = 1_u32 - 1 => 0;
+        48 test_out_of_bounds_3
+            / test_out_of_bounds_3_unprivileged:
             r1 = u64::from(0xffffffff_u32), w2 = 0xffffffff_u32 - 1 => 0;
-        68 test_out_of_bounds_4:
+        68 test_out_of_bounds_4
+            / test_out_of_bounds_4_unprivileged:
             r1 = u64::from(0xffffffff_u32), w2 = 1_u32 - 1 => 0;
-        88 test_out_of_bounds_5:
+        88 test_out_of_bounds_5
+            / test_out_of_bounds_5_unprivileged:
             r1 = u64::from((-1_i32).cast_unsigned()), w2 = 1_u32 - 1 => 0;
-        108 test_out_of_bounds_6:
+        108 test_out_of_bounds_6
+            / test_out_of_bounds_6_unprivileged:
             r1 = u64::from((-1_i32).cast_unsigned()),
             w2 = 0xffffffff_u32 - 1 => 0;
-        128 test_out_of_bounds_7:
+        128 test_out_of_bounds_7
+            / test_out_of_bounds_7_unprivileged:
             r1 = i64::from(5_i32).cast_unsigned(), w2 = 5_u32 - 1 => 0;
-        148 test_out_of_bounds_8:
+        148 test_out_of_bounds_8
+            / test_out_of_bounds_8_unprivileged:
             r1 = i64::from(1_i32).cast_unsigned(), w2 = 1_u32 - 1 => 0;
-        168 test_out_of_bounds_9:
+        168 test_out_of_bounds_9
+            / test_out_of_bounds_9_unprivileged:
             r1 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned(),
             w2 = 0xffffffff_u32 - 1 => 0;
-        188 test_out_of_bounds_10:
+        188 test_out_of_bounds_10
+            / test_out_of_bounds_10_unprivileged:
             r1 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned(),
             w2 = 1_u32 - 1 => 0;
-        208 test_out_of_bounds_11:
+        208 test_out_of_bounds_11
+            / test_out_of_bounds_11_unprivileged:
             r1 = i64::from(-1_i32).cast_unsigned(), w2 = 1_u32 - 1 => 0;
-        228 test_out_of_bounds_12:
+        228 test_out_of_bounds_12
+            / test_out_of_bounds_12_unprivileged:
             r1 = i64::from(-1_i32).cast_unsigned(),
             w2 = 0xffffffff_u32 - 1 => 0;
-        248 masking_test_in_bounds_1:
+        248 masking_test_in_bounds_1
+            / masking_test_in_bounds_1_unprivileged:
             r1 = u64::from(4_u32), w2 = 5_u32 - 1 => 4;
-        268 masking_test_in_bounds_2:
+        268 masking_test_in_bounds_2
+            / masking_test_in_bounds_2_unprivileged:
             r1 = u64::from(0_u32), w2 = 0xffffffff_u32 - 1 => 0;
-        288 masking_test_in_bounds_3:
+        288 masking_test_in_bounds_3
+            / masking_test_in_bounds_3_unprivileged:
             r1 = u64::from(0xfffffffe_u32), w2 = 0xffffffff_u32 - 1
             => 0xfffffffe;
-        308 masking_test_in_bounds_4:
+        308 masking_test_in_bounds_4
+            / masking_test_in_bounds_4_unprivileged:
             r1 = u64::from(0xabcde_u32), w2 = 0xabcdef_u32 - 1 => 0xabcde;
-        328 masking_test_in_bounds_5:
+        328 masking_test_in_bounds_5
+            / masking_test_in_bounds_5_unprivileged:
             r1 = u64::from(0_u32), w2 = 1_u32 - 1 => 0;
-        348 masking_test_in_bounds_6:
+        348 masking_test_in_bounds_6
+            / masking_test_in_bounds_6_unprivileged:
             r1 = u64::from(46_u32), w2 = 47_u32 - 1 => 46;
     }
 };
@@ -552,9 +675,27 @@ const _: () = {
 /// passes the masking sequence with the limit `47 - 1`, which keeps 46 and
 /// clears 47. `__success __success_unpriv` with `__retval(46)` and
 /// `__retval(0)`: the kernel loads both programs for both loaders.
+///
+/// The unprivileged loader reads as `masking_test_in_bounds_7_unprivileged` and
+/// `masking_test_in_bounds_8_unprivileged`: the kernel loads both programs for
+/// it.
 const _: () = {
     #[inline(never)]
     fn masking_test_in_bounds_7() -> u64 {
+        let mut r3 = (-46_i64).cast_unsigned();
+        r3 = r3.wrapping_mul((-1_i64).cast_unsigned());
+        let mut r2 = u64::from(47_u32 - 1);
+        r2 = r2.wrapping_sub(r3);
+        r2 |= r3;
+        r2 = r2.wrapping_neg();
+        r2 = (r2.cast_signed() >> 63).cast_unsigned();
+        r3 &= r2;
+        r3
+    }
+
+    #[inline(never)]
+    fn masking_test_in_bounds_7_unprivileged() -> u64 {
+        unprivileged();
         let mut r3 = (-46_i64).cast_unsigned();
         r3 = r3.wrapping_mul((-1_i64).cast_unsigned());
         let mut r2 = u64::from(47_u32 - 1);
@@ -579,7 +720,94 @@ const _: () = {
         r3
     }
 
-    holds!(masking_test_in_bounds_7, masking_test_in_bounds_8 => [
-        LinuxSafe, XDP,
+    #[inline(never)]
+    fn masking_test_in_bounds_8_unprivileged() -> u64 {
+        unprivileged();
+        let mut r3 = (-47_i64).cast_unsigned();
+        r3 = r3.wrapping_mul((-1_i64).cast_unsigned());
+        let mut r2 = u64::from(47_u32 - 1);
+        r2 = r2.wrapping_sub(r3);
+        r2 |= r3;
+        r2 = r2.wrapping_neg();
+        r2 = (r2.cast_signed() >> 63).cast_unsigned();
+        r3 &= r2;
+        r3
+    }
+
+    holds!(
+        masking_test_in_bounds_7,
+        masking_test_in_bounds_7_unprivileged,
+        masking_test_in_bounds_8,
+        masking_test_in_bounds_8_unprivileged,
+        => [LinuxSafe, XDP]
+    );
+};
+
+/// `3rd/ubpf/tests/arsh32-high-shift.data`, `arsh64.data`, `arsh.data`,
+/// `arsh-reg.data` and `rsh-reg.data`: `mov %r0, 8; lddw %r1, 0x100000001;
+/// arsh32 %r0, %r1` (a 32-bit shift by the low 32 bits of `r1`), `mov32 %r0,
+/// 1; lsh %r0, 63; arsh %r0, 55; mov32 %r1, 5; arsh %r0, %r1`, `mov32 %r0,
+/// 0xf8; lsh32 %r0, 28; arsh32 %r0, 16`, the same with `mov32 %r1, 16;
+/// arsh32 %r0, %r1`, and `mov %r0, 0x10; mov %r7, 4; rsh %r0, %r7` (`--
+/// result 0x4`, `0xfffffffffffffff8`, `0xffff8000`, `0xffff8000`, `0x1`):
+/// uBPF loads the five programs. The kernel loads the same forms
+/// (`verifier/basic_instr.c`, "arsh32 on imm", "arsh32 on reg", "arsh64 on
+/// imm", "arsh64 on reg"; `verifier/jit.c`, "jit: lsh, rsh, arsh by reg").
+const _: () = {
+    #[inline(never)]
+    fn arsh32_high_shift() -> u64 {
+        let mut r0: u64 = 8;
+        let r1: u64 = 0x100000001;
+        r0 = u64::from(
+            low32(r0)
+                .cast_signed()
+                .wrapping_shr(low32(r1))
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn arsh64() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 <<= 63;
+        r0 = (r0.cast_signed() >> 55).cast_unsigned();
+        let r1 = u64::from(5_u32);
+        r0 = r0.cast_signed().wrapping_shr(low32(r1)).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn arsh() -> u64 {
+        let mut r0 = u64::from(0xf8_u32);
+        r0 = u64::from(low32(r0) << 28);
+        r0 = u64::from((low32(r0).cast_signed() >> 16).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
+    fn arsh_reg() -> u64 {
+        let mut r0 = u64::from(0xf8_u32);
+        let r1 = u64::from(16_u32);
+        r0 = u64::from(low32(r0) << 28);
+        r0 = u64::from(
+            low32(r0)
+                .cast_signed()
+                .wrapping_shr(low32(r1))
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn rsh_reg() -> u64 {
+        let mut r0: u64 = 0x10;
+        let r7: u64 = 4;
+        r0 = r0.wrapping_shr(low32(r7));
+        r0
+    }
+
+    holds!(arsh32_high_shift, arsh64, arsh, arsh_reg, rsh_reg => [
+        EBPF, LinuxSafe, XDP,
     ]);
 };

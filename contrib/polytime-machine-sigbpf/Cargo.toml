@@ -34,7 +34,6 @@ polytime-machine-ebpf = { workspace = true }
 # `std` owns `panic_impl` and the global allocator wherever this crate links it.
 wasm-direct-core = { workspace = true, features = [
     "clap-help",
-    "epipe-sha256sum",
     "foreign-lang-items",
 ] }
 

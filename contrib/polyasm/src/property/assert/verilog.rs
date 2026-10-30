@@ -120,6 +120,15 @@
 //! - A construct Yosys ends with an error wherever it stands (`else unique if`,
 //!   a latch an `always_comb` process infers, a `$readmemb` of a missing file)
 //!   reads as a call of [`ended`] at its place.
+//! - The lane checks a design under `read_verilog`, `proc`, `synth` and the
+//!   machine. A failure that comes from the tool configuration of a script
+//!   rather than from the design (a liberty file, an ABC script, the cell or
+//!   memory library of an architecture, a box the script hands `abc_new`, an
+//!   option that turns a warning into an error: `-latches error`, `logger
+//!   -werror`, `check -assert`, `read_verilog -specify`, `verific -import`
+//!   without `-flatten`) reads outside the lane: the body takes the verdict the
+//!   design gets under the flow of the lane, and its doc names the failure of
+//!   the script.
 //! - A design Yosys ends with an error at elaboration (`logger -expect error`)
 //!   reads as the body that spells the same construct, the error standing in
 //!   its doc, under the contrary sense. A construct Yosys ends as it parses the

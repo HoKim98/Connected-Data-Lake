@@ -82,9 +82,9 @@ fn sk_lookup(context: *const u8, r10: *mut u8, common: bool) -> *const u8 {
     let r4: u64 = 0;
     let r5: u64 = 0;
     if common {
-        bpf_skc_lookup_tcp(context, r2, r3, r4, r5)
+        (bpf_skc_lookup_tcp(context, r2, u64::from(r3), r4, r5)).cast()
     } else {
-        bpf_sk_lookup_tcp(context, r2, r3, r4, r5)
+        (bpf_sk_lookup_tcp(context, r2, u64::from(r3), r4, r5)).cast()
     }
 }
 
@@ -94,6 +94,9 @@ fn sk_lookup(context: *const u8, r10: *mut u8, common: bool) -> *const u8 {
 /// the map, itself. `SEC("tc") __auxiliary`: the loader loads the three
 /// programs as the targets of the tail calls of the tests below.
 const _: () = {
+    static MAP_PROG1_TC: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 4, 0);
+
     #[inline(never)]
     fn dummy_prog_42_tc() -> u64 {
         42
@@ -105,9 +108,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dummy_prog_loop1_tc(context: *const u8, map_prog1_tc: *const u8) -> u64 {
+    fn dummy_prog_loop1_tc(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map_prog1_tc = &raw const MAP_PROG1_TC;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r3: u64 = 1;
-        bpf_tail_call(context, map_prog1_tc, low32(r3));
+        bpf_tail_call(context, map_prog1_tc, u64::from(low32(r3)));
         41
     }
 
@@ -127,7 +132,10 @@ const _: () = {
 /// the seven loads.
 const _: () = {
     #[inline(never)]
-    fn reference_tracking_leak_potential_reference(context: *const u8) -> u64 {
+    fn reference_tracking_leak_potential_reference(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -136,7 +144,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn potential_reference_to_sock_common_1(context: *const u8) -> u64 {
+    fn potential_reference_to_sock_common_1(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, true);
@@ -145,7 +156,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn leak_potential_reference_on_stack(context: *const u8) -> u64 {
+    fn leak_potential_reference_on_stack(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -156,7 +170,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn potential_reference_on_stack_2(context: *const u8) -> u64 {
+    fn potential_reference_on_stack_2(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -170,7 +187,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reference_tracking_zero_potential_reference(context: *const u8) -> u64 {
+    fn reference_tracking_zero_potential_reference(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let _r0 = sk_lookup(context, r10, false);
@@ -178,7 +198,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn potential_reference_to_sock_common_2(context: *const u8) -> u64 {
+    fn potential_reference_to_sock_common_2(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let _r0 = sk_lookup(context, r10, true);
@@ -186,7 +209,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn copy_and_zero_potential_references(context: *const u8) -> u64 {
+    fn copy_and_zero_potential_references(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -220,7 +246,10 @@ const _: () = {
     fn acquire_release_user_key_reference() -> u64 {
         let r1 = i64::from(-3_i32).cast_unsigned();
         let r2: u64 = 0;
-        let r0 = bpf_lookup_user_key(low32(r1).cast_signed(), r2);
+        let r0 = bpf_lookup_user_key(
+            i64::from(low32(r1).cast_signed()).cast_unsigned(),
+            r2,
+        );
         if !r0.is_null() {
             let r1 = r0;
             bpf_key_put(r1);
@@ -243,7 +272,10 @@ const _: () = {
     fn user_key_reference_without_check() -> u64 {
         let r1 = i64::from(-3_i32).cast_unsigned();
         let r2: u64 = 0;
-        let r0 = bpf_lookup_user_key(low32(r1).cast_signed(), r2);
+        let r0 = bpf_lookup_user_key(
+            i64::from(low32(r1).cast_signed()).cast_unsigned(),
+            r2,
+        );
         let r1 = r0;
         bpf_key_put(r1);
         0
@@ -269,7 +301,10 @@ const _: () = {
     fn potential_reference_to_user_key() -> u64 {
         let r1 = i64::from(-3_i32).cast_unsigned();
         let r2: u64 = 0;
-        address(bpf_lookup_user_key(low32(r1).cast_signed(), r2))
+        address(bpf_lookup_user_key(
+            i64::from(low32(r1).cast_signed()).cast_unsigned(),
+            r2,
+        ))
     }
 
     #[inline(never)]
@@ -304,25 +339,34 @@ const _: () = {
 /// the kernel loads the third to fifth programs and ends the other four.
 const _: () = {
     #[inline(never)]
-    fn tracking_release_reference_without_check(context: *const u8) -> u64 {
+    fn tracking_release_reference_without_check(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
         let r1 = r0;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn to_sock_common_without_check(context: *const u8) -> u64 {
+    fn to_sock_common_without_check(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, true);
         let r1 = r0;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn reference_tracking_release_reference(context: *const u8) -> u64 {
+    fn reference_tracking_release_reference(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -330,11 +374,14 @@ const _: () = {
         if r0.is_null() {
             return 0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn release_reference_to_sock_common(context: *const u8) -> u64 {
+    fn release_reference_to_sock_common(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, true);
@@ -342,11 +389,14 @@ const _: () = {
         if r0.is_null() {
             return 0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn reference_tracking_release_reference_2(context: *const u8) -> u64 {
+    fn reference_tracking_release_reference_2(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -354,25 +404,31 @@ const _: () = {
         if r0.is_null() {
             return 0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn reference_tracking_release_reference_twice(context: *const u8) -> u64 {
+    fn reference_tracking_release_reference_twice(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
         let r1 = r0;
         let r6 = r0;
         if !r0.is_null() {
-            bpf_sk_release(r1);
+            bpf_sk_release(r1.cast());
         }
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn release_reference_twice_inside_branch(context: *const u8) -> u64 {
+    fn release_reference_twice_inside_branch(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -381,9 +437,9 @@ const _: () = {
         if r0.is_null() {
             return 0;
         }
-        bpf_sk_release(r1);
+        bpf_sk_release(r1.cast());
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     holds!(
@@ -412,7 +468,11 @@ const _: () = {
 /// first load and loads the second.
 const _: () = {
     #[inline(never)]
-    fn check_free_in_one_subbranch(context: *const u8, packet: &[u8]) -> u64 {
+    fn check_free_in_one_subbranch(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let range = packet.as_ptr_range();
@@ -432,14 +492,15 @@ const _: () = {
             return 0;
         }
         let r1 = r0;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
     fn check_free_in_both_subbranches(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let range = packet.as_ptr_range();
@@ -456,7 +517,7 @@ const _: () = {
             return 0;
         }
         let r1 = r0;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     breaks!(check_free_in_one_subbranch => [LinuxSafe, XDP]);
@@ -487,11 +548,14 @@ const _: () = {
         if r2.is_null() {
             return 0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn call_free_reference_in_subprog(context: *const u8) -> u64 {
+    fn call_free_reference_in_subprog(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -507,11 +571,14 @@ const _: () = {
         if r2.is_null() {
             return 0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn reference_in_subprog_and_outside(context: *const u8) -> u64 {
+    fn reference_in_subprog_and_outside(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -519,7 +586,7 @@ const _: () = {
         let r6 = r0;
         reference_in_subprog_and_outside__1(r1);
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
@@ -537,7 +604,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn alloc_leak_reference_in_subprog(context: *const u8) -> u64 {
+    fn alloc_leak_reference_in_subprog(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r4 = r10;
@@ -556,13 +626,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn alloc_in_subprog_release_outside(context: *const u8) -> u64 {
+    fn alloc_in_subprog_release_outside(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r0 = alloc_in_subprog_release_outside__1(context);
         let r1 = r0;
         if r0.is_null() {
             return 0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
@@ -591,7 +664,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_leak_into_caller_stack(context: *const u8) -> u64 {
+    fn ptr_leak_into_caller_stack(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r4 = r10;
@@ -626,11 +702,14 @@ const _: () = {
             return 0;
         }
         let r1: *const u8 = ptr::with_exposed_provenance(offset(load64(r4, 0)));
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn ptr_spill_into_caller_stack(context: *const u8) -> u64 {
+    fn ptr_spill_into_caller_stack(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r4 = r10;
@@ -666,16 +745,17 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn reference_tracking_allow_ld_abs(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r6 = context;
         let r0 = sk_lookup(r6, r10, false);
         let r1 = r0;
         if !r0.is_null() {
-            bpf_sk_release(r1);
+            bpf_sk_release(r1.cast());
         }
         let Some(_r0) = legacy_load::<1>(packet, 0) else {
             return 0;
@@ -691,9 +771,10 @@ const _: () = {
 
     #[inline(never)]
     fn ld_abs_while_holding_reference(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r6 = context;
@@ -712,21 +793,22 @@ const _: () = {
         if r0 == 0 {
             return r0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
     fn reference_tracking_allow_ld_ind(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r6 = context;
         let r0 = sk_lookup(r6, r10, false);
         let r1 = r0;
         if !r0.is_null() {
-            bpf_sk_release(r1);
+            bpf_sk_release(r1.cast());
         }
         let r7: u64 = 1;
         let off = low32(r7).cast_signed().wrapping_add(-0x200000);
@@ -738,9 +820,10 @@ const _: () = {
 
     #[inline(never)]
     fn ld_ind_while_holding_reference(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r6 = context;
@@ -756,7 +839,7 @@ const _: () = {
         if r1.is_null() {
             return r0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     holds!(
@@ -780,49 +863,55 @@ const _: () = {
 /// lead to reference leak")` (twice): the kernel loads the first two
 /// programs and ends the other two.
 const _: () = {
+    static MAP_PROG1_TC: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 4, 0);
+
     #[inline(never)]
     fn check_reference_or_tail_call(
-        context: *const u8,
-        map_prog1_tc: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
+        let map_prog1_tc = &raw const MAP_PROG1_TC;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r7 = context;
         let r0 = sk_lookup(r7, r10, false);
         let r1 = r0;
         if !r1.is_null() {
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r3: u64 = 3;
         let r1 = r7;
-        bpf_tail_call(r1, map_prog1_tc, low32(r3));
+        bpf_tail_call(r1, map_prog1_tc, u64::from(low32(r3)));
         0
     }
 
     #[inline(never)]
     fn release_reference_then_tail_call(
-        context: *const u8,
-        map_prog1_tc: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
+        let map_prog1_tc = &raw const MAP_PROG1_TC;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r7 = context;
         let r0 = sk_lookup(r7, r10, false);
         let r1 = r0;
         if !r1.is_null() {
-            bpf_sk_release(r1);
+            bpf_sk_release(r1.cast());
         }
         let r3: u64 = 3;
         let r1 = r7;
-        bpf_tail_call(r1, map_prog1_tc, low32(r3));
+        bpf_tail_call(r1, map_prog1_tc, u64::from(low32(r3)));
         0
     }
 
     #[inline(never)]
     fn possible_reference_over_tail_call(
-        context: *const u8,
-        map_prog1_tc: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
+        let map_prog1_tc = &raw const MAP_PROG1_TC;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r7 = context;
@@ -830,20 +919,21 @@ const _: () = {
         let r6 = r0;
         let r3: u64 = 3;
         let r1 = r7;
-        bpf_tail_call(r1, map_prog1_tc, low32(r3));
+        bpf_tail_call(r1, map_prog1_tc, u64::from(low32(r3)));
         let r0: u64 = 0;
         let r1 = r6;
         if r1.is_null() {
             return r0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
     fn checked_reference_over_tail_call(
-        context: *const u8,
-        map_prog1_tc: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
+        let map_prog1_tc = &raw const MAP_PROG1_TC;
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r7 = context;
@@ -854,9 +944,9 @@ const _: () = {
         }
         let r3: u64 = 0;
         let r1 = r7;
-        bpf_tail_call(r1, map_prog1_tc, low32(r3));
+        bpf_tail_call(r1, map_prog1_tc, u64::from(low32(r3)));
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     holds!(
@@ -885,7 +975,10 @@ const _: () = {
 /// program and ends the other five.
 const _: () = {
     #[inline(never)]
-    fn and_release_sock_or_null(context: *const u8) -> u64 {
+    fn and_release_sock_or_null(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -894,11 +987,14 @@ const _: () = {
         if r0.is_null() {
             return 0;
         }
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn tracking_mangle_and_release_sock(context: *const u8) -> u64 {
+    fn tracking_mangle_and_release_sock(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -907,11 +1003,14 @@ const _: () = {
             return 0;
         }
         r1 = r1.wrapping_add(5);
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn reference_tracking_access_member(context: *const u8) -> u64 {
+    fn reference_tracking_access_member(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -921,11 +1020,14 @@ const _: () = {
         }
         let _r2 = load32(r0, 4);
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn reference_tracking_write_to_member(context: *const u8) -> u64 {
+    fn reference_tracking_write_to_member(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -937,12 +1039,15 @@ const _: () = {
         let r2: u64 = 42;
         store32(r1.cast_mut(), 16, r2);
         let r1 = r6;
-        bpf_sk_release(r1);
+        bpf_sk_release(r1.cast());
         0
     }
 
     #[inline(never)]
-    fn _64_bit_access_of_member(context: *const u8) -> u64 {
+    fn _64_bit_access_of_member(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -952,11 +1057,14 @@ const _: () = {
         }
         let _r2 = ended();
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn reference_tracking_access_after_release(context: *const u8) -> u64 {
+    fn reference_tracking_access_after_release(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -964,7 +1072,7 @@ const _: () = {
         if r0.is_null() {
             return 0;
         }
-        let r0 = bpf_sk_release(r1).cast_unsigned();
+        let r0 = bpf_sk_release(r1.cast());
         let _r2 = ended();
         r0
     }
@@ -988,9 +1096,10 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn tracking_direct_access_for_lookup(
-        context: *const u8,
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let range = packet.as_ptr_range();
         let r2 = range.start;
         let r3 = range.end;
@@ -1002,14 +1111,14 @@ const _: () = {
         let r3: u32 = 36;
         let r4: u64 = 0;
         let r5: u64 = 0;
-        let r0 = bpf_sk_lookup_tcp(context, r2, r3, r4, r5);
+        let r0 = bpf_sk_lookup_tcp(context, r2, u64::from(r3), r4, r5);
         let r6 = r0;
         if r0.is_null() {
             return 0;
         }
-        let _r2 = load32(r0, 4);
+        let _r2 = load32(r0.cast(), 4);
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     holds!(tracking_direct_access_for_lookup => [LinuxSafe, XDP]);
@@ -1029,7 +1138,10 @@ const _: () = {
 /// kernel loads the fifth program and ends the other four.
 const _: () = {
     #[inline(never)]
-    fn bpf_tcp_sock_after_release(context: *const u8) -> u64 {
+    fn bpf_tcp_sock_after_release(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1038,19 +1150,22 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_tcp_sock(r1);
+        let r0 = bpf_tcp_sock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r7 = r0;
         let r1 = r6;
-        bpf_sk_release(r1);
-        load32(r7, 0)
+        bpf_sk_release(r1.cast());
+        load32(r7.cast(), 0)
     }
 
     #[inline(never)]
-    fn bpf_sk_fullsock_after_release(context: *const u8) -> u64 {
+    fn bpf_sk_fullsock_after_release(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1059,19 +1174,22 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_sk_fullsock(r1);
+        let r0 = bpf_sk_fullsock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r7 = r0;
         let r1 = r6;
-        bpf_sk_release(r1);
-        load32(r7, 8)
+        bpf_sk_release(r1.cast());
+        load32(r7.cast(), 8)
     }
 
     #[inline(never)]
-    fn sk_fullsock_tp_after_release(context: *const u8) -> u64 {
+    fn sk_fullsock_tp_after_release(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1080,24 +1198,27 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_tcp_sock(r1);
+        let r0 = bpf_tcp_sock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r1 = r0;
-        let r0 = bpf_sk_fullsock(r1);
+        let r0 = bpf_sk_fullsock(r1.cast());
         let r1 = r6;
         let r6 = r0;
-        let r0 = bpf_sk_release(r1).cast_unsigned();
+        let r0 = bpf_sk_release(r1.cast());
         if r6.is_null() {
             return r0;
         }
-        load32(r6, 8)
+        load32(r6.cast(), 8)
     }
 
     #[inline(never)]
-    fn after_bpf_sk_release_tp(context: *const u8) -> u64 {
+    fn after_bpf_sk_release_tp(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1106,18 +1227,21 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_tcp_sock(r1);
+        let r0 = bpf_tcp_sock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r1 = r0;
-        bpf_sk_release(r1);
+        bpf_sk_release(r1.cast());
         load32(r6, 8)
     }
 
     #[inline(never)]
-    fn after_bpf_sk_release_sk(context: *const u8) -> u64 {
+    fn after_bpf_sk_release_sk(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1126,15 +1250,15 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_get_listener_sock(r1);
+        let r0 = bpf_get_listener_sock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r1 = r6;
         let r6 = r0;
-        bpf_sk_release(r1);
-        load32(r6, 44)
+        bpf_sk_release(r1.cast());
+        load32(r6.cast(), 44)
     }
 
     holds!(after_bpf_sk_release_sk => [LinuxSafe, XDP]);
@@ -1158,7 +1282,10 @@ const _: () = {
 /// `__failure __msg("invalid mem access")`: the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn bpf_sk_release_listen_sk(context: *const u8) -> u64 {
+    fn bpf_sk_release_listen_sk(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1167,20 +1294,21 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_get_listener_sock(r1);
+        let r0 = bpf_get_listener_sock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r1 = r0;
-        bpf_sk_release(r1);
+        bpf_sk_release(r1.cast());
         let _r0 = load32(r6, 8);
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn and_bpf_tcp_sock_sk(context: *const u8) -> u64 {
+    fn and_bpf_tcp_sock_sk(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1189,16 +1317,16 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r7 = bpf_sk_fullsock(r1);
+        let r7 = bpf_sk_fullsock(r1.cast());
         let r1 = r6;
-        let r8 = bpf_tcp_sock(r1);
+        let r8 = bpf_tcp_sock(r1.cast());
         if r7.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
-        let _r0 = load32(r8, 0);
+        let _r0 = load32(r8.cast(), 0);
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     breaks!(bpf_sk_release_listen_sk, and_bpf_tcp_sock_sk => [LinuxSafe, XDP]);
@@ -1218,7 +1346,10 @@ const _: () = {
 /// program and ends the other two.
 const _: () = {
     #[inline(never)]
-    fn tracking_valid_pointer_null_comparison(context: *const u8) -> u64 {
+    fn tracking_valid_pointer_null_comparison(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1231,11 +1362,14 @@ const _: () = {
             return 0;
         }
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn tracking_valid_pointer_value_comparison(context: *const u8) -> u64 {
+    fn tracking_valid_pointer_value_comparison(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1249,11 +1383,14 @@ const _: () = {
             return address(r0);
         }
         let r1 = r6;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn sk_release_btf_tcp_sock(context: *const u8) -> u64 {
+    fn sk_release_btf_tcp_sock(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1262,17 +1399,20 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_skc_to_tcp_sock(r1);
+        let r0 = bpf_skc_to_tcp_sock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r1 = r0;
-        bpf_sk_release(r1).cast_unsigned()
+        bpf_sk_release(r1.cast())
     }
 
     #[inline(never)]
-    fn to_tcp_sock_after_release(context: *const u8) -> u64 {
+    fn to_tcp_sock_after_release(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r0 = sk_lookup(context, r10, false);
@@ -1281,14 +1421,14 @@ const _: () = {
         }
         let r6 = r0;
         let r1 = r0;
-        let r0 = bpf_skc_to_tcp_sock(r1);
+        let r0 = bpf_skc_to_tcp_sock(r1.cast());
         if r0.is_null() {
             let r1 = r6;
-            return bpf_sk_release(r1).cast_unsigned();
+            return bpf_sk_release(r1.cast());
         }
         let r7 = r0;
         let r1 = r6;
-        bpf_sk_release(r1);
+        bpf_sk_release(r1.cast());
         load8(r7, 0)
     }
 
@@ -1313,12 +1453,16 @@ const _: () = {
 /// kernel loads the program for the privileged loader, which holds the
 /// discarded pointer as a scalar, and ends it for the unprivileged loader,
 /// which holds it unwritten.
+///
+/// The unprivileged loader reads as `to_leak_released_ptr_reg_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
+    static MAP_RINGBUF: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(never)]
-    fn to_leak_released_ptr_reg(
-        value: Option<&mut [u8; 48]>,
-        map_ringbuf: *const u8,
-    ) -> u64 {
+    fn to_leak_released_ptr_reg(value: Option<&mut [u8; 48]>) -> u64 {
+        let map_ringbuf = &raw const MAP_RINGBUF;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         let r0: u64 = 0;
@@ -1340,7 +1484,35 @@ const _: () = {
         0
     }
 
-    breaks!(to_leak_released_ptr_reg => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn to_leak_released_ptr_reg_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let map_ringbuf = &raw const MAP_RINGBUF;
+        let mut frame = [0_u8; 4];
+        let r10 = frame.as_mut_ptr().wrapping_add(4);
+        let r0: u64 = 0;
+        store32(r10, -4, r0);
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r9 = r0.as_mut_ptr();
+        let r2: u64 = 8;
+        let r3: u64 = 0;
+        let r0 = bpf_ringbuf_reserve(map_ringbuf, r2, r3);
+        if r0.is_null() {
+            return 0;
+        }
+        let r8 = r0;
+        let r1 = r8;
+        bpf_ringbuf_discard(r1, 0);
+        store64(r9, 0, address(r8));
+        0
+    }
+
+    holds!(to_leak_released_ptr_reg => [LinuxSafe, XDP]);
+    breaks!(to_leak_released_ptr_reg_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/nested_acquire.c:11` and `:22`, `test_nested_acquire_nonzero` and
@@ -1392,9 +1564,11 @@ const _: () = {
 /// "Unreleased reference id=5 alloc_insn=2" and "Unreleased reference id=4
 /// alloc_insn=1": the kernel ends the four loads.
 const _: () = {
+    static ARRAY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 16, 0);
+
     #[inline(never)]
     extern "C" fn cb1(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         _value: *mut u8,
         ctx: *mut u8,
@@ -1405,7 +1579,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn underflow_prog(array_map: *const u8) -> u64 {
+    fn underflow_prog() -> u64 {
+        let array_map = &raw const ARRAY_MAP;
         let mut sl: u64 = 0;
         let mut p = bpf_kfunc_call_test_acquire(&raw mut sl);
         if p.is_null() {
@@ -1418,7 +1593,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn cb2(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         _value: *mut u8,
         ctx: *mut u8,
@@ -1429,7 +1604,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn leak_prog(array_map: *const u8, value: Option<&mut [u8; 8]>) -> u64 {
+    fn leak_prog(value: Option<&mut [u8; 8]>) -> u64 {
+        let array_map = &raw const ARRAY_MAP;
         let Some(v) = value else {
             return 0;
         };
@@ -1444,7 +1620,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn cb(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         _value: *mut u8,
         _ctx: *mut u8,
@@ -1454,7 +1630,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn cb3(
-        array_map: *const u8,
+        array_map: *const BpfMap,
         _key: *const u8,
         _value: *mut u8,
         _ctx: *mut u8,
@@ -1467,7 +1643,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nested_cb(array_map: *const u8) -> u64 {
+    fn nested_cb() -> u64 {
+        let array_map = &raw const ARRAY_MAP;
         let mut sl: u64 = 0;
         let p = bpf_kfunc_call_test_acquire(&raw mut sl);
         if p.is_null() {
@@ -1575,10 +1752,15 @@ const _: () = {
     #[inline(always)]
     fn lookup(skb: *const u8, tuple: &[u8; 36]) -> *const u8 {
         bpf_sk_lookup_tcp(skb, tuple.as_ptr(), 36, (-1_i64).cast_unsigned(), 0)
+            .cast()
     }
 
     #[inline(never)]
-    fn sk_lookup_success(context: *const u8, packet: &[u8]) -> u64 {
+    fn sk_lookup_success(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let range = packet.as_ptr_range();
         let data_end = range.end;
         let data = range.start;
@@ -1595,14 +1777,14 @@ const _: () = {
         let sk = bpf_sk_lookup_tcp(
             context,
             tuple,
-            tuple_len,
+            u64::from(tuple_len),
             (-1_i64).cast_unsigned(),
             0,
         );
         let fmt = b"sk=%d\n\0";
         bpf_trace_printk(fmt.as_ptr(), 7);
         if !sk.is_null() {
-            bpf_sk_release(sk);
+            bpf_sk_release(sk.cast());
         }
         if sk.is_null() {
             i64::from(-1_i32).cast_unsigned()
@@ -1612,81 +1794,96 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sk_lookup_success_simple(context: *const u8) -> u64 {
+    fn sk_lookup_success_simple(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let tuple = [0_u8; 36];
         let sk = lookup(context, &tuple);
         if !sk.is_null() {
-            bpf_sk_release(sk);
+            bpf_sk_release(sk.cast());
         }
         0
     }
 
     #[inline(never)]
-    fn err_use_after_free(context: *const u8) -> u64 {
+    fn err_use_after_free(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let tuple = [0_u8; 36];
         let mut family: u64 = 0;
         let sk = lookup(context, &tuple);
         if !sk.is_null() {
-            bpf_sk_release(sk);
+            bpf_sk_release(sk.cast());
             family = load32(sk, 4);
         }
         family
     }
 
     #[inline(never)]
-    fn err_modify_sk_pointer(context: *const u8) -> u64 {
+    fn err_modify_sk_pointer(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let tuple = [0_u8; 36];
         let mut sk = lookup(context, &tuple);
         if !sk.is_null() {
             sk = sk.wrapping_add(80);
-            bpf_sk_release(sk);
+            bpf_sk_release(sk.cast());
         }
         0
     }
 
     #[inline(never)]
-    fn err_modify_sk_or_null_pointer(context: *const u8) -> u64 {
+    fn err_modify_sk_or_null_pointer(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let tuple = [0_u8; 36];
         let mut sk = lookup(context, &tuple);
         sk = sk.wrapping_add(80);
         if !sk.is_null() {
-            bpf_sk_release(sk);
+            bpf_sk_release(sk.cast());
         }
         0
     }
 
     #[inline(never)]
-    fn err_no_release(context: *const u8) -> u64 {
+    fn err_no_release(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let tuple = [0_u8; 36];
         lookup(context, &tuple);
         0
     }
 
     #[inline(never)]
-    fn err_release_twice(context: *const u8) -> u64 {
+    fn err_release_twice(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let tuple = [0_u8; 36];
         let sk = lookup(context, &tuple);
-        bpf_sk_release(sk);
-        bpf_sk_release(sk);
+        bpf_sk_release(sk.cast());
+        bpf_sk_release(sk.cast());
         0
     }
 
     #[inline(never)]
-    fn err_release_unchecked(context: *const u8) -> u64 {
+    fn err_release_unchecked(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let tuple = [0_u8; 36];
         let sk = lookup(context, &tuple);
-        bpf_sk_release(sk);
+        bpf_sk_release(sk.cast());
         0
     }
 
     #[inline(never)]
     fn lookup_no_release(context: *const u8) {
+        global();
         let tuple = [0_u8; 36];
         lookup(context, &tuple);
     }
 
     #[inline(never)]
-    fn err_no_release_subcall(context: *const u8) -> u64 {
+    fn err_no_release_subcall(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         lookup_no_release(context);
         0
     }

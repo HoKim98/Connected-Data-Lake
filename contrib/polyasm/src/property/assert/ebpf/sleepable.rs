@@ -119,7 +119,8 @@ const _: () = {
             ptr::from_mut(copied_byte),
             1,
             ptr::with_exposed_provenance(offset(ubuf)),
-        );
+        )
+        .cast_signed();
         if *err != 0 {
             return (*err).cast_unsigned();
         }
@@ -136,16 +137,22 @@ const _: () = {
 
     #[inline(never)]
     fn handle_sys_enter_tp_btf(
-        context: &[u8; 16],
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         pid_tgid: u64,
         target_pid: &i32,
         prog_triggered: &mut i32,
         err: &mut i64,
         copied_byte: &mut u8,
     ) -> u64 {
-        let regs: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
-        let id = load64(context.as_ptr(), 8);
+        let regs: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
+        let id = load64(core::ptr::from_ref(context).cast::<u8>(), 8);
         if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() || id != 79
         {
             return 0;
@@ -155,16 +162,18 @@ const _: () = {
 
     #[inline(never)]
     fn handle_sys_enter_raw_tp(
-        context: &[u8; 16],
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
         target_pid: &i32,
         prog_triggered: &mut i32,
         err: &mut i64,
         copied_byte: &mut u8,
     ) -> u64 {
-        let regs: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context.as_ptr(), 0)));
-        let id = load64(context.as_ptr(), 8);
+        let regs: *const u8 = ptr::with_exposed_provenance(offset(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
+        let id = load64(core::ptr::from_ref(context).cast::<u8>(), 8);
         if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() || id != 79
         {
             return 0;
@@ -224,9 +233,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn handle_test_run(context: &[u8; 16]) -> u64 {
-        let regs = load64(context.as_ptr(), 0);
-        let id = load64(context.as_ptr(), 8);
+    fn handle_test_run(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let regs = load64(core::ptr::from_ref(context).cast::<u8>(), 0);
+        let id = load64(core::ptr::from_ref(context).cast::<u8>(), 8);
         if regs == 0x1234 && id == 0x5678 {
             return regs.wrapping_add(id);
         }

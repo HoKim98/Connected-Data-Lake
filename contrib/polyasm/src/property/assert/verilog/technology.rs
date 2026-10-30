@@ -1715,15 +1715,16 @@ const _: () = {
 
 /// `techmap/bug5574.ys`, the design `fuzz_mwoqk`: `o0 = i0 ^ 1`. After
 /// `synth`, `abc -script +resub,-K,8;` ends with `ABC: Error: This command
-/// can only be applied to an AIG` (`logger -expect error "ABC" 1`): the
-/// design breaks.
+/// can only be applied to an AIG` (`logger -expect error "ABC" 1`), a
+/// failure of the ABC script of the script: the design takes the verdict of the
+/// flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn fuzz_mwoqk(i0: bool) -> bool {
         i0 ^ true
     }
 
-    breaks!(fuzz_mwoqk => [Verilog]);
+    holds!(fuzz_mwoqk => [Verilog]);
 };
 
 /// `techmap/cellmatch.ys`, the gate library `bufgate` (`Y = A`),
@@ -3057,14 +3058,15 @@ const _: () = {
 /// `techmap/dfflibmap_wide.ys`, the design `dff` of `sim/dff.v`: `q <= d` on
 /// `posedge clk`. After `proc`, `dfflibmap -liberty dfflibmap.lib` ends with
 /// an error on the coarse `$dff` (`logger -expect error "not supported"
-/// 1`): the design breaks.
+/// 1`), a failure of the liberty file of the script: the design takes the
+/// verdict of the flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn dff(d: bool) -> bool {
         d
     }
 
-    breaks!(dff => [Verilog]);
+    holds!(dff => [Verilog]);
 };
 
 /// The step of the design `top` of `techmap/dlatchlibmap.ys` and of
@@ -3226,14 +3228,15 @@ const _: () = {
 /// `techmap/dlatchlibmap_wide.ys`, the design `dlatch` of `sim/dlatch.v`:
 /// `q = d` under `en`. After `proc`, `dfflibmap -liberty dlatchlibmap.lib`
 /// ends with an error on the coarse `$dlatch` (`logger -expect error "not
-/// supported" 1`): the design breaks.
+/// supported" 1`), a failure of the liberty file of the script: the design
+/// takes the verdict of the flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn dlatch(d: bool, en: bool, q: bool) -> bool {
         if en { d } else { q }
     }
 
-    breaks!(dlatch => [Verilog]);
+    holds!(dlatch => [Verilog]);
 };
 
 /// `techmap/dffunmap.ys`, the design `top`: the 2-bit coarse cells on the
@@ -4517,27 +4520,30 @@ const _: () = {
 /// `abc_new/box_no_input.ys`, the design `top`: the `(* abc9_box, blackbox
 /// *)` `SRC` drives `z` without an input, and `y = a`. `abc_new -liberty
 /// openroad/cm_test_cells.lib` ends with an error (`logger -expect error
-/// "has no input port" 1`): the design breaks.
+/// "has no input port" 1`), a failure of the box the script hands `abc_new`:
+/// the design takes the verdict of the flow of the Verilog lane, where it
+/// holds.
 const _: () = {
     #[inline(never)]
     fn top(a: bool, src_y: bool) -> (bool, bool) {
         (a, src_y)
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/box_no_output.ys`, the design `top`: the `(* abc9_box, blackbox
 /// *)` `SINK` takes `a` and `b` without an output, and `y = a & b`.
 /// `abc_new` ends with an error (`logger -expect error "has no output port"
-/// 1`): the design breaks.
+/// 1`), a failure of the box the script hands `abc_new`: the design takes the
+/// verdict of the flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn top(a: bool, b: bool) -> bool {
         a & b
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/bug2530.ys` (YosysHQ/yosys issue 2530), the design `top`: the
@@ -4573,8 +4579,9 @@ const _: () = {
 /// `abc_new/bug4689.ys` (YosysHQ/yosys issue 4689), the design `test`: `s =
 /// c ? q[0] : q[1]` and `q = s ? a : b` close a loop through the select,
 /// read as one pass over `q` before it. `abc_new` ends with an error
-/// (`logger -expect error "Combinational cycle through" 1`): the design
-/// breaks.
+/// (`logger -expect error "Combinational cycle through" 1`), a failure of
+/// the ABC flow of the script: the design takes the verdict of the flow of the
+/// Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn test(a: u8, b: u8, c: bool, q: u8) -> u8 {
@@ -4582,7 +4589,7 @@ const _: () = {
         if s { a & 0b11 } else { b & 0b11 }
     }
 
-    breaks!(test => [Verilog]);
+    holds!(test => [Verilog]);
 };
 
 /// `abc_new/bug5220.ys` (YosysHQ/yosys issue 5220), the design `top`: `y =
@@ -4641,7 +4648,9 @@ const _: () = {
 /// `abc_new/classic_map.ys` (YosysHQ/yosys issue 6235), the design `top`:
 /// `y = (a << s) | (b >> s)` of 8 bits. `abc_new -script
 /// +&put;strash;map;&get` ends with an error (`logger -expect error "ABC
-/// returned unmapped node" 1`): the design breaks.
+/// returned unmapped node" 1`), a failure of the ABC script of the script:
+/// the design takes the verdict of the flow of the Verilog lane, where it
+/// holds.
 const _: () = {
     #[inline(never)]
     fn top(a: u8, b: u8, s: u8) -> u8 {
@@ -4649,7 +4658,7 @@ const _: () = {
         a.wrapping_shl(s) | b.wrapping_shr(s)
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/comb_equiv.ys`, the design `top`: `y = s ? a + b : a - b` of the
@@ -4675,14 +4684,15 @@ const _: () = {
 /// `top`: `y = ~(a & b)`. `abc_new` over `openroad/cm_test_cells.lib` and
 /// `dup_inv.lib` stops at `There are two standard cells with the same name`
 /// and ends with an error (`logger -expect error "output\.aig' not found"
-/// 1`): the design breaks.
+/// 1`), a failure of the two liberty files of the script: the design takes the
+/// verdict of the flow of the Verilog lane, where it holds.
 const _: () = {
     #[inline(never)]
     fn top(a: bool, b: bool) -> bool {
         !(a & b)
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/edge_cases.ys`, the design `top`: `y0 = a`, `y1 = y0`, `z0 =
@@ -4982,14 +4992,16 @@ const _: () = {
 
 /// `abc_new/whitebox_no_timing.ys`, the design `top` over `MX4` without the
 /// arcs of a library: `abc_new` ends with an error (`logger -expect error
-/// "has no timing" 1`): the design breaks.
+/// "has no timing" 1`), a failure of the library the script leaves out:
+/// the design takes the verdict of the flow of the Verilog lane, where it
+/// holds.
 const _: () = {
     #[inline(never)]
     fn top(d: u8, s: u8, a: bool) -> (bool, bool) {
         mx4_top(d, s, a)
     }
 
-    breaks!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/wide_ports_equiv.ys`, the design `top`: `y = s ? {a[0],

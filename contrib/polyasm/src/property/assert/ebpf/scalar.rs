@@ -60,9 +60,10 @@ const _: () = {
         let r3: u64 = 0;
         bpf_probe_read_kernel(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
         )
+        .cast_signed()
         .cast_unsigned()
     }
 
@@ -76,9 +77,10 @@ const _: () = {
         let r3: u64 = 0;
         bpf_probe_read_kernel(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
         )
+        .cast_signed()
         .cast_unsigned()
     }
 
@@ -93,9 +95,10 @@ const _: () = {
         let r3: u64 = 0;
         bpf_probe_read_kernel(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
         )
+        .cast_signed()
         .cast_unsigned()
     }
 
@@ -110,9 +113,10 @@ const _: () = {
         let r3: u64 = 0;
         bpf_probe_read_kernel(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
         )
+        .cast_signed()
         .cast_unsigned()
     }
 
@@ -146,13 +150,13 @@ const _: () = {
 /// programs and ends the load of the other three.
 const _: () = {
     #[inline(never)]
-    fn regalloc_basic(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_basic(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r2 = r0;
         if r0.cast_signed() > 20 {
             return r0;
@@ -166,13 +170,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_negative(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_negative(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r2 = r0;
         if r0.cast_signed() > 24 {
             return r0;
@@ -186,13 +190,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_src_reg_mark(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_src_reg_mark(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r2 = r0;
         if r0.cast_signed() > 20 {
             return r0;
@@ -207,13 +211,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_src_reg_negative(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_src_reg_negative(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r2 = r0;
         if r0.cast_signed() > 22 {
             return r0;
@@ -228,13 +232,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_and_spill(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_and_spill(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r2 = r0;
         if r0.cast_signed() > 20 {
             return r0;
@@ -253,14 +257,14 @@ const _: () = {
     #[inline(never)]
     fn regalloc_and_spill_negative(
         value: Option<&[u8; 48]>,
-        random: u32,
+        random: u64,
     ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r2 = r0;
         if r0.cast_signed() > 48 {
             return r0;
@@ -277,13 +281,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_three_regs(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_three_regs(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r2 = r0;
         let r4 = r2;
         if r0.cast_signed() > 12 {
@@ -305,13 +309,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_after_call(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_after_call(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let mut r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r8 = r0;
         let r9 = r0;
         let r0 = regalloc_after_call__1();
@@ -342,13 +346,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_in_callee(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_in_callee(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
         };
         let r7 = value.as_ptr();
-        let r0 = u64::from(random);
+        let r0 = random;
         let r1 = r0;
         let r2 = r0;
         let r3 = r7;
@@ -356,7 +360,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_spill_jeq(value: Option<&[u8; 48]>, random: u32) -> u64 {
+    fn regalloc_spill_jeq(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let slot = value;
         'l0: {
@@ -364,7 +368,7 @@ const _: () = {
                 break 'l0;
             }
         }
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         let r2 = r0;
         'l1: {
             if r2 == 20 {
@@ -685,11 +689,11 @@ const _: () = {
 /// zero")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn linked_regs_broken_link_2(random_1: u32, random_2: u32) -> u64 {
-        let r0 = u64::from(random_1);
+    fn linked_regs_broken_link_2(random_1: u64, random_2: u64) -> u64 {
+        let r0 = random_1;
         let r7 = r0;
         let r8 = r0;
-        let r0 = u64::from(random_2);
+        let r0 = random_2;
         'insn5: {
             if r0 > 1 {
                 break 'insn5;
@@ -1036,8 +1040,8 @@ const _: () = {
 /// `__success`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn sync_linked_regs_preserves_id(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn sync_linked_regs_preserves_id(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         r1 = r1.wrapping_add(4);
@@ -1055,8 +1059,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_neg(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         r1 = r1.wrapping_add_signed(-4);
@@ -1070,8 +1074,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg_sub(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_neg_sub(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         r1 = r1.wrapping_sub(4);
@@ -1115,8 +1119,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_pos(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_pos(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         r1 = r1.wrapping_add(4);
@@ -1130,8 +1134,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_sub_neg_imm(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_sub_neg_imm(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         r1 = r1.wrapping_sub((-4_i64).cast_unsigned());
@@ -1162,8 +1166,8 @@ const _: () = {
 /// `__failure __msg("div by zero")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn scalars_double_add(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_double_add(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         r1 = r1.wrapping_add(2);
@@ -1191,8 +1195,8 @@ const _: () = {
 /// loads each program.
 const _: () = {
     #[inline(never)]
-    fn scalars_sync_delta_overflow(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_sync_delta_overflow(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         let mut r2 = r0;
@@ -1208,8 +1212,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_sync_delta_overflow_large_range(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_sync_delta_overflow_large_range(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
         let mut r2 = r0;
@@ -1285,8 +1289,9 @@ const _: () = {
 
 /// `progs/verifier_linked_scalars.c:298`, `:389` and `:424`,
 /// `scalars_alu32_basic`, `scalars_alu32_alu64_cross_type` and
-/// `scalars_alu32_alu64_regsafe_pruning`: `w1 += 1` over a random `r1`
-/// leaves `r0 >> 32` free past `r1 > 10`; `w7 += 1` and `r8 += 2` over one
+/// `scalars_alu32_alu64_regsafe_pruning`: `w1 += 1` over the 64-bit
+/// `RET_INTEGER` of `bpf_get_prandom_u32` in `r1` leaves `r0 >> 32` free
+/// past `r1 > 10`; `w7 += 1` and `r8 += 2` over one
 /// `w6` keep `r8` at 2 and above past `r7 >= 0xFFFFFFFF`; and the 64-bit
 /// path `r7 += 1` keeps `r7 >> 32` at 1 past `r6 >= 0xFFFFFFFF`; each
 /// reaches the division by the immediate zero. `__failure __msg("div by
@@ -1294,8 +1299,8 @@ const _: () = {
 /// the load of each program.
 const _: () = {
     #[inline(never)]
-    fn scalars_alu32_basic(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn scalars_alu32_basic(random: u64) -> u64 {
+        let mut r0 = random;
         let mut r1 = r0;
         r1 = u64::from(low32(r1).wrapping_add(1));
         if r1 > 10 {
@@ -1329,12 +1334,12 @@ const _: () = {
     #[inline(never)]
     fn scalars_alu32_alu64_regsafe_pruning(
         random_1: u32,
-        random_2: u32,
+        random_2: u64,
     ) -> u64 {
         let r0 = u64::from(random_1);
         let r6 = u64::from(low32(r0));
         let mut r7 = r6;
-        let r0 = u64::from(random_2);
+        let r0 = random_2;
         if r0 > 0 {
             r7 = r7.wrapping_add(1);
         } else {
@@ -1386,10 +1391,10 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn spurious_precision_marks(random: u32) -> u64 {
+    fn spurious_precision_marks(random: u64) -> u64 {
         let mut iter = 0_u64;
         let r1 = (&raw mut iter).cast::<u8>();
-        let _r0 = bpf_iter_num_new(r1, 0, 10);
+        let _r0 = low32(bpf_iter_num_new(r1, 0, 10)).cast_signed();
         loop {
             let r0 = bpf_iter_num_next(r1);
             if r0.is_null() {
@@ -1398,7 +1403,7 @@ const _: () = {
             let r7 = load32(r0, 0);
             let r8 = load32(r0, 0);
             if r7 > r8 {
-                let _r0 = u64::from(random);
+                let _r0 = random;
             } else {
                 let _r2 = r7;
             }
@@ -1408,7 +1413,8 @@ const _: () = {
                 }
             }
             'insn16: {
-                if r7 <= 0xffffFFFF {
+                if r7 <= i64::from(0xffffFFFF_u32.cast_signed()).cast_unsigned()
+                {
                     break 'insn16;
                 }
             }
@@ -1431,10 +1437,10 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn scalars_self_add_clears_id(random_1: u32, random_2: u32) -> u64 {
-        let mut r6 = u64::from(random_1);
+    fn scalars_self_add_clears_id(random_1: u64, random_2: u64) -> u64 {
+        let mut r6 = random_1;
         let r7 = r6;
-        let r8 = u64::from(random_2);
+        let r8 = random_2;
         let r9 = r8;
         if r7 != 1 {
             return 0;
@@ -1470,8 +1476,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_stale_delta_from_cleared_id(random: u32) -> u64 {
-        let mut r6 = u64::from(random);
+    fn scalars_stale_delta_from_cleared_id(random: u64) -> u64 {
+        let mut r6 = random;
         r6 = r6.wrapping_add(5);
         r6 ^= 0;
         let mut r8 = r6;
@@ -1521,23 +1527,23 @@ const _: () = {
 /// load.
 const _: () = {
     #[inline(never)]
-    fn add_const_base_id_pruning(random_1: u32, random_2: u32) -> u64 {
+    fn add_const_base_id_pruning(random_1: u64, random_2: u64) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.len();
         let r1: u64 = 0;
         frame[r10 - 16..r10 - 8].copy_from_slice(&r1.to_le_bytes());
-        let mut r6 = u64::from(random_1);
+        let mut r6 = random_1;
         r6 &= 1;
         let mut r2;
         let mut r3;
         if r6 < 1 {
-            let r0 = u64::from(random_2);
+            let r0 = random_2;
             r2 = r0;
             r2 &= 0xff;
             r3 = r2;
             r3 = r3.wrapping_add(10);
         } else {
-            let r0 = u64::from(random_2);
+            let r0 = random_2;
             r2 = r0;
             r2 &= 0xff;
             let mut r4 = r0;

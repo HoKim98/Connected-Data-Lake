@@ -1,0 +1,36 @@
+{{/* 교시: "독립적인 단일 Deployment 로 동작해야 하고" */}}
+{{- if .Values.enabled }}
+{{- $name := include "wasm-direct-relay.fullname" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "wasm-direct-relay.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-peers
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "wasm-direct-relay.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: peers
+      port: {{ .Values.cluster.peerPort }}
+      targetPort: peers
+    - name: sessions
+      port: {{ .Values.relay.sessionPort }}
+      targetPort: sessions
+{{- end }}

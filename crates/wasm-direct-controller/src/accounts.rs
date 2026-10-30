@@ -23,6 +23,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
+#[cfg(feature = "relay")]
+pub(crate) use consts::RELAY;
 pub(crate) use consts::{PATH, PREFIX};
 
 #[derive(Clone)]
@@ -77,7 +79,17 @@ struct Owner<P = configuration::Owner> {
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Share {
+    // 교시: "익명링크: 다른 URL 로 리디렉션."
+    destination: String,
     ttl_seconds: Option<u64>,
+}
+
+#[cfg(feature = "relay")]
+#[derive(serde::Deserialize)]
+struct Relay {
+    subject: String,
+    token: String,
+    lease: String,
 }
 
 impl Accounts {
@@ -232,7 +244,9 @@ impl<P: Preferences> Owner<P> {
         }
         let now = builtins::clock::wall_clock_now().await?.as_second();
         self.sessions.retain(|_, (expires, _)| *expires > now);
-        if let Some((_, user)) = self.sessions.get(token) {
+        if let Some((expires, user)) = self.sessions.get(token)
+            && *expires != consts::RELAY_OWNER_EXPIRY
+        {
             return Ok(Some(user.clone()));
         }
         let claims = oidc::claims(token)?;
@@ -257,7 +271,9 @@ impl<P: Preferences> Owner<P> {
                     && link.user.sub == user.sub
             }) {
                 if self.sessions.len() >= consts::SESSION_COUNT {
-                    self.sessions.clear();
+                    self.sessions.retain(|_, (expires, _)| {
+                        *expires >= consts::RELAY_SESSION_EXPIRY
+                    });
                 }
                 let expires = oidc::claims(token)?["exp"]
                     .as_i64()
@@ -298,6 +314,60 @@ impl<P: Preferences> Owner<P> {
         // arrive through the exact loopback listener and console origin.
         if !local {
             return Err(ErrorKind::PermissionDenied.into());
+        }
+        // 교시: "token 이 일치하면 동일한 사용자 접근으로 간주한다."
+        // "이 정보는 로컬 컨트롤러에 있다."
+        // The outbound relay owner registers its opaque credential through
+        // this local account queue before admitting remote requests.
+        #[cfg(feature = "relay")]
+        if path == consts::RELAY {
+            let relay: Relay = serde_json::from_slice(body)?;
+            if relay.token.is_empty() || relay.token.len() > consts::TOKEN_BYTES
+            {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let lease = serde_json::to_string(&(&relay.token, &relay.lease))?;
+            if method == consts::DELETE {
+                if self.sessions.get(&lease).is_some_and(|(expires, user)| {
+                    *expires == consts::RELAY_OWNER_EXPIRY
+                        && user.sub == relay.subject
+                }) {
+                    self.sessions.remove(&lease);
+                }
+                let mut retained = false;
+                for (key, (expires, _)) in &self.sessions {
+                    if *expires == consts::RELAY_OWNER_EXPIRY {
+                        let (token, _): (String, String) =
+                            serde_json::from_str(key)?;
+                        retained |= token == relay.token;
+                    }
+                }
+                if !retained {
+                    self.sessions.remove(&relay.token);
+                }
+                return Ok(json!({"registered":false}));
+            }
+            if method != consts::POST {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let subject = relay.subject;
+            let user = self
+                .preferences
+                .read(move |state| {
+                    state
+                        .federation
+                        .links
+                        .iter()
+                        .find(|link| link.user.sub == subject)
+                        .map(|link| link.user.clone())
+                        .ok_or_else(|| ErrorKind::NotFound.into())
+                })
+                .await?;
+            self.sessions
+                .insert(lease, (consts::RELAY_OWNER_EXPIRY, user.clone()));
+            self.sessions
+                .insert(relay.token, (consts::RELAY_SESSION_EXPIRY, user));
+            return Ok(json!({"registered":true}));
         }
         if path == consts::REFRESH && method == "POST" {
             let input: Value = serde_json::from_slice(body)?;
@@ -366,8 +436,13 @@ impl<P: Preferences> Owner<P> {
                         .ok_or_else(|| ErrorKind::NotFound.into())
                 })
                 .await?;
-            return oidc::share(&self.origin, &provider, input.ttl_seconds)
-                .await;
+            return oidc::share(
+                &self.origin,
+                &input.destination,
+                &provider,
+                input.ttl_seconds,
+            )
+            .await;
         }
         if path == consts::LINKS && method == "POST" {
             let input: Value = serde_json::from_slice(body)?;

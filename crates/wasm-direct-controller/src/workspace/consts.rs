@@ -2,6 +2,8 @@
 
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub(super) const DASHBOARDS_PATH: &str = "/v1/dashboards";
+#[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
+pub(crate) const OPERATION: &str = "workspace";
 pub(super) const DASHBOARD_TEMPLATES: &str = "workspace/dashboard-templates";
 pub(super) const DASHBOARD_BODY_BYTES: usize = 1 << 20;
 pub(super) const DASHBOARD_PAGES: usize = 32;

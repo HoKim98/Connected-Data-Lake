@@ -72,9 +72,35 @@ use super::*;
 /// min value is negative, either use unsigned index or do a if (index >=0)
 /// check.") __msg_unpriv("R1 has unknown scalar with mixed signed
 /// bounds")`: the kernel ends the load of both programs.
+///
+/// The unprivileged loader reads as `bounds_map_value_variant_1_unprivileged`
+/// and `bounds_map_value_variant_2_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn bounds_map_value_variant_1(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        let mut r1 = load8(r0, 0);
+        if r1 > 0xff {
+            return 0;
+        }
+        let r3 = load8(r0, 1);
+        if r3 > 0xff {
+            return 0;
+        }
+        r1 = r1.wrapping_sub(r3);
+        r1 >>= 56;
+        r0 = r0.wrapping_add(offset(r1));
+        load8(r0, 0)
+    }
+
+    #[inline(never)]
+    fn bounds_map_value_variant_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -114,9 +140,34 @@ const _: () = {
         load8(r0, 0)
     }
 
-    breaks!(bounds_map_value_variant_1, bounds_map_value_variant_2 => [
-        LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn bounds_map_value_variant_2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        let mut r1 = load8(r0, 0);
+        if r1 > 0xff {
+            return 0;
+        }
+        let r3 = load8(r0, 1);
+        if r3 > 0xff {
+            return 0;
+        }
+        r1 = r1.wrapping_sub(r3);
+        r0 = r0.wrapping_add(offset(r1));
+        load8(r0, 0)
+    }
+
+    breaks!(
+        bounds_map_value_variant_1,
+        bounds_map_value_variant_1_unprivileged,
+        bounds_map_value_variant_2,
+        bounds_map_value_variant_2_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:82`, `subtraction_on_pointers_for_unpriv`
@@ -125,6 +176,10 @@ const _: () = {
 /// `r9` into the value of key 0. `__success __failure_unpriv
 /// __msg_unpriv("R9 pointer -= pointer prohibited") __retval(0)`: the kernel
 /// ends the load for the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `subtraction_on_pointers_for_unpriv_unprivileged`: the kernel ends the load
+/// for it.
 const _: () = {
     #[inline(never)]
     fn subtraction_on_pointers_for_unpriv(
@@ -149,7 +204,35 @@ const _: () = {
         0
     }
 
-    breaks!(subtraction_on_pointers_for_unpriv => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn subtraction_on_pointers_for_unpriv_unprivileged(
+        first: Option<&mut [u8; 8]>,
+        second: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 8];
+        let r6: u64 = 9;
+        frame.copy_from_slice(&r6.to_le_bytes());
+        let r0 = match first {
+            Some(value) => address(value.as_ptr()),
+            None => 0,
+        };
+        let mut r9 = address(frame.as_ptr_range().end);
+        r9 = r9.wrapping_sub(r0);
+        let r6: u64 = 0;
+        frame.copy_from_slice(&r6.to_le_bytes());
+        let Some(r0) = second else {
+            return 0;
+        };
+        store64(r0.as_mut_ptr(), 0, r9);
+        0
+    }
+
+    holds!(subtraction_on_pointers_for_unpriv => [LinuxSafe, XDP]);
+    breaks!(
+        subtraction_on_pointers_for_unpriv_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:115`, `based_on_zero_extended_mov` ("bounds
@@ -157,6 +240,9 @@ const _: () = {
 /// `r2 >>= 32` answers 0 and the load stays at offset 0 of the value.
 /// `__success __success_unpriv __retval(0)`: the kernel loads the program
 /// for both loaders.
+///
+/// The unprivileged loader reads as `based_on_zero_extended_mov_unprivileged`:
+/// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
     fn based_on_zero_extended_mov(value: Option<&[u8; 8]>) -> u64 {
@@ -171,7 +257,25 @@ const _: () = {
         0
     }
 
-    holds!(based_on_zero_extended_mov => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn based_on_zero_extended_mov_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let mut r2 = u64::from(0xffffffff_u32);
+            r2 >>= 32;
+            r0 = r0.wrapping_add(offset(r2));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    holds!(
+        based_on_zero_extended_mov,
+        based_on_zero_extended_mov_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:145` and `:176`, `on_sign_extended_mov_test1`
@@ -182,9 +286,28 @@ const _: () = {
 /// pointer and 4294967295") __failure_unpriv` and `__failure __msg("R0 min
 /// value is outside of the allowed memory range") __failure_unpriv`: the
 /// kernel ends the load of both programs.
+///
+/// The unprivileged loader reads as `on_sign_extended_mov_test1_unprivileged`
+/// and `on_sign_extended_mov_test2_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn on_sign_extended_mov_test1(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let mut r2 =
+                i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
+            r2 >>= 32;
+            r0 = r0.wrapping_add(offset(r2));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn on_sign_extended_mov_test1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -211,9 +334,28 @@ const _: () = {
         0
     }
 
-    breaks!(on_sign_extended_mov_test1, on_sign_extended_mov_test2 => [
-        LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn on_sign_extended_mov_test2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let mut r2 =
+                i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
+            r2 >>= 36;
+            r0 = r0.wrapping_add(offset(r2));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    breaks!(
+        on_sign_extended_mov_test1,
+        on_sign_extended_mov_test1_unprivileged,
+        on_sign_extended_mov_test2,
+        on_sign_extended_mov_test2_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:207` and `:236`, `var_off_insn_off_test1` and
@@ -273,6 +415,10 @@ const _: () = {
 /// `0x800000fe`, so `w1 -= 0x7fffffff` answers 0 to `0xff` and `r1 >>= 8`
 /// answers 0. `__success __success_unpriv __retval(0)`: the kernel loads the
 /// program for both loaders.
+///
+/// The unprivileged loader reads as
+/// `of_non_boundary_crossing_range_unprivileged`: the kernel loads the program
+/// for it.
 const _: () = {
     #[inline(never)]
     fn of_non_boundary_crossing_range(value: Option<&[u8; 8]>) -> u64 {
@@ -292,7 +438,32 @@ const _: () = {
         0
     }
 
-    holds!(of_non_boundary_crossing_range => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn of_non_boundary_crossing_range_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let mut r1 = load8(r0, 0);
+            let mut r2: u64 = 1;
+            r2 <<= 36;
+            r1 = r1.wrapping_add(r2);
+            r1 = r1.wrapping_add(0x7fffffff);
+            r1 = u64::from(low32(r1).wrapping_sub(0x7fffffff));
+            r1 >>= 8;
+            r0 = r0.wrapping_add(offset(r1));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    holds!(
+        of_non_boundary_crossing_range,
+        of_non_boundary_crossing_range_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:301` and `:343`, `of_boundary_crossing_range_1`
@@ -304,9 +475,33 @@ const _: () = {
 /// out of bounds. `__failure __msg("value -4294967168 makes map_value
 /// pointer be out of bounds") __failure_unpriv`: the kernel ends the load of
 /// both programs.
+///
+/// The unprivileged loader reads as `of_boundary_crossing_range_1_unprivileged`
+/// and `of_boundary_crossing_range_2_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn of_boundary_crossing_range_1(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = load8(r0, 0);
+        r1 = r1.wrapping_add(0xffffff80 >> 1);
+        r1 = r1.wrapping_add(0xffffff80 >> 1);
+        r1 = u64::from(low32(r1).wrapping_add(0));
+        r1 = r1.wrapping_sub(0xffffff80 >> 1);
+        r1 = r1.wrapping_sub(0xffffff80 >> 1);
+        let _r0 = r0.wrapping_add(offset(r1));
+        0
+    }
+
+    #[inline(never)]
+    fn of_boundary_crossing_range_1_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -339,9 +534,33 @@ const _: () = {
         0
     }
 
-    breaks!(of_boundary_crossing_range_1, of_boundary_crossing_range_2 => [
-        LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn of_boundary_crossing_range_2_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = load8(r0, 0);
+        r1 = r1.wrapping_add(0xffffff80 >> 1);
+        r1 = r1.wrapping_add(0xffffff80 >> 1);
+        r1 = u64::from(low32(r1));
+        r1 = r1.wrapping_sub(0xffffff80 >> 1);
+        r1 = r1.wrapping_sub(0xffffff80 >> 1);
+        let _r0 = r0.wrapping_add(offset(r1));
+        0
+    }
+
+    breaks!(
+        of_boundary_crossing_range_1,
+        of_boundary_crossing_range_1_unprivileged,
+        of_boundary_crossing_range_2,
+        of_boundary_crossing_range_2_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:389`, `after_wrapping_32_bit_addition` ("bounds
@@ -349,6 +568,10 @@ const _: () = {
 /// answers `0xfffffffe`, and `w1 += 2` wraps it to 0. `__success
 /// __success_unpriv __retval(0)`: the kernel loads the program for both
 /// loaders.
+///
+/// The unprivileged loader reads as
+/// `after_wrapping_32_bit_addition_unprivileged`: the kernel loads the program
+/// for it.
 const _: () = {
     #[inline(never)]
     fn after_wrapping_32_bit_addition(value: Option<&[u8; 8]>) -> u64 {
@@ -364,7 +587,28 @@ const _: () = {
         0
     }
 
-    holds!(after_wrapping_32_bit_addition => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn after_wrapping_32_bit_addition_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let mut r1: u64 = 0x7fffffff;
+            r1 = r1.wrapping_add(0x7fffffff);
+            r1 = u64::from(low32(r1).wrapping_add(2));
+            r0 = r0.wrapping_add(offset(r1));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    holds!(
+        after_wrapping_32_bit_addition,
+        after_wrapping_32_bit_addition_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:421`, `:454` and `:489`,
@@ -380,9 +624,32 @@ const _: () = {
 /// memory access")` and `__failure __msg("math between map_value pointer
 /// and 4294967294 is not allowed")`, each `__failure_unpriv`: the kernel
 /// ends the load of each program.
+///
+/// The unprivileged loader reads as
+/// `shift_with_oversized_count_operand_unprivileged`,
+/// `shift_of_maybe_negative_number_unprivileged` and
+/// `shift_with_64_bit_input_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
     fn shift_with_oversized_count_operand(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let r2: u64 = 32;
+            let mut r1: u64 = 1;
+            r1 = u64::from(low32(r1).wrapping_shl(low32(r2)));
+            r1 &= 0xffff;
+            r0 = r0.wrapping_add(offset(r1));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn shift_with_oversized_count_operand_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -412,7 +679,41 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn shift_of_maybe_negative_number_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let mut r1 = load8(r0, 0);
+            r1 = r1.wrapping_sub(1);
+            r1 >>= 8;
+            r1 >>= 8;
+            r0 = r0.wrapping_add(offset(r1));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
     fn shift_with_64_bit_input(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1: u64 = 2;
+        r1 <<= 31;
+        r1 = u64::from(low32(r1) >> 31);
+        r1 = u64::from(low32(r1).wrapping_sub(2));
+        let _r0 = r0.wrapping_add(offset(r1));
+        0
+    }
+
+    #[inline(never)]
+    fn shift_with_64_bit_input_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -428,8 +729,11 @@ const _: () = {
 
     breaks!(
         shift_with_oversized_count_operand,
+        shift_with_oversized_count_operand_unprivileged,
         shift_of_maybe_negative_number,
+        shift_of_maybe_negative_number_unprivileged,
         shift_with_64_bit_input,
+        shift_with_64_bit_input_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -444,6 +748,13 @@ const _: () = {
 /// -1073741822")` and `__msg("map_value pointer and 1000000000000")`, the
 /// unprivileged loader ending each as well: the kernel ends the load of each
 /// program.
+///
+/// The unprivileged loader reads as
+/// `size_signed_32bit_overflow_test1_unprivileged`,
+/// `size_signed_32bit_overflow_test2_unprivileged`,
+/// `size_signed_32bit_overflow_test3_unprivileged` and
+/// `size_signed_32bit_overflow_test4_unprivileged`: the kernel ends the loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn size_signed_32bit_overflow_test1(value: Option<&[u8; 8]>) -> u64 {
@@ -457,7 +768,37 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn size_signed_32bit_overflow_test1_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        r0 = r0.wrapping_add(0x7ffffffe);
+        load64(r0, 0)
+    }
+
+    #[inline(never)]
     fn size_signed_32bit_overflow_test2(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        r0 = r0.wrapping_add(0x1fffffff);
+        r0 = r0.wrapping_add(0x1fffffff);
+        r0 = r0.wrapping_add(0x1fffffff);
+        load64(r0, 0)
+    }
+
+    #[inline(never)]
+    fn size_signed_32bit_overflow_test2_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -482,7 +823,38 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn size_signed_32bit_overflow_test3_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        r0 = r0.wrapping_sub(0x1fffffff);
+        r0 = r0.wrapping_sub(0x1fffffff);
+        load64(r0, 2)
+    }
+
+    #[inline(never)]
     fn size_signed_32bit_overflow_test4(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        let mut r1: u64 = 1000000;
+        r1 = r1.wrapping_mul(1000000);
+        r0 = r0.wrapping_add(offset(r1));
+        load64(r0, 2)
+    }
+
+    #[inline(never)]
+    fn size_signed_32bit_overflow_test4_unprivileged(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -496,9 +868,13 @@ const _: () = {
 
     breaks!(
         size_signed_32bit_overflow_test1,
+        size_signed_32bit_overflow_test1_unprivileged,
         size_signed_32bit_overflow_test2,
+        size_signed_32bit_overflow_test2_unprivileged,
         size_signed_32bit_overflow_test3,
+        size_signed_32bit_overflow_test3_unprivileged,
         size_signed_32bit_overflow_test4,
+        size_signed_32bit_overflow_test4_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -511,9 +887,31 @@ const _: () = {
 /// 1` stands on a dead path (the unprivileged form translates it to `nospec`).
 /// `__success __success_unpriv __retval(0)`: the kernel loads both programs for
 /// both loaders.
+///
+/// The unprivileged loader reads as
+/// `_32bit_and_64bit_arithmetic_test1_unprivileged` and
+/// `_32bit_and_64bit_arithmetic_test2_unprivileged`: the kernel loads both
+/// programs for it.
 const _: () = {
     #[inline(never)]
     fn _32bit_and_64bit_arithmetic_test1() -> u64 {
+        let r0: u64 = 0;
+        let mut r1 = i64::from(-1_i32).cast_unsigned();
+        r1 <<= 32;
+        r1 = r1.wrapping_add(1);
+        if low32(r1) > 1 {
+            return ended();
+        }
+        r1 = r1.wrapping_add(1);
+        if low32(r1) > 2 {
+            return ended();
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn _32bit_and_64bit_arithmetic_test1_unprivileged() -> u64 {
+        unprivileged();
         let r0: u64 = 0;
         let mut r1 = i64::from(-1_i32).cast_unsigned();
         r1 <<= 32;
@@ -542,9 +940,26 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn _32bit_and_64bit_arithmetic_test2_unprivileged() -> u64 {
+        unprivileged();
+        let r0: u64 = 0;
+        let mut r1 = i64::from(-1_i32).cast_unsigned();
+        r1 <<= 32;
+        r1 = r1.wrapping_add(1);
+        let r2: u64 = 3;
+        r1 = u64::from(low32(r1).wrapping_add(1));
+        if r1 > r2 {
+            return ended();
+        }
+        r0
+    }
+
     holds!(
         _32bit_and_64bit_arithmetic_test1,
+        _32bit_and_64bit_arithmetic_test1_unprivileged,
         _32bit_and_64bit_arithmetic_test2,
+        _32bit_and_64bit_arithmetic_test2_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -579,9 +994,30 @@ const _: () = {
 /// offset 8 of the 8-byte map value stands on a dead path (the unprivileged
 /// form translates it to `nospec`). `__success __success_unpriv
 /// __retval(0)`: the kernel loads each program for both loaders.
+///
+/// The unprivileged loader reads as `reg_0_reg_xor_1_unprivileged`,
+/// `reg32_0_reg32_xor_1_unprivileged`, `reg_2_reg_xor_3_unprivileged`,
+/// `reg_0_reg_xor_3_unprivileged` and `reg32_0_reg32_xor_3_unprivileged`: the
+/// kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
     fn reg_0_reg_xor_1(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1: u64 = 0;
+        r1 ^= 1;
+        if r1 == 0 {
+            let _r0 = load64(r0, 8);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn reg_0_reg_xor_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -611,7 +1047,39 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn reg32_0_reg32_xor_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = u64::from(0_u32);
+        r1 = u64::from(low32(r1) ^ 1);
+        if low32(r1) == 0 {
+            let _r0 = load64(r0, 8);
+        }
+        0
+    }
+
+    #[inline(never)]
     fn reg_2_reg_xor_3(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1: u64 = 2;
+        r1 ^= 3;
+        if r1 == 0 {
+            let _r0 = load64(r0, 8);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn reg_2_reg_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -645,7 +1113,45 @@ const _: () = {
 
     #[allow(unused_comparisons)]
     #[inline(never)]
+    fn reg_0_reg_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = load64(r0, 0);
+        if r1 > 0 {
+            r1 ^= 3;
+            if r1 < 0 {
+                let _r0 = load64(r0, 8);
+            }
+        }
+        0
+    }
+
+    #[allow(unused_comparisons)]
+    #[inline(never)]
     fn reg32_0_reg32_xor_3(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = load64(r0, 0);
+        if low32(r1) > 0 {
+            r1 = u64::from(low32(r1) ^ 3);
+            if low32(r1) < 0 {
+                let _r0 = load64(r0, 8);
+            }
+        }
+        0
+    }
+
+    #[allow(unused_comparisons)]
+    #[inline(never)]
+    fn reg32_0_reg32_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -663,10 +1169,15 @@ const _: () = {
 
     holds!(
         reg_0_reg_xor_1,
+        reg_0_reg_xor_1_unprivileged,
         reg32_0_reg32_xor_1,
+        reg32_0_reg32_xor_1_unprivileged,
         reg_2_reg_xor_3,
+        reg_2_reg_xor_3_unprivileged,
         reg_0_reg_xor_3,
+        reg_0_reg_xor_3_unprivileged,
         reg32_0_reg32_xor_3,
+        reg32_0_reg32_xor_3_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -677,9 +1188,28 @@ const _: () = {
 /// 8-byte load at offset 8 of the 8-byte map value stands on a live path.
 /// `__failure __msg("invalid access to map value") __msg_unpriv("invalid
 /// access to map value")`: the kernel ends the load of both programs.
+///
+/// The unprivileged loader reads as `reg_any_reg_xor_3_unprivileged` and
+/// `reg32_any_reg32_xor_3_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
     fn reg_any_reg_xor_3(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = load64(r0, 0);
+        r1 ^= 3;
+        if r1 == 0 {
+            let _r0 = load64(r0, 8);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn reg_any_reg_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -708,7 +1238,29 @@ const _: () = {
         0
     }
 
-    breaks!(reg_any_reg_xor_3, reg32_any_reg32_xor_3 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn reg32_any_reg32_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = load64(r0, 0);
+        r1 = u64::from(low32(r1) ^ 3);
+        if low32(r1) == 0 {
+            let _r0 = load64(r0, 8);
+        }
+        0
+    }
+
+    breaks!(
+        reg_any_reg_xor_3,
+        reg_any_reg_xor_3_unprivileged,
+        reg32_any_reg32_xor_3,
+        reg32_any_reg32_xor_3_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:930`, `:951` and `:972`, `non_const_xor_src_dst`,
@@ -722,9 +1274,9 @@ const _: () = {
 /// 0xfff))` for `*=`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn non_const_xor_src_dst(random_r6: u32, random_r0: u32) -> u64 {
-        let mut r6 = u64::from(random_r6);
-        let mut r0 = u64::from(random_r0);
+    fn non_const_xor_src_dst(random_r6: u64, random_r0: u64) -> u64 {
+        let mut r6 = random_r6;
+        let mut r0 = random_r0;
         r6 &= 0xaf;
         r0 &= 0x1a0;
         r0 ^= r6;
@@ -732,9 +1284,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_const_or_src_dst(random_r6: u32, random_r0: u32) -> u64 {
-        let mut r6 = u64::from(random_r6);
-        let mut r0 = u64::from(random_r0);
+    fn non_const_or_src_dst(random_r6: u64, random_r0: u64) -> u64 {
+        let mut r6 = random_r6;
+        let mut r0 = random_r0;
         r6 &= 0xaf;
         r0 &= 0x1a0;
         r0 |= r6;
@@ -742,9 +1294,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_const_mul_regs(random_r6: u32, random_r0: u32) -> u64 {
-        let mut r6 = u64::from(random_r6);
-        let mut r0 = u64::from(random_r0);
+    fn non_const_mul_regs(random_r6: u64, random_r0: u64) -> u64 {
+        let mut r6 = random_r6;
+        let mut r0 = random_r0;
         r6 &= 0xff;
         r0 &= 0x0f;
         r0 = r0.wrapping_mul(r6);
@@ -763,9 +1315,31 @@ const _: () = {
 /// pointer itself. `__success __failure_unpriv __msg_unpriv("R0 leaks
 /// addr") __retval(0)`: the kernel ends the load of both programs for the
 /// unprivileged loader.
+///
+/// The unprivileged loader reads as `_32_bit_truncation_test_1_unprivileged`
+/// and `_32_bit_truncation_test_2_unprivileged`: the kernel ends both loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn _32_bit_truncation_test_1(value: Option<&[u8; 8]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let r1 = load32(r0, 0);
+        if r1 == 0 {
+            return 0;
+        }
+        if r1 > 0x7fffffff {
+            return address(r0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn _32_bit_truncation_test_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -798,9 +1372,34 @@ const _: () = {
         0
     }
 
-    breaks!(_32_bit_truncation_test_1, _32_bit_truncation_test_2 => [
-        LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn _32_bit_truncation_test_2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let r1 = load32(r0, 0);
+        if r1.cast_signed() < 1 {
+            return 0;
+        }
+        if low32(r1).cast_signed() < 0 {
+            return address(r0);
+        }
+        0
+    }
+
+    holds!(
+        _32_bit_truncation_test_1,
+        _32_bit_truncation_test_2,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        _32_bit_truncation_test_1_unprivileged,
+        _32_bit_truncation_test_2_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:1043` to `:1150`, the loops over a range that
@@ -942,12 +1541,16 @@ const _: () = {
 /// loads both programs.
 const _: () = {
     #[inline(never)]
-    fn reg_not_equal_const(context: *const u8, random: u32) -> u64 {
+    fn reg_not_equal_const(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random: u64,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let mut frame = [0_u8; 8];
         let r1: u64 = 0;
         frame.copy_from_slice(&r1.to_le_bytes());
-        let mut r4 = u64::from(random);
+        let mut r4 = random;
         r4 &= 7;
         if r4 == 0 {
             return 0;
@@ -955,23 +1558,41 @@ const _: () = {
         let r2: u64 = 0;
         let r3 = frame.as_ptr();
         let r5: u64 = 0;
-        let _r0 = bpf_skb_store_bytes(r6, low32(r2), r3, low32(r4), r5);
+        let _r0 = bpf_skb_store_bytes(
+            r6,
+            u64::from(low32(r2)),
+            r3,
+            u64::from(low32(r4)),
+            r5,
+        )
+        .cast_signed();
         0
     }
 
     #[inline(never)]
-    fn reg_equal_const(context: *const u8, random: u32) -> u64 {
+    fn reg_equal_const(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random: u64,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let mut frame = [0_u8; 8];
         let r1: u64 = 0;
         frame.copy_from_slice(&r1.to_le_bytes());
-        let mut r4 = u64::from(random);
+        let mut r4 = random;
         r4 &= 7;
         if r4 != 0 {
             let r2: u64 = 0;
             let r3 = frame.as_ptr();
             let r5: u64 = 0;
-            let _r0 = bpf_skb_store_bytes(r6, low32(r2), r3, low32(r4), r5);
+            let _r0 = bpf_skb_store_bytes(
+                r6,
+                u64::from(low32(r2)),
+                r3,
+                u64::from(low32(r4)),
+                r5,
+            )
+            .cast_signed();
         }
         0
     }
@@ -995,9 +1616,9 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn mult_mixed0_sign(random_r6: u32, random_r7: u32) -> u64 {
-        let mut r6 = u64::from(random_r6);
-        let r0 = u64::from(random_r7);
+    fn mult_mixed0_sign(random_r6: u64, random_r7: u64) -> u64 {
+        let mut r6 = random_r6;
+        let r0 = random_r7;
         let mut r7 = r0;
         r6 &= 0xf;
         r6 = r6.wrapping_sub(1000000000);
@@ -1008,9 +1629,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_mixed1_sign(random_r6: u32, random_r7: u32) -> u64 {
-        let mut r6 = u64::from(random_r6);
-        let r0 = u64::from(random_r7);
+    fn mult_mixed1_sign(random_r6: u64, random_r7: u64) -> u64 {
+        let mut r6 = random_r6;
+        let r0 = random_r7;
         let mut r7 = r0;
         r6 &= 0xf;
         r6 = r6.wrapping_sub(0xa);
@@ -1021,10 +1642,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_sign_bounds(random_r6: u32, random_r7: u32) -> u64 {
+    fn mult_sign_bounds(random_r6: u64, random_r7: u64) -> u64 {
         let r8: u64 = 0x7fff;
-        let mut r6 = u64::from(random_r6);
-        let r0 = u64::from(random_r7);
+        let mut r6 = random_r6;
+        let r0 = random_r7;
         let mut r7 = r0;
         r6 &= 0xa;
         r6 = r6.wrapping_sub(r8);
@@ -1035,10 +1656,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_no_sign_crossing(random: u32) -> u64 {
+    fn mult_no_sign_crossing(random: u64) -> u64 {
         let mut r6: u64 = 0xb;
         let r8: u64 = 0xb3c3f8c99262687;
-        let r0 = u64::from(random);
+        let r0 = random;
         let r7 = r0;
         r6 &= r7;
         let _r8 = r8.wrapping_mul(r6);
@@ -1046,10 +1667,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_unsign_ovf(random_r6: u32, random_r7: u32) -> u64 {
+    fn mult_unsign_ovf(random_r6: u64, random_r7: u64) -> u64 {
         let r8: u64 = 0x7ffffffffff;
-        let mut r6 = u64::from(random_r6);
-        let r0 = u64::from(random_r7);
+        let mut r6 = random_r6;
+        let r0 = random_r7;
         let mut r7 = r0;
         r6 &= 0x7fffffff;
         r7 &= r8;
@@ -1058,10 +1679,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_sign_ovf(random_r6: u32, random_r7: u32) -> u64 {
+    fn mult_sign_ovf(random_r6: u64, random_r7: u64) -> u64 {
         let r8: u64 = 0x7ffffffff;
-        let mut r6 = u64::from(random_r6);
-        let r0 = u64::from(random_r7);
+        let mut r6 = random_r6;
+        let r0 = random_r7;
         let mut r7 = r0;
         r6 &= 0xa;
         r6 = r6.wrapping_sub(r8);
@@ -1099,8 +1720,8 @@ const _: () = {
 /// 0xffffffff))`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn add64_full_overflow(random: u32) -> u64 {
-        let r4 = u64::from(random);
+    fn add64_full_overflow(random: u64) -> u64 {
+        let r4 = random;
         let mut r3: u64 = 0xa000000000000000;
         r3 |= r4;
         let _r3 = r3.wrapping_add(r3);
@@ -1108,8 +1729,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn add64_partial_overflow(random: u32) -> u64 {
-        let r4 = u64::from(random);
+    fn add64_partial_overflow(random: u64) -> u64 {
+        let r4 = random;
         let mut r3: u64 = 2;
         r3 |= r4;
         let _r3 = r3.wrapping_add(r3);
@@ -1135,8 +1756,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub64_full_overflow(random: u32) -> u64 {
-        let mut r1 = u64::from(random);
+    fn sub64_full_overflow(random: u64) -> u64 {
+        let mut r1 = random;
         let r2: u64 = 0x8000000000000000;
         r1 |= r2;
         let r3: u64 = 0;
@@ -1145,8 +1766,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub64_partial_overflow(random: u32) -> u64 {
-        let r3 = u64::from(random);
+    fn sub64_partial_overflow(random: u64) -> u64 {
+        let r3 = random;
         let r2: u64 = 1;
         let _r3 = r3.wrapping_sub(r2);
         0
@@ -1194,7 +1815,9 @@ const _: () = {
         let r0 = cookie;
         if r0 != 0 {
             'l0: {
-                if r0 & 0xffffffff != 0 {
+                if r0 & i64::from(0xffffffff_u32.cast_signed()).cast_unsigned()
+                    != 0
+                {
                     break 'l0;
                 }
             }
@@ -1332,8 +1955,8 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op, clippy::nonminimal_bool)]
     #[inline(never)]
-    fn condition_jump_on_same_register(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn condition_jump_on_same_register(random: u64) -> u64 {
+        let mut r0 = random;
         let r8 = u64::from(0x80000000_u32);
         r0 &= r8;
         if !(r0 == r0) {
@@ -1397,14 +2020,14 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_2(random_1: u32, random_2: u32) -> u64 {
-        let mut r0 = u64::from(random_1);
+    fn jset_on_same_register_2(random_1: u64, random_2: u64) -> u64 {
+        let mut r0 = random_1;
         r0 &= 0x1;
         r0 = r0.wrapping_add(1);
         if r0 & r0 == 0 {
             return 1;
         }
-        let mut r0 = u64::from(random_2);
+        let mut r0 = random_2;
         r0 &= 0x1;
         r0 = r0.wrapping_sub(2);
         if r0 & r0 == 0 {
@@ -1415,8 +2038,8 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_3(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn jset_on_same_register_3(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x1;
         if r0 & r0 != 0 {
             return 1;
@@ -1426,8 +2049,8 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_4(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn jset_on_same_register_4(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x1;
         r0 = r0.wrapping_sub(1);
         if r0 & r0 != 0 {
@@ -1438,8 +2061,8 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_5(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn jset_on_same_register_5(random: u64) -> u64 {
+        let mut r0 = random;
         r0 &= 0x2;
         r0 = r0.wrapping_sub(1);
         if r0 & r0 != 0 {
@@ -1471,8 +2094,8 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn bounds_refinement_tnum_umax(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn bounds_refinement_tnum_umax(random: u64) -> u64 {
+        let mut r0 = random;
         r0 |= 0xe0;
         r0 &= 0xf0;
         if r0 == 0xe0 {
@@ -1486,8 +2109,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_refinement_tnum_umin(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn bounds_refinement_tnum_umin(random: u64) -> u64 {
+        let mut r0 = random;
         r0 |= 0xe1;
         r0 &= 0xf1;
         if r0 == 0xf1 {
@@ -1501,8 +2124,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_refinement_tnum_middle(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn bounds_refinement_tnum_middle(random: u64) -> u64 {
+        let r0 = random;
         if r0 & 0x0f != 0 {
             return r0;
         }
@@ -1541,8 +2164,8 @@ const _: () = {
 const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn bounds_refinement_several_overlaps(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn bounds_refinement_several_overlaps(random: u64) -> u64 {
+        let r0 = random;
         if r0 < 0 {
             return r0;
         }
@@ -1557,8 +2180,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_refinement_multiple_overlaps(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn bounds_refinement_multiple_overlaps(random: u64) -> u64 {
+        let r0 = random;
         if r0 < 0xf {
             return r0;
         }
@@ -1642,8 +2265,8 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn refinement_32bounds_not_overwriting_64bounds(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn refinement_32bounds_not_overwriting_64bounds(random: u64) -> u64 {
+        let r0 = random;
         if low32(r0) < 2 {
             return r0;
         }
@@ -1739,8 +2362,8 @@ const _: () = {
 /// of the frame pointer. `__success`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn tnums_equal_impossible_constant(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn tnums_equal_impossible_constant(random: u64) -> u64 {
+        let r0 = random;
         let mut r5 = r0;
         r5 &= 0xfffffffffffffffc;
         let mut r7 = r0;
@@ -1765,8 +2388,8 @@ const _: () = {
 /// __flag(BPF_F_TEST_REG_INVARIANTS)`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn deduce64_from_32_before_block_start(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn deduce64_from_32_before_block_start(random: u64) -> u64 {
+        let r0 = random;
         let mut r1: u64 = 0x100000008;
         if r0 < r1 {
             return r0;
@@ -1793,8 +2416,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deduce64_from_32_wrapping_32bit(random: u32) -> u64 {
-        let r0 = u64::from(random);
+    fn deduce64_from_32_wrapping_32bit(random: u64) -> u64 {
+        let r0 = random;
         let mut r1: u64 = 0x100000006;
         if r0 < r1 {
             return r0;
@@ -1833,6 +2456,9 @@ const _: () = {
 /// of its own low byte. `__success __success_unpriv
 /// __flag(BPF_F_TEST_REG_INVARIANTS)`: the kernel loads the program for
 /// both loaders.
+///
+/// The unprivileged loader reads as `spec_ptr_alu_const_offset_unprivileged`:
+/// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
     fn spec_ptr_alu_const_offset(
@@ -1861,27 +2487,60 @@ const _: () = {
         0
     }
 
-    holds!(spec_ptr_alu_const_offset => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn spec_ptr_alu_const_offset_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let mut frame = [0_u8; 16];
+        let r10 = frame.len();
+        let r0 = time;
+        frame[r10 - 16..r10 - 8].copy_from_slice(&r0.to_le_bytes());
+        let r1: u64 = 0;
+        frame[r10 - 8..r10].copy_from_slice(&r1.to_le_bytes());
+        if let Some(value) = value {
+            let mut r0 = value.as_mut_ptr();
+            let r1 = u64::from_le_bytes([
+                frame[0], frame[1], frame[2], frame[3], frame[4], frame[5],
+                frame[6], frame[7],
+            ]);
+            let r2: u64 = 0x40000000;
+            if r1 <= r2 && r1.cast_signed() <= 1 {
+                r0 = r0.wrapping_add(offset(r1));
+                let _r9 = r0;
+                store8(r0, 0, r1);
+            }
+        }
+        0
+    }
+
+    holds!(
+        spec_ptr_alu_const_offset,
+        spec_ptr_alu_const_offset_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds.c:2280`, `range_within_cnum_cross_both_boundaries`:
-/// a random number at most `0x80000020` plus `0x7FFFFFF0` (path 1) and a
-/// second random number from `0x100` to `0x200` (path 2) meet at `if r0 !=
-/// 0x100`, which path 2 fails, so the division by the immediate zero stands
-/// on a live path. `__failure __msg("div by zero")
-/// __flag(BPF_F_TEST_STATE_FREQ)`: the kernel ends the load.
+/// a random number at most the sign-extended `0x80000020`
+/// (`0xffffffff80000020`) plus `0x7FFFFFF0`, a range that wraps past both
+/// 64-bit boundaries (path 1), and a second random number from `0x100` to
+/// `0x200` (path 2) meet at `if r0 != 0x100`, which path 2 fails, so the
+/// division by the immediate zero stands on a live path. `__failure __msg("div
+/// by zero") __flag(BPF_F_TEST_STATE_FREQ)`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
     fn range_within_cnum_cross_both_boundaries(
-        random_1: u32,
-        random_2: u32,
+        random_1: u64,
+        random_2: u64,
     ) -> u64 {
-        let mut r0 = u64::from(random_1);
-        let r1: u64 = 0x80000020;
+        let mut r0 = random_1;
+        let r1 = i64::from(0x80000020_u32.cast_signed()).cast_unsigned();
         if r0 <= r1 {
             r0 = r0.wrapping_add(0x7FFFFFF0);
         } else {
-            r0 = u64::from(random_2);
+            r0 = random_2;
             if r0 < 0x100 {
                 return r0;
             }
@@ -1912,9 +2571,24 @@ const _: () = {
 /// of modified ctx ptr")` or `__msg("negative offset ctx ptr R1 off=-1
 /// disallowed")`, each `__msg_unpriv("R1 has pointer with unsupported alu
 /// operation")`: the kernel ends the load of each program.
+///
+/// The unprivileged loader reads as
+/// `deducing_bounds_from_const_1_unprivileged`,
+/// `deducing_bounds_from_const_2_unprivileged`,
+/// `deducing_bounds_from_const_3_unprivileged`,
+/// `deducing_bounds_from_const_4_unprivileged`,
+/// `deducing_bounds_from_const_5_unprivileged`,
+/// `deducing_bounds_from_const_6_unprivileged`,
+/// `deducing_bounds_from_const_7_unprivileged`,
+/// `deducing_bounds_from_const_8_unprivileged` and
+/// `deducing_bounds_from_const_9_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn deducing_bounds_from_const_1(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_1(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'l0: {
             if r0.cast_signed() >= 1 {
@@ -1926,7 +2600,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_2(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_1_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut r0: u64 = 1;
+        'l0: {
+            if r0.cast_signed() >= 1 {
+                break 'l0;
+            }
+        }
+        r0 = r0.wrapping_sub(address(context));
+        r0
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_2(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r1 = context;
         let r0: u64 = 1;
         if r0.cast_signed() < 1 {
@@ -1940,7 +2633,28 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_3(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_2_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r1 = context;
+        let r0: u64 = 1;
+        if r0.cast_signed() < 1 {
+            return r0;
+        }
+        if r0.cast_signed() > 1 {
+            return r0;
+        }
+        let _r1 = r1.wrapping_sub(offset(r0));
+        r0
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_3(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 0;
         'l0: {
             if r0.cast_signed() <= 0 {
@@ -1952,7 +2666,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_4(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_3_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut r0: u64 = 0;
+        'l0: {
+            if r0.cast_signed() <= 0 {
+                break 'l0;
+            }
+        }
+        r0 = r0.wrapping_sub(address(context));
+        r0
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_4(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let r0: u64 = 0;
         if r0.cast_signed() > 0 {
@@ -1966,7 +2699,28 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_5(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_4_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r6 = context;
+        let r0: u64 = 0;
+        if r0.cast_signed() > 0 {
+            return r0;
+        }
+        if r0.cast_signed() < 0 {
+            return r0;
+        }
+        let _r6 = r6.wrapping_sub(offset(r0));
+        r0
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_5(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 0;
         if r0.cast_signed() < 1 {
             r0 = r0.wrapping_sub(address(context));
@@ -1975,7 +2729,23 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_6(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_5_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut r0: u64 = 0;
+        if r0.cast_signed() < 1 {
+            r0 = r0.wrapping_sub(address(context));
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_6(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 0;
         if r0.cast_signed() < 0 {
             return r0;
@@ -1985,7 +2755,24 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_7(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_6_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut r0: u64 = 0;
+        if r0.cast_signed() < 0 {
+            return r0;
+        }
+        r0 = r0.wrapping_sub(address(context));
+        r0
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_7(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r1 = context;
         let r0 = i64::from(!0_i32).cast_unsigned();
         'l0: {
@@ -1998,7 +2785,27 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_8(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_7_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut r1 = context;
+        let r0 = i64::from(!0_i32).cast_unsigned();
+        'l0: {
+            if r0.cast_signed() >= 0 {
+                break 'l0;
+            }
+        }
+        r1 = r1.wrapping_sub(offset(r0));
+        load32(r1, 8)
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_8(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r1 = context;
         let r0 = i64::from(!0_i32).cast_unsigned();
         if r0.cast_signed() < 0 {
@@ -2008,7 +2815,24 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deducing_bounds_from_const_9(context: *const u8) -> u64 {
+    fn deducing_bounds_from_const_8_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut r1 = context;
+        let r0 = i64::from(!0_i32).cast_unsigned();
+        if r0.cast_signed() < 0 {
+            r1 = r1.wrapping_add(offset(r0));
+        }
+        load32(r1, 8)
+    }
+
+    #[inline(never)]
+    fn deducing_bounds_from_const_9(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 0;
         'l0: {
             if r0.cast_signed() >= 0 {
@@ -2019,16 +2843,44 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn deducing_bounds_from_const_9_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let mut r0: u64 = 0;
+        'l0: {
+            if r0.cast_signed() >= 0 {
+                break 'l0;
+            }
+        }
+        r0 = r0.wrapping_sub(address(context));
+        r0
+    }
+
+    holds!(
+        deducing_bounds_from_const_2,
+        deducing_bounds_from_const_4,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         deducing_bounds_from_const_1,
-        deducing_bounds_from_const_2,
+        deducing_bounds_from_const_1_unprivileged,
+        deducing_bounds_from_const_2_unprivileged,
         deducing_bounds_from_const_3,
-        deducing_bounds_from_const_4,
+        deducing_bounds_from_const_3_unprivileged,
+        deducing_bounds_from_const_4_unprivileged,
         deducing_bounds_from_const_5,
+        deducing_bounds_from_const_5_unprivileged,
         deducing_bounds_from_const_6,
+        deducing_bounds_from_const_6_unprivileged,
         deducing_bounds_from_const_7,
+        deducing_bounds_from_const_7_unprivileged,
         deducing_bounds_from_const_8,
+        deducing_bounds_from_const_8_unprivileged,
         deducing_bounds_from_const_9,
+        deducing_bounds_from_const_9_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -2038,9 +2890,17 @@ const _: () = {
 /// pointer saved in `r6`. `__failure __msg("math between ctx pointer and
 /// register with unbounded min value is not allowed") __failure_unpriv`:
 /// the kernel ends the load.
+///
+/// The unprivileged loader reads as
+/// `deducing_bounds_from_const_10_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn deducing_bounds_from_const_10(context: *const u8, random: u32) -> u64 {
+    fn deducing_bounds_from_const_10(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r6 = context;
         let r0: u64 = 0;
         'l0: {
@@ -2048,12 +2908,35 @@ const _: () = {
                 break 'l0;
             }
         }
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 = r0.wrapping_sub(address(r6));
         r0
     }
 
-    breaks!(deducing_bounds_from_const_10 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn deducing_bounds_from_const_10_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r6 = context;
+        let r0: u64 = 0;
+        'l0: {
+            if r0.cast_signed() <= 0 {
+                break 'l0;
+            }
+        }
+        let mut r0 = random;
+        r0 = r0.wrapping_sub(address(r6));
+        r0
+    }
+
+    breaks!(
+        deducing_bounds_from_const_10,
+        deducing_bounds_from_const_10_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_bounds_deduction_non_const.c:10` to `:620`, "check
@@ -2203,12 +3086,46 @@ macro mixed_opening($time:ident, $value:ident, $r0:ident, $r1:ident) {
 /// before the byte store (variants 2 and 3 store through the scalar `r8`
 /// past the move). `__failure __msg("unbounded min value")
 /// __failure_unpriv`: the kernel ends the load of each program.
+///
+/// The unprivileged loader reads as
+/// `signed_and_unsigned_positive_bounds_unprivileged`,
+/// `checks_mixing_signed_and_unsigned_unprivileged`,
+/// `signed_and_unsigned_variant_2_unprivileged`,
+/// `signed_and_unsigned_variant_3_unprivileged`,
+/// `signed_and_unsigned_variant_5_unprivileged`,
+/// `signed_and_unsigned_variant_8_unprivileged`,
+/// `signed_and_unsigned_variant_10_unprivileged`,
+/// `signed_and_unsigned_variant_11_unprivileged`,
+/// `signed_and_unsigned_variant_12_unprivileged`,
+/// `signed_and_unsigned_variant_13_unprivileged`,
+/// `signed_and_unsigned_variant_14_unprivileged` and
+/// `signed_and_unsigned_variant_15_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn signed_and_unsigned_positive_bounds(
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        mixed_opening!(time, value, r0, r1);
+        let r2: u64 = 2;
+        if r2 >= r1 {
+            return 0;
+        }
+        if r1.cast_signed() > 4 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
+    fn signed_and_unsigned_positive_bounds_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         mixed_opening!(time, value, r0, r1);
         let r2: u64 = 2;
         if r2 >= r1 {
@@ -2241,10 +3158,52 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn checks_mixing_signed_and_unsigned_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        if r1 > r2 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
     fn signed_and_unsigned_variant_2(
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        if r1 > r2 {
+            return 0;
+        }
+        let mut r8: u64 = 0;
+        r8 = r8.wrapping_add(r1);
+        if r8.cast_signed() > 1 {
+            return 0;
+        }
+        let _r0 = r0.wrapping_add(offset(r8));
+        let _r0: u64 = 0;
+        // `*(u8 *)(r8 + 0) = r0` stores through the scalar `r8`.
+        let _store = ended();
+        0
+    }
+
+    #[inline(never)]
+    fn signed_and_unsigned_variant_2_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         mixed_opening!(time, value, r0, r1);
         let r2 = i64::from(-1_i32).cast_unsigned();
         if r1 > r2 {
@@ -2284,10 +3243,52 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn signed_and_unsigned_variant_3_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        if r1 > r2 {
+            return 0;
+        }
+        let r8 = r1;
+        if r8.cast_signed() > 1 {
+            return 0;
+        }
+        let _r0 = r0.wrapping_add(offset(r8));
+        let _r0: u64 = 0;
+        // `*(u8 *)(r8 + 0) = r0` stores through the scalar `r8`.
+        let _store = ended();
+        0
+    }
+
+    #[inline(never)]
     fn signed_and_unsigned_variant_5(
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        if r1 > r2 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(4);
+        let r0 = r0.wrapping_sub(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
+    fn signed_and_unsigned_variant_5_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         mixed_opening!(time, value, r0, r1);
         let r2 = i64::from(-1_i32).cast_unsigned();
         if r1 > r2 {
@@ -2321,10 +3322,48 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn signed_and_unsigned_variant_8_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        if r2 <= r1 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
     fn signed_and_unsigned_variant_10(
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        if r2 <= r1 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
+    fn signed_and_unsigned_variant_10_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         mixed_opening!(time, value, r0, r1);
         let r2 = i64::from(-1_i32).cast_unsigned();
         if r2 <= r1 {
@@ -2357,6 +3396,25 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn signed_and_unsigned_variant_11_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        if r2 < r1 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
     fn signed_and_unsigned_variant_12(
         time: u64,
         value: Option<&mut [u8; 8]>,
@@ -2375,10 +3433,53 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn signed_and_unsigned_variant_12_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-6_i32).cast_unsigned();
+        if r2 < r1 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
     fn signed_and_unsigned_variant_13(
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        mixed_opening!(time, value, r0, r1);
+        let r2: u64 = 2;
+        if r2 >= r1 {
+            return 0;
+        }
+        let mut r7: u64 = 1;
+        if r7.cast_signed() <= 0 {
+            return 0;
+        }
+        r7 = r7.wrapping_add(r1);
+        if r7.cast_signed() > 4 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r7));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
+    fn signed_and_unsigned_variant_13_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         mixed_opening!(time, value, r0, r1);
         let r2: u64 = 2;
         if r2 >= r1 {
@@ -2423,6 +3524,32 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn signed_and_unsigned_variant_14_unprivileged(
+        mark: u32,
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let r9 = u64::from(mark);
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-1_i32).cast_unsigned();
+        let r8: u64 = 2;
+        if r9 == 42 {
+            if r1 > r2 {
+                return 0;
+            }
+        } else if r8.cast_signed() > r1.cast_signed() {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
     fn signed_and_unsigned_variant_15(
         time: u64,
         value: Option<&mut [u8; 8]>,
@@ -2441,19 +3568,51 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn signed_and_unsigned_variant_15_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2 = i64::from(-6_i32).cast_unsigned();
+        if r2 < r1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        if address(r0) <= 1 {
+            return 0;
+        }
+        let r1: u64 = 0;
+        store8(r0, 0, r1);
+        0
+    }
+
     breaks!(
         signed_and_unsigned_positive_bounds,
+        signed_and_unsigned_positive_bounds_unprivileged,
         checks_mixing_signed_and_unsigned,
+        checks_mixing_signed_and_unsigned_unprivileged,
         signed_and_unsigned_variant_2,
+        signed_and_unsigned_variant_2_unprivileged,
         signed_and_unsigned_variant_3,
+        signed_and_unsigned_variant_3_unprivileged,
         signed_and_unsigned_variant_5,
+        signed_and_unsigned_variant_5_unprivileged,
         signed_and_unsigned_variant_8,
+        signed_and_unsigned_variant_8_unprivileged,
         signed_and_unsigned_variant_10,
+        signed_and_unsigned_variant_10_unprivileged,
         signed_and_unsigned_variant_11,
+        signed_and_unsigned_variant_11_unprivileged,
         signed_and_unsigned_variant_12,
+        signed_and_unsigned_variant_12_unprivileged,
         signed_and_unsigned_variant_13,
+        signed_and_unsigned_variant_13_unprivileged,
         signed_and_unsigned_variant_14,
+        signed_and_unsigned_variant_14_unprivileged,
         signed_and_unsigned_variant_15,
+        signed_and_unsigned_variant_15_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -2467,12 +3626,36 @@ const _: () = {
 /// 0 to 1, so the byte store through the moved value pointer stays inside
 /// the 8-byte value. `__success __success_unpriv __retval(0)`: the kernel
 /// loads each program for both loaders.
+///
+/// The unprivileged loader reads as
+/// `signed_and_unsigned_variant_4_unprivileged`,
+/// `signed_and_unsigned_variant_7_unprivileged` and
+/// `signed_and_unsigned_variant_9_unprivileged`: the kernel loads the programs
+/// for it.
 const _: () = {
     #[inline(never)]
     fn signed_and_unsigned_variant_4(
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        mixed_opening!(time, value, r0, r1);
+        let mut r1 = r1;
+        let r2: u64 = 1;
+        r1 &= r2;
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
+    fn signed_and_unsigned_variant_4_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         mixed_opening!(time, value, r0, r1);
         let mut r1 = r1;
         let r2: u64 = 1;
@@ -2504,6 +3687,25 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn signed_and_unsigned_variant_7_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2: u64 = 1024 * 1024 * 1024;
+        if r1 > r2 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
+    #[inline(never)]
     fn signed_and_unsigned_variant_9(
         time: u64,
         value: Option<&mut [u8; 8]>,
@@ -2521,10 +3723,32 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn signed_and_unsigned_variant_9_unprivileged(
+        time: u64,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        mixed_opening!(time, value, r0, r1);
+        let r2 = (-9223372036854775808_i64).cast_unsigned();
+        if r2 <= r1 {
+            return 0;
+        }
+        if r1.cast_signed() > 1 {
+            return 0;
+        }
+        let r0 = r0.wrapping_add(offset(r1));
+        store8(r0, 0, r1);
+        0
+    }
+
     holds!(
         signed_and_unsigned_variant_4,
+        signed_and_unsigned_variant_4_unprivileged,
         signed_and_unsigned_variant_7,
+        signed_and_unsigned_variant_7_unprivileged,
         signed_and_unsigned_variant_9,
+        signed_and_unsigned_variant_9_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -2536,9 +3760,17 @@ const _: () = {
 /// `r10 - 512`, a length whose signed range starts below 0. `__failure
 /// __msg("R4 min value is negative, either use unsigned")
 /// __failure_unpriv`: the kernel ends the load.
+///
+/// The unprivileged loader reads as
+/// `signed_and_unsigned_variant_6_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
-    fn signed_and_unsigned_variant_6(context: *const u8, time: u64) -> u64 {
+    fn signed_and_unsigned_variant_6(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r9 = context;
         let mut frame = [0_u8; 512];
         let r10 = frame.len();
@@ -2561,14 +3793,56 @@ const _: () = {
         frame[r10 - 512..r10 - 510].copy_from_slice(&low16(r6).to_le_bytes());
         let _r0 = bpf_skb_load_bytes(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             frame.as_mut_ptr().wrapping_add(r3),
-            low32(r4),
-        );
+            u64::from(low32(r4)),
+        )
+        .cast_signed();
         0
     }
 
-    breaks!(signed_and_unsigned_variant_6 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn signed_and_unsigned_variant_6_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r9 = context;
+        let mut frame = [0_u8; 512];
+        let r10 = frame.len();
+        let r0 = time;
+        frame[r10 - 16..r10 - 8].copy_from_slice(&r0.to_le_bytes());
+        let r1 = r9;
+        let r2: u64 = 0;
+        let r3 = r10 - 512;
+        let mut r4 = load64(frame.as_ptr().wrapping_add(r10 - 16), 0);
+        let r6 = i64::from(-1_i32).cast_unsigned();
+        if r4 > r6 {
+            return 0;
+        }
+        if r4.cast_signed() > 1 {
+            return 0;
+        }
+        r4 = r4.wrapping_add(1);
+        let _r5: u64 = 0;
+        let r6: u64 = 0;
+        frame[r10 - 512..r10 - 510].copy_from_slice(&low16(r6).to_le_bytes());
+        let _r0 = bpf_skb_load_bytes(
+            r1,
+            u64::from(low32(r2)),
+            frame.as_mut_ptr().wrapping_add(r3),
+            u64::from(low32(r4)),
+        )
+        .cast_signed();
+        0
+    }
+
+    breaks!(
+        signed_and_unsigned_variant_6,
+        signed_and_unsigned_variant_6_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// The setup of one register of a `prog_tests/reg_bounds.c` program

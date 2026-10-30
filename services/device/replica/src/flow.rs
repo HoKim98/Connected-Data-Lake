@@ -90,6 +90,11 @@ impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
     pub fn committed(&self) -> usize { self.committed }
     pub fn words(&self) -> [u64; 24] { self.words }
     pub fn limited(&self) -> u64 { self.limited }
+    pub fn reconsider(&mut self) {
+        for lane in &mut self.lanes {
+            lane.held_ready = None;
+        }
+    }
     pub fn cancel(&mut self) { self.closed = true; }
     pub fn take_retained(&mut self, lane: usize) -> Option<R> {
         if self.closed { self.lanes.get_mut(lane)?.held.take() } else { None }

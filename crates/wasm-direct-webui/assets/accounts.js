@@ -19,6 +19,7 @@ export class AccountWorkspace {
     if (!response.ok) {
       const error = new Error(value.error || `The request failed (${response.status}).`);
       error.status = response.status;
+      error.authorization = token || body?.accessToken;
       throw error;
     }
     return value;
@@ -92,7 +93,9 @@ export class AccountWorkspace {
   // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포 시의 환경변수로 강제하는 하드리밋으로 구분한다."
   async share(origin, id, form) {
     const lifetime = form.get("ttlSeconds").trim();
-    const input = lifetime ? {ttlSeconds: Number(lifetime)} : {};
+    // 교시: "익명링크: 다른 URL 로 리디렉션."
+    const input = {destination: `${location.origin}/?invite={key}`,
+      ...(lifetime ? {ttlSeconds: Number(lifetime)} : {})};
     const link = await this.json(`${origin}/v1/accounts/providers/${encodeURIComponent(id)}/share`, "POST", input);
     this.shares.set(id, link);
     return link;

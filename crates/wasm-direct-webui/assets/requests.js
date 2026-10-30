@@ -1,8 +1,9 @@
 // 교시: "영어 사용을 원칙으로 한다."
-function result(status, value) {
+function result(status, value, authorization) {
   if (status < 200 || status >= 300) {
     const error = new Error(value.error || `The request failed (${status}).`);
     error.status = status;
+    error.authorization = authorization;
     throw error;
   }
   return value;
@@ -47,10 +48,10 @@ export async function residentRequest(origin, handoff, path, method, body, autho
       await resume(handoff.interval, signal);
       continue;
     }
-    if (!response.ok) return result(response.status, reply);
+    if (!response.ok) return result(response.status, reply, authorization);
     if (reply.state === "complete") {
       if (attempts > 1) console.info("Controller request resumed", {id, path, method, attempts});
-      return result(reply.status, reply.value);
+      return result(reply.status, reply.value, authorization);
     }
     await resume(handoff.interval, signal);
   }

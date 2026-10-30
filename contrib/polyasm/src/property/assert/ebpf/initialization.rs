@@ -23,9 +23,19 @@ use super::*;
 /// `__failure __msg("R2 !read_ok") __msg("R2 has never been initialized on
 /// this path")`, `__msg("R15 is invalid")` and `__msg("R0 !read_ok")`, each
 /// with `__failure_unpriv`: the kernel ends each load for both loaders.
+///
+/// The unprivileged loader reads as `read_uninitialized_register_unprivileged`,
+/// `read_invalid_register_unprivileged` and
+/// `t_init_r0_before_exit_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
     fn read_uninitialized_register() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn read_uninitialized_register_unprivileged() -> u64 {
+        unprivileged();
         ended()
     }
 
@@ -35,15 +45,37 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn t_init_r0_before_exit(context: *const u8) -> u64 {
+    fn read_invalid_register_unprivileged() -> u64 {
+        unprivileged();
+        ended()
+    }
+
+    #[inline(never)]
+    fn t_init_r0_before_exit(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let _r2 = context;
+        ended()
+    }
+
+    #[inline(never)]
+    fn t_init_r0_before_exit_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let _r2 = context;
         ended()
     }
 
     breaks!(
         read_uninitialized_register,
+        read_uninitialized_register_unprivileged,
         read_invalid_register,
+        read_invalid_register_unprivileged,
         t_init_r0_before_exit,
+        t_init_r0_before_exit_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -54,10 +86,16 @@ const _: () = {
 /// other path writes `r0 = 1; r0 += 2`. `__failure __msg("R0 !read_ok")
 /// __msg_unpriv("R1 pointer comparison")`: the kernel ends the load for
 /// both loaders.
+///
+/// The unprivileged loader reads as `before_exit_in_all_branches_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn before_exit_in_all_branches(context: *const u8) -> u64 {
+    fn before_exit_in_all_branches(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         if r1 >= 0 {
             return ended();
@@ -67,7 +105,27 @@ const _: () = {
         r0
     }
 
-    breaks!(before_exit_in_all_branches => [LinuxSafe, XDP]);
+    #[allow(unused_comparisons)]
+    #[inline(never)]
+    fn before_exit_in_all_branches_unprivileged(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        unprivileged();
+        let context = core::ptr::from_ref(context).cast::<u8>();
+        let r1 = address(context);
+        if r1 >= 0 {
+            return ended();
+        }
+        let mut r0: u64 = 1;
+        r0 = r0.wrapping_add(2);
+        r0
+    }
+
+    breaks!(
+        before_exit_in_all_branches,
+        before_exit_in_all_branches_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/uninit_stack.c:8`, `read_uninit_stack_fixed_off`: the context
@@ -78,7 +136,10 @@ const _: () = {
 /// the kernel loads the program for the privileged loader the file runs under.
 const _: () = {
     #[inline(never)]
-    fn read_uninit_stack_fixed_off(context: *const u8) -> u64 {
+    fn read_uninit_stack_fixed_off(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = MaybeUninit::<[u8; 128]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(128);
         let mut r0: u64 = 0;
@@ -107,10 +168,10 @@ const _: () = {
 /// loads the program for the privileged loader.
 const _: () = {
     #[inline(never)]
-    fn read_uninit_stack_var_off(random: u32) -> u64 {
+    fn read_uninit_stack_var_off(random: u64) -> u64 {
         let mut frame = MaybeUninit::<[u8; 64]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(64);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         store64(r10, -64, r0);
         r0 = r0.wrapping_neg();
         if r0.cast_signed() > -32 && r0.cast_signed() < 0 {
@@ -133,7 +194,10 @@ const _: () = {
     fn dummy() {}
 
     #[inline(never)]
-    fn helper_uninit_to_misc(context: *const u8) -> u64 {
+    fn helper_uninit_to_misc(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = MaybeUninit::<[u8; 128]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(128);
         store64(r10, -128, address(context));
@@ -142,7 +206,7 @@ const _: () = {
         let r3: u64 = 0;
         bpf_probe_read_user(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
         );
         dummy();

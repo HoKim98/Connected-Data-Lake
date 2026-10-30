@@ -85,6 +85,9 @@
 //! A loop the compiler unrolls (`__pragma_loop_unroll_full`,
 //! `__pragma_loop_unroll_count(n)`, `__pragma_loop_unroll`) reads as the
 //! loop the source spells, the kernel walking each unrolled copy.
+//!
+//! The family gathers, below `3rd/ubpf/tests`, the loops of the uBPF suite:
+//! `mul-loop.data`, `mul-loop-memory-iterations.data`.
 
 use core::mem::MaybeUninit;
 use core::ptr;
@@ -125,8 +128,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn from_positive_unknown_to_4(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn from_positive_unknown_to_4(random: u64) -> u64 {
+        let mut r0 = random;
         if r0.cast_signed() < 0 {
             return r0;
         }
@@ -140,8 +143,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn from_totally_unknown_to_4(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
+    fn from_totally_unknown_to_4(random: u64) -> u64 {
+        let mut r0 = random;
         loop {
             r0 = r0.wrapping_add(1);
             if r0 >= 4 {
@@ -182,9 +185,22 @@ const _: () = {
 /// __msg_unpriv("back-edge")`, `__success __retval(4)` and `__success`: the
 /// kernel ends the first load for the unprivileged loader and loads the
 /// other two.
+///
+/// The unprivileged loader reads as `loop_start_in_the_middle_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn loop_start_in_the_middle() -> u64 {
+        let mut r0: u64 = 0;
+        while r0 < 4 {
+            r0 = r0.wrapping_add(1);
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn loop_start_in_the_middle_unprivileged() -> u64 {
+        unprivileged();
         let mut r0: u64 = 0;
         while r0 < 4 {
             r0 = r0.wrapping_add(1);
@@ -218,7 +234,7 @@ const _: () = {
             if r6 > 10000 {
                 break;
             }
-            r0 = u64::from(bpf_get_prandom_u32());
+            r0 = bpf_get_prandom_u32();
         }
         r0
     }
@@ -226,9 +242,10 @@ const _: () = {
     holds!(
         loop_containing_a_forward_jump,
         jumps_out_rather_than_in,
+        loop_start_in_the_middle,
         => [LinuxSafe, XDP]
     );
-    breaks!(loop_start_in_the_middle => [LinuxSafe, XDP]);
+    breaks!(loop_start_in_the_middle_unprivileged => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_loops1.c:123` to `:176`, "infinite loop after a
@@ -383,12 +400,15 @@ const _: () = {
 /// `SEC("xdp") __success`, the success the loader takes by default
 /// (`__arch_x86_64 __caps_unpriv(CAP_BPF)`), and `__success __retval(1)
 /// __flag(BPF_F_TEST_STATE_FREQ)`: the kernel loads the three programs.
+///
+/// The unprivileged loader with `CAP_BPF` reads as
+/// `maybe_exit_scc_bug1_unprivileged`: the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn not_an_inifinite_loop(random: u32) -> u64 {
+    fn not_an_inifinite_loop(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
+        let mut r0 = random;
         r0 &= 0xff;
         store64(r10, -8, r0);
         loop {
@@ -404,6 +424,22 @@ const _: () = {
 
     #[inline(never)]
     fn maybe_exit_scc_bug1() -> u64 {
+        let mut frame = [0_u8; 512];
+        let r10 = frame.as_mut_ptr().wrapping_add(512);
+        let r0: u64 = 100;
+        loop {
+            store64(r10, -512, r0);
+            if r0 > 0x0 {
+                break;
+            }
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn maybe_exit_scc_bug1_unprivileged() -> u64 {
+        unprivileged();
+        capable(CAP_BPF);
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r0: u64 = 100;
@@ -444,6 +480,7 @@ const _: () = {
     holds!(
         not_an_inifinite_loop,
         maybe_exit_scc_bug1,
+        maybe_exit_scc_bug1_unprivileged,
         bounded_loop_stack_frames_reg,
         => [LinuxSafe, XDP]
     );
@@ -492,7 +529,7 @@ const _: () = {
         // hands to `bpf_loop`.
         let buf = unsafe { (*ctx).buf };
         let source = ptr::with_exposed_provenance(offset(0xBADC0FFEE));
-        if bpf_probe_read_user(buf, 8, source) != 0 {
+        if bpf_probe_read_user(buf, 8, source).cast_signed() != 0 {
             return 1;
         }
         0
@@ -574,6 +611,10 @@ const _: () = {
 /// to map value, value_size=2 off=32 size=1")` (three times): the kernel
 /// ends the three loads.
 const _: () = {
+    static MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 8, 0);
+    static RINGBUF: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_USER_RINGBUF, 0, 0, 4096, 0);
+
     #[inline(always)]
     fn oob_state_machine(ctx: *mut NumContext) -> u64 {
         // SAFETY: `ctx` names the `struct num_context` the main program
@@ -590,7 +631,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn for_each_map_elem_cb(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         _val: *mut u8,
         data: *mut u8,
@@ -599,7 +640,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unsafe_for_each_map_elem(map: *const u8, choice_arr: &[u8; 2]) -> u64 {
+    fn unsafe_for_each_map_elem(choice_arr: &[u8; 2]) -> u64 {
+        let map = &raw const MAP;
         let mut loop_ctx = NumContext { i: 0, j: 0 };
         let ctx = ptr::from_mut(&mut loop_ctx).cast();
         bpf_for_each_map_elem(map, for_each_map_elem_cb, ctx, 0);
@@ -612,7 +654,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unsafe_ringbuf_drain(ringbuf: *const u8, choice_arr: &[u8; 2]) -> u64 {
+    fn unsafe_ringbuf_drain(choice_arr: &[u8; 2]) -> u64 {
+        let ringbuf = &raw const RINGBUF;
         let mut loop_ctx = NumContext { i: 0, j: 0 };
         let ctx = ptr::from_mut(&mut loop_ctx).cast();
         bpf_user_ringbuf_drain(ringbuf, ringbuf_drain_cb, ctx, 0);
@@ -665,11 +708,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_loop_reject_pointer(context: *const u8) -> u64 {
+    fn bpf_loop_reject_pointer(
+        context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r1 = context;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(address(r1)), iter_limit_cb, r3, r4).cast_unsigned()
+        bpf_loop(u64::from(low32(address(r1))), iter_limit_cb, r3, r4)
     }
 
     #[inline(never)]
@@ -1466,8 +1512,8 @@ const _: () = {
 /// `__success __retval(0)`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn timed_may_goto_preserves_regs(random: u32, mut count: u64) -> u64 {
-        let r6 = u64::from(random);
+    fn timed_may_goto_preserves_regs(random: u64, mut count: u64) -> u64 {
+        let r6 = random;
         let mut r0: u64 = 0x1111;
         r0 = r0.wrapping_add(r6);
         let mut r1: u64 = 0x2222;
@@ -1585,7 +1631,7 @@ const _: () = {
         let r1: u64 = if r0 == 777 { 2 } else { 1 };
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), callback_12, r3, r4);
+        bpf_loop(u64::from(low32(r1)), callback_12, r3, r4);
         0
     }
 
@@ -1609,7 +1655,7 @@ const _: () = {
         }
         let r1: u64 = 1;
         let r3 = ptr::null_mut();
-        bpf_loop(low32(r1), callback_16, r3, r4);
+        bpf_loop(u64::from(low32(r1)), callback_16, r3, r4);
         0
     }
 
@@ -1626,7 +1672,7 @@ const _: () = {
             if r0 == 777 { callback_16 } else { callback_14 };
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), r2, r3, r4);
+        bpf_loop(u64::from(low32(r1)), r2, r3, r4);
         0
     }
 
@@ -1641,7 +1687,7 @@ const _: () = {
         let r1: u64 = 1;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), callback_12, r3, r4);
+        bpf_loop(u64::from(low32(r1)), callback_12, r3, r4);
         0
     }
 
@@ -1686,7 +1732,6 @@ const _: () = {
 /// with the callback at insn 4069, which returns 0, then 4062 `r0 = 0` and
 /// the exit. `.result = ACCEPT` with `F_NEEDS_JIT_ENABLED`: the kernel loads
 /// the program.
-#[cfg(any())]
 const _: () = {
     #[inline(never)]
     extern "C" fn callback_4069(_i: u64, _ctx: *mut u8) -> i64 {
@@ -1699,7 +1744,7 @@ const _: () = {
         let r1: u64 = 1;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(low32(r1), callback_4069, r3, r4);
+        bpf_loop(u64::from(low32(r1)), callback_4069, r3, r4);
         let mut r0: u64;
         rept!([0 1 1 1 1 0 1 1 1 1 1 1]
             r0 = 0;
@@ -1754,7 +1799,7 @@ const _: () = {
                 ptr::with_exposed_provenance(offset(dentry));
             bpf_probe_read_kernel_str(
                 (&raw mut D_INAME).cast(),
-                32 - 1,
+                u64::from(32_u32 - 1),
                 dentry.wrapping_add(56),
             );
         }
@@ -1787,11 +1832,13 @@ const _: () = {
         }
         *find_addr_ret = low32(
             bpf_find_vma(task, *addr, check_vma, (&raw mut data).cast(), 0)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
         *find_zero_ret = low32(
             bpf_find_vma(task, 0, check_vma, (&raw mut data).cast(), 0)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -1812,11 +1859,13 @@ const _: () = {
         }
         *find_addr_ret = low32(
             bpf_find_vma(task, *addr, check_vma, (&raw mut data).cast(), 0)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
         *find_zero_ret = low32(
             bpf_find_vma(task, 0, check_vma, (&raw mut data).cast(), 0)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -1893,9 +1942,11 @@ const _: () = {
 /// kernel ends the load. The write into the key reads as [`ended`] at the
 /// call.
 const _: () = {
+    static ARRAY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
     extern "C" fn check_array_elem(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         _val: *mut u8,
         _data: *mut u8,
@@ -1905,7 +1956,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_map_key_write(array_map: *const u8) -> u64 {
+    fn test_map_key_write() -> u64 {
+        let array_map = &raw const ARRAY_MAP;
         bpf_for_each_map_elem(array_map, check_array_elem, ptr::null_mut(), 0);
         0
     }
@@ -1926,8 +1978,10 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn nested_loops(context: &[u8; 96]) -> u64 {
-        let ctx = context.as_ptr();
+    fn nested_loops(
+        context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let ctx = core::ptr::from_ref(context).cast::<u8>();
         let mut sum: i32 = 0;
         for j in 0..300_i32 {
             for i in 0..j {
@@ -1943,8 +1997,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn while_true(context: &[u8; 96]) -> u64 {
-        let ctx = context.as_ptr();
+    fn while_true(
+        context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let ctx = core::ptr::from_ref(context).cast::<u8>();
         let mut i: i32 = 0;
         loop {
             if load64(ctx, 80) & 1 != 0 {
@@ -1972,8 +2028,10 @@ const _: () = {
 /// `verif_scale_loop3_fail`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn while_true(context: &[u8; 96]) -> u64 {
-        let ctx = context.as_ptr();
+    fn while_true(
+        context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
+        let ctx = core::ptr::from_ref(context).cast::<u8>();
         let mut i: u64 = 0;
         let mut sum: u64 = 0;
         loop {
@@ -2001,8 +2059,8 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn combinations(context: &[u8; 192]) -> u64 {
-        let skb = context.as_ptr();
+    fn combinations(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let skb = core::ptr::from_ref(context).cast::<u8>();
         let mut ret: i32 = 0;
         for i in 0..20 {
             if load32(skb, 0) != 0 {
@@ -2013,8 +2071,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn while_true(context: &[u8; 192]) -> u64 {
-        let skb = context.as_ptr();
+    fn while_true(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let skb = core::ptr::from_ref(context).cast::<u8>();
         let mut i: i32 = 0;
         loop {
             if load32(skb, 0) != 0 {
@@ -2092,11 +2150,11 @@ const _: () = {
 
     #[inline(never)]
     fn trace_virtqueue_add_sgs(
-        context: &[u8; 168],
+        context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
         run_once: &mut i32,
         result: &mut i32,
     ) -> u64 {
-        let regs = context.as_ptr();
+        let regs = core::ptr::from_ref(context).cast::<u8>();
         let sgs: *const u8 =
             ptr::with_exposed_provenance(offset(load64(regs, 104)));
         let out_sgs = low32(load64(regs, 96));
@@ -2160,10 +2218,8 @@ const _: () = {
     #[inline(always)]
     fn is_tcp_mem(ctx: *const u8) -> i32 {
         let mut name = [0_u8; 59];
-        let ret = low32(
-            bpf_sysctl_get_name(ctx, name.as_mut_ptr(), 59, 0).cast_unsigned(),
-        )
-        .cast_signed();
+        let ret = low32(bpf_sysctl_get_name(ctx, name.as_mut_ptr(), 59, 0))
+            .cast_signed();
         if ret < 0 || ret != 59 - 1 {
             return 0;
         }
@@ -2178,8 +2234,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sysctl_tcp_mem(context: &[u8; 8]) -> u64 {
-        let ctx = context.as_ptr();
+    fn sysctl_tcp_mem(
+        context: &BpfSysctl<BPF_PROG_TYPE_CGROUP_SYSCTL, BPF_CGROUP_SYSCTL>,
+    ) -> u64 {
+        let ctx = core::ptr::from_ref(context).cast::<u8>();
         let mut tcp_mem = [0_u64; 28];
         let mut value = MaybeUninit::<[u8; 196]>::uninit();
         let mut off: u8 = 0;
@@ -2191,6 +2249,7 @@ const _: () = {
         }
         let mut ret = low32(
             bpf_sysctl_get_current_value(ctx, value.as_mut_ptr().cast(), 196)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -2206,6 +2265,7 @@ const _: () = {
                     0,
                     tcp_mem.as_mut_ptr().wrapping_add(usize::from(i)),
                 )
+                .cast_signed()
                 .cast_unsigned(),
             )
             .cast_signed();
@@ -2242,7 +2302,6 @@ const _: () = {
 /// returning `c`. `prog_tests/bpf_verif_scale.c` states `ASSERT_OK(err,
 /// "expect_success")` for `verif_scale1`, `verif_scale2` and
 /// `verif_scale3`: the kernel loads the three programs.
-#[cfg(any())]
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro verif_scale([$($inline:tt)*] $nh_off:literal) {
@@ -2346,8 +2405,8 @@ const _: () = {
 
             #[inline(never)]
             #[allow(unused_assignments)]
-            fn balancer_ingress(context: &mut [u8; 192], packet: &[u8]) -> u64 {
-                let ctx = context.as_mut_ptr();
+            fn balancer_ingress(context: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>, packet: &[u8]) -> u64 {
+                let ctx = core::ptr::from_mut(context).cast::<u8>();
                 let packet = packet.as_ptr_range();
                 let data_end = packet.end;
                 let data = packet.start;
@@ -2397,7 +2456,7 @@ const _: () = {
 /// states `ASSERT_OK_PTR(skel, "bpf_loop__open_and_load")`: the kernel loads
 /// the six programs.
 const _: () = {
-    static MAP1: u8 = 0;
+    static MAP1: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 32, 0);
     static mut NESTED_CALLBACK_NR_LOOPS: u32 = 0;
     static mut STOP_INDEX: u32 = u32::MAX;
     static mut NR_LOOPS_RETURNED: i32 = 0;
@@ -2429,11 +2488,12 @@ const _: () = {
         // with no parameter.
         unsafe {
             let returned = bpf_loop(
-                *(&raw const NESTED_CALLBACK_NR_LOOPS),
+                u64::from(*(&raw const NESTED_CALLBACK_NR_LOOPS)),
                 callback,
                 data,
                 0,
-            );
+            )
+            .cast_signed();
             *(&raw mut NR_LOOPS_RETURNED) = (*(&raw const NR_LOOPS_RETURNED))
                 .wrapping_add(low32(returned.cast_unsigned()).cast_signed());
         }
@@ -2444,11 +2504,12 @@ const _: () = {
     extern "C" fn nested_callback1(_index: u64, data: *mut u8) -> i64 {
         // SAFETY: the global `nested_callback_nr_loops`, read alone.
         bpf_loop(
-            unsafe { *(&raw const NESTED_CALLBACK_NR_LOOPS) },
+            u64::from(unsafe { *(&raw const NESTED_CALLBACK_NR_LOOPS) }),
             nested_callback2,
             data,
             0,
-        );
+        )
+        .cast_signed();
         0
     }
 
@@ -2520,9 +2581,12 @@ const _: () = {
         if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
             return 0;
         }
-        let returned = low32(
-            bpf_loop(*nr_loops, callback, data.as_mut_ptr(), 0).cast_unsigned(),
-        )
+        let returned = low32(bpf_loop(
+            u64::from(*nr_loops),
+            callback,
+            data.as_mut_ptr(),
+            0,
+        ))
         .cast_signed();
         // SAFETY: the globals `nr_loops_returned` and `g_output` of the
         // program.
@@ -2542,7 +2606,9 @@ const _: () = {
         if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
             return 0;
         }
-        let returned = bpf_loop(*nr_loops, empty_callback, ptr::null_mut(), 0);
+        let returned =
+            bpf_loop(u64::from(*nr_loops), empty_callback, ptr::null_mut(), 0)
+                .cast_signed();
         // SAFETY: the global `nr_loops_returned` of the program.
         unsafe {
             *(&raw mut NR_LOOPS_RETURNED) =
@@ -2562,9 +2628,12 @@ const _: () = {
         if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
             return 0;
         }
-        *err = low32(
-            bpf_loop(*nr_loops, callback, data.as_mut_ptr(), 1).cast_unsigned(),
-        )
+        *err = low32(bpf_loop(
+            u64::from(*nr_loops),
+            callback,
+            data.as_mut_ptr(),
+            1,
+        ))
         .cast_signed();
         0
     }
@@ -2578,7 +2647,7 @@ const _: () = {
         // SAFETY: the globals `nr_loops_returned` and `g_output` of the
         // program.
         unsafe { *(&raw mut NR_LOOPS_RETURNED) = 0 };
-        bpf_loop(*nr_loops, nested_callback1, data.as_mut_ptr(), 0);
+        bpf_loop(u64::from(*nr_loops), nested_callback1, data.as_mut_ptr(), 0);
         // SAFETY: the global `g_output` of the program.
         unsafe { *(&raw mut G_OUTPUT) = i32::from_le_bytes(data) };
         0
@@ -2644,10 +2713,8 @@ const _: () = {
     #[inline(never)]
     fn is_tcp_mem(ctx: *const u8) -> i32 {
         let mut name = [0_u8; 79];
-        let ret = low32(
-            bpf_sysctl_get_name(ctx, name.as_mut_ptr(), 79, 0).cast_unsigned(),
-        )
-        .cast_signed();
+        let ret = low32(bpf_sysctl_get_name(ctx, name.as_mut_ptr(), 79, 0))
+            .cast_signed();
         if ret < 0 || ret != 79 - 1 {
             return 0;
         }
@@ -2662,8 +2729,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sysctl_tcp_mem(context: &[u8; 8]) -> u64 {
-        let ctx = context.as_ptr();
+    fn sysctl_tcp_mem(
+        context: &BpfSysctl<BPF_PROG_TYPE_CGROUP_SYSCTL, BPF_CGROUP_SYSCTL>,
+    ) -> u64 {
+        let ctx = core::ptr::from_ref(context).cast::<u8>();
         let mut tcp_mem = [0_u64; 20];
         let mut value = MaybeUninit::<[u8; 140]>::uninit();
         let mut off: u8 = 0;
@@ -2675,6 +2744,7 @@ const _: () = {
         }
         let mut ret = low32(
             bpf_sysctl_get_current_value(ctx, value.as_mut_ptr().cast(), 140)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -2690,6 +2760,7 @@ const _: () = {
                     0,
                     tcp_mem.as_mut_ptr().wrapping_add(usize::from(i)),
                 )
+                .cast_signed()
                 .cast_unsigned(),
             )
             .cast_signed();
@@ -2720,6 +2791,10 @@ const _: () = {
 /// "for_each_array_map_elem__open_and_load")`: the kernel loads the
 /// program.
 const _: () = {
+    static ARRAYMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 3, 0);
+    static PERCPU_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1, 0);
+
     const BYPASS_UNUSED: i32 = 1;
 
     static mut CPU: u32 = 0;
@@ -2727,7 +2802,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn unused_subprog(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         _val: *mut u8,
         data: *mut u8,
@@ -2738,7 +2813,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn check_array_elem(
-        _map: *const u8,
+        _map: *const BpfMap,
         key: *const u8,
         val: *mut u8,
         data: *mut u8,
@@ -2758,26 +2833,23 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn check_percpu_elem(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         val: *mut u8,
         _data: *mut u8,
     ) -> i64 {
         // SAFETY: the callbacks alone write the two globals.
         unsafe {
-            *(&raw mut CPU) = bpf_get_smp_processor_id();
+            *(&raw mut CPU) = low32(bpf_get_smp_processor_id());
             *(&raw mut PERCPU_VAL) = load64(val, 0);
         }
         0
     }
 
     #[inline(never)]
-    fn test_pkt_access(
-        _skb: *const u8,
-        arraymap: *const u8,
-        percpu_map: *const u8,
-        arraymap_output: &mut u32,
-    ) -> u64 {
+    fn test_pkt_access(_skb: *const u8, arraymap_output: &mut u32) -> u64 {
+        let arraymap = &raw const ARRAYMAP;
+        let percpu_map = &raw const PERCPU_MAP;
         let mut data: i32 = 0;
         bpf_for_each_map_elem(
             arraymap,
@@ -2820,6 +2892,9 @@ const _: () = {
 /// `ASSERT_OK_PTR(skel, "for_each_hash_map_elem__open_and_load")`: the
 /// kernel loads the program.
 const _: () = {
+    static PERCPU_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 8, 1, 0);
+
     #[repr(C)]
     struct CallbackCtx {
         ctx: *const u8,
@@ -2827,7 +2902,7 @@ const _: () = {
         output: i32,
     }
 
-    static HASHMAP: u8 = 0;
+    static HASHMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 3, 0);
     static mut CPU: u32 = 0;
     static mut PERCPU_CALLED: u32 = 0;
     static mut PERCPU_KEY: u32 = 0;
@@ -2836,7 +2911,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn check_hash_elem(
-        map: *const u8,
+        map: *const BpfMap,
         key: *const u8,
         val: *mut u8,
         data: *mut u8,
@@ -2864,7 +2939,7 @@ const _: () = {
 
     #[inline(never)]
     extern "C" fn check_percpu_elem(
-        _map: *const u8,
+        _map: *const BpfMap,
         key: *const u8,
         val: *mut u8,
         _unused: *mut u8,
@@ -2878,7 +2953,7 @@ const _: () = {
         unsafe {
             *(&raw mut PERCPU_CALLED) =
                 (*(&raw const PERCPU_CALLED)).wrapping_add(1);
-            *(&raw mut CPU) = bpf_get_smp_processor_id();
+            *(&raw mut CPU) = low32(bpf_get_smp_processor_id());
             *(&raw mut PERCPU_KEY) = low32(load32(key, 0));
             *(&raw mut PERCPU_VAL) = load64(val, 0);
         }
@@ -2895,14 +2970,14 @@ const _: () = {
 
     #[inline(never)]
     fn test_pkt_access(
-        skb: &[u8; 192],
-        percpu_map: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         hashmap_output: &mut i32,
         hashmap_elems: &mut i32,
         percpu_map_elems: &mut i32,
     ) -> u64 {
+        let percpu_map = &raw const PERCPU_MAP;
         let mut data = CallbackCtx {
-            ctx: skb.as_ptr(),
+            ctx: core::ptr::from_ref(skb).cast::<u8>(),
             input: 10,
             output: 0,
         };
@@ -2913,6 +2988,7 @@ const _: () = {
                 (&raw mut data).cast(),
                 0,
             )
+            .cast_signed()
             .cast_unsigned(),
         )
         .cast_signed();
@@ -2924,6 +3000,7 @@ const _: () = {
                 ptr::null_mut(),
                 0,
             )
+            .cast_signed()
             .cast_unsigned(),
         )
         .cast_signed();
@@ -2939,9 +3016,11 @@ const _: () = {
 /// `prog_tests/for_each.c` states `ASSERT_OK_PTR(skel,
 /// "for_each_hash_modify__open_and_load")`: the kernel loads the program.
 const _: () = {
+    static HASHMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 128, 0);
+
     #[inline(never)]
     extern "C" fn cb(
-        map: *const u8,
+        map: *const BpfMap,
         key: *const u8,
         val: *mut u8,
         _arg: *mut u8,
@@ -2952,7 +3031,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_pkt_access(_skb: *const u8, hashmap: *const u8) -> u64 {
+    fn test_pkt_access(_skb: *const u8) -> u64 {
+        let hashmap = &raw const HASHMAP;
         bpf_for_each_map_elem(hashmap, cb, ptr::null_mut(), 0);
         0
     }
@@ -2967,9 +3047,12 @@ const _: () = {
 /// `data_output`. `prog_tests/for_each.c` states `ASSERT_OK_PTR(skel,
 /// "for_each_multi_maps__open_and_load")`: the kernel loads the program.
 const _: () = {
+    static ARRAYMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 3, 0);
+    static HASHMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 5, 0);
+
     #[inline(never)]
     extern "C" fn check_map_elem(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         val: *mut u8,
         data: *mut u8,
@@ -2987,11 +3070,11 @@ const _: () = {
     #[inline(never)]
     fn test_pkt_access(
         _skb: *const u8,
-        arraymap: *const u8,
-        hashmap: *const u8,
         use_array: &i32,
         data_output: &mut u32,
     ) -> u64 {
+        let arraymap = &raw const ARRAYMAP;
+        let hashmap = &raw const HASHMAP;
         let mut data: i32 = 0;
         if *use_array != 0 {
             bpf_for_each_map_elem(
@@ -3038,7 +3121,7 @@ const _: () = {
         // atomic adds to the 8 bytes of `hits`.
         unsafe {
             let nr_loops = *(&raw const NR_LOOPS);
-            bpf_loop(nr_loops, empty_callback, ptr::null_mut(), 0);
+            bpf_loop(u64::from(nr_loops), empty_callback, ptr::null_mut(), 0);
             AtomicI64::from_ptr(&raw mut HITS)
                 .fetch_add(i64::from(nr_loops), Relaxed);
         }
@@ -3073,7 +3156,7 @@ const _: () = {
         let nr_loops = unsafe { *(&raw const NR_LOOPS) };
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
-        bpf_iter_num_new(it, 0, nr_loops);
+        bpf_iter_num_new(it, 0, i64::from(nr_loops).cast_unsigned());
         loop {
             let t = bpf_iter_num_next(it);
             if t.is_null() {
@@ -3154,6 +3237,15 @@ const _: () = {
 /// `verif_scale_pyperf_subprogs`, each loaded as
 /// `BPF_PROG_TYPE_RAW_TRACEPOINT`: the kernel loads the seven programs.
 const _: () = {
+    static PIDMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 48, 1, 0);
+    static EVENTMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 252, 1, 0);
+    static SYMBOLMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 192, 4, 1, 0);
+    static STATSMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static PERFMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 32, 0);
+    static STACKMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 1016, 1000, 0);
+
     #[rustc_macro_transparency = "semiopaque"]
     macro pyperf(
         [$($state_inline:tt)*] [$($event_inline:tt)*] $stack_max_len:literal
@@ -3201,6 +3293,7 @@ const _: () = {
                 frame: &mut [u8; 32],
                 symbol: &mut [u8; 192],
             ) -> bool {
+                global();
                 let frame_ptr = frame_ptr_.cast_unsigned();
                 let offsets = pid_data.as_ptr();
                 let frame = frame.as_mut_ptr();
@@ -3255,16 +3348,7 @@ const _: () = {
 
             #[$($event_inline)*]
             #[allow(clippy::too_many_arguments)]
-            fn __on_event(
-                pidmap: *const u8,
-                eventmap: *const u8,
-                symbolmap: *const u8,
-                statsmap: *const u8,
-                perfmap: *const u8,
-                stackmap: *const u8,
-                ctx: *const u8,
-                pid_tgid: u64,
-            ) -> i32 {
+            fn __on_event(pidmap: *const BpfMap, eventmap: *const BpfMap, symbolmap: *const BpfMap, statsmap: *const BpfMap, perfmap: *const BpfMap, stackmap: *const BpfMap, ctx: *const u8, pid_tgid: u64) -> i32 {
                 let pid = low32(pid_tgid >> 32).cast_signed();
                 let pid_data = bpf_map_lookup_elem(pidmap, (&raw const pid).cast());
                 if pid_data.is_null() {
@@ -3278,8 +3362,8 @@ const _: () = {
                 store32(event, 0, u64::from(pid.cast_unsigned()));
                 store32(event, 4, pid_tgid);
                 bpf_get_current_comm(event.wrapping_add(8), 16);
-                store32(event, 28, bpf_get_stackid(ctx, stackmap, 256).cast_unsigned());
-                store32(event, 24, bpf_get_stackid(ctx, stackmap, 0).cast_unsigned());
+                store32(event, 28, bpf_get_stackid(ctx, stackmap, 256));
+                store32(event, 24, bpf_get_stackid(ctx, stackmap, 0));
                 let mut thread_state_current: u64 = 0;
                 bpf_probe_read_user(
                     (&raw mut thread_state_current).cast(),
@@ -3315,7 +3399,7 @@ const _: () = {
                     let mut frame_ptr: u64 = 0;
                     let mut frame = [0_u8; 32];
                     let mut sym = [0_u8; 192];
-                    let cur_cpu = bpf_get_smp_processor_id().cast_signed();
+                    let cur_cpu = low32(bpf_get_smp_processor_id()).cast_signed();
                     bpf_probe_read_user(
                         (&raw mut frame_ptr).cast(),
                         8,
@@ -3382,16 +3466,13 @@ const _: () = {
 
             #[inline(never)]
             #[allow(clippy::too_many_arguments)]
-            fn on_event(
-                pidmap: *const u8,
-                eventmap: *const u8,
-                symbolmap: *const u8,
-                statsmap: *const u8,
-                perfmap: *const u8,
-                stackmap: *const u8,
-                context: *const u8,
-                pid_tgid: [u64; 5],
-            ) -> u64 {
+            fn on_event(context: *const u8, pid_tgid: [u64; 5]) -> u64 {
+                let pidmap = &raw const PIDMAP;
+                let eventmap = &raw const EVENTMAP;
+                let symbolmap = &raw const SYMBOLMAP;
+                let statsmap = &raw const STATSMAP;
+                let perfmap = &raw const PERFMAP;
+                let stackmap = &raw const STACKMAP;
                 let [first, second, third, fourth, fifth] = pid_tgid;
                 let mut ret: i32 = 0;
                 ret |= __on_event(
@@ -3443,11 +3524,19 @@ const _: () = {
 /// `prog_tests/bpf_verif_scale.c` states `ASSERT_OK(err, "expect_success")`
 /// for `verif_scale_pyperf600_bpf_loop`: the kernel loads the program.
 const _: () = {
+    static PIDMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 48, 1, 0);
+    static EVENTMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 2452, 1, 0);
+    static STATSMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static PERFMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 32, 0);
+    static STACKMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 1016, 1000, 0);
+
     const STACK_MAX_LEN: u32 = 600;
     const HAS_META: isize = 40 + 4 * 600;
     const METADATA: u64 = 44 + 4 * 600;
 
-    static SYMBOLMAP: u8 = 0;
+    static SYMBOLMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 192, 4, 1, 0);
 
     #[repr(C)]
     struct ProcessFrameCtx {
@@ -3499,6 +3588,7 @@ const _: () = {
         frame: &mut [u8; 32],
         symbol: &mut [u8; 192],
     ) -> bool {
+        global();
         let frame_ptr = frame_ptr_.cast_unsigned();
         let offsets = pid_data.as_ptr();
         let frame = frame.as_mut_ptr();
@@ -3624,11 +3714,11 @@ const _: () = {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
     fn __on_event(
-        pidmap: *const u8,
-        eventmap: *const u8,
-        statsmap: *const u8,
-        perfmap: *const u8,
-        stackmap: *const u8,
+        pidmap: *const BpfMap,
+        eventmap: *const BpfMap,
+        statsmap: *const BpfMap,
+        perfmap: *const BpfMap,
+        stackmap: *const BpfMap,
         ctx: *const u8,
         pid_tgid: u64,
     ) -> i32 {
@@ -3645,12 +3735,8 @@ const _: () = {
         store32(event, 0, u64::from(pid.cast_unsigned()));
         store32(event, 4, pid_tgid);
         bpf_get_current_comm(event.wrapping_add(8), 16);
-        store32(
-            event,
-            28,
-            bpf_get_stackid(ctx, stackmap, 256).cast_unsigned(),
-        );
-        store32(event, 24, bpf_get_stackid(ctx, stackmap, 0).cast_unsigned());
+        store32(event, 28, bpf_get_stackid(ctx, stackmap, 256));
+        store32(event, 24, bpf_get_stackid(ctx, stackmap, 0));
         let mut thread_state_current: u64 = 0;
         bpf_probe_read_user(
             (&raw mut thread_state_current).cast(),
@@ -3688,7 +3774,7 @@ const _: () = {
             let mut frame_ptr: u64 = 0;
             let mut frame = [0_u8; 32];
             let mut sym = [0_u8; 192];
-            let cur_cpu = bpf_get_smp_processor_id().cast_signed();
+            let cur_cpu = low32(bpf_get_smp_processor_id()).cast_signed();
             bpf_probe_read_user(
                 (&raw mut frame_ptr).cast(),
                 8,
@@ -3710,7 +3796,7 @@ const _: () = {
                 done: false,
             };
             bpf_loop(
-                STACK_MAX_LEN,
+                u64::from(STACK_MAX_LEN),
                 process_frame_callback,
                 (&raw mut ctx).cast(),
                 0,
@@ -3732,15 +3818,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_event(
-        pidmap: *const u8,
-        eventmap: *const u8,
-        statsmap: *const u8,
-        perfmap: *const u8,
-        stackmap: *const u8,
-        context: *const u8,
-        pid_tgid: [u64; 5],
-    ) -> u64 {
+    fn on_event(context: *const u8, pid_tgid: [u64; 5]) -> u64 {
+        let pidmap = &raw const PIDMAP;
+        let eventmap = &raw const EVENTMAP;
+        let statsmap = &raw const STATSMAP;
+        let perfmap = &raw const PERFMAP;
+        let stackmap = &raw const STACKMAP;
         let [first, second, third, fourth, fifth] = pid_tgid;
         let mut ret: i32 = 0;
         ret |= __on_event(
@@ -3774,6 +3857,15 @@ const _: () = {
 /// "expect_success")` for `verif_scale_pyperf600_iter`: the kernel loads the
 /// program.
 const _: () = {
+    static PIDMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 48, 1, 0);
+    static EVENTMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 2452, 1, 0);
+    static SYMBOLMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 192, 4, 1, 0);
+    static STATSMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static PERFMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 32, 0);
+    static STACKMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 1016, 1000, 0);
+
     const STACK_MAX_LEN: i32 = 600;
     const HAS_META: isize = 40 + 4 * 600;
     const METADATA: u64 = 44 + 4 * 600;
@@ -3816,6 +3908,7 @@ const _: () = {
         frame: &mut [u8; 32],
         symbol: &mut [u8; 192],
     ) -> bool {
+        global();
         let frame_ptr = frame_ptr_.cast_unsigned();
         let offsets = pid_data.as_ptr();
         let frame = frame.as_mut_ptr();
@@ -3871,12 +3964,12 @@ const _: () = {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn __on_event(
-        pidmap: *const u8,
-        eventmap: *const u8,
-        symbolmap: *const u8,
-        statsmap: *const u8,
-        perfmap: *const u8,
-        stackmap: *const u8,
+        pidmap: *const BpfMap,
+        eventmap: *const BpfMap,
+        symbolmap: *const BpfMap,
+        statsmap: *const BpfMap,
+        perfmap: *const BpfMap,
+        stackmap: *const BpfMap,
         ctx: *const u8,
         pid_tgid: u64,
     ) -> i32 {
@@ -3893,12 +3986,8 @@ const _: () = {
         store32(event, 0, u64::from(pid.cast_unsigned()));
         store32(event, 4, pid_tgid);
         bpf_get_current_comm(event.wrapping_add(8), 16);
-        store32(
-            event,
-            28,
-            bpf_get_stackid(ctx, stackmap, 256).cast_unsigned(),
-        );
-        store32(event, 24, bpf_get_stackid(ctx, stackmap, 0).cast_unsigned());
+        store32(event, 28, bpf_get_stackid(ctx, stackmap, 256));
+        store32(event, 24, bpf_get_stackid(ctx, stackmap, 0));
         let mut thread_state_current: u64 = 0;
         bpf_probe_read_user(
             (&raw mut thread_state_current).cast(),
@@ -3936,7 +4025,7 @@ const _: () = {
             let mut frame_ptr: u64 = 0;
             let mut frame = [0_u8; 32];
             let mut sym = [0_u8; 192];
-            let cur_cpu = bpf_get_smp_processor_id().cast_signed();
+            let cur_cpu = low32(bpf_get_smp_processor_id()).cast_signed();
             bpf_probe_read_user(
                 (&raw mut frame_ptr).cast(),
                 8,
@@ -3948,7 +4037,7 @@ const _: () = {
             }
             let mut it = MaybeUninit::<u64>::uninit();
             let it = it.as_mut_ptr().cast::<u8>();
-            bpf_iter_num_new(it, 0, STACK_MAX_LEN);
+            bpf_iter_num_new(it, 0, i64::from(STACK_MAX_LEN).cast_unsigned());
             loop {
                 let t = bpf_iter_num_next(it);
                 if t.is_null() {
@@ -4029,16 +4118,13 @@ const _: () = {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn on_event(
-        pidmap: *const u8,
-        eventmap: *const u8,
-        symbolmap: *const u8,
-        statsmap: *const u8,
-        perfmap: *const u8,
-        stackmap: *const u8,
-        context: *const u8,
-        pid_tgid: [u64; 5],
-    ) -> u64 {
+    fn on_event(context: *const u8, pid_tgid: [u64; 5]) -> u64 {
+        let pidmap = &raw const PIDMAP;
+        let eventmap = &raw const EVENTMAP;
+        let symbolmap = &raw const SYMBOLMAP;
+        let statsmap = &raw const STATSMAP;
+        let perfmap = &raw const PERFMAP;
+        let stackmap = &raw const STACKMAP;
         let [first, second, third, fourth, fifth] = pid_tgid;
         let mut ret: i32 = 0;
         ret |= __on_event(
@@ -4126,6 +4212,13 @@ const _: () = {
 /// each loaded as `BPF_PROG_TYPE_RAW_TRACEPOINT`: the kernel loads the four
 /// programs.
 const _: () = {
+    static SAMPLES: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 32, 0);
+    static STACKS_0: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 1016, 16, 0);
+    static STACKS_1: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 1016, 16, 0);
+
     #[rustc_macro_transparency = "semiopaque"]
     macro strobemeta([$($inline:tt)*] $maps:literal) {
         const _: () = {
@@ -4227,7 +4320,7 @@ const _: () = {
                     data.wrapping_add(PAYLOAD).wrapping_add(offset(off)),
                     1,
                     ptr::with_exposed_provenance(offset(load64(value, 8))),
-                )
+                ).cast_signed()
                 .cast_unsigned();
                 if len > 1 {
                     return 0;
@@ -4262,22 +4355,22 @@ const _: () = {
                     map.as_mut_ptr(),
                     344,
                     ptr::with_exposed_provenance(offset(load64(value, 8))),
-                ) != 0
+                ).cast_signed() != 0
                 {
                     return off;
                 }
                 let map = map.as_ptr();
-                store64(descr, 0, load64(map, 0));
-                store16(descr, 10, load64(map, 8));
+                store64(descr, 0, load64(map.cast(), 0));
+                store16(descr, 10, load64(map.cast(), 8));
                 if load64(cfg, 0) == idx {
-                    store64(data, 0, load64(map, 0));
+                    store64(data, 0, load64(map.cast(), 0));
                     store8(data, 8, 1);
                 }
                 let len = bpf_probe_read_user_str(
                     data.wrapping_add(PAYLOAD).wrapping_add(offset(off)),
                     1,
-                    ptr::with_exposed_provenance(offset(load64(map, 16))),
-                )
+                    ptr::with_exposed_provenance(offset(load64(map.cast(), 16))),
+                ).cast_signed()
                 .cast_unsigned();
                 if len <= 1 {
                     store16(descr, 8, len);
@@ -4285,7 +4378,7 @@ const _: () = {
                 }
                 let mut i: i32 = 0;
                 while i < 20 {
-                    if i64::from(i) >= load64(map, 8).cast_signed() {
+                    if i64::from(i) >= load64(map.cast(), 8).cast_signed() {
                         break;
                     }
                     let entry = offset(u64::from(i.cast_unsigned()));
@@ -4295,10 +4388,10 @@ const _: () = {
                         data.wrapping_add(PAYLOAD).wrapping_add(offset(off)),
                         1,
                         ptr::with_exposed_provenance(offset(load64(
-                            map.wrapping_add(24).wrapping_add(entry.wrapping_mul(16)),
+                            map.cast::<u8>().wrapping_add(24).wrapping_add(entry.wrapping_mul(16)),
                             0,
                         ))),
-                    )
+                    ).cast_signed()
                     .cast_unsigned();
                     if len <= 1 {
                         store16(key_len, 0, len);
@@ -4310,10 +4403,10 @@ const _: () = {
                         data.wrapping_add(PAYLOAD).wrapping_add(offset(off)),
                         1,
                         ptr::with_exposed_provenance(offset(load64(
-                            map.wrapping_add(32).wrapping_add(entry.wrapping_mul(16)),
+                            map.cast::<u8>().wrapping_add(32).wrapping_add(entry.wrapping_mul(16)),
                             0,
                         ))),
-                    )
+                    ).cast_signed()
                     .cast_unsigned();
                     if len <= 1 {
                         store16(val_len, 0, len);
@@ -4375,16 +4468,10 @@ const _: () = {
 
             #[inline(never)]
             #[allow(clippy::too_many_arguments)]
-            fn on_event(
-                samples: *const u8,
-                stacks_0: *const u8,
-                stacks_1: *const u8,
-                context: *const u8,
-                sample: Option<&mut [u8; SAMPLE]>,
-                cfg: Option<&[u8; CFG]>,
-                pid_tgid: u64,
-                ktime_ns: u64,
-            ) -> u64 {
+            fn on_event(context: *const u8, sample: Option<&mut [u8; SAMPLE]>, cfg: Option<&[u8; CFG]>, pid_tgid: u64, ktime_ns: u64) -> u64 {
+                let samples = &raw const SAMPLES;
+                let stacks_0 = &raw const STACKS_0;
+                let stacks_1 = &raw const STACKS_1;
                 let pid = low32(pid_tgid >> 32);
                 let Some(sample) = sample else {
                     return 0;
@@ -4400,11 +4487,11 @@ const _: () = {
                     sample_end = sample.wrapping_add(40);
                 }
                 if (ktime_ns >> 20) & 1 != 0 {
-                    store32(sample, 32, bpf_get_stackid(context, stacks_1, 0).cast_unsigned());
-                    store32(sample, 28, bpf_get_stackid(context, stacks_1, 256).cast_unsigned());
+                    store32(sample, 32, bpf_get_stackid(context, stacks_1, 0));
+                    store32(sample, 28, bpf_get_stackid(context, stacks_1, 256));
                 } else {
-                    store32(sample, 32, bpf_get_stackid(context, stacks_0, 0).cast_unsigned());
-                    store32(sample, 28, bpf_get_stackid(context, stacks_0, 256).cast_unsigned());
+                    store32(sample, 32, bpf_get_stackid(context, stacks_0, 0));
+                    store32(sample, 28, bpf_get_stackid(context, stacks_0, 256));
                 }
                 let sample_size = address(sample_end).wrapping_sub(address(sample));
                 if offset(sample_size) < SAMPLE {
@@ -4441,6 +4528,13 @@ const _: () = {
 /// states `ASSERT_OK(err, "expect_success")` for
 /// `verif_scale_strobemeta_bpf_loop`: the kernel loads the program.
 const _: () = {
+    static SAMPLES: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 32, 0);
+    static STACKS_0: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 1016, 16, 0);
+    static STACKS_1: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 1016, 16, 0);
+
     const PAYLOAD: usize = 96 + 96 * 100;
     const PAYLOAD_SIZE: u64 = 25 + 41 * 100;
     const SAMPLE: usize = 13872;
@@ -4562,6 +4656,7 @@ const _: () = {
             1,
             ptr::with_exposed_provenance(offset(load64(value, 8))),
         )
+        .cast_signed()
         .cast_unsigned();
         if len > 1 {
             return 0;
@@ -4603,22 +4698,25 @@ const _: () = {
             map.as_mut_ptr(),
             344,
             ptr::with_exposed_provenance(offset(load64(value, 8))),
-        ) != 0
+        )
+        .cast_signed()
+            != 0
         {
             return off;
         }
         let map = map.as_ptr();
-        store64(descr, 0, load64(map, 0));
-        store16(descr, 10, load64(map, 8));
+        store64(descr, 0, load64(map.cast(), 0));
+        store16(descr, 10, load64(map.cast(), 8));
         if load64(cfg, 0) == idx {
-            store64(data, 0, load64(map, 0));
+            store64(data, 0, load64(map.cast(), 0));
             store8(data, 8, 1);
         }
         let len = bpf_probe_read_user_str(
             data.wrapping_add(PAYLOAD).wrapping_add(offset(off)),
             1,
-            ptr::with_exposed_provenance(offset(load64(map, 16))),
+            ptr::with_exposed_provenance(offset(load64(map.cast(), 16))),
         )
+        .cast_signed()
         .cast_unsigned();
         if len <= 1 {
             store16(descr, 8, len);
@@ -4626,7 +4724,7 @@ const _: () = {
         }
         let mut i: i32 = 0;
         while i < 20 {
-            if i64::from(i) >= load64(map, 8).cast_signed() {
+            if i64::from(i) >= load64(map.cast(), 8).cast_signed() {
                 break;
             }
             let entry = offset(u64::from(i.cast_unsigned()));
@@ -4637,10 +4735,13 @@ const _: () = {
                 data.wrapping_add(PAYLOAD).wrapping_add(offset(off)),
                 1,
                 ptr::with_exposed_provenance(offset(load64(
-                    map.wrapping_add(24).wrapping_add(entry.wrapping_mul(16)),
+                    map.cast::<u8>()
+                        .wrapping_add(24)
+                        .wrapping_add(entry.wrapping_mul(16)),
                     0,
                 ))),
             )
+            .cast_signed()
             .cast_unsigned();
             if len <= 1 {
                 store16(key_len, 0, len);
@@ -4653,10 +4754,13 @@ const _: () = {
                 data.wrapping_add(PAYLOAD).wrapping_add(offset(off)),
                 1,
                 ptr::with_exposed_provenance(offset(load64(
-                    map.wrapping_add(32).wrapping_add(entry.wrapping_mul(16)),
+                    map.cast::<u8>()
+                        .wrapping_add(32)
+                        .wrapping_add(entry.wrapping_mul(16)),
                     0,
                 ))),
             )
+            .cast_signed()
             .cast_unsigned();
             if len <= 1 {
                 store16(val_len, 0, len);
@@ -4759,6 +4863,7 @@ const _: () = {
         ctx.r#type = 0;
         let err = low32(
             bpf_loop(2, read_var_callback, (&raw mut ctx).cast(), 0)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -4768,6 +4873,7 @@ const _: () = {
         ctx.r#type = 2;
         let err = low32(
             bpf_loop(25, read_var_callback, (&raw mut ctx).cast(), 0)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -4777,6 +4883,7 @@ const _: () = {
         ctx.r#type = 1;
         let err = low32(
             bpf_loop(100, read_var_callback, (&raw mut ctx).cast(), 0)
+                .cast_signed()
                 .cast_unsigned(),
         )
         .cast_signed();
@@ -4793,15 +4900,15 @@ const _: () = {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn on_event(
-        samples: *const u8,
-        stacks_0: *const u8,
-        stacks_1: *const u8,
         context: *const u8,
         sample: Option<&mut [u8; SAMPLE]>,
         cfg: Option<&[u8; CFG]>,
         pid_tgid: u64,
         ktime_ns: u64,
     ) -> u64 {
+        let samples = &raw const SAMPLES;
+        let stacks_0 = &raw const STACKS_0;
+        let stacks_1 = &raw const STACKS_1;
         let pid = low32(pid_tgid >> 32);
         let Some(sample) = sample else {
             return 0;
@@ -4818,27 +4925,11 @@ const _: () = {
             sample_end = sample.wrapping_add(40);
         }
         if (ktime_ns >> 20) & 1 != 0 {
-            store32(
-                sample,
-                32,
-                bpf_get_stackid(context, stacks_1, 0).cast_unsigned(),
-            );
-            store32(
-                sample,
-                28,
-                bpf_get_stackid(context, stacks_1, 256).cast_unsigned(),
-            );
+            store32(sample, 32, bpf_get_stackid(context, stacks_1, 0));
+            store32(sample, 28, bpf_get_stackid(context, stacks_1, 256));
         } else {
-            store32(
-                sample,
-                32,
-                bpf_get_stackid(context, stacks_0, 0).cast_unsigned(),
-            );
-            store32(
-                sample,
-                28,
-                bpf_get_stackid(context, stacks_0, 256).cast_unsigned(),
-            );
+            store32(sample, 32, bpf_get_stackid(context, stacks_0, 0));
+            store32(sample, 28, bpf_get_stackid(context, stacks_0, 256));
         }
         let sample_size = address(sample_end).wrapping_sub(address(sample));
         if offset(sample_size) < SAMPLE {
@@ -4886,7 +4977,8 @@ const _: () = {
         let elapsed_ns = end_ns.wrapping_sub(bench_start);
         // SAFETY: the `volatile` read of the 4 bytes of the global.
         if unsafe { ptr::from_ref(timing_enabled).read_volatile() } != 0 {
-            let cpu = offset(u64::from(bpf_get_smp_processor_id() & 255));
+            let cpu =
+                offset(u64::from(low32(bpf_get_smp_processor_id()) & 255));
             let idx = timing_idx[cpu];
             if idx < 4096 {
                 timing_samples[cpu][offset(u64::from(idx))] = elapsed_ns;
@@ -4897,4 +4989,57 @@ const _: () = {
     }
 
     holds!(bench_nop => [LinuxSafe, XDP]);
+};
+
+/// `3rd/ubpf/tests/mul-loop.data` and `mul-loop-memory-iterations.data`: the
+/// loop clang compiles from `-- c`, `n = (uintptr_t)ctx + 10` iterations of
+/// `a *= 7` (`add %r1, 0xa; lsh %r1, 0x20; rsh %r1, 0x20; jeq %r1, 0x0, +4`,
+/// then `mul %r0, 0x7; add %r1, 0xffffffff; jne %r1, 0x0, -3`), run with no
+/// `-- mem`, so `r1` holds 0 and the loop runs 10 times (`-- result
+/// 0x75db9c97`); and the loop whose count `ldxw %r1, [%r1]` loads from the 4
+/// bytes of `-- mem` and raises by 2 (`-- result 0x157`, two iterations over
+/// the zero bytes). The `add` of `0xffffffff` sign-extends to the decrement
+/// by 1. uBPF loads both programs.
+const _: () = {
+    #[inline(never)]
+    fn mul_loop() -> u64 {
+        let mut r1: u64 = 0;
+        let mut r0: u64 = 0x7;
+        r1 = r1.wrapping_add(0xa);
+        r1 <<= 0x20;
+        r1 >>= 0x20;
+        if r1 == 0x0 {
+            return r0;
+        }
+        r0 = 0x7;
+        loop {
+            r0 = r0.wrapping_mul(0x7);
+            r1 = r1.wrapping_add(
+                i64::from(0xffffffff_u32.cast_signed()).cast_unsigned(),
+            );
+            if r1 == 0x0 {
+                break;
+            }
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn mul_loop_memory_iterations(mem: &[u8; 4]) -> u64 {
+        let mut r0: u64 = 0x7;
+        let mut r1 = load32(mem.as_ptr(), 0);
+        r1 = r1.wrapping_add(0x2);
+        loop {
+            r0 = r0.wrapping_mul(0x7);
+            r1 = r1.wrapping_add(
+                i64::from(0xffffffff_u32.cast_signed()).cast_unsigned(),
+            );
+            if r1 == 0x0 {
+                break;
+            }
+        }
+        r0
+    }
+
+    holds!(mul_loop, mul_loop_memory_iterations => [EBPF]);
 };

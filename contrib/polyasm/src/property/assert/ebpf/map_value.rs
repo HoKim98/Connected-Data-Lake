@@ -177,6 +177,9 @@
 //!   `run_bench`; `progs/local_storage_bench.c`
 //!   (`benchs/bench_local_storage.c`): `get_local`, under each of its three
 //!   `.rodata` settings (`use_hashmap`, `interleave`: 1 0, 0 0, 0 1).
+//! - `test_lru_map.c`, the runner of the LRU maps, with the verdict it states
+//!   through `assert(!bpf_map_lookup_elem_with_ref_bit(...))` on the program it
+//!   loads for each lookup: `bpf_map_lookup_elem_with_ref_bit`.
 
 use core::ptr;
 use core::{
@@ -195,9 +198,30 @@ use super::*;
 /// program returns the value pointer. `__success __failure_unpriv
 /// __msg_unpriv("R0 leaks addr") __retval(0)`: the kernel ends each load
 /// for the unprivileged loader.
+///
+/// The unprivileged loader reads as `an_array_with_a_constant_1_unprivileged`,
+/// `an_array_with_a_register_1_unprivileged`,
+/// `an_array_with_a_variable_1_unprivileged` and
+/// `array_with_a_signed_variable_unprivileged`: the kernel ends the loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn an_array_with_a_constant_1(value: Option<&mut [u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_mut_ptr();
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn an_array_with_a_constant_1_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -224,7 +248,46 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn an_array_with_a_register_1_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1: u64 = 4;
+        r1 <<= 2;
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
     fn an_array_with_a_variable_1(value: Option<&mut [u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1 = load32(r0, 0);
+        if r1 >= 11 {
+            return address(r0);
+        }
+        r1 <<= 2;
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn an_array_with_a_variable_1_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -263,11 +326,43 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(
+    #[inline(never)]
+    fn array_with_a_signed_variable_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1 = load32(r0, 0);
+        if low32(r1).cast_signed() <= 0xffffffff_u32.cast_signed() {
+            r1 = u64::from(0_u32);
+        }
+        let r2 = u64::from(11_u32);
+        if r2.cast_signed() <= r1.cast_signed() {
+            r1 = u64::from(0_u32);
+        }
+        r1 = u64::from(low32(r1) << 2);
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    holds!(
         an_array_with_a_constant_1,
         an_array_with_a_register_1,
         an_array_with_a_variable_1,
         array_with_a_signed_variable,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        an_array_with_a_constant_1_unprivileged,
+        an_array_with_a_register_1_unprivileged,
+        an_array_with_a_variable_1_unprivileged,
+        array_with_a_signed_variable_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -284,6 +379,12 @@ const _: () = {
 /// sure to bounds check any such access")`, `__msg("R0 unbounded memory
 /// access")` and `__msg("invalid access to map value, value_size=48 off=44
 /// size=8")`, each with `__failure_unpriv`: the kernel ends each load.
+///
+/// The unprivileged loader reads as `an_array_with_a_constant_2_unprivileged`,
+/// `an_array_with_a_register_2_unprivileged`,
+/// `an_array_with_a_variable_2_unprivileged`,
+/// `array_with_no_floor_check_unprivileged` and
+/// `with_a_invalid_max_check_1_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
     fn an_array_with_a_constant_2(value: Option<&mut [u8; 48]>) -> u64 {
@@ -298,7 +399,40 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn an_array_with_a_constant_2_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_mut_ptr();
+        let r1: u64 = 4;
+        store64(r0, (11 + 1) << 2, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
     fn an_array_with_a_register_2(value: Option<&mut [u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1: u64 = 11 + 1;
+        r1 <<= 2;
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn an_array_with_a_register_2_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -328,7 +462,47 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn an_array_with_a_variable_2_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1 = load32(r0, 0);
+        r1 <<= 2;
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
     fn array_with_no_floor_check(value: Option<&mut [u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1 = load64(r0, 0);
+        let r2 = u64::from(11_u32);
+        if r2.cast_signed() <= r1.cast_signed() {
+            r1 = u64::from(0_u32);
+        }
+        r1 = u64::from(low32(r1) << 2);
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn array_with_no_floor_check_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -365,12 +539,39 @@ const _: () = {
         address(r0)
     }
 
+    #[inline(never)]
+    fn with_a_invalid_max_check_1_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1 = load32(r0, 0);
+        let r2 = u64::from(11_u32 + 1);
+        if r2 <= r1 {
+            r1 = u64::from(0_u32);
+        }
+        r1 = u64::from(low32(r1) << 2);
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
     breaks!(
         an_array_with_a_constant_2,
+        an_array_with_a_constant_2_unprivileged,
         an_array_with_a_register_2,
+        an_array_with_a_register_2_unprivileged,
         an_array_with_a_variable_2,
+        an_array_with_a_variable_2_unprivileged,
         array_with_no_floor_check,
+        array_with_no_floor_check_unprivileged,
         with_a_invalid_max_check_1,
+        with_a_invalid_max_check_1_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -381,6 +582,9 @@ const _: () = {
 /// pointer to the second before a 4-byte load at `foo`. `__failure
 /// __msg("R0 pointer += pointer") __failure_unpriv`: the kernel ends the
 /// load for both loaders.
+///
+/// The unprivileged loader reads as `with_a_invalid_max_check_2_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn with_a_invalid_max_check_2(
@@ -401,7 +605,31 @@ const _: () = {
         load32(r0, 4)
     }
 
-    breaks!(with_a_invalid_max_check_2 => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn with_a_invalid_max_check_2_unprivileged(
+        value_1: Option<&mut [u8; 48]>,
+        value_2: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value_1) = value_1 else {
+            return 0;
+        };
+        let r8 = value_1.as_mut_ptr();
+        let _key: u64 = 0;
+        let Some(value_2) = value_2 else {
+            return 0;
+        };
+        let mut r0 = value_2.as_mut_ptr();
+        r0 = r0.wrapping_add(offset(address(r8)));
+        load32(r0, 4)
+    }
+
+    breaks!(
+        with_a_invalid_max_check_2,
+        with_a_invalid_max_check_2_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_array_access.c:345` to `:416`, the read-only array
@@ -415,9 +643,24 @@ const _: () = {
 /// __failure_unpriv` and `SEC("tc") __failure __msg("write into map
 /// forbidden")`: the kernel loads the two reads and ends the load of the two
 /// writes.
+///
+/// The unprivileged loader reads as `a_read_only_array_1_1_unprivileged` and
+/// `a_read_only_array_1_2_unprivileged`: the kernel loads
+/// `a_read_only_array_1_1` and ends `a_read_only_array_1_2` for it.
 const _: () = {
     #[inline(never)]
     fn a_read_only_array_1_1(value: Option<&[u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        load32(r0, 0)
+    }
+
+    #[inline(never)]
+    fn a_read_only_array_1_1_unprivileged(value: Option<&[u8; 48]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -439,11 +682,12 @@ const _: () = {
         let r5: u64 = 0;
         bpf_csum_diff(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
-            low32(r4),
-            low32(r5),
+            u64::from(low32(r4)),
+            u64::from(low32(r5)),
         )
+        .cast_signed()
         .cast_unsigned()
     }
 
@@ -460,7 +704,24 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn a_read_only_array_2_2(skb: *const u8, value: Option<&[u8; 48]>) -> u64 {
+    fn a_read_only_array_1_2_unprivileged(value: Option<&[u8; 48]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr().cast_mut();
+        let r1: u64 = 42;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn a_read_only_array_2_2(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let r6 = skb;
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -471,11 +732,21 @@ const _: () = {
         let r2: u64 = 0;
         let r3 = r0;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(r1, low32(r2), r3, low32(r4)).cast_unsigned()
+        bpf_skb_load_bytes(r1, u64::from(low32(r2)), r3, u64::from(low32(r4)))
     }
 
-    holds!(a_read_only_array_1_1, a_read_only_array_2_1 => [LinuxSafe, XDP]);
-    breaks!(a_read_only_array_1_2, a_read_only_array_2_2 => [LinuxSafe, XDP]);
+    holds!(
+        a_read_only_array_1_1,
+        a_read_only_array_1_1_unprivileged,
+        a_read_only_array_2_1,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        a_read_only_array_1_2,
+        a_read_only_array_1_2_unprivileged,
+        a_read_only_array_2_2,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_array_access.c:443` to `:515`, the write-only array
@@ -488,6 +759,10 @@ const _: () = {
 /// from map forbidden") __failure_unpriv` and `SEC("tc") __failure
 /// __msg("read from map forbidden")`: the kernel loads the two writes and
 /// ends the load of the two reads.
+///
+/// The unprivileged loader reads as `a_write_only_array_1_1_unprivileged` and
+/// `a_write_only_array_1_2_unprivileged`: the kernel loads
+/// `a_write_only_array_1_1` and ends `a_write_only_array_1_2` for it.
 const _: () = {
     #[inline(never)]
     fn a_write_only_array_1_1(
@@ -503,10 +778,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn a_write_only_array_2_1(
-        skb: *const u8,
+    fn a_write_only_array_1_1_unprivileged(
         value: Option<&mut MaybeUninit<[u8; 48]>>,
     ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let r0 = value.as_mut_ptr().cast::<u8>();
+            let r1: u64 = 42;
+            store64(r0, 0, r1);
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn a_write_only_array_2_1(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut MaybeUninit<[u8; 48]>>,
+    ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let r6 = skb;
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -517,13 +807,26 @@ const _: () = {
         let r2: u64 = 0;
         let r3 = r0;
         let r4: u64 = 8;
-        bpf_skb_load_bytes(r1, low32(r2), r3, low32(r4)).cast_unsigned()
+        bpf_skb_load_bytes(r1, u64::from(low32(r2)), r3, u64::from(low32(r4)))
     }
 
     #[inline(never)]
     fn a_write_only_array_1_2(
         value: Option<&mut MaybeUninit<[u8; 48]>>,
     ) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_mut_ptr().cast::<u8>();
+        load64(r0, 0)
+    }
+
+    #[inline(never)]
+    fn a_write_only_array_1_2_unprivileged(
+        value: Option<&mut MaybeUninit<[u8; 48]>>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -547,16 +850,27 @@ const _: () = {
         let r5: u64 = 0;
         bpf_csum_diff(
             r1,
-            low32(r2),
+            u64::from(low32(r2)),
             core::ptr::with_exposed_provenance(offset(r3)),
-            low32(r4),
-            low32(r5),
+            u64::from(low32(r4)),
+            u64::from(low32(r5)),
         )
+        .cast_signed()
         .cast_unsigned()
     }
 
-    holds!(a_write_only_array_1_1, a_write_only_array_2_1 => [LinuxSafe, XDP]);
-    breaks!(a_write_only_array_1_2, a_write_only_array_2_2 => [LinuxSafe, XDP]);
+    holds!(
+        a_write_only_array_1_1,
+        a_write_only_array_1_1_unprivileged,
+        a_write_only_array_2_1,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        a_write_only_array_1_2,
+        a_write_only_array_1_2_unprivileged,
+        a_write_only_array_2_2,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_array_access.c:542` to `:611`, the array lookups at a
@@ -569,8 +883,13 @@ const _: () = {
 /// returns it (or the sum). `__success __retval(4)`, `__retval(8)` with the
 /// `mark_precise` lines of the key slot: the kernel loads each program.
 const _: () = {
+    static MAP_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 2, 0);
+    static MAP_ARRAY_PCPU: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 48, 2, 0);
+
     #[inline(never)]
-    fn an_array_with_a_constant_no_nullness(map_array: *const u8) -> u64 {
+    fn an_array_with_a_constant_no_nullness() -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let key: u32 = 1;
         let val = bpf_map_lookup_elem(map_array, (&raw const key).cast());
         store32(val, 0, 4);
@@ -578,7 +897,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn multiple_array_with_a_constant_no_nullness(map_array: *const u8) -> u64 {
+    fn multiple_array_with_a_constant_no_nullness() -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let key: u32 = 1;
         let key2: u32 = 0;
         let val = bpf_map_lookup_elem(map_array, (&raw const key).cast());
@@ -589,9 +909,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn an_array_with_a_32bit_constant_0_no_nullness(
-        map_array: *const u8,
-    ) -> u64 {
+    fn an_array_with_a_32bit_constant_0_no_nullness() -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let key: u32 = 0;
         let val = bpf_map_lookup_elem(map_array, (&raw const key).cast());
         store32(val, 0, 4);
@@ -599,9 +918,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn a_pcpu_array_with_a_constant_no_nullness(
-        map_array_pcpu: *const u8,
-    ) -> u64 {
+    fn a_pcpu_array_with_a_constant_no_nullness() -> u64 {
+        let map_array_pcpu = &raw const MAP_ARRAY_PCPU;
         let key: u32 = 1;
         let val = bpf_map_lookup_elem(map_array_pcpu, (&raw const key).cast());
         store32(val, 0, 4);
@@ -629,10 +947,11 @@ const _: () = {
 /// invalid mem access 'map_value_or_null'")`, and `__msg("invalid read from
 /// stack R2 off=4096 size=4")` for the fifth: the kernel ends each load.
 const _: () = {
+    static MAP_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 2, 0);
+
     #[inline(never)]
-    fn an_array_with_a_constant_no_nullness_out_of_bounds(
-        map_array: *const u8,
-    ) -> u64 {
+    fn an_array_with_a_constant_no_nullness_out_of_bounds() -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let key: u32 = 3;
         let val = bpf_map_lookup_elem(map_array, (&raw const key).cast());
         store32(val, 0, 4);
@@ -640,7 +959,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn an_array_with_a_constant_too_small(map_array: *const u8) -> u64 {
+    fn an_array_with_a_constant_too_small() -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let mut key = MaybeUninit::<u32>::uninit();
         let key = key.as_mut_ptr().cast::<u8>();
         bpf_probe_read_user(key, 4, core::ptr::null());
@@ -651,7 +971,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn an_array_with_a_constant_too_big(map_array: *const u8) -> u64 {
+    fn an_array_with_a_constant_too_big() -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let key: u64 = 1;
         let val = bpf_map_lookup_elem(map_array, (&raw const key).cast());
         store32(val, 0, 4);
@@ -659,10 +980,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mixed_const_and_non_const_key_lookup(
-        map_array: *const u8,
-        random: u32,
-    ) -> u64 {
+    fn mixed_const_and_non_const_key_lookup(random: u32) -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let rand = random;
         let key: u32 = if rand > 42 { 1 } else { rand };
         let val = bpf_map_lookup_elem(map_array, (&raw const key).cast());
@@ -670,7 +989,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn key_lookup_at_invalid_fp(map_array: *const u8) -> u64 {
+    fn key_lookup_at_invalid_fp() -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         let frame = [0_u8; 8];
         let mut r2 = frame.as_ptr().wrapping_add(8);
         r2 = r2.wrapping_add(4096);
@@ -679,7 +999,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_stack_key_lookup(map_array: *const u8, global_key: &mut u32) -> u64 {
+    fn non_stack_key_lookup(global_key: &mut u32) -> u64 {
+        let map_array = &raw const MAP_ARRAY;
         *global_key = 1;
         let val =
             bpf_map_lookup_elem(map_array, (&raw const *global_key).cast());
@@ -720,6 +1041,10 @@ const _: () = {
 /// stores `r1`, which the call of `bpf_map_lookup_elem` leaves unwritten.
 /// `__failure __msg("R1 !read_ok") __failure_unpriv __msg_unpriv("R1
 /// !read_ok")`: the kernel ends the load for both loaders.
+///
+/// The unprivileged loader reads as
+/// `store_of_cleared_call_register_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn store_of_cleared_call_register(value: Option<&mut [u8; 48]>) -> u64 {
@@ -730,7 +1055,23 @@ const _: () = {
         ended()
     }
 
-    breaks!(store_of_cleared_call_register => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn store_of_cleared_call_register_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(_value) = value else {
+            return 0;
+        };
+        ended()
+    }
+
+    breaks!(
+        store_of_cleared_call_register,
+        store_of_cleared_call_register_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_value.c:44` to `:127`, "map element value with unaligned
@@ -743,9 +1084,45 @@ const _: () = {
 /// value pointer. `__success __failure_unpriv __msg_unpriv("R0 leaks addr")
 /// __retval(0) __flag(BPF_F_ANY_ALIGNMENT)`: the kernel ends each load for
 /// the unprivileged loader.
+///
+/// The unprivileged loader reads as
+/// `element_value_with_unaligned_store_unprivileged`,
+/// `element_value_with_unaligned_load_unprivileged` and
+/// `is_preserved_across_register_spilling_unprivileged`: the kernel ends the
+/// loads for it.
 const _: () = {
     #[inline(never)]
     fn element_value_with_unaligned_store(value: Option<&mut [u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        r0 = r0.wrapping_add(3);
+        store64(r0, 0, 42);
+        store64(r0, 2, 43);
+        store64(r0, -2, 44);
+        let mut r8 = r0;
+        store64(r8, 0, 32);
+        store64(r8, 2, 33);
+        store64(r8, -2, 34);
+        r8 = r8.wrapping_add(5);
+        store64(r8, 0, 22);
+        store64(r8, 4, 23);
+        store64(r8, -7, 24);
+        let mut r7 = r8;
+        r7 = r7.wrapping_add(3);
+        store64(r7, 0, 22);
+        store64(r7, 4, 23);
+        store64(r7, -4, 24);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn element_value_with_unaligned_store_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -795,6 +1172,32 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn element_value_with_unaligned_load_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let r1 = load32(r0, 0);
+        if r1 >= 11 {
+            return address(r0);
+        }
+        r0 = r0.wrapping_add(3);
+        let _r7 = load64(r0, 0);
+        let _r7 = load64(r0, 2);
+        let r8 = r0;
+        let _r7 = load64(r8, 0);
+        let _r7 = load64(r8, 2);
+        r0 = r0.wrapping_add(5);
+        let _r7 = load64(r0, 0);
+        let _r7 = load64(r0, 4);
+        address(r0)
+    }
+
+    #[inline(never)]
     fn is_preserved_across_register_spilling(
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
@@ -813,10 +1216,36 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(
+    #[inline(never)]
+    fn is_preserved_across_register_spilling_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        r0 = r0.wrapping_add(4);
+        let r1: u64 = 42;
+        store64(r0, 0, r1);
+        let slot = r0;
+        let r3 = slot;
+        let r1: u64 = 42;
+        store64(r3, 0, r1);
+        address(r0)
+    }
+
+    holds!(
         element_value_with_unaligned_store,
         element_value_with_unaligned_load,
         is_preserved_across_register_spilling,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        element_value_with_unaligned_store_unprivileged,
+        element_value_with_unaligned_load_unprivileged,
+        is_preserved_across_register_spilling_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -948,6 +1377,10 @@ const _: () = {
 /// `r1 += 1` and reaches `r1 <<= 2; r0 += r1` unbounded. `__failure
 /// __msg("R0 unbounded memory access") __failure_unpriv __msg_unpriv("R0
 /// leaks addr") __flag(BPF_F_ANY_ALIGNMENT)`: the kernel ends the load.
+///
+/// The unprivileged loader reads as
+/// `map_access_from_else_condition_unprivileged`: the kernel ends the load for
+/// it.
 const _: () = {
     #[inline(never)]
     fn map_access_from_else_condition(value: Option<&mut [u8; 48]>) -> u64 {
@@ -967,7 +1400,32 @@ const _: () = {
         address(r0)
     }
 
-    breaks!(map_access_from_else_condition => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn map_access_from_else_condition_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let mut r1 = load32(r0, 0);
+        if r1 < 11 - 1 {
+            r1 = r1.wrapping_add(1);
+        }
+        r1 <<= 2;
+        r0 = r0.wrapping_add(offset(r1));
+        let r1: u64 = 4;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    breaks!(
+        map_access_from_else_condition,
+        map_access_from_else_condition_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_value_or_null.c:214`, `lookup_and_null_branch_prediction`
@@ -1001,6 +1459,9 @@ const _: () = {
 /// `SEC("cgroup/skb") __failure __msg("R8 invalid mem access
 /// 'map_value_or_null'") __failure_unpriv __flag(BPF_F_TEST_STATE_FREQ)`:
 /// the kernel ends the load.
+///
+/// The unprivileged loader reads as `null_check_ids_in_regsafe_unprivileged`:
+/// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
     fn null_check_ids_in_regsafe(
@@ -1025,7 +1486,35 @@ const _: () = {
         0
     }
 
-    breaks!(null_check_ids_in_regsafe => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn null_check_ids_in_regsafe_unprivileged(
+        value_1: Option<&mut [u8; 8]>,
+        value_2: Option<&mut [u8; 8]>,
+        time_1: u64,
+        time_2: u64,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let mut r9 =
+            value_1.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r8 =
+            value_2.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r7 = time_1;
+        let r6 = time_2;
+        if r6 <= r7 {
+            r9 = r8;
+        }
+        if !r9.is_null() {
+            let _r0 = load64(r8, 0);
+        }
+        0
+    }
+
+    breaks!(
+        null_check_ids_in_regsafe,
+        null_check_ids_in_regsafe_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_value_ptr_arith.c:42` to `:379`, the scalar a program
@@ -1045,19 +1534,51 @@ const _: () = {
 /// "R0 min value is negative")`) for the others: the kernel loads four
 /// programs for both loaders and ends the load of the other six for the
 /// unprivileged loader.
+/// Each row names the body of the privileged loader and the body of the
+/// unprivileged loader.
+///
+/// The unprivileged loader reads as the ten `_unprivileged` bodies: the
+/// kernel loads `ptr_const_vs_const_eq`, `ptr_unknown_vs_unknown_eq`,
+/// `value_ptr_from_different_maps` and `maps_but_same_value_properties` and
+/// ends the other six loads for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro maps($(
-        $name:ident($random:ident, $left:literal, $right:literal) |$r0:ident| $body:block
+        $name:ident / $unprivileged:ident
+            ($random:ident, $left:literal, $right:literal)
+            |$r0:ident| $body:block
     )+) {
         $(
             #[inline(never)]
             fn $name(
                 len: u32,
-                $random: u32,
+                $random: u64,
                 left: Option<&[u8; $left]>,
                 right: Option<&[u8; $right]>,
             ) -> u64 {
+                let _ = $random;
+                let r0 = u64::from(len);
+                let _key: u64 = 0;
+                let answer = if r0 == 1 {
+                    right.map_or(core::ptr::null(), |value| value.as_ptr())
+                } else {
+                    left.map_or(core::ptr::null(), |value| value.as_ptr())
+                };
+                if !answer.is_null() {
+                    let $r0 = answer;
+                    $body
+                }
+                1
+            }
+
+            #[inline(never)]
+            fn $unprivileged(
+                len: u32,
+                $random: u64,
+                left: Option<&[u8; $left]>,
+                right: Option<&[u8; $right]>,
+            ) -> u64 {
+                unprivileged();
                 let _ = $random;
                 let r0 = u64::from(len);
                 let _key: u64 = 0;
@@ -1076,31 +1597,36 @@ const _: () = {
     }
 
     maps! {
-        value_ptr_unknown_vs_const(random, 16, 48) |r0| {
+        value_ptr_unknown_vs_const / value_ptr_unknown_vs_const_unprivileged
+            (random, 16, 48) |r0| {
             let r4 = load8(r0, 0);
             let r1 = if r4 == 1 { 3 } else { 6_u64.wrapping_neg() & 0x7 };
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        value_ptr_const_vs_unknown(random, 16, 48) |r0| {
+        value_ptr_const_vs_unknown / value_ptr_const_vs_unknown_unprivileged
+            (random, 16, 48) |r0| {
             let r4 = load8(r0, 0);
             let r1 = if r4 == 1 { 6_u64.wrapping_neg() & 0x7 } else { 3 };
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        ptr_const_vs_const_ne(random, 16, 48) |r0| {
+        ptr_const_vs_const_ne / ptr_const_vs_const_ne_unprivileged
+            (random, 16, 48) |r0| {
             let r4 = load8(r0, 0);
             let r1: u64 = if r4 == 1 { 5 } else { 3 };
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        ptr_const_vs_const_eq(random, 16, 48) |r0| {
+        ptr_const_vs_const_eq / ptr_const_vs_const_eq_unprivileged
+            (random, 16, 48) |r0| {
             let r4 = load8(r0, 0);
             let r1: u64 = if r4 == 1 { 5 } else { 5 };
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        ptr_unknown_vs_unknown_eq(random, 16, 48) |r0| {
+        ptr_unknown_vs_unknown_eq / ptr_unknown_vs_unknown_eq_unprivileged
+            (random, 16, 48) |r0| {
             let r4 = load8(r0, 0);
             let r1 = if r4 == 1 {
                 6_u64.wrapping_neg() & 0x7
@@ -1110,31 +1636,36 @@ const _: () = {
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        ptr_unknown_vs_unknown_lt(random, 16, 48) |r0| {
-            let r9 = u64::from(random);
+        ptr_unknown_vs_unknown_lt / ptr_unknown_vs_unknown_lt_unprivileged
+            (random, 16, 48) |r0| {
+            let r9 = random;
             let r4 = load8(r0, 0);
             let r1 = if r4 == 1 { r9 & 0x7 } else { r9 & 0x3 };
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        ptr_unknown_vs_unknown_gt(random, 16, 48) |r0| {
-            let r9 = u64::from(random);
+        ptr_unknown_vs_unknown_gt / ptr_unknown_vs_unknown_gt_unprivileged
+            (random, 16, 48) |r0| {
+            let r9 = random;
             let r4 = load8(r0, 0);
             let r1 = if r4 == 1 { r9 & 0x3 } else { r9 & 0x7 };
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        value_ptr_from_different_maps(random, 16, 48) |r0| {
+        value_ptr_from_different_maps / value_ptr_from_different_maps_unprivileged
+            (random, 16, 48) |r0| {
             let r1 = r0.wrapping_add(4);
             let _r0 = load8(r1, 0);
         }
-        known_scalar_from_different_maps(random, 16, 48) |r0| {
+        known_scalar_from_different_maps / known_scalar_from_different_maps_unprivileged
+            (random, 16, 48) |r0| {
             let mut r0 = r0;
             r0 = r0.wrapping_sub(4);
             r0 = r0.wrapping_add(4);
             let _r0 = load8(r0, 0);
         }
-        maps_but_same_value_properties(random, 48, 48) |r0| {
+        maps_but_same_value_properties / maps_but_same_value_properties_unprivileged
+            (random, 48, 48) |r0| {
             let r1 = r0.wrapping_add(4);
             let _r0 = load8(r1, 0);
         }
@@ -1142,18 +1673,28 @@ const _: () = {
 
     holds!(
         ptr_const_vs_const_eq,
+        ptr_const_vs_const_eq_unprivileged,
         ptr_unknown_vs_unknown_eq,
+        ptr_unknown_vs_unknown_eq_unprivileged,
         value_ptr_from_different_maps,
+        value_ptr_from_different_maps_unprivileged,
         maps_but_same_value_properties,
-        => [LinuxSafe, XDP]
-    );
-    breaks!(
+        maps_but_same_value_properties_unprivileged,
         value_ptr_unknown_vs_const,
         value_ptr_const_vs_unknown,
         ptr_const_vs_const_ne,
         ptr_unknown_vs_unknown_lt,
         ptr_unknown_vs_unknown_gt,
         known_scalar_from_different_maps,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        value_ptr_unknown_vs_const_unprivileged,
+        value_ptr_const_vs_unknown_unprivileged,
+        ptr_const_vs_const_ne_unprivileged,
+        ptr_unknown_vs_unknown_lt_unprivileged,
+        ptr_unknown_vs_unknown_gt_unprivileged,
+        known_scalar_from_different_maps_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1170,9 +1711,38 @@ const _: () = {
 /// add from different maps, paths or scalars, pointer arithmetic with it
 /// prohibited for !root") __retval(0)`: the kernel ends both loads for the
 /// unprivileged loader.
+///
+/// The unprivileged loader reads as `value_pointer_and_scalar_1_unprivileged`
+/// and `value_pointer_and_scalar_2_unprivileged`: the kernel ends both loads
+/// for it.
 const _: () = {
     #[inline(never)]
     fn value_pointer_and_scalar_1(value: Option<&[u8; 48]>) -> u64 {
+        let _r0: u64 = 1;
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let r1 = load8(r0, 0);
+        let (r2, r3) = if r1 == 0 {
+            (address(r0), 0_u64)
+        } else {
+            (0_u64, 0x100000_u64)
+        };
+        let r2 = r2.wrapping_add(r3);
+        if r1 != 0 && r2 == 0x100000 {
+            return 0;
+        }
+        let _r0 = load8(r0, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn value_pointer_and_scalar_1_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _r0: u64 = 1;
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1219,9 +1789,43 @@ const _: () = {
         0
     }
 
-    breaks!(
+    #[inline(never)]
+    fn value_pointer_and_scalar_2_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _r0: u64 = 1;
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let r1 = load8(r0, 0);
+        let (r2, r3) = if r1 == 0 {
+            (address(r0), 0_u64)
+        } else {
+            (0_u64, 0x100000_u64)
+        };
+        let r2 = r2.wrapping_add(r3);
+        let mut r0 = r0;
+        if r1 != 0 {
+            r0 = core::ptr::with_exposed_provenance(0x13371337);
+            if r2 == 0x100000 {
+                return 0;
+            }
+        }
+        let _r0 = load8(r0, 0);
+        0
+    }
+
+    holds!(
         value_pointer_and_scalar_1,
         value_pointer_and_scalar_2,
+        => [LinuxSafe, XDP]
+    );
+    breaks!(
+        value_pointer_and_scalar_1_unprivileged,
+        value_pointer_and_scalar_2_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1234,7 +1838,15 @@ const _: () = {
 /// plus `2 * EINVAL`. `__success __success_unpriv` with `__retval(0x100000)`,
 /// `__retval(0)` and `__retval(0)`: the kernel loads each program for both
 /// loaders.
+///
+/// The unprivileged loader reads as
+/// `alu_with_different_scalars_1_unprivileged`,
+/// `alu_with_different_scalars_2_unprivileged` and
+/// `alu_with_different_scalars_3_unprivileged`: the kernel loads the programs
+/// for it.
 const _: () = {
+    static MAP_ARRAY_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 1, 0);
+
     #[inline(never)]
     fn alu_with_different_scalars_1(value: Option<&[u8; 48]>) -> u64 {
         let r0: u64 = 1;
@@ -1253,7 +1865,28 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn alu_with_different_scalars_2(map_array_48b: *const u8) -> u64 {
+    fn alu_with_different_scalars_1_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let r0: u64 = 1;
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return r0;
+        };
+        let r0 = value.as_ptr();
+        let r1 = load32(r0, 0);
+        let (r2, r3): (u64, u64) = if r1 == 0 {
+            (42, 0x100001)
+        } else {
+            (0, 0x100000)
+        };
+        r2.wrapping_add(r3)
+    }
+
+    #[inline(never)]
+    fn alu_with_different_scalars_2() -> u64 {
+        let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r0: u64 = 1;
         let r1 = map_array_48b;
         let r6 = r1;
@@ -1262,10 +1895,34 @@ const _: () = {
         let r2 = r10.wrapping_offset(-16);
         let r7: u64 = 0;
         store64(r10, -16, r7);
-        let r7 = bpf_map_delete_elem(r1, r2).cast_unsigned();
+        let r7 = bpf_map_delete_elem(r1.cast(), r2);
         let r1 = r6;
         let r2 = r10.wrapping_offset(-16);
-        let r6 = bpf_map_delete_elem(r1, r2).cast_unsigned();
+        let r6 = bpf_map_delete_elem(r1.cast(), r2);
+        let mut r8 = r6;
+        r8 = r8.wrapping_add(r7);
+        let mut r0 = r8;
+        r0 = r0.wrapping_add(22);
+        r0 = r0.wrapping_add(22);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_with_different_scalars_2_unprivileged() -> u64 {
+        unprivileged();
+        let map_array_48b = &raw const MAP_ARRAY_48B;
+        let _r0: u64 = 1;
+        let r1 = map_array_48b;
+        let r6 = r1;
+        let mut frame = [0_u8; 16];
+        let r10 = frame.as_mut_ptr().wrapping_add(16);
+        let r2 = r10.wrapping_offset(-16);
+        let r7: u64 = 0;
+        store64(r10, -16, r7);
+        let r7 = bpf_map_delete_elem(r1.cast(), r2);
+        let r1 = r6;
+        let r2 = r10.wrapping_offset(-16);
+        let r6 = bpf_map_delete_elem(r1.cast(), r2);
         let mut r8 = r6;
         r8 = r8.wrapping_add(r7);
         let mut r0 = r8;
@@ -1290,10 +1947,30 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn alu_with_different_scalars_3_unprivileged() -> u64 {
+        unprivileged();
+        let mut r0: u64 = 22;
+        r0 = r0.wrapping_mul(i64::from(-1_i32).cast_unsigned());
+        let r7 = r0;
+        let mut r0: u64 = 22;
+        r0 = r0.wrapping_mul(i64::from(-1_i32).cast_unsigned());
+        let r6 = r0;
+        let mut r8 = r6;
+        r8 = r8.wrapping_add(r7);
+        let mut r0 = r8;
+        r0 = r0.wrapping_add(22);
+        r0 = r0.wrapping_add(22);
+        r0
+    }
+
     holds!(
         alu_with_different_scalars_1,
+        alu_with_different_scalars_1_unprivileged,
         alu_with_different_scalars_2,
+        alu_with_different_scalars_2_unprivileged,
         alu_with_different_scalars_3,
+        alu_with_different_scalars_3_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1323,9 +2000,17 @@ const _: () = {
 /// scalar")` for the others: the kernel loads the programs whose every
 /// step stays in the value and ends the load of the rest for at least one
 /// loader.
+/// A row with a second name names the body of the unprivileged loader beside
+/// the body of the privileged loader.
+///
+/// The unprivileged loader reads as the nineteen `_unprivileged` bodies: the
+/// kernel loads the programs whose every step stays in the value and ends
+/// the rest for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro arith($($name:ident |$r0:ident| $body:block)+) {
+    macro arith($(
+        $name:ident $(/ $unprivileged:ident)? |$r0:ident| $body:block
+    )+) {
         $(
             #[inline(never)]
             fn $name(value: Option<&[u8; 48]>) -> u64 {
@@ -1336,21 +2021,34 @@ const _: () = {
                 }
                 1
             }
+
+            $(
+                #[inline(never)]
+                fn $unprivileged(value: Option<&[u8; 48]>) -> u64 {
+                    unprivileged();
+                    let _key: u64 = 0;
+                    if let Some(value) = value {
+                        let $r0 = value.as_ptr();
+                        $body
+                    }
+                    1
+                }
+            )?
         )+
     }
 
     arith! {
-        upper_oob_arith_test_1 |r0| {
+        upper_oob_arith_test_1 / upper_oob_arith_test_1_unprivileged |r0| {
             let r1: u64 = 48;
             let r0 = r0.wrapping_add(offset(r1)).wrapping_sub(offset(r1));
             let _r0 = load8(r0, 0);
         }
-        upper_oob_arith_test_2 |r0| {
+        upper_oob_arith_test_2 / upper_oob_arith_test_2_unprivileged |r0| {
             let r1: u64 = 49;
             let r0 = r0.wrapping_add(offset(r1)).wrapping_sub(offset(r1));
             let _r0 = load8(r0, 0);
         }
-        upper_oob_arith_test_3 |r0| {
+        upper_oob_arith_test_3 / upper_oob_arith_test_3_unprivileged |r0| {
             let r1: u64 = 47;
             let r0 = r0.wrapping_add(offset(r1)).wrapping_sub(offset(r1));
             let _r0 = load8(r0, 0);
@@ -1359,78 +2057,92 @@ const _: () = {
             let r0 = r0.wrapping_add(47).wrapping_sub(48);
             let _r0 = load8(r0, 0);
         }
-        lower_oob_arith_test_2 |r0| {
+        lower_oob_arith_test_2 / lower_oob_arith_test_2_unprivileged |r0| {
             let r0 = r0.wrapping_add(47).wrapping_sub(48).wrapping_add(1);
             let _r0 = load8(r0, 0);
         }
-        lower_oob_arith_test_3 |r0| {
+        lower_oob_arith_test_3 / lower_oob_arith_test_3_unprivileged |r0| {
             let r0 = r0.wrapping_add(47).wrapping_sub(47);
             let _r0 = load8(r0, 0);
         }
-        access_known_scalar_value_ptr_1 |r0| {
+        access_known_scalar_value_ptr_1
+            / access_known_scalar_value_ptr_1_unprivileged |r0| {
             let r1: u64 = 4;
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        value_ptr_known_scalar_1 |r0| {
+        value_ptr_known_scalar_1
+            / value_ptr_known_scalar_1_unprivileged |r0| {
             let r0 = r0.wrapping_add(4);
             let _r1 = load8(r0, 0);
         }
-        value_ptr_known_scalar_2_1 |r0| {
+        value_ptr_known_scalar_2_1
+            / value_ptr_known_scalar_2_1_unprivileged |r0| {
             let r0 = r0.wrapping_add(49);
             let _r1 = load8(r0, 0);
         }
-        value_ptr_known_scalar_3 |r0| {
+        value_ptr_known_scalar_3
+            / value_ptr_known_scalar_3_unprivileged |r0| {
             let r0 = r0.wrapping_offset(-1);
             let _r1 = load8(r0, 0);
         }
-        value_ptr_known_scalar_4 |r0| {
+        value_ptr_known_scalar_4
+            / value_ptr_known_scalar_4_unprivileged |r0| {
             let r0 = r0.wrapping_add(5).wrapping_offset(-2).wrapping_offset(-1);
             let _r1 = load8(r0, 0);
         }
-        unknown_scalar_value_ptr_1 |r0| {
+        unknown_scalar_value_ptr_1
+            / unknown_scalar_value_ptr_1_unprivileged |r0| {
             let mut r1 = load8(r0, 0);
             r1 &= 0xf;
             let r1 = r0.wrapping_add(offset(r1));
             let _r0 = load8(r1, 0);
         }
-        value_ptr_unknown_scalar_1 |r0| {
+        value_ptr_unknown_scalar_1
+            / value_ptr_unknown_scalar_1_unprivileged |r0| {
             let mut r1 = load8(r0, 0);
             r1 &= 0xf;
             let r0 = r0.wrapping_add(offset(r1));
             let _r1 = load8(r0, 0);
         }
-        access_value_ptr_value_ptr_1 |r0| {
+        access_value_ptr_value_ptr_1
+            / access_value_ptr_value_ptr_1_unprivileged |r0| {
             let r0 = r0.wrapping_add(offset(address(r0)));
             let _r1 = load8(r0, 0);
         }
-        access_known_scalar_value_ptr_2 |r0| {
+        access_known_scalar_value_ptr_2
+            / access_known_scalar_value_ptr_2_unprivileged |r0| {
             let r1 = 4_u64.wrapping_sub(address(r0));
             let _r0 = load8(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
-        access_value_ptr_known_scalar |r0| {
+        access_value_ptr_known_scalar
+            / access_value_ptr_known_scalar_unprivileged |r0| {
             let r0 = r0.wrapping_sub(4);
             let _r1 = load8(r0, 0);
         }
-        value_ptr_known_scalar_2_2 |r0| {
+        value_ptr_known_scalar_2_2
+            / value_ptr_known_scalar_2_2_unprivileged |r0| {
             let r1: u64 = 6;
             let r2: u64 = 4;
             let r0 = r0.wrapping_add(offset(r1)).wrapping_sub(offset(r2));
             let _r1 = load8(r0, 0);
         }
-        access_unknown_scalar_value_ptr |r0| {
+        access_unknown_scalar_value_ptr
+            / access_unknown_scalar_value_ptr_unprivileged |r0| {
             let mut r1 = load8(r0, 0);
             r1 &= 0xf;
             let r1 = r1.wrapping_sub(address(r0));
             let _r0 = load8(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
-        access_value_ptr_unknown_scalar |r0| {
+        access_value_ptr_unknown_scalar
+            / access_value_ptr_unknown_scalar_unprivileged |r0| {
             let mut r1 = load8(r0, 0);
             r1 &= 0xf;
             let r0 = r0.wrapping_sub(offset(r1));
             let _r1 = load8(r0, 0);
         }
-        value_ptr_unknown_scalar_2_2 |r0| {
+        value_ptr_unknown_scalar_2_2
+            / value_ptr_unknown_scalar_2_2_unprivileged |r0| {
             let mut r1 = load8(r0, 0);
             r1 &= 0xf;
             r1 |= 0x7;
@@ -1444,28 +2156,47 @@ const _: () = {
 
     holds!(
         upper_oob_arith_test_3,
+        upper_oob_arith_test_3_unprivileged,
         lower_oob_arith_test_3,
+        lower_oob_arith_test_3_unprivileged,
         access_known_scalar_value_ptr_1,
+        access_known_scalar_value_ptr_1_unprivileged,
         value_ptr_known_scalar_1,
+        value_ptr_known_scalar_1_unprivileged,
         value_ptr_known_scalar_4,
+        value_ptr_known_scalar_4_unprivileged,
         unknown_scalar_value_ptr_1,
+        unknown_scalar_value_ptr_1_unprivileged,
         value_ptr_unknown_scalar_1,
+        value_ptr_unknown_scalar_1_unprivileged,
         value_ptr_known_scalar_2_2,
+        value_ptr_known_scalar_2_2_unprivileged,
         value_ptr_unknown_scalar_2_2,
+        value_ptr_unknown_scalar_2_2_unprivileged,
+        upper_oob_arith_test_1,
+        upper_oob_arith_test_2,
+        lower_oob_arith_test_2,
         => [LinuxSafe, XDP]
     );
     breaks!(
-        upper_oob_arith_test_1,
-        upper_oob_arith_test_2,
+        upper_oob_arith_test_1_unprivileged,
+        upper_oob_arith_test_2_unprivileged,
         lower_oob_arith_test_1,
-        lower_oob_arith_test_2,
+        lower_oob_arith_test_2_unprivileged,
         value_ptr_known_scalar_2_1,
+        value_ptr_known_scalar_2_1_unprivileged,
         value_ptr_known_scalar_3,
+        value_ptr_known_scalar_3_unprivileged,
         access_value_ptr_value_ptr_1,
+        access_value_ptr_value_ptr_1_unprivileged,
         access_known_scalar_value_ptr_2,
+        access_known_scalar_value_ptr_2_unprivileged,
         access_value_ptr_known_scalar,
+        access_value_ptr_known_scalar_unprivileged,
         access_unknown_scalar_value_ptr,
+        access_unknown_scalar_value_ptr_unprivileged,
         access_value_ptr_unknown_scalar,
+        access_value_ptr_unknown_scalar_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1485,9 +2216,35 @@ const _: () = {
 /// the step through `-1`; `__failure __msg("R1 max value is outside of the
 /// allowed memory range")` for `19 + 31 + 4` past 48: the kernel loads six
 /// programs for both loaders and ends the load of two.
+///
+/// The unprivileged loader reads as `value_ptr_known_scalar_5_unprivileged`,
+/// `value_ptr_known_scalar_6_unprivileged`,
+/// `value_ptr_n_known_scalar_unprivileged`,
+/// `unknown_scalar_value_ptr_2_unprivileged`,
+/// `unknown_scalar_value_ptr_3_unprivileged`,
+/// `unknown_scalar_value_ptr_4_unprivileged`,
+/// `value_ptr_unknown_scalar_2_1_unprivileged` and
+/// `value_ptr_unknown_scalar_3_unprivileged`: the kernel loads
+/// `value_ptr_known_scalar_5`, `value_ptr_known_scalar_6`,
+/// `value_ptr_n_known_scalar`, `unknown_scalar_value_ptr_2`,
+/// `value_ptr_unknown_scalar_2_1` and `value_ptr_unknown_scalar_3` and ends
+/// `unknown_scalar_value_ptr_3` and `unknown_scalar_value_ptr_4` for it.
 const _: () = {
     #[inline(never)]
     fn value_ptr_known_scalar_5(value: Option<&[u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let r1: u64 = (6 + 1) * 4;
+        let r1 = r0.wrapping_add(offset(r1));
+        load32(r1, 0)
+    }
+
+    #[inline(never)]
+    fn value_ptr_known_scalar_5_unprivileged(value: Option<&[u8; 48]>) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1511,7 +2268,37 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn value_ptr_known_scalar_6_unprivileged(value: Option<&[u8; 48]>) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        r0 = r0.wrapping_add((3 + 1) * 4);
+        r0 = r0.wrapping_add(3 * 4);
+        load32(r0, 0)
+    }
+
+    #[inline(never)]
     fn value_ptr_n_known_scalar(value: Option<&mut [u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_mut_ptr();
+        let r1 = u64::from(0x12345678_u32);
+        store32(r0, 0, r1);
+        r0 = r0.wrapping_add(2);
+        r0 = r0.wrapping_sub(2);
+        load32(r0, 0)
+    }
+
+    #[inline(never)]
+    fn value_ptr_n_known_scalar_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1538,7 +2325,41 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn unknown_scalar_value_ptr_2_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_ptr();
+        let mut r1 = load32(r0, 0);
+        r1 &= 31;
+        let r1 = r0.wrapping_add(offset(r1));
+        load32(r1, 0)
+    }
+
+    #[inline(never)]
     fn unknown_scalar_value_ptr_3(value: Option<&[u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        r0 = r0.wrapping_offset(-1);
+        r0 = r0.wrapping_add(1);
+        let mut r1 = load32(r0, 0);
+        r1 &= 31;
+        let r1 = r0.wrapping_add(offset(r1));
+        load32(r1, 0)
+    }
+
+    #[inline(never)]
+    fn unknown_scalar_value_ptr_3_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1567,7 +2388,40 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn unknown_scalar_value_ptr_4_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        r0 = r0.wrapping_add(19);
+        let mut r1 = load32(r0, 0);
+        r1 &= 31;
+        let r1 = r0.wrapping_add(offset(r1));
+        load32(r1, 0)
+    }
+
+    #[inline(never)]
     fn value_ptr_unknown_scalar_2_1(value: Option<&[u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let mut r0 = value.as_ptr();
+        let mut r1 = load32(r0, 0);
+        r1 &= 31;
+        r0 = r0.wrapping_add(offset(r1));
+        load32(r0, 0)
+    }
+
+    #[inline(never)]
+    fn value_ptr_unknown_scalar_2_1_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1601,18 +2455,51 @@ const _: () = {
         1
     }
 
+    #[inline(never)]
+    fn value_ptr_unknown_scalar_3_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 2;
+        };
+        let mut r0 = value.as_ptr();
+        let mut r1 = load64(r0, 0);
+        let r2 = load64(r0, 8);
+        let mut r3 = load64(r0, 16);
+        r1 &= 0xf;
+        let _ = r1;
+        r3 &= 1;
+        r3 |= 1;
+        if r2 > r3 {
+            return 2;
+        }
+        r0 = r0.wrapping_add(offset(r3));
+        let _r0 = load8(r0, 0);
+        1
+    }
+
     holds!(
         value_ptr_known_scalar_5,
+        value_ptr_known_scalar_5_unprivileged,
         value_ptr_known_scalar_6,
+        value_ptr_known_scalar_6_unprivileged,
         value_ptr_n_known_scalar,
+        value_ptr_n_known_scalar_unprivileged,
         unknown_scalar_value_ptr_2,
+        unknown_scalar_value_ptr_2_unprivileged,
         value_ptr_unknown_scalar_2_1,
+        value_ptr_unknown_scalar_2_1_unprivileged,
         value_ptr_unknown_scalar_3,
+        value_ptr_unknown_scalar_3_unprivileged,
+        unknown_scalar_value_ptr_3,
         => [LinuxSafe, XDP]
     );
     breaks!(
-        unknown_scalar_value_ptr_3,
+        unknown_scalar_value_ptr_3_unprivileged,
         unknown_scalar_value_ptr_4,
+        unknown_scalar_value_ptr_4_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1627,9 +2514,27 @@ const _: () = {
 /// pointer -= pointer prohibited")` and `__failure __msg("math between
 /// map_value pointer and 4294967295 is not allowed") __failure_unpriv`: the
 /// kernel ends both loads.
+///
+/// The unprivileged loader reads as `access_value_ptr_value_ptr_2_unprivileged`
+/// and `to_leak_tainted_dst_reg_unprivileged`: the kernel ends both loads for
+/// it.
 const _: () = {
     #[inline(never)]
     fn access_value_ptr_value_ptr_2(value: Option<&[u8; 48]>) -> u64 {
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let r0 = value.as_ptr();
+            let _r0 = address(r0).wrapping_sub(address(r0));
+            return ended();
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn access_value_ptr_value_ptr_2_unprivileged(
+        value: Option<&[u8; 48]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         if let Some(value) = value {
             let r0 = value.as_ptr();
@@ -1654,9 +2559,29 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn to_leak_tainted_dst_reg_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _r0: u64 = 0;
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_mut_ptr();
+        let mut r2 = r0;
+        let r1 = u64::from(0xFFFFFFFF_u32);
+        r2 = r2.wrapping_sub(offset(r1));
+        store64(r0, 0, address(r2));
+        0
+    }
+
     breaks!(
         access_value_ptr_value_ptr_2,
+        access_value_ptr_value_ptr_2_unprivileged,
         to_leak_tainted_dst_reg,
+        to_leak_tainted_dst_reg_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1702,12 +2627,34 @@ const _: () = {
 /// `__msg("R0 32-bit pointer arithmetic prohibited")`, `__msg("R0 pointer
 /// arithmetic with /= operator")` and `__msg("invalid mem access
 /// 'scalar'")`, each with `__failure_unpriv`: the kernel ends each load.
+/// Each row names the body of the privileged loader and the body of the
+/// unprivileged loader.
+///
+/// The unprivileged loader reads as the four `_unprivileged` bodies: the
+/// kernel ends the loads for it.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro illegal($($name:ident |$r0:ident| $op:expr;)+) {
+    macro illegal($(
+        $name:ident / $unprivileged:ident |$r0:ident| $op:expr;
+    )+) {
         $(
             #[inline(never)]
             fn $name(value: Option<&mut [u8; 48]>) -> u64 {
+                let _key: u64 = 0;
+                let Some(value) = value else {
+                    return 0;
+                };
+                let $r0 = address(value.as_mut_ptr());
+                let r0: *mut u8 =
+                    core::ptr::with_exposed_provenance_mut(offset($op));
+                let r1: u64 = 22;
+                store64(r0, 0, r1);
+                address(r0)
+            }
+
+            #[inline(never)]
+            fn $unprivileged(value: Option<&mut [u8; 48]>) -> u64 {
+                unprivileged();
                 let _key: u64 = 0;
                 let Some(value) = value else {
                     return 0;
@@ -1723,17 +2670,25 @@ const _: () = {
     }
 
     illegal! {
-        value_illegal_alu_op_1 |r0| r0 & 8;
-        value_illegal_alu_op_2 |r0| u64::from(low32(r0).wrapping_add(0));
-        value_illegal_alu_op_3 |r0| div64(r0, 42);
-        value_illegal_alu_op_4 |r0| r0.swap_bytes();
+        value_illegal_alu_op_1 / value_illegal_alu_op_1_unprivileged |r0|
+            r0 & 8;
+        value_illegal_alu_op_2 / value_illegal_alu_op_2_unprivileged |r0|
+            u64::from(low32(r0).wrapping_add(0));
+        value_illegal_alu_op_3 / value_illegal_alu_op_3_unprivileged |r0|
+            div64(r0, 42);
+        value_illegal_alu_op_4 / value_illegal_alu_op_4_unprivileged |r0|
+            r0.swap_bytes();
     }
 
     breaks!(
         value_illegal_alu_op_1,
+        value_illegal_alu_op_1_unprivileged,
         value_illegal_alu_op_2,
+        value_illegal_alu_op_2_unprivileged,
         value_illegal_alu_op_3,
+        value_illegal_alu_op_3_unprivileged,
         value_illegal_alu_op_4,
+        value_illegal_alu_op_4_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1747,7 +2702,12 @@ const _: () = {
 /// access 'scalar'")`, with `__msg_unpriv("leaking pointer from stack off
 /// -8")` and `__failure_unpriv __msg_unpriv("R0 pointer arithmetic
 /// prohibited")`: the kernel ends both loads.
+///
+/// The unprivileged loader reads as `value_illegal_alu_op_5_unprivileged` and
+/// `map_ptr_illegal_alu_op_unprivileged`: the kernel ends both loads for it.
 const _: () = {
+    static MAP_HASH_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 48, 1, 0);
+
     #[inline(never)]
     fn value_illegal_alu_op_5(value: Option<&mut [u8; 48]>) -> u64 {
         let _key: u64 = 0;
@@ -1763,14 +2723,48 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_illegal_alu_op(map_hash_48b: *const u8) -> u64 {
+    fn value_illegal_alu_op_5_unprivileged(
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let Some(value) = value else {
+            return 0;
+        };
+        let r0 = value.as_mut_ptr();
+        let r3: u64 = 4096;
+        let slot = AtomicU64::new(address(r0));
+        slot.fetch_add(r3, SeqCst);
+        let _r0 = slot.into_inner();
+        ended()
+    }
+
+    #[inline(never)]
+    fn map_ptr_illegal_alu_op() -> u64 {
+        let map_hash_48b = &raw const MAP_HASH_48B;
         let mut r0 = address(map_hash_48b);
         r0 = r0.wrapping_neg();
         let _ = r0;
         ended()
     }
 
-    breaks!(value_illegal_alu_op_5, map_ptr_illegal_alu_op => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn map_ptr_illegal_alu_op_unprivileged() -> u64 {
+        unprivileged();
+        let map_hash_48b = &raw const MAP_HASH_48B;
+        let mut r0 = address(map_hash_48b);
+        r0 = r0.wrapping_neg();
+        let _ = r0;
+        ended()
+    }
+
+    breaks!(
+        value_illegal_alu_op_5,
+        value_illegal_alu_op_5_unprivileged,
+        map_ptr_illegal_alu_op,
+        map_ptr_illegal_alu_op_unprivileged,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_value_illegal_alu.c:168`,
@@ -1783,10 +2777,10 @@ const _: () = {
     #[inline(never)]
     fn flow_keys_illegal_variable_offset_alu(
         flow_keys: *const u8,
-        random: u32,
+        random: u64,
     ) -> u64 {
         let mut r7 = flow_keys;
-        let mut r8 = u64::from(random);
+        let mut r8 = random;
         r8 &= 8;
         r7 = r7.wrapping_add(offset(r8));
         load64(r7, 0)
@@ -1846,9 +2840,25 @@ const _: () = {
 /// `__msg("R0 invalid mem access 'map_value_or_null'")`,
 /// `__msg("misaligned value access")` and `__msg("R0 invalid mem
 /// access")`: the kernel ends each load.
+///
+/// The unprivileged loader reads as `map_fd_for_function_call_unprivileged`,
+/// `check_return_value_before_access_unprivileged`,
+/// `access_memory_with_incorrect_alignment_1_unprivileged` and
+/// `access_memory_with_incorrect_alignment_2_unprivileged`: the kernel ends the
+/// loads for it.
 const _: () = {
     #[inline(never)]
     fn map_fd_for_function_call() -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r2: u64 = 0;
+        store64(r10, -8, r2);
+        ended()
+    }
+
+    #[inline(never)]
+    fn map_fd_for_function_call_unprivileged() -> u64 {
+        unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r2: u64 = 0;
@@ -1867,9 +2877,35 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn check_return_value_before_access_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        let r1: u64 = 0;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
+    #[inline(never)]
     fn access_memory_with_incorrect_alignment_1(
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
+        let _key: u64 = 0;
+        let Some(_value) = value else {
+            return 0;
+        };
+        let _r1: u64 = 0;
+        ended()
+    }
+
+    #[inline(never)]
+    fn access_memory_with_incorrect_alignment_1_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
         let _key: u64 = 0;
         let Some(_value) = value else {
             return 0;
@@ -1895,11 +2931,33 @@ const _: () = {
         address(r0)
     }
 
+    #[inline(never)]
+    fn access_memory_with_incorrect_alignment_2_unprivileged(
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        unprivileged();
+        let _key: u64 = 0;
+        let r0 =
+            value.map_or(core::ptr::null_mut(), |value| value.as_mut_ptr());
+        if !r0.is_null() {
+            let r1: u64 = 0;
+            store64(r0, 0, r1);
+            return address(r0);
+        }
+        let r1: u64 = 1;
+        store64(r0, 0, r1);
+        address(r0)
+    }
+
     breaks!(
         map_fd_for_function_call,
+        map_fd_for_function_call_unprivileged,
         check_return_value_before_access,
+        check_return_value_before_access_unprivileged,
         access_memory_with_incorrect_alignment_1,
+        access_memory_with_incorrect_alignment_1_unprivileged,
         access_memory_with_incorrect_alignment_2,
+        access_memory_with_incorrect_alignment_2_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1913,11 +2971,18 @@ const _: () = {
 /// `bpf_tcp_raw_check_syncookie_ipv4`. `SEC("?tc") __failure
 /// __msg("type=map_ptr_or_null expected=fp")`: the kernel ends each load.
 const _: () = {
+    static OUTER_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
+            .inner(&OUTER_MAP_INNER);
+    static OUTER_MAP_INNER: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     fn mapofmaps_value_as_kfunc_mem_buf(
-        skb: *const u8,
-        outer_map: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
+        let outer_map = &raw const OUTER_MAP;
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
         let mut dptr = MaybeUninit::<[u8; 16]>::uninit();
         let dptr = dptr.as_mut_ptr().cast::<u8>();
         let key: u32 = 0;
@@ -1931,23 +2996,23 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mapofmaps_value_as_helper_mem_buf(
-        outer_map: *const u8,
-        len: u32,
-    ) -> u64 {
+    fn mapofmaps_value_as_helper_mem_buf(len: u32) -> u64 {
+        let outer_map = &raw const OUTER_MAP;
         let key: u32 = 0;
         let inner = bpf_map_lookup_elem(outer_map, (&raw const key).cast());
         bpf_csum_diff(inner, 4, core::ptr::null(), 0, 0)
+            .cast_signed()
             .wrapping_add(i64::from(len))
             .cast_unsigned()
     }
 
     #[inline(never)]
-    fn mapofmaps_value_as_helper_fixed_mem(outer_map: *const u8) -> u64 {
+    fn mapofmaps_value_as_helper_fixed_mem() -> u64 {
+        let outer_map = &raw const OUTER_MAP;
         let th = [0_u8; 20];
         let key: u32 = 0;
         let inner = bpf_map_lookup_elem(outer_map, (&raw const key).cast());
-        bpf_tcp_raw_check_syncookie_ipv4(inner, th.as_ptr()).cast_unsigned()
+        bpf_tcp_raw_check_syncookie_ipv4(inner, th.as_ptr())
     }
 
     breaks!(
@@ -1994,20 +3059,41 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn tcx4(skb: *const u8, ifindex: u32, foo: &i64) -> u64 {
-        bpf_check_mtu(skb, ifindex, (&raw const *foo).cast_mut().cast(), 0, 0);
+    fn tcx4(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS, BPF_TCX_INGRESS>,
+        ifindex: u32,
+        foo: &i64,
+    ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
+        bpf_check_mtu(
+            skb,
+            u64::from(ifindex),
+            (&raw const *foo).cast_mut().cast(),
+            0,
+            0,
+        );
         0
     }
 
     #[inline(never)]
-    fn tcx5(skb: *const u8, ifindex: u32, bar: &mut i64) -> u64 {
-        bpf_check_mtu(skb, ifindex, (&raw mut *bar).cast(), 0, 0);
+    fn tcx5(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS, BPF_TCX_INGRESS>,
+        ifindex: u32,
+        bar: &mut i64,
+    ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
+        bpf_check_mtu(skb, u64::from(ifindex), (&raw mut *bar).cast(), 0, 0);
         0
     }
 
     #[inline(never)]
-    fn tcx6(skb: *const u8, ifindex: u32, bart: &mut i64) -> u64 {
-        bpf_check_mtu(skb, ifindex, (&raw mut *bart).cast(), 0, 0);
+    fn tcx6(
+        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS, BPF_TCX_INGRESS>,
+        ifindex: u32,
+        bart: &mut i64,
+    ) -> u64 {
+        let skb = core::ptr::from_ref(skb).cast::<u8>();
+        bpf_check_mtu(skb, u64::from(ifindex), (&raw mut *bart).cast(), 0, 0);
         0
     }
 
@@ -2024,7 +3110,7 @@ const _: () = {
         let len = random & 3;
         bpf_copy_from_user(
             (&raw const *foo).cast_mut().cast(),
-            len,
+            u64::from(len),
             (&raw mut *bart).cast_const().cast(),
         );
         0
@@ -2267,7 +3353,7 @@ const _: () = {
         *data = 1;
         *run = run.wrapping_add(1);
         *set = true;
-        cpu_id[0] = bpf_get_smp_processor_id().cast_signed();
+        cpu_id[0] = low32(bpf_get_smp_processor_id()).cast_signed();
         0
     }
 
@@ -2312,7 +3398,7 @@ const _: () = {
     #[inline(never)]
     fn verifier_strncmp(fmt: &[u8; 8]) -> u64 {
         let test = *b"test\0";
-        bpf_strncmp(test.as_ptr(), 5, fmt.as_ptr()).cast_unsigned()
+        bpf_strncmp(test.as_ptr(), 5, fmt.as_ptr())
     }
 
     #[inline(never)]
@@ -2320,7 +3406,8 @@ const _: () = {
         let args = [i64::from(*data).cast_unsigned()];
         let mut buf = [0_u8; 128];
         let len =
-            bpf_snprintf(buf.as_mut_ptr(), 128, fmt.as_ptr(), args.as_ptr(), 8);
+            bpf_snprintf(buf.as_mut_ptr(), 128, fmt.as_ptr(), args.as_ptr(), 8)
+                .cast_signed();
         if len > 0 {
             let printk = *b"snprintf: %s\n\0";
             bpf_trace_printk(printk.as_ptr(), 14);
@@ -2340,12 +3427,11 @@ const _: () = {
 /// = 42` until the program reaches `1000000 - 4 * 8192` instructions (934463
 /// and 934449 copies), then `exit`. `.prog_type = BPF_PROG_TYPE_SCHED_CLS`,
 /// `.result = ACCEPT`, `.retval = 42`: the kernel loads both programs.
-#[cfg(any())]
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro jumps($r0:ident, $r10:ident, $r6:ident; $($off:literal),+ $(,)?) {
         $(
-            $r0 = u64::from(bpf_get_prandom_u32());
+            $r0 = bpf_get_prandom_u32();
             if $r0 != 0 {
                 let r1 = $r10;
                 store64(r1, $off, address($r6));
@@ -2354,7 +3440,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scale_scale_test_1(context: *const u8) -> u64 {
+    fn scale_scale_test_1(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r6 = context;
@@ -2418,7 +3505,8 @@ const _: () = {
     );
 
     #[inline(never)]
-    fn scale_scale_test_2(context: *const u8) -> u64 {
+    fn scale_scale_test_2(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         nest1(context)
     }
 
@@ -2469,6 +3557,10 @@ const _: () = {
 /// `bpf_prog_test_load` of `test_global_data.bpf.o`: the kernel loads the
 /// program.
 const _: () = {
+    static RESULT_NUMBER: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 11, 0);
+    static RESULT_STRING: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 32, 5, 0);
+    static RESULT_STRUCT: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 5, 0);
+
     #[rustc_macro_transparency = "semiopaque"]
     macro test_reloc($map:expr, $num:expr, $var:expr) {{
         let key: u32 = $num;
@@ -2477,9 +3569,6 @@ const _: () = {
 
     #[inline(never)]
     fn load_static_data(
-        result_number: *const u8,
-        result_string: *const u8,
-        result_struct: *const u8,
         num0: &u64,
         num1: &u64,
         num2: &u64,
@@ -2496,29 +3585,32 @@ const _: () = {
         struct3: &[u8; 16],
         bar: &u64,
     ) -> u64 {
-        test_reloc!(result_number, 0, ptr::from_ref(num0).cast());
-        test_reloc!(result_number, 1, ptr::from_ref(num1).cast());
-        test_reloc!(result_number, 2, ptr::from_ref(num2).cast());
-        test_reloc!(result_number, 3, ptr::from_ref(num3).cast());
-        test_reloc!(result_number, 4, ptr::from_ref(num4).cast());
-        test_reloc!(result_number, 5, ptr::from_ref(num5).cast());
+        let result_number = &raw const RESULT_NUMBER;
+        let result_string = &raw const RESULT_STRING;
+        let result_struct = &raw const RESULT_STRUCT;
+        test_reloc!(result_number.cast(), 0, ptr::from_ref(num0).cast());
+        test_reloc!(result_number.cast(), 1, ptr::from_ref(num1).cast());
+        test_reloc!(result_number.cast(), 2, ptr::from_ref(num2).cast());
+        test_reloc!(result_number.cast(), 3, ptr::from_ref(num3).cast());
+        test_reloc!(result_number.cast(), 4, ptr::from_ref(num4).cast());
+        test_reloc!(result_number.cast(), 5, ptr::from_ref(num5).cast());
         *num4 = 1234;
-        test_reloc!(result_number, 6, ptr::from_ref(num4).cast());
-        test_reloc!(result_number, 7, ptr::from_ref(num0).cast());
-        test_reloc!(result_number, 8, ptr::from_ref(num6).cast());
-        test_reloc!(result_string, 0, str0.as_ptr());
-        test_reloc!(result_string, 1, str1.as_ptr());
-        test_reloc!(result_string, 2, str2.as_ptr());
+        test_reloc!(result_number.cast(), 6, ptr::from_ref(num4).cast());
+        test_reloc!(result_number.cast(), 7, ptr::from_ref(num0).cast());
+        test_reloc!(result_number.cast(), 8, ptr::from_ref(num6).cast());
+        test_reloc!(result_string.cast(), 0, str0.as_ptr());
+        test_reloc!(result_string.cast(), 1, str1.as_ptr());
+        test_reloc!(result_string.cast(), 2, str2.as_ptr());
         str1[5] = b'x';
-        test_reloc!(result_string, 3, str1.as_ptr());
+        test_reloc!(result_string.cast(), 3, str1.as_ptr());
         str2[2..8].copy_from_slice(b"hello\0");
-        test_reloc!(result_string, 4, str2.as_ptr());
-        test_reloc!(result_struct, 0, struct0.as_ptr());
-        test_reloc!(result_struct, 1, struct1.as_ptr());
-        test_reloc!(result_struct, 2, struct2.as_ptr());
-        test_reloc!(result_struct, 3, struct3.as_ptr());
-        test_reloc!(result_number, 9, struct0.as_ptr().wrapping_add(8));
-        test_reloc!(result_number, 10, ptr::from_ref(bar).cast());
+        test_reloc!(result_string.cast(), 4, str2.as_ptr());
+        test_reloc!(result_struct.cast(), 0, struct0.as_ptr());
+        test_reloc!(result_struct.cast(), 1, struct1.as_ptr());
+        test_reloc!(result_struct.cast(), 2, struct2.as_ptr());
+        test_reloc!(result_struct.cast(), 3, struct3.as_ptr());
+        test_reloc!(result_number.cast(), 9, struct0.as_ptr().wrapping_add(8));
+        test_reloc!(result_number.cast(), 10, ptr::from_ref(bar).cast());
         0
     }
 
@@ -2560,7 +3652,7 @@ const _: () = {
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        *sum = percpu_arr[offset(bpf_get_smp_processor_id())];
         for i in 0..BSS_ARRAY_LEN {
             *sum = sum.wrapping_add(array[i]);
         }
@@ -2581,7 +3673,7 @@ const _: () = {
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        *sum = percpu_arr[offset(bpf_get_smp_processor_id())];
         for i in 0..DATA_ARRAY_LEN {
             *sum = sum.wrapping_add(my_array[i]);
         }
@@ -2614,7 +3706,7 @@ const _: () = {
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        *sum = percpu_arr[offset(bpf_get_smp_processor_id())];
         for i in 0..BSS_ARRAY_LEN {
             *sum = sum.wrapping_add(array[i]);
         }
@@ -2635,7 +3727,7 @@ const _: () = {
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *sum = percpu_arr[offset(u64::from(bpf_get_smp_processor_id()))];
+        *sum = percpu_arr[offset(bpf_get_smp_processor_id())];
         for i in 0..DATA_ARRAY_LEN {
             *sum = sum.wrapping_add(my_array[i]);
         }
@@ -2729,14 +3821,16 @@ const _: () = {
 /// `prog_tests/map_init.c` states `ASSERT_OK(err, "skel_load")` on
 /// `test_map_init__load`: the kernel loads the program.
 const _: () = {
+    static HASHMAP1: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 8, 8, 2, 0);
+
     #[inline(never)]
     fn sysenter_getpgid(
-        hashmap1: *const u8,
         in_key: &u64,
         in_value: &u64,
         in_pid: &u32,
         pid_tgid: u64,
     ) -> u64 {
+        let hashmap1 = &raw const HASHMAP1;
         let cur_pid = low32(pid_tgid >> 32);
         if cur_pid == *in_pid {
             bpf_map_update_elem(
@@ -2762,11 +3856,11 @@ const _: () = {
 /// `CHECK(!skel, "skel_open_and_load", "skeleton open/load failed\n")` on
 /// `test_hash_large_key__open_and_load()`: the kernel loads the program.
 const _: () = {
+    static HASH_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4112, 4, 2, 0);
+
     #[inline(never)]
-    fn bpf_hash_large_key_test(
-        hash_map: *const u8,
-        key: Option<&mut [u8; 4112]>,
-    ) -> u64 {
+    fn bpf_hash_large_key_test(key: Option<&mut [u8; 4112]>) -> u64 {
+        let hash_map = &raw const HASH_MAP;
         let _zero: i32 = 0;
         let value: i32 = 42;
         let Some(key) = key else {
@@ -2778,7 +3872,9 @@ const _: () = {
             key.as_ptr(),
             ptr::from_ref(&value).cast(),
             0,
-        ) != 0
+        )
+        .cast_signed()
+            != 0
         {
             return 0;
         }
@@ -2796,14 +3892,16 @@ const _: () = {
 /// returns 0. `prog_tests/lookup_and_delete.c` states `ASSERT_OK(err,
 /// "test_lookup_and_delete__load")`: the kernel loads the program.
 const _: () = {
+    static HASH_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 2, 0);
+
     #[inline(never)]
     fn bpf_lookup_and_delete_test(
-        hash_map: *const u8,
         set_pid: &u32,
         set_key: &u64,
         set_value: &u64,
         pid_tgid: u64,
     ) -> u64 {
+        let hash_map = &raw const HASH_MAP;
         if u64::from(*set_pid) == pid_tgid >> 32 {
             bpf_map_update_elem(
                 hash_map,
@@ -2832,15 +3930,22 @@ const _: () = {
 /// `ASSERT_OK(ret, "test_map_lookup_percpu_elem__load")`: the kernel loads
 /// the program.
 const _: () = {
+    static PERCPU_ARRAY_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1, 0);
+    static PERCPU_HASH_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 8, 8, 1, 0);
+    static PERCPU_LRU_HASH_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_LRU_PERCPU_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
     extern "C" fn read_percpu_elem_callback(index: u64, ctx: *mut u8) -> i64 {
         let key: u64 = 0;
         let map: *const u8 =
             ptr::with_exposed_provenance(offset(load64(ctx, 0)));
         let value = bpf_map_lookup_percpu_elem(
-            map,
+            map.cast(),
             ptr::from_ref(&key).cast(),
-            low32(index),
+            u64::from(low32(index)),
         );
         if !value.is_null() {
             store64(ctx, 8, load64(ctx, 8).wrapping_add(load64(value, 0)));
@@ -2850,9 +3955,6 @@ const _: () = {
 
     #[inline(never)]
     fn sysenter_getuid(
-        percpu_array_map: *const u8,
-        percpu_hash_map: *const u8,
-        percpu_lru_hash_map: *const u8,
         nr_cpus: &i32,
         my_pid: &i32,
         pid_tgid: u64,
@@ -2860,6 +3962,9 @@ const _: () = {
         percpu_hash_elem_sum: &mut u64,
         percpu_lru_hash_elem_sum: &mut u64,
     ) -> u64 {
+        let percpu_array_map = &raw const PERCPU_ARRAY_MAP;
+        let percpu_hash_map = &raw const PERCPU_HASH_MAP;
+        let percpu_lru_hash_map = &raw const PERCPU_LRU_HASH_MAP;
         let mut map_ctx = MaybeUninit::<[u8; 16]>::uninit();
         let ctx = map_ctx.as_mut_ptr().cast::<u8>();
         if i64::from(*my_pid).cast_unsigned() != pid_tgid >> 32 {
@@ -2868,15 +3973,15 @@ const _: () = {
         let nr_loops = nr_cpus.cast_unsigned();
         store64(ctx, 0, address(percpu_array_map));
         store64(ctx, 8, 0);
-        bpf_loop(nr_loops, read_percpu_elem_callback, ctx, 0);
+        bpf_loop(u64::from(nr_loops), read_percpu_elem_callback, ctx, 0);
         *percpu_array_elem_sum = load64(ctx, 8);
         store64(ctx, 0, address(percpu_hash_map));
         store64(ctx, 8, 0);
-        bpf_loop(nr_loops, read_percpu_elem_callback, ctx, 0);
+        bpf_loop(u64::from(nr_loops), read_percpu_elem_callback, ctx, 0);
         *percpu_hash_elem_sum = load64(ctx, 8);
         store64(ctx, 0, address(percpu_lru_hash_map));
         store64(ctx, 8, 0);
-        bpf_loop(nr_loops, read_percpu_elem_callback, ctx, 0);
+        bpf_loop(u64::from(nr_loops), read_percpu_elem_callback, ctx, 0);
         *percpu_lru_hash_elem_sum = load64(ctx, 8);
         0
     }
@@ -2894,13 +3999,15 @@ const _: () = {
 /// `prog_tests/htab_update.c` switches the program on and states
 /// `ASSERT_TRUE(!err, "htab_update__load")`: the kernel loads the program.
 const _: () = {
+    static HTAB: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 24, 1, 0);
+
     #[inline(never)]
     fn bpf_obj_cancel_fields(
-        htab: *const u8,
         pid: &i32,
         update_err: &mut i32,
         pid_tgid: u64,
     ) -> u64 {
+        let htab = &raw const HTAB;
         let key: u32 = 0;
         let mut value = [0_u8; 24];
         store64(value.as_mut_ptr(), 16, 1);
@@ -2914,6 +4021,7 @@ const _: () = {
                 value.as_ptr(),
                 0,
             )
+            .cast_signed()
             .cast_unsigned(),
         )
         .cast_signed();
@@ -2933,8 +4041,12 @@ const _: () = {
 /// "skel_load", "skeleton load failed\n")` on `test_mmap__load`: the kernel
 /// loads the program.
 const _: () = {
+    static DATA_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 0, BPF_F_MMAPABLE);
+
     #[inline(never)]
-    fn test_mmap(data_map: *const u8, in_val: &u64, out_val: &mut u64) -> u64 {
+    fn test_mmap(in_val: &u64, out_val: &mut u64) -> u64 {
+        let data_map = &raw const DATA_MAP;
         let zero: i32 = 0;
         let one: i32 = 1;
         let two: i32 = 2;
@@ -2986,13 +4098,14 @@ const _: () = {
 /// `CHECK(err, "skel_load", "failed to load skeleton: %d\n", err)` on
 /// `test_skeleton__load`: the kernel loads the program.
 const _: () = {
+    static MY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 12, 1, 0);
+
     const IN6: i32 = 14;
     const IN_DYNARR_SZ: usize = 4;
     const IN_DYNARR: [i32; 4] = [10, 11, 12, 13];
 
     #[inline(never)]
     fn handler(
-        my_map: *const u8,
         in1: &i32,
         in2: &i64,
         in3: &u8,
@@ -3015,6 +4128,7 @@ const _: () = {
         zero_key: &i32,
         zero_value: &[u8; 12],
     ) -> u64 {
+        let my_map = &raw const MY_MAP;
         *out1 = *in1;
         *out2 = *in2;
         *out3 = *in3;
@@ -3059,6 +4173,8 @@ const _: () = {
 /// `test_subskeleton__load` and `ASSERT_OK(err, "obj_load")` on
 /// `bpf_object__load`: the kernel loads the programs.
 const _: () = {
+    static MAP2: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 16, 0);
+
     const ROVAR1: i32 = 10;
     const VAR1: i32 = 1;
     static CONFIG_BPF_SYSCALL: bool = true;
@@ -3069,7 +4185,8 @@ const _: () = {
     static mut LIBOUT1: i32 = 0;
 
     #[inline(never)]
-    fn lib_routine(map2: *const u8) -> i32 {
+    fn lib_routine(map2: *const BpfMap) -> i32 {
+        global();
         let key: u32 = 1;
         let value: u32 = 2;
         let _config_bpf_syscall = CONFIG_BPF_SYSCALL;
@@ -3099,18 +4216,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn handler1(
-        map2: *const u8,
-        config_bpf_syscall: &bool,
-        out1: &mut i32,
-    ) -> u64 {
+    fn handler1(config_bpf_syscall: &bool, out1: &mut i32) -> u64 {
+        let map2 = &raw const MAP2;
         let _config_bpf_syscall = *config_bpf_syscall;
         *out1 = lib_routine(map2).wrapping_mul(ROVAR1);
         0
     }
 
     #[inline(never)]
-    fn lib_perf_handler(_ctx: *const u8) -> u64 {
+    fn lib_perf_handler(
+        _ctx: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+    ) -> u64 {
         0
     }
 
@@ -3293,11 +4409,14 @@ const _: () = {
 /// `prog_tests/linked_maps.c` states `ASSERT_OK_PTR(skel, "skel_open")` on
 /// `linked_maps__open_and_load`: the kernel loads the four programs.
 const _: () = {
+    static MAP1: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 16, 0);
+    static MAP2: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 8, 0);
+
     #[inline(always)]
     fn enter(
-        map1: *const u8,
-        map2: *const u8,
-        map_weak: *const u8,
+        map1: *const BpfMap,
+        map2: *const BpfMap,
+        map_weak: *const BpfMap,
         x: i32,
         v: i64,
     ) {
@@ -3337,41 +4456,40 @@ const _: () = {
         let key: i32 = x;
         let key_struct: i64 = i64::from(x);
         let value_struct =
-            bpf_map_lookup_elem(map1, ptr::from_ref(&key_struct).cast());
+            bpf_map_lookup_elem(map1.cast(), ptr::from_ref(&key_struct).cast());
         if !value_struct.is_null() {
             *output_first = low32(load64(value_struct, 0)).cast_signed();
         }
-        let val = bpf_map_lookup_elem(map2, ptr::from_ref(&key).cast());
+        let val = bpf_map_lookup_elem(map2.cast(), ptr::from_ref(&key).cast());
         if !val.is_null() {
             *output_second = low32(load32(val, 0)).cast_signed();
         }
-        let val = bpf_map_lookup_elem(map_weak, ptr::from_ref(&key).cast());
+        let val =
+            bpf_map_lookup_elem(map_weak.cast(), ptr::from_ref(&key).cast());
         if !val.is_null() {
             *output_weak = low32(load32(val, 0)).cast_signed();
         }
     }
 
     #[inline(never)]
-    fn handler_enter1(
-        map1: *const u8,
-        map2: *const u8,
-        map_weak: *const u8,
-    ) -> u64 {
+    fn handler_enter1(map_weak: *const BpfMap) -> u64 {
+        let map1 = &raw const MAP1;
+        let map2 = &raw const MAP2;
         enter(map1, map2, map_weak, 1, 1000);
         0
     }
 
     #[inline(never)]
     fn handler_exit1(
-        map1: *const u8,
-        map2: *const u8,
         map_weak: *const u8,
         output_first1: &mut i32,
         output_second1: &mut i32,
         output_weak1: &mut i32,
     ) -> u64 {
+        let map1 = &raw const MAP1;
+        let map2 = &raw const MAP2;
         exit(
-            (map1, map2, map_weak),
+            (map1.cast(), map2.cast(), map_weak),
             2,
             output_first1,
             output_second1,
@@ -3381,26 +4499,24 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn handler_enter2(
-        map1: *const u8,
-        map2: *const u8,
-        map_weak: *const u8,
-    ) -> u64 {
+    fn handler_enter2(map_weak: *const BpfMap) -> u64 {
+        let map1 = &raw const MAP1;
+        let map2 = &raw const MAP2;
         enter(map1, map2, map_weak, 2, 2000);
         0
     }
 
     #[inline(never)]
     fn handler_exit2(
-        map1: *const u8,
-        map2: *const u8,
         map_weak: *const u8,
         output_first2: &mut i32,
         output_second2: &mut i32,
         output_weak2: &mut i32,
     ) -> u64 {
+        let map1 = &raw const MAP1;
+        let map2 = &raw const MAP2;
         exit(
-            (map1, map2, map_weak),
+            (map1.cast(), map2.cast(), map_weak),
             1,
             output_first2,
             output_second2,
@@ -3426,8 +4542,11 @@ const _: () = {
 /// `prog_tests/lru_bug.c` states `ASSERT_OK_PTR(skel,
 /// "lru_bug__open_and_load")`: the kernel loads the two programs.
 const _: () = {
+    static LRU_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_LRU_HASH, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn printk(lru_map: *const u8, pid: &i32) -> u64 {
+    fn printk(pid: &i32) -> u64 {
+        let lru_map = &raw const LRU_MAP;
         let v = [0_u8; 8];
         if *pid == bpf_get_current_task_btf().pid {
             let key: i32 = 0;
@@ -3442,7 +4561,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nanosleep(lru_map: *const u8, pid: &mut i32, result: &mut i32) -> u64 {
+    fn nanosleep(pid: &mut i32, result: &mut i32) -> u64 {
+        let lru_map = &raw const LRU_MAP;
         let val = [0_u8; 8];
         let key: i32 = 0;
         bpf_map_update_elem(
@@ -3598,18 +4718,24 @@ const _: () = {
 /// `prog_tests/bloom_filter_map.c` states `ASSERT_OK_PTR(skel,
 /// "bloom_filter_map__open_and_load")`: the kernel loads the two programs.
 const _: () = {
+    static MAP_BLOOM: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_BLOOM_FILTER, 0, 4, 10000, 0);
+
+    static MAP_RANDOM_DATA: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1000, 0);
+
     static mut ERROR: i32 = 0;
 
     #[inline(never)]
     extern "C" fn check_elem(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         val: *mut u8,
         data: *mut u8,
     ) -> i64 {
         let map: *const u8 =
             ptr::with_exposed_provenance(offset(load64(data, 0)));
-        let err = bpf_map_peek_elem(map, val);
+        let err = bpf_map_peek_elem(map.cast(), val).cast_signed();
         if err != 0 {
             let error = &raw mut ERROR;
             // SAFETY: `error` names the global `error` of the program.
@@ -3620,7 +4746,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn inner_map(outer_map: *const u8, map_random_data: *const u8) -> u64 {
+    fn inner_map(
+        outer_map: *const BpfMap,
+        map_random_data: *const BpfMap,
+    ) -> u64 {
         let mut data = MaybeUninit::<[u8; 8]>::uninit();
         let data = data.as_mut_ptr().cast::<u8>();
         let key: i32 = 0;
@@ -3638,7 +4767,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_bloom(map_bloom: *const u8, map_random_data: *const u8) -> u64 {
+    fn check_bloom() -> u64 {
+        let map_bloom = &raw const MAP_BLOOM;
+        let map_random_data = &raw const MAP_RANDOM_DATA;
         let mut data = MaybeUninit::<[u8; 8]>::uninit();
         let data = data.as_mut_ptr().cast::<u8>();
         store64(data, 0, address(map_bloom));
@@ -3661,8 +4792,13 @@ const _: () = {
 /// `bpf_prog_test_load` of `test_queue_map.bpf.o`: the kernel loads the
 /// program.
 const _: () = {
+    static MAP_IN: BpfMap = BpfMap::new(BPF_MAP_TYPE_QUEUE, 0, 4, 32, 0);
+    static MAP_OUT: BpfMap = BpfMap::new(BPF_MAP_TYPE_QUEUE, 0, 4, 32, 0);
+
     #[inline(never)]
-    fn _test(map_in: *const u8, map_out: *const u8, packet: &mut [u8]) -> u64 {
+    fn _test(packet: &mut [u8]) -> u64 {
+        let map_in = &raw const MAP_IN;
+        let map_out = &raw const MAP_OUT;
         let range = packet.as_mut_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -3674,12 +4810,14 @@ const _: () = {
             return 2;
         }
         let mut value: u32 = 0;
-        let err = bpf_map_pop_elem(map_in, ptr::from_mut(&mut value).cast());
+        let err = bpf_map_pop_elem(map_in, ptr::from_mut(&mut value).cast())
+            .cast_signed();
         if err != 0 {
             return 2;
         }
         store32(iph, 16, u64::from(value));
-        let err = bpf_map_push_elem(map_out, iph.wrapping_add(12), 0);
+        let err =
+            bpf_map_push_elem(map_out, iph.wrapping_add(12), 0).cast_signed();
         if err != 0 {
             return 2;
         }
@@ -3695,8 +4833,13 @@ const _: () = {
 /// `bpf_prog_test_load` of `test_stack_map.bpf.o`: the kernel loads the
 /// program.
 const _: () = {
+    static MAP_IN: BpfMap = BpfMap::new(BPF_MAP_TYPE_STACK, 0, 4, 32, 0);
+    static MAP_OUT: BpfMap = BpfMap::new(BPF_MAP_TYPE_STACK, 0, 4, 32, 0);
+
     #[inline(never)]
-    fn _test(map_in: *const u8, map_out: *const u8, packet: &mut [u8]) -> u64 {
+    fn _test(packet: &mut [u8]) -> u64 {
+        let map_in = &raw const MAP_IN;
+        let map_out = &raw const MAP_OUT;
         let range = packet.as_mut_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -3708,12 +4851,14 @@ const _: () = {
             return 2;
         }
         let mut value: u32 = 0;
-        let err = bpf_map_pop_elem(map_in, ptr::from_mut(&mut value).cast());
+        let err = bpf_map_pop_elem(map_in, ptr::from_mut(&mut value).cast())
+            .cast_signed();
         if err != 0 {
             return 2;
         }
         store32(iph, 16, u64::from(value));
-        let err = bpf_map_push_elem(map_out, iph.wrapping_add(12), 0);
+        let err =
+            bpf_map_push_elem(map_out, iph.wrapping_add(12), 0).cast_signed();
         if err != 0 {
             return 2;
         }
@@ -3741,9 +4886,13 @@ const _: () = {
 /// `ASSERT_OK(err, "test_map_ops__load")`: the kernel loads the seven
 /// programs.
 const _: () = {
+    static HASH_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 1, 0);
+    static STACK_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_STACK, 0, 4, 1, 0);
+    static ARRAY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+
     #[inline(never)]
     extern "C" fn callback(
-        _map: *const u8,
+        _map: *const BpfMap,
         _key: *const u8,
         _val: *mut u8,
         _ctx: *mut u8,
@@ -3752,12 +4901,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_update(
-        hash_map: *const u8,
-        pid: &i32,
-        err: &mut i64,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn map_update(pid: &i32, err: &mut i64, pid_tgid: u64) -> u64 {
+        let hash_map = &raw const HASH_MAP;
         let key: i32 = 0;
         let val: i32 = 1;
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
@@ -3768,73 +4913,62 @@ const _: () = {
             ptr::from_ref(&key).cast(),
             ptr::from_ref(&val).cast(),
             1,
-        );
+        )
+        .cast_signed();
         0
     }
 
     #[inline(never)]
-    fn map_delete(
-        hash_map: *const u8,
-        pid: &i32,
-        err: &mut i64,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn map_delete(pid: &i32, err: &mut i64, pid_tgid: u64) -> u64 {
+        let hash_map = &raw const HASH_MAP;
         let key: i32 = 0;
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *err = bpf_map_delete_elem(hash_map, ptr::from_ref(&key).cast());
+        *err = bpf_map_delete_elem(hash_map, ptr::from_ref(&key).cast())
+            .cast_signed();
         0
     }
 
     #[inline(never)]
-    fn map_push(
-        stack_map: *const u8,
-        pid: &i32,
-        err: &mut i64,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn map_push(pid: &i32, err: &mut i64, pid_tgid: u64) -> u64 {
+        let stack_map = &raw const STACK_MAP;
         let val: i32 = 1;
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *err = bpf_map_push_elem(stack_map, ptr::from_ref(&val).cast(), 0);
+        *err = bpf_map_push_elem(stack_map, ptr::from_ref(&val).cast(), 0)
+            .cast_signed();
         0
     }
 
     #[inline(never)]
-    fn map_pop(
-        stack_map: *const u8,
-        pid: &i32,
-        err: &mut i64,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn map_pop(pid: &i32, err: &mut i64, pid_tgid: u64) -> u64 {
+        let stack_map = &raw const STACK_MAP;
         let mut val = MaybeUninit::<i32>::uninit();
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *err = bpf_map_pop_elem(stack_map, val.as_mut_ptr().cast());
+        *err =
+            bpf_map_pop_elem(stack_map, val.as_mut_ptr().cast()).cast_signed();
         0
     }
 
     #[inline(never)]
-    fn map_peek(
-        stack_map: *const u8,
-        pid: &i32,
-        err: &mut i64,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn map_peek(pid: &i32, err: &mut i64, pid_tgid: u64) -> u64 {
+        let stack_map = &raw const STACK_MAP;
         let mut val = MaybeUninit::<i32>::uninit();
         if i64::from(*pid).cast_unsigned() != pid_tgid >> 32 {
             return 0;
         }
-        *err = bpf_map_peek_elem(stack_map, val.as_mut_ptr().cast());
+        *err =
+            bpf_map_peek_elem(stack_map, val.as_mut_ptr().cast()).cast_signed();
         0
     }
 
     #[inline(always)]
     fn for_each(
-        array_map: *const u8,
+        array_map: *const BpfMap,
         pid: &i32,
         err: &mut i64,
         pid_tgid: u64,
@@ -3857,27 +4991,20 @@ const _: () = {
             callback,
             callback_ctx.as_mut_ptr().cast(),
             flags,
-        );
+        )
+        .cast_signed();
     }
 
     #[inline(never)]
-    fn map_for_each_pass(
-        array_map: *const u8,
-        pid: &i32,
-        err: &mut i64,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn map_for_each_pass(pid: &i32, err: &mut i64, pid_tgid: u64) -> u64 {
+        let array_map = &raw const ARRAY_MAP;
         for_each(array_map, pid, err, pid_tgid, 0);
         0
     }
 
     #[inline(never)]
-    fn map_for_each_fail(
-        array_map: *const u8,
-        pid: &i32,
-        err: &mut i64,
-        pid_tgid: u64,
-    ) -> u64 {
+    fn map_for_each_fail(pid: &i32, err: &mut i64, pid_tgid: u64) -> u64 {
+        let array_map = &raw const ARRAY_MAP;
         for_each(array_map, pid, err, pid_tgid, 1);
         0
     }
@@ -3904,17 +5031,31 @@ const _: () = {
 /// `test_pe_preserve_elems__open_and_load`: the kernel loads the two
 /// programs.
 const _: () = {
+    static ARRAY_1: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 1, 0);
+    static ARRAY_2: BpfMap = BpfMap::new(
+        BPF_MAP_TYPE_PERF_EVENT_ARRAY,
+        4,
+        4,
+        1,
+        BPF_F_PRESERVE_ELEMS,
+    );
+
     #[inline(never)]
-    fn read_array_1(array_1: *const u8) -> u64 {
+    fn read_array_1() -> u64 {
+        let array_1 = &raw const ARRAY_1;
         let mut val = MaybeUninit::<[u8; 24]>::uninit();
         bpf_perf_event_read_value(array_1, 0, val.as_mut_ptr().cast(), 24)
+            .cast_signed()
             .cast_unsigned()
     }
 
     #[inline(never)]
-    fn read_array_2(array_2: *const u8) -> u64 {
+    fn read_array_2() -> u64 {
+        let array_2 = &raw const ARRAY_2;
         let mut val = MaybeUninit::<[u8; 24]>::uninit();
         bpf_perf_event_read_value(array_2, 0, val.as_mut_ptr().cast(), 24)
+            .cast_signed()
             .cast_unsigned()
     }
 
@@ -3931,8 +5072,10 @@ const _: () = {
 /// `BPF_PROG_TYPE_TRACEPOINT` and states `CHECK(err < 0,
 /// "bpf_object__load: %d", err)`: the kernel loads the program.
 const _: () = {
+    static BTF_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 4, 0);
+
     #[inline(never)]
-    fn test_long_fname_2(btf_map: *const u8) -> i32 {
+    fn test_long_fname_2(btf_map: *const BpfMap) -> i32 {
         let key: i32 = 0;
         let counts = bpf_map_lookup_elem(btf_map, ptr::from_ref(&key).cast());
         if counts.is_null() {
@@ -3943,12 +5086,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_long_fname_1(btf_map: *const u8) -> i32 {
+    fn test_long_fname_1(btf_map: *const BpfMap) -> i32 {
+        global();
         test_long_fname_2(btf_map)
     }
 
     #[inline(never)]
-    fn _dummy_tracepoint(btf_map: *const u8) -> u64 {
+    fn _dummy_tracepoint() -> u64 {
+        let btf_map = &raw const BTF_MAP;
         i64::from(test_long_fname_1(btf_map)).cast_unsigned()
     }
 
@@ -3962,8 +5107,11 @@ const _: () = {
 /// "bpf_object__load: %d", err)` with `btf_kv_notfound`: the kernel loads
 /// the program.
 const _: () = {
+    static BTF_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 4, 0);
+
     #[inline(never)]
-    fn test_long_fname_2(btf_map: *const u8) -> i32 {
+    fn test_long_fname_2(btf_map: *const BpfMap) -> i32 {
+        global();
         let key: i32 = 0;
         let counts = bpf_map_lookup_elem(btf_map, ptr::from_ref(&key).cast());
         if counts.is_null() {
@@ -3974,12 +5122,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_long_fname_1(btf_map: *const u8) -> i32 {
+    fn test_long_fname_1(btf_map: *const BpfMap) -> i32 {
+        global();
         test_long_fname_2(btf_map)
     }
 
     #[inline(never)]
-    fn _dummy_tracepoint(btf_map: *const u8) -> u64 {
+    fn _dummy_tracepoint() -> u64 {
+        let btf_map = &raw const BTF_MAP;
         i64::from(test_long_fname_1(btf_map)).cast_unsigned()
     }
 
@@ -3992,8 +5142,11 @@ const _: () = {
 /// states `ASSERT_OK(err, "bpf_prog_test_load")` on each load of
 /// `test_obj_id.bpf.o`: the kernel loads the program.
 const _: () = {
+    static TEST_MAP_ID: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn test_obj_id(test_map_id: *const u8) -> u64 {
+    fn test_obj_id() -> u64 {
+        let test_map_id = &raw const TEST_MAP_ID;
         let key: u32 = 0;
         let _value =
             bpf_map_lookup_elem(test_map_id, ptr::from_ref(&key).cast());
@@ -4027,13 +5180,19 @@ const _: () = {
 /// `rhash__load` for each program it runs: the kernel loads the nine
 /// programs.
 const _: () = {
+    static RHMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_RHASH, 4, 132, 128, BPF_F_NO_PREALLOC);
+    static SPECIAL_FIELDS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_RHASH, 4, 16, 1, BPF_F_NO_PREALLOC);
+
     #[inline(always)]
     fn set(err: &mut i32, answer: i64) {
         *err = low32(answer.cast_unsigned()).cast_signed();
     }
 
     #[inline(never)]
-    fn test_rhash_lookup_update(rhmap: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_lookup_update(err: &mut i32) -> u64 {
+        let rhmap = &raw const RHMAP;
         let key: i32 = 5;
         let mut empty = [0_u32; 33];
         empty[32] = 3;
@@ -4049,7 +5208,8 @@ const _: () = {
                 (&raw const key).cast(),
                 empty.as_ptr().cast(),
                 1,
-            ),
+            )
+            .cast_signed(),
         );
         if *err != 0 {
             return 1;
@@ -4064,7 +5224,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_update_delete(rhmap: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_update_delete(err: &mut i32) -> u64 {
+        let rhmap = &raw const RHMAP;
         let key: i32 = 6;
         let mut empty = [0_u32; 33];
         empty[32] = 4;
@@ -4080,12 +5241,16 @@ const _: () = {
                 (&raw const key).cast(),
                 empty.as_ptr().cast(),
                 1,
-            ),
+            )
+            .cast_signed(),
         );
         if *err != 0 {
             return 2;
         }
-        set(err, bpf_map_delete_elem(rhmap, (&raw const key).cast()));
+        set(
+            err,
+            bpf_map_delete_elem(rhmap, (&raw const key).cast()).cast_signed(),
+        );
         if *err != 0 {
             return 3;
         }
@@ -4099,7 +5264,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_update_elements(rhmap: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_update_elements(err: &mut i32) -> u64 {
+        let rhmap = &raw const RHMAP;
         let mut key: i32;
         let mut empty = [0_u32; 33];
         empty[32] = 4;
@@ -4119,7 +5285,8 @@ const _: () = {
                     (&raw const key).cast(),
                     empty.as_ptr().cast(),
                     1,
-                ),
+                )
+                .cast_signed(),
             );
             if *err != 0 {
                 return 2;
@@ -4134,7 +5301,11 @@ const _: () = {
         i = 0;
         while i < 128 {
             key = i;
-            set(err, bpf_map_delete_elem(rhmap, (&raw const key).cast()));
+            set(
+                err,
+                bpf_map_delete_elem(rhmap, (&raw const key).cast())
+                    .cast_signed(),
+            );
             if *err != 0 {
                 return 3;
             }
@@ -4150,7 +5321,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_update_exist(rhmap: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_update_exist(err: &mut i32) -> u64 {
+        let rhmap = &raw const RHMAP;
         let key: i32 = 10;
         let mut val1 = [0_u32; 33];
         let mut val2 = [0_u32; 33];
@@ -4162,7 +5334,8 @@ const _: () = {
             (&raw const key).cast(),
             val1.as_ptr().cast(),
             2,
-        );
+        )
+        .cast_signed();
         if ret != -2 {
             return 1;
         }
@@ -4171,7 +5344,8 @@ const _: () = {
             (&raw const key).cast(),
             val1.as_ptr().cast(),
             1,
-        );
+        )
+        .cast_signed();
         if ret != 0 {
             return 2;
         }
@@ -4184,7 +5358,8 @@ const _: () = {
             (&raw const key).cast(),
             val2.as_ptr().cast(),
             2,
-        );
+        )
+        .cast_signed();
         if ret != 0 {
             return 4;
         }
@@ -4198,7 +5373,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_update_any(rhmap: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_update_any(err: &mut i32) -> u64 {
+        let rhmap = &raw const RHMAP;
         let key: i32 = 11;
         let mut val1 = [0_u32; 33];
         let mut val2 = [0_u32; 33];
@@ -4210,7 +5386,8 @@ const _: () = {
             (&raw const key).cast(),
             val1.as_ptr().cast(),
             0,
-        );
+        )
+        .cast_signed();
         if ret != 0 {
             return 1;
         }
@@ -4223,7 +5400,8 @@ const _: () = {
             (&raw const key).cast(),
             val2.as_ptr().cast(),
             0,
-        );
+        )
+        .cast_signed();
         if ret != 0 {
             return 3;
         }
@@ -4237,7 +5415,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_noexist_duplicate(rhmap: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_noexist_duplicate(err: &mut i32) -> u64 {
+        let rhmap = &raw const RHMAP;
         let key: i32 = 12;
         let mut val = [0_u32; 33];
         val[32] = 600;
@@ -4247,7 +5426,8 @@ const _: () = {
             (&raw const key).cast(),
             val.as_ptr().cast(),
             1,
-        );
+        )
+        .cast_signed();
         if ret != 0 {
             return 1;
         }
@@ -4256,7 +5436,8 @@ const _: () = {
             (&raw const key).cast(),
             val.as_ptr().cast(),
             1,
-        );
+        )
+        .cast_signed();
         if ret != -17 {
             return 2;
         }
@@ -4266,10 +5447,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_delete_nonexistent(rhmap: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_delete_nonexistent(err: &mut i32) -> u64 {
+        let rhmap = &raw const RHMAP;
         let key: i32 = 99999;
         *err = 1;
-        let ret = bpf_map_delete_elem(rhmap, (&raw const key).cast());
+        let ret =
+            bpf_map_delete_elem(rhmap, (&raw const key).cast()).cast_signed();
         if ret != -2 {
             return 1;
         }
@@ -4278,7 +5461,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_kptr_update(special_fields: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_kptr_update(err: &mut i32) -> u64 {
+        let special_fields = &raw const SPECIAL_FIELDS;
         let mut val1 = [0_u64; 2];
         let mut val2 = [0_u64; 2];
         val1[1] = 1;
@@ -4290,7 +5474,9 @@ const _: () = {
             (&raw const key).cast(),
             val1.as_ptr().cast(),
             1,
-        ) != 0
+        )
+        .cast_signed()
+            != 0
         {
             return 1;
         }
@@ -4316,7 +5502,9 @@ const _: () = {
             (&raw const key).cast(),
             val2.as_ptr().cast(),
             2,
-        ) != 0
+        )
+        .cast_signed()
+            != 0
         {
             return 5;
         }
@@ -4332,7 +5520,10 @@ const _: () = {
         }
         bpf_task_release(old.cast());
         *err = 8;
-        if bpf_map_delete_elem(special_fields, (&raw const key).cast()) != 0 {
+        if bpf_map_delete_elem(special_fields, (&raw const key).cast())
+            .cast_signed()
+            != 0
+        {
             return 8;
         }
         *err = 0;
@@ -4340,7 +5531,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_rhash_kptr_delete(special_fields: *const u8, err: &mut i32) -> u64 {
+    fn test_rhash_kptr_delete(err: &mut i32) -> u64 {
+        let special_fields = &raw const SPECIAL_FIELDS;
         let val = [0_u64; 2];
         let key: i32 = 0;
         *err = 1;
@@ -4349,7 +5541,9 @@ const _: () = {
             (&raw const key).cast(),
             val.as_ptr().cast(),
             1,
-        ) != 0
+        )
+        .cast_signed()
+            != 0
         {
             return 1;
         }
@@ -4370,7 +5564,10 @@ const _: () = {
             return 4;
         }
         *err = 5;
-        if bpf_map_delete_elem(special_fields, (&raw const key).cast()) != 0 {
+        if bpf_map_delete_elem(special_fields, (&raw const key).cast())
+            .cast_signed()
+            != 0
+        {
             return 5;
         }
         *err = 6;
@@ -4407,7 +5604,9 @@ const _: () = {
 /// kernel loads both programs, each exit inside `[0, 3]`.
 const _: () = {
     #[inline(never)]
-    fn prog(_ctx: *const u8) -> u64 {
+    fn prog(
+        _ctx: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+    ) -> u64 {
         bounded(0, 0, 3)
     }
 
@@ -4420,7 +5619,9 @@ const _: () = {
     const BPF_METADATA_B: i32 = 2;
 
     #[inline(never)]
-    fn prog(_ctx: *const u8) -> u64 {
+    fn prog(
+        _ctx: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+    ) -> u64 {
         bounded(u64::from(BPF_METADATA_B != 0), 0, 3)
     }
 
@@ -4441,7 +5642,7 @@ const _: () = {
 /// `fprintf(stderr, "failed to load map: %s", ...)` and `exit(1)` past a
 /// failing `bpf_hashmap_lookup__load`: the kernel loads the program.
 const _: () = {
-    static HASH_MAP_BENCH: u8 = 0;
+    static HASH_MAP_BENCH: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 0, 0, 0, 0);
     static mut NR_ENTRIES: u64 = 0;
     static mut KEY: [u32; 256] = [0; 256];
 
@@ -4466,7 +5667,13 @@ const _: () = {
         // SAFETY: the loader alone writes `nr_entries`, before the load.
         let nr_entries = unsafe { *(&raw const NR_ENTRIES) };
         i64::from(
-            bpf_loop(low32(nr_entries), lookup_callback, ptr::null_mut(), 0)
+            bpf_loop(
+                u64::from(low32(nr_entries)),
+                lookup_callback,
+                ptr::null_mut(),
+                0,
+            )
+            .cast_signed()
                 == 0,
         )
     }
@@ -4479,10 +5686,15 @@ const _: () = {
         start_time: u64,
         end_time: u64,
     ) -> u64 {
-        let cpu = bpf_get_smp_processor_id();
+        let cpu = low32(bpf_get_smp_processor_id());
         let slot = offset(u64::from(cpu & 255));
         let times_index = low32(mod64(percpu_times_index[slot], 32));
-        bpf_loop(low32(*nr_loops), loop_lookup_callback, ptr::null_mut(), 0);
+        bpf_loop(
+            u64::from(low32(*nr_loops)),
+            loop_lookup_callback,
+            ptr::null_mut(),
+            0,
+        );
         percpu_times[slot][offset(u64::from(times_index))] =
             end_time.wrapping_sub(start_time);
         percpu_times_index[slot] = percpu_times_index[slot].wrapping_add(1);
@@ -4502,7 +5714,8 @@ const _: () = {
 /// to load skeleton\n")` and `exit(1)` past a failing
 /// `bpf_hashmap_full_update_bench__load`: the kernel loads the program.
 const _: () = {
-    static HASH_MAP_BENCH: u8 = 0;
+    static HASH_MAP_BENCH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1000, 0);
 
     #[inline(never)]
     extern "C" fn loop_update_callback(_index: u64, key: *mut u8) -> i64 {
@@ -4523,10 +5736,10 @@ const _: () = {
         start_time: u64,
         end_time: u64,
     ) -> u64 {
-        let cpu = bpf_get_smp_processor_id();
+        let cpu = low32(bpf_get_smp_processor_id());
         let mut key = cpu.wrapping_add(1000);
         bpf_loop(
-            low32(*nr_loops),
+            u64::from(low32(*nr_loops)),
             loop_update_callback,
             (&raw mut key).cast(),
             0,
@@ -4571,7 +5784,7 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
 
         #[inline(always)]
         fn log_result(key: u32) {
-            let cpu = bpf_get_smp_processor_id();
+            let cpu = low32(bpf_get_smp_processor_id());
             let slot = offset(u64::from(cpu & 255));
             // SAFETY: the programs and the callback of the block alone write
             // the statistics.
@@ -4583,16 +5796,16 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
 
         #[inline(never)]
         extern "C" fn bloom_callback(
-            _map: *const u8,
+            _map: *const BpfMap,
             _key: *const u8,
             val: *mut u8,
             data: *mut u8,
         ) -> i64 {
             let map = ptr::with_exposed_provenance::<u8>(offset(load64(data, 0)));
             let err = if load8(data, 8) != 0 {
-                bpf_map_push_elem(map, val, 0)
+                bpf_map_push_elem(map.cast::<BpfMap>(), val, 0).cast_signed()
             } else {
-                bpf_map_peek_elem(map, val)
+                bpf_map_peek_elem(map.cast(), val).cast_signed()
             };
             if err != 0 {
                 // SAFETY: the programs and the callback of the block alone
@@ -4609,7 +5822,7 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
             let mut data = [0_u64; 2];
             data[0] = address(bloom_map);
             data[1] = 0;
-            bpf_for_each_map_elem(array_map, bloom_callback, data.as_mut_ptr().cast(), 0);
+            bpf_for_each_map_elem(array_map.cast::<BpfMap>(), bloom_callback, data.as_mut_ptr().cast(), 0);
             0
         }
 
@@ -4618,7 +5831,7 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
             let mut data = [0_u64; 2];
             data[0] = address(bloom_map);
             data[1] = 1;
-            bpf_for_each_map_elem(array_map, bloom_callback, data.as_mut_ptr().cast(), 0);
+            bpf_for_each_map_elem(array_map.cast::<BpfMap>(), bloom_callback, data.as_mut_ptr().cast(), 0);
             0
         }
 
@@ -4638,7 +5851,7 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
                 let key = rand_vals.as_mut_ptr().wrapping_add(offset(u64::from(index)));
                 let mut hit = false;
                 if HASHMAP_USE_BLOOM {
-                    let err = bpf_map_peek_elem(bloom_map, key);
+                    let err = bpf_map_peek_elem(bloom_map.cast::<BpfMap>(), key).cast_signed();
                     if err != 0 {
                         if err != -2 {
                             // SAFETY: the programs and the callback of the
@@ -4651,7 +5864,7 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
                     }
                 }
                 if !hit {
-                    let result = bpf_map_lookup_elem(hashmap, key);
+                    let result = bpf_map_lookup_elem(hashmap.cast(), key);
                     if !result.is_null() {
                         log_result(0);
                     } else {
@@ -4693,7 +5906,8 @@ bloom_filter_bench!(true, true);
 const _: () = {
     use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
-    static HTAB: u8 = 0;
+    static HTAB: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 0, 0, BPF_F_NO_PREALLOC);
     static ZEROED_VALUE: [u8; 4096] = [0; 4096];
 
     #[inline(always)]
@@ -4742,7 +5956,7 @@ const _: () = {
     #[inline(never)]
     fn overwrite(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
         let mut update = [0_u32; 2];
-        update[0] = bpf_get_smp_processor_id();
+        update[0] = low32(bpf_get_smp_processor_id());
         update[1] = *nr_thread;
         bpf_loop(64, overwrite_htab, update.as_mut_ptr().cast(), 0);
         add(op_cnt, 1);
@@ -4752,10 +5966,10 @@ const _: () = {
     #[inline(never)]
     fn batch_add_batch_del(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
         let mut update = [0_u32; 2];
-        update[0] = bpf_get_smp_processor_id();
+        update[0] = low32(bpf_get_smp_processor_id());
         update[1] = *nr_thread;
         bpf_loop(64, overwrite_htab, update.as_mut_ptr().cast(), 0);
-        update[0] = bpf_get_smp_processor_id();
+        update[0] = low32(bpf_get_smp_processor_id());
         bpf_loop(64, del_htab, update.as_mut_ptr().cast(), 0);
         add(op_cnt, 2);
         0
@@ -4764,7 +5978,7 @@ const _: () = {
     #[inline(never)]
     fn add_only(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
         let mut update = [0_u32; 2];
-        update[0] = div32(bpf_get_smp_processor_id(), 2);
+        update[0] = div32(low32(bpf_get_smp_processor_id()), 2);
         update[1] = div32(*nr_thread, 2);
         bpf_loop(64, newwrite_htab, update.as_mut_ptr().cast(), 0);
         add(op_cnt, 1);
@@ -4774,7 +5988,7 @@ const _: () = {
     #[inline(never)]
     fn del_only(nr_thread: &u32, op_cnt: &mut i64) -> u64 {
         let mut update = [0_u32; 2];
-        update[0] = div32(bpf_get_smp_processor_id(), 2);
+        update[0] = div32(low32(bpf_get_smp_processor_id()), 2);
         update[1] = div32(*nr_thread, 2);
         bpf_loop(64, del_htab, update.as_mut_ptr().cast(), 0);
         add(op_cnt, 1);
@@ -4810,7 +6024,8 @@ const _: () = {
 const _: () = {
     use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
-    static TRIE_MAP: u8 = 0;
+    static TRIE_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_LPM_TRIE, 8, 4, 100000000, BPF_F_NO_PREALLOC);
     static mut NR_ENTRIES: u32 = 0;
     static mut PREFIXLEN: u32 = 0;
     static mut RANDOM: bool = false;
@@ -4841,7 +6056,10 @@ const _: () = {
         }
         let mut name = [0_u8; 16];
         bpf_probe_read_kernel_str(name.as_mut_ptr(), 16, map.wrapping_add(136));
-        if bpf_strncmp(name.as_ptr(), 16, b"trie_free_map\0".as_ptr()) != 0 {
+        if bpf_strncmp(name.as_ptr(), 16, b"trie_free_map\0".as_ptr())
+            .cast_signed()
+            != 0
+        {
             return 0;
         }
         *latency_free_start = ktime;
@@ -4872,7 +6090,10 @@ const _: () = {
         unsafe {
             key[0] = *(&raw const PREFIXLEN);
             if *(&raw const RANDOM) {
-                key[1] = mod32(bpf_get_prandom_u32(), *(&raw const NR_ENTRIES));
+                key[1] = mod32(
+                    low32(bpf_get_prandom_u32()),
+                    *(&raw const NR_ENTRIES),
+                );
             } else {
                 let cur_key = *(&raw const CUR_KEY);
                 *(&raw mut CUR_KEY) = cur_key.wrapping_add(1);
@@ -4924,7 +6145,8 @@ const _: () = {
             key.as_ptr().cast(),
             (&raw const val).cast(),
             1,
-        );
+        )
+        .cast_signed();
         if err != 0 {
             store32(retval, 0, u64::from(low32(err.cast_unsigned())));
             return 1;
@@ -4946,7 +6168,8 @@ const _: () = {
             key.as_ptr().cast(),
             (&raw const val).cast(),
             2,
-        );
+        )
+        .cast_signed();
         if err != 0 {
             store32(retval, 0, u64::from(low32(err.cast_unsigned())));
             return 1;
@@ -4958,7 +6181,8 @@ const _: () = {
     extern "C" fn delete(_index: u64, retval: *mut u8) -> i64 {
         let mut key = [0_u32; 2];
         generate_key(&mut key);
-        let err = bpf_map_delete_elem(&raw const TRIE_MAP, key.as_ptr().cast());
+        let err = bpf_map_delete_elem(&raw const TRIE_MAP, key.as_ptr().cast())
+            .cast_signed();
         if err != 0 {
             store32(retval, 0, u64::from(low32(err.cast_unsigned())));
             return 1;
@@ -4981,12 +6205,12 @@ const _: () = {
         let mut err: i32 = 0;
         let err_ptr = (&raw mut err).cast::<u8>();
         let loops = match *op {
-            0 => bpf_loop(10000, noop, ptr::null_mut(), 0),
-            1 => bpf_loop(10000, baseline, ptr::null_mut(), 0),
-            2 => bpf_loop(10000, lookup, err_ptr, 0),
-            3 => bpf_loop(10000, insert, err_ptr, 0),
-            4 => bpf_loop(10000, update, err_ptr, 0),
-            5 => bpf_loop(10000, delete, err_ptr, 0),
+            0 => bpf_loop(10000, noop, ptr::null_mut(), 0).cast_signed(),
+            1 => bpf_loop(10000, baseline, ptr::null_mut(), 0).cast_signed(),
+            2 => bpf_loop(10000, lookup, err_ptr, 0).cast_signed(),
+            3 => bpf_loop(10000, insert, err_ptr, 0).cast_signed(),
+            4 => bpf_loop(10000, update, err_ptr, 0).cast_signed(),
+            5 => bpf_loop(10000, delete, err_ptr, 0).cast_signed(),
             _ => {
                 bpf_trace_printk(
                     b"invalid benchmark operation\n\0".as_ptr(),
@@ -5033,8 +6257,16 @@ macro local_storage_bench($use_hashmap:literal, $interleave:literal) {
         const NUM_MAPS: u32 = 1000;
         const INTERLEAVE: u32 = $interleave;
 
-        static ARRAY_OF_LOCAL_STORAGE_MAPS: u8 = 0;
-        static ARRAY_OF_HASH_MAPS: u8 = 0;
+        static ARRAY_OF_LOCAL_STORAGE_MAPS: BpfMap =
+            BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1000, 0)
+                .inner(&ARRAY_OF_LOCAL_STORAGE_MAPS_INNER);
+        static ARRAY_OF_LOCAL_STORAGE_MAPS_INNER: BpfMap =
+            BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 4, 0, BPF_F_NO_PREALLOC);
+        static ARRAY_OF_HASH_MAPS: BpfMap =
+            BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1000, 0)
+                .inner(&ARRAY_OF_HASH_MAPS_INNER);
+        static ARRAY_OF_HASH_MAPS_INNER: BpfMap =
+            BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 4194304, 0);
 
         #[repr(C)]
         struct LoopCtx {
@@ -5059,12 +6291,15 @@ macro local_storage_bench($use_hashmap:literal, $interleave:literal) {
             // `get_local`, which the loop hands to each step.
             unsafe {
                 if USE_HASHMAP != 0 {
-                    idx = mod32(bpf_get_prandom_u32(), HASHMAP_NUM_KEYS)
+                    idx = mod32(low32(bpf_get_prandom_u32()), HASHMAP_NUM_KEYS)
                         .cast_signed();
-                    bpf_map_lookup_elem(inner_map, (&raw const idx).cast());
+                    bpf_map_lookup_elem(
+                        inner_map.cast(),
+                        (&raw const idx).cast(),
+                    );
                 } else {
                     bpf_task_storage_get(
-                        inner_map,
+                        inner_map.cast(),
                         (*lctx).task,
                         (&raw mut idx).cast(),
                         1,
@@ -5115,3 +6350,34 @@ macro local_storage_bench($use_hashmap:literal, $interleave:literal) {
 local_storage_bench!(1, 0);
 local_storage_bench!(0, 0);
 local_storage_bench!(0, 1);
+
+/// `test_lru_map.c:42` to `:92`, `bpf_map_lookup_elem_with_ref_bit`: the
+/// `sched_cls` program the runner loads for each lookup it checks against an
+/// LRU map (`BPF_MAP_TYPE_LRU_HASH` and `BPF_MAP_TYPE_LRU_PERCPU_HASH` from
+/// `create_map`, 8-byte keys and values): `r9` the address of the 8-byte
+/// value of a fresh one-entry array map (`BPF_LD_MAP_VALUE(BPF_REG_9, 0,
+/// 0)`), the key the runner writes into the `ld_imm64` of `r3` (`key`, an
+/// argument of the body) stored at `r10 - 8` and handed to
+/// `bpf_map_lookup_elem`, and for a found entry its 8 bytes copied into the
+/// array value and 42 returned (1 for none). The runner states
+/// `assert(!bpf_map_lookup_elem_with_ref_bit(lru_map_fd, key, value))`, an
+/// answer of 0 that the failed load (`pfd < 0`, -1) leaves out: the kernel
+/// loads the program for both map types.
+const _: () = {
+    #[inline(never)]
+    fn bpf_map_lookup_elem_with_ref_bit(
+        array_value: &mut [u8; 8],
+        lru_value: Option<&[u8; 8]>,
+        key: u64,
+    ) -> u64 {
+        let r9 = array_value.as_mut_ptr();
+        let _key: u64 = key;
+        let Some(value) = lru_value else {
+            return 1;
+        };
+        store64(r9, 0, load64(value.as_ptr(), 0));
+        42
+    }
+
+    holds!(bpf_map_lookup_elem_with_ref_bit => [LinuxSafe, XDP]);
+};
