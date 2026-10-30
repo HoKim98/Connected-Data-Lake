@@ -59,6 +59,13 @@
 //! `errors/err-address-overflow-offset.data`,
 //! `errors/err-address-underflow.data`,
 //! `errors/err-integer-overflow-bounds.data`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use core::mem::MaybeUninit;
 
@@ -73,7 +80,9 @@ use super::*;
 /// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn stack_out_of_bounds() -> u64 {
+    fn stack_out_of_bounds(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -82,7 +91,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_out_of_bounds_unprivileged() -> u64 {
+    fn stack_out_of_bounds_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -113,7 +124,9 @@ const _: () = {
     static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
 
     #[inline(never)]
-    fn uninitialized_stack1() -> u64 {
+    fn uninitialized_stack1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
@@ -123,7 +136,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uninitialized_stack1_unprivileged() -> u64 {
+    fn uninitialized_stack1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
@@ -134,14 +149,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uninitialized_stack2() -> u64 {
+    fn uninitialized_stack2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let frame = MaybeUninit::<[u8; 8]>::uninit();
         let r2 = frame.as_ptr().cast::<u8>().wrapping_add(8);
         load64(r2, -8)
     }
 
     #[inline(never)]
-    fn uninitialized_stack2_unprivileged() -> u64 {
+    fn uninitialized_stack2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let frame = MaybeUninit::<[u8; 8]>::uninit();
         let r2 = frame.as_ptr().cast::<u8>().wrapping_add(8);
@@ -170,20 +189,26 @@ const _: () = {
 /// `non_invalid_fp_arithmetic` and ends `invalid_fp_arithmetic` for it.
 const _: () = {
     #[inline(never)]
-    fn invalid_fp_arithmetic() -> u64 {
+    fn invalid_fp_arithmetic(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 0;
         ended()
     }
 
     #[inline(never)]
-    fn invalid_fp_arithmetic_unprivileged() -> u64 {
+    fn invalid_fp_arithmetic_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let _r0: u64 = 0;
         ended()
     }
 
     #[inline(never)]
-    fn non_invalid_fp_arithmetic() -> u64 {
+    fn non_invalid_fp_arithmetic(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
@@ -192,7 +217,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_invalid_fp_arithmetic_unprivileged() -> u64 {
+    fn non_invalid_fp_arithmetic_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -222,12 +249,16 @@ const _: () = {
 /// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn misaligned_read_from_stack() -> u64 {
+    fn misaligned_read_from_stack(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn misaligned_read_from_stack_unprivileged() -> u64 {
+    fn misaligned_read_from_stack_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
@@ -262,7 +293,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_ptr_arith_preserves_frameno(value: Option<&mut [u8; 8]>) -> u64 {
+    fn stack_ptr_arith_preserves_frameno(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -289,7 +323,9 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn with_32_bit_wraparound_test1() -> u64 {
+    fn with_32_bit_wraparound_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add(0x7fffffff);
@@ -300,7 +336,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_32_bit_wraparound_test1_unprivileged() -> u64 {
+    fn with_32_bit_wraparound_test1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -312,7 +350,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_32_bit_wraparound_test2() -> u64 {
+    fn with_32_bit_wraparound_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add(0x3fffffff);
@@ -323,7 +363,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_32_bit_wraparound_test2_unprivileged() -> u64 {
+    fn with_32_bit_wraparound_test2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -335,7 +377,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_32_bit_wraparound_test3() -> u64 {
+    fn with_32_bit_wraparound_test3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add(0x1fffffff);
@@ -346,7 +390,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_32_bit_wraparound_test3_unprivileged() -> u64 {
+    fn with_32_bit_wraparound_test3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -389,7 +435,9 @@ const _: () = {
 /// `load_out_of_bounds_high` for it.
 const _: () = {
     #[inline(never)]
-    fn ptr_to_stack_store_load() -> u64 {
+    fn ptr_to_stack_store_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let mut r1 = frame.as_mut_ptr().wrapping_add(8);
         r1 = r1.wrapping_offset(-10);
@@ -399,7 +447,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_to_stack_store_load_unprivileged() -> u64 {
+    fn ptr_to_stack_store_load_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let mut r1 = frame.as_mut_ptr().wrapping_add(8);
@@ -410,29 +460,39 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_bad_alignment_on_off() -> u64 {
+    fn load_bad_alignment_on_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn load_bad_alignment_on_off_unprivileged() -> u64 {
+    fn load_bad_alignment_on_off_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
 
     #[inline(never)]
-    fn load_bad_alignment_on_reg() -> u64 {
+    fn load_bad_alignment_on_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn load_bad_alignment_on_reg_unprivileged() -> u64 {
+    fn load_bad_alignment_on_reg_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
 
     #[inline(never)]
-    fn load_out_of_bounds_low() -> u64 {
+    fn load_out_of_bounds_low(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-80000);
@@ -442,7 +502,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_out_of_bounds_low_unprivileged() -> u64 {
+    fn load_out_of_bounds_low_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -453,7 +515,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_out_of_bounds_high() -> u64 {
+    fn load_out_of_bounds_high(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let mut r1 = frame.as_mut_ptr().wrapping_add(8);
         r1 = r1.wrapping_offset(-8);
@@ -463,7 +527,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_out_of_bounds_high_unprivileged() -> u64 {
+    fn load_out_of_bounds_high_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let mut r1 = frame.as_mut_ptr().wrapping_add(8);
@@ -514,7 +580,9 @@ const _: () = {
 /// `to_stack_check_high_6` and `to_stack_check_high_7` for it.
 const _: () = {
     #[inline(never)]
-    fn to_stack_check_high_1() -> u64 {
+    fn to_stack_check_high_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
         r1 = r1.wrapping_offset(-1);
@@ -524,7 +592,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_1_unprivileged() -> u64 {
+    fn to_stack_check_high_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
@@ -535,7 +605,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_2() -> u64 {
+    fn to_stack_check_high_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 1];
         let r1 = frame.as_mut_ptr().wrapping_add(1);
         let r0: u64 = 42;
@@ -544,7 +616,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_2_unprivileged() -> u64 {
+    fn to_stack_check_high_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 1];
         let r1 = frame.as_mut_ptr().wrapping_add(1);
@@ -554,7 +628,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_3() -> u64 {
+    fn to_stack_check_high_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
         r1 = r1.wrapping_add(0);
@@ -564,7 +640,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_3_unprivileged() -> u64 {
+    fn to_stack_check_high_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
@@ -575,7 +653,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_4() -> u64 {
+    fn to_stack_check_high_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
         r1 = r1.wrapping_add(0);
@@ -585,7 +665,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_4_unprivileged() -> u64 {
+    fn to_stack_check_high_4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 1];
         let mut r1 = frame.as_mut_ptr().wrapping_add(1);
@@ -596,7 +678,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_5() -> u64 {
+    fn to_stack_check_high_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add((1 << 29) - 1);
@@ -606,7 +690,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_5_unprivileged() -> u64 {
+    fn to_stack_check_high_5_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -617,7 +703,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_6() -> u64 {
+    fn to_stack_check_high_6(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add((1 << 29) - 1);
@@ -627,7 +715,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_6_unprivileged() -> u64 {
+    fn to_stack_check_high_6_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -638,7 +728,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_7() -> u64 {
+    fn to_stack_check_high_7(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_add((1 << 29) - 1);
@@ -649,7 +741,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_high_7_unprivileged() -> u64 {
+    fn to_stack_check_high_7_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -703,7 +797,9 @@ const _: () = {
 /// `to_stack_check_low_6` and `to_stack_check_low_7` for it.
 const _: () = {
     #[inline(never)]
-    fn to_stack_check_low_1() -> u64 {
+    fn to_stack_check_low_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-512);
@@ -713,7 +809,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_1_unprivileged() -> u64 {
+    fn to_stack_check_low_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -724,7 +822,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_2() -> u64 {
+    fn to_stack_check_low_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-513);
@@ -734,7 +834,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_2_unprivileged() -> u64 {
+    fn to_stack_check_low_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -745,7 +847,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_3() -> u64 {
+    fn to_stack_check_low_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-513);
@@ -755,7 +859,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_3_unprivileged() -> u64 {
+    fn to_stack_check_low_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -766,7 +872,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_4() -> u64 {
+    fn to_stack_check_low_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 =
@@ -777,7 +885,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_4_unprivileged() -> u64 {
+    fn to_stack_check_low_4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -789,7 +899,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_5() -> u64 {
+    fn to_stack_check_low_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-((1 << 29) - 1));
@@ -799,7 +911,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_5_unprivileged() -> u64 {
+    fn to_stack_check_low_5_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -810,7 +924,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_6() -> u64 {
+    fn to_stack_check_low_6(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-((1 << 29) - 1));
@@ -820,7 +936,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_6_unprivileged() -> u64 {
+    fn to_stack_check_low_6_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -831,7 +949,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_7() -> u64 {
+    fn to_stack_check_low_7(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-((1 << 29) - 1));
@@ -842,7 +962,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_stack_check_low_7_unprivileged() -> u64 {
+    fn to_stack_check_low_7_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -890,7 +1012,9 @@ const _: () = {
 /// the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
-    fn stack_mixed_reg_k_1() -> u64 {
+    fn stack_mixed_reg_k_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 6];
         let mut r1 = frame.as_mut_ptr().wrapping_add(6);
         r1 = r1.wrapping_offset(-3);
@@ -902,7 +1026,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_mixed_reg_k_1_unprivileged() -> u64 {
+    fn stack_mixed_reg_k_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 6];
         let mut r1 = frame.as_mut_ptr().wrapping_add(6);
@@ -915,7 +1041,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_mixed_reg_k_2() -> u64 {
+    fn stack_mixed_reg_k_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r0: u64 = 0;
@@ -933,7 +1061,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_mixed_reg_k_2_unprivileged() -> u64 {
+    fn stack_mixed_reg_k_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
@@ -952,7 +1082,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_mixed_reg_k_3() -> u64 {
+    fn stack_mixed_reg_k_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 6];
         let mut r1 = frame.as_mut_ptr().wrapping_add(6);
         r1 = r1.wrapping_offset(-3);
@@ -964,7 +1096,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_mixed_reg_k_3_unprivileged() -> u64 {
+    fn stack_mixed_reg_k_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 6];
         let mut r1 = frame.as_mut_ptr().wrapping_add(6);
@@ -977,7 +1111,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_to_stack_reg() -> u64 {
+    fn ptr_to_stack_reg(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut frame = [0_u8; 3];
         let mut r1 = frame.as_mut_ptr().wrapping_add(3);
         let r2 = i64::from(-3_i32).cast_unsigned();
@@ -988,7 +1122,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_to_stack_reg_unprivileged() -> u64 {
+    fn ptr_to_stack_reg_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 3];
         let mut r1 = frame.as_mut_ptr().wrapping_add(3);
@@ -1000,7 +1136,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_pointer_arithmetic() -> u64 {
+    fn stack_pointer_arithmetic(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 20];
         let r10 = frame.as_mut_ptr().wrapping_add(20);
         let r1: u64 = 4;
@@ -1019,7 +1157,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_pointer_arithmetic_unprivileged() -> u64 {
+    fn stack_pointer_arithmetic_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 20];
         let r10 = frame.as_mut_ptr().wrapping_add(20);
@@ -1061,7 +1201,10 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn array_map_using_bpf_b(value: Option<&mut [u8; 48]>) -> u64 {
+    fn array_map_using_bpf_b(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -1095,7 +1238,9 @@ const _: () = {
 /// whose body opens with [`interpreter`].
 const _: () = {
     #[inline(never)]
-    fn stack_check_size_gt_512() -> u64 {
+    fn stack_check_size_gt_512(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-520);
@@ -1105,7 +1250,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_check_size_512_with_may_goto_jit(exhausted: bool) -> u64 {
+    fn stack_check_size_512_with_may_goto_jit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        exhausted: bool,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
         r1 = r1.wrapping_offset(-512);
@@ -1118,7 +1266,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_check_size_512_with_may_goto(exhausted: bool) -> u64 {
+    fn stack_check_size_512_with_may_goto(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        exhausted: bool,
+    ) -> u64 {
         interpreter();
         let mut frame = [0_u8; 512];
         let mut r1 = frame.as_mut_ptr().wrapping_add(512);
@@ -1147,7 +1298,9 @@ const _: () = {
 /// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn stack_no_skb_load_bytes() -> u64 {
+    fn stack_no_skb_load_bytes(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
         let _r2: u64 = 4;
@@ -1158,7 +1311,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_no_skb_load_bytes_unprivileged() -> u64 {
+    fn stack_no_skb_load_bytes_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
@@ -1395,7 +1550,8 @@ const _: () = {
     macro access($($name:ident: $off:literal, $len:expr;)+) {
         $(
             #[inline(never)]
-            fn $name(skb: *const u8) -> u64 {
+            fn $name(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+                let skb = core::ptr::from_ref(skb).cast::<u8>();
                 let mut frame = MaybeUninit::<[u8; 512]>::uninit();
                 let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
                 let r2: u64 = 4;
@@ -1474,7 +1630,10 @@ const _: () = {
 /// both loads for it.
 const _: () = {
     #[inline(never)]
-    fn stack_read_priv_vs_unpriv(len: u32) -> u64 {
+    fn stack_read_priv_vs_unpriv(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10: u64 = 8;
         let r0: u64 = 0;
@@ -1494,7 +1653,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_read_priv_vs_unpriv_unprivileged(len: u32) -> u64 {
+    fn stack_read_priv_vs_unpriv_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10: u64 = 8;
@@ -1515,7 +1677,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_read_var_off_preserves_spilled_zero(len: u32) -> u64 {
+    fn stack_read_var_off_preserves_spilled_zero(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let mut bytes = [0_u8; 8];
         let frame = &mut bytes;
         let r10: u64 = 8;
@@ -1534,7 +1699,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_read_var_off_preserves_spilled_zero_across_slots(len: u32) -> u64 {
+    fn stack_read_var_off_preserves_spilled_zero_across_slots(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let mut bytes = [0_u8; 16];
         let frame = &mut bytes;
         let r10: u64 = 16;
@@ -1554,7 +1722,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_read_var_off_preserves_partial_spilled_zero(len: u32) -> u64 {
+    fn stack_read_var_off_preserves_partial_spilled_zero(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let r0: u64 = 0;
@@ -1578,7 +1749,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_read_var_off_partial_spill_with_misc_data(len: u32) -> u64 {
+    fn stack_read_var_off_partial_spill_with_misc_data(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r0: u64 = 0;
@@ -1593,7 +1767,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn variable_offset_stack_read_uninitialized(len: u32) -> u64 {
+    fn variable_offset_stack_read_uninitialized(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
         let mut r2 = u64::from(len);
@@ -1604,7 +1781,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn variable_offset_stack_read_uninitialized_unprivileged(len: u32) -> u64 {
+    fn variable_offset_stack_read_uninitialized_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         unprivileged();
         let frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
@@ -1651,7 +1831,10 @@ const _: () = {
     static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
 
     #[inline(never)]
-    fn stack_write_priv_vs_unpriv(len: u32) -> u64 {
+    fn stack_write_priv_vs_unpriv(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        len: u32,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let mut r2 = u64::from(len);
@@ -1663,7 +1846,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_priv_vs_unpriv_unprivileged(len: u32) -> u64 {
+    fn stack_write_priv_vs_unpriv_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        len: u32,
+    ) -> u64 {
         unprivileged();
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
@@ -1676,7 +1862,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_followed_by_read(len: u32) -> u64 {
+    fn stack_write_followed_by_read(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        len: u32,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let mut r2 = u64::from(len);
@@ -1689,7 +1878,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_followed_by_read_unprivileged(len: u32) -> u64 {
+    fn stack_write_followed_by_read_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        len: u32,
+    ) -> u64 {
         unprivileged();
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
@@ -1703,7 +1895,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_clobbers_spilled_regs(len: u32) -> u64 {
+    fn stack_write_clobbers_spilled_regs(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        len: u32,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
@@ -1720,7 +1915,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_clobbers_spilled_regs_unprivileged(len: u32) -> u64 {
+    fn stack_write_clobbers_spilled_regs_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        len: u32,
+    ) -> u64 {
         unprivileged();
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
@@ -1806,7 +2004,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_max_out_of_bound(len: u32) -> u64 {
+    fn access_max_out_of_bound(
+        _context: &SkBuff<BPF_PROG_TYPE_LWT_IN>,
+        len: u32,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -1820,7 +2021,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn zero_sized_access_max_out_of_bound(len: u32) -> u64 {
+    fn zero_sized_access_max_out_of_bound(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        len: u32,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r0: u64 = 0;
@@ -1841,7 +2045,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_min_out_of_bound(len: u32) -> u64 {
+    fn access_min_out_of_bound(
+        _context: &SkBuff<BPF_PROG_TYPE_LWT_IN>,
+        len: u32,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 512]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
@@ -1855,7 +2062,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_min_off_min_initialized(len: u32) -> u64 {
+    fn access_min_off_min_initialized(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
@@ -1869,7 +2079,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_min_off_min_initialized_unprivileged(len: u32) -> u64 {
+    fn access_min_off_min_initialized_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         unprivileged();
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
@@ -1884,7 +2097,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_access_priv_vs_unpriv(len: u32) -> u64 {
+    fn stack_access_priv_vs_unpriv(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
@@ -1900,7 +2116,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_access_priv_vs_unpriv_unprivileged(len: u32) -> u64 {
+    fn stack_access_priv_vs_unpriv_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        len: u32,
+    ) -> u64 {
         unprivileged();
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 16];
@@ -1917,7 +2136,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn variable_offset_stack_access_ok(len: u32) -> u64 {
+    fn variable_offset_stack_access_ok(
+        _context: &SkBuff<BPF_PROG_TYPE_LWT_IN>,
+        len: u32,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
@@ -1962,7 +2184,9 @@ const _: () = {
 /// `SEC("raw_tp")`, `__success`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn private_stack_single_prog() -> u64 {
+    fn private_stack_single_prog(
+        _context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
+    ) -> u64 {
         let mut frame = [0_u8; 256];
         let r10 = frame.as_mut_ptr().wrapping_add(256);
         let r1: u64 = 42;
@@ -1971,7 +2195,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn no_private_stack_nested() -> u64 {
+    fn no_private_stack_nested(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 42;
@@ -1989,7 +2215,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_nested_1() -> u64 {
+    fn private_stack_nested_1(_context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r1: u64 = 42;
@@ -2010,7 +2236,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_callback() -> u64 {
+    fn private_stack_callback(_context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
         let r1: u64 = 1;
         let r3: u64 = 0;
         let r4: u64 = 0;
@@ -2041,7 +2267,13 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn private_stack_exception_main_prog() -> u64 {
+    fn private_stack_exception_main_prog(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r1: u64 = 42;
@@ -2055,7 +2287,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_exception_sub_prog() -> u64 {
+    fn private_stack_exception_sub_prog(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r1: u64 = 42;
@@ -2084,7 +2322,16 @@ const _: () = {
 /// bpf_fentry_test9") __success __retval(0)`, with `__load_if_JITed()` for
 /// the second: the kernel loads each program.
 const _: () = {
-    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 272, 1, 0);
+    /// `struct elem` (`progs/verifier_private_stack.c`, 272 bytes): `t` 0,
+    /// `pad` 16.
+    #[repr(C)]
+    struct Elem {
+        t: BpfTimer,
+        pad: [u8; 256],
+    }
+
+    static ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 272, 1, 0).value::<Elem>();
 
     static mut GLOB: i32 = 0;
 
@@ -2126,7 +2373,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_async_callback_1(value: Option<&mut [u8; 272]>) -> u64 {
+    fn private_stack_async_callback_1(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        value: Option<&mut [u8; 272]>,
+    ) -> u64 {
         let array = &raw const ARRAY;
         let mut array_key: i32 = 0;
         let Some(value) = value else {
@@ -2141,7 +2395,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_async_callback_2(value: Option<&mut [u8; 272]>) -> u64 {
+    fn private_stack_async_callback_2(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        value: Option<&mut [u8; 272]>,
+    ) -> u64 {
         let array = &raw const ARRAY;
         let mut array_key: i32 = 0;
         let Some(value) = value else {
@@ -2156,7 +2417,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn private_stack_max_depth() -> u64 {
+    fn private_stack_max_depth(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let x: i32 = 0;
         subprog1(&raw const x);
         0
@@ -2176,7 +2443,7 @@ const _: () = {
 /// __success`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn dummy_test() -> u64 {
+    fn dummy_test(_context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
         0
     }
 
@@ -2197,6 +2464,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn probe(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
         input: &[u8; 4],
         test_pid: &i32,
         probe_res: &mut i32,
@@ -2315,8 +2583,23 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn stack3_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let mut frame = MaybeUninit::<[u8; 512]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
+        store64(r10, -256, 123);
+        store64(r10, -512, 456);
+        let mut r2 = r10;
+        r2 = r2.wrapping_sub(256);
+        let mut r0 = load64(r2, 0);
+        r2 = r2.wrapping_sub(256);
+        let r1 = load64(r2, 0);
+        r0 = r0.wrapping_add(r1);
+        r0
+    }
+
     holds!(stack3 => [EBPF]);
-    breaks!(stack3 => [LinuxSafe, XDP]);
+    breaks!(stack3_kernel => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/errors/err-stack-oob.data`,
@@ -2341,13 +2624,39 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_stack_oob_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = MaybeUninit::<[u8; 512]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
+        store8(r10, 0, 0);
+        ended()
+    }
+
+    #[inline(never)]
     fn err_address_overflow_offset() -> u64 {
         let _r6 = i64::from(-16_i32).cast_unsigned();
         ended()
     }
 
     #[inline(never)]
+    fn err_address_overflow_offset_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r6 = i64::from(-16_i32).cast_unsigned();
+        ended()
+    }
+
+    #[inline(never)]
     fn err_address_underflow() -> u64 {
+        let _r6: u64 = 0;
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_address_underflow_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r6: u64 = 0;
         ended()
     }
@@ -2360,11 +2669,28 @@ const _: () = {
         ended()
     }
 
+    #[inline(never)]
+    fn err_integer_overflow_bounds_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r6: u64 = 0;
+        r6 = r6.wrapping_sub(1);
+        let _r6 = r6;
+        ended()
+    }
+
     breaks!(
         err_stack_oob,
         err_address_overflow_offset,
         err_address_underflow,
         err_integer_overflow_bounds,
-        => [EBPF, LinuxSafe, XDP]
+        => [EBPF]
+    );
+    breaks!(
+        err_stack_oob_kernel,
+        err_address_overflow_offset_kernel,
+        err_address_underflow_kernel,
+        err_integer_overflow_bounds_kernel,
+        => [LinuxSafe, XDP]
     );
 };

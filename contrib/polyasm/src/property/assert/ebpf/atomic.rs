@@ -60,6 +60,13 @@
 //! The family gathers, below `3rd/ubpf/custom_tests`, the atomic of the uBPF
 //! suite: `srcs/ubpf_test_atomic_validate.cc` with
 //! `data/ubpf_test_atomic_validate.input`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use core::sync::atomic::{AtomicI32, AtomicI64};
 use core::{
@@ -81,7 +88,9 @@ use super::*;
 /// program for both loaders.
 const _: () = {
     #[inline(never)]
-    fn bpf_atomic_and_without_fetch() -> u64 {
+    fn bpf_atomic_and_without_fetch(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(0x110);
         let r1: u64 = 0x011;
         val.fetch_and(r1, Relaxed);
@@ -97,7 +106,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_and_with_fetch() -> u64 {
+    fn bpf_atomic_and_with_fetch(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 123;
         let val = AtomicU64::new(0x110);
         let mut r1: u64 = 0x011;
@@ -118,7 +129,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_and_with_fetch_32bit() -> u64 {
+    fn bpf_atomic_and_with_fetch_32bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         r0 = r0.wrapping_sub(1);
         let val = AtomicU32::new(0x110);
@@ -136,7 +149,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_and_with_fetch_r0_as_source_reg() -> u64 {
+    fn bpf_atomic_and_with_fetch_r0_as_source_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(0x110);
         let mut r0: u64 = 0x011;
         r0 = val.fetch_and(r0, SeqCst);
@@ -170,7 +185,9 @@ const _: () = {
 /// `.result = ACCEPT`: the kernel loads each program for both loaders.
 const _: () = {
     #[inline(never)]
-    fn bpf_atomic_or_without_fetch() -> u64 {
+    fn bpf_atomic_or_without_fetch(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(0x110);
         let r1: u64 = 0x011;
         val.fetch_or(r1, Relaxed);
@@ -186,7 +203,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_or_with_fetch() -> u64 {
+    fn bpf_atomic_or_with_fetch(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 123;
         let val = AtomicU64::new(0x110);
         let mut r1: u64 = 0x011;
@@ -207,7 +226,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_or_with_fetch_32bit() -> u64 {
+    fn bpf_atomic_or_with_fetch_32bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         r0 = r0.wrapping_sub(1);
         let val = AtomicU32::new(0x110);
@@ -225,7 +246,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_w_atomic_fetch_or_should_zero_top_32_bits() -> u64 {
+    fn bpf_w_atomic_fetch_or_should_zero_top_32_bits(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r1: u64 = 0;
         r1 = r1.wrapping_sub(1);
         let mut val: u64 = r1;
@@ -243,7 +266,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_xor_without_fetch() -> u64 {
+    fn bpf_atomic_xor_without_fetch(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(0x110);
         let r1: u64 = 0x011;
         val.fetch_xor(r1, Relaxed);
@@ -259,7 +284,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_xor_with_fetch() -> u64 {
+    fn bpf_atomic_xor_with_fetch(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 123;
         let val = AtomicU64::new(0x110);
         let mut r1: u64 = 0x011;
@@ -280,7 +307,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_xor_with_fetch_32bit() -> u64 {
+    fn bpf_atomic_xor_with_fetch_32bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         r0 = r0.wrapping_sub(1);
         let val = AtomicU32::new(0x110);
@@ -321,7 +350,9 @@ const _: () = {
 /// load for it.
 const _: () = {
     #[inline(never)]
-    fn bpf_atomic_bounds_propagation_mem_reg() -> u64 {
+    fn bpf_atomic_bounds_propagation_mem_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         let a = AtomicU64::new(r0);
         let mut r1: u64 = 1;
@@ -333,7 +364,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_bounds_propagation_mem_reg_unprivileged() -> u64 {
+    fn bpf_atomic_bounds_propagation_mem_reg_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0: u64 = 0;
         let a = AtomicU64::new(r0);
@@ -357,7 +390,9 @@ const _: () = {
 /// 4. `.result = ACCEPT`: the kernel loads both programs for both loaders.
 const _: () = {
     #[inline(never)]
-    fn atomic_exchange_smoketest_64bit() -> u64 {
+    fn atomic_exchange_smoketest_64bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(3);
         let mut r1: u64 = 4;
         r1 = val.swap(r1, SeqCst);
@@ -372,7 +407,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn atomic_exchange_smoketest_32bit() -> u64 {
+    fn atomic_exchange_smoketest_32bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU32::new(3);
         let mut r1 = u64::from(4_u32);
         r1 = u64::from(val.swap(low32(r1), SeqCst));
@@ -405,7 +442,9 @@ const _: () = {
 /// loaders.
 const _: () = {
     #[inline(never)]
-    fn atomic_compare_and_exchange_smoketest_64bit() -> u64 {
+    fn atomic_compare_and_exchange_smoketest_64bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(3);
         let r1: u64 = 4;
         let r0: u64 = 2;
@@ -435,7 +474,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn atomic_compare_and_exchange_smoketest_32bit() -> u64 {
+    fn atomic_compare_and_exchange_smoketest_32bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU32::new(3);
         let r1: u32 = 4;
         let r0: u32 = 2;
@@ -465,14 +506,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn can_t_use_cmpxchg_on_uninit_src_reg() -> u64 {
+    fn can_t_use_cmpxchg_on_uninit_src_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _val = AtomicU64::new(3);
         let _r0: u64 = 3;
         ended()
     }
 
     #[inline(never)]
-    fn bpf_w_cmpxchg_should_zero_top_32_bits() -> u64 {
+    fn bpf_w_cmpxchg_should_zero_top_32_bits(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         r0 = r0.wrapping_sub(1);
         let mut val: u64 = r0;
@@ -524,7 +569,9 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn dest_pointer_in_r0_fail() -> u64 {
+    fn dest_pointer_in_r0_fail(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = address(r10);
@@ -539,7 +586,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_fail_unprivileged() -> u64 {
+    fn dest_pointer_in_r0_fail_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
@@ -555,7 +604,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed() -> u64 {
+    fn dest_pointer_in_r0_succeed(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = address(r10);
@@ -569,7 +620,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_unprivileged() -> u64 {
+    fn dest_pointer_in_r0_succeed_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
@@ -584,7 +637,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_2() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = address(r10);
@@ -598,7 +653,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_2_unprivileged() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
@@ -613,7 +670,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_3() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut val: u64 = 0;
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = address(r10);
@@ -629,7 +688,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_3_unprivileged() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut val: u64 = 0;
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
@@ -646,7 +707,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_4() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU32::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = low32(address(r10));
@@ -660,7 +723,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_4_unprivileged() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let val = AtomicU32::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
@@ -675,7 +740,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_5() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val = AtomicU32::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
         let r0 = low32(address(r10));
@@ -688,7 +755,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dest_pointer_in_r0_succeed_check_5_unprivileged() -> u64 {
+    fn dest_pointer_in_r0_succeed_check_5_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let val = AtomicU32::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
@@ -738,7 +807,9 @@ const _: () = {
 /// load for it.
 const _: () = {
     #[inline(never)]
-    fn bpf_atomic_fetch_add_smoketest_64bit() -> u64 {
+    fn bpf_atomic_fetch_add_smoketest_64bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         let val = AtomicU64::new(3);
         let mut r1: u64 = 1;
@@ -754,7 +825,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_fetch_add_smoketest_32bit() -> u64 {
+    fn bpf_atomic_fetch_add_smoketest_32bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         let val = AtomicU32::new(3);
         let mut r1 = u64::from(1_u32);
@@ -770,14 +843,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn can_t_use_atm_fetch_add_on_frame_pointer() -> u64 {
+    fn can_t_use_atm_fetch_add_on_frame_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 0;
         let _val = AtomicU64::new(3);
         ended()
     }
 
     #[inline(never)]
-    fn can_t_use_atm_fetch_add_on_frame_pointer_unprivileged() -> u64 {
+    fn can_t_use_atm_fetch_add_on_frame_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let _r0: u64 = 0;
         let _val = AtomicU64::new(3);
@@ -785,20 +862,35 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn can_t_use_atm_fetch_add_on_uninit_src_reg() -> u64 {
+    fn can_t_use_atm_fetch_add_on_uninit_src_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 0;
         let _val = AtomicU64::new(3);
         ended()
     }
 
     #[inline(never)]
-    fn can_t_use_atm_fetch_add_on_uninit_dst_reg() -> u64 {
+    fn can_t_use_atm_fetch_add_on_uninit_dst_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 0;
         ended()
     }
 
     #[inline(never)]
-    fn can_t_use_atm_fetch_add_on_kernel_memory(arg0: *mut u64) -> u64 {
+    fn can_t_use_atm_fetch_add_on_kernel_memory(
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        let arg0 = kernel_pointer::<u64>(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            0,
+        ))
+        .cast_mut();
         let r2 = arg0;
         let r3: u64 = 1;
         // SAFETY: `r2` names the kernel struct the first argument of
@@ -843,6 +935,7 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
@@ -861,6 +954,7 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         unprivileged();
@@ -880,6 +974,7 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
@@ -898,6 +993,7 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         unprivileged();
@@ -917,6 +1013,7 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_w_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
@@ -940,6 +1037,7 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_w_fetch_and_address_leakage_of_map_ptr_1_via_returned_value(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
@@ -991,7 +1089,7 @@ const _: () = {
     macro fetch($($name:ident: $operand1:literal, $op:ident, $operand2:literal, $expect:literal;)+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 let val = AtomicU64::new($operand1);
                 let old = val.$op($operand2, SeqCst);
                 if old != $operand1 {
@@ -1057,7 +1155,7 @@ const _: () = {
         $(
             const _: () = {
                 #[inline(never)]
-                fn $name() -> u64 {
+                fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                     let _r0: u64 = 1;
                     let _r1: u64 = 0;
                     ended()
@@ -1094,14 +1192,19 @@ const _: () = {
 /// each load.
 const _: () = {
     #[inline(never)]
-    fn xadd_w_check_unaligned_stack() -> u64 {
+    fn xadd_w_check_unaligned_stack(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r0: u64 = 1;
         let _val = AtomicU64::new(r0);
         ended()
     }
 
     #[inline(never)]
-    fn xadd_w_check_unaligned_map(value: Option<&mut [u8; 8]>) -> u64 {
+    fn xadd_w_check_unaligned_map(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(_value) = value else {
             return 0;
@@ -1111,7 +1214,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xadd_w_check_unaligned_pkt(packet: &mut [u8]) -> u64 {
+    fn xadd_w_check_unaligned_pkt(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &mut [u8],
+    ) -> u64 {
         let r3 = packet.len();
         let r2 = packet.as_mut_ptr();
         if 8 >= r3 {
@@ -1145,7 +1251,9 @@ const _: () = {
 /// both programs.
 const _: () = {
     #[inline(never)]
-    fn src_dst_got_mangled_1() -> u64 {
+    fn src_dst_got_mangled_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r0: u64 = 1;
         let r6 = r0;
         let val = AtomicU64::new(r0);
@@ -1160,7 +1268,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn src_dst_got_mangled_2() -> u64 {
+    fn src_dst_got_mangled_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r0: u64 = 1;
         let r6 = r0;
         let val = AtomicU32::new(low32(r0));
@@ -1193,7 +1303,7 @@ const _: () = {
 /// `store_release_64_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
-    fn load_acquire_8() -> u64 {
+    fn load_acquire_8(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfe_u32);
         let slot = AtomicU8::new(0);
@@ -1206,7 +1316,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_8_unprivileged() -> u64 {
+    fn load_acquire_8_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfe_u32);
@@ -1220,7 +1332,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_16() -> u64 {
+    fn load_acquire_16(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfedc_u32);
         let slot = AtomicU16::new(0);
@@ -1233,7 +1345,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_16_unprivileged() -> u64 {
+    fn load_acquire_16_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfedc_u32);
@@ -1247,7 +1361,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_32() -> u64 {
+    fn load_acquire_32(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfedcba09_u32);
         let slot = AtomicU32::new(0);
@@ -1260,7 +1374,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_32_unprivileged() -> u64 {
+    fn load_acquire_32_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0xfedcba09_u32);
@@ -1274,7 +1390,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_64() -> u64 {
+    fn load_acquire_64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1: u64 = 0xfedcba0987654321;
         let slot = AtomicU64::new(0);
@@ -1287,7 +1403,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_64_unprivileged() -> u64 {
+    fn load_acquire_64_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1: u64 = 0xfedcba0987654321;
@@ -1301,7 +1419,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_8() -> u64 {
+    fn store_release_8(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1 = u64::from(0x12_u32);
         let slot = AtomicU8::new(0);
@@ -1314,7 +1432,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_8_unprivileged() -> u64 {
+    fn store_release_8_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0x12_u32);
@@ -1328,7 +1448,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_16() -> u64 {
+    fn store_release_16(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1 = u64::from(0x1234_u32);
         let slot = AtomicU16::new(0);
@@ -1341,7 +1461,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_16_unprivileged() -> u64 {
+    fn store_release_16_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0x1234_u32);
@@ -1355,7 +1477,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_32() -> u64 {
+    fn store_release_32(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1 = u64::from(0x12345678_u32);
         let slot = AtomicU32::new(0);
@@ -1368,7 +1490,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_32_unprivileged() -> u64 {
+    fn store_release_32_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1 = u64::from(0x12345678_u32);
@@ -1382,7 +1506,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_64() -> u64 {
+    fn store_release_64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r1: u64 = 0x1234567890abcdef;
         let slot = AtomicU64::new(0);
@@ -1395,7 +1519,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_64_unprivileged() -> u64 {
+    fn store_release_64_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         let r1: u64 = 0x1234567890abcdef;
@@ -1447,12 +1573,12 @@ const _: () = {
     macro ends($($name:ident / $unprivileged:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 ended()
             }
 
             #[inline(never)]
-            fn $unprivileged() -> u64 {
+            fn $unprivileged(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 unprivileged();
                 ended()
             }
@@ -1562,7 +1688,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_from_pkt_pointer(packet: &mut [u8]) -> u64 {
+    fn load_acquire_from_pkt_pointer(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &mut [u8],
+    ) -> u64 {
         let r3 = packet.len();
         let r2 = packet.as_mut_ptr();
         if 8 < r3 {
@@ -1574,15 +1703,32 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_from_flow_keys_pointer(flow_keys: *mut u8) -> u64 {
-        let r2 = flow_keys;
+    fn load_acquire_from_flow_keys_pointer(
+        context: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
+    ) -> u64 {
+        let r2 = kernel_pointer::<BpfFlowKeys>(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            144,
+        ))
+        .cast_mut()
+        .cast::<u8>();
         // SAFETY: the load-acquire reads 1 byte at `flow_keys`.
         u64::from(unsafe { AtomicU8::from_ptr(r2) }.load(Acquire))
     }
 
     #[inline(never)]
-    fn load_acquire_from_sock_pointer(sk: *mut u8) -> u64 {
-        let r2 = sk;
+    fn load_acquire_from_sock_pointer(
+        context: &SkReuseportMd<
+            BPF_PROG_TYPE_SK_REUSEPORT,
+            BPF_SK_REUSEPORT_SELECT,
+        >,
+    ) -> u64 {
+        let r2 = kernel_pointer::<Socket>(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            40,
+        ))
+        .cast_mut()
+        .cast::<u8>();
         // SAFETY: the load-acquire reads 1 byte at `family` of the socket.
         u64::from(
             unsafe { AtomicU8::from_ptr(r2.wrapping_add(4)) }.load(Acquire),
@@ -1590,7 +1736,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_acquire_from_rdonly_untrusted_mem() -> u64 {
+    fn load_acquire_from_rdonly_untrusted_mem(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let val: u64 = 0;
         let p = bpf_rdonly_cast((&raw const val).cast(), 0);
         let r1 = p.cast_mut();
@@ -1653,7 +1801,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_to_pkt_pointer(packet: &mut [u8]) -> u64 {
+    fn store_release_to_pkt_pointer(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &mut [u8],
+    ) -> u64 {
         let r0 = u64::from(0_u32);
         let r3 = packet.len();
         let r2 = packet.as_mut_ptr();
@@ -1666,18 +1817,35 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release_to_flow_keys_pointer(flow_keys: *mut u8) -> u64 {
+    fn store_release_to_flow_keys_pointer(
+        context: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
+    ) -> u64 {
         let r0 = u64::from(0_u32);
-        let r2 = flow_keys;
+        let r2 = kernel_pointer::<BpfFlowKeys>(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            144,
+        ))
+        .cast_mut()
+        .cast::<u8>();
         // SAFETY: the store-release writes 1 byte at `flow_keys`.
         unsafe { AtomicU8::from_ptr(r2) }.store(low8(r0), Release);
         r0
     }
 
     #[inline(never)]
-    fn store_release_to_sock_pointer(sk: *mut u8) -> u64 {
+    fn store_release_to_sock_pointer(
+        context: &SkReuseportMd<
+            BPF_PROG_TYPE_SK_REUSEPORT,
+            BPF_SK_REUSEPORT_SELECT,
+        >,
+    ) -> u64 {
         let r0 = u64::from(0_u32);
-        let r2 = sk;
+        let r2 = kernel_pointer::<Socket>(load64(
+            core::ptr::from_ref(context).cast::<u8>(),
+            40,
+        ))
+        .cast_mut()
+        .cast::<u8>();
         // SAFETY: the store-release writes 1 byte at the socket.
         unsafe { AtomicU8::from_ptr(r2) }.store(low8(r0), Release);
         r0
@@ -1787,6 +1955,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn add(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid: &u32,
         pid_tgid: u64,
         add64_value: &AtomicU64,
@@ -1811,6 +1980,7 @@ const _: () = {
 
     #[inline(never)]
     fn sub(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid: &u32,
         pid_tgid: u64,
         sub64_value: &AtomicI64,
@@ -1848,6 +2018,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn and(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid: &u32,
         pid_tgid: u64,
         and64_value: &AtomicU64,
@@ -1867,6 +2038,7 @@ const _: () = {
 
     #[inline(never)]
     fn or(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid: &u32,
         pid_tgid: u64,
         or64_value: &AtomicU64,
@@ -1886,6 +2058,7 @@ const _: () = {
 
     #[inline(never)]
     fn xor(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid: &u32,
         pid_tgid: u64,
         xor64_value: &AtomicU64,
@@ -1919,6 +2092,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn cmpxchg(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid: &u32,
         pid_tgid: u64,
         cmpxchg64_value: &AtomicU64,
@@ -1948,6 +2122,7 @@ const _: () = {
 
     #[inline(never)]
     fn xchg(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid: &u32,
         pid_tgid: u64,
         xchg64_value: &AtomicU64,
@@ -1977,7 +2152,13 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(never)]
-    fn sub() -> u64 {
+    fn sub(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let a = AtomicI32::new(0);
         let b = a.fetch_add(1, SeqCst);
         while b != 0 {}
@@ -1996,7 +2177,7 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn dummy_test() -> u64 {
+    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         0
     }
 
@@ -2027,5 +2208,14 @@ const _: () = {
         ended()
     }
 
-    breaks!(atomic_validate => [EBPF, LinuxSafe, XDP]);
+    #[inline(never)]
+    fn atomic_validate_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r0 = u64::from(0_u32);
+        ended()
+    }
+
+    breaks!(atomic_validate => [EBPF]);
+    breaks!(atomic_validate_kernel => [LinuxSafe, XDP]);
 };

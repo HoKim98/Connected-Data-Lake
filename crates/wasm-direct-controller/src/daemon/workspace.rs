@@ -198,11 +198,7 @@ async fn collect_accounts(
         .filter(|info| info.id != state.identity.id)
     {
         pending.push(async move {
-            let url = format!(
-                "{}/{}/v1/local",
-                consts::RELAY,
-                info.machine
-            );
+            let url = format!("{}/{}/v1/local", consts::RELAY, info.machine);
             let value =
                 crate::peer::request(&state.settings, token, &url, "GET", &[])
                     .await?;

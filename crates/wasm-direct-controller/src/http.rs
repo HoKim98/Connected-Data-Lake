@@ -3,7 +3,7 @@
 mod consts;
 
 use alloc::{boxed::Box, collections::BTreeMap};
-use core::future::pending;
+use core::future::{Future, pending};
 use wasm_direct_core::{
     builtins,
     fd::{AsRawFd, OwnedFd, RawFd},
@@ -38,25 +38,45 @@ enum Event {
 type Worker = LocalJoinHandle<(OwnedFd, Result<()>)>;
 
 impl Connections {
-    pub(crate) async fn open(
-        server: HttpServer<StaticHttpRouter>,
+    pub(crate) async fn open<F>(
+        server: F,
         once: bool,
-    ) -> Result<(Self, DynFuture<'static, Result<()>>)> {
+    ) -> Result<(Self, LocalJoinHandle<Result<()>>)>
+    where
+        F: Future<Output = Result<HttpServer<StaticHttpRouter>>> + 'static,
+    {
         let commands = builtins::pipe::pipe2(COMMANDS).await?;
         let ended = builtins::pipe::pipe2(REPLIES).await?;
         let finished = builtins::pipe::pipe2(REPLIES).await?;
+        let started = builtins::pipe::pipe2(REPLIES).await?;
+        let completions = commands.tx.detach();
         // 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는
         // wasm-direct-core 의 eDMA 체계를 따르라."
-        // Accept submission and stream consumption remain in the same
-        // daemon owner task. The command SQ is polled beside its lifetime.
-        let work = Box::pin(run(
-            server,
-            once,
-            commands.tx.detach(),
-            commands.rx,
-            ended.tx,
-            finished.tx,
-        ));
+        // Accept submission and completion belong to this same core task.
+        // Constructing the server here keeps its multishot CQ with its owner.
+        let work = spawn_local(async move {
+            let server = match server.await {
+                Ok(server) => server,
+                Err(error) => {
+                    complete(started.tx, Err(error)).await;
+                    return Ok(());
+                }
+            };
+            complete(started.tx, Ok(())).await;
+            run(
+                server,
+                once,
+                completions,
+                commands.rx,
+                ended.tx,
+                finished.tx,
+            )
+            .await
+        });
+        let answer = started.rx.next().await;
+        let closed = started.rx.close().await;
+        answer??;
+        closed?;
         Ok((
             Self {
                 commands: commands.tx,
@@ -146,7 +166,8 @@ async fn run(
                 Event::Command(Ok(Command::Completed(fd))) => {
                     if let Some(work) = workers.remove(&fd) {
                         let (socket, completed) = work.await;
-                        answer = answer.and(completed).and(socket.close().await);
+                        answer =
+                            answer.and(completed).and(socket.close().await);
                     }
                     command.set(commands.next().fuse());
                 }

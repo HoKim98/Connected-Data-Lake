@@ -29,6 +29,13 @@
 //! `err-lddw-second-half-invalid-offset.data`,
 //! `err-lddw-second-half-invalid-src.data` and
 //! `err-lddw-second-half-invalid-src-offset.data`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use super::*;
 
@@ -42,23 +49,27 @@ use super::*;
 /// `test2_ld_imm64_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
-    fn test1_ld_imm64() -> u64 {
+    fn test1_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn test1_ld_imm64_unprivileged() -> u64 {
+    fn test1_ld_imm64_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
 
     #[inline(never)]
-    fn test2_ld_imm64() -> u64 {
+    fn test2_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn test2_ld_imm64_unprivileged() -> u64 {
+    fn test2_ld_imm64_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
@@ -79,12 +90,12 @@ const _: () = {
 /// insn"`, `.result = REJECT`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn test3_ld_imm64() -> u64 {
+    fn test3_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn test4_ld_imm64() -> u64 {
+    fn test4_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
@@ -98,13 +109,13 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn test6_ld_imm64() -> u64 {
+    fn test6_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn test7_ld_imm64() -> u64 {
+    fn test7_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r0: u64 = 0x1_0000_0001;
         r0
     }
@@ -117,7 +128,7 @@ const _: () = {
 /// reserved fields`), `.result = REJECT`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn test8_ld_imm64() -> u64 {
+    fn test8_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
@@ -131,17 +142,17 @@ const _: () = {
 /// kernel ends each load.
 const _: () = {
     #[inline(never)]
-    fn test9_ld_imm64() -> u64 {
+    fn test9_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn test10_ld_imm64() -> u64 {
+    fn test10_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn test11_ld_imm64() -> u64 {
+    fn test11_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
@@ -160,7 +171,7 @@ const _: () = {
 /// the load.
 const _: () = {
     #[inline(never)]
-    fn test12_ld_imm64() -> u64 {
+    fn test12_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let _r1: u64 = 0;
         ended()
     }
@@ -174,7 +185,7 @@ const _: () = {
 /// ends the load.
 const _: () = {
     #[inline(never)]
-    fn test13_ld_imm64() -> u64 {
+    fn test13_ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let _r1: u64 = 0;
         ended()
     }
@@ -190,7 +201,9 @@ const _: () = {
 /// bpf_ld_imm64 insn"`, `.result = REJECT`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn test14_ld_imm64_reject_2nd_imm_0() -> u64 {
+    fn test14_ld_imm64_reject_2nd_imm_0(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 0;
         ended()
     }
@@ -212,7 +225,9 @@ const _: () = {
 /// `bpf_semi_rand_get` with its random byte at zero.
 const _: () = {
     #[inline(never)]
-    fn ld_dw_xor_semi_random_64_bit_imms_test_1() -> u64 {
+    fn ld_dw_xor_semi_random_64_bit_imms_test_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0 = u64::from(0_u32);
         let mut r1: u64;
         rept!([1 1 0 0 1 0 1 0 1 0 1]
@@ -226,7 +241,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_dw_xor_semi_random_64_bit_imms_test_2() -> u64 {
+    fn ld_dw_xor_semi_random_64_bit_imms_test_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0 = u64::from(0_u32);
         let mut r1: u64;
         rept!([0 1 0 1 0 1 0 1 0 1]
@@ -240,7 +257,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_dw_xor_semi_random_64_bit_imms_test_3() -> u64 {
+    fn ld_dw_xor_semi_random_64_bit_imms_test_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0 = u64::from(0_u32);
         let mut r1: u64;
         rept!([0 1 0 1 0 1 0 1]
@@ -254,7 +273,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_dw_xor_semi_random_64_bit_imms_test_4() -> u64 {
+    fn ld_dw_xor_semi_random_64_bit_imms_test_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0 = u64::from(0_u32);
         let mut r1: u64;
         rept!([0 1]
@@ -268,7 +289,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_dw_xor_semi_random_64_bit_imms_test_5() -> u64 {
+    fn ld_dw_xor_semi_random_64_bit_imms_test_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0 = u64::from(0_u32);
         let mut r1: u64;
         rept!([1 1 0 0 1 0 0 0 0 1 1 0 1 0 0 0 1 0 1]
@@ -297,7 +320,9 @@ const _: () = {
 /// `.retval = 2`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jit_mov32_for_ldimm64_1() -> u64 {
+    fn jit_mov32_for_ldimm64_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 2;
         let mut r1: u64 = 0xfeffffffffffffff;
         r1 >>= 32;
@@ -316,7 +341,9 @@ const _: () = {
 /// 2`. `.result = ACCEPT`, `.retval = 2`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jit_mov32_for_ldimm64_2() -> u64 {
+    fn jit_mov32_for_ldimm64_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 0x1ffffffff;
         let r2: u64 = 0xffffffff;
@@ -354,7 +381,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn call_large_imm_test(call_happened: &mut i32) -> u64 {
+    fn call_large_imm_test(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        call_happened: &mut i32,
+    ) -> u64 {
+        sleepable();
         let mut r0: u64 = 0;
         rept!([0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1]
             r0 = r0.wrapping_add(0);
@@ -383,7 +414,8 @@ const _: () = {
 /// `BPF_ALU64_IMM(BPF_MOV, i % BPF_REG_10, 42)`, `i` the length, and `exit`).
 /// Each body takes the name of its filler and its length. A `rand()`
 /// immediate reads as 0, the answer with its random bits at zero, and `map`
-/// as the hash map the instructions load; each move binds the register it
+/// as the `BPF_F_NO_PREALLOC` hash map `fd_map` (4-byte keys and values, one
+/// entry) the instructions load; each move binds the register it
 /// writes, the last write of `r0` the one `exit` returns. The programs of
 /// one filler differ in the length of their run alone once the run reaches
 /// every register the generator writes (`r0` to `r9`, 11 instructions for
@@ -395,21 +427,24 @@ const _: () = {
 /// program, the map pointer in `r0` included, which the privileged loader
 /// returns (`allow_ptr_leaks`).
 const _: () = {
+    static FD_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 1, BPF_F_NO_PREALLOC);
+
     #[inline(never)]
-    fn bpf_gen_imm_prog_2() -> u64 {
+    fn bpf_gen_imm_prog_2(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_3() -> u64 {
+    fn bpf_gen_imm_prog_3(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_4() -> u64 {
+    fn bpf_gen_imm_prog_4(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -417,7 +452,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_5() -> u64 {
+    fn bpf_gen_imm_prog_5(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -426,7 +461,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_6() -> u64 {
+    fn bpf_gen_imm_prog_6(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -436,7 +471,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_7() -> u64 {
+    fn bpf_gen_imm_prog_7(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -447,7 +482,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_8() -> u64 {
+    fn bpf_gen_imm_prog_8(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -459,7 +494,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_9() -> u64 {
+    fn bpf_gen_imm_prog_9(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -472,7 +507,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_10() -> u64 {
+    fn bpf_gen_imm_prog_10(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -486,7 +521,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_11() -> u64 {
+    fn bpf_gen_imm_prog_11(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -501,7 +536,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_imm_prog_4096() -> u64 {
+    fn bpf_gen_imm_prog_4096(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         rept!([1 0 0 1 1 0 0 1 1]
             let _r0: u64 = 0;
             let _r1: u64 = 0;
@@ -523,27 +560,31 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_3(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_3(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         r0
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_4(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_4(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r4: u64 = 42;
         r0
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_5(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_5(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         r0
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_6(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_6(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r6: u64 = 42;
@@ -551,7 +592,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_7(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_7(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -559,7 +601,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_8(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_8(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -568,7 +611,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_9(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_9(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -577,7 +621,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_10(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_10(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let _r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -587,7 +632,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_11(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_11(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -597,7 +643,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_12(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_12(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -608,7 +655,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_13(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_13(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -619,7 +667,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_14(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_14(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -631,7 +680,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_15(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_15(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -643,7 +693,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_16(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_16(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -656,7 +707,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_17(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_17(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -669,7 +721,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_18(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_18(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -683,7 +736,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_19(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_19(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -697,7 +751,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_20(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_20(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let _r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -712,7 +767,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_21(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_21(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -727,7 +783,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_22(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_22(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let map = &raw const FD_MAP;
         let r0: u64 = address(map);
         let _r1: u64 = address(map);
         let _r2: u64 = address(map);
@@ -743,7 +800,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_4095(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_4095(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let map = &raw const FD_MAP;
         rept!([0 0 1 1 0 0 1 1]
             let _r0: u64 = address(map);
             let _r1: u64 = address(map);
@@ -767,7 +827,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gen_map_prog_4096(map: *const u8) -> u64 {
+    fn bpf_gen_map_prog_4096(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
+        let map = &raw const FD_MAP;
         rept!([0 0 1 1 0 0 1 1]
             let _r0: u64 = address(map);
             let _r1: u64 = address(map);
@@ -854,7 +917,21 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_incomplete_lddw_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
     fn err_incomplete_lddw2() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_incomplete_lddw2_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -864,7 +941,21 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_lddw_invalid_src_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
     fn err_lddw_second_half_invalid() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -874,7 +965,21 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_lddw_second_half_invalid_all_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
     fn err_lddw_second_half_invalid_dst_offset() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_dst_offset_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -884,12 +989,33 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_lddw_second_half_invalid_offset_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
     fn err_lddw_second_half_invalid_src() -> u64 {
         ended()
     }
 
     #[inline(never)]
+    fn err_lddw_second_half_invalid_src_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
     fn err_lddw_second_half_invalid_src_offset() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_lddw_second_half_invalid_src_offset_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -903,6 +1029,18 @@ const _: () = {
         err_lddw_second_half_invalid_offset,
         err_lddw_second_half_invalid_src,
         err_lddw_second_half_invalid_src_offset,
-        => [EBPF, LinuxSafe, XDP]
+        => [EBPF]
+    );
+    breaks!(
+        err_incomplete_lddw_kernel,
+        err_incomplete_lddw2_kernel,
+        err_lddw_invalid_src_kernel,
+        err_lddw_second_half_invalid_kernel,
+        err_lddw_second_half_invalid_all_kernel,
+        err_lddw_second_half_invalid_dst_offset_kernel,
+        err_lddw_second_half_invalid_offset_kernel,
+        err_lddw_second_half_invalid_src_kernel,
+        err_lddw_second_half_invalid_src_offset_kernel,
+        => [LinuxSafe, XDP]
     );
 };

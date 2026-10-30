@@ -101,64 +101,89 @@ extern "C" fn less(a: *mut u8, b: *const u8) -> bool {
 /// kernel ends the first three loads and loads the fourth.
 const _: () = {
     #[inline(never)]
-    fn rbtree_api_nolock_add(local_type_id: u64, groot: &mut [u8; 16]) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+    fn rbtree_api_nolock_add(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+        groot: &mut [u8; 16],
+    ) -> u64 {
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
         0
     }
 
     #[inline(never)]
     fn rbtree_api_nolock_remove(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
         bpf_spin_unlock(glock.as_mut_ptr());
-        bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16));
+        raw::bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         0
     }
 
     #[inline(never)]
-    fn rbtree_api_nolock_first(groot: &mut [u8; 16]) -> u64 {
-        bpf_rbtree_first(groot.as_mut_ptr());
+    fn rbtree_api_nolock_first(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        groot: &mut [u8; 16],
+    ) -> u64 {
+        raw::bpf_rbtree_first(groot.as_mut_ptr());
         0
     }
 
     #[inline(never)]
     fn rbtree_api_remove_unadded_node(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
-        let m = bpf_obj_new(local_type_id);
+        let m = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if m.is_null() {
-            bpf_obj_drop(n);
+            bpf_obj_drop(Referenced::from_raw(n.cast()));
             return 1;
         }
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
-        let res_n = bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16));
-        let res_m = bpf_rbtree_remove(groot.as_mut_ptr(), m.wrapping_add(16));
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        let res_n =
+            raw::bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16))
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
+        let res_m =
+            raw::bpf_rbtree_remove(groot.as_mut_ptr(), m.wrapping_add(16))
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
         bpf_spin_unlock(glock.as_mut_ptr());
-        bpf_obj_drop(m);
+        bpf_obj_drop(Referenced::from_raw(m.cast()));
         if !res_n.is_null() {
-            bpf_obj_drop(res_n.wrapping_sub(16));
+            bpf_obj_drop(Referenced::from_raw(res_n.wrapping_sub(16).cast()));
         }
         if !res_m.is_null() {
-            bpf_obj_drop(res_m.wrapping_sub(16));
+            bpf_obj_drop(Referenced::from_raw(res_m.wrapping_sub(16).cast()));
             return 2;
         }
         0
@@ -188,16 +213,19 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn rbtree_api_remove_no_drop(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
         bpf_spin_lock(glock.as_mut_ptr());
-        let res = bpf_rbtree_first(groot.as_mut_ptr());
+        let res = raw::bpf_rbtree_first(groot.as_mut_ptr());
         if res.is_null() {
             bpf_spin_unlock(glock.as_mut_ptr());
             return 1;
         }
-        let res = bpf_rbtree_remove(groot.as_mut_ptr(), res);
+        let res = raw::bpf_rbtree_remove(groot.as_mut_ptr(), res)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if !res.is_null() {
             let _n = res.wrapping_sub(16);
         }
@@ -207,67 +235,79 @@ const _: () = {
 
     #[inline(never)]
     fn rbtree_api_add_to_multiple_trees(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
         groot2: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
-        bpf_rbtree_add(groot2.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot2.as_mut_ptr(), n.wrapping_add(16), less);
         bpf_spin_unlock(glock.as_mut_ptr());
         0
     }
 
     #[inline(never)]
     fn rbtree_api_use_unchecked_remove_retval(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
         bpf_spin_lock(glock.as_mut_ptr());
-        let res = bpf_rbtree_first(groot.as_mut_ptr());
+        let res = raw::bpf_rbtree_first(groot.as_mut_ptr());
         if res.is_null() {
             bpf_spin_unlock(glock.as_mut_ptr());
             return 1;
         }
-        let res = bpf_rbtree_remove(groot.as_mut_ptr(), res);
+        let res = raw::bpf_rbtree_remove(groot.as_mut_ptr(), res)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(glock.as_mut_ptr());
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), res, less);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), res, less);
         bpf_spin_unlock(glock.as_mut_ptr());
         0
     }
 
     #[inline(never)]
     fn rbtree_api_add_release_unlock_escape(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
         bpf_spin_unlock(glock.as_mut_ptr());
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16));
+        raw::bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(glock.as_mut_ptr());
         0
     }
 
     #[inline(never)]
     fn rbtree_api_first_release_unlock_escape(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
         bpf_spin_lock(glock.as_mut_ptr());
-        let res = bpf_rbtree_first(groot.as_mut_ptr());
+        let res = raw::bpf_rbtree_first(groot.as_mut_ptr());
         if res.is_null() {
             bpf_spin_unlock(glock.as_mut_ptr());
             return 1;
@@ -275,7 +315,9 @@ const _: () = {
         let n = res.wrapping_sub(16);
         bpf_spin_unlock(glock.as_mut_ptr());
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16));
+        raw::bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(glock.as_mut_ptr());
         0
     }
@@ -314,7 +356,11 @@ const _: () = {
     extern "C" fn less__bad_fn_call_add(a: *mut u8, b: *const u8) -> bool {
         let node_a = a.wrapping_sub(16);
         let node_b = b.wrapping_sub(16);
-        bpf_rbtree_add((&raw mut GROOT).cast(), node_a.wrapping_add(16), less);
+        raw::bpf_rbtree_add(
+            (&raw mut GROOT).cast(),
+            node_a.wrapping_add(16),
+            less,
+        );
         load64(node_a, 0).cast_signed() < load64(node_b, 0).cast_signed()
     }
 
@@ -323,7 +369,12 @@ const _: () = {
     extern "C" fn less__bad_fn_call_remove(a: *mut u8, b: *const u8) -> bool {
         let node_a = a.wrapping_sub(16);
         let node_b = b.wrapping_sub(16);
-        bpf_rbtree_remove((&raw mut GROOT).cast(), node_a.wrapping_add(16));
+        raw::bpf_rbtree_remove(
+            (&raw mut GROOT).cast(),
+            node_a.wrapping_add(16),
+        )
+        .map_or(ptr::null_mut(), Referenced::into_raw)
+        .cast::<u8>();
         load64(node_a, 0).cast_signed() < load64(node_b, 0).cast_signed()
     }
 
@@ -335,7 +386,7 @@ const _: () = {
     ) -> bool {
         let node_a = a.wrapping_sub(16);
         let node_b = b.wrapping_sub(16);
-        bpf_rbtree_first((&raw mut GROOT).cast());
+        raw::bpf_rbtree_first((&raw mut GROOT).cast());
         bpf_spin_unlock((&raw mut GLOCK).cast());
         load64(node_a, 0).cast_signed() < load64(node_b, 0).cast_signed()
     }
@@ -389,36 +440,50 @@ const _: () = {
         cb: extern "C" fn(*mut u8, *const u8) -> bool,
         local_type_id: u64,
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
         bpf_spin_lock((&raw mut GLOCK).cast());
-        bpf_rbtree_add((&raw mut GROOT).cast(), n.wrapping_add(16), cb);
+        raw::bpf_rbtree_add((&raw mut GROOT).cast(), n.wrapping_add(16), cb);
         bpf_spin_unlock((&raw mut GLOCK).cast());
         0
     }
 
     #[inline(never)]
-    fn rbtree_api_add_bad_cb_bad_fn_call_add(local_type_id: u64) -> u64 {
+    fn rbtree_api_add_bad_cb_bad_fn_call_add(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         add_with_cb(less__bad_fn_call_add, local_type_id)
     }
 
     #[inline(never)]
-    fn rbtree_api_add_bad_cb_bad_fn_call_remove(local_type_id: u64) -> u64 {
+    fn rbtree_api_add_bad_cb_bad_fn_call_remove(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         add_with_cb(less__bad_fn_call_remove, local_type_id)
     }
 
     #[inline(never)]
     fn rbtree_api_add_bad_cb_bad_fn_call_first_unlock_after(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
     ) -> u64 {
         add_with_cb(less__bad_fn_call_first_unlock_after, local_type_id)
     }
 
     #[inline(never)]
-    fn rbtree_api_add_bad_cb_res_spin_unlock(local_type_id: u64) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+    fn rbtree_api_add_bad_cb_res_spin_unlock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
@@ -427,10 +492,10 @@ const _: () = {
             != 0
         {
             bpf_spin_unlock((&raw mut GLOCK).cast());
-            bpf_obj_drop(n);
+            bpf_obj_drop(Referenced::from_raw(n.cast()));
             return 1;
         }
-        bpf_rbtree_add(
+        raw::bpf_rbtree_add(
             (&raw mut GROOT).cast(),
             n.wrapping_add(16),
             less__bad_res_spin_unlock,
@@ -441,12 +506,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rbtree_api_add_bad_cb_subprog_unlock(local_type_id: u64) -> u64 {
+    fn rbtree_api_add_bad_cb_subprog_unlock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         add_with_cb(less__bad_subprog_unlock, local_type_id)
     }
 
     #[inline(never)]
-    fn rbtree_api_add_cb_subprog_allowed(local_type_id: u64) -> u64 {
+    fn rbtree_api_add_cb_subprog_allowed(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         add_with_cb(less__subprog_allowed, local_type_id)
     }
 
@@ -476,16 +547,30 @@ const _: () = {
 /// bpf_list_head")` (twice): the kernel loads the first program and ends the
 /// other four, the first two for the helper call inside the region.
 const _: () = {
+    /// `struct node_data` (`progs/linked_list_peek.c`, 32 bytes): `l` 0,
+    /// `key` 24.
+    #[repr(C)]
+    struct NodeData {
+        l: BpfListNode,
+        key: i32,
+    }
+
+    /// The head of a list of `struct node_data` linked through `l`
+    /// (`__contains(node_data, l)`).
+    type Head = BpfListHead<NodeData, { core::mem::offset_of!(NodeData, l) }>;
+
     #[inline(never)]
     fn list_peek(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         glock: &mut [u8; 4],
-        ghead: &mut [u8; 16],
+        ghead: &mut Head,
         zero: &i32,
         local_type_id: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let glock = glock.as_mut_ptr();
-        let ghead = ghead.as_mut_ptr();
+        let ghead = ptr::from_mut(ghead);
         bpf_spin_lock(glock);
         let l_n = bpf_list_front(ghead);
         bpf_spin_unlock(glock);
@@ -500,11 +585,15 @@ const _: () = {
         }
         let mut i = *zero;
         while i < 16 && !may_goto(&mut count) {
-            let n = bpf_obj_new(local_type_id);
-            if n.is_null() {
+            let Some(n) = bpf_obj_new(local_type_id) else {
                 return 46;
-            }
-            store32(n, 24, u64::from(i.cast_unsigned()));
+            };
+            let n = n.cast::<NodeData>();
+            store32(
+                n.as_ptr().cast_mut().cast(),
+                24,
+                u64::from(i.cast_unsigned()),
+            );
             bpf_spin_lock(glock);
             bpf_list_push_back(ghead, n);
             bpf_spin_unlock(glock);
@@ -512,20 +601,18 @@ const _: () = {
         }
         bpf_spin_lock(glock);
         let err: u64 = 'done: {
-            let l_n = bpf_list_front(ghead);
-            if l_n.is_null() {
+            let n = bpf_list_front(ghead);
+            if n.is_null() {
                 break 'done 57;
             }
-            let n = l_n;
-            if low32(load32(n, 24)) != 0 {
+            if low32(load32(n.cast::<u8>(), 24)) != 0 {
                 break 'done 63;
             }
-            let l_n = bpf_list_back(ghead);
-            if l_n.is_null() {
+            let n = bpf_list_back(ghead);
+            if n.is_null() {
                 break 'done 69;
             }
-            let n = l_n;
-            if low32(load32(n, 24)).cast_signed() != 16 - 1 {
+            if low32(load32(n.cast::<u8>(), 24)).cast_signed() != 16 - 1 {
                 break 'done 75;
             }
             0
@@ -538,12 +625,17 @@ const _: () = {
     macro test_fb($($name:ident: $op:ident, $dolock:literal;)+) {
         $(
             #[inline(never)]
-            fn $name(glock: &mut [u8; 4], ghead: &mut [u8; 16]) -> u64 {
+            fn $name(
+                _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+                glock: &mut [u8; 4],
+                ghead: &mut Head,
+            ) -> u64 {
+                sleepable();
                 let mut jiffies: u64 = 0;
                 if $dolock {
                     bpf_spin_lock(glock.as_mut_ptr());
                 }
-                let l_n = $op(ghead.as_mut_ptr());
+                let l_n = $op(ptr::from_mut(ghead));
                 if !l_n.is_null() {
                     jiffies = bpf_jiffies64();
                 }
@@ -594,6 +686,17 @@ const _: () = {
 /// bpf_rb_root")` (three times): the kernel loads the first program and ends
 /// the other six, the first three for the helper call inside the region.
 const _: () = {
+    /// `struct node_data` (`progs/rbtree_search.c:9`, 80 bytes): `ref` 0,
+    /// `r0` 8, `r1` 40, `key0` 72 and `key1` 76.
+    #[repr(C)]
+    struct NodeData {
+        r#ref: BpfRefcount,
+        r0: BpfRbNode,
+        r1: BpfRbNode,
+        key0: i32,
+        key1: i32,
+    }
+
     #[inline(never)]
     extern "C" fn less0(a: *mut u8, b: *const u8) -> bool {
         let node_a = a.wrapping_sub(8);
@@ -612,6 +715,7 @@ const _: () = {
 
     #[inline(never)]
     fn rbtree_search(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         glock0: &mut [u8; 4],
         groot0: &mut [u8; 16],
         glock1: &mut [u8; 4],
@@ -620,6 +724,7 @@ const _: () = {
         local_type_id: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let glock0 = glock0.as_mut_ptr();
         let groot0 = groot0.as_mut_ptr();
         let glock1 = glock1.as_mut_ptr();
@@ -629,18 +734,29 @@ const _: () = {
         let mut nr_gc: usize = 0;
         let mut i = *zero;
         while i < 16 && !may_goto(&mut count) {
-            let n = bpf_obj_new(local_type_id);
-            if n.is_null() {
+            let Some(n) = bpf_obj_new(local_type_id) else {
                 return 63;
-            }
-            let m = bpf_refcount_acquire(n);
-            store32(n, 72, u64::from(i.cast_unsigned()));
+            };
+            let n = n.cast::<NodeData>();
+            let m = bpf_refcount_acquire(n.as_ptr().cast_mut().cast())
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
+            store32(
+                n.as_ptr().cast_mut().cast(),
+                72,
+                u64::from(i.cast_unsigned()),
+            );
             store32(m, 76, u64::from(i.cast_unsigned()));
             bpf_spin_lock(glock0);
-            bpf_rbtree_add(groot0, n.wrapping_add(8), less0);
+            let root0 =
+                groot0.cast::<BpfRbRoot<
+                    NodeData,
+                    { core::mem::offset_of!(NodeData, r0) },
+                >>();
+            bpf_rbtree_add(root0, n, less0);
             bpf_spin_unlock(glock0);
             bpf_spin_lock(glock1);
-            bpf_rbtree_add(groot1, m.wrapping_add(40), less1);
+            raw::bpf_rbtree_add(groot1, m.wrapping_add(40), less1);
             bpf_spin_unlock(glock1);
             i += 1;
         }
@@ -675,27 +791,33 @@ const _: () = {
         }
         for slot in &mut gc_ns[..nr_gc] {
             let rb_n = *slot;
-            *slot = bpf_rbtree_remove(groot0, rb_n);
+            *slot = raw::bpf_rbtree_remove(groot0, rb_n)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
         }
-        let m = bpf_refcount_acquire(n);
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(glock0);
         for &rb_n in &gc_ns[..nr_gc] {
             if !rb_n.is_null() {
                 let n = rb_n.wrapping_sub(8);
-                bpf_obj_drop(n);
+                bpf_obj_drop(Referenced::from_raw(n.cast()));
             }
         }
         if m.is_null() {
             return 121;
         }
         bpf_spin_lock(glock1);
-        let rb_m = bpf_rbtree_remove(groot1, m.wrapping_add(40));
+        let rb_m = raw::bpf_rbtree_remove(groot1, m.wrapping_add(40))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(glock1);
-        bpf_obj_drop(m);
+        bpf_obj_drop(Referenced::from_raw(m.cast()));
         if rb_m.is_null() {
             return 128;
         }
-        bpf_obj_drop(rb_m.wrapping_sub(40));
+        bpf_obj_drop(Referenced::from_raw(rb_m.wrapping_sub(40).cast()));
         0
     }
 
@@ -703,7 +825,12 @@ const _: () = {
     macro test_root($($name:ident: $dolock:literal;)+) {
         $(
             #[inline(never)]
-            fn $name(glock0: &mut [u8; 4], groot0: &mut [u8; 16]) -> u64 {
+            fn $name(
+                _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+                glock0: &mut [u8; 4],
+                groot0: &mut [u8; 16],
+            ) -> u64 {
+                sleepable();
                 let mut jiffies: u64 = 0;
                 if $dolock {
                     bpf_spin_lock(glock0.as_mut_ptr());
@@ -724,7 +851,12 @@ const _: () = {
     macro test_lr($($name:ident: $op:ident, $dolock:literal;)+) {
         $(
             #[inline(never)]
-            fn $name(glock0: &mut [u8; 4], groot0: &mut [u8; 16]) -> u64 {
+            fn $name(
+                _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+                glock0: &mut [u8; 4],
+                groot0: &mut [u8; 16],
+            ) -> u64 {
+                sleepable();
                 let glock0 = glock0.as_mut_ptr();
                 let groot0 = groot0.as_mut_ptr();
                 let mut jiffies: u64 = 0;
@@ -735,7 +867,9 @@ const _: () = {
                     return 1;
                 }
                 let n = rb_n.wrapping_sub(8);
-                let n = bpf_refcount_acquire(n);
+                let n = bpf_refcount_acquire(n)
+.map_or(ptr::null_mut(), Referenced::into_raw)
+.cast::<u8>();
                 bpf_spin_unlock(glock0);
                 if n.is_null() {
                     return 1;
@@ -797,6 +931,22 @@ const _: () = {
 /// __msg("R1 type=scalar expected=map_value, ptr_, ptr_")`: the kernel loads
 /// the first two programs and ends the third.
 const _: () = {
+    /// `struct node_data` (`progs/rbtree_search_kptr.c:11`, 4 bytes): `data`
+    /// 0.
+    #[repr(C)]
+    struct NodeData {
+        data: i32,
+    }
+
+    /// `struct tree_node` (`progs/rbtree_search_kptr.c:15`, 48 bytes): `node`
+    /// 0, `key` 32 and the kptr `node_data` 40.
+    #[repr(C)]
+    struct TreeNode {
+        node: BpfRbNode,
+        key: u64,
+        node_data: Kptr<NodeData>,
+    }
+
     #[inline(never)]
     extern "C" fn less(a: *mut u8, b: *const u8) -> bool {
         let node_a = a;
@@ -813,12 +963,14 @@ const _: () = {
 
     #[inline(never)]
     fn rbtree_search_kptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         root: &mut [u8; 16],
         lock: &mut [u8; 4],
         tree_node_id: u64,
         node_data_id: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let root = root.as_mut_ptr();
         let lock = lock.as_mut_ptr();
         let lookup_key: i32 = 16 / 2;
@@ -826,23 +978,34 @@ const _: () = {
         let ret: u64;
         let mut i: i32 = 0;
         while i < 16 && !may_goto(&mut count) {
-            let tnode = bpf_obj_new(tree_node_id);
-            if tnode.is_null() {
+            let Some(tnode) = bpf_obj_new(tree_node_id) else {
                 return 60;
-            }
-            let node_data = bpf_obj_new(node_data_id);
-            if node_data.is_null() {
-                bpf_obj_drop(tnode);
+            };
+            let tnode = tnode.cast::<TreeNode>();
+            let Some(node_data) = bpf_obj_new(node_data_id) else {
+                bpf_obj_drop(tnode.cast());
                 return 65;
-            }
-            store64(tnode, 32, i64::from(i).cast_unsigned());
-            store32(node_data, 0, u64::from(i.cast_unsigned()));
-            let node_data = bpf_kptr_xchg(tnode.wrapping_add(40), node_data);
-            if !node_data.is_null() {
-                bpf_obj_drop(node_data);
+            };
+            let node_data = node_data.cast::<NodeData>();
+            store64(
+                tnode.as_ptr().cast_mut().cast(),
+                32,
+                i64::from(i).cast_unsigned(),
+            );
+            store32(
+                node_data.as_ptr().cast_mut().cast(),
+                0,
+                u64::from(i.cast_unsigned()),
+            );
+            if let Some(node_data) = bpf_kptr_xchg(
+                member!(tnode.as_ptr().cast_mut(), TreeNode, node_data),
+                Some(node_data),
+            ) {
+                bpf_obj_drop(node_data.cast());
             }
             bpf_spin_lock(lock);
-            bpf_rbtree_add(root, tnode, less);
+            let tree = root.cast::<BpfRbRoot<TreeNode, 0>>();
+            bpf_rbtree_add(tree, tnode, less);
             bpf_spin_unlock(lock);
             i += 1;
         }
@@ -852,17 +1015,17 @@ const _: () = {
             while !rb_n.is_null() && !may_goto(&mut count) {
                 let tnode = rb_n;
                 let node_data =
-                    bpf_kptr_xchg(tnode.wrapping_add(40), ptr::null_mut());
+                    raw::bpf_kptr_xchg(tnode.wrapping_add(40), ptr::null_mut());
                 if node_data.is_null() {
                     ret = 86;
                     break 'fail;
                 }
                 let data = low32(load32(node_data, 0)).cast_signed();
                 let node_data =
-                    bpf_kptr_xchg(tnode.wrapping_add(40), node_data);
+                    raw::bpf_kptr_xchg(tnode.wrapping_add(40), node_data);
                 if !node_data.is_null() {
                     bpf_spin_unlock(lock);
-                    bpf_obj_drop(node_data);
+                    bpf_obj_drop(Referenced::from_raw(node_data.cast()));
                     return 95;
                 }
                 let key = load64(tnode, 32);
@@ -882,12 +1045,14 @@ const _: () = {
             bpf_spin_unlock(lock);
             while !may_goto(&mut count) {
                 bpf_spin_lock(lock);
-                let rb_n = bpf_rbtree_first(root);
+                let rb_n = raw::bpf_rbtree_first(root);
                 if rb_n.is_null() {
                     bpf_spin_unlock(lock);
                     return 0;
                 }
-                let rb_n = bpf_rbtree_remove(root, rb_n);
+                let rb_n = raw::bpf_rbtree_remove(root, rb_n)
+                    .map_or(ptr::null_mut(), Referenced::into_raw)
+                    .cast::<u8>();
                 if rb_n.is_null() {
                     ret = 123;
                     break 'fail;
@@ -895,11 +1060,11 @@ const _: () = {
                 bpf_spin_unlock(lock);
                 let tnode = rb_n;
                 let node_data =
-                    bpf_kptr_xchg(tnode.wrapping_add(40), ptr::null_mut());
+                    raw::bpf_kptr_xchg(tnode.wrapping_add(40), ptr::null_mut());
                 if !node_data.is_null() {
-                    bpf_obj_drop(node_data);
+                    bpf_obj_drop(Referenced::from_raw(node_data.cast()));
                 }
-                bpf_obj_drop(tnode);
+                bpf_obj_drop(Referenced::from_raw(tnode.cast()));
             }
             return 0;
         }
@@ -909,12 +1074,14 @@ const _: () = {
 
     #[inline(never)]
     fn rbtree_search_kptr_ref(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         root_r: &mut [u8; 16],
         lock_r: &mut [u8; 4],
         tree_node_ref_id: u64,
         node_data_id: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let root_r = root_r.as_mut_ptr();
         let lock_r = lock_r.as_mut_ptr();
         let lookup_key: i32 = 16 / 2;
@@ -922,29 +1089,36 @@ const _: () = {
         let ret: u64;
         let mut i: i32 = 0;
         while i < 16 && !may_goto(&mut count) {
-            let tnode_r = bpf_obj_new(tree_node_ref_id);
+            let tnode_r = bpf_obj_new(tree_node_ref_id)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
             if tnode_r.is_null() {
                 return 167;
             }
-            let node_data = bpf_obj_new(node_data_id);
+            let node_data = bpf_obj_new(node_data_id)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
             if node_data.is_null() {
-                bpf_obj_drop(tnode_r);
+                bpf_obj_drop(Referenced::from_raw(tnode_r.cast()));
                 return 172;
             }
             store64(tnode_r, 40, i64::from(i).cast_unsigned());
             store32(node_data, 0, u64::from(i.cast_unsigned()));
-            let node_data = bpf_kptr_xchg(tnode_r.wrapping_add(48), node_data);
+            let node_data =
+                raw::bpf_kptr_xchg(tnode_r.wrapping_add(48), node_data);
             if !node_data.is_null() {
-                bpf_obj_drop(node_data);
+                bpf_obj_drop(Referenced::from_raw(node_data.cast()));
             }
-            let tnode_m = bpf_refcount_acquire(tnode_r);
+            let tnode_m = bpf_refcount_acquire(tnode_r)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
             if tnode_m.is_null() {
                 return 185;
             }
             bpf_spin_lock(lock_r);
-            bpf_rbtree_add(root_r, tnode_r.wrapping_add(8), less_r);
+            raw::bpf_rbtree_add(root_r, tnode_r.wrapping_add(8), less_r);
             bpf_spin_unlock(lock_r);
-            bpf_obj_drop(tnode_m);
+            bpf_obj_drop(Referenced::from_raw(tnode_m.cast()));
             i += 1;
         }
         bpf_spin_lock(lock_r);
@@ -952,18 +1126,20 @@ const _: () = {
             let mut rb_n = bpf_rbtree_root(root_r);
             while !rb_n.is_null() && !may_goto(&mut count) {
                 let tnode_r = rb_n.wrapping_sub(8);
-                let node_data =
-                    bpf_kptr_xchg(tnode_r.wrapping_add(48), ptr::null_mut());
+                let node_data = raw::bpf_kptr_xchg(
+                    tnode_r.wrapping_add(48),
+                    ptr::null_mut(),
+                );
                 if node_data.is_null() {
                     ret = 200;
                     break 'fail;
                 }
                 let data = low32(load32(node_data, 0)).cast_signed();
                 let node_data =
-                    bpf_kptr_xchg(tnode_r.wrapping_add(48), node_data);
+                    raw::bpf_kptr_xchg(tnode_r.wrapping_add(48), node_data);
                 if !node_data.is_null() {
                     bpf_spin_unlock(lock_r);
-                    bpf_obj_drop(node_data);
+                    bpf_obj_drop(Referenced::from_raw(node_data.cast()));
                     return 209;
                 }
                 let key = load64(tnode_r, 40);
@@ -983,24 +1159,28 @@ const _: () = {
             bpf_spin_unlock(lock_r);
             while !may_goto(&mut count) {
                 bpf_spin_lock(lock_r);
-                let rb_n = bpf_rbtree_first(root_r);
+                let rb_n = raw::bpf_rbtree_first(root_r);
                 if rb_n.is_null() {
                     bpf_spin_unlock(lock_r);
                     return 0;
                 }
-                let rb_n = bpf_rbtree_remove(root_r, rb_n);
+                let rb_n = raw::bpf_rbtree_remove(root_r, rb_n)
+                    .map_or(ptr::null_mut(), Referenced::into_raw)
+                    .cast::<u8>();
                 if rb_n.is_null() {
                     ret = 237;
                     break 'fail;
                 }
                 bpf_spin_unlock(lock_r);
                 let tnode_r = rb_n.wrapping_sub(8);
-                let node_data =
-                    bpf_kptr_xchg(tnode_r.wrapping_add(48), ptr::null_mut());
+                let node_data = raw::bpf_kptr_xchg(
+                    tnode_r.wrapping_add(48),
+                    ptr::null_mut(),
+                );
                 if !node_data.is_null() {
-                    bpf_obj_drop(node_data);
+                    bpf_obj_drop(Referenced::from_raw(node_data.cast()));
                 }
-                bpf_obj_drop(tnode_r);
+                bpf_obj_drop(Referenced::from_raw(tnode_r.cast()));
             }
             return 0;
         }
@@ -1010,18 +1190,21 @@ const _: () = {
 
     #[inline(never)]
     fn non_own_ref_kptr_xchg_no_lock(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         root: &mut [u8; 16],
         lock: &mut [u8; 4],
     ) -> u64 {
+        sleepable();
         bpf_spin_lock(lock.as_mut_ptr());
-        let rb_n = bpf_rbtree_first(root.as_mut_ptr());
+        let rb_n = raw::bpf_rbtree_first(root.as_mut_ptr());
         if rb_n.is_null() {
             bpf_spin_unlock(lock.as_mut_ptr());
             return 270;
         }
         bpf_spin_unlock(lock.as_mut_ptr());
         let tnode = rb_n;
-        let node_data = bpf_kptr_xchg(tnode.wrapping_add(40), ptr::null_mut());
+        let node_data =
+            raw::bpf_kptr_xchg(tnode.wrapping_add(40), ptr::null_mut());
         if node_data.is_null() {
             return 277;
         }
@@ -1029,7 +1212,7 @@ const _: () = {
         if data < 0 {
             return 281;
         }
-        let node_data = bpf_kptr_xchg(tnode.wrapping_add(40), node_data);
+        let node_data = raw::bpf_kptr_xchg(tnode.wrapping_add(40), node_data);
         if !node_data.is_null() {
             return 285;
         }
@@ -1085,6 +1268,7 @@ const _: () = {
             #[inline(never)]
             #[allow(unused_variables)]
             fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
                 $map: Option<&u8>,
                 $v: Option<&mut [u8; 24]>,
                 $v2: Option<&mut [u8; 24]>,
@@ -1109,24 +1293,30 @@ const _: () = {
                 let Some($iv2) = $iv2 else {
                     return 0;
                 };
-                let $f = bpf_obj_new(foo_id);
+                let $f = bpf_obj_new(foo_id)
+.map_or(ptr::null_mut(), Referenced::into_raw)
+.cast::<u8>();
                 if $f.is_null() {
                     return 0;
                 }
                 let $f1 = $f;
-                let $f2 = bpf_obj_new(foo_id);
+                let $f2 = bpf_obj_new(foo_id)
+.map_or(ptr::null_mut(), Referenced::into_raw)
+.cast::<u8>();
                 if $f2.is_null() {
-                    bpf_obj_drop($f1);
+                    bpf_obj_drop(Referenced::from_raw($f1.cast()));
                     return 0;
                 }
-                let $b = bpf_obj_new(bar_id);
+                let $b = bpf_obj_new(bar_id)
+.map_or(ptr::null_mut(), Referenced::into_raw)
+.cast::<u8>();
                 if $b.is_null() {
-                    bpf_obj_drop($f2);
-                    bpf_obj_drop($f1);
+                    bpf_obj_drop(Referenced::from_raw($f2.cast()));
+                    bpf_obj_drop(Referenced::from_raw($f1.cast()));
                     return 0;
                 }
                 $(bpf_spin_lock($lock);)?
-                $op($($arg),+);
+                raw::$op($($arg),+);
                 0
             }
         )+
@@ -1403,32 +1593,41 @@ const _: () = {
 /// walks a path: the kernel ends the six loads.
 const _: () = {
     #[inline(never)]
-    fn map_compat_kprobe() -> u64 {
+    fn map_compat_kprobe(_context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn map_compat_kretprobe() -> u64 {
+    fn map_compat_kretprobe(_context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn map_compat_tp() -> u64 {
+    fn map_compat_tp(_context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn map_compat_perf() -> u64 {
+    fn map_compat_perf(
+        _context: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn map_compat_raw_tp() -> u64 {
+    fn map_compat_raw_tp(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn map_compat_raw_tp_w() -> u64 {
+    fn map_compat_raw_tp_w(
+        _context: &BpfRawTracepointArgs<
+            12,
+            BPF_PROG_TYPE_RAW_TRACEPOINT_WRITABLE,
+        >,
+    ) -> u64 {
         ended()
     }
 
@@ -1470,123 +1669,163 @@ const _: () = {
 /// loads.
 const _: () = {
     #[inline(never)]
-    fn obj_type_id_oor() -> u64 {
+    fn obj_type_id_oor(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn obj_new_no_composite() -> u64 {
+    fn obj_new_no_composite(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn obj_new_no_struct() -> u64 {
+    fn obj_new_no_struct(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn obj_new_flex_array(local_type_id: u64) -> u64 {
-        let p = bpf_obj_new_impl(local_type_id, ptr::null_mut());
-        if p.is_null() {
+    fn obj_new_flex_array(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(p) = bpf_obj_new_impl(local_type_id, ptr::null_mut()) else {
             return 0;
-        }
+        };
         ended();
         bpf_obj_drop_impl(p, ptr::null_mut());
         0
     }
 
     #[inline(never)]
-    fn obj_drop_non_zero_off(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
+    fn obj_drop_non_zero_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let f = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if f.is_null() {
             return 0;
         }
-        bpf_obj_drop(f.wrapping_add(1));
+        bpf_obj_drop(Referenced::from_raw(f.wrapping_add(1).cast()));
         0
     }
 
     #[inline(never)]
-    fn new_null_ret(local_type_id: u64) -> u64 {
-        load32(bpf_obj_new(local_type_id), 44)
+    fn new_null_ret(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        load32(
+            bpf_obj_new(local_type_id)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>(),
+            44,
+        )
     }
 
     #[inline(never)]
-    fn obj_new_acq(local_type_id: u64) -> u64 {
-        bpf_obj_new(local_type_id);
+    fn obj_new_acq(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let _acquired = bpf_obj_new(local_type_id);
         0
     }
 
     #[inline(never)]
-    fn use_after_drop(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
+    fn use_after_drop(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let f = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if f.is_null() {
             return 0;
         }
-        bpf_obj_drop(f);
+        bpf_obj_drop(Referenced::from_raw(f.cast()));
         load32(f, 44)
     }
 
     #[inline(never)]
-    fn ptr_walk_scalar(local_type_id: u64) -> u64 {
-        let p = bpf_obj_new(local_type_id);
-        if p.is_null() {
+    fn ptr_walk_scalar(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(p) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
-        bpf_this_cpu_ptr(ptr::with_exposed_provenance(offset(load64(p, 0))));
+        };
+        bpf_this_cpu_ptr(ptr::with_exposed_provenance(offset(load64(
+            p.as_ptr(),
+            0,
+        ))));
         0
     }
 
     #[inline(never)]
-    fn direct_read_lock(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn direct_read_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended()
     }
 
     #[inline(never)]
-    fn direct_write_lock(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn direct_write_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended()
     }
 
     #[inline(never)]
-    fn direct_read_head(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn direct_read_head(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended()
     }
 
     #[inline(never)]
-    fn direct_write_head(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn direct_write_head(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended()
     }
 
     #[inline(never)]
-    fn direct_read_node(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn direct_read_node(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended()
     }
 
     #[inline(never)]
-    fn direct_write_node(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn direct_write_node(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended()
     }
 
@@ -1597,16 +1836,18 @@ const _: () = {
         ghead: &mut [u8; 16],
         push_front: bool,
     ) -> u64 {
-        let f = bpf_obj_new(local_type_id);
+        let f = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if f.is_null() {
             return 0;
         }
         bpf_spin_lock(glock.as_mut_ptr());
         store32(f, 44, 42);
         if push_front {
-            bpf_list_push_front(ghead.as_mut_ptr(), f.wrapping_add(48));
+            raw::bpf_list_push_front(ghead.as_mut_ptr(), f.wrapping_add(48));
         } else {
-            bpf_list_push_back(ghead.as_mut_ptr(), f.wrapping_add(48));
+            raw::bpf_list_push_back(ghead.as_mut_ptr(), f.wrapping_add(48));
         }
         bpf_spin_unlock(glock.as_mut_ptr());
         load32(f, 44)
@@ -1614,6 +1855,7 @@ const _: () = {
 
     #[inline(never)]
     fn use_after_unlock_push_front(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         ghead: &mut [u8; 16],
@@ -1623,6 +1865,7 @@ const _: () = {
 
     #[inline(never)]
     fn use_after_unlock_push_back(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         ghead: &mut [u8; 16],
@@ -1637,17 +1880,19 @@ const _: () = {
         ghead: &mut [u8; 16],
         push_front: bool,
     ) -> u64 {
-        let f = bpf_obj_new(local_type_id);
+        let f = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if f.is_null() {
             return 0;
         }
         bpf_spin_lock(glock.as_mut_ptr());
         if push_front {
-            bpf_list_push_front(ghead.as_mut_ptr(), f.wrapping_add(48));
-            bpf_list_push_front(ghead.as_mut_ptr(), f.wrapping_add(48));
+            raw::bpf_list_push_front(ghead.as_mut_ptr(), f.wrapping_add(48));
+            raw::bpf_list_push_front(ghead.as_mut_ptr(), f.wrapping_add(48));
         } else {
-            bpf_list_push_back(ghead.as_mut_ptr(), f.wrapping_add(48));
-            bpf_list_push_back(ghead.as_mut_ptr(), f.wrapping_add(48));
+            raw::bpf_list_push_back(ghead.as_mut_ptr(), f.wrapping_add(48));
+            raw::bpf_list_push_back(ghead.as_mut_ptr(), f.wrapping_add(48));
         }
         bpf_spin_unlock(glock.as_mut_ptr());
         0
@@ -1655,6 +1900,7 @@ const _: () = {
 
     #[inline(never)]
     fn double_push_front(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         ghead: &mut [u8; 16],
@@ -1664,6 +1910,7 @@ const _: () = {
 
     #[inline(never)]
     fn double_push_back(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         ghead: &mut [u8; 16],
@@ -1724,11 +1971,14 @@ const _: () = {
 /// call.
 const _: () = {
     #[inline(never)]
-    fn no_node_value_type(local_type_id: u64, glock: &mut [u8; 4]) -> u64 {
-        let p = bpf_obj_new(local_type_id);
-        if p.is_null() {
+    fn no_node_value_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+        glock: &mut [u8; 4],
+    ) -> u64 {
+        let Some(_p) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1736,11 +1986,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn incorrect_value_type(local_type_id: u64, glock: &mut [u8; 4]) -> u64 {
-        let b = bpf_obj_new(local_type_id);
-        if b.is_null() {
+    fn incorrect_value_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+        glock: &mut [u8; 4],
+    ) -> u64 {
+        let Some(_b) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1749,14 +2002,14 @@ const _: () = {
 
     #[inline(never)]
     fn incorrect_node_var_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         _protocol: u32,
     ) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1764,11 +2017,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn incorrect_node_off1(local_type_id: u64, glock: &mut [u8; 4]) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn incorrect_node_off1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+        glock: &mut [u8; 4],
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1776,11 +2032,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn incorrect_node_off2(local_type_id: u64, glock: &mut [u8; 4]) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn incorrect_node_off2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+        glock: &mut [u8; 4],
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1788,11 +2047,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn no_head_type(local_type_id: u64, glock: &mut [u8; 4]) -> u64 {
-        let p = bpf_obj_new(local_type_id);
-        if p.is_null() {
+    fn no_head_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+        glock: &mut [u8; 4],
+    ) -> u64 {
+        let Some(_p) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_lock(glock.as_mut_ptr());
@@ -1801,14 +2063,14 @@ const _: () = {
 
     #[inline(never)]
     fn incorrect_head_var_off1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         _protocol: u32,
     ) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1817,14 +2079,14 @@ const _: () = {
 
     #[inline(never)]
     fn incorrect_head_var_off2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         _protocol: u32,
     ) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1832,14 +2094,22 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn incorrect_head_off1(foo_id: u64, bar_id: u64) -> u64 {
-        let f = bpf_obj_new(foo_id);
+    fn incorrect_head_off1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        foo_id: u64,
+        bar_id: u64,
+    ) -> u64 {
+        let f = bpf_obj_new(foo_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if f.is_null() {
             return 0;
         }
-        let b = bpf_obj_new(bar_id);
+        let b = bpf_obj_new(bar_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if b.is_null() {
-            bpf_obj_drop(f);
+            bpf_obj_drop(Referenced::from_raw(f.cast()));
             return 0;
         }
         bpf_spin_lock(f.wrapping_add(40));
@@ -1849,11 +2119,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn incorrect_head_off2(local_type_id: u64, glock: &mut [u8; 4]) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn incorrect_head_off2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+        glock: &mut [u8; 4],
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1862,15 +2135,21 @@ const _: () = {
 
     #[inline(always)]
     fn pop_ptr_off(local_type_id: u64, front: bool) -> u64 {
-        let p = bpf_obj_new(local_type_id);
+        let p = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if p.is_null() {
             return 0;
         }
         bpf_spin_lock(p.wrapping_add(16));
         let n = if front {
-            bpf_list_pop_front(p)
+            raw::bpf_list_pop_front(p)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>()
         } else {
-            bpf_list_pop_back(p)
+            raw::bpf_list_pop_back(p)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>()
         };
         bpf_spin_unlock(p.wrapping_add(16));
         if n.is_null() {
@@ -1880,12 +2159,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn pop_front_off(local_type_id: u64) -> u64 {
+    fn pop_front_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         pop_ptr_off(local_type_id, true)
     }
 
     #[inline(never)]
-    fn pop_back_off(local_type_id: u64) -> u64 {
+    fn pop_back_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         pop_ptr_off(local_type_id, false)
     }
 
@@ -1931,36 +2216,84 @@ const _: () = {
 /// `ASSERT_OK_PTR(linked_list__open_and_load())` with the return value 0 of
 /// each `tc` program: the kernel loads the 16 programs.
 const _: () = {
+    /// `struct bar` (`progs/linked_list.h`, 32 bytes): `node` 0, `data` 24.
+    #[repr(C)]
+    struct Bar {
+        node: BpfListNode,
+        data: i32,
+    }
+
+    /// `struct foo` (`progs/linked_list.h`, 72 bytes): `node` 0, `head` 24
+    /// (`__contains(bar, node)`), `lock` 40, `data` 44, `node2` 48.
+    #[repr(C)]
+    struct Foo {
+        node: BpfListNode,
+        head: BpfListHead<Bar, { core::mem::offset_of!(Bar, node) }>,
+        lock: BpfSpinLock,
+        data: i32,
+        node2: BpfListNode,
+    }
+
+    /// The head of a list of `struct foo` linked through `node2`
+    /// (`__contains(foo, node2)`).
+    type FooHead = BpfListHead<Foo, { core::mem::offset_of!(Foo, node2) }>;
+
+    /// `struct map_value` (`progs/linked_list.h`, 24 bytes): `lock` 0,
+    /// `data` 4, `head` 8, the value of `array_map` and of the inner map of
+    /// `map_of_maps`.
+    #[repr(C)]
+    struct MapValue {
+        lock: BpfSpinLock,
+        data: i32,
+        head: FooHead,
+    }
+
+    /// `struct head_nested_inner` (`progs/linked_list.c`, 24 bytes): `lock`
+    /// 0, `head` 8.
+    #[repr(C)]
+    struct HeadNestedInner {
+        lock: BpfSpinLock,
+        head: FooHead,
+    }
+
+    /// `struct head_nested` (`progs/linked_list.c`, 32 bytes): `dummy` 0,
+    /// `inner` 8.
+    #[repr(C)]
+    struct HeadNested {
+        dummy: i32,
+        inner: HeadNestedInner,
+    }
+
     #[inline(always)]
     fn list_push_pop(
         foo_id: u64,
         lock: *mut u8,
-        head: *mut u8,
+        head: *mut FooHead,
         leave_in_map: bool,
     ) -> u64 {
-        let f = bpf_obj_new(foo_id);
-        if f.is_null() {
+        let Some(f) = bpf_obj_new(foo_id) else {
             return 2;
-        }
+        };
+        let f = f.cast::<Foo>();
         bpf_spin_lock(lock);
         let n = bpf_list_pop_front(head);
         bpf_spin_unlock(lock);
-        if !n.is_null() {
-            bpf_obj_drop(n.wrapping_sub(48));
-            bpf_obj_drop(f);
+        if let Some(n) = n {
+            bpf_obj_drop(n.cast());
+            bpf_obj_drop(f.cast());
             return 3;
         }
         bpf_spin_lock(lock);
         let n = bpf_list_pop_back(head);
         bpf_spin_unlock(lock);
-        if !n.is_null() {
-            bpf_obj_drop(n.wrapping_sub(48));
-            bpf_obj_drop(f);
+        if let Some(n) = n {
+            bpf_obj_drop(n.cast());
+            bpf_obj_drop(f.cast());
             return 4;
         }
         bpf_spin_lock(lock);
-        store32(f, 44, 42);
-        bpf_list_push_front(head, f.wrapping_add(48));
+        store32(f.as_ptr().cast_mut().cast(), 44, 42);
+        bpf_list_push_front(head, f);
         bpf_spin_unlock(lock);
         if leave_in_map {
             return 0;
@@ -1968,42 +2301,40 @@ const _: () = {
         bpf_spin_lock(lock);
         let n = bpf_list_pop_back(head);
         bpf_spin_unlock(lock);
-        if n.is_null() {
+        let Some(f) = n else {
             return 5;
-        }
-        let f = n.wrapping_sub(48);
-        if low32(load32(f, 44)) != 42 {
-            bpf_obj_drop(f);
+        };
+        if f.data != 42 {
+            bpf_obj_drop(f.cast());
             return 6;
         }
         bpf_spin_lock(lock);
-        store32(f, 44, 13);
-        bpf_list_push_front(head, f.wrapping_add(48));
+        store32(f.as_ptr().cast_mut().cast(), 44, 13);
+        bpf_list_push_front(head, f);
         bpf_spin_unlock(lock);
         bpf_spin_lock(lock);
         let n = bpf_list_pop_front(head);
         bpf_spin_unlock(lock);
-        if n.is_null() {
+        let Some(f) = n else {
             return 7;
-        }
-        let f = n.wrapping_sub(48);
-        if low32(load32(f, 44)) != 13 {
-            bpf_obj_drop(f);
+        };
+        if f.data != 13 {
+            bpf_obj_drop(f.cast());
             return 8;
         }
-        bpf_obj_drop(f);
+        bpf_obj_drop(f.cast());
         bpf_spin_lock(lock);
         let n = bpf_list_pop_front(head);
         bpf_spin_unlock(lock);
-        if !n.is_null() {
-            bpf_obj_drop(n.wrapping_sub(48));
+        if let Some(n) = n {
+            bpf_obj_drop(n.cast());
             return 9;
         }
         bpf_spin_lock(lock);
         let n = bpf_list_pop_back(head);
         bpf_spin_unlock(lock);
-        if !n.is_null() {
-            bpf_obj_drop(n.wrapping_sub(48));
+        if let Some(n) = n {
+            bpf_obj_drop(n.cast());
             return 10;
         }
         0
@@ -2013,7 +2344,7 @@ const _: () = {
     fn list_push_pop_multiple(
         foo_id: u64,
         lock: *mut u8,
-        head: *mut u8,
+        head: *mut FooHead,
         leave_in_map: bool,
     ) -> u64 {
         if 200 % 2 != 0 {
@@ -2021,20 +2352,28 @@ const _: () = {
         }
         let mut i: i32 = 0;
         while i < 200 {
-            let fi = bpf_obj_new(foo_id);
-            if fi.is_null() {
+            let Some(fi) = bpf_obj_new(foo_id) else {
                 return 2;
-            }
-            store32(fi, 44, u64::from(i.cast_unsigned()));
-            let fi1 = bpf_obj_new(foo_id);
-            if fi1.is_null() {
-                bpf_obj_drop(fi);
+            };
+            let fi = fi.cast::<Foo>();
+            store32(
+                fi.as_ptr().cast_mut().cast(),
+                44,
+                u64::from(i.cast_unsigned()),
+            );
+            let Some(fi1) = bpf_obj_new(foo_id) else {
+                bpf_obj_drop(fi.cast());
                 return 9;
-            }
-            store32(fi1, 44, u64::from((i + 1).cast_unsigned()));
+            };
+            let fi1 = fi1.cast::<Foo>();
+            store32(
+                fi1.as_ptr().cast_mut().cast(),
+                44,
+                u64::from((i + 1).cast_unsigned()),
+            );
             bpf_spin_lock(lock);
-            bpf_list_push_front(head, fi.wrapping_add(48));
-            bpf_list_push_front(head, fi1.wrapping_add(48));
+            bpf_list_push_front(head, fi);
+            bpf_list_push_front(head, fi1);
             bpf_spin_unlock(lock);
             i += 2;
         }
@@ -2043,17 +2382,16 @@ const _: () = {
             bpf_spin_lock(lock);
             let n = bpf_list_pop_front(head);
             bpf_spin_unlock(lock);
-            if n.is_null() {
+            let Some(pf) = n else {
                 return 3;
-            }
-            let pf = n.wrapping_sub(48);
-            let data = i64::from(low32(load32(pf, 44)).cast_signed());
+            };
+            let data = i64::from(pf.data);
             if data.cast_unsigned() != 200 - i - 1 {
-                bpf_obj_drop(pf);
+                bpf_obj_drop(pf.cast());
                 return 4;
             }
             bpf_spin_lock(lock);
-            bpf_list_push_back(head, pf.wrapping_add(48));
+            bpf_list_push_back(head, pf);
             bpf_spin_unlock(lock);
             i += 1;
         }
@@ -2065,29 +2403,28 @@ const _: () = {
             bpf_spin_lock(lock);
             let n = bpf_list_pop_back(head);
             bpf_spin_unlock(lock);
-            if n.is_null() {
+            let Some(pf) = n else {
                 return 5;
-            }
-            let pf = n.wrapping_sub(48);
-            if low32(load32(pf, 44)).cast_signed() != i {
-                bpf_obj_drop(pf);
+            };
+            if pf.data != i {
+                bpf_obj_drop(pf.cast());
                 return 6;
             }
-            bpf_obj_drop(pf);
+            bpf_obj_drop(pf.cast());
             i += 1;
         }
         bpf_spin_lock(lock);
         let n = bpf_list_pop_back(head);
         bpf_spin_unlock(lock);
-        if !n.is_null() {
-            bpf_obj_drop(n.wrapping_sub(48));
+        if let Some(n) = n {
+            bpf_obj_drop(n.cast());
             return 7;
         }
         bpf_spin_lock(lock);
         let n = bpf_list_pop_front(head);
         bpf_spin_unlock(lock);
-        if !n.is_null() {
-            bpf_obj_drop(n.wrapping_sub(48));
+        if let Some(n) = n {
+            bpf_obj_drop(n.cast());
             return 8;
         }
         0
@@ -2098,29 +2435,33 @@ const _: () = {
         foo_id: u64,
         bar_id: u64,
         lock: *mut u8,
-        head: *mut u8,
+        head: *mut FooHead,
         leave_in_map: bool,
     ) -> u64 {
-        let f = bpf_obj_new(foo_id);
-        if f.is_null() {
+        let Some(f) = bpf_obj_new(foo_id) else {
             return 2;
-        }
+        };
+        let f = f.cast::<Foo>();
         let mut i: i32 = 0;
         while i < 8 {
-            let b = bpf_obj_new(bar_id);
-            if b.is_null() {
-                bpf_obj_drop(f);
+            let Some(b) = bpf_obj_new(bar_id) else {
+                bpf_obj_drop(f.cast());
                 return 3;
-            }
-            store32(b, 24, u64::from(i.cast_unsigned()));
-            bpf_spin_lock(f.wrapping_add(40));
-            bpf_list_push_back(f.wrapping_add(24), b);
-            bpf_spin_unlock(f.wrapping_add(40));
+            };
+            let b = b.cast::<Bar>();
+            store32(
+                b.as_ptr().cast_mut().cast(),
+                24,
+                u64::from(i.cast_unsigned()),
+            );
+            bpf_spin_lock(member!(f.as_ptr().cast_mut(), Foo, lock).cast());
+            bpf_list_push_back(member!(f.as_ptr().cast_mut(), Foo, head), b);
+            bpf_spin_unlock(member!(f.as_ptr().cast_mut(), Foo, lock).cast());
             i += 1;
         }
         bpf_spin_lock(lock);
-        store32(f, 44, 42);
-        bpf_list_push_front(head, f.wrapping_add(48));
+        store32(f.as_ptr().cast_mut().cast(), 44, 42);
+        bpf_list_push_front(head, f);
         bpf_spin_unlock(lock);
         if leave_in_map {
             return 0;
@@ -2128,46 +2469,49 @@ const _: () = {
         bpf_spin_lock(lock);
         let n = bpf_list_pop_front(head);
         bpf_spin_unlock(lock);
-        if n.is_null() {
+        let Some(f) = n else {
             return 4;
-        }
-        let f = n.wrapping_sub(48);
-        if low32(load32(f, 44)) != 42 {
-            bpf_obj_drop(f);
+        };
+        if f.data != 42 {
+            bpf_obj_drop(f.cast());
             return 5;
         }
         let mut i: i32 = 0;
         while i < 8 {
-            bpf_spin_lock(f.wrapping_add(40));
-            let n = bpf_list_pop_front(f.wrapping_add(24));
-            bpf_spin_unlock(f.wrapping_add(40));
-            if n.is_null() {
-                bpf_obj_drop(f);
+            bpf_spin_lock(member!(f.as_ptr().cast_mut(), Foo, lock).cast());
+            let n =
+                bpf_list_pop_front(member!(f.as_ptr().cast_mut(), Foo, head));
+            bpf_spin_unlock(member!(f.as_ptr().cast_mut(), Foo, lock).cast());
+            let Some(b) = n else {
+                bpf_obj_drop(f.cast());
                 return 6;
-            }
-            let b = n;
-            if low32(load32(b, 24)).cast_signed() != i {
-                bpf_obj_drop(f);
-                bpf_obj_drop(b);
+            };
+            if b.data != i {
+                bpf_obj_drop(f.cast());
+                bpf_obj_drop(b.cast());
                 return 7;
             }
-            bpf_obj_drop(b);
+            bpf_obj_drop(b.cast());
             i += 1;
         }
-        bpf_spin_lock(f.wrapping_add(40));
-        let n = bpf_list_pop_front(f.wrapping_add(24));
-        bpf_spin_unlock(f.wrapping_add(40));
-        if !n.is_null() {
-            bpf_obj_drop(f);
-            bpf_obj_drop(n);
+        bpf_spin_lock(member!(f.as_ptr().cast_mut(), Foo, lock).cast());
+        let n = bpf_list_pop_front(member!(f.as_ptr().cast_mut(), Foo, head));
+        bpf_spin_unlock(member!(f.as_ptr().cast_mut(), Foo, lock).cast());
+        if let Some(n) = n {
+            bpf_obj_drop(f.cast());
+            bpf_obj_drop(n.cast());
             return 8;
         }
-        bpf_obj_drop(f);
+        bpf_obj_drop(f.cast());
         0
     }
 
     #[inline(always)]
-    fn test_list_push_pop(foo_id: u64, lock: *mut u8, head: *mut u8) -> u64 {
+    fn test_list_push_pop(
+        foo_id: u64,
+        lock: *mut u8,
+        head: *mut FooHead,
+    ) -> u64 {
         let ret = list_push_pop(foo_id, lock, head, false);
         if ret != 0 {
             return ret;
@@ -2179,7 +2523,7 @@ const _: () = {
     fn test_list_push_pop_multiple(
         foo_id: u64,
         lock: *mut u8,
-        head: *mut u8,
+        head: *mut FooHead,
     ) -> u64 {
         let ret = list_push_pop_multiple(foo_id, lock, head, false);
         if ret != 0 {
@@ -2193,7 +2537,7 @@ const _: () = {
         foo_id: u64,
         bar_id: u64,
         lock: *mut u8,
-        head: *mut u8,
+        head: *mut FooHead,
     ) -> u64 {
         let ret = list_in_list(foo_id, bar_id, lock, head, false);
         if ret != 0 {
@@ -2203,89 +2547,109 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn clear_list(lock: *mut u8, head: *mut u8) -> u64 {
+    fn clear_list(lock: *mut u8, head: *mut FooHead) -> u64 {
         let mut i = 0;
         while i < 256 {
             bpf_spin_lock(lock);
             let n = bpf_list_pop_front(head);
             bpf_spin_unlock(lock);
-            if n.is_null() {
+            let Some(n) = n else {
                 return 0;
-            }
-            bpf_obj_drop(n.wrapping_sub(48));
+            };
+            bpf_obj_drop(n.cast());
             i += 1;
         }
         1
     }
 
     #[inline(never)]
-    fn clear_map_list(value: Option<&mut [u8; 24]>) -> u64 {
+    fn clear_map_list(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        value: Option<&mut MapValue>,
+    ) -> u64 {
+        sleepable();
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        clear_list(v, v.wrapping_add(8))
+        clear_list((&raw mut v.lock).cast(), &raw mut v.head)
     }
 
     #[inline(never)]
     fn clear_inner_map_list(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         map: Option<&u8>,
-        value: Option<&mut [u8; 24]>,
+        value: Option<&mut MapValue>,
     ) -> u64 {
+        sleepable();
         if map.is_none() {
             return 1;
         }
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        clear_list(v, v.wrapping_add(8))
+        clear_list((&raw mut v.lock).cast(), &raw mut v.head)
     }
 
     #[inline(never)]
-    fn clear_global_list(glock: &mut [u8; 4], ghead: &mut [u8; 16]) -> u64 {
-        clear_list(glock.as_mut_ptr(), ghead.as_mut_ptr())
+    fn clear_global_list(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        glock: &mut [u8; 4],
+        ghead: &mut FooHead,
+    ) -> u64 {
+        sleepable();
+        clear_list(glock.as_mut_ptr(), ghead)
     }
 
     #[inline(never)]
-    fn clear_global_nested_list(ghead_nested: &mut [u8; 32]) -> u64 {
-        let ghead_nested = ghead_nested.as_mut_ptr();
-        clear_list(ghead_nested.wrapping_add(8), ghead_nested.wrapping_add(16))
+    fn clear_global_nested_list(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        ghead_nested: &mut HeadNested,
+    ) -> u64 {
+        sleepable();
+        clear_list(
+            (&raw mut ghead_nested.inner.lock).cast(),
+            &raw mut ghead_nested.inner.head,
+        )
     }
 
     #[inline(never)]
     fn clear_global_array_list(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         glock_c: &mut [u8; 4],
-        ghead_array: &mut [u8; 32],
-        ghead_array_one: &mut [u8; 16],
+        ghead_array: &mut [FooHead; 2],
+        ghead_array_one: &mut [FooHead; 1],
     ) -> u64 {
+        sleepable();
         let glock_c = glock_c.as_mut_ptr();
-        let ghead_array = ghead_array.as_mut_ptr();
-        let ret = clear_list(glock_c, ghead_array);
+        let ret = clear_list(glock_c, &raw mut ghead_array[0]);
         if ret != 0 {
             return ret;
         }
-        let ret = clear_list(glock_c, ghead_array.wrapping_add(16));
+        let ret = clear_list(glock_c, &raw mut ghead_array[1]);
         if ret != 0 {
             return ret;
         }
-        clear_list(glock_c, ghead_array_one.as_mut_ptr())
+        clear_list(glock_c, &raw mut ghead_array_one[0])
     }
 
     #[inline(never)]
-    fn map_list_push_pop(foo_id: u64, value: Option<&mut [u8; 24]>) -> u64 {
+    fn map_list_push_pop(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        foo_id: u64,
+        value: Option<&mut MapValue>,
+    ) -> u64 {
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        test_list_push_pop(foo_id, v, v.wrapping_add(8))
+        test_list_push_pop(foo_id, (&raw mut v.lock).cast(), &raw mut v.head)
     }
 
     #[inline(never)]
     fn inner_map_list_push_pop(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         map: Option<&u8>,
-        value: Option<&mut [u8; 24]>,
+        value: Option<&mut MapValue>,
     ) -> u64 {
         if map.is_none() {
             return 1;
@@ -2293,70 +2657,74 @@ const _: () = {
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        test_list_push_pop(foo_id, v, v.wrapping_add(8))
+        test_list_push_pop(foo_id, (&raw mut v.lock).cast(), &raw mut v.head)
     }
 
     #[inline(never)]
     fn global_list_push_pop(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         glock: &mut [u8; 4],
-        ghead: &mut [u8; 16],
+        ghead: &mut FooHead,
     ) -> u64 {
-        test_list_push_pop(foo_id, glock.as_mut_ptr(), ghead.as_mut_ptr())
+        test_list_push_pop(foo_id, glock.as_mut_ptr(), ghead)
     }
 
     #[inline(never)]
     fn global_list_push_pop_nested(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
-        ghead_nested: &mut [u8; 32],
+        ghead_nested: &mut HeadNested,
     ) -> u64 {
-        let ghead_nested = ghead_nested.as_mut_ptr();
         test_list_push_pop(
             foo_id,
-            ghead_nested.wrapping_add(8),
-            ghead_nested.wrapping_add(16),
+            (&raw mut ghead_nested.inner.lock).cast(),
+            &raw mut ghead_nested.inner.head,
         )
     }
 
     #[inline(never)]
     fn global_list_array_push_pop(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         glock_c: &mut [u8; 4],
-        ghead_array: &mut [u8; 32],
-        ghead_array_one: &mut [u8; 16],
+        ghead_array: &mut [FooHead; 2],
+        ghead_array_one: &mut [FooHead; 1],
     ) -> u64 {
         let glock_c = glock_c.as_mut_ptr();
-        let ghead_array = ghead_array.as_mut_ptr();
-        let r = test_list_push_pop(foo_id, glock_c, ghead_array);
+        let r = test_list_push_pop(foo_id, glock_c, &raw mut ghead_array[0]);
         if r != 0 {
             return r;
         }
-        let r =
-            test_list_push_pop(foo_id, glock_c, ghead_array.wrapping_add(16));
+        let r = test_list_push_pop(foo_id, glock_c, &raw mut ghead_array[1]);
         if r != 0 {
             return r;
         }
-        test_list_push_pop(foo_id, glock_c, ghead_array_one.as_mut_ptr())
+        test_list_push_pop(foo_id, glock_c, &raw mut ghead_array_one[0])
     }
 
     #[inline(never)]
     fn map_list_push_pop_multiple(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
-        value: Option<&mut [u8; 24]>,
+        value: Option<&mut MapValue>,
     ) -> u64 {
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        test_list_push_pop_multiple(foo_id, v, v.wrapping_add(8))
+        test_list_push_pop_multiple(
+            foo_id,
+            (&raw mut v.lock).cast(),
+            &raw mut v.head,
+        )
     }
 
     #[inline(never)]
     fn inner_map_list_push_pop_multiple(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         map: Option<&u8>,
-        value: Option<&mut [u8; 24]>,
+        value: Option<&mut MapValue>,
     ) -> u64 {
         if map.is_none() {
             return 1;
@@ -2364,18 +2732,22 @@ const _: () = {
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        test_list_push_pop_multiple(foo_id, v, v.wrapping_add(8))
+        test_list_push_pop_multiple(
+            foo_id,
+            (&raw mut v.lock).cast(),
+            &raw mut v.head,
+        )
     }
 
     #[inline(never)]
     fn global_list_push_pop_multiple(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         glock: &mut [u8; 4],
-        ghead: &mut [u8; 16],
+        ghead: &mut FooHead,
     ) -> u64 {
         let glock = glock.as_mut_ptr();
-        let ghead = ghead.as_mut_ptr();
+        let ghead = ptr::from_mut(ghead);
         let ret = list_push_pop_multiple(foo_id, glock, ghead, false);
         if ret != 0 {
             return ret;
@@ -2385,23 +2757,29 @@ const _: () = {
 
     #[inline(never)]
     fn map_list_in_list(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         bar_id: u64,
-        value: Option<&mut [u8; 24]>,
+        value: Option<&mut MapValue>,
     ) -> u64 {
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        test_list_in_list(foo_id, bar_id, v, v.wrapping_add(8))
+        test_list_in_list(
+            foo_id,
+            bar_id,
+            (&raw mut v.lock).cast(),
+            &raw mut v.head,
+        )
     }
 
     #[inline(never)]
     fn inner_map_list_in_list(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         bar_id: u64,
         map: Option<&u8>,
-        value: Option<&mut [u8; 24]>,
+        value: Option<&mut MapValue>,
     ) -> u64 {
         if map.is_none() {
             return 1;
@@ -2409,23 +2787,23 @@ const _: () = {
         let Some(v) = value else {
             return 1;
         };
-        let v = v.as_mut_ptr();
-        test_list_in_list(foo_id, bar_id, v, v.wrapping_add(8))
+        test_list_in_list(
+            foo_id,
+            bar_id,
+            (&raw mut v.lock).cast(),
+            &raw mut v.head,
+        )
     }
 
     #[inline(never)]
     fn global_list_in_list(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         foo_id: u64,
         bar_id: u64,
         glock: &mut [u8; 4],
-        ghead: &mut [u8; 16],
+        ghead: &mut FooHead,
     ) -> u64 {
-        test_list_in_list(
-            foo_id,
-            bar_id,
-            glock.as_mut_ptr(),
-            ghead.as_mut_ptr(),
-        )
+        test_list_in_list(foo_id, bar_id, glock.as_mut_ptr(), ghead)
     }
 
     holds!(
@@ -2471,6 +2849,33 @@ const _: () = {
 /// states `ASSERT_OK_PTR(rbtree__open_and_load())` with the return value 0
 /// of each program it runs: the kernel loads the six programs.
 const _: () = {
+    /// `struct node_data` (`progs/rbtree.c`, 48 bytes): `key` 0, `data` 8,
+    /// `node` 16.
+    #[repr(C)]
+    struct NodeData {
+        key: i64,
+        data: i64,
+        node: BpfRbNode,
+    }
+
+    /// The root of a tree of `struct node_data` linked through `node`
+    /// (`__contains(node_data, node)`).
+    type Root = BpfRbRoot<NodeData, { core::mem::offset_of!(NodeData, node) }>;
+
+    /// `struct root_nested_inner` (`progs/rbtree.c`, 24 bytes): `glock` 0,
+    /// `root` 8.
+    #[repr(C)]
+    struct RootNestedInner {
+        glock: BpfSpinLock,
+        root: Root,
+    }
+
+    /// `struct root_nested` (`progs/rbtree.c`, 24 bytes): `inner` 0.
+    #[repr(C)]
+    struct RootNested {
+        inner: RootNestedInner,
+    }
+
     static mut LESS_CALLBACK_RAN: i64 = -1;
 
     #[inline(never)]
@@ -2485,102 +2890,118 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn add_three(local_type_id: u64, root: *mut u8, lock: *mut u8) -> u64 {
-        let n = bpf_obj_new(local_type_id);
-        if n.is_null() {
+    fn add_three(local_type_id: u64, root: *mut Root, lock: *mut u8) -> u64 {
+        let Some(n) = bpf_obj_new(local_type_id) else {
             return 1;
-        }
-        store64(n, 0, 5);
-        let m = bpf_obj_new(local_type_id);
-        if m.is_null() {
-            bpf_obj_drop(n);
+        };
+        let n = n.cast::<NodeData>();
+        store64(n.as_ptr().cast_mut().cast(), 0, 5);
+        let Some(m) = bpf_obj_new(local_type_id) else {
+            bpf_obj_drop(n.cast());
             return 2;
-        }
-        store64(m, 0, 1);
+        };
+        let m = m.cast::<NodeData>();
+        store64(m.as_ptr().cast_mut().cast(), 0, 1);
         bpf_spin_lock(lock);
-        bpf_rbtree_add(root, n.wrapping_add(16), less);
-        bpf_rbtree_add(root, m.wrapping_add(16), less);
+        bpf_rbtree_add(root, n, less);
+        bpf_rbtree_add(root, m, less);
         bpf_spin_unlock(lock);
-        let n = bpf_obj_new(local_type_id);
-        if n.is_null() {
+        let Some(n) = bpf_obj_new(local_type_id) else {
             return 3;
-        }
-        store64(n, 0, 3);
+        };
+        let n = n.cast::<NodeData>();
+        store64(n.as_ptr().cast_mut().cast(), 0, 3);
         bpf_spin_lock(lock);
-        bpf_rbtree_add(root, n.wrapping_add(16), less);
+        bpf_rbtree_add(root, n, less);
         bpf_spin_unlock(lock);
         0
     }
 
     #[inline(never)]
     fn rbtree_add_nodes(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
-        groot: &mut [u8; 16],
+        groot: &mut Root,
     ) -> u64 {
-        add_three(local_type_id, groot.as_mut_ptr(), glock.as_mut_ptr())
+        add_three(local_type_id, groot, glock.as_mut_ptr())
     }
 
     #[inline(never)]
     fn rbtree_add_nodes_nested(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
-        groot_nested: &mut [u8; 24],
+        groot_nested: &mut RootNested,
     ) -> u64 {
-        let groot_nested = groot_nested.as_mut_ptr();
-        add_three(local_type_id, groot_nested.wrapping_add(8), groot_nested)
+        add_three(
+            local_type_id,
+            &raw mut groot_nested.inner.root,
+            (&raw mut groot_nested.inner.glock).cast(),
+        )
     }
 
     #[inline(never)]
     fn rbtree_add_and_remove(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
-        groot: &mut [u8; 16],
+        groot: &mut Root,
         removed_key: &mut i64,
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let groot = ptr::from_mut(groot).cast::<u8>();
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
         store64(n, 0, 5);
-        let m = bpf_obj_new(local_type_id);
+        let m = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if m.is_null() {
-            bpf_obj_drop(n);
+            bpf_obj_drop(Referenced::from_raw(n.cast()));
             return 1;
         }
         store64(m, 0, 3);
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
-        bpf_rbtree_add(groot.as_mut_ptr(), m.wrapping_add(16), less);
-        let res = bpf_rbtree_remove(groot.as_mut_ptr(), n.wrapping_add(16));
+        raw::bpf_rbtree_add(groot, n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot, m.wrapping_add(16), less);
+        let res = raw::bpf_rbtree_remove(groot, n.wrapping_add(16))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(glock.as_mut_ptr());
         if res.is_null() {
             return 1;
         }
         let n = res.wrapping_sub(16);
         *removed_key = load64(n, 0).cast_signed();
-        bpf_obj_drop(n);
+        bpf_obj_drop(Referenced::from_raw(n.cast()));
         0
     }
 
     #[inline(never)]
     fn rbtree_add_and_remove_array(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
-        groot_array: &mut [u8; 32],
-        groot_array_one: &mut [u8; 16],
+        groot_array: &mut [Root; 2],
+        groot_array_one: &mut [Root; 1],
     ) -> u64 {
         let mut nodes = [[ptr::null_mut::<u8>(); 2]; 3];
         let mut k1: i64 = -1;
         let mut k2: i64 = -1;
         let mut k3: i64 = -1;
-        let groot_array = groot_array.as_mut_ptr();
-        let groot_array_one = groot_array_one.as_mut_ptr();
+        let groot_array = groot_array.as_mut_ptr().cast::<u8>();
+        let groot_array_one = groot_array_one.as_mut_ptr().cast::<u8>();
         'err_out: {
             let mut i: usize = 0;
             while i < 3 {
                 let mut j: usize = 0;
                 while j < 2 {
-                    nodes[i][j] = bpf_obj_new(local_type_id);
+                    nodes[i][j] = bpf_obj_new(local_type_id)
+                        .map_or(ptr::null_mut(), Referenced::into_raw)
+                        .cast::<u8>();
                     if nodes[i][j].is_null() {
                         break 'err_out;
                     }
@@ -2598,7 +3019,7 @@ const _: () = {
             while i < 2 {
                 let mut j: usize = 0;
                 while j < 2 {
-                    bpf_rbtree_add(
+                    raw::bpf_rbtree_add(
                         groot_array.wrapping_add(16 * i),
                         nodes[i][j].wrapping_add(16),
                         less,
@@ -2609,38 +3030,46 @@ const _: () = {
             }
             let mut j: usize = 0;
             while j < 2 {
-                bpf_rbtree_add(
+                raw::bpf_rbtree_add(
                     groot_array_one,
                     nodes[2][j].wrapping_add(16),
                     less,
                 );
                 j += 1;
             }
-            let res1 =
-                bpf_rbtree_remove(groot_array, nodes[0][0].wrapping_add(16));
-            let res2 = bpf_rbtree_remove(
+            let res1 = raw::bpf_rbtree_remove(
+                groot_array,
+                nodes[0][0].wrapping_add(16),
+            )
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
+            let res2 = raw::bpf_rbtree_remove(
                 groot_array.wrapping_add(16),
                 nodes[1][0].wrapping_add(16),
-            );
-            let res3 = bpf_rbtree_remove(
+            )
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
+            let res3 = raw::bpf_rbtree_remove(
                 groot_array_one,
                 nodes[2][0].wrapping_add(16),
-            );
+            )
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
             bpf_spin_unlock(glock.as_mut_ptr());
             if !res1.is_null() {
                 let n = res1.wrapping_sub(16);
                 k1 = load64(n, 0).cast_signed();
-                bpf_obj_drop(n);
+                bpf_obj_drop(Referenced::from_raw(n.cast()));
             }
             if !res2.is_null() {
                 let n = res2.wrapping_sub(16);
                 k2 = load64(n, 0).cast_signed();
-                bpf_obj_drop(n);
+                bpf_obj_drop(Referenced::from_raw(n.cast()));
             }
             if !res3.is_null() {
                 let n = res3.wrapping_sub(16);
                 k3 = load64(n, 0).cast_signed();
-                bpf_obj_drop(n);
+                bpf_obj_drop(Referenced::from_raw(n.cast()));
             }
             if k1 != 0 || k2 != 2 || k3 != 4 {
                 return 2;
@@ -2650,7 +3079,7 @@ const _: () = {
         for row in nodes {
             for node in row {
                 if !node.is_null() {
-                    bpf_obj_drop(node);
+                    bpf_obj_drop(Referenced::from_raw(node.cast()));
                 }
             }
         }
@@ -2659,105 +3088,102 @@ const _: () = {
 
     #[inline(never)]
     fn rbtree_first_and_remove(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
-        groot: &mut [u8; 16],
+        groot: &mut Root,
         removed_key: &mut i64,
         first_data: &mut [i64; 2],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
-        if n.is_null() {
+        let groot = ptr::from_mut(groot);
+        let Some(n) = bpf_obj_new(local_type_id) else {
             return 1;
-        }
-        store64(n, 0, 3);
-        store64(n, 8, 4);
-        let m = bpf_obj_new(local_type_id);
-        if m.is_null() {
-            bpf_obj_drop(n);
+        };
+        let n = n.cast::<NodeData>();
+        store64(n.as_ptr().cast_mut().cast(), 0, 3);
+        store64(n.as_ptr().cast_mut().cast(), 8, 4);
+        let Some(m) = bpf_obj_new(local_type_id) else {
+            bpf_obj_drop(n.cast());
             return 1;
-        }
-        store64(m, 0, 5);
-        store64(m, 8, 6);
-        let o = bpf_obj_new(local_type_id);
-        if o.is_null() {
-            bpf_obj_drop(n);
-            bpf_obj_drop(m);
+        };
+        let m = m.cast::<NodeData>();
+        store64(m.as_ptr().cast_mut().cast(), 0, 5);
+        store64(m.as_ptr().cast_mut().cast(), 8, 6);
+        let Some(o) = bpf_obj_new(local_type_id) else {
+            bpf_obj_drop(n.cast());
+            bpf_obj_drop(m.cast());
             return 1;
-        }
-        store64(o, 0, 1);
-        store64(o, 8, 2);
+        };
+        let o = o.cast::<NodeData>();
+        store64(o.as_ptr().cast_mut().cast(), 0, 1);
+        store64(o.as_ptr().cast_mut().cast(), 8, 2);
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
-        bpf_rbtree_add(groot.as_mut_ptr(), m.wrapping_add(16), less);
-        bpf_rbtree_add(groot.as_mut_ptr(), o.wrapping_add(16), less);
-        let res = bpf_rbtree_first(groot.as_mut_ptr());
-        if res.is_null() {
+        bpf_rbtree_add(groot, n, less);
+        bpf_rbtree_add(groot, m, less);
+        bpf_rbtree_add(groot, o, less);
+        let o = bpf_rbtree_first(groot);
+        if o.is_null() {
             bpf_spin_unlock(glock.as_mut_ptr());
             return 2;
         }
-        let o = res.wrapping_sub(16);
-        first_data[0] = load64(o, 8).cast_signed();
-        let res = bpf_rbtree_remove(groot.as_mut_ptr(), o.wrapping_add(16));
+        first_data[0] = load64(o.cast::<u8>(), 8).cast_signed();
+        let res = bpf_rbtree_remove(groot, o);
         bpf_spin_unlock(glock.as_mut_ptr());
-        if res.is_null() {
+        let Some(o) = res else {
             return 5;
-        }
-        let o = res.wrapping_sub(16);
-        *removed_key = load64(o, 0).cast_signed();
-        bpf_obj_drop(o);
+        };
+        *removed_key = o.key;
+        bpf_obj_drop(o.cast());
         bpf_spin_lock(glock.as_mut_ptr());
-        let res = bpf_rbtree_first(groot.as_mut_ptr());
-        if res.is_null() {
+        let o = bpf_rbtree_first(groot);
+        if o.is_null() {
             bpf_spin_unlock(glock.as_mut_ptr());
             return 3;
         }
-        let o = res.wrapping_sub(16);
-        first_data[1] = load64(o, 8).cast_signed();
+        first_data[1] = load64(o.cast::<u8>(), 8).cast_signed();
         bpf_spin_unlock(glock.as_mut_ptr());
         0
     }
 
     #[inline(never)]
     fn rbtree_api_release_aliasing(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
-        groot: &mut [u8; 16],
+        groot: &mut Root,
         first_data: &mut [i64; 2],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
-        if n.is_null() {
+        let groot = ptr::from_mut(groot);
+        let Some(n) = bpf_obj_new(local_type_id) else {
             return 1;
-        }
-        store64(n, 0, 41);
-        store64(n, 8, 42);
+        };
+        let n = n.cast::<NodeData>();
+        store64(n.as_ptr().cast_mut().cast(), 0, 41);
+        store64(n.as_ptr().cast_mut().cast(), 8, 42);
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        bpf_rbtree_add(groot, n, less);
         bpf_spin_unlock(glock.as_mut_ptr());
         bpf_spin_lock(glock.as_mut_ptr());
-        let res = bpf_rbtree_first(groot.as_mut_ptr());
-        if res.is_null() {
+        let o = bpf_rbtree_first(groot);
+        if o.is_null() {
             bpf_spin_unlock(glock.as_mut_ptr());
             return 1;
         }
-        let o = res.wrapping_sub(16);
-        let res = bpf_rbtree_first(groot.as_mut_ptr());
-        if res.is_null() {
+        let m = bpf_rbtree_first(groot);
+        if m.is_null() {
             bpf_spin_unlock(glock.as_mut_ptr());
             return 1;
         }
-        let m = res.wrapping_sub(16);
-        let res = bpf_rbtree_remove(groot.as_mut_ptr(), m.wrapping_add(16));
-        let res2 = bpf_rbtree_remove(groot.as_mut_ptr(), o.wrapping_add(16));
+        let res = bpf_rbtree_remove(groot, m);
+        let res2 = bpf_rbtree_remove(groot, o);
         bpf_spin_unlock(glock.as_mut_ptr());
-        if !res.is_null() {
-            let o = res.wrapping_sub(16);
-            first_data[0] = load64(o, 8).cast_signed();
-            bpf_obj_drop(o);
+        if let Some(o) = res {
+            first_data[0] = o.data;
+            bpf_obj_drop(o.cast());
         }
-        if !res2.is_null() {
-            let m = res2.wrapping_sub(16);
-            first_data[1] = load64(m, 8).cast_signed();
-            bpf_obj_drop(m);
+        if let Some(m) = res2 {
+            first_data[1] = m.data;
+            bpf_obj_drop(m.cast());
         }
         0
     }
@@ -2787,20 +3213,22 @@ const _: () = {
 const _: () = {
     #[allow(non_snake_case)]
     #[inline(never)]
-    fn rbtree_api_add__wrong_node_type() -> u64 {
+    fn rbtree_api_add__wrong_node_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended()
     }
 
     #[allow(non_snake_case)]
     #[inline(never)]
     fn rbtree_api_add__add_wrong_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
-        if n.is_null() {
+        let Some(_n) = bpf_obj_new(local_type_id) else {
             return 1;
-        }
+        };
         bpf_spin_lock(glock.as_mut_ptr());
         ended();
         bpf_spin_unlock(glock.as_mut_ptr());

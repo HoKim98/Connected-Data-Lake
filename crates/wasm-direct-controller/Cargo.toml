@@ -77,6 +77,8 @@ modec = ["dep:modec", "host", "modec/archive-host", "modec/commands", "wasm-dire
 modec-host = ["modec"]
 # 교시: "릴레이: 콘솔 릴레이 서버를 crates/wasm-direct-relay 로 단일 PolyASM guest 로 구현한다."
 relay = ["host"]
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+routing = ["inventory", "wasm-direct-controller-engine/routing"]
 vpn = ["dep:wasm-direct-vpn", "host", "wasm-direct-fs-driver/shell-icon", "wasm-direct-controller-engine/vpn"]
 
 [dependencies]
@@ -122,7 +124,7 @@ wasm-direct-core = { workspace = true, features = [
     "epipe-runtime",
     "std",
 ] }
-wasm-direct-fs = { workspace = true, optional = true, features = ["std"] }
+wasm-direct-fs = { workspace = true, optional = true, features = ["memory", "std"] }
 wasm-direct-fs-driver = { workspace = true, optional = true }
 wasm-direct-fs-websocket = { workspace = true, optional = true }
 wasm-direct-http = { workspace = true, optional = true, features = [

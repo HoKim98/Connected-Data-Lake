@@ -62,6 +62,16 @@ impl Exit {
     }
 }
 
+// 교시: "로그 파일은 실행 시 1개가 자동 생성되며, 생애주기와
+// 함께해야 하며" "오류 등 중요 진단 정보만 포함해야 한다."
+// Process output crosses the module boundary as data. The resident owns
+// the diagnostic destination and records the original bytes after release.
+#[derive(Default, Deserialize, Serialize)]
+pub struct Completion {
+    pub code: i32,
+    pub error: Vec<u8>,
+}
+
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
 // 끊기지 않게 하는 것을 포함한다."
 // Module boundaries carry bytes. Process identifiers refer to the resident's

@@ -72,6 +72,8 @@ console:
   origin: ""
   # 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는 서비스를 그대로 사용할 계획이다."
   anonymousLinkOrigin: https://go.mobilex.kr
+  # 교시: "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다."
+  relayOrigin: https://relay.mobilex.kr
   controllerUrl: http://127.0.0.1:17832
   # 교시: "상태 저장소, 설치 경로, 빌드 출력과 브라우저 프로필을 분리한다."
   controllerInstallation: null

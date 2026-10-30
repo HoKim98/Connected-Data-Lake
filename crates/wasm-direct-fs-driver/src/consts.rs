@@ -1,6 +1,9 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub(crate) const INLINE_BYTES: usize = 4096;
 pub(crate) const WRITE_PART: usize = 1 << 20;
+#[cfg(windows)]
+pub(crate) const STDERR: i32 = 2;
+#[cfg(not(windows))]
 pub(crate) const ERROR_FILE: &str = "driver.error";
 
 // 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."

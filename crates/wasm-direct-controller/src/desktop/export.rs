@@ -457,6 +457,11 @@ impl State {
         let mut random = [0; SESSION_SECRET_BYTES];
         builtins::clock::fill_random(&mut random).await?;
         let id = wasm_direct_fs::hex(&random);
+        // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+        // 파일밖에 없어야 한다."
+        #[cfg(windows)]
+        let directory = mount::directory(settings, &id)?;
+        #[cfg(not(windows))]
         let directory = crate::platform::native_path(&settings.state)?
             .join(&format!("runtime/file-exports/{id}"));
         builtins::fs::mkdir(&directory, PRIVATE_DIRECTORY_MODE, true).await?;

@@ -30,9 +30,39 @@ struct Options {
     owner: Option<u32>,
 }
 
+// 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서 로그 파일은
+// 하나 뿐이다."
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    let options = Options::parse();
+    let runtime = options.runtime.clone();
+    let execution = runtime.clone();
+    let result =
+        wasm_direct_fs_driver::network::Network::open().and_then(|_network| {
+            options.runtime.try_block_on(async move {
+                let path = wasm_direct_core::path::PathBuf::try_from(
+                    options.remote_config.as_str(),
+                )?;
+                let bytes = wasm_direct_core::fs::read(&path).await?;
+                let connections: Vec<Connection> =
+                    serde_json::from_slice(&bytes)?;
+                wasm_direct_fs_driver::block::run(
+                    execution,
+                    &options.root,
+                    &options.mountpoint,
+                    &options.control,
+                    options.read_only,
+                    connections,
+                    options.owner,
+                )
+                .await
+            })
+        });
+    wasm_direct_fs_driver::finish(runtime, result)
+}
+
+#[cfg(not(windows))]
 fn main() -> Result<()> {
-    #[cfg(windows)]
-    let _network = wasm_direct_fs_driver::network::Network::open()?;
     let options = Options::parse();
     let runtime = options.runtime.clone();
     options.runtime.try_block_on(async move {

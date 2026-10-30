@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod command;
+mod consts;
 #[cfg(all(windows, feature = "lifecycle"))]
 mod lifecycle;
 #[cfg(all(windows, feature = "lifecycle"))]

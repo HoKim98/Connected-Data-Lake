@@ -18,4 +18,3 @@ pub(super) const FILES_MAX: usize = 256;
 pub(super) const PATHS_BYTES: usize = 1 << 20;
 pub(super) const ENTRIES_MAX: usize = 100_000;
 pub(super) const PATH_BYTES: usize = 16384;
-pub(super) const DIRECTORY_MODE: u32 = 0o700;

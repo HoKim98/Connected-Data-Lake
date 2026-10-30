@@ -34,7 +34,7 @@ macro load_unknown($r2:ident, $r3:ident) {{
 /// kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn mov() -> u64 {
+    fn mov(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut _r3: u64 = 2;
         _r3 = 4;
         _r3 = 8;
@@ -44,7 +44,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn shift() -> u64 {
+    fn shift(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut r3: u64 = 1;
         r3 <<= 1;
         r3 <<= 1;
@@ -61,7 +61,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn addsub() -> u64 {
+    fn addsub(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut r3: u64 = 4;
         r3 = r3.wrapping_add(4);
         r3 = r3.wrapping_add(2);
@@ -73,7 +73,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mul() -> u64 {
+    fn mul(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut r3: u64 = 7;
         r3 = r3.wrapping_mul(1);
         r3 = r3.wrapping_mul(2);
@@ -94,7 +94,10 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn unknown_shift(packet: &[u8]) -> u64 {
+    fn unknown_shift(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let mut r3_value = load_unknown!(r2, r3);
@@ -113,7 +116,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unknown_mul(packet: &[u8]) -> u64 {
+    fn unknown_mul(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r3_value = load_unknown!(r2, r3);
@@ -140,7 +146,10 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn packet_const_offset(packet: &[u8]) -> u64 {
+    fn packet_const_offset(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r5 = r2.wrapping_add(14);
@@ -172,7 +181,10 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn packet_variable_offset(packet: &[u8]) -> u64 {
+    fn packet_variable_offset(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let mut r6 = load_unknown!(r2, r3);
@@ -202,7 +214,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn packet_variable_offset_2(packet: &[u8]) -> u64 {
+    fn packet_variable_offset_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let mut r6 = load_unknown!(r2, r3);
@@ -235,7 +250,10 @@ const _: () = {
 /// is not allowed")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn dubious_pointer_arithmetic(packet: &[u8]) -> u64 {
+    fn dubious_pointer_arithmetic(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = r2.wrapping_add(packet.len());
         let r0: u64 = 0;
@@ -265,7 +283,10 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn variable_subtraction(packet: &[u8]) -> u64 {
+    fn variable_subtraction(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let mut r6 = load_unknown!(r2, r3);
@@ -285,7 +306,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn pointer_variable_subtraction(packet: &[u8]) -> u64 {
+    fn pointer_variable_subtraction(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let mut r6 = load_unknown!(r2, r3);

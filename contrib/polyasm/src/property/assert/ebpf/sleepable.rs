@@ -44,10 +44,11 @@ use super::*;
 /// tracepoint"`: the kernel loads the seven programs and ends the eighth.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro accept($($name:ident),+) {
+    macro accept($($name:ident: $context:ty),+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &$context) -> u64 {
+                sleepable();
                 let r0: u64 = 0;
                 r0
             }
@@ -57,17 +58,28 @@ const _: () = {
     }
 
     accept!(
-        sleepable_fentry_accept,
-        sleepable_fexit_accept,
-        sleepable_fmod_ret_accept,
-        sleepable_iter_accept,
-        sleepable_lsm_accept,
-        sleepable_uprobe_accept,
-        sleepable_raw_tracepoint_accept
+        sleepable_fentry_accept: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        sleepable_fexit_accept: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        sleepable_fmod_ret_accept:
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_MODIFY_RETURN>,
+        sleepable_iter_accept:
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER>,
+        sleepable_lsm_accept:
+            BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        sleepable_uprobe_accept: PtRegs<BPF_PROG_TYPE_KPROBE>,
+        sleepable_raw_tracepoint_accept:
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>
     );
 
     #[inline(never)]
-    fn sleepable_raw_tracepoint_reject_non_faultable() -> u64 {
+    fn sleepable_raw_tracepoint_reject_non_faultable(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
@@ -80,7 +92,14 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn handle_sched_switch() -> u64 {
+    fn handle_sched_switch(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
@@ -148,6 +167,7 @@ const _: () = {
         err: &mut i64,
         copied_byte: &mut u8,
     ) -> u64 {
+        sleepable();
         let regs: *const u8 = ptr::with_exposed_provenance(offset(load64(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
@@ -169,6 +189,7 @@ const _: () = {
         err: &mut i64,
         copied_byte: &mut u8,
     ) -> u64 {
+        sleepable();
         let regs: *const u8 = ptr::with_exposed_provenance(offset(load64(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
@@ -183,28 +204,31 @@ const _: () = {
 
     #[inline(never)]
     fn handle_sys_enter_tp(
-        args: &[u8; 32],
+        args: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
         pid_tgid: u64,
         target_pid: &i32,
         prog_triggered: &mut i32,
         err: &mut i64,
         copied_byte: &mut u8,
     ) -> u64 {
+        sleepable();
         if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() {
             return 0;
         }
-        let ubuf = load64(args.as_ptr(), 16);
+        let ubuf = load64(ptr::from_ref(args).cast::<u8>(), 16);
         copy_getcwd_arg(ubuf, prog_triggered, err, copied_byte)
     }
 
     #[inline(never)]
     fn handle_sys_exit_tp(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
         pid_tgid: u64,
         target_pid: &i32,
         prog_triggered: &mut i32,
         err: &mut i64,
         copied_byte: &mut u8,
     ) -> u64 {
+        sleepable();
         if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() {
             return 0;
         }
@@ -213,10 +237,11 @@ const _: () = {
     }
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro bare($($line:literal $name:ident;)+) {
+    macro bare($($line:literal $name:ident: $context:ty;)+) {
         $(
             #[inline(never)]
-            fn $name(context: *const u8) -> u64 {
+            fn $name(context: &$context) -> u64 {
+                sleepable();
                 let _ = context;
                 0
             }
@@ -224,18 +249,22 @@ const _: () = {
     }
 
     bare! {
-        69 handle_raw_tp_bare;
-        75 handle_tp_bare;
-        81 handle_sys_enter_tp_alias;
-        87 handle_sys_enter_raw_tp_alias;
-        102 handle_raw_tp_non_faultable;
-        109 handle_tp_non_syscall;
+        69 handle_raw_tp_bare:
+            BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>;
+        75 handle_tp_bare: TraceEntry<BPF_PROG_TYPE_TRACEPOINT>;
+        81 handle_sys_enter_tp_alias: TraceEntry<BPF_PROG_TYPE_TRACEPOINT>;
+        87 handle_sys_enter_raw_tp_alias:
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>;
+        102 handle_raw_tp_non_faultable:
+            BpfRawTracepointArgs<4, BPF_PROG_TYPE_RAW_TRACEPOINT>;
+        109 handle_tp_non_syscall: TraceEntry<BPF_PROG_TYPE_TRACEPOINT>;
     }
 
     #[inline(never)]
     fn handle_test_run(
         context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
     ) -> u64 {
+        sleepable();
         let regs = load64(core::ptr::from_ref(context).cast::<u8>(), 0);
         let id = load64(core::ptr::from_ref(context).cast::<u8>(), 8);
         if regs == 0x1234 && id == 0x5678 {
@@ -270,7 +299,14 @@ const _: () = {
 /// states `ASSERT_ERR(err, "fentry_sleepable__load")`.
 const _: () = {
     #[inline(never)]
-    fn fentry_xdp() -> u64 {
+    fn fentry_xdp(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
@@ -286,10 +322,15 @@ const _: () = {
 /// `fexit_sleep_lskel__open_and_load`: the kernel loads both programs.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro count($($line:literal $name:ident;)+) {
+    macro count($($line:literal $name:ident: $context:ty;)+) {
         $(
             #[inline(never)]
-            fn $name(pid_tgid: u64, pid: &i32, cnt: &mut i32) -> u64 {
+            fn $name(
+                _context: &$context,
+                pid_tgid: u64,
+                pid: &i32,
+                cnt: &mut i32,
+            ) -> u64 {
                 if pid_tgid >> 32 != i64::from(*pid).cast_unsigned() {
                     return 0;
                 }
@@ -300,8 +341,9 @@ const _: () = {
     }
 
     count! {
-        14 nanosleep_fentry;
-        24 nanosleep_fexit;
+        14 nanosleep_fentry: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>;
+        24 nanosleep_fexit:
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>;
     }
 
     holds!(nanosleep_fentry, nanosleep_fexit => [LinuxSafe, XDP]);
@@ -316,9 +358,10 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn handle_kprobe_sleepable(
-        context: *const u8,
+        context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
         kprobe_res: &mut i32,
     ) -> u64 {
+        sleepable();
         let _ = context;
         *kprobe_res = 1;
         0

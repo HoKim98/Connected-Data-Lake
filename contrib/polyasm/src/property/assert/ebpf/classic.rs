@@ -262,7 +262,7 @@ const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
     fn ld_ind(packet: &[u8]) -> u64 {
-        let mut a: u32 = 0;
+        let mut _a: u32 = 0;
         let mut x: u32 = 0;
         x = packet_len(packet);
         let Some(value) =
@@ -270,18 +270,18 @@ const _: () = {
         else {
             return 0;
         };
-        a = value;
+        _a = value;
         1
     }
 
     #[allow(unused_assignments)]
     #[inline(never)]
     fn ld_abs(packet: &[u8]) -> u64 {
-        let mut a: u32 = 0;
+        let mut _a: u32 = 0;
         let Some(value) = classic_load::<4>(packet, 1000) else {
             return 0;
         };
-        a = value;
+        _a = value;
         1
     }
 
@@ -1406,13 +1406,13 @@ const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
     fn ld_skf_ad_off_1(net: &[u8]) -> u64 {
-        let mut a: u32 = 0;
+        let mut _a: u32 = 0;
         let Some(value) =
             classic_load::<4>(net, (SKF_AD_OFF - 1).wrapping_sub(SKF_NET_OFF))
         else {
             return 0;
         };
-        a = value;
+        _a = value;
         1
     }
 
@@ -2305,12 +2305,12 @@ const _: () = {
     #[inline(never)]
     fn ldx_msh_standalone_preserved_a(packet: &[u8]) -> u64 {
         let mut a: u32 = 0;
-        let mut x: u32 = 0;
+        let mut _x: u32 = 0;
         a = 0xffeebbaa;
         let Some(value) = classic_load::<1>(packet, 0x3c) else {
             return 0;
         };
-        x = (value & 0xf) << 2;
+        _x = (value & 0xf) << 2;
         u64::from(a)
     }
 
@@ -2318,24 +2318,24 @@ const _: () = {
     #[inline(never)]
     fn ldx_msh_standalone_preserved_a_2(packet: &[u8]) -> u64 {
         let mut a: u32 = 0;
-        let mut x: u32 = 0;
+        let mut _x: u32 = 0;
         a = 0x175e9d63;
         let Some(value) = classic_load::<1>(packet, 0x3c) else {
             return 0;
         };
-        x = (value & 0xf) << 2;
+        _x = (value & 0xf) << 2;
         let Some(value) = classic_load::<1>(packet, 0x3d) else {
             return 0;
         };
-        x = (value & 0xf) << 2;
+        _x = (value & 0xf) << 2;
         let Some(value) = classic_load::<1>(packet, 0x3e) else {
             return 0;
         };
-        x = (value & 0xf) << 2;
+        _x = (value & 0xf) << 2;
         let Some(value) = classic_load::<1>(packet, 0x3f) else {
             return 0;
         };
-        x = (value & 0xf) << 2;
+        _x = (value & 0xf) << 2;
         u64::from(a)
     }
 
@@ -2488,13 +2488,13 @@ const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
     fn div_default_x() -> u64 {
-        let mut a: u32 = 0;
+        let mut _a: u32 = 0;
         let x: u32 = 0;
-        a = 0x42;
+        _a = 0x42;
         if x == 0 {
             return 0;
         }
-        a /= x;
+        _a /= x;
         0x42
     }
 
@@ -2508,13 +2508,13 @@ const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
     fn mod_default_x() -> u64 {
-        let mut a: u32 = 0;
+        let mut _a: u32 = 0;
         let x: u32 = 0;
-        a = 0x42;
+        _a = 0x42;
         if x == 0 {
             return 0;
         }
-        a %= x;
+        _a %= x;
         0x42
     }
 
@@ -3576,16 +3576,16 @@ const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
     fn seccomp_benchmark_main_bitmap_filter(data: &[u8; 64]) -> u64 {
-        let mut a: u32 = 0;
-        a = low32(load32(data.as_ptr(), 0));
+        let mut _a: u32 = 0;
+        _a = low32(load32(data.as_ptr(), 0));
         u64::from(SECCOMP_RET_ALLOW)
     }
 
     #[allow(unused_assignments)]
     #[inline(never)]
     fn seccomp_benchmark_main_filter(data: &[u8; 64]) -> u64 {
-        let mut a: u32 = 0;
-        a = low32(load32(data.as_ptr(), 16));
+        let mut _a: u32 = 0;
+        _a = low32(load32(data.as_ptr(), 16));
         u64::from(SECCOMP_RET_ALLOW)
     }
 

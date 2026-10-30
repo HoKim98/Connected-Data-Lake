@@ -76,12 +76,14 @@ impl Host for Local<'_> {
                 Call::Info => {
                     #[cfg(feature = "desktop")]
                     let drag = match &state.exports {
-                        Some(exports) => crate::task::observe(
-                            state.settings.diagnostics.as_ref(),
-                            "desktop export owner",
-                            exports.available(),
-                        )
-                        .await?,
+                        Some(exports) => {
+                            crate::task::observe(
+                                state.settings.diagnostics.as_ref(),
+                                "desktop export owner",
+                                exports.available(),
+                            )
+                            .await?
+                        }
                         None => false,
                     };
                     #[cfg(not(feature = "desktop"))]

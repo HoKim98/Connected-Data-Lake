@@ -68,8 +68,11 @@ use super::*;
 /// it.
 const _: () = {
     #[inline(never)]
-    fn socket_for_jne_false_branch(sk: *const u8) -> u64 {
-        let r6 = sk;
+    fn socket_for_jne_false_branch(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -84,9 +87,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn socket_for_jne_false_branch_unprivileged(sk: *const u8) -> u64 {
+    fn socket_for_jne_false_branch_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
         unprivileged();
-        let r6 = sk;
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -101,8 +107,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unchanged_for_jne_true_branch(sk: *const u8) -> u64 {
-        let r6 = sk;
+    fn unchanged_for_jne_true_branch(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -117,9 +126,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unchanged_for_jne_true_branch_unprivileged(sk: *const u8) -> u64 {
+    fn unchanged_for_jne_true_branch_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
         unprivileged();
-        let r6 = sk;
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -134,8 +146,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn socket_for_jeq_true_branch(sk: *const u8) -> u64 {
-        let r6 = sk;
+    fn socket_for_jeq_true_branch(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -150,9 +165,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn socket_for_jeq_true_branch_unprivileged(sk: *const u8) -> u64 {
+    fn socket_for_jeq_true_branch_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
         unprivileged();
-        let r6 = sk;
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -167,8 +185,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unchanged_for_jeq_false_branch(sk: *const u8) -> u64 {
-        let r6 = sk;
+    fn unchanged_for_jeq_false_branch(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -183,9 +204,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unchanged_for_jeq_false_branch_unprivileged(sk: *const u8) -> u64 {
+    fn unchanged_for_jeq_false_branch_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        sk: *const SockCommon,
+    ) -> u64 {
         unprivileged();
-        let r6 = sk;
+        let r6 = sk.cast::<u8>();
         if r6.is_null() {
             return bounded(0, 0, 1);
         }
@@ -229,7 +253,9 @@ const _: () = {
     static MAP_XSKMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_XSKMAP, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn null_ptr_to_map_value() -> u64 {
+    fn null_ptr_to_map_value(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         let map_xskmap = &raw const MAP_XSKMAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -247,7 +273,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jeq_reg_reg_null_check() -> u64 {
+    fn jeq_reg_reg_null_check(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         let map_xskmap = &raw const MAP_XSKMAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -263,7 +291,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne_reg_reg_null_check() -> u64 {
+    fn jne_reg_reg_null_check(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         let map_xskmap = &raw const MAP_XSKMAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -309,7 +339,9 @@ const _: () = {
     static MAP_HASH: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn untrusted_mem_does_not_infer_map_value_non_null() -> u64 {
+    fn untrusted_mem_does_not_infer_map_value_non_null(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -325,7 +357,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unbounded_offset_does_not_infer_map_value_non_null() -> u64 {
+    fn unbounded_offset_does_not_infer_map_value_non_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -353,7 +387,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounded_offset_infers_map_value_non_null() -> u64 {
+    fn bounded_offset_infers_map_value_non_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -380,7 +416,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_ptr_vs_zero_jne() -> u64 {
+    fn jmp32_ptr_vs_zero_jne(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -398,7 +436,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn imprecise_zero_does_not_infer_map_value_non_null(random: u64) -> u64 {
+    fn imprecise_zero_does_not_infer_map_value_non_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let map_hash = &raw const MAP_HASH;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -437,7 +478,10 @@ const _: () = {
     static M_HASH: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
 
     #[inline(never)]
-    fn jeq_infer_not_null_ptr_to_btfid(inner_map_meta: *const u8) -> u64 {
+    fn jeq_infer_not_null_ptr_to_btfid(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        inner_map_meta: *const u8,
+    ) -> u64 {
         let m_hash = &raw const M_HASH;
         let key = 0_u64;
         let mut ret: u64 = 0;
@@ -469,22 +513,40 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test_raw_tp_null_bpf_testmod_test_raw_tp_null_arg_1(
-        arg0: *const u8,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
     ) -> u64 {
+        let arg0 = kernel_pointer::<u8>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         let r1 = arg0;
         let _r1 = load64(r1, 0);
         0
     }
 
     #[inline(never)]
-    fn test_raw_tp_null_sched_pi_setprio_arg_2(pi_task: *const u8) -> u64 {
+    fn test_raw_tp_null_sched_pi_setprio_arg_2(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        pi_task: *const u8,
+    ) -> u64 {
         let r1 = pi_task;
         let _r1 = load64(r1, 0);
         0
     }
 
     #[inline(never)]
-    fn test_raw_tp_signal_generate_info_scalar(info: u64) -> u64 {
+    fn test_raw_tp_signal_generate_info_scalar(
+        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        info: u64,
+    ) -> u64 {
         let r1 = info;
         'l2: {
             if r1 != 1 {
@@ -495,7 +557,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_tp_btf_signal_generate_info_scalar(info: u64) -> u64 {
+    fn test_tp_btf_signal_generate_info_scalar(
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        info: u64,
+    ) -> u64 {
         let r1 = info;
         'l2: {
             if r1 != 1 {
@@ -506,7 +575,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_tp_btf_signal_generate_info_no_deref(info: u64) -> u64 {
+    fn test_tp_btf_signal_generate_info_no_deref(
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        info: u64,
+    ) -> u64 {
         let r1 = info;
         if r1 != 0 {
             let _r1 = ended();
@@ -515,13 +591,27 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_tp_btf_signal_deliver_info_no_deref(info: u64) -> u64 {
+    fn test_tp_btf_signal_deliver_info_no_deref(
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        info: u64,
+    ) -> u64 {
         let _r1 = info;
         ended()
     }
 
     #[inline(never)]
-    fn test_raw_tp_null_sched_process_wait_arg_1(pid: *const u8) -> u64 {
+    fn test_raw_tp_null_sched_process_wait_arg_1(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        pid: *const u8,
+    ) -> u64 {
         let r1 = pid;
         let _r1 = load32(r1, 0);
         0
@@ -529,6 +619,11 @@ const _: () = {
 
     #[inline(never)]
     fn test_raw_tp_null_sched_process_wait_arg_1_checked(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         pid: *const u8,
     ) -> u64 {
         let r1 = pid;
@@ -563,12 +658,32 @@ const _: () = {
 /// the kernel ends the first load and loads the second.
 const _: () = {
     #[inline(never)]
-    fn handle_tp_btf_nullable_bare1(nullable_ctx: *const u8) -> u64 {
+    fn handle_tp_btf_nullable_bare1(
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let nullable_ctx = kernel_pointer::<u8>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         load64(nullable_ctx, 16)
     }
 
     #[inline(never)]
-    fn handle_tp_btf_nullable_bare2(nullable_ctx: *const u8) -> u64 {
+    fn handle_tp_btf_nullable_bare2(
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let nullable_ctx = kernel_pointer::<u8>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         if !nullable_ctx.is_null() {
             return load64(nullable_ctx, 16);
         }
@@ -641,11 +756,18 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test_raw_tp_null(
-        skb: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         tid: &i32,
         i: &mut i32,
     ) -> u64 {
-        let skb = ptr::from_ref(skb).cast::<u8>();
+        let skb = ptr::with_exposed_provenance::<u8>(offset(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )));
         let task = bpf_get_current_task_btf();
         if task.pid != *tid {
             return 0;

@@ -2,16 +2,14 @@
 
 mod consts;
 
-use crate::{
-    engine::Generation,
-    update::{Generations, Updates},
-};
+use crate::{engine::Generation, update::Updates};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::{cell::UnsafeCell, ptr, time::Duration};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::{Error, ErrorKind},
-    futures::{self, FutureExt},
+    fd::AsRawFd,
+    futures,
     pipe::{TypedRx, TypedTx},
     result::Result,
     thread::pool::{PoolBuilder, ThreadArgs},
@@ -441,9 +439,9 @@ async fn openings(
 // The controller's own task owns its window and joins its shutdown queue.
 async fn window(
     settings: crate::Settings,
-    updates: Option<Updates>,
+    commands: TypedRx<Command>,
+    replies: TypedTx<Dispatched>,
 ) -> Result<()> {
-    let console = settings.config.console_origin.clone();
     let diagnostics = settings
         .diagnostics
         .as_ref()
@@ -453,94 +451,48 @@ async fn window(
         Ok(None) => return Ok(()),
         Err(error) => return Err(error.report(diagnostics).await),
     };
-    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
-    // One lifecycle subscription keeps shell dispatch independent of the
-    // request queue used by filesystem and desktop sessions.
-    let shutdown = settings.shutdown.watch().await?;
-    let generations = match &updates {
-        Some(updates) => Some(updates.follow().await?),
-        None => None,
-    };
-    let mut generation = match &generations {
-        Some(generations) => Some(generations.next().await?),
-        None => None,
-    };
-    let requests = builtins::pipe::pipe2(consts::OPEN_REQUESTS).await?;
-    let stopped = settings.shutdown.clone();
-    let diagnostic = diagnostics.clone();
-    let work = crate::task::run(async move {
-        let result = openings(requests.rx, console, diagnostic).await;
-        if result.is_err() {
-            let _ = stopped.request().await;
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    // This native thread owns only the window and its dispatch queue. The
+    // resident submits engine generations and owns their subscriptions.
+    let answer = async {
+        loop {
+            let Command::Dispatch(generation) = commands.next().await? else {
+                break;
+            };
+            let open = match window.dispatch(generation.as_deref()) {
+                Ok(open) => open,
+                Err(error) => return Err(error.report(diagnostics).await),
+            };
+            let closed = unsafe { (*window.state.get()).closed };
+            replies.send(Dispatched { open, closed }).await?;
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+            // The resident acknowledges Stop through this command queue
+            // before the window worker releases its eDMA runtime.
         }
-        result
-    });
-    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
-    // 환경에서는 트레이 아이콘을 가져야 한다."
-    // Shell dispatch and browser opening use separate tasks in this process.
-    // Both tasks retain their eDMA receive operation until it completes.
-    let messages = async {
-        let result = async {
-            let stopped = shutdown.wait().fuse();
-            let changed = next_generation(&generations).fuse();
-            futures::pin_mut!(stopped, changed);
-            while !unsafe { (*window.state.get()).closed } {
-                let requested = match window.dispatch(generation.as_deref()) {
-                    Ok(open) => open,
-                    Err(error) => return Err(error.report(diagnostics).await),
-                };
-                if requested {
-                    requests.tx.send(Request::Open(generation.clone())).await?;
-                }
-                let tick = builtins::time::sleep(Duration::from_millis(
-                    consts::POLL_MILLISECONDS,
-                ))
-                .fuse();
-                futures::pin_mut!(tick);
-                futures::select! {
-                    result = stopped => { result?; break; }
-                    result = tick => result?,
-                    result = changed => {
-                        generation = Some(result?);
-                        changed.set(next_generation(&generations).fuse());
-                    }
-                }
-            }
-            Ok(())
-        }
-        .await;
-        let stopped = requests.tx.send(Request::Stop).await;
-        let closed = requests.tx.close().await;
-        result.and(stopped).and(closed)
-    };
-    let (messages, work) = futures::join!(messages, work);
-    drop(generation);
-    let generations = match generations {
-        Some(generations) => generations.close().await,
-        None => Ok(()),
-    };
-    let closed = shutdown.close().await;
-    let stopped = settings.shutdown.request().await;
-    messages
-        .and(work)
-        .and(generations)
-        .and(closed)
-        .and(stopped.map(|_| ()))
-}
-
-async fn next_generation(
-    generations: &Option<Generations>,
-) -> Result<Arc<Generation>> {
-    match generations {
-        Some(generations) => generations.next().await,
-        None => core::future::pending().await,
+        Ok(())
     }
+    .await;
+    let read = commands.close().await;
+    let write = replies.close().await;
+    answer.and(read).and(write)
 }
 
 struct Start {
     settings: crate::Settings,
-    updates: Option<Updates>,
+    commands: TypedRx<Command>,
+    replies: TypedTx<Dispatched>,
     complete: TypedTx<Result<()>>,
+}
+
+enum Command {
+    Dispatch(Option<Arc<Generation>>),
+    Stop,
+}
+
+struct Dispatched {
+    open: bool,
+    closed: bool,
 }
 
 // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
@@ -548,10 +500,11 @@ struct Start {
 async fn worker(args: ThreadArgs<Start>) -> Result<()> {
     let Start {
         settings,
-        updates,
+        commands,
+        replies,
         complete,
     } = args.signal.next().await?;
-    let result = window(settings, updates).await;
+    let result = window(settings, commands, replies).await;
     let closed = args.signal.close().await;
     let sent = complete.send(result.and(closed)).await;
     let closed = complete.close().await;
@@ -567,6 +520,8 @@ pub(crate) async fn run(
     updates: Option<Updates>,
 ) -> Result<()> {
     let complete = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let commands = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let replies = builtins::pipe::pipe2(consts::REPLIES).await?;
     let pool = PoolBuilder {
         cpu_affinity: false,
         max_local_threads: consts::WORKERS,
@@ -579,13 +534,109 @@ pub(crate) async fn run(
     .build(|args| Box::pin(worker(args)))
     .await?;
     pool.send(Start {
-        settings,
-        updates,
+        settings: settings.clone(),
+        commands: commands.rx,
+        replies: replies.tx,
         complete: complete.tx,
     })
     .await?;
-    let result = complete.rx.next().await;
+    let requests = builtins::pipe::pipe2(consts::OPEN_REQUESTS).await?;
+    let diagnostics = settings
+        .diagnostics
+        .clone()
+        .ok_or(ErrorKind::NotConnected)?;
+    let console = settings.config.console_origin.clone();
+    let work = crate::task::run(openings(requests.rx, console, diagnostics));
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    // The resident admits one dispatch at a time through its eDMA queue.
+    // Each submission acquires the current engine and retains that engine
+    // through native menu completion. Window startup precedes acquisition.
+    let messages = async {
+        let answer = async {
+            while !settings.shutdown.stopped().await? {
+                let generation = match &updates {
+                    Some(updates) => Some(
+                        crate::task::observe(
+                            settings.diagnostics.as_ref(),
+                            consts::ENGINE_OWNER,
+                            updates.acquire(),
+                        )
+                        .await?,
+                    ),
+                    None => None,
+                };
+                commands
+                    .tx
+                    .send(Command::Dispatch(generation.clone()))
+                    .await?;
+                let dispatched = crate::task::observe(
+                    settings.diagnostics.as_ref(),
+                    consts::DISPATCH_OWNER,
+                    replies.rx.next(),
+                )
+                .await?;
+                if dispatched.open {
+                    requests.tx.send(Request::Open(generation.clone())).await?;
+                }
+                if dispatched.closed {
+                    // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기),
+                    // \"About\", \"Stop\" 을 순서대로 두어야 한다."
+                    // Publish Stop while the resident still drives every
+                    // eDMA owner, before joining the native window worker.
+                    crate::task::observe(
+                        settings.diagnostics.as_ref(),
+                        consts::STOP_OWNER,
+                        settings.shutdown.request(),
+                    )
+                    .await?;
+                    break;
+                }
+                builtins::time::sleep(Duration::from_millis(
+                    consts::POLL_MILLISECONDS,
+                ))
+                .await?;
+            }
+            Ok(())
+        }
+        .await;
+        let stopped = commands.tx.send(Command::Stop).await;
+        let write = commands.tx.close().await;
+        let read = replies.rx.close().await;
+        let opening = requests.tx.send(Request::Stop).await;
+        let requests = requests.tx.close().await;
+        answer
+            .and(stopped)
+            .and(write)
+            .and(read)
+            .and(opening)
+            .and(requests)
+    };
+    let (messages, work) = futures::join!(messages, work);
+    let result = crate::task::observe(
+        settings.diagnostics.as_ref(),
+        consts::COMPLETION_OWNER,
+        complete.rx.next(),
+    )
+    .await;
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // EOF follows the worker's completed write and queue closure. Keep the
+    // resident polling eDMA until that final native operation has settled.
+    let mut tail = Vec::<u8>::new();
+    let drained = builtins::pipe::read(
+        complete.rx.as_raw_fd(),
+        &mut tail,
+        consts::COMPLETION_END_BYTES,
+        false,
+    )
+    .await;
     let closed = complete.rx.close().await;
     drop(pool);
-    result?.and(closed)
+    let stopped = settings.shutdown.request().await;
+    messages
+        .and(work)
+        .and(result?)
+        .and(drained.map(|_| ()))
+        .and(closed)
+        .and(stopped.map(|_| ()))
 }

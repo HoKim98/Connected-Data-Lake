@@ -7,7 +7,7 @@ use super::consts::{
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
-    string::String,
+    string::{String, ToString},
 };
 use core::pin::pin;
 use serde_json::{Value, json};
@@ -53,7 +53,7 @@ struct Access {
 }
 
 enum Command {
-    Insert(String, Session, Reply<()>),
+    Insert(String, Session, Reply<String>),
     Attach(String, RawFd, Reply<Access>),
     Claim(String, bool, RawFd, Reply<()>),
     Send(String, bool, Message, Reply<()>),
@@ -123,10 +123,17 @@ impl Sessions {
         user: &User,
         input: &Value,
     ) -> Result<(Start, Value)> {
-        let mut random = [0; SESSION_SECRET_BYTES * 2];
+        // 교시: "원격 데스크톱은 끊기는 일이 없어야 한다."
+        // A retried browser request resumes its existing capture owner.
+        // The browser keeps this identifier until it receives the session.
+        let id = input["requestId"]
+            .as_str()
+            .filter(|id| control::valid_id(id))
+            .ok_or(ErrorKind::InvalidInput)?
+            .to_string();
+        let mut random = [0; SESSION_SECRET_BYTES];
         builtins::clock::fill_random(&mut random).await?;
-        let id = wasm_direct_fs::hex(&random[..SESSION_SECRET_BYTES]);
-        let secret = wasm_direct_fs::hex(&random[SESSION_SECRET_BYTES..]);
+        let secret = wasm_direct_fs::hex(&random);
         let options: Options =
             serde_json::from_value(input["options"].clone())?;
         options.validate()?;
@@ -139,7 +146,8 @@ impl Sessions {
             sockets: BTreeSet::new(),
             closed: false,
         };
-        self.request(|reply| Command::Insert(id.clone(), session, reply))
+        let secret = self
+            .request(|reply| Command::Insert(id.clone(), session, reply))
             .await?;
         let url = format!("ws://{}/v1/desktop/stream/{id}", settings.listen);
         let start = Start {
@@ -478,11 +486,16 @@ async fn run(commands: TypedRx<Command>) -> Result<()> {
             Command::Insert(id, session, reply) => {
                 let answer = if closing {
                     Err(ErrorKind::Interrupted.into())
-                } else if active.contains_key(&id) {
-                    Err(ErrorKind::AlreadyExists.into())
+                } else if let Some(current) = active.get(&id) {
+                    if current.owner == session.owner {
+                        Ok(current.secret.clone())
+                    } else {
+                        Err(ErrorKind::PermissionDenied.into())
+                    }
                 } else {
+                    let secret = session.secret.clone();
                     active.insert(id, session);
-                    Ok(())
+                    Ok(secret)
                 };
                 let _ = complete(reply, answer).await;
             }

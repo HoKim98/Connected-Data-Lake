@@ -40,6 +40,6 @@ pub const REBOOT_REQUIRED: u32 = 3010;
 pub const ARGUMENTS: [&str; 3] = [
     "--subsystem",
     // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
-    "accounts,lifecycle,inventory,filesystem,desktop,vpn,relay",
+    "accounts,lifecycle,inventory,filesystem,desktop,vpn,relay,routing",
     "daemon",
 ];

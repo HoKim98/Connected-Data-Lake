@@ -30,6 +30,8 @@ pub trait Application {
 #[cfg(feature = "placement")]
 pub trait Placement {
     async fn locate(&mut self, operation: &Operation) -> Result<Partition>;
+    // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+    async fn members(&mut self) -> Result<Vec<Replica>>;
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -53,16 +55,26 @@ pub struct Partition {
 pub struct Config {
     #[cfg_attr(
         feature = "clap",
-        arg(id = "raft-discovery", long = "raft-discovery", env = "WASM_DIRECT_RAFT_DISCOVERY")
+        arg(
+            id = "raft-discovery",
+            long = "raft-discovery",
+            env = "WASM_DIRECT_RAFT_DISCOVERY"
+        )
     )]
     pub discovery: String,
     #[cfg_attr(
         feature = "clap",
-        arg(id = "raft-member", long = "raft-member", env = "WASM_DIRECT_RAFT_MEMBER")
+        arg(
+            id = "raft-member",
+            long = "raft-member",
+            env = "WASM_DIRECT_RAFT_MEMBER"
+        )
     )]
     pub member: String,
     #[cfg_attr(feature = "clap", arg(id = "raft-peer-port", long = "raft-peer-port", env = "WASM_DIRECT_RAFT_PEER_PORT", default_value_t = consts::PEER_PORT))]
     pub peer_port: u16,
+    #[cfg_attr(feature = "clap", arg(id = "raft-ready-port", long = "raft-ready-port", env = "WASM_DIRECT_RAFT_READY_PORT", default_value_t = consts::READY_PORT))]
+    pub ready_port: u16,
     #[cfg_attr(feature = "clap", arg(id = "raft-queue-capacity", long = "raft-queue-capacity", env = "WASM_DIRECT_RAFT_QUEUE_CAPACITY", default_value_t = consts::QUEUE_CAPACITY))]
     pub queue_capacity: i32,
     #[cfg_attr(feature = "clap", arg(id = "raft-frame-bytes", long = "raft-frame-bytes", env = "WASM_DIRECT_RAFT_FRAME_BYTES", default_value_t = consts::FRAME_BYTES))]

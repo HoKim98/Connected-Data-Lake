@@ -78,7 +78,10 @@ use super::*;
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn bounds_map_value_variant_1(value: Option<&[u8; 8]>) -> u64 {
+    fn bounds_map_value_variant_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -99,7 +102,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_map_value_variant_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn bounds_map_value_variant_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -121,7 +127,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_map_value_variant_2(value: Option<&[u8; 8]>) -> u64 {
+    fn bounds_map_value_variant_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -141,7 +150,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_map_value_variant_2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn bounds_map_value_variant_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -183,6 +195,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subtraction_on_pointers_for_unpriv(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         first: Option<&mut [u8; 8]>,
         second: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -206,6 +219,7 @@ const _: () = {
 
     #[inline(never)]
     fn subtraction_on_pointers_for_unpriv_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         first: Option<&mut [u8; 8]>,
         second: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -245,7 +259,10 @@ const _: () = {
 /// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn based_on_zero_extended_mov(value: Option<&[u8; 8]>) -> u64 {
+    fn based_on_zero_extended_mov(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -258,7 +275,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn based_on_zero_extended_mov_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn based_on_zero_extended_mov_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         if let Some(value) = value {
@@ -292,7 +312,10 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn on_sign_extended_mov_test1(value: Option<&[u8; 8]>) -> u64 {
+    fn on_sign_extended_mov_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -306,7 +329,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_sign_extended_mov_test1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn on_sign_extended_mov_test1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         if let Some(value) = value {
@@ -321,7 +347,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_sign_extended_mov_test2(value: Option<&[u8; 8]>) -> u64 {
+    fn on_sign_extended_mov_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -335,7 +364,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_sign_extended_mov_test2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn on_sign_extended_mov_test2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         if let Some(value) = value {
@@ -369,7 +401,11 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn var_off_insn_off_test1(mark: u32, value: Option<&[u8; 8]>) -> u64 {
+    fn var_off_insn_off_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        mark: u32,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let mut r6 = u64::from(mark);
         let _key: u64 = 0;
         let r0 = match value {
@@ -387,7 +423,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn var_off_insn_off_test2(mark: u32, value: Option<&[u8; 8]>) -> u64 {
+    fn var_off_insn_off_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        mark: u32,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let mut r6 = u64::from(mark);
         let _key: u64 = 0;
         let r0 = match value {
@@ -421,7 +461,10 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn of_non_boundary_crossing_range(value: Option<&[u8; 8]>) -> u64 {
+    fn of_non_boundary_crossing_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -440,6 +483,7 @@ const _: () = {
 
     #[inline(never)]
     fn of_non_boundary_crossing_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -481,7 +525,10 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn of_boundary_crossing_range_1(value: Option<&[u8; 8]>) -> u64 {
+    fn of_boundary_crossing_range_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -499,6 +546,7 @@ const _: () = {
 
     #[inline(never)]
     fn of_boundary_crossing_range_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -518,7 +566,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn of_boundary_crossing_range_2(value: Option<&[u8; 8]>) -> u64 {
+    fn of_boundary_crossing_range_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -536,6 +587,7 @@ const _: () = {
 
     #[inline(never)]
     fn of_boundary_crossing_range_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -574,7 +626,10 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn after_wrapping_32_bit_addition(value: Option<&[u8; 8]>) -> u64 {
+    fn after_wrapping_32_bit_addition(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -589,6 +644,7 @@ const _: () = {
 
     #[inline(never)]
     fn after_wrapping_32_bit_addition_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -631,7 +687,10 @@ const _: () = {
 /// `shift_with_64_bit_input_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
-    fn shift_with_oversized_count_operand(value: Option<&[u8; 8]>) -> u64 {
+    fn shift_with_oversized_count_operand(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -647,6 +706,7 @@ const _: () = {
 
     #[inline(never)]
     fn shift_with_oversized_count_operand_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -664,7 +724,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn shift_of_maybe_negative_number(value: Option<&[u8; 8]>) -> u64 {
+    fn shift_of_maybe_negative_number(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r0 = value.as_ptr();
@@ -680,6 +743,7 @@ const _: () = {
 
     #[inline(never)]
     fn shift_of_maybe_negative_number_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -697,7 +761,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn shift_with_64_bit_input(value: Option<&[u8; 8]>) -> u64 {
+    fn shift_with_64_bit_input(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -712,7 +779,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn shift_with_64_bit_input_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn shift_with_64_bit_input_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -757,7 +827,10 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn size_signed_32bit_overflow_test1(value: Option<&[u8; 8]>) -> u64 {
+    fn size_signed_32bit_overflow_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -769,6 +842,7 @@ const _: () = {
 
     #[inline(never)]
     fn size_signed_32bit_overflow_test1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -782,7 +856,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn size_signed_32bit_overflow_test2(value: Option<&[u8; 8]>) -> u64 {
+    fn size_signed_32bit_overflow_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -796,6 +873,7 @@ const _: () = {
 
     #[inline(never)]
     fn size_signed_32bit_overflow_test2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -811,7 +889,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn size_signed_32bit_overflow_test3(value: Option<&[u8; 8]>) -> u64 {
+    fn size_signed_32bit_overflow_test3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -824,6 +905,7 @@ const _: () = {
 
     #[inline(never)]
     fn size_signed_32bit_overflow_test3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -838,7 +920,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn size_signed_32bit_overflow_test4(value: Option<&[u8; 8]>) -> u64 {
+    fn size_signed_32bit_overflow_test4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -852,6 +937,7 @@ const _: () = {
 
     #[inline(never)]
     fn size_signed_32bit_overflow_test4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -894,7 +980,9 @@ const _: () = {
 /// programs for it.
 const _: () = {
     #[inline(never)]
-    fn _32bit_and_64bit_arithmetic_test1() -> u64 {
+    fn _32bit_and_64bit_arithmetic_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         let mut r1 = i64::from(-1_i32).cast_unsigned();
         r1 <<= 32;
@@ -910,7 +998,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _32bit_and_64bit_arithmetic_test1_unprivileged() -> u64 {
+    fn _32bit_and_64bit_arithmetic_test1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0: u64 = 0;
         let mut r1 = i64::from(-1_i32).cast_unsigned();
@@ -927,7 +1017,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _32bit_and_64bit_arithmetic_test2() -> u64 {
+    fn _32bit_and_64bit_arithmetic_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         let mut r1 = i64::from(-1_i32).cast_unsigned();
         r1 <<= 32;
@@ -941,7 +1033,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _32bit_and_64bit_arithmetic_test2_unprivileged() -> u64 {
+    fn _32bit_and_64bit_arithmetic_test2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0: u64 = 0;
         let mut r1 = i64::from(-1_i32).cast_unsigned();
@@ -971,7 +1065,10 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn for_wa_0_wb_wa(packet: &[u8]) -> u64 {
+    fn for_wa_0_wb_wa(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r8 = packet.len();
         let r7 = packet.as_ptr();
         let r9 = u64::from(0_u32);
@@ -1001,7 +1098,10 @@ const _: () = {
 /// kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
-    fn reg_0_reg_xor_1(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_0_reg_xor_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1016,7 +1116,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg_0_reg_xor_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_0_reg_xor_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1032,7 +1135,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg32_0_reg32_xor_1(value: Option<&[u8; 8]>) -> u64 {
+    fn reg32_0_reg32_xor_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1047,7 +1153,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg32_0_reg32_xor_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn reg32_0_reg32_xor_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1063,7 +1172,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg_2_reg_xor_3(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_2_reg_xor_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1078,7 +1190,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg_2_reg_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_2_reg_xor_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1095,7 +1210,10 @@ const _: () = {
 
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn reg_0_reg_xor_3(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_0_reg_xor_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1113,7 +1231,10 @@ const _: () = {
 
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn reg_0_reg_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_0_reg_xor_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1132,7 +1253,10 @@ const _: () = {
 
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn reg32_0_reg32_xor_3(value: Option<&[u8; 8]>) -> u64 {
+    fn reg32_0_reg32_xor_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1150,7 +1274,10 @@ const _: () = {
 
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn reg32_0_reg32_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn reg32_0_reg32_xor_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1193,7 +1320,10 @@ const _: () = {
 /// `reg32_any_reg32_xor_3_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
-    fn reg_any_reg_xor_3(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_any_reg_xor_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1208,7 +1338,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg_any_reg_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn reg_any_reg_xor_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1224,7 +1357,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg32_any_reg32_xor_3(value: Option<&[u8; 8]>) -> u64 {
+    fn reg32_any_reg32_xor_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1239,7 +1375,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg32_any_reg32_xor_3_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn reg32_any_reg32_xor_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1274,7 +1413,11 @@ const _: () = {
 /// 0xfff))` for `*=`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn non_const_xor_src_dst(random_r6: u64, random_r0: u64) -> u64 {
+    fn non_const_xor_src_dst(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_r6: u64,
+        random_r0: u64,
+    ) -> u64 {
         let mut r6 = random_r6;
         let mut r0 = random_r0;
         r6 &= 0xaf;
@@ -1284,7 +1427,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_const_or_src_dst(random_r6: u64, random_r0: u64) -> u64 {
+    fn non_const_or_src_dst(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_r6: u64,
+        random_r0: u64,
+    ) -> u64 {
         let mut r6 = random_r6;
         let mut r0 = random_r0;
         r6 &= 0xaf;
@@ -1294,7 +1441,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_const_mul_regs(random_r6: u64, random_r0: u64) -> u64 {
+    fn non_const_mul_regs(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_r6: u64,
+        random_r0: u64,
+    ) -> u64 {
         let mut r6 = random_r6;
         let mut r0 = random_r0;
         r6 &= 0xff;
@@ -1321,7 +1472,10 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn _32_bit_truncation_test_1(value: Option<&[u8; 8]>) -> u64 {
+    fn _32_bit_truncation_test_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1338,7 +1492,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _32_bit_truncation_test_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn _32_bit_truncation_test_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1356,7 +1513,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _32_bit_truncation_test_2(value: Option<&[u8; 8]>) -> u64 {
+    fn _32_bit_truncation_test_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -1373,7 +1533,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _32_bit_truncation_test_2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn _32_bit_truncation_test_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(value) = value else {
@@ -1414,7 +1577,10 @@ const _: () = {
 /// __retval(0)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn crossing_64_bit_signed_boundary_1(packet: &[u8]) -> u64 {
+    fn crossing_64_bit_signed_boundary_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r1 = 1;
@@ -1434,7 +1600,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn crossing_64_bit_signed_boundary_2(packet: &[u8]) -> u64 {
+    fn crossing_64_bit_signed_boundary_2(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r1 = 1;
@@ -1459,7 +1628,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bound_greater_than_u32_max(packet: &[u8]) -> u64 {
+    fn bound_greater_than_u32_max(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r1 = 1;
@@ -1479,7 +1651,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn crossing_32_bit_signed_boundary_1(packet: &[u8]) -> u64 {
+    fn crossing_32_bit_signed_boundary_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r1 = 1;
@@ -1499,7 +1674,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn crossing_32_bit_signed_boundary_2(packet: &[u8]) -> u64 {
+    fn crossing_32_bit_signed_boundary_2(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r1 = 1;
@@ -1616,7 +1794,11 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn mult_mixed0_sign(random_r6: u64, random_r7: u64) -> u64 {
+    fn mult_mixed0_sign(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random_r6: u64,
+        random_r7: u64,
+    ) -> u64 {
         let mut r6 = random_r6;
         let r0 = random_r7;
         let mut r7 = r0;
@@ -1629,7 +1811,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_mixed1_sign(random_r6: u64, random_r7: u64) -> u64 {
+    fn mult_mixed1_sign(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random_r6: u64,
+        random_r7: u64,
+    ) -> u64 {
         let mut r6 = random_r6;
         let r0 = random_r7;
         let mut r7 = r0;
@@ -1642,7 +1828,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_sign_bounds(random_r6: u64, random_r7: u64) -> u64 {
+    fn mult_sign_bounds(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random_r6: u64,
+        random_r7: u64,
+    ) -> u64 {
         let r8: u64 = 0x7fff;
         let mut r6 = random_r6;
         let r0 = random_r7;
@@ -1656,7 +1846,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_no_sign_crossing(random: u64) -> u64 {
+    fn mult_no_sign_crossing(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random: u64,
+    ) -> u64 {
         let mut r6: u64 = 0xb;
         let r8: u64 = 0xb3c3f8c99262687;
         let r0 = random;
@@ -1667,7 +1860,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_unsign_ovf(random_r6: u64, random_r7: u64) -> u64 {
+    fn mult_unsign_ovf(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random_r6: u64,
+        random_r7: u64,
+    ) -> u64 {
         let r8: u64 = 0x7ffffffffff;
         let mut r6 = random_r6;
         let r0 = random_r7;
@@ -1679,7 +1876,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mult_sign_ovf(random_r6: u64, random_r7: u64) -> u64 {
+    fn mult_sign_ovf(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random_r6: u64,
+        random_r7: u64,
+    ) -> u64 {
         let r8: u64 = 0x7ffffffff;
         let mut r6 = random_r6;
         let r0 = random_r7;
@@ -1720,7 +1921,10 @@ const _: () = {
 /// 0xffffffff))`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn add64_full_overflow(random: u64) -> u64 {
+    fn add64_full_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r4 = random;
         let mut r3: u64 = 0xa000000000000000;
         r3 |= r4;
@@ -1729,7 +1933,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn add64_partial_overflow(random: u64) -> u64 {
+    fn add64_partial_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r4 = random;
         let mut r3: u64 = 2;
         r3 |= r4;
@@ -1738,7 +1945,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn add32_full_overflow(random: u32) -> u64 {
+    fn add32_full_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r4 = u64::from(random);
         let mut r3 = u64::from(0xa0000000_u32);
         r3 = u64::from(low32(r3) | low32(r4));
@@ -1747,7 +1957,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn add32_partial_overflow(random: u32) -> u64 {
+    fn add32_partial_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r4 = u64::from(random);
         let mut r3 = u64::from(2_u32);
         r3 = u64::from(low32(r3) | low32(r4));
@@ -1756,7 +1969,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub64_full_overflow(random: u64) -> u64 {
+    fn sub64_full_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         let r2: u64 = 0x8000000000000000;
         r1 |= r2;
@@ -1766,7 +1982,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub64_partial_overflow(random: u64) -> u64 {
+    fn sub64_partial_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r3 = random;
         let r2: u64 = 1;
         let _r3 = r3.wrapping_sub(r2);
@@ -1774,7 +1993,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub32_full_overflow(random: u32) -> u64 {
+    fn sub32_full_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         let r2 = u64::from(0x80000000_u32);
         r1 = u64::from(low32(r1) | low32(r2));
@@ -1784,7 +2006,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub32_partial_overflow(random: u32) -> u64 {
+    fn sub32_partial_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r3 = u64::from(random);
         let r2 = u64::from(1_u32);
         let _r3 = u64::from(low32(r3).wrapping_sub(low32(r2)));
@@ -1811,7 +2036,10 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn jset_range_analysis(cookie: u64) -> u64 {
+    fn jset_range_analysis(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        cookie: u64,
+    ) -> u64 {
         let r0 = cookie;
         if r0 != 0 {
             'l0: {
@@ -1839,7 +2067,10 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn bounds_deduct_negative_overlap(random: u32) -> u64 {
+    fn bounds_deduct_negative_overlap(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         let r3 = u64::from(low32(r0));
         let mut r6 =
@@ -1875,7 +2106,10 @@ const _: () = {
 /// the second.
 const _: () = {
     #[inline(never)]
-    fn bounds_deduct_positive_overlap(random: u32) -> u64 {
+    fn bounds_deduct_positive_overlap(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
         let r1: u64 = 0xffffffffffffff00;
@@ -1890,7 +2124,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_deduct_two_overlaps(random: u32) -> u64 {
+    fn bounds_deduct_two_overlaps(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
         let r1: u64 = 0xffffffffffffff80;
@@ -1916,7 +2153,10 @@ const _: () = {
 /// __log_level(2)`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn jne_disagreeing_tnums(random: u32) -> u64 {
+    fn jne_disagreeing_tnums(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0));
         r0 >>= 30;
@@ -1930,7 +2170,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jeq_disagreeing_tnums(random: u32) -> u64 {
+    fn jeq_disagreeing_tnums(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0));
         r0 >>= 30;
@@ -1955,7 +2198,10 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op, clippy::nonminimal_bool)]
     #[inline(never)]
-    fn condition_jump_on_same_register(random: u64) -> u64 {
+    fn condition_jump_on_same_register(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         let r8 = u64::from(0x80000000_u32);
         r0 &= r8;
@@ -2006,7 +2252,9 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_1() -> u64 {
+    fn jset_on_same_register_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         if r0 & r0 != 0 {
             return 1;
@@ -2020,7 +2268,11 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_2(random_1: u64, random_2: u64) -> u64 {
+    fn jset_on_same_register_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_1: u64,
+        random_2: u64,
+    ) -> u64 {
         let mut r0 = random_1;
         r0 &= 0x1;
         r0 = r0.wrapping_add(1);
@@ -2038,7 +2290,10 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_3(random: u64) -> u64 {
+    fn jset_on_same_register_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x1;
         if r0 & r0 != 0 {
@@ -2049,7 +2304,10 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_4(random: u64) -> u64 {
+    fn jset_on_same_register_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x1;
         r0 = r0.wrapping_sub(1);
@@ -2061,7 +2319,10 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn jset_on_same_register_5(random: u64) -> u64 {
+    fn jset_on_same_register_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x2;
         r0 = r0.wrapping_sub(1);
@@ -2094,7 +2355,10 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn bounds_refinement_tnum_umax(random: u64) -> u64 {
+    fn bounds_refinement_tnum_umax(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 |= 0xe0;
         r0 &= 0xf0;
@@ -2109,7 +2373,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_refinement_tnum_umin(random: u64) -> u64 {
+    fn bounds_refinement_tnum_umin(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 |= 0xe1;
         r0 &= 0xf1;
@@ -2124,7 +2391,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_refinement_tnum_middle(random: u64) -> u64 {
+    fn bounds_refinement_tnum_middle(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         if r0 & 0x0f != 0 {
             return r0;
@@ -2164,7 +2434,10 @@ const _: () = {
 const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn bounds_refinement_several_overlaps(random: u64) -> u64 {
+    fn bounds_refinement_several_overlaps(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         if r0 < 0 {
             return r0;
@@ -2180,7 +2453,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounds_refinement_multiple_overlaps(random: u64) -> u64 {
+    fn bounds_refinement_multiple_overlaps(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         if r0 < 0xf {
             return r0;
@@ -2211,7 +2487,10 @@ const _: () = {
 /// pointer. `__success`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn signed_unsigned_intersection32_case1(random: u32) -> u64 {
+    fn signed_unsigned_intersection32_case1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xffffffff);
         if low32(r0) < 0x3 {
@@ -2228,7 +2507,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn signed_unsigned_intersection32_case2(random: u32) -> u64 {
+    fn signed_unsigned_intersection32_case2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xffffffff);
         if low32(r0) > 0x80000003 {
@@ -2265,7 +2547,10 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn refinement_32bounds_not_overwriting_64bounds(random: u64) -> u64 {
+    fn refinement_32bounds_not_overwriting_64bounds(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         if low32(r0) < 2 {
             return r0;
@@ -2302,7 +2587,10 @@ const _: () = {
 /// the other two.
 const _: () = {
     #[inline(never)]
-    fn or_scalar_fork_rejects_oob(value: Option<&[u8; 8]>) -> u64 {
+    fn or_scalar_fork_rejects_oob(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r9 = value.as_ptr();
@@ -2318,7 +2606,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn and_scalar_fork_still_works(value: Option<&[u8; 8]>) -> u64 {
+    fn and_scalar_fork_still_works(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r9 = value.as_ptr();
@@ -2334,7 +2625,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn or_scalar_fork_allows_inbounds(value: Option<&[u8; 8]>) -> u64 {
+    fn or_scalar_fork_allows_inbounds(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
             let mut r9 = value.as_ptr();
@@ -2362,7 +2656,10 @@ const _: () = {
 /// of the frame pointer. `__success`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn tnums_equal_impossible_constant(random: u64) -> u64 {
+    fn tnums_equal_impossible_constant(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         let mut r5 = r0;
         r5 &= 0xfffffffffffffffc;
@@ -2388,7 +2685,10 @@ const _: () = {
 /// __flag(BPF_F_TEST_REG_INVARIANTS)`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn deduce64_from_32_before_block_start(random: u64) -> u64 {
+    fn deduce64_from_32_before_block_start(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         let mut r1: u64 = 0x100000008;
         if r0 < r1 {
@@ -2416,7 +2716,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn deduce64_from_32_wrapping_32bit(random: u64) -> u64 {
+    fn deduce64_from_32_wrapping_32bit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         let mut r1: u64 = 0x100000006;
         if r0 < r1 {
@@ -2462,6 +2765,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn spec_ptr_alu_const_offset(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -2489,6 +2793,7 @@ const _: () = {
 
     #[inline(never)]
     fn spec_ptr_alu_const_offset_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -2532,6 +2837,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn range_within_cnum_cross_both_boundaries(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         random_1: u64,
         random_2: u64,
     ) -> u64 {
@@ -2956,7 +3262,8 @@ const _: () = {
         ($line:literal $name:ident($r0:ident, $r2:ident = $value:expr):
             $(if $first:expr,)? subtract if $second:expr) => {
             #[inline(never)]
-            fn $name(context: *const u8, time: u64) -> u64 {
+            fn $name(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>, time: u64) -> u64 {
+                let context = core::ptr::from_ref(context).cast::<u8>();
                 let $r0 = time;
                 $(
                     if $first {
@@ -2975,7 +3282,8 @@ const _: () = {
         ($line:literal $name:ident($r0:ident, $r2:ident = $value:expr):
             $(if $first:expr,)? exit if $second:expr) => {
             #[inline(never)]
-            fn $name(context: *const u8, time: u64) -> u64 {
+            fn $name(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>, time: u64) -> u64 {
+                let context = core::ptr::from_ref(context).cast::<u8>();
                 let $r0 = time;
                 $(
                     if $first {
@@ -3104,6 +3412,7 @@ macro mixed_opening($time:ident, $value:ident, $r0:ident, $r1:ident) {
 const _: () = {
     #[inline(never)]
     fn signed_and_unsigned_positive_bounds(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3122,6 +3431,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_positive_bounds_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3141,6 +3451,7 @@ const _: () = {
 
     #[inline(never)]
     fn checks_mixing_signed_and_unsigned(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3159,6 +3470,7 @@ const _: () = {
 
     #[inline(never)]
     fn checks_mixing_signed_and_unsigned_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3178,6 +3490,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3200,6 +3513,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3223,6 +3537,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3244,6 +3559,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3266,6 +3582,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3285,6 +3602,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_5_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3305,6 +3623,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_8(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3323,6 +3642,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_8_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3342,6 +3662,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_10(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3360,6 +3681,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_10_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3379,6 +3701,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_11(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3397,6 +3720,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_11_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3416,6 +3740,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_12(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3434,6 +3759,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_12_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3453,6 +3779,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_13(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3476,6 +3803,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_13_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3500,6 +3828,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_14(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         mark: u32,
         time: u64,
         value: Option<&mut [u8; 8]>,
@@ -3525,6 +3854,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_14_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         mark: u32,
         time: u64,
         value: Option<&mut [u8; 8]>,
@@ -3551,6 +3881,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_15(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3570,6 +3901,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_15_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3635,6 +3967,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn signed_and_unsigned_variant_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3652,6 +3985,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3670,6 +4004,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_7(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3688,6 +4023,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_7_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3707,6 +4043,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_9(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3725,6 +4062,7 @@ const _: () = {
 
     #[inline(never)]
     fn signed_and_unsigned_variant_9_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         time: u64,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -3969,7 +4307,11 @@ macro generated(
 ) {
     $(
         #[inline(never)]
-        fn $name(pid_r6: u64, pid_r7: u64) -> u64 {
+        fn $name(
+            _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            pid_r6: u64,
+            pid_r7: u64,
+        ) -> u64 {
             let r6 = draw!($init, pid_r6);
             let r7 = draw!($init, pid_r7);
             setup!($init, r6, const { $vals[$xa] }, const { $vals[$xb] });
@@ -4009,7 +4351,11 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(pid_r6: u64, pid_r7: u64) -> u64 {
+            fn $name(
+            _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            pid_r6: u64,
+            pid_r7: u64,
+        ) -> u64 {
                 let r6 = draw!($init, pid_r6);
                 let r7 = draw!($init, pid_r7);
                 setup!($init, r6, $xa, $xb);

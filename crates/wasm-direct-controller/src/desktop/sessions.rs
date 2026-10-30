@@ -11,7 +11,6 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::future::pending;
 use serde_json::{Value, json};
 #[cfg(windows)]
 use wasm_direct_console::desktop::Capabilities;
@@ -21,7 +20,6 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     fd::RawFd,
     future::{LocalJoinHandle, spawn_local},
-    futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -44,6 +42,7 @@ struct Active {
     owner: String,
     stop: Signal,
     work: LocalJoinHandle<Result<()>>,
+    capture: LocalJoinHandle<Result<()>>,
     replies: Vec<Reply<Value>>,
 }
 
@@ -54,11 +53,7 @@ enum Command {
     Stop(String, String, Reply<Value>),
     Count(Reply<u32>),
     Close(Reply<()>),
-}
-
-enum Event {
-    Command(Result<Command>),
-    Completed(Result<String>),
+    Completed(String),
 }
 
 impl Sessions {
@@ -157,8 +152,9 @@ async fn finish(active: &mut BTreeMap<String, Active>, id: &str) -> Result<()> {
     let Some(active) = active.remove(id) else {
         return Ok(());
     };
+    let captured = active.capture.await;
     let closed = active.stop.close().await;
-    let answer = closed.and(active.work.await);
+    let answer = captured.and(closed).and(active.work.await);
     // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
     // 처리해야 한다." Capture completion owns each stop reply; accepting
     // the stop command alone does not release the encoder or native worker.
@@ -180,30 +176,15 @@ async fn run(
     #[cfg(windows)] capabilities: Capabilities,
 ) -> Result<()> {
     let mut active = BTreeMap::<String, Active>::new();
-    let mut workers = FuturesUnordered::new();
     let mut closing = None;
     let mut answer = Ok(());
     {
-        let command = commands.rx.next().fuse();
-        futures::pin_mut!(command);
         loop {
-            let event = {
-                let completed = async {
-                    if workers.is_empty() {
-                        pending().await
-                    } else {
-                        workers.next().await
-                    }
-                }
-                .fuse();
-                futures::pin_mut!(completed);
-                futures::select! {
-                    command = command => Event::Command(command),
-                    id = completed => Event::Completed(id.unwrap()),
-                }
-            };
-            match event {
-                Event::Command(Ok(Command::Start(request, reply))) => {
+            // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+            // Capture completion enters the same owner queue as requests.
+            // Each native receive wakes its core task directly.
+            match commands.rx.next().await {
+                Ok(Command::Start(request, reply)) => {
                     let Request {
                         settings,
                         user,
@@ -237,40 +218,49 @@ async fn run(
                                 let id = start.session.clone();
                                 #[cfg(windows)]
                                 let capabilities = capabilities.clone();
-                                active.insert(
-                                    id.clone(),
-                                    Active {
-                                        owner: user.sub.clone(),
-                                        stop: stop.clone(),
-                                        work,
-                                        replies: Vec::new(),
-                                    },
-                                );
-                                workers.push(crate::task::run(async move {
+                                let completed = commands.tx.detach();
+                                let finished = id.clone();
+                                let owned = stop.clone();
+                                let owner = user.sub.clone();
+                                // 교시: "wasm-direct-core task spawn + pipe2
+                                // 로"
+                                // The capture task reports its completed
+                                // socket and encoder lifetime to this owner.
+                                let capture = spawn_local(async move {
                                     capture(
                                         settings,
                                         user.sub,
                                         start,
-                                        stop,
+                                        owned,
                                         reply,
                                         #[cfg(windows)]
                                         capabilities,
                                     )
                                     .await;
-                                    Ok(id)
-                                }));
+                                    completed
+                                        .send(Command::Completed(finished))
+                                        .await
+                                });
+                                active.insert(
+                                    id,
+                                    Active {
+                                        owner,
+                                        stop,
+                                        work,
+                                        capture,
+                                        replies: Vec::new(),
+                                    },
+                                );
                             }
                             Err(error) => complete(reply, Err(error)).await,
                         }
                     }
-                    command.set(commands.rx.next().fuse());
                 }
                 #[cfg(windows)]
-                Event::Command(Ok(Command::Capabilities(reply))) => {
+                Ok(Command::Capabilities(reply)) => {
                     complete(reply, Ok(capabilities.clone())).await;
-                    command.set(commands.rx.next().fuse());
                 }
-                Event::Command(Ok(Command::Stop(owner, id, reply))) => {
+                Ok(Command::Stop(owner, id, reply)) => {
                     let result = async {
                         if let Some(current) = active.get(&id) {
                             if current.owner != owner {
@@ -288,42 +278,38 @@ async fn run(
                         (Ok(_), Some(current)) => current.replies.push(reply),
                         (result, _) => complete(reply, result).await,
                     }
-                    command.set(commands.rx.next().fuse());
                 }
-                Event::Command(Ok(Command::Count(reply))) => {
+                Ok(Command::Count(reply)) => {
                     complete(
                         reply,
                         Ok(u32::try_from(active.len()).unwrap_or(u32::MAX)),
                     )
                     .await;
-                    command.set(commands.rx.next().fuse());
                 }
-                Event::Command(Ok(Command::Close(reply))) => {
+                Ok(Command::Close(reply)) => {
                     closing = Some(reply);
-                    break;
+                    for current in active.values() {
+                        answer = answer.and(current.stop.stop().await);
+                    }
                 }
-                Event::Command(Err(error)) => {
+                Err(error) => {
                     answer = Err(error);
                     break;
                 }
-                Event::Completed(Ok(id)) => {
+                Ok(Command::Completed(id)) => {
                     answer = answer.and(finish(&mut active, &id).await);
                 }
-                Event::Completed(Err(error)) => {
-                    answer = Err(error);
-                    break;
-                }
+            }
+            if closing.is_some() && active.is_empty() {
+                break;
             }
         }
     }
     for current in active.values() {
         answer = answer.and(current.stop.stop().await);
     }
-    while let Some(id) = workers.next().await {
-        match id {
-            Ok(id) => answer = answer.and(finish(&mut active, &id).await),
-            Err(error) => answer = answer.and(Err(error)),
-        }
+    while let Some(id) = active.keys().next().cloned() {
+        answer = answer.and(finish(&mut active, &id).await);
     }
     if let Some(reply) = closing {
         complete(

@@ -31,6 +31,11 @@ pub enum Call {
         body: Vec<u8>,
     },
     WorkspaceRead,
+    #[cfg(all(windows, feature = "routing"))]
+    Routing {
+        method: String,
+        body: Vec<u8>,
+    },
     Profile(Value),
     Fetch {
         address: String,
@@ -98,6 +103,12 @@ pub async fn execute(
         controller,
         console_origin,
     } = request;
+    // 교시: "콘솔에 라우팅 탭을 연결하고 로컬 컨트롤러의 실제 라우팅
+    // 정보를 표시·제어한다."
+    #[cfg(all(windows, feature = "routing"))]
+    if path == crate::consts::ROUTING_PATH {
+        return owner.call(Call::Routing { method, body }).await;
+    }
     if path == "/v1/healthz" && method == "GET" {
         return Ok(json!({"controller":true}));
     }

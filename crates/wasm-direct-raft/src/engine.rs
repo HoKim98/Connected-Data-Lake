@@ -271,6 +271,8 @@ pub(crate) struct Node {
     pub(crate) leader: Option<NodeId>,
     pub(crate) dirty: bool,
     pub(crate) desired: Vec<Replica>,
+    pub(crate) recovering: bool,
+    learners: Vec<Replica>,
     votes: Vec<NodeId>,
     progress: BTreeMap<NodeId, Progress>,
     elapsed: u64,
@@ -302,6 +304,8 @@ impl Node {
             leader: None,
             dirty: false,
             desired,
+            recovering: false,
+            learners: Vec::new(),
             votes: Vec::new(),
             progress: BTreeMap::new(),
             elapsed: 0,
@@ -322,6 +326,7 @@ impl Node {
             }
         }
         if self.role != Role::Leader
+            && !self.recovering
             && self.elapsed >= self.election
             && self.record.configuration()?.contains(self.id)
         {
@@ -464,6 +469,18 @@ impl Node {
         } else {
             let next = membership(&self.desired, Vec::new())?;
             if next.incoming() != configuration.incoming() {
+                // 교시: "견고성(RAFT)"
+                // A new voter first receives every committed value. The old
+                // quorum keeps serving while that learner catches up.
+                if next.incoming().iter().any(|id| {
+                    !configuration.contains(*id)
+                        && *id != self.id
+                        && self.progress.get(id).is_none_or(|progress| {
+                            progress.matched < self.record.hard.commit
+                        })
+                }) {
+                    return Ok(());
+                }
                 let configuration = Configuration::new(
                     next.incoming().to_vec(),
                     configuration.incoming().to_vec(),
@@ -538,6 +555,22 @@ impl Node {
         self.reconfigure()
     }
 
+    // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+    pub(crate) fn learner(
+        &mut self,
+        replica: Replica,
+        recovering: bool,
+    ) -> Result<()> {
+        self.record.merge(core::slice::from_ref(&replica))?;
+        self.learners.retain(|member| member.id != replica.id);
+        if recovering {
+            self.learners.push(replica);
+            self.send_ready = true;
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
     pub(crate) fn handle(
         &mut self,
         from: NodeId,
@@ -547,12 +580,27 @@ impl Node {
         let term = message_term(&message);
         let configuration = self.record.configuration()?;
         let leader_configuration = self.quorum()?;
-        if term > self.record.hard.term && leader_configuration.contains(from) {
+        // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+        // A returning voter can retain a higher term while catching up as a
+        // learner. Its replication reply advances the leader's term before
+        // the next election and snapshot transfer.
+        let replicated = self.role == Role::Leader
+            && self.progress.contains_key(&from)
+            && matches!(
+                &message,
+                Message::Appended { .. }
+                    | Message::Installed { .. }
+                    | Message::ChunkInstalled { .. }
+            );
+        if term > self.record.hard.term
+            && (leader_configuration.contains(from) || replicated)
+        {
             self.follow(term, None);
         }
         match message {
             Message::RequestVote { term, last } => {
                 let granted = term == self.record.hard.term
+                    && !self.recovering
                     && configuration.contains(from)
                     && configuration.contains(self.id)
                     && self.record.hard.voted_for.is_none_or(|id| id == from)
@@ -875,6 +923,7 @@ impl Node {
         if self.role == Role::Leader {
             peers.extend(self.quorum()?.outgoing());
             peers.extend(self.desired.iter().map(|replica| replica.id));
+            peers.extend(self.learners.iter().map(|replica| replica.id));
         }
         peers.sort_unstable();
         peers.dedup();

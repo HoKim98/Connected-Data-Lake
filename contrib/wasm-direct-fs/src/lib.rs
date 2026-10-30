@@ -26,6 +26,8 @@ mod host;
 mod key;
 mod layout;
 mod lock;
+#[cfg(feature = "memory")]
+mod memory;
 mod object;
 mod parquet;
 mod rows;
@@ -169,6 +171,64 @@ fn window(bytes: &[u8], offset: u64, length: Option<u64>) -> &[u8] {
 }
 
 impl Filesystem {
+    // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+    // 파일밖에 없어야 한다."
+    #[cfg(feature = "memory")]
+    pub async fn memory()
+    -> Result<(Self, wasm_direct_core::future::LocalJoinHandle<Result<()>>)>
+    {
+        memory::open().await
+    }
+
+    #[cfg(feature = "memory")]
+    fn memory_client(&self) -> Option<memory::Client> {
+        memory::Client::at(self.root)
+    }
+
+    #[cfg(feature = "memory")]
+    pub async fn close_memory(&self) -> Result<()> {
+        if let Some(client) = self.memory_client() {
+            client
+                .call(json!({"operation":"close"}), Vec::new())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Creates a logical directory, including its parents.
+    pub async fn mkdir(&self, name: &str) -> Result<()> {
+        let name = layout::directory(name)?;
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            client
+                .call(json!({"operation":"mkdir","name":name}), Vec::new())
+                .await?;
+            return Ok(());
+        }
+        layout::mkdir(&layout::table(self.root, name)).await
+    }
+
+    /// Answers whether the logical directory exists.
+    pub async fn is_directory(&self, name: &str) -> Result<bool> {
+        let name = layout::directory(name)?;
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let reply = client
+                .call(json!({"operation":"directory","name":name}), Vec::new())
+                .await?;
+            return Ok(reply.value == true);
+        }
+        match builtins::fs::statx(&layout::path(&layout::table(
+            self.root, name,
+        ))?)
+        .await
+        {
+            Ok(metadata) => Ok(metadata.is_dir()),
+            Err(error) if layout::missing(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Opens the filesystem stored under `root`.
     pub const fn new(root: &'static str) -> Self {
         Self { root }
@@ -207,6 +267,10 @@ impl Filesystem {
     /// contents a table row carries itself included.
     #[cfg(feature = "std")]
     pub fn object_path(&self, key: &str) -> Option<String> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            return None;
+        }
         if !object::is_key(key) {
             return None;
         }
@@ -259,6 +323,10 @@ impl Filesystem {
         result: &Result<T>,
         mutation: bool,
     ) {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            return;
+        }
         let finished = clock::micros().await.unwrap_or(started);
         let outcome = match result {
             Ok(_) => Outcome::Ok,
@@ -294,6 +362,10 @@ impl Filesystem {
     /// Publishes the buffered stats rows of this root as one file: the end
     /// of a short-lived instance hands its last rows to `stats/` here.
     pub async fn flush(&self) -> Result<()> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            return Ok(());
+        }
         stats::flush(self.root).await
     }
 
@@ -320,6 +392,11 @@ impl Filesystem {
         &self,
         directory: &str,
     ) -> Result<Vec<(String, bool)>> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let reply = client.call(json!({"operation":"list","name":layout::directory(directory)?}), Vec::new()).await?;
+            return Ok(serde_json::from_value(reply.value)?);
+        }
         let started = clock::micros().await?;
         let result = async {
             table::children(self.root, layout::directory(directory)?).await
@@ -334,6 +411,15 @@ impl Filesystem {
     /// Lists the file names of one directory by name: the lean form of
     /// [`Filesystem::list`] for callers that read file names only.
     pub async fn names(&self, directory: &str) -> Result<Vec<String>> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            return Ok(self
+                .entries(directory)
+                .await?
+                .into_iter()
+                .filter_map(|(name, directory)| (!directory).then_some(name))
+                .collect());
+        }
         let started = clock::micros().await?;
         let result = async {
             table::stems(self.root, layout::directory(directory)?)
@@ -357,6 +443,14 @@ impl Filesystem {
         start: usize,
         count: usize,
     ) -> Result<(usize, Vec<String>)> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            let names = self.names(directory).await?;
+            return Ok((
+                names.len(),
+                names.into_iter().skip(start).take(count).collect(),
+            ));
+        }
         let started = clock::micros().await?;
         let result = async {
             let stems =
@@ -415,6 +509,14 @@ impl Filesystem {
         name: &str,
         visit: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<String> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            let (bytes, key) = self.read_keyed(name).await?;
+            for part in bytes.chunks(object::PART as usize) {
+                visit(part)?;
+            }
+            return Ok(key);
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("read", name);
         let result = async {
@@ -445,6 +547,16 @@ impl Filesystem {
         key: &str,
         visit: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let reply = client
+                .call(json!({"operation":"object","key":key}), Vec::new())
+                .await?;
+            for part in reply.data.chunks(object::PART as usize) {
+                visit(part)?;
+            }
+            return Ok(());
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("read_object", "");
         note.object = key.to_string();
@@ -470,6 +582,12 @@ impl Filesystem {
         expected: Option<&str>,
         fill: &mut dyn FnMut(&mut Vec<u8>) -> bool,
     ) -> Result<Value> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            let mut bytes = Vec::new();
+            while !fill(&mut bytes) {}
+            return self.write_if(name, &bytes, expected).await;
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("write_if", name);
         let result = async {
@@ -547,6 +665,16 @@ impl Filesystem {
         length: Option<u64>,
         note: &mut Note<'_>,
     ) -> Result<Vec<u8>> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let reply = client.call(json!({"operation":"read","name":layout::file(name)?,"offset":offset,"length":length}), Vec::new()).await?;
+            note.object = reply.value["object"]
+                .as_str()
+                .ok_or(wasm_direct_core::error::ErrorKind::InvalidData)?
+                .to_string();
+            note.length = size(&reply.data);
+            return Ok(reply.data);
+        }
         let (key, bytes) = table::load_then(
             self.root,
             layout::file(name)?,
@@ -602,6 +730,18 @@ impl Filesystem {
     }
 
     async fn row(&self, name: &str, note: &mut Note<'_>) -> Result<table::Row> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let reply = client
+                .call(
+                    json!({"operation":"read","name":layout::file(name)?}),
+                    Vec::new(),
+                )
+                .await?;
+            let row = memory::row(name, reply)?;
+            note.object.clone_from(&row.object);
+            return Ok(row);
+        }
         let row = table::load(self.root, layout::file(name)?, false).await?;
         note.object.clone_from(&row.object);
         Ok(row)
@@ -613,6 +753,21 @@ impl Filesystem {
     /// group, required flat columns, the UNCOMPRESSED codec and zero
     /// dictionary pages answer, other layouts answer `Unsupported`.
     pub async fn columns(&self, name: &str) -> Result<Columns> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            let (contents, key) = self.read_keyed(name).await?;
+            let size = size(&contents);
+            let extents = match parquet::extents(&contents, size)? {
+                Extents::Ready(extents) => extents,
+                Extents::Footer { .. } => bail!(InvalidData, "parquet footer"),
+            };
+            return Ok(Columns {
+                object: key,
+                size,
+                extents,
+                contents: Some(contents),
+            });
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("columns", name);
         let result = async {
@@ -728,6 +883,13 @@ impl Filesystem {
         length: u64,
         buffer: &mut Vec<u8>,
     ) -> Result<u64> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let reply = client.call(json!({"operation":"object","key":key,"offset":offset,"length":length}), Vec::new()).await?;
+            let length = size(&reply.data);
+            buffer.extend_from_slice(&reply.data);
+            return Ok(length);
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("read_object", "");
         note.object = key.to_string();
@@ -768,6 +930,11 @@ impl Filesystem {
         bytes: &[u8],
         expected: Option<Option<&str>>,
     ) -> Result<Value> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let reply = client.call(json!({"operation":"write","name":layout::file(name)?,"conditional":expected.is_some(),"expected":expected.flatten()}), bytes.to_vec()).await?;
+            return Ok(reply.value);
+        }
         let started = clock::micros().await?;
         let mut note = Note::new(command, name);
         note.length = size(bytes);
@@ -822,6 +989,21 @@ impl Filesystem {
         &self,
         files: &[(&str, &[u8])],
     ) -> Result<Vec<Value>> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            let mut data = Vec::new();
+            let mut entries = Vec::with_capacity(files.len());
+            for (name, bytes) in files {
+                entries.push(
+                    json!({"name":layout::file(name)?,"size":bytes.len()}),
+                );
+                data.extend_from_slice(bytes);
+            }
+            let reply = client
+                .call(json!({"operation":"batch","entries":entries}), data)
+                .await?;
+            return Ok(serde_json::from_value(reply.value)?);
+        }
         let started = clock::micros().await?;
         let keys: Vec<String> =
             files.iter().map(|(_, bytes)| object::key(bytes)).collect();
@@ -928,6 +1110,11 @@ impl Filesystem {
         to: &str,
         note: &mut Note<'_>,
     ) -> Result<()> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            client.call(json!({"operation":"rename","name":layout::file(from)?,"destination":layout::file(to)?}), Vec::new()).await?;
+            return Ok(());
+        }
         let from = layout::file(from)?;
         let to = layout::file(to)?;
         let mut parents = [
@@ -1008,6 +1195,11 @@ impl Filesystem {
         expected: Option<&str>,
         note: &mut Note<'_>,
     ) -> Result<()> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            client.call(json!({"operation":"delete","name":layout::file(name)?,"expected":expected}), Vec::new()).await?;
+            return Ok(());
+        }
         let name = layout::file(name)?;
         let lock =
             Lock::directory(&layout::table(self.root, layout::parent(name)))
@@ -1058,6 +1250,10 @@ impl Filesystem {
         skip: &[&str],
         remove: bool,
     ) -> Result<Value> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            return memory::import(*self, source, name, skip, remove).await;
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("import", source);
         note.destination = name;
@@ -1074,6 +1270,10 @@ impl Filesystem {
     /// Copies a file, or a directory of files, from the table to a host
     /// path. Returns `{files, bytes}`.
     pub async fn export(&self, name: &str, destination: &str) -> Result<Value> {
+        #[cfg(feature = "memory")]
+        if self.memory_client().is_some() {
+            return memory::export(*self, name, destination).await;
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("export", name);
         note.destination = destination;
@@ -1088,6 +1288,13 @@ impl Filesystem {
     /// Removes unreferenced objects whose age exceeds the retention window:
     /// `{objects, bytes, referenced}`.
     pub async fn collect(&self) -> Result<Value> {
+        #[cfg(feature = "memory")]
+        if let Some(client) = self.memory_client() {
+            return Ok(client
+                .call(json!({"operation":"collect"}), Vec::new())
+                .await?
+                .value);
+        }
         let started = clock::micros().await?;
         let mut note = Note::new("collect", "");
         let result = self.collect_objects(started, &mut note).await;

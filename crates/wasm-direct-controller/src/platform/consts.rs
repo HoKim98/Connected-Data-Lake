@@ -14,6 +14,8 @@ pub(super) const URL_OPENER: &str = "explorer";
 pub(super) const PROCESS_RUNNING: i32 = -1;
 #[cfg(windows)]
 pub(super) const OPEN_POLL_MILLISECONDS: u64 = 20;
+#[cfg(windows)]
+pub(super) const ACTIVATION_POLL_MILLISECONDS: u64 = 20;
 #[cfg(target_os = "macos")]
 pub(super) const URL_OPENER: &str = "/usr/bin/open";
 #[cfg(not(any(windows, target_os = "macos")))]

@@ -22,6 +22,13 @@
 //! The family gathers, below `3rd/ubpf/tests`, the shifts of the uBPF suite:
 //! `arsh32-high-shift.data`, `arsh64.data`, `arsh.data`, `arsh-reg.data`,
 //! `rsh-reg.data`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use super::*;
 
@@ -30,7 +37,7 @@ use super::*;
 /// -3`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn add_sub_mul() -> u64 {
+    fn add_sub_mul(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r1: u64 = 1;
         r1 = r1.wrapping_add(2);
         let r2: u64 = 3;
@@ -49,7 +56,9 @@ const _: () = {
 /// the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn xor32_zero_extend_check() -> u64 {
+    fn xor32_zero_extend_check(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r2 = u64::from((-1_i32).cast_unsigned());
         r2 <<= 32;
         r2 |= 0xffff;
@@ -72,21 +81,21 @@ const _: () = {
 /// and `43724` for the 32-bit programs: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn arsh32_on_imm() -> u64 {
+    fn arsh32_on_imm(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         r0 = u64::from((low32(r0).cast_signed() >> 5).cast_unsigned());
         r0
     }
 
     #[inline(never)]
-    fn arsh32_on_imm_2() -> u64 {
+    fn arsh32_on_imm_2(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0x1122334485667788;
         r0 = u64::from((low32(r0).cast_signed() >> 7).cast_unsigned());
         r0
     }
 
     #[inline(never)]
-    fn arsh32_on_reg() -> u64 {
+    fn arsh32_on_reg(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 5;
         r0 = u64::from(
@@ -99,7 +108,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh32_on_reg_2() -> u64 {
+    fn arsh32_on_reg_2(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0xffff55667788;
         let r1: u64 = 15;
         r0 = u64::from(
@@ -112,14 +121,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh64_on_imm() -> u64 {
+    fn arsh64_on_imm(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         r0 = (r0.cast_signed() >> 5).cast_unsigned();
         r0
     }
 
     #[inline(never)]
-    fn arsh64_on_reg() -> u64 {
+    fn arsh64_on_reg(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 5;
         r0 = r0.cast_signed().wrapping_shr(low32(r1)).cast_unsigned();
@@ -144,7 +153,7 @@ const _: () = {
 /// kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn lsh64_by_0_imm() -> u64 {
+    fn lsh64_by_0_imm(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let mut r1: u64 = 1;
         r1 <<= 0;
@@ -155,7 +164,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rsh64_by_0_imm() -> u64 {
+    fn rsh64_by_0_imm(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let mut r1: u64 = 0x100000000;
         let r2 = r1;
@@ -167,7 +176,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh64_by_0_imm() -> u64 {
+    fn arsh64_by_0_imm(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let mut r1: u64 = 0x100000000;
         let r2 = r1;
@@ -179,7 +188,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lsh64_by_0_reg() -> u64 {
+    fn lsh64_by_0_reg(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let mut r1: u64 = 1;
         let r2: u64 = 0;
@@ -191,7 +200,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rsh64_by_0_reg() -> u64 {
+    fn rsh64_by_0_reg(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let mut r1: u64 = 0x100000000;
         let r2 = r1;
@@ -204,7 +213,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arsh64_by_0_reg() -> u64 {
+    fn arsh64_by_0_reg(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let mut r1: u64 = 0x100000000;
         let r2 = r1;
@@ -243,7 +252,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64_src_dst_2(context: *const u8) -> u64 {
+    fn mov64_src_dst_2(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r3: u64 = 0;
         let r2 = r3;
         let _r1 = context.wrapping_add(offset(r2));
@@ -260,7 +270,9 @@ const _: () = {
 /// answer. `.result = ACCEPT, .retval = 2`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn jit_lsh_rsh_arsh_by_1() -> u64 {
+    fn jit_lsh_rsh_arsh_by_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 1;
         let mut r1: u64 = 0xff;
         r1 <<= 1;
@@ -282,7 +294,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jit_lsh_rsh_arsh_by_reg() -> u64 {
+    fn jit_lsh_rsh_arsh_by_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 1;
         let mut r4: u64 = 1;
         let mut r1: u64 = 0xff;
@@ -318,7 +332,9 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jit_various_mul_tests() -> u64 {
+    fn jit_various_mul_tests(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2: u64 = 0xeeff0d413122;
         let mut r0: u64 = 0xfefefe;
         let mut r1: u64 = 0xefefef;
@@ -384,7 +400,10 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn invalid_and_of_negative_number(value: Option<&mut [u8; 48]>) -> u64 {
+    fn invalid_and_of_negative_number(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(r0) = value else {
             return ended();
@@ -402,6 +421,7 @@ const _: () = {
 
     #[inline(never)]
     fn invalid_and_of_negative_number_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         unprivileged();
@@ -438,7 +458,10 @@ const _: () = {
 /// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn invalid_range_check(value: Option<&mut [u8; 48]>) -> u64 {
+    fn invalid_range_check(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(r0) = value else {
             return 0;
@@ -462,7 +485,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_range_check_unprivileged(value: Option<&mut [u8; 48]>) -> u64 {
+    fn invalid_range_check_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
         unprivileged();
         let _key: u64 = 0;
         let Some(r0) = value else {
@@ -506,7 +532,10 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn known_subreg_with_unknown_reg(random: u64) -> u64 {
+    fn known_subreg_with_unknown_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 <<= 32;
         r0 = r0.wrapping_add(1);
@@ -518,7 +547,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn known_subreg_with_unknown_reg_unprivileged(random: u64) -> u64 {
+    fn known_subreg_with_unknown_reg_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         unprivileged();
         let mut r0 = random;
         r0 <<= 32;
@@ -544,7 +576,14 @@ const _: () = {
 /// loader expects the load: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn mul_precise(random: u64) -> u64 {
+    fn mul_precise(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x2;
         r0 |= 0x1;
@@ -579,7 +618,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 let mut $index: u64 = $value;
                 let mut r2 = u64::from($limit);
                 r2 = r2.wrapping_sub($index);
@@ -591,7 +630,9 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn $unprivileged() -> u64 {
+            fn $unprivileged(
+                _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+            ) -> u64 {
                 unprivileged();
                 let mut $index: u64 = $value;
                 let mut r2 = u64::from($limit);
@@ -681,7 +722,9 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn masking_test_in_bounds_7() -> u64 {
+    fn masking_test_in_bounds_7(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r3 = (-46_i64).cast_unsigned();
         r3 = r3.wrapping_mul((-1_i64).cast_unsigned());
         let mut r2 = u64::from(47_u32 - 1);
@@ -694,7 +737,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn masking_test_in_bounds_7_unprivileged() -> u64 {
+    fn masking_test_in_bounds_7_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r3 = (-46_i64).cast_unsigned();
         r3 = r3.wrapping_mul((-1_i64).cast_unsigned());
@@ -708,7 +753,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn masking_test_in_bounds_8() -> u64 {
+    fn masking_test_in_bounds_8(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r3 = (-47_i64).cast_unsigned();
         r3 = r3.wrapping_mul((-1_i64).cast_unsigned());
         let mut r2 = u64::from(47_u32 - 1);
@@ -721,7 +768,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn masking_test_in_bounds_8_unprivileged() -> u64 {
+    fn masking_test_in_bounds_8_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r3 = (-47_i64).cast_unsigned();
         r3 = r3.wrapping_mul((-1_i64).cast_unsigned());
@@ -768,6 +817,21 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn arsh32_high_shift_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0: u64 = 8;
+        let r1: u64 = 0x100000001;
+        r0 = u64::from(
+            low32(r0)
+                .cast_signed()
+                .wrapping_shr(low32(r1))
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
     fn arsh64() -> u64 {
         let mut r0 = u64::from(1_u32);
         r0 <<= 63;
@@ -778,7 +842,25 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn arsh64_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 <<= 63;
+        r0 = (r0.cast_signed() >> 55).cast_unsigned();
+        let r1 = u64::from(5_u32);
+        r0 = r0.cast_signed().wrapping_shr(low32(r1)).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
     fn arsh() -> u64 {
+        let mut r0 = u64::from(0xf8_u32);
+        r0 = u64::from(low32(r0) << 28);
+        r0 = u64::from((low32(r0).cast_signed() >> 16).cast_unsigned());
+        r0
+    }
+
+    #[inline(never)]
+    fn arsh_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0 = u64::from(0xf8_u32);
         r0 = u64::from(low32(r0) << 28);
         r0 = u64::from((low32(r0).cast_signed() >> 16).cast_unsigned());
@@ -800,6 +882,20 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn arsh_reg_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let mut r0 = u64::from(0xf8_u32);
+        let r1 = u64::from(16_u32);
+        r0 = u64::from(low32(r0) << 28);
+        r0 = u64::from(
+            low32(r0)
+                .cast_signed()
+                .wrapping_shr(low32(r1))
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
     fn rsh_reg() -> u64 {
         let mut r0: u64 = 0x10;
         let r7: u64 = 4;
@@ -807,7 +903,21 @@ const _: () = {
         r0
     }
 
-    holds!(arsh32_high_shift, arsh64, arsh, arsh_reg, rsh_reg => [
-        EBPF, LinuxSafe, XDP,
-    ]);
+    #[inline(never)]
+    fn rsh_reg_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let mut r0: u64 = 0x10;
+        let r7: u64 = 4;
+        r0 = r0.wrapping_shr(low32(r7));
+        r0
+    }
+
+    holds!(arsh32_high_shift, arsh64, arsh, arsh_reg, rsh_reg => [EBPF]);
+    holds!(
+        arsh32_high_shift_kernel,
+        arsh64_kernel,
+        arsh_kernel,
+        arsh_reg_kernel,
+        rsh_reg_kernel,
+        => [LinuxSafe, XDP]
+    );
 };

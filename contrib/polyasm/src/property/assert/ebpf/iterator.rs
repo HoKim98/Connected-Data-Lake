@@ -137,10 +137,10 @@
 //! as the raw pointer argument `seq`, `ctx->meta->seq_num` as the `u64`
 //! argument `seq_num`, and each object pointer of the context, which the
 //! kernel types as null or the object (null on the last call of an
-//! iteration), as an argument: a task as `Option<&TaskStruct>`, the key and
-//! the value of a map element as an `Option` of the bytes of the key or value
-//! size of the map the program attaches to (the per-CPU value as a slice of
-//! 8-byte slots, one per possible CPU, whose length `num_cpus` holds, the
+//! iteration), as an argument: a task as `Option<&kernel::TaskStruct>`, the key
+//! and the value of a map element as an `Option` of the bytes of the key or
+//! value size of the map the program attaches to (the per-CPU value as a slice
+//! of 8-byte slots, one per possible CPU, whose length `num_cpus` holds, the
 //! count the loader writes from `bpf_num_possible_cpus()`), and every other
 //! object as a raw pointer checked with `is_null`, whose fields read through
 //! the probe loads at their x86-64 BTF offsets. `BPF_SEQ_PRINTF(seq, fmt,
@@ -273,7 +273,14 @@ fn printk(fmt: &[u8]) {
 /// iter_bits as R1")` (twice): the kernel ends the three loads.
 const _: () = {
     #[inline(never)]
-    fn no_destroy() -> u64 {
+    fn no_destroy(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
+        sleepable();
         let mut it = MaybeUninit::<[u64; 2]>::uninit();
         let data: u64 = 1;
         bpf_iter_bits_new(
@@ -286,14 +293,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn next_uninit() -> u64 {
+    fn next_uninit(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
         let mut it = [0_u64; 2];
         bpf_iter_bits_next(it.as_mut_ptr().cast());
         0
     }
 
     #[inline(never)]
-    fn destroy_uninit() -> u64 {
+    fn destroy_uninit(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
         let mut it = [0_u64; 2];
         bpf_iter_bits_destroy(it.as_mut_ptr().cast());
         0
@@ -315,7 +334,8 @@ const _: () = {
 /// `__retval(0)`: the kernel loads the ten programs.
 const _: () = {
     #[inline(never)]
-    fn null_pointer() -> u64 {
+    fn null_pointer(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let mut iter = MaybeUninit::<[u64; 2]>::uninit();
         let mut nr: i32 = 0;
         let err =
@@ -332,7 +352,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bits_copy() -> u64 {
+    fn bits_copy(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let data: u64 = 0xf7310;
         let mut nr: i32 = 0;
         for_each_bits!(_bit in ptr::from_ref(&data).cast(), 1 => {
@@ -342,7 +363,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bits_memalloc() -> u64 {
+    fn bits_memalloc(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let data = [0xf0f0_f0f0_f0f0_f0f0_u64; 2];
         let mut nr: i32 = 0;
         for_each_bits!(_bit in data.as_ptr().cast(), 2 => {
@@ -352,7 +374,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bit_index() -> u64 {
+    fn bit_index(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let data: u64 = 0x100;
         let mut bit_idx: i32 = 0;
         for_each_bits!(bit in ptr::from_ref(&data).cast(), 1 => {
@@ -365,7 +388,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bits_too_big() -> u64 {
+    fn bits_too_big(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let data = [u64::MAX; 4];
         let mut nr: i32 = 0;
         for_each_bits!(_bit in data.as_ptr().cast(), 512 => {
@@ -375,7 +399,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn fewer_words() -> u64 {
+    fn fewer_words(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let data: [u64; 2] = [0x1, 0xff];
         let mut nr: i32 = 0;
         for_each_bits!(_bit in data.as_ptr().cast(), 1 => {
@@ -385,7 +410,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn zero_words() -> u64 {
+    fn zero_words(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let data: [u64; 2] = [0x1, 0xff];
         let mut nr: i32 = 0;
         for_each_bits!(_bit in data.as_ptr().cast(), 0 => {
@@ -395,7 +421,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn huge_words() -> u64 {
+    fn huge_words(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let data: [u64; 8] = [0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1, 0x1];
         let mut nr: i32 = 0;
         for_each_bits!(_bit in data.as_ptr().cast(), 67108865 => {
@@ -405,7 +432,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn max_words(bits_array: &mut [u64; 511]) -> u64 {
+    fn max_words(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        bits_array: &mut [u64; 511],
+    ) -> u64 {
+        sleepable();
         let mut nr: i32 = 0;
         bits_array[0] = (1_u64 << 63) | 1;
         bits_array[510] = (1_u64 << 33) | (1_u64 << 32);
@@ -423,7 +454,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bad_words() -> u64 {
+    fn bad_words(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let bad_addr = ptr::with_exposed_provenance::<u8>(offset(
             i64::from(-4095_i32).cast_unsigned(),
         ));
@@ -483,7 +515,11 @@ const _: () = {
 /// access")`: the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn iter_err_unsafe_c_loop(zero: &i32, small_arr: &mut [i32; 16]) -> u64 {
+    fn iter_err_unsafe_c_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        zero: &i32,
+        small_arr: &mut [i32; 16],
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut i = *zero;
@@ -501,7 +537,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_err_unsafe_asm_loop(zero: &i32, small_arr: &mut [i32; 16]) -> u64 {
+    fn iter_err_unsafe_asm_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        zero: &i32,
+        small_arr: &mut [i32; 16],
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut r6 = u64::from((*zero).cast_unsigned());
@@ -542,7 +582,10 @@ const _: () = {
 /// (nine times): the kernel loads the nine programs.
 const _: () = {
     #[inline(never)]
-    fn iter_num_new_inlined(r0: u64) -> u64 {
+    fn iter_num_new_inlined(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r0: u64,
+    ) -> u64 {
         let mut frame = MaybeUninit::<u64>::uninit();
         let r6 = frame.as_mut_ptr().cast::<u8>();
         let mut r3 = r0;
@@ -565,7 +608,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_while_loop() -> u64 {
+    fn iter_while_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(it, 0, 3);
@@ -582,7 +627,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_while_loop_auto_cleanup() -> u64 {
+    fn iter_while_loop_auto_cleanup(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(it, 0, 3);
@@ -599,7 +646,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_for_loop() -> u64 {
+    fn iter_for_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(it, 5, 10);
@@ -614,7 +663,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_bpf_for_each_macro() -> u64 {
+    fn iter_bpf_for_each_macro(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         for_each_num!(v in 5, 10 => {
             let _v = load32(v, 0);
             printk(b"ITER_BASIC: E2 VAL: v=%d\0");
@@ -623,7 +674,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_bpf_for_macro() -> u64 {
+    fn iter_bpf_for_macro(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         bpf_for!(_i in 5, 10 => {
             printk(b"ITER_BASIC: E2 VAL: v=%d\0");
         });
@@ -631,7 +684,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_pragma_unroll_loop() -> u64 {
+    fn iter_pragma_unroll_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(it, 0, 2);
@@ -647,7 +702,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_manual_unroll_loop() -> u64 {
+    fn iter_manual_unroll_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(it, 100, 200);
@@ -668,7 +725,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_multiple_sequential_loops() -> u64 {
+    fn iter_multiple_sequential_loops(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(it, 0, 3);
@@ -739,7 +798,9 @@ const _: () = {
 /// kernel loads the four programs.
 const _: () = {
     #[inline(never)]
-    fn iter_limit_cond_break_loop() -> u64 {
+    fn iter_limit_cond_break_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut i: i32 = 0;
@@ -765,7 +826,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_obfuscate_counter(zero: &i32) -> u64 {
+    fn iter_obfuscate_counter(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        zero: &i32,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut sum: i32 = 0;
@@ -793,7 +857,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_search_loop() -> u64 {
+    fn iter_search_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut elem = ptr::null::<u8>();
@@ -822,7 +888,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_array_fill(arr: &mut [i32; 256]) -> u64 {
+    fn iter_array_fill(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        arr: &mut [i32; 256],
+    ) -> u64 {
         bpf_for!(i in 0, 256 => {
             arr[offset(u64::from(i.cast_unsigned()))] = i.wrapping_mul(2);
         });
@@ -866,6 +935,7 @@ const _: () = {
 
     #[inline(never)]
     fn iter_nested_iters(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         arr2d: &mut [[i32; 5]; 4],
         arr2d_row_sums: &mut [i32; 4],
         arr2d_col_sums: &mut [i32; 5],
@@ -907,7 +977,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_nested_deeply_iters() -> u64 {
+    fn iter_nested_deeply_iters(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut sum: i32 = 0;
         repeat!(10 => {
             repeat!(10 => {
@@ -956,7 +1028,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_subprog_iters() -> u64 {
+    fn iter_subprog_iters(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let row_sums = &raw mut ARR2D_ROW_SUMS;
         let col_sums = &raw mut ARR2D_COL_SUMS;
         bpf_for!(row in 0, 4 => {
@@ -1011,7 +1085,9 @@ const _: () = {
     static HASH_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 1000, 0);
 
     #[inline(never)]
-    fn iter_err_too_permissive1() -> u64 {
+    fn iter_err_too_permissive1(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let hash_map = &raw const HASH_MAP;
         let key: i32 = 0;
         let mut map_val =
@@ -1027,7 +1103,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_err_too_permissive2() -> u64 {
+    fn iter_err_too_permissive2(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let hash_map = &raw const HASH_MAP;
         let key: i32 = 0;
         let mut map_val =
@@ -1043,7 +1121,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_err_too_permissive3() -> u64 {
+    fn iter_err_too_permissive3(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let hash_map = &raw const HASH_MAP;
         let key: i32 = 0;
         let mut map_val = ptr::null_mut();
@@ -1059,7 +1139,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_tricky_but_fine() -> u64 {
+    fn iter_tricky_but_fine(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let hash_map = &raw const HASH_MAP;
         let key: i32 = 0;
         let mut map_val = ptr::null_mut();
@@ -1097,7 +1179,9 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn iter_stack_array_loop() -> u64 {
+    fn iter_stack_array_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut arr1 = [0_i64; 16];
         let mut arr2 = [0_i64; 16];
         let mut sum: i64 = 0;
@@ -1157,7 +1241,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_pass_iter_ptr_to_subprog() -> u64 {
+    fn iter_pass_iter_ptr_to_subprog(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut arr1 = [0_i32; 16];
         let mut arr2 = [0_i32; 32];
         let mut it = MaybeUninit::<u64>::uninit();
@@ -1204,7 +1290,10 @@ const _: () = {
 /// the pointer.
 const _: () = {
     #[inline(never)]
-    fn delayed_read_mark(r0: u64) -> u64 {
+    fn delayed_read_mark(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r0: u64,
+    ) -> u64 {
         let mut frame = [0_u64; 2];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let mut r7 = Some(r10.wrapping_offset(-16));
@@ -1241,7 +1330,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn delayed_precision_mark(r0: u64) -> u64 {
+    fn delayed_precision_mark(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r0: u64,
+    ) -> u64 {
         let mut frame = [0_u64; 2];
         let base = frame.as_mut_ptr().cast::<u8>();
         let r10 = base.wrapping_add(16);
@@ -1288,7 +1380,9 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn loop_state_deps1() -> u64 {
+    fn loop_state_deps1(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u64; 3];
         let base = frame.as_mut_ptr().cast::<u8>();
         let r10 = base.wrapping_add(24);
@@ -1341,7 +1435,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn loop_state_deps2() -> u64 {
+    fn loop_state_deps2(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u64; 3];
         let base = frame.as_mut_ptr().cast::<u8>();
         let r10 = base.wrapping_add(24);
@@ -1416,7 +1512,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn loop_state_deps3(r0: u64) -> u64 {
+    fn loop_state_deps3(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r0: u64,
+    ) -> u64 {
         let mut frame = [0_u64; 3];
         let base = frame.as_mut_ptr().cast::<u8>();
         let r10 = base.wrapping_add(24);
@@ -1474,7 +1573,9 @@ const _: () = {
     static AMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, 10, 0);
 
     #[inline(never)]
-    fn triple_continue() -> u64 {
+    fn triple_continue(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u64; 1];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         bpf_iter_num_new(r10.wrapping_offset(-8), 0, 10);
@@ -1497,7 +1598,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn widen_spill() -> u64 {
+    fn widen_spill(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u64; 2];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         store64(r10, -16, 0);
@@ -1516,7 +1619,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn checkpoint_states_deletion() -> u64 {
+    fn checkpoint_states_deletion(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let amap = &raw const AMAP;
         let mut frame = [0_u64; 5];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(40);
@@ -1610,7 +1715,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_arr_with_actual_elem_count(loop_data: &LoopData) -> u64 {
+    fn iter_arr_with_actual_elem_count(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        loop_data: &LoopData,
+    ) -> u64 {
         let n = loop_data.n;
         let mut sum: i32 = 0;
         if i64::from(n).cast_unsigned() > 32 {
@@ -1660,6 +1768,7 @@ const _: () = {
 
     #[inline(never)]
     fn iter_subprog_check_stacksafe(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         upper: &u32,
         select_n: &u32,
         result: &mut u32,
@@ -1680,28 +1789,39 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_new_bad_arg(global_it: &mut u64) -> u64 {
+    fn iter_new_bad_arg(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        global_it: &mut u64,
+    ) -> u64 {
         let _r1 = ptr::from_mut(global_it);
         ended();
         0
     }
 
     #[inline(never)]
-    fn iter_next_bad_arg(global_it: &mut u64) -> u64 {
+    fn iter_next_bad_arg(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        global_it: &mut u64,
+    ) -> u64 {
         let _r1 = ptr::from_mut(global_it);
         ended();
         0
     }
 
     #[inline(never)]
-    fn iter_destroy_bad_arg(global_it: &mut u64) -> u64 {
+    fn iter_destroy_bad_arg(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        global_it: &mut u64,
+    ) -> u64 {
         let _r1 = ptr::from_mut(global_it);
         ended();
         0
     }
 
     #[inline(never)]
-    fn clean_live_states() -> u64 {
+    fn clean_live_states(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut buf = MaybeUninit::<[u8; 1]>::uninit();
         bpf_for!(_i in 0, 10 => {
             bpf_for!(_j in 0, 10 => {
@@ -1767,7 +1887,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn absent_mark_in_the_middle_state(r8: u64, r0: u64) -> u64 {
+    fn absent_mark_in_the_middle_state(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r8: u64,
+        r0: u64,
+    ) -> u64 {
         let mut frame = [0_u64; 4];
         let base = frame.as_mut_ptr().cast::<u8>();
         let r10 = base.wrapping_add(32);
@@ -1792,7 +1916,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn absent_mark_in_the_middle_state2(r8: u64, r0: u64, r0_2: u64) -> u64 {
+    fn absent_mark_in_the_middle_state2(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r8: u64,
+        r0: u64,
+        r0_2: u64,
+    ) -> u64 {
         let mut frame = [0_u64; 4];
         let base = frame.as_mut_ptr().cast::<u8>();
         let r10 = base.wrapping_add(32);
@@ -1852,7 +1981,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn absent_mark_in_the_middle_state3() -> u64 {
+    fn absent_mark_in_the_middle_state3(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u64; 1];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         bpf_iter_num_new(r10.wrapping_offset(-8), 0, 10);
@@ -1881,7 +2012,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn absent_mark_in_the_middle_state4(r0: u64) -> u64 {
+    fn absent_mark_in_the_middle_state4(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r0: u64,
+    ) -> u64 {
         let mut frame = [0_u64; 2];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let _r8 = r0;
@@ -1902,7 +2036,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_misc_vs_scalar_in_a_loop() -> u64 {
+    fn stack_misc_vs_scalar_in_a_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u64; 10];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(80);
         store8(r10, -15, 1);
@@ -1945,7 +2081,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn loop_counter_precision_2nd_iter(r0: u64) -> u64 {
+    fn loop_counter_precision_2nd_iter(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        r0: u64,
+    ) -> u64 {
         let mut frame = [0_u64; 1];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         store64(r10, -8, 0);
@@ -1980,13 +2119,17 @@ const _: () = {
 /// last two programs and ends the other two.
 const _: () = {
     #[inline(never)]
-    fn force_clang_to_emit_btf_for_externs() -> u64 {
+    fn force_clang_to_emit_btf_for_externs(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         repeat!(0 => {});
         0
     }
 
     #[inline(never)]
-    fn consume_first_item_only() -> u64 {
+    fn consume_first_item_only(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -1999,7 +2142,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn missing_null_check_fail() -> u64 {
+    fn missing_null_check_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2010,7 +2155,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn wrong_sized_read_fail() -> u64 {
+    fn wrong_sized_read_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2023,7 +2170,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn simplest_loop() -> u64 {
+    fn simplest_loop(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         let mut r6: u64 = 0;
@@ -2055,7 +2204,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn widening_stack_size_bug() -> u64 {
+    fn widening_stack_size_bug(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r6: u64 = 0;
         let mut r1: u64 = 0;
         loop {
@@ -2107,13 +2258,17 @@ const _: () = {
 /// tenth programs and ends the other thirteen.
 const _: () = {
     #[inline(never)]
-    fn force_clang_to_emit_btf_for_externs() -> u64 {
+    fn force_clang_to_emit_btf_for_externs(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         repeat!(0 => {});
         0
     }
 
     #[inline(never)]
-    fn create_and_destroy() -> u64 {
+    fn create_and_destroy(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2122,7 +2277,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn destroy_fp0_fail() -> u64 {
+    fn destroy_fp0_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2131,7 +2288,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn create_and_forget_to_destroy_fail() -> u64 {
+    fn create_and_forget_to_destroy_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2139,7 +2298,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn destroy_without_creating_fail() -> u64 {
+    fn destroy_without_creating_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_destroy(iter);
@@ -2147,7 +2308,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn compromise_iter_w_direct_write_fail() -> u64 {
+    fn compromise_iter_w_direct_write_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         let r0 = low32(bpf_iter_num_new(iter, 0, 1000)).cast_signed();
@@ -2157,7 +2320,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn compromise_iter_w_direct_write_and_skip_destroy_fail() -> u64 {
+    fn compromise_iter_w_direct_write_and_skip_destroy_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         let r0 = low32(bpf_iter_num_new(iter, 0, 1000)).cast_signed();
@@ -2166,7 +2331,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn compromise_iter_w_helper_write_fail() -> u64 {
+    fn compromise_iter_w_helper_write_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2182,13 +2349,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn leak_iter_from_subprog_fail() -> u64 {
+    fn leak_iter_from_subprog_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         subprog_with_iter();
         0
     }
 
     #[inline(never)]
-    fn valid_stack_reuse() -> u64 {
+    fn valid_stack_reuse(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2199,7 +2370,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn double_create_fail() -> u64 {
+    fn double_create_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2209,7 +2382,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn double_destroy_fail() -> u64 {
+    fn double_destroy_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2219,7 +2394,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn next_without_new_fail() -> u64 {
+    fn next_without_new_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_next(iter);
@@ -2228,7 +2405,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn next_after_destroy_fail() -> u64 {
+    fn next_after_destroy_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut iter = MaybeUninit::<u64>::uninit();
         let iter = iter.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(iter, 0, 1000);
@@ -2238,7 +2417,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_from_iter_slot_fail() -> u64 {
+    fn read_from_iter_slot_fail(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u64; 3];
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(24);
         let r6 = r10.wrapping_offset(-24);
@@ -2251,6 +2432,7 @@ const _: () = {
 
     #[inline(never)]
     fn stacksafe_should_not_conflate_stack_spill_and_iter(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         r6: u64,
         r7: u64,
     ) -> u64 {
@@ -2310,7 +2492,13 @@ const _: () = {
 /// sleepable progs")`: the kernel ends the six loads.
 const _: () = {
     #[inline(never)]
-    fn iter_tasks_without_lock() -> u64 {
+    fn iter_tasks_without_lock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_task_new(it, ptr::null(), 0);
@@ -2320,12 +2508,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_css_without_lock(cg_id: u64) -> u64 {
-        let cgrp = bpf_cgroup_from_id(cg_id);
-        if cgrp.is_null() {
+    fn iter_css_without_lock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        cg_id: u64,
+    ) -> u64 {
+        let Some(cgrp) = bpf_cgroup_from_id(cg_id) else {
             return 0;
-        }
-        let root_css = cgrp;
+        };
+        let root_css = cgrp.as_ptr().cast_mut().cast::<u8>();
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_css_new(it, root_css, 3);
@@ -2336,7 +2530,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_tasks_lock_and_unlock() -> u64 {
+    fn iter_tasks_lock_and_unlock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         bpf_rcu_read_lock();
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
@@ -2351,7 +2551,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_tasks_rcu_state_pruning(r0: u64) -> u64 {
+    fn iter_tasks_rcu_state_pruning(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        r0: u64,
+    ) -> u64 {
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_rcu_read_lock();
@@ -2370,12 +2577,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_css_lock_and_unlock(cg_id: u64) -> u64 {
-        let cgrp = bpf_cgroup_from_id(cg_id);
-        if cgrp.is_null() {
+    fn iter_css_lock_and_unlock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        cg_id: u64,
+    ) -> u64 {
+        let Some(cgrp) = bpf_cgroup_from_id(cg_id) else {
             return 0;
-        }
-        let root_css = cgrp;
+        };
+        let root_css = cgrp.as_ptr().cast_mut().cast::<u8>();
         bpf_rcu_read_lock();
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
@@ -2391,12 +2604,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_css_task_for_each(cg_id: u64) -> u64 {
-        let cgrp = bpf_cgroup_from_id(cg_id);
-        if cgrp.is_null() {
+    fn iter_css_task_for_each(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        cg_id: u64,
+    ) -> u64 {
+        let Some(cgrp) = bpf_cgroup_from_id(cg_id) else {
             return 0;
-        }
-        let _css = cgrp;
+        };
+        let _css = cgrp.as_ptr();
         ended();
         bpf_cgroup_release(cgrp);
         0
@@ -2436,7 +2655,9 @@ const _: () = {
 /// eight.
 const _: () = {
     #[inline(never)]
-    fn iter_next_trusted() -> u64 {
+    fn iter_next_trusted(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let cur_task = bpf_get_current_task_btf();
         let mut vma_it = MaybeUninit::<u64>::uninit();
         let vma_it = vma_it.as_mut_ptr().cast::<u8>();
@@ -2450,7 +2671,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_next_trusted_or_null() -> u64 {
+    fn iter_next_trusted_or_null(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let cur_task = bpf_get_current_task_btf();
         let mut vma_it = MaybeUninit::<u64>::uninit();
         let vma_it = vma_it.as_mut_ptr().cast::<u8>();
@@ -2462,7 +2685,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_next_rcu() -> u64 {
+    fn iter_next_rcu(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let cur_task = bpf_get_current_task_btf();
         let mut task_it = MaybeUninit::<[u64; 3]>::uninit();
         let task_it = task_it.as_mut_ptr().cast::<u8>();
@@ -2476,7 +2701,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_next_rcu_or_null() -> u64 {
+    fn iter_next_rcu_or_null(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let cur_task = bpf_get_current_task_btf();
         let mut task_it = MaybeUninit::<[u64; 3]>::uninit();
         let task_it = task_it.as_mut_ptr().cast::<u8>();
@@ -2488,7 +2715,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_next_rcu_not_trusted() -> u64 {
+    fn iter_next_rcu_not_trusted(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let cur_task = bpf_get_current_task_btf();
         let mut task_it = MaybeUninit::<[u64; 3]>::uninit();
         let task_it = task_it.as_mut_ptr().cast::<u8>();
@@ -2502,7 +2731,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_next_ptr_mem_not_trusted() -> u64 {
+    fn iter_next_ptr_mem_not_trusted(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut num_it = MaybeUninit::<u64>::uninit();
         let num_it = num_it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(num_it, 0, 10);
@@ -2515,13 +2746,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_ret_rcu_test_protected() -> u64 {
+    fn iter_ret_rcu_test_protected(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let p = bpf_kfunc_ret_rcu_test();
         load32(p.cast(), 0)
     }
 
     #[inline(never)]
-    fn iter_ret_rcu_test_type() -> u64 {
+    fn iter_ret_rcu_test_type(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         bpf_rcu_read_lock();
         let _p = bpf_kfunc_ret_rcu_test();
         ended();
@@ -2530,13 +2773,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_ret_rcu_test_protected_nostruct() -> u64 {
+    fn iter_ret_rcu_test_protected_nostruct(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let p = bpf_kfunc_ret_rcu_test_nostruct(4);
         load32(p, 0)
     }
 
     #[inline(never)]
-    fn iter_ret_rcu_test_type_nostruct() -> u64 {
+    fn iter_ret_rcu_test_type_nostruct(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         bpf_rcu_read_lock();
         let _p = bpf_kfunc_ret_rcu_test_nostruct(4);
         ended();
@@ -2594,7 +2849,10 @@ const _: () = {
     }}
 
     #[inline(never)]
-    fn testmod_seq_empty(res_empty: &mut i64) -> u64 {
+    fn testmod_seq_empty(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_empty: &mut i64,
+    ) -> u64 {
         let mut sum: i64 = 0;
         for_each_seq!(i in 1000, 0 => {
             sum = sum.wrapping_add(load64(i, 0).cast_signed());
@@ -2604,7 +2862,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn testmod_seq_full(res_full: &mut i64) -> u64 {
+    fn testmod_seq_full(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_full: &mut i64,
+    ) -> u64 {
         let mut sum: i64 = 0;
         for_each_seq!(i in 1000, 1000 => {
             sum = sum.wrapping_add(load64(i, 0).cast_signed());
@@ -2614,7 +2875,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn testmod_seq_truncated(zero: &i32, res_truncated: &mut i64) -> u64 {
+    fn testmod_seq_truncated(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        zero: &i32,
+        res_truncated: &mut i64,
+    ) -> u64 {
         let mut sum: i64 = 0;
         let mut cnt = *zero;
         for_each_seq!(i in 10, 2000000 => {
@@ -2629,13 +2894,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn testmod_seq_getter_before_bad() -> u64 {
+    fn testmod_seq_getter_before_bad(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<[u64; 2]>::uninit();
         bpf_iter_testmod_seq_value(0, it.as_mut_ptr().cast())
     }
 
     #[inline(never)]
-    fn testmod_seq_getter_after_bad() -> u64 {
+    fn testmod_seq_getter_after_bad(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut it = MaybeUninit::<[u64; 2]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut sum: i64 = 0;
@@ -2653,7 +2922,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn testmod_seq_getter_good() -> u64 {
+    fn testmod_seq_getter_good(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut it = MaybeUninit::<[u64; 2]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut sum: i64 = 0;
@@ -2750,13 +3021,27 @@ const _: () = {
 /// [`ended`], and the value as the slice of the element, `None` for null.
 const _: () = {
     #[inline(never)]
-    fn dump_task(_seq: *const u8, _task: *const TaskStruct) -> u64 {
+    fn dump_task(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
         ended();
         0
     }
 
     #[inline(never)]
-    fn dump_bpf_hash_map(value_sum: &mut u32, value: Option<&[u8]>) -> u64 {
+    fn dump_bpf_hash_map(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+        value_sum: &mut u32,
+        value: Option<&[u8]>,
+    ) -> u64 {
         let Some(value) = value else {
             return 0;
         };
@@ -2783,7 +3068,10 @@ const _: () = {
     macro sum($($name:ident($start:expr, $end:expr) => $add:literal;)+) {
         $(
             #[inline(never)]
-            fn $name(res: &mut i64) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                res: &mut i64,
+            ) -> u64 {
                 let mut sum: i64 = 0;
                 bpf_for!(i in $start, $end => {
                     sum = sum.wrapping_add(i64::from(i));
@@ -2823,7 +3111,10 @@ const _: () = {
 /// `iters_num__open_and_load()`: the kernel loads the six programs.
 const _: () = {
     #[inline(never)]
-    fn num_invalid_range(res_invalid_range: &mut i64) -> u64 {
+    fn num_invalid_range(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_invalid_range: &mut i64,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         *res_invalid_range =
@@ -2833,7 +3124,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn num_max_range(res_max_range: &mut i64) -> u64 {
+    fn num_max_range(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_max_range: &mut i64,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         *res_max_range = 10
@@ -2850,7 +3144,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn num_e2big_range(res_e2big_range: &mut i64) -> u64 {
+    fn num_e2big_range(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_e2big_range: &mut i64,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         *res_e2big_range = i64::from(
@@ -2866,7 +3163,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn num_succ_elem_cnt(res_succ_elem_cnt: &mut i64) -> u64 {
+    fn num_succ_elem_cnt(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_succ_elem_cnt: &mut i64,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut cnt: i32 = 0;
@@ -2880,7 +3180,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn num_overfetched_elem_cnt(res_overfetched_elem_cnt: &mut i64) -> u64 {
+    fn num_overfetched_elem_cnt(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_overfetched_elem_cnt: &mut i64,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut cnt: i32 = 0;
@@ -2896,7 +3199,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn num_fail_elem_cnt(res_fail_elem_cnt: &mut i64) -> u64 {
+    fn num_fail_elem_cnt(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        res_fail_elem_cnt: &mut i64,
+    ) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         let mut cnt: i32 = 0;
@@ -2948,7 +3254,7 @@ const _: () = {
             }
             // SAFETY: the kernel answers a trusted task inside the RCU read
             // region.
-            let $pos = unsafe { &*$pos.cast::<TaskStruct>() };
+            let $pos = unsafe { &*$pos.cast::<kernel::TaskStruct>() };
             $body
         }
         bpf_iter_task_destroy(it);
@@ -2956,6 +3262,11 @@ const _: () = {
 
     #[inline(never)]
     fn iter_task_for_each_sleep(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         target_pid: &i32,
         procs_cnt: &mut i32,
         threads_cnt: &mut i32,
@@ -3009,6 +3320,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn iter_task_vma_for_each(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         target_pid: &i32,
         vmas_seen: &mut u32,
         vm_ranges: &mut [[u64; 2]; 1000],
@@ -3032,8 +3344,20 @@ const _: () = {
             if seen >= 1000 {
                 break;
             }
-            vm_ranges[offset(u64::from(seen))][0] = load64(vma, 0);
-            vm_ranges[offset(u64::from(seen))][1] = load64(vma, 8);
+            vm_ranges[offset(u64::from(seen))][0] = load64(
+                field_of(
+                    vma.cast::<kernel::VmAreaStruct>(),
+                    field!(VmAreaStruct, vm_start),
+                ),
+                0,
+            );
+            vm_ranges[offset(u64::from(seen))][1] = load64(
+                field_of(
+                    vma.cast::<kernel::VmAreaStruct>(),
+                    field!(VmAreaStruct, vm_end),
+                ),
+                0,
+            );
             seen += 1;
         }
         bpf_iter_task_vma_destroy(it);
@@ -3052,7 +3376,7 @@ const _: () = {
 /// states (0 of `struct cgroup`), zeroes the counters, and inside
 /// `bpf_rcu_read_lock` walks `bpf_for_each(css, pos, root_css, order)` for
 /// `BPF_CGROUP_ITER_DESCENDANTS_POST` (3), counting into `post_order_cnt`
-/// and storing `pos->cgroup->kn->id` (`cgroup` 0 of the state, `kn` 256 of
+/// and storing `pos->cgroup->kn->id` (`cgroup` 0 of the state, `kn` 296 of
 /// `struct cgroup`, `id` 96 of `struct kernfs_node`) into `last_cg_id`;
 /// `BPF_CGROUP_ITER_DESCENDANTS_PRE` (2), counting into `pre_order_cnt` and
 /// storing the first id into `first_cg_id`; `BPF_CGROUP_ITER_CHILDREN` (5),
@@ -3079,13 +3403,23 @@ const _: () = {
 
     #[inline(always)]
     fn cgroup_id(pos: *mut u8) -> u64 {
-        let cur_cgrp = load_kptr(pos, 0);
-        let kn = load_kptr(cur_cgrp, 256);
-        load64(kn, 96)
+        let pos = pos.cast::<kernel::CgroupSubsysState>();
+        let cur_cgrp: *const kernel::Cgroup = kernel_pointer(load64(
+            field_of(pos, field!(CgroupSubsysState, cgroup)),
+            0,
+        ));
+        let kn: *const kernel::KernfsNode =
+            kernel_pointer(load64(field_of(cur_cgrp, field!(Cgroup, kn)), 0));
+        load64(field_of(kn, field!(KernfsNode, id)), 0)
     }
 
     #[inline(never)]
     fn iter_css_for_each(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         target_pid: &i32,
         root_cg_id: &u64,
         leaf_cg_id: &u64,
@@ -3100,17 +3434,15 @@ const _: () = {
         if cur_task.pid != *target_pid {
             return 0;
         }
-        let root_cgrp = bpf_cgroup_from_id(*root_cg_id);
-        if root_cgrp.is_null() {
+        let Some(root_cgrp) = bpf_cgroup_from_id(*root_cg_id) else {
             return 0;
-        }
-        let leaf_cgrp = bpf_cgroup_from_id(*leaf_cg_id);
-        if leaf_cgrp.is_null() {
+        };
+        let Some(leaf_cgrp) = bpf_cgroup_from_id(*leaf_cg_id) else {
             bpf_cgroup_release(root_cgrp);
             return 0;
-        }
-        let root_css = root_cgrp;
-        let leaf_css = leaf_cgrp;
+        };
+        let root_css = root_cgrp.as_ptr().cast_mut().cast::<u8>();
+        let leaf_css = leaf_cgrp.as_ptr().cast_mut().cast::<u8>();
         *tree_high = 0;
         *children_cnt = 0;
         *post_order_cnt = 0;
@@ -3146,50 +3478,42 @@ const _: () = {
     holds!(iter_css_for_each => [LinuxSafe, XDP]);
 };
 
-/// `*(u32 *)(pointer + off)` through a BTF pointer of the kernel: the probe
-/// load of 4 bytes the JIT turns it into, zero where the address faults.
+/// `*(u32 *)&object->field` through a BTF pointer of the kernel, `off` the
+/// [`field`] offset: the probe load of 4 bytes the JIT turns it into, zero
+/// where the address faults.
 #[inline(always)]
-fn probe32(pointer: *const u8, off: isize) -> u64 {
+fn probe32<T>(object: *const T, off: usize) -> u64 {
     let mut word = 0_u32;
-    bpf_probe_read_kernel(
-        (&raw mut word).cast(),
-        4,
-        pointer.cast::<u8>().wrapping_offset(off),
-    );
+    bpf_probe_read_kernel((&raw mut word).cast(), 4, field_of(object, off));
     u64::from(word)
 }
 
-/// `*(u64 *)(pointer + off)` through a BTF pointer of the kernel: the probe
-/// load of 8 bytes the JIT turns it into, zero where the address faults.
+/// `*(u64 *)&object->field` through a BTF pointer of the kernel, `off` the
+/// [`field`] offset: the probe load of 8 bytes the JIT turns it into, zero
+/// where the address faults.
 #[inline(always)]
-fn probe64(pointer: *const u8, off: isize) -> u64 {
+fn probe64<T>(object: *const T, off: usize) -> u64 {
     let mut word = 0_u64;
-    bpf_probe_read_kernel(
-        (&raw mut word).cast(),
-        8,
-        pointer.cast::<u8>().wrapping_offset(off),
-    );
+    bpf_probe_read_kernel((&raw mut word).cast(), 8, field_of(object, off));
     word
 }
 
-/// `*(u8 *)(pointer + off)` through a BTF pointer of the kernel: the probe
-/// load of 1 byte the JIT turns it into, zero where the address faults.
+/// `*(u8 *)&object->field` through a BTF pointer of the kernel, `off` the
+/// [`field`] offset: the probe load of 1 byte the JIT turns it into, zero
+/// where the address faults.
 #[inline(always)]
-fn probe8(pointer: *const u8, off: isize) -> u64 {
+fn probe8<T>(object: *const T, off: usize) -> u64 {
     let mut byte = 0_u8;
-    bpf_probe_read_kernel(
-        &raw mut byte,
-        1,
-        pointer.cast::<u8>().wrapping_offset(off),
-    );
+    bpf_probe_read_kernel(&raw mut byte, 1, field_of(object, off));
     u64::from(byte)
 }
 
-/// A pointer the program loads through a BTF pointer of the kernel: the 8
-/// bytes of the field at `off`, read as the pointer they hold.
+/// A pointer field the program loads through a BTF pointer of the kernel:
+/// the 8 bytes of the field at the [`field`] offset `off`, read as the
+/// pointer they hold.
 #[inline(always)]
-fn probe_ptr(pointer: *const u8, off: isize) -> *const u8 {
-    ptr::with_exposed_provenance(offset(probe64(pointer, off)))
+fn probe_ptr<T, U>(object: *const T, off: usize) -> *const U {
+    kernel_pointer(probe64(object, off))
 }
 
 /// A 4-byte `int` widened into an 8-byte slot of `___param`, sign-extended.
@@ -3226,7 +3550,18 @@ const _: () = {
         $(
             const _: () = {
                 #[inline(never)]
-                fn dump_task(seq: *const u8, count: &mut i32) -> u64 {
+                fn dump_task(
+                    context: &BpfRawTracepointArgs<
+                        2,
+                        BPF_PROG_TYPE_TRACING,
+                        BPF_TRACE_ITER,
+                    >,
+                    count: &mut i32,
+                ) -> u64 {
+                    let context = ptr::from_ref(context).cast::<u8>();
+                    let meta =
+                        trusted_argument::<kernel::BpfIterMeta>(context, 0);
+                    let seq = kernel_pointer::<u8>(meta.seq);
                     if *count < 4 {
                         let c = low8(
                             i64::from(i32::from($start_char).wrapping_add(*count))
@@ -3251,7 +3586,7 @@ const _: () = {
 
 /// `progs/bpf_iter_test_kern4.c:15` to `:52`, `dump_bpf_map`: an
 /// `iter/bpf_map` program that returns 0 for the null `ctx->map` and for a
-/// map whose `id` (92 of `struct bpf_map`) differs from the `.bss` globals
+/// map whose `id` (84 of `struct bpf_map`) differs from the `.bss` globals
 /// `map1_id` and `map2_id`; it stores `seq_num` into `map1_seqnum` and
 /// counts `map1_accessed` for `map1_id`, stores it into `map2_seqnum1` (and
 /// sets `ret = 1` where the `.rodata` `ret1` holds nonzero) or
@@ -3286,25 +3621,24 @@ const _: () = {
                 const PRINT_LEN: u32 = $print_len;
                 const RET1: u32 = $ret1;
                 let context = ptr::from_ref(context).cast::<u8>();
-                let meta: *const u8 =
-                    ptr::with_exposed_provenance(offset(load64(context, 0)));
-                let seq = probe_ptr(meta, 0);
-                let seq_num = probe64(meta, 16);
-                let map: *const u8 =
-                    ptr::with_exposed_provenance(offset(load64(context, 8)));
+                let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+                let seq = kernel_pointer::<u8>(meta.seq);
+                let seq_num = meta.seq_num;
+                let map: *const kernel::BpfMap =
+                    trusted_argument::<kernel::BpfMap>(context, 1).as_ptr();
                 let mut ret: i32 = 0;
                 if map.is_null() {
                     return 0;
                 }
-                let id = low32(probe32(map, 92));
+                let id = low32(probe32(map, field!(BpfMap, id)));
                 if id != *map1_id && id != *map2_id {
                     return 0;
                 }
-                if low32(probe32(map, 92)) == *map1_id {
+                if low32(probe32(map, field!(BpfMap, id))) == *map1_id {
                     *map1_seqnum = seq_num;
                     *map1_accessed = map1_accessed.wrapping_add(1);
                 }
-                if low32(probe32(map, 92)) == *map2_id {
+                if low32(probe32(map, field!(BpfMap, id))) == *map2_id {
                     if *map2_accessed == 0 {
                         *map2_seqnum1 = seq_num;
                         if RET1 != 0 {
@@ -3345,7 +3679,18 @@ const _: () = {
 /// passes the key size 12.
 const _: () = {
     #[inline(never)]
-    fn dump_bpf_hash_map(key: *const u8, key_sum: &mut u32) -> u64 {
+    fn dump_bpf_hash_map(
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+        key_sum: &mut u32,
+    ) -> u64 {
+        let key = kernel_pointer::<u8>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            16,
+        ));
         if key.is_null() {
             return 0;
         }
@@ -3355,10 +3700,16 @@ const _: () = {
 
     #[inline(never)]
     fn dump_bpf_hash_map_hashmap1(
-        key: Option<&[u8; 12]>,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         key_sum: &mut u32,
     ) -> u64 {
-        let Some(key) = key else {
+        let Some(key) =
+            buffer_argument::<12>(ptr::from_ref(context).cast::<u8>(), 2)
+        else {
             return 0;
         };
         *key_sum = key_sum.wrapping_add(low32(load32(key.as_ptr(), 12)));
@@ -3371,7 +3722,7 @@ const _: () = {
 
 /// `progs/bpf_iter_bpf_map.c:8` to `:27`, `dump_bpf_map`: an `iter/bpf_map`
 /// program that prints the end line for the null `ctx->map`, the header
-/// where `seq_num` stands 0, and `map->id` (92), `map->refcnt.counter`
+/// where `seq_num` stands 0, and `map->id` (84), `map->refcnt.counter`
 /// (184) and `map->usercnt.counter` (192) of `struct bpf_map` with `0LLU`.
 /// The subtest `bpf_map` of `prog_tests/bpf_iter.c` states
 /// `ASSERT_OK_PTR(skel, "bpf_iter_bpf_map__open_and_load")`: the kernel
@@ -3386,12 +3737,11 @@ const _: () = {
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
-        let seq_num = probe64(meta, 16);
-        let map: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 8)));
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let map: *const kernel::BpfMap =
+            trusted_argument::<kernel::BpfMap>(context, 1).as_ptr();
         if map.is_null() {
             seq_printf(seq, b"      %%%%%% END %%%%%%\n\0", []);
             return 0;
@@ -3402,7 +3752,12 @@ const _: () = {
         seq_printf(
             seq,
             b"%8u %8ld %8ld %10lu\n\0",
-            [probe32(map, 92), probe64(map, 184), probe64(map, 192), 0],
+            [
+                probe32(map, field!(BpfMap, id)),
+                probe64(map, field!(BpfMap, refcnt)),
+                probe64(map, field!(BpfMap, usercnt)),
+                0,
+            ],
         );
         0
     }
@@ -3425,15 +3780,14 @@ const _: () = {
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
-        let link: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 8)));
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let link: *const kernel::BpfLink =
+            trusted_argument::<kernel::BpfLink>(context, 1).as_ptr();
         if link.is_null() {
             return 0;
         }
-        let link_id = low32(probe32(link, 8)).cast_signed();
+        let link_id = low32(probe32(link, field!(BpfLink, id))).cast_signed();
         bpf_seq_write(seq, (&raw const link_id).cast(), 4);
         0
     }
@@ -3449,7 +3803,18 @@ const _: () = {
 /// bpf_iter_map_elem.bpf.o`: the kernel loads the program and attaches it.
 const _: () = {
     #[inline(never)]
-    fn dump_bpf_map_values(value: *const u8, value_sum: &mut u32) -> u64 {
+    fn dump_bpf_map_values(
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+        value_sum: &mut u32,
+    ) -> u64 {
+        let value = kernel_pointer::<u8>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            24,
+        ));
         let mut val: u32 = 0;
         if value.is_null() {
             return 0;
@@ -3507,12 +3872,11 @@ const _: () = {
             ) -> u64 {
                 let hashmap1 = &raw const HASHMAP1;
                 let context = ptr::from_ref(context).cast::<u8>();
-                let meta: *const u8 =
-                    ptr::with_exposed_provenance(offset(load64(context, 0)));
-                let seq = probe_ptr(meta, 0);
-                let seq_num = low32(probe64(meta, 16));
-                let map: *const u8 =
-                    ptr::with_exposed_provenance(offset(load64(context, 8)));
+                let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+                let seq = kernel_pointer::<u8>(meta.seq);
+                let seq_num = low32(meta.seq_num);
+                let map: *const kernel::BpfMap =
+                    trusted_argument::<kernel::BpfMap>(context, 1).as_ptr();
                 // SAFETY: a non-null `ctx->key` points to the `key_size` bytes
                 // of the element of the map the attach names, read-only.
                 let key = unsafe {
@@ -3560,7 +3924,7 @@ const _: () = {
                     seq,
                     b"%d: (%x %d %x) (%llx)\n\0",
                     [
-                        sext32(probe32(map, 92)),
+                        sext32(probe32(map, field!(BpfMap, id))),
                         sext32(load32(key.as_ptr(), 0)),
                         sext32(load32(key.as_ptr(), 4)),
                         sext32(load32(key.as_ptr(), 8)),
@@ -3586,12 +3950,13 @@ const _: () = {
             BPF_TRACE_ITER,
         >,
     ) -> u64 {
-        let meta: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        sleepable();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
-        let seq = probe_ptr(meta, 0);
-        let seq_num = probe64(meta, 16);
+        );
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
         if seq_num == 0 {
             seq_printf(seq, b"map dump starts\n\0", []);
         }
@@ -3599,7 +3964,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sleepable_dummy_dump_hashmap1() -> u64 {
+    fn sleepable_dummy_dump_hashmap1(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
@@ -3642,9 +4014,8 @@ const _: () = {
     ) -> u64 {
         let hashmap1 = &raw const HASHMAP1;
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
         // SAFETY: a non-null `ctx->key` points to the 4-byte key of the
         // element of `arraymap1`, the map the attach names, read-only.
         let key = unsafe { load_kptr(context, 16).cast::<[u8; 4]>().as_ref() };
@@ -3702,9 +4073,14 @@ const _: () = {
     /// value.
     #[inline(always)]
     fn percpu_element<'a, const N: usize>(
-        context: *const u8,
+        context: *const BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         num_cpus: usize,
     ) -> (Option<&'a [u8; N]>, Option<&'a [[u8; 8]]>) {
+        let context = context.cast::<u8>();
         // SAFETY: a non-null `ctx->key` points to the `N` bytes of the key of
         // the element, read-only.
         let key = unsafe { load_kptr(context, 16).cast::<[u8; N]>().as_ref() };
@@ -3732,7 +4108,7 @@ const _: () = {
         val_sum: &mut u32,
     ) -> u64 {
         let (key, pptr) = percpu_element::<4>(
-            ptr::from_ref(context).cast::<u8>(),
+            ptr::from_ref(context),
             offset(u64::from(num_cpus)),
         );
         let (Some(key), Some(pptr)) = (key, pptr) else {
@@ -3759,7 +4135,7 @@ const _: () = {
         bss: &mut Bss,
     ) -> u64 {
         let (key, pptr) = percpu_element::<12>(
-            ptr::from_ref(context).cast::<u8>(),
+            ptr::from_ref(context),
             offset(u64::from(num_cpus.max(0).cast_unsigned())),
         );
         let (Some(key), Some(pptr)) = (key, pptr) else {
@@ -3798,12 +4174,18 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn dump_bpf_rhash_map(
-        key: Option<&[u8; 4]>,
-        val: Option<&mut [u8; 8]>,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         key_sum: &mut u32,
         val_sum: &mut u64,
         elem_count: &mut u32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let key = buffer_argument::<4>(context, 2);
+        let val = buffer_argument_mut::<8>(context, 3);
         let (Some(key), Some(val)) = (key, val) else {
             return 0;
         };
@@ -3833,50 +4215,74 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn dump_ipv6_route(
-        seq: *const u8,
-        rt: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         config_ipv6_subtrees: bool,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let rt = nullable_argument::<kernel::Fib6Info>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
         if rt.is_null() {
             return 0;
         }
-        let mut fib6_nh = rt.wrapping_add(200);
-        let mut flags = low32(probe32(rt, 100));
-        let nh = probe_ptr(rt, 192);
-        if !probe_ptr(rt, 192).is_null() {
-            fib6_nh = probe_ptr(nh, 128).wrapping_add(32);
+        let mut fib6_nh: *const kernel::Fib6Nh =
+            field_of(rt, field!(Fib6Info, fib6_nh)).cast();
+        let mut flags = low32(probe32(rt, field!(Fib6Info, fib6_flags)));
+        let nh: *const kernel::Nexthop = probe_ptr(rt, field!(Fib6Info, nh));
+        if !probe_ptr::<_, u8>(rt, field!(Fib6Info, nh)).is_null() {
+            fib6_nh = field_of(
+                probe_ptr::<_, kernel::NhInfo>(nh, field!(Nexthop, nh_info)),
+                field!(NhInfo, fib6_nh),
+            )
+            .cast();
         }
         seq_printf(
             seq,
             b"%pi6 %02x \0",
-            [address(rt.wrapping_add(80)), sext32(probe32(rt, 96))],
+            [
+                address(field_of(rt, field!(Fib6Info, fib6_dst.addr))),
+                sext32(probe32(rt, field!(Fib6Info, fib6_dst.plen))),
+            ],
         );
         if config_ipv6_subtrees {
             seq_printf(
                 seq,
                 b"%pi6 %02x \0",
-                [address(rt.wrapping_add(104)), sext32(probe32(rt, 120))],
+                [
+                    address(field_of(rt, field!(Fib6Info, fib6_src.addr))),
+                    sext32(probe32(rt, field!(Fib6Info, fib6_src.plen))),
+                ],
             );
         } else {
             seq_printf(seq, b"00000000000000000000000000000000 00 \0", []);
         }
-        if probe8(fib6_nh, 14) != 0 {
+        if probe8(fib6_nh, field!(Fib6Nh, nh_common.nhc_gw_family)) != 0 {
             flags |= 2;
-            seq_printf(seq, b"%pi6 \0", [address(fib6_nh.wrapping_add(24))]);
+            seq_printf(
+                seq,
+                b"%pi6 \0",
+                [address(field_of(fib6_nh, field!(Fib6Nh, nh_common.nhc_gw)))],
+            );
         } else {
             seq_printf(seq, b"00000000000000000000000000000000 \0", []);
         }
-        let dev = probe_ptr(fib6_nh, 0);
+        let dev: *const kernel::NetDevice =
+            probe_ptr(fib6_nh, field!(Fib6Nh, nh_common.nhc_dev));
         if !dev.is_null() {
             seq_printf(
                 seq,
                 b"%08x %08x %08x %08x %8s\n\0",
                 [
-                    probe32(rt, 144),
-                    sext32(probe32(rt, 44)),
+                    probe32(rt, field!(Fib6Info, fib6_metric)),
+                    sext32(probe32(rt, field!(Fib6Info, fib6_ref))),
                     0,
                     u64::from(flags),
-                    address(dev.wrapping_add(288)),
+                    address(field_of(dev, field!(NetDevice, name))),
                 ],
             );
         } else {
@@ -3884,8 +4290,8 @@ const _: () = {
                 seq,
                 b"%08x %08x %08x %08x\n\0",
                 [
-                    probe32(rt, 144),
-                    sext32(probe32(rt, 44)),
+                    probe32(rt, field!(Fib6Info, fib6_metric)),
+                    sext32(probe32(rt, field!(Fib6Info, fib6_ref))),
                     0,
                     u64::from(flags),
                 ],
@@ -3897,26 +4303,23 @@ const _: () = {
     holds!(dump_ipv6_route => [LinuxSafe, XDP]);
 };
 
-/// `*(u16 *)(pointer + off)` through a BTF pointer of the kernel: the probe
-/// load of 2 bytes the JIT turns it into, zero where the address faults.
+/// `*(u16 *)&object->field` through a BTF pointer of the kernel, `off` the
+/// [`field`] offset: the probe load of 2 bytes the JIT turns it into, zero
+/// where the address faults.
 #[inline(always)]
-fn probe16(pointer: *const u8, off: isize) -> u64 {
+fn probe16<T>(object: *const T, off: usize) -> u64 {
     let mut half = 0_u16;
-    bpf_probe_read_kernel(
-        (&raw mut half).cast(),
-        2,
-        pointer.cast::<u8>().wrapping_offset(off),
-    );
+    bpf_probe_read_kernel((&raw mut half).cast(), 2, field_of(object, off));
     u64::from(half)
 }
 
 /// `progs/bpf_iter_netlink.c:9` to `:63`, `dump_netlink`: an
 /// `iter/netlink` program over a non-null `ctx->sk` (`struct netlink_sock`:
-/// `sk` 0, `portid` 816, `groups` 840, `cb_running` 889) that prints the
-/// header where `seq_num` stands 0, the socket and `sk_protocol` (548 of
+/// `sk` 0, `portid` 792, `groups` 816, `cb_running` 865) that prints the
+/// header where `seq_num` stands 0, the socket and `sk_protocol` (532 of
 /// `struct sock`), the first word of `groups` read with
 /// `bpf_probe_read_kernel` where `groups` stands non-null, `portid`,
-/// `sk_rmem_alloc` (192), `sk_wmem_alloc` (388) minus 1, `cb_running` and
+/// `sk_rmem_alloc` (192), `sk_wmem_alloc` (372) minus 1, `cb_running` and
 /// `sk_refcnt` (128), and `sk_drops` (136) with the inode number `i_ino`
 /// (64 of `struct inode`) read through the `__noinline` `SOCK_INODE` of
 /// `sk_socket` (288), the `vfs_inode` at 128 of `struct socket_alloc`. The
@@ -3925,12 +4328,28 @@ fn probe16(pointer: *const u8, off: isize) -> u64 {
 const _: () = {
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn SOCK_INODE(socket: *const u8) -> *const u8 {
-        socket.wrapping_add(128)
+    fn SOCK_INODE(socket: *const kernel::Socket) -> *const kernel::Inode {
+        socket
+            .cast::<u8>()
+            .wrapping_sub(field!(SocketAlloc, socket))
+            .wrapping_add(field!(SocketAlloc, vfs_inode))
+            .cast()
     }
 
     #[inline(never)]
-    fn dump_netlink(seq: *const u8, seq_num: u64, nlk: *const u8) -> u64 {
+    fn dump_netlink(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let nlk = nullable_argument::<kernel::NetlinkSock>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
         let mut group: u64 = 0;
         let mut ino: u64 = 0;
         if nlk.is_null() {
@@ -3943,30 +4362,38 @@ const _: () = {
                 [],
             );
         }
-        let s = nlk;
-        seq_printf(seq, b"%pK %-3d \0", [address(s), probe16(s, 548)]);
-        if probe_ptr(nlk, 840).is_null() {
+        let s: *const kernel::Sock =
+            field_of(nlk, field!(NetlinkSock, sk)).cast();
+        seq_printf(
+            seq,
+            b"%pK %-3d \0",
+            [address(s), probe16(s, field!(Sock, sk_protocol))],
+        );
+        if probe_ptr::<_, u8>(nlk, field!(NetlinkSock, groups)).is_null() {
             group = 0;
         } else {
             bpf_probe_read_kernel(
                 (&raw mut group).cast(),
                 8,
-                probe_ptr(nlk, 840),
+                probe_ptr::<_, u8>(nlk, field!(NetlinkSock, groups)),
             );
         }
         seq_printf(
             seq,
             b"%-10u %08x %-8d %-8d %-5d %-8d \0",
             [
-                probe32(nlk, 816),
+                probe32(nlk, field!(NetlinkSock, portid)),
                 u64::from(low32(group)),
-                sext32(probe32(s, 192)),
-                sext32(u64::from(low32(probe32(s, 388)).wrapping_sub(1))),
-                probe8(nlk, 889),
-                sext32(probe32(s, 128)),
+                sext32(probe32(s, field!(Sock, sk_backlog.rmem_alloc))),
+                sext32(u64::from(
+                    low32(probe32(s, field!(Sock, sk_wmem_alloc)))
+                        .wrapping_sub(1),
+                )),
+                probe8(nlk, field!(NetlinkSock, cb_running)),
+                sext32(probe32(s, field!(Sock, __sk_common.skc_refcnt))),
             ],
         );
-        let sk = probe_ptr(s, 288);
+        let sk: *const kernel::Socket = probe_ptr(s, field!(Sock, sk_socket));
         if sk.is_null() {
             ino = 0;
         } else {
@@ -3974,10 +4401,14 @@ const _: () = {
             bpf_probe_read_kernel(
                 (&raw mut ino).cast(),
                 8,
-                inode.wrapping_add(64),
+                field_of(inode, field!(Inode, i_ino)),
             );
         }
-        seq_printf(seq, b"%-8u %-8lu\n\0", [sext32(probe32(s, 136)), ino]);
+        seq_printf(
+            seq,
+            b"%-8u %-8lu\n\0",
+            [sext32(probe32(s, field!(Sock, sk_drops))), ino],
+        );
         0
     }
 
@@ -4018,14 +4449,13 @@ const _: () = {
         num_known_tid: &mut i32,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
-        let seq_num = probe64(meta, 16);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
         // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
         // task the iterator visits.
-        let task: Option<&TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+        let task: Option<&kernel::TaskStruct> = unsafe {
+            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
                 context, 8,
             )))
             .as_ref()
@@ -4077,15 +4507,15 @@ const _: () = {
         num_success_copy_from_user_task: &mut i32,
         num_success_copy_from_user_task_str: &mut i32,
     ) -> u64 {
+        sleepable();
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
-        let seq_num = probe64(meta, 16);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
         // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
         // task the iterator visits.
-        let task: Option<&TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+        let task: Option<&kernel::TaskStruct> = unsafe {
+            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
                 context, 8,
             )))
             .as_ref()
@@ -4121,7 +4551,7 @@ const _: () = {
         if regs.is_null() {
             return end(seq);
         }
-        ptr = probe_ptr(regs, 128);
+        ptr = probe_ptr(regs.cast::<kernel::PtRegs>(), field!(PtRegs, ip));
         let ret = bpf_copy_from_user_task(
             (&raw mut user_data).cast(),
             4,
@@ -4333,10 +4763,18 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn dump_task_stack(
-        seq: *const u8,
-        task: Option<&TaskStruct>,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         entries: &mut [u64; 64],
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let Some(task) = task else {
             return 0;
         };
@@ -4375,11 +4813,19 @@ const _: () = {
 
     #[inline(never)]
     fn get_task_user_stacks(
-        seq: *const u8,
-        task: Option<&TaskStruct>,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         entries: &mut [u64; 64],
         num_user_stacks: &mut i32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let mut buf_sz: u64 = 0;
         let Some(task) = task else {
             return 0;
@@ -4425,21 +4871,20 @@ const _: () = {
         unique_tgid_count: &mut i32,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
-        let seq_num = probe64(meta, 16);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
         // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
         // task the iterator visits.
-        let task: Option<&TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+        let task: Option<&kernel::TaskStruct> = unsafe {
+            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
                 context, 8,
             )))
             .as_ref()
         };
         let fd = low32(load32(context, 16));
-        let file: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 24)));
+        let file: *const kernel::File =
+            trusted_argument::<kernel::File>(context, 3).as_ptr();
         let Some(task) = task else {
             return 0;
         };
@@ -4464,7 +4909,7 @@ const _: () = {
                 i64::from(task.tgid).cast_unsigned(),
                 i64::from(task.pid).cast_unsigned(),
                 u64::from(fd),
-                probe64(file, 8),
+                probe64(file, field!(File, f_op)),
             ],
         );
         0
@@ -4497,14 +4942,13 @@ const _: () = {
         seq_err: &mut i64,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
-        let seq_num = probe64(meta, 16);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
         // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
         // task the iterator visits.
-        let task: Option<&TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+        let task: Option<&kernel::TaskStruct> = unsafe {
+            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
                 context, 8,
             )))
             .as_ref()
@@ -4555,19 +4999,18 @@ const _: () = {
         one_task_error: &mut u32,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
         // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
         // task the iterator visits.
-        let task: Option<&TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
+        let task: Option<&kernel::TaskStruct> = unsafe {
+            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
                 context, 8,
             )))
             .as_ref()
         };
-        let vma: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 16)));
+        let vma: *const kernel::VmAreaStruct =
+            trusted_argument::<kernel::VmAreaStruct>(context, 2).as_ptr();
         let mut perm_str = *b"----\0";
         let Some(task) = task else {
             return 0;
@@ -4575,49 +5018,76 @@ const _: () = {
         if vma.is_null() {
             return 0;
         }
-        let file = probe_ptr(vma, 88);
+        let file: *const kernel::File =
+            probe_ptr(vma, field!(VmAreaStruct, vm_file));
         if task.tgid != pid.cast_signed() {
             if *one_task != 0 {
                 *one_task_error = 1;
             }
             return 0;
         }
-        perm_str[0] = if probe64(vma, 32) & 0x1 != 0 {
+        perm_str[0] = if probe64(vma, field!(VmAreaStruct, vm_flags)) & 0x1 != 0
+        {
             b'r'
         } else {
             b'-'
         };
-        perm_str[1] = if probe64(vma, 32) & 0x2 != 0 {
+        perm_str[1] = if probe64(vma, field!(VmAreaStruct, vm_flags)) & 0x2 != 0
+        {
             b'w'
         } else {
             b'-'
         };
-        perm_str[2] = if probe64(vma, 32) & 0x4 != 0 {
+        perm_str[2] = if probe64(vma, field!(VmAreaStruct, vm_flags)) & 0x4 != 0
+        {
             b'x'
         } else {
             b'-'
         };
-        perm_str[3] = if probe64(vma, 32) & 0x80 != 0 {
-            b's'
-        } else {
-            b'p'
-        };
+        perm_str[3] =
+            if probe64(vma, field!(VmAreaStruct, vm_flags)) & 0x80 != 0 {
+                b's'
+            } else {
+                b'p'
+            };
         seq_printf(
             seq,
             b"%08llx-%08llx %s \0",
-            [probe64(vma, 0), probe64(vma, 8), address(perm_str.as_ptr())],
+            [
+                probe64(vma, field!(VmAreaStruct, vm_start)),
+                probe64(vma, field!(VmAreaStruct, vm_end)),
+                address(perm_str.as_ptr()),
+            ],
         );
         if !file.is_null() {
-            let dev = low32(probe32(probe_ptr(probe_ptr(file, 32), 40), 16));
-            bpf_d_path(file.wrapping_add(64), d_path_buf.as_mut_ptr(), 1024);
-            seq_printf(seq, b"%08llx \0", [probe64(vma, 80) << 12]);
+            let inode: *const kernel::Inode =
+                probe_ptr(file, field!(File, f_inode));
+            let sb: *const kernel::SuperBlock =
+                probe_ptr(inode, field!(Inode, i_sb));
+            let dev = low32(probe32(sb, field!(SuperBlock, s_dev)));
+            bpf_d_path(
+                field_of(file, field!(File, f_path)),
+                d_path_buf.as_mut_ptr(),
+                1024,
+            );
+            seq_printf(
+                seq,
+                b"%08llx \0",
+                [probe64(vma, field!(VmAreaStruct, vm_pgoff)) << 12],
+            );
             seq_printf(
                 seq,
                 b"%02x:%02x %llu\0",
                 [
                     u64::from(dev >> 20),
                     u64::from(dev & ((1 << 20) - 1)),
-                    probe64(probe_ptr(file, 32), 64),
+                    probe64(
+                        probe_ptr::<_, kernel::Inode>(
+                            file,
+                            field!(File, f_inode),
+                        ),
+                        field!(Inode, i_ino),
+                    ),
                 ],
             );
             seq_printf(seq, b"\t%s\n\0", [address(d_path_buf.as_ptr())]);
@@ -4654,18 +5124,17 @@ const _: () = {
         page_shift: &u32,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(super::offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
         // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
         // task the iterator visits.
-        let task: Option<&TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<TaskStruct>(super::offset(load64(
-                context, 8,
-            )))
+        let task: Option<&kernel::TaskStruct> = unsafe {
+            ptr::with_exposed_provenance::<kernel::TaskStruct>(super::offset(
+                load64(context, 8),
+            ))
             .as_ref()
         };
-        let vma: *const u8 =
+        let vma: *const kernel::VmAreaStruct =
             ptr::with_exposed_provenance(super::offset(load64(context, 16)));
         let Some(task) = task else {
             return 0;
@@ -4680,10 +5149,15 @@ const _: () = {
         if task.tgid.cast_unsigned() != *pid {
             return 0;
         }
-        if probe64(vma, 0) <= *address && probe64(vma, 8) > *address {
+        if probe64(vma, field!(VmAreaStruct, vm_start)) <= *address
+            && probe64(vma, field!(VmAreaStruct, vm_end)) > *address
+        {
             *offset = address
-                .wrapping_sub(probe64(vma, 0))
-                .wrapping_add(probe64(vma, 80).wrapping_shl(*page_shift));
+                .wrapping_sub(probe64(vma, field!(VmAreaStruct, vm_start)))
+                .wrapping_add(
+                    probe64(vma, field!(VmAreaStruct, vm_pgoff))
+                        .wrapping_shl(*page_shift),
+                );
             seq_printf(seq, b"OK\n\0", []);
         }
         0
@@ -4723,11 +5197,19 @@ const _: () = {
 
     #[inline(never)]
     fn dump_ksym(
-        seq: *const u8,
-        seq_num: u64,
-        iter: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         last_sym_value: &mut u64,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let iter = nullable_argument::<kernel::KallsymIter>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
         if iter.is_null() {
             return 0;
         }
@@ -4744,20 +5226,22 @@ const _: () = {
             seq_printf(
                 seq,
                 b"0x%x\n\0",
-                [probe64(iter, 32).wrapping_sub(*last_sym_value)],
+                [probe64(iter, field!(KallsymIter, value))
+                    .wrapping_sub(*last_sym_value)],
             );
         } else {
             seq_printf(seq, b"\n\0", []);
         }
-        let value = if probe32(iter, 620) != 0 {
-            probe64(iter, 32)
+        let value = if probe32(iter, field!(KallsymIter, show_value)) != 0 {
+            probe64(iter, field!(KallsymIter, value))
         } else {
             0
         };
         *last_sym_value = value;
-        let mut r#type = low8(probe8(iter, 44)).cast_signed();
-        if probe8(iter, 557) != 0 {
-            r#type = if probe32(iter, 616) != 0 {
+        let mut r#type =
+            low8(probe8(iter, field!(KallsymIter, r#type))).cast_signed();
+        if probe8(iter, field!(KallsymIter, module_name)) != 0 {
+            r#type = if probe32(iter, field!(KallsymIter, exported)) != 0 {
                 to_upper(r#type)
             } else {
                 to_lower(r#type)
@@ -4768,8 +5252,8 @@ const _: () = {
                 [
                     value,
                     i64::from(r#type).cast_unsigned(),
-                    address(iter.wrapping_add(45)),
-                    address(iter.wrapping_add(557)),
+                    address(field_of(iter, field!(KallsymIter, name))),
+                    address(field_of(iter, field!(KallsymIter, module_name))),
                 ],
             );
         } else {
@@ -4779,14 +5263,18 @@ const _: () = {
                 [
                     value,
                     i64::from(r#type).cast_unsigned(),
-                    address(iter.wrapping_add(45)),
+                    address(field_of(iter, field!(KallsymIter, name))),
                 ],
             );
         }
-        let pos = probe64(iter, 0).cast_signed();
-        let pos_mod_end = probe64(iter, 8).cast_signed();
-        let pos_ftrace_mod_end = probe64(iter, 16).cast_signed();
-        let pos_bpf_end = probe64(iter, 24).cast_signed();
+        let pos = probe64(iter, field!(KallsymIter, pos)).cast_signed();
+        let pos_mod_end =
+            probe64(iter, field!(KallsymIter, pos_mod_end)).cast_signed();
+        let pos_ftrace_mod_end =
+            probe64(iter, field!(KallsymIter, pos_ftrace_mod_end))
+                .cast_signed();
+        let pos_bpf_end =
+            probe64(iter, field!(KallsymIter, pos_bpf_end)).cast_signed();
         if pos_mod_end == 0 || pos_mod_end > pos {
             seq_printf(seq, b"MOD \0", []);
         } else if pos_ftrace_mod_end == 0 || pos_ftrace_mod_end > pos {
@@ -4818,30 +5306,44 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 4, 0, BPF_F_NO_PREALLOC);
 
     #[inline(never)]
-    fn delete_bpf_sk_storage_map(sk: *const u8) -> u64 {
+    fn delete_bpf_sk_storage_map(
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
         let sk_stg_map = &raw const SK_STG_MAP;
-        if !sk.is_null() {
-            bpf_sk_storage_delete(sk_stg_map, sk.cast());
+        let ctx = ptr::from_ref(context).cast::<u8>();
+        if let Some(sk) = nullable_argument::<kernel::Sock>(ctx, 2) {
+            bpf_sk_storage_delete(sk_stg_map, sk.as_ptr().cast());
         }
         0
     }
 
     #[inline(never)]
-    fn fill_socket_owner(task: Option<&TaskStruct>, file: *const u8) -> u64 {
+    fn fill_socket_owner(
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
         let sk_stg_map = &raw const SK_STG_MAP;
-        let Some(task) = task else {
+        let ctx = ptr::from_ref(context).cast::<u8>();
+        let Some(task) = nullable_argument::<kernel::TaskStruct>(ctx, 1) else {
             return 0;
         };
-        if file.is_null() {
+        let Some(file) = nullable_argument::<kernel::File>(ctx, 3) else {
             return 0;
-        }
-        let sock = bpf_sock_from_file(file);
+        };
+        let sock = bpf_sock_from_file(file.as_ptr().cast());
         if sock.is_null() {
             return 0;
         }
         let sock_tgid = bpf_sk_storage_get(
             sk_stg_map,
-            probe_ptr(sock, 24).cast(),
+            probe_ptr(sock.cast::<kernel::Socket>(), field!(Socket, sk)),
             ptr::null_mut(),
             0,
         );
@@ -4853,8 +5355,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn negate_socket_local_storage(sk_common: *const u8) -> u64 {
+    fn negate_socket_local_storage(
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
         let sk_stg_map = &raw const SK_STG_MAP;
+        let sk_common = kernel_pointer::<kernel::SockCommon>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            8,
+        ))
+        .cast::<u8>();
         if sk_common.is_null() {
             return 0;
         }
@@ -4898,19 +5411,23 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn rw_bpf_sk_storage_map(
-        sk: *const u8,
-        val: Option<&mut [u8; 4]>,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         val_sum: &mut u32,
         ipv6_sk_count: &mut u32,
         to_add_val: &u32,
     ) -> u64 {
-        if sk.is_null() {
-            return 0;
-        }
-        let Some(val) = val else {
+        let ctx = ptr::from_ref(context).cast::<u8>();
+        let Some(sk) = nullable_argument::<kernel::Sock>(ctx, 2) else {
             return 0;
         };
-        if probe16(sk, 16) == 10 {
+        let Some(val) = buffer_argument_mut::<4>(ctx, 3) else {
+            return 0;
+        };
+        if sk.__sk_common.skc_family == 10 {
             *ipv6_sk_count = ipv6_sk_count.wrapping_add(1);
         }
         *val_sum = val_sum.wrapping_add(low32(load32(val.as_ptr(), 0)));
@@ -4920,8 +5437,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn oob_write_bpf_sk_storage_map(sk: *const u8, val: *mut u8) -> u64 {
-        if sk.is_null() || val.is_null() {
+    fn oob_write_bpf_sk_storage_map(
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
+        let ctx = ptr::from_ref(context).cast::<u8>();
+        let sk = nullable_argument::<kernel::Sock>(ctx, 2);
+        let val = kernel_pointer::<u8>(load64(ctx, 24)).cast_mut();
+        if sk.is_none() || val.is_null() {
             return 0;
         }
         store32(val, 4, 0xdead_beef);
@@ -4930,13 +5456,17 @@ const _: () = {
 
     #[inline(never)]
     fn oob_write_bpf_sk_storage_map_sk_stg_map(
-        sk: *const u8,
-        val: Option<&mut [u8; 4]>,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
     ) -> u64 {
-        if sk.is_null() {
+        let ctx = ptr::from_ref(context).cast::<u8>();
+        if nullable_argument::<kernel::Sock>(ctx, 2).is_none() {
             return 0;
         }
-        let Some(val) = val else {
+        let Some(val) = buffer_argument_mut::<4>(ctx, 3) else {
             return 0;
         };
         store32(val.as_mut_ptr(), 4, 0xdead_beef);
@@ -4987,16 +5517,19 @@ const _: () = {
         if !sk_common.is_null() {
             tp = bpf_skc_to_tcp_sock(sk_common.cast());
         }
-        let sk = tp;
+        let sk: *const kernel::Sock = tp.cast();
         if tp.is_null() {
             return 0;
         }
-        let sk_num = low16(probe16(sk, 14));
-        if probe16(sk, 16) != 10
-            || (probe8(sk, 18) != 10 && probe8(sk, 18) != 1)
+        let sk_num = low16(probe16(sk, field!(Sock, __sk_common.skc_num)));
+        if probe16(sk, field!(Sock, __sk_common.skc_family)) != 10
+            || (probe8(sk, field!(Sock, __sk_common.skc_state)) != 10
+                && probe8(sk, field!(Sock, __sk_common.skc_state)) != 1)
             || (sk_num != *reuse_listen_hport
                 && sk_num != *listen_hport
-                && low16(probe16(sk, 12)).swap_bytes() != *listen_hport)
+                && low16(probe16(sk, field!(Sock, __sk_common.skc_dport)))
+                    .swap_bytes()
+                    != *listen_hport)
         {
             return 0;
         }
@@ -5023,7 +5556,7 @@ const _: () = {
 };
 
 /// `progs/bpf_iter_setsockopt_unix.c:16` to `:58`, `change_sndbuf`: an
-/// `iter/unix` program over a non-null `unix_sk` whose `addr` (808 of
+/// `iter/unix` program over a non-null `unix_sk` whose `addr` (784 of
 /// `struct unix_sock`) stands non-null and whose `sun_path` (10 of `struct
 /// unix_address`: `name` 8, `sun_path` 2 of `struct sockaddr_un`) starts
 /// with zero and matches the 6 bytes of the `.bss` `sun_path` in the
@@ -5034,11 +5567,15 @@ const _: () = {
 /// "open_and_load")`: the kernel loads the program.
 const _: () = {
     #[inline(always)]
-    fn cmpname(unix_sk: *const u8, sun_path: &[u8; 6]) -> i32 {
+    fn cmpname(unix_sk: *const kernel::UnixSock, sun_path: &[u8; 6]) -> i32 {
         let mut i: usize = 0;
         while i < 6 {
-            if low8(probe8(probe_ptr(unix_sk, 808), 10 + i.cast_signed()))
-                != sun_path[i]
+            let addr: *const kernel::UnixAddress =
+                probe_ptr(unix_sk, field!(UnixSock, addr));
+            if low8(probe8(
+                addr,
+                field!(UnixAddress, name) + field!(SockaddrUn, sun_path) + i,
+            )) != sun_path[i]
             {
                 return -1;
             }
@@ -5049,15 +5586,32 @@ const _: () = {
 
     #[inline(never)]
     fn change_sndbuf(
-        unix_sk: *const u8,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         sun_path: &[u8; 6],
         sndbuf_setsockopt: &[i32; 5],
         sndbuf_getsockopt: &mut [i32; 5],
     ) -> u64 {
-        if unix_sk.is_null() || probe_ptr(unix_sk, 808).is_null() {
+        let unix_sk = kernel_pointer::<kernel::UnixSock>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            8,
+        ));
+        if unix_sk.is_null()
+            || probe_ptr::<_, u8>(unix_sk, field!(UnixSock, addr)).is_null()
+        {
             return 0;
         }
-        if probe8(probe_ptr(unix_sk, 808), 10) != 0 {
+        if probe8(
+            probe_ptr::<_, kernel::UnixAddress>(
+                unix_sk,
+                field!(UnixSock, addr),
+            ),
+            field!(UnixAddress, name) + field!(SockaddrUn, sun_path),
+        ) != 0
+        {
             return 0;
         }
         if cmpname(unix_sk, sun_path) != 0 {
@@ -5066,7 +5620,7 @@ const _: () = {
         let mut i = 0;
         while i < 5 {
             let err = bpf_setsockopt(
-                unix_sk,
+                unix_sk.cast(),
                 1,
                 7,
                 (&raw const sndbuf_setsockopt[i]).cast(),
@@ -5077,7 +5631,7 @@ const _: () = {
                 break;
             }
             let err = bpf_getsockopt(
-                unix_sk,
+                unix_sk.cast(),
                 1,
                 7,
                 (&raw mut sndbuf_getsockopt[i]).cast(),
@@ -5110,22 +5664,31 @@ const _: () = {
 
     #[inline(never)]
     fn copy(
-        sk: *const u8,
-        key: Option<&[u8; 4]>,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         elems: &mut u32,
         socks: &mut u32,
     ) -> u64 {
         let dst = &raw const DST;
-        let Some(key) = key else {
+        let ctx = ptr::from_ref(context).cast::<u8>();
+        let Some(key) = buffer_argument::<4>(ctx, 2) else {
             return 0;
         };
         *elems = elems.wrapping_add(1);
         let tmp = low32(load32(key.as_ptr(), 0));
-        if !sk.is_null() {
+        if let Some(sk) = nullable_argument::<kernel::Sock>(ctx, 3) {
             *socks = socks.wrapping_add(1);
             return u64::from(
-                bpf_map_update_elem(dst, (&raw const tmp).cast(), sk, 0)
-                    .cast_signed()
+                bpf_map_update_elem(
+                    dst,
+                    (&raw const tmp).cast(),
+                    sk.as_ptr().cast(),
+                    0,
+                )
+                .cast_signed()
                     != 0,
             );
         }
@@ -5147,14 +5710,14 @@ const _: () = {
 /// the first that answers non-null. The fields stand at their offsets in
 /// the x86-64 kernel BTF: `skc_daddr` 0, `skc_rcv_saddr` 4, `skc_dport` 12,
 /// `skc_num` 14, `skc_state` 18 and `skc_refcnt` 128 of `struct
-/// sock_common`; `sk_socket` 288, `tcp_retransmit_timer` 448 and
-/// `sk_ack_backlog` 624 of `struct sock`; `inet_sport` 838 of `struct
-/// inet_sock`; `icsk_accept_queue` 1056 (`fastopenq` 32, `max_qlen` 24),
-/// `icsk_keepalive_timer` 1184, `icsk_rto` 1224, `icsk_retransmits` 1289,
-/// `icsk_pending` 1290, `icsk_probes_out` 1293 and `icsk_ack` 1296
+/// sock_common`; `sk_socket` 288, `tcp_retransmit_timer` 432 and
+/// `sk_ack_backlog` 600 of `struct sock`; `inet_sport` 814 of `struct
+/// inet_sock`; `icsk_accept_queue` 1032 (`fastopenq` 32, `max_qlen` 24),
+/// `icsk_keepalive_timer` 1160, `icsk_rto` 1200, `icsk_retransmits` 1265,
+/// `icsk_pending` 1266, `icsk_probes_out` 1269 and `icsk_ack` 1272
 /// (`quick` 1, `pingpong` 2, the 8 bits of `ato` at 4) of `struct
-/// inet_connection_sock`; `snd_cwnd` 1492, `copied_seq` 1512,
-/// `snd_ssthresh` 1540, `write_seq` 1640, `rcv_nxt` 1728 and `snd_una` 1736
+/// inet_connection_sock`; `snd_cwnd` 1460, `copied_seq` 1480,
+/// `snd_ssthresh` 1508, `write_seq` 1668, `rcv_nxt` 1768 and `snd_una` 1776
 /// of `struct tcp_sock`; `pprev` 8 and `expires` 16 of `struct timer_list`;
 /// `tw_substate` 140, `tw_sport` 142 and `tw_timer` 160 of `struct
 /// inet_timewait_sock`; `num_timeout` (7 bits above bit 1 of byte 147) and
@@ -5165,13 +5728,17 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(always)]
-    fn hlist_unhashed_lockless(h: *const u8) -> i32 {
-        i32::from(probe64(h, 8) == 0)
+    fn hlist_unhashed_lockless(h: *const kernel::HlistNode) -> i32 {
+        i32::from(probe64(h, field!(HlistNode, pprev)) == 0)
     }
 
     #[inline(always)]
-    fn timer_pending(timer: *const u8) -> i32 {
-        i32::from(hlist_unhashed_lockless(timer) == 0)
+    fn timer_pending(timer: *const kernel::TimerList) -> i32 {
+        i32::from(
+            hlist_unhashed_lockless(
+                field_of(timer, field!(TimerList, entry)).cast(),
+            ) == 0,
+        )
     }
 
     #[inline(always)]
@@ -5201,60 +5768,94 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn sock_i_ino(sk: *const u8) -> i64 {
-        let sk_socket = probe_ptr(sk, 288);
+    fn sock_i_ino(sk: *const kernel::Sock) -> i64 {
+        let sk_socket: *const kernel::Socket =
+            probe_ptr(sk, field!(Sock, sk_socket));
         let mut ino: u64 = 0;
         if sk_socket.is_null() {
             return 0;
         }
-        let inode = sk_socket.wrapping_add(128);
-        bpf_probe_read_kernel((&raw mut ino).cast(), 8, inode.wrapping_add(64));
+        let inode: *const kernel::Inode = sk_socket
+            .cast::<u8>()
+            .wrapping_sub(field!(SocketAlloc, socket))
+            .wrapping_add(field!(SocketAlloc, vfs_inode))
+            .cast();
+        bpf_probe_read_kernel(
+            (&raw mut ino).cast(),
+            8,
+            field_of(inode, field!(Inode, i_ino)),
+        );
         ino.cast_signed()
     }
 
     #[inline(always)]
-    fn inet_csk_in_pingpong_mode(icsk: *const u8) -> bool {
-        probe8(icsk, 1298) >= 3
+    fn inet_csk_in_pingpong_mode(
+        icsk: *const kernel::InetConnectionSock,
+    ) -> bool {
+        probe8(icsk, field!(InetConnectionSock, icsk_ack.pingpong)) >= 3
     }
 
     #[inline(always)]
-    fn tcp_in_initial_slowstart(tcp: *const u8) -> bool {
-        probe32(tcp, 1540) >= 0x7fff_ffff
+    fn tcp_in_initial_slowstart(tcp: *const kernel::TcpSock) -> bool {
+        probe32(tcp, field!(TcpSock, snd_ssthresh)) >= 0x7fff_ffff
     }
 
     #[inline(always)]
     fn dump_tcp_sock(
         seq: *const u8,
-        tp: *const u8,
+        tp: *const kernel::TcpSock,
         uid: u32,
         seq_num: u32,
         config_hz: u32,
     ) -> i32 {
-        let icsk = tp;
-        let inet = icsk;
-        let sp = inet;
-        let fastopenq = icsk.wrapping_add(1056 + 32);
-        let dest = probe32(inet, 0);
-        let src = probe32(inet, 4);
-        let destp = low16(probe16(inet, 12)).swap_bytes();
-        let srcp = low16(probe16(inet, 838)).swap_bytes();
-        let pending = probe8(icsk, 1290);
-        let (timer_active, timer_expires): (i32, u64) =
-            if pending == 1 || pending == 6 || pending == 5 {
-                (1, probe64(sp, 448 + 16))
-            } else if pending == 3 {
-                (4, probe64(sp, 448 + 16))
-            } else if timer_pending(icsk.wrapping_add(1184)) != 0 {
-                (2, probe64(icsk, 1184 + 16))
-            } else {
-                (0, bpf_jiffies64())
-            };
-        let state = i32::from(low8(probe8(sp, 18)));
-        let rx_queue = if state == 10 {
-            low32(probe32(sp, 624)).cast_signed()
+        let icsk: *const kernel::InetConnectionSock =
+            field_of(tp, field!(TcpSock, inet_conn)).cast();
+        let inet: *const kernel::InetSock =
+            field_of(icsk, field!(InetConnectionSock, icsk_inet)).cast();
+        let sp: *const kernel::Sock =
+            field_of(inet, field!(InetSock, sk)).cast();
+        let fastopenq: *const kernel::FastopenQueue = field_of(
+            icsk,
+            field!(InetConnectionSock, icsk_accept_queue.fastopenq),
+        )
+        .cast();
+        let dest = probe32(inet, field!(InetSock, sk.__sk_common.skc_daddr));
+        let src = probe32(inet, field!(InetSock, sk.__sk_common.skc_rcv_saddr));
+        let destp =
+            low16(probe16(inet, field!(InetSock, sk.__sk_common.skc_dport)))
+                .swap_bytes();
+        let srcp =
+            low16(probe16(inet, field!(InetSock, inet_sport))).swap_bytes();
+        let pending = probe8(icsk, field!(InetConnectionSock, icsk_pending));
+        let (timer_active, timer_expires): (i32, u64) = if pending == 1
+            || pending == 6
+            || pending == 5
+        {
+            (1, probe64(sp, field!(Sock, tcp_retransmit_timer.expires)))
+        } else if pending == 3 {
+            (4, probe64(sp, field!(Sock, tcp_retransmit_timer.expires)))
+        } else if timer_pending(
+            field_of(icsk, field!(InetConnectionSock, icsk_keepalive_timer))
+                .cast(),
+        ) != 0
+        {
+            (
+                2,
+                probe64(
+                    icsk,
+                    field!(InetConnectionSock, icsk_keepalive_timer.expires),
+                ),
+            )
         } else {
-            let rx_queue = low32(probe32(tp, 1728))
-                .wrapping_sub(low32(probe32(tp, 1512)))
+            (0, bpf_jiffies64())
+        };
+        let state =
+            i32::from(low8(probe8(sp, field!(Sock, __sk_common.skc_state))));
+        let rx_queue = if state == 10 {
+            low32(probe32(sp, field!(Sock, sk_ack_backlog))).cast_signed()
+        } else {
+            let rx_queue = low32(probe32(tp, field!(TcpSock, rcv_nxt)))
+                .wrapping_sub(low32(probe32(tp, field!(TcpSock, copied_seq))))
                 .cast_signed();
             if rx_queue < 0 { 0 } else { rx_queue }
         };
@@ -5275,8 +5876,11 @@ const _: () = {
             [
                 i64::from(state).cast_unsigned(),
                 u64::from(
-                    low32(probe32(tp, 1640))
-                        .wrapping_sub(low32(probe32(tp, 1736))),
+                    low32(probe32(tp, field!(TcpSock, write_seq)))
+                        .wrapping_sub(low32(probe32(
+                            tp,
+                            field!(TcpSock, snd_una),
+                        ))),
                 ),
                 i64::from(rx_queue).cast_unsigned(),
                 i64::from(timer_active).cast_unsigned(),
@@ -5285,32 +5889,39 @@ const _: () = {
                     config_hz,
                 )
                 .cast_unsigned(),
-                probe8(icsk, 1289),
+                probe8(icsk, field!(InetConnectionSock, icsk_retransmits)),
                 u64::from(uid),
-                probe8(icsk, 1293),
+                probe8(icsk, field!(InetConnectionSock, icsk_probes_out)),
                 sock_i_ino(sp).cast_unsigned(),
-                sext32(probe32(sp, 128)),
+                sext32(probe32(sp, field!(Sock, __sk_common.skc_refcnt))),
             ],
         );
         let max_or_ssthresh = if state == 10 {
-            low32(probe32(fastopenq, 24))
+            low32(probe32(fastopenq, field!(FastopenQueue, max_qlen)))
         } else if tcp_in_initial_slowstart(tp) {
             u32::MAX
         } else {
-            low32(probe32(tp, 1540))
+            low32(probe32(tp, field!(TcpSock, snd_ssthresh)))
         };
         seq_printf(
             seq,
             b"%pK %lu %lu %u %u %d\n\0",
             [
                 address(tp),
-                jiffies_to_clock_t(probe32(icsk, 1224), config_hz)
-                    .cast_unsigned(),
-                jiffies_to_clock_t(probe32(icsk, 1300) & 0xff, config_hz)
-                    .cast_unsigned(),
-                (probe8(icsk, 1297) << 1)
+                jiffies_to_clock_t(
+                    probe32(icsk, field!(InetConnectionSock, icsk_rto)),
+                    config_hz,
+                )
+                .cast_unsigned(),
+                jiffies_to_clock_t(
+                    probe32(icsk, field!(InetConnectionSock, icsk_ack.ato))
+                        & 0xff,
+                    config_hz,
+                )
+                .cast_unsigned(),
+                (probe8(icsk, field!(InetConnectionSock, icsk_ack.quick)) << 1)
                     | u64::from(inet_csk_in_pingpong_mode(icsk)),
-                probe32(tp, 1492),
+                probe32(tp, field!(TcpSock, snd_cwnd)),
                 u64::from(max_or_ssthresh),
             ],
         );
@@ -5320,19 +5931,24 @@ const _: () = {
     #[inline(always)]
     fn dump_tw_sock(
         seq: *const u8,
-        ttw: *const u8,
+        ttw: *const kernel::TcpTimewaitSock,
         _uid: u32,
         seq_num: u32,
         config_hz: u32,
     ) -> i32 {
-        let tw = ttw;
-        let delta = probe64(tw, 160 + 16)
+        let tw: *const kernel::InetTimewaitSock =
+            field_of(ttw, field!(TcpTimewaitSock, tw_sk)).cast();
+        let delta = probe64(tw, field!(InetTimewaitSock, tw_timer.expires))
             .wrapping_sub(bpf_jiffies64())
             .cast_signed();
-        let dest = probe32(tw, 0);
-        let src = probe32(tw, 4);
-        let destp = low16(probe16(tw, 12)).swap_bytes();
-        let srcp = low16(probe16(tw, 142)).swap_bytes();
+        let dest = probe32(tw, field!(InetTimewaitSock, __tw_common.skc_daddr));
+        let src =
+            probe32(tw, field!(InetTimewaitSock, __tw_common.skc_rcv_saddr));
+        let destp =
+            low16(probe16(tw, field!(InetTimewaitSock, __tw_common.skc_dport)))
+                .swap_bytes();
+        let srcp =
+            low16(probe16(tw, field!(InetTimewaitSock, tw_sport))).swap_bytes();
         seq_printf(
             seq,
             b"%4d: %08X:%04X %08X:%04X \0",
@@ -5348,7 +5964,7 @@ const _: () = {
             seq,
             b"%02X %08X:%08X %02X:%08lX %08X %5d %8d %d %d %pK\n\0",
             [
-                probe8(tw, 140),
+                probe8(tw, field!(InetTimewaitSock, tw_substate)),
                 0,
                 0,
                 3,
@@ -5357,7 +5973,10 @@ const _: () = {
                 0,
                 0,
                 0,
-                sext32(probe32(tw, 128)),
+                sext32(probe32(
+                    tw,
+                    field!(InetTimewaitSock, __tw_common.skc_refcnt),
+                )),
                 address(tw),
             ],
         );
@@ -5367,14 +5986,16 @@ const _: () = {
     #[inline(always)]
     fn dump_req_sock(
         seq: *const u8,
-        treq: *const u8,
+        treq: *const kernel::TcpRequestSock,
         uid: u32,
         seq_num: u32,
         config_hz: u32,
     ) -> i32 {
-        let irsk = treq;
-        let req = irsk;
-        let mut ttd = probe64(req, 152 + 16)
+        let irsk: *const kernel::InetRequestSock =
+            field_of(treq, field!(TcpRequestSock, req)).cast();
+        let req: *const kernel::RequestSock =
+            field_of(irsk, field!(InetRequestSock, req)).cast();
+        let mut ttd = probe64(req, field!(RequestSock, rsk_timer.expires))
             .wrapping_sub(bpf_jiffies64())
             .cast_signed();
         if ttd < 0 {
@@ -5385,10 +6006,25 @@ const _: () = {
             b"%4d: %08X:%04X %08X:%04X \0",
             [
                 u64::from(seq_num),
-                probe32(irsk, 4),
-                probe16(irsk, 14),
-                probe32(irsk, 0),
-                u64::from(low16(probe16(irsk, 12)).swap_bytes()),
+                probe32(
+                    irsk,
+                    field!(InetRequestSock, req.__req_common.skc_rcv_saddr),
+                ),
+                probe16(
+                    irsk,
+                    field!(InetRequestSock, req.__req_common.skc_num),
+                ),
+                probe32(
+                    irsk,
+                    field!(InetRequestSock, req.__req_common.skc_daddr),
+                ),
+                u64::from(
+                    low16(probe16(
+                        irsk,
+                        field!(InetRequestSock, req.__req_common.skc_dport),
+                    ))
+                    .swap_bytes(),
+                ),
             ],
         );
         seq_printf(
@@ -5401,7 +6037,7 @@ const _: () = {
                 1,
                 jiffies_to_clock_t(ttd.cast_unsigned(), config_hz)
                     .cast_unsigned(),
-                (probe8(req, 147) >> 1) & 0x7f,
+                (probe8(req, field!(RequestSock, num_timeout)) >> 1) & 0x7f,
                 u64::from(uid),
                 0,
                 0,
@@ -5414,12 +6050,20 @@ const _: () = {
 
     #[inline(never)]
     fn dump_tcp4(
-        seq: *const u8,
-        seq_num: u64,
-        sk_common: *const u8,
-        uid: u32,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         config_hz: u32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let sk_common = nullable_argument::<kernel::SockCommon>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
+        let uid = low32(load32(context, 16));
         if sk_common.is_null() {
             return 0;
         }
@@ -5431,23 +6075,41 @@ const _: () = {
                 [],
             );
         }
-        if probe16(sk_common, 16) != 2 {
+        if probe16(sk_common, field!(SockCommon, skc_family)) != 2 {
             return 0;
         }
         let tp = bpf_skc_to_tcp_sock(sk_common.cast());
         if !tp.is_null() {
-            return i64::from(dump_tcp_sock(seq, tp, uid, seq_num, config_hz))
-                .cast_unsigned();
+            return i64::from(dump_tcp_sock(
+                seq,
+                tp.cast(),
+                uid,
+                seq_num,
+                config_hz,
+            ))
+            .cast_unsigned();
         }
         let tw = bpf_skc_to_tcp_timewait_sock(sk_common.cast());
         if !tw.is_null() {
-            return i64::from(dump_tw_sock(seq, tw, uid, seq_num, config_hz))
-                .cast_unsigned();
+            return i64::from(dump_tw_sock(
+                seq,
+                tw.cast(),
+                uid,
+                seq_num,
+                config_hz,
+            ))
+            .cast_unsigned();
         }
         let req = bpf_skc_to_tcp_request_sock(sk_common.cast());
         if !req.is_null() {
-            return i64::from(dump_req_sock(seq, req, uid, seq_num, config_hz))
-                .cast_unsigned();
+            return i64::from(dump_req_sock(
+                seq,
+                req.cast(),
+                uid,
+                seq_num,
+                config_hz,
+            ))
+            .cast_unsigned();
         }
         0
     }
@@ -5467,13 +6129,13 @@ const _: () = {
 /// The fields stand at the offsets `dump_tcp4` names, with `skc_dport` 12,
 /// `skc_num` 14, `skc_state` 18, `skc_v6_daddr` 56, `skc_v6_rcv_saddr` 72
 /// and `skc_refcnt` 128 of `struct sock_common`; `sk_socket` 288,
-/// `tcp_retransmit_timer` 448 and `sk_ack_backlog` 624 of `struct sock`;
-/// `inet_sport` 838 of `struct inet_sock`; `icsk_accept_queue` 1056
-/// (`fastopenq` 32, `max_qlen` 24), `icsk_keepalive_timer` 1184, `icsk_rto`
-/// 1224, `icsk_retransmits` 1289, `icsk_pending` 1290, `icsk_probes_out` 1293
-/// and `icsk_ack` 1296 (`quick` 1, `pingpong` 2, the 8 bits of `ato` at 4) of
-/// `struct inet_connection_sock`; `snd_cwnd` 1492, `copied_seq` 1512,
-/// `snd_ssthresh` 1540, `write_seq` 1640, `rcv_nxt` 1728 and `snd_una` 1736
+/// `tcp_retransmit_timer` 432 and `sk_ack_backlog` 600 of `struct sock`;
+/// `inet_sport` 814 of `struct inet_sock`; `icsk_accept_queue` 1032
+/// (`fastopenq` 32, `max_qlen` 24), `icsk_keepalive_timer` 1160, `icsk_rto`
+/// 1200, `icsk_retransmits` 1265, `icsk_pending` 1266, `icsk_probes_out` 1269
+/// and `icsk_ack` 1272 (`quick` 1, `pingpong` 2, the 8 bits of `ato` at 4) of
+/// `struct inet_connection_sock`; `snd_cwnd` 1460, `copied_seq` 1480,
+/// `snd_ssthresh` 1508, `write_seq` 1668, `rcv_nxt` 1768 and `snd_una` 1776
 /// of `struct tcp_sock`; `pprev` 8 and `expires` 16 of `struct timer_list`;
 /// `tw_substate` 140, `tw_sport` 142 and `tw_timer` 160 of `struct
 /// inet_timewait_sock`; `num_timeout` (7 bits above bit 1 of byte 147) and
@@ -5484,13 +6146,17 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(always)]
-    fn hlist_unhashed_lockless(h: *const u8) -> i32 {
-        i32::from(probe64(h, 8) == 0)
+    fn hlist_unhashed_lockless(h: *const kernel::HlistNode) -> i32 {
+        i32::from(probe64(h, field!(HlistNode, pprev)) == 0)
     }
 
     #[inline(always)]
-    fn timer_pending(timer: *const u8) -> i32 {
-        i32::from(hlist_unhashed_lockless(timer) == 0)
+    fn timer_pending(timer: *const kernel::TimerList) -> i32 {
+        i32::from(
+            hlist_unhashed_lockless(
+                field_of(timer, field!(TimerList, entry)).cast(),
+            ) == 0,
+        )
     }
 
     #[inline(always)]
@@ -5520,60 +6186,99 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn sock_i_ino(sk: *const u8) -> i64 {
-        let sk_socket = probe_ptr(sk, 288);
+    fn sock_i_ino(sk: *const kernel::Sock) -> i64 {
+        let sk_socket: *const kernel::Socket =
+            probe_ptr(sk, field!(Sock, sk_socket));
         let mut ino: u64 = 0;
         if sk_socket.is_null() {
             return 0;
         }
-        let inode = sk_socket.wrapping_add(128);
-        bpf_probe_read_kernel((&raw mut ino).cast(), 8, inode.wrapping_add(64));
+        let inode: *const kernel::Inode = sk_socket
+            .cast::<u8>()
+            .wrapping_sub(field!(SocketAlloc, socket))
+            .wrapping_add(field!(SocketAlloc, vfs_inode))
+            .cast();
+        bpf_probe_read_kernel(
+            (&raw mut ino).cast(),
+            8,
+            field_of(inode, field!(Inode, i_ino)),
+        );
         ino.cast_signed()
     }
 
     #[inline(always)]
-    fn inet_csk_in_pingpong_mode(icsk: *const u8) -> bool {
-        probe8(icsk, 1298) >= 3
+    fn inet_csk_in_pingpong_mode(
+        icsk: *const kernel::InetConnectionSock,
+    ) -> bool {
+        probe8(icsk, field!(InetConnectionSock, icsk_ack.pingpong)) >= 3
     }
 
     #[inline(always)]
-    fn tcp_in_initial_slowstart(tcp: *const u8) -> bool {
-        probe32(tcp, 1540) >= 0x7fff_ffff
+    fn tcp_in_initial_slowstart(tcp: *const kernel::TcpSock) -> bool {
+        probe32(tcp, field!(TcpSock, snd_ssthresh)) >= 0x7fff_ffff
     }
 
     #[inline(always)]
     fn dump_tcp6_sock(
         seq: *const u8,
-        tp: *const u8,
+        tp: *const kernel::Tcp6Sock,
         uid: u32,
         seq_num: u32,
         config_hz: u32,
     ) -> i32 {
-        let icsk = tp;
-        let inet = icsk;
-        let sp = inet;
-        let fastopenq = icsk.wrapping_add(1056 + 32);
-        let dest = sp.wrapping_add(56);
-        let src = sp.wrapping_add(72);
-        let destp = low16(probe16(inet, 12)).swap_bytes();
-        let srcp = low16(probe16(inet, 838)).swap_bytes();
-        let pending = probe8(icsk, 1290);
-        let (timer_active, timer_expires): (i32, u64) =
-            if pending == 1 || pending == 6 || pending == 5 {
-                (1, probe64(sp, 448 + 16))
-            } else if pending == 3 {
-                (4, probe64(sp, 448 + 16))
-            } else if timer_pending(icsk.wrapping_add(1184)) != 0 {
-                (2, probe64(icsk, 1184 + 16))
-            } else {
-                (0, bpf_jiffies64())
-            };
-        let state = i32::from(low8(probe8(sp, 18)));
-        let rx_queue = if state == 10 {
-            low32(probe32(sp, 624)).cast_signed()
+        let icsk: *const kernel::InetConnectionSock =
+            field_of(tp, field!(Tcp6Sock, tcp.inet_conn)).cast();
+        let inet: *const kernel::InetSock =
+            field_of(icsk, field!(InetConnectionSock, icsk_inet)).cast();
+        let sp: *const kernel::Sock =
+            field_of(inet, field!(InetSock, sk)).cast();
+        let fastopenq: *const kernel::FastopenQueue = field_of(
+            icsk,
+            field!(InetConnectionSock, icsk_accept_queue.fastopenq),
+        )
+        .cast();
+        let dest: *const kernel::In6Addr =
+            field_of(sp, field!(Sock, __sk_common.skc_v6_daddr)).cast();
+        let src: *const kernel::In6Addr =
+            field_of(sp, field!(Sock, __sk_common.skc_v6_rcv_saddr)).cast();
+        let destp =
+            low16(probe16(inet, field!(InetSock, sk.__sk_common.skc_dport)))
+                .swap_bytes();
+        let srcp =
+            low16(probe16(inet, field!(InetSock, inet_sport))).swap_bytes();
+        let pending = probe8(icsk, field!(InetConnectionSock, icsk_pending));
+        let (timer_active, timer_expires): (i32, u64) = if pending == 1
+            || pending == 6
+            || pending == 5
+        {
+            (1, probe64(sp, field!(Sock, tcp_retransmit_timer.expires)))
+        } else if pending == 3 {
+            (4, probe64(sp, field!(Sock, tcp_retransmit_timer.expires)))
+        } else if timer_pending(
+            field_of(icsk, field!(InetConnectionSock, icsk_keepalive_timer))
+                .cast(),
+        ) != 0
+        {
+            (
+                2,
+                probe64(
+                    icsk,
+                    field!(InetConnectionSock, icsk_keepalive_timer.expires),
+                ),
+            )
         } else {
-            let rx_queue = low32(probe32(tp, 1728))
-                .wrapping_sub(low32(probe32(tp, 1512)))
+            (0, bpf_jiffies64())
+        };
+        let state =
+            i32::from(low8(probe8(sp, field!(Sock, __sk_common.skc_state))));
+        let rx_queue = if state == 10 {
+            low32(probe32(sp, field!(Sock, sk_ack_backlog))).cast_signed()
+        } else {
+            let rx_queue = low32(probe32(tp, field!(Tcp6Sock, tcp.rcv_nxt)))
+                .wrapping_sub(low32(probe32(
+                    tp,
+                    field!(Tcp6Sock, tcp.copied_seq),
+                )))
                 .cast_signed();
             if rx_queue < 0 { 0 } else { rx_queue }
         };
@@ -5582,15 +6287,15 @@ const _: () = {
             b"%4d: %08X%08X%08X%08X:%04X %08X%08X%08X%08X:%04X \0",
             [
                 u64::from(seq_num),
-                probe32(src, 0),
-                probe32(src, 4),
-                probe32(src, 8),
-                probe32(src, 12),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 12),
                 u64::from(srcp),
-                probe32(dest, 0),
-                probe32(dest, 4),
-                probe32(dest, 8),
-                probe32(dest, 12),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 12),
                 u64::from(destp),
             ],
         );
@@ -5600,8 +6305,11 @@ const _: () = {
             [
                 i64::from(state).cast_unsigned(),
                 u64::from(
-                    low32(probe32(tp, 1640))
-                        .wrapping_sub(low32(probe32(tp, 1736))),
+                    low32(probe32(tp, field!(Tcp6Sock, tcp.write_seq)))
+                        .wrapping_sub(low32(probe32(
+                            tp,
+                            field!(Tcp6Sock, tcp.snd_una),
+                        ))),
                 ),
                 i64::from(rx_queue).cast_unsigned(),
                 i64::from(timer_active).cast_unsigned(),
@@ -5610,32 +6318,41 @@ const _: () = {
                     config_hz,
                 )
                 .cast_unsigned(),
-                probe8(icsk, 1289),
+                probe8(icsk, field!(InetConnectionSock, icsk_retransmits)),
                 u64::from(uid),
-                probe8(icsk, 1293),
+                probe8(icsk, field!(InetConnectionSock, icsk_probes_out)),
                 sock_i_ino(sp).cast_unsigned(),
-                sext32(probe32(sp, 128)),
+                sext32(probe32(sp, field!(Sock, __sk_common.skc_refcnt))),
             ],
         );
         let max_or_ssthresh = if state == 10 {
-            low32(probe32(fastopenq, 24))
-        } else if tcp_in_initial_slowstart(tp) {
+            low32(probe32(fastopenq, field!(FastopenQueue, max_qlen)))
+        } else if tcp_in_initial_slowstart(
+            field_of(tp, field!(Tcp6Sock, tcp)).cast(),
+        ) {
             u32::MAX
         } else {
-            low32(probe32(tp, 1540))
+            low32(probe32(tp, field!(Tcp6Sock, tcp.snd_ssthresh)))
         };
         seq_printf(
             seq,
             b"%pK %lu %lu %u %u %d\n\0",
             [
                 address(tp),
-                jiffies_to_clock_t(probe32(icsk, 1224), config_hz)
-                    .cast_unsigned(),
-                jiffies_to_clock_t(probe32(icsk, 1300) & 0xff, config_hz)
-                    .cast_unsigned(),
-                (probe8(icsk, 1297) << 1)
+                jiffies_to_clock_t(
+                    probe32(icsk, field!(InetConnectionSock, icsk_rto)),
+                    config_hz,
+                )
+                .cast_unsigned(),
+                jiffies_to_clock_t(
+                    probe32(icsk, field!(InetConnectionSock, icsk_ack.ato))
+                        & 0xff,
+                    config_hz,
+                )
+                .cast_unsigned(),
+                (probe8(icsk, field!(InetConnectionSock, icsk_ack.quick)) << 1)
                     | u64::from(inet_csk_in_pingpong_mode(icsk)),
-                probe32(tp, 1492),
+                probe32(tp, field!(Tcp6Sock, tcp.snd_cwnd)),
                 u64::from(max_or_ssthresh),
             ],
         );
@@ -5645,33 +6362,43 @@ const _: () = {
     #[inline(always)]
     fn dump_tw_sock(
         seq: *const u8,
-        ttw: *const u8,
+        ttw: *const kernel::TcpTimewaitSock,
         _uid: u32,
         seq_num: u32,
         config_hz: u32,
     ) -> i32 {
-        let tw = ttw;
-        let delta = probe64(tw, 160 + 16)
+        let tw: *const kernel::InetTimewaitSock =
+            field_of(ttw, field!(TcpTimewaitSock, tw_sk)).cast();
+        let delta = probe64(tw, field!(InetTimewaitSock, tw_timer.expires))
             .wrapping_sub(bpf_jiffies64())
             .cast_signed();
-        let dest = tw.wrapping_add(56);
-        let src = tw.wrapping_add(72);
-        let destp = low16(probe16(tw, 12)).swap_bytes();
-        let srcp = low16(probe16(tw, 142)).swap_bytes();
+        let dest: *const kernel::In6Addr =
+            field_of(tw, field!(InetTimewaitSock, __tw_common.skc_v6_daddr))
+                .cast();
+        let src: *const kernel::In6Addr = field_of(
+            tw,
+            field!(InetTimewaitSock, __tw_common.skc_v6_rcv_saddr),
+        )
+        .cast();
+        let destp =
+            low16(probe16(tw, field!(InetTimewaitSock, __tw_common.skc_dport)))
+                .swap_bytes();
+        let srcp =
+            low16(probe16(tw, field!(InetTimewaitSock, tw_sport))).swap_bytes();
         seq_printf(
             seq,
             b"%4d: %08X%08X%08X%08X:%04X %08X%08X%08X%08X:%04X \0",
             [
                 u64::from(seq_num),
-                probe32(src, 0),
-                probe32(src, 4),
-                probe32(src, 8),
-                probe32(src, 12),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 12),
                 u64::from(srcp),
-                probe32(dest, 0),
-                probe32(dest, 4),
-                probe32(dest, 8),
-                probe32(dest, 12),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 12),
                 u64::from(destp),
             ],
         );
@@ -5679,7 +6406,7 @@ const _: () = {
             seq,
             b"%02X %08X:%08X %02X:%08lX %08X %5d %8d %d %d %pK\n\0",
             [
-                probe8(tw, 140),
+                probe8(tw, field!(InetTimewaitSock, tw_substate)),
                 0,
                 0,
                 3,
@@ -5688,7 +6415,10 @@ const _: () = {
                 0,
                 0,
                 0,
-                sext32(probe32(tw, 128)),
+                sext32(probe32(
+                    tw,
+                    field!(InetTimewaitSock, __tw_common.skc_refcnt),
+                )),
                 address(tw),
             ],
         );
@@ -5698,36 +6428,55 @@ const _: () = {
     #[inline(always)]
     fn dump_req_sock(
         seq: *const u8,
-        treq: *const u8,
+        treq: *const kernel::TcpRequestSock,
         uid: u32,
         seq_num: u32,
         config_hz: u32,
     ) -> i32 {
-        let irsk = treq;
-        let req = irsk;
-        let mut ttd = probe64(req, 152 + 16)
+        let irsk: *const kernel::InetRequestSock =
+            field_of(treq, field!(TcpRequestSock, req)).cast();
+        let req: *const kernel::RequestSock =
+            field_of(irsk, field!(InetRequestSock, req)).cast();
+        let mut ttd = probe64(req, field!(RequestSock, rsk_timer.expires))
             .wrapping_sub(bpf_jiffies64())
             .cast_signed();
         if ttd < 0 {
             ttd = 0;
         }
-        let src = irsk.wrapping_add(72);
-        let dest = irsk.wrapping_add(56);
+        let src: *const kernel::In6Addr = field_of(
+            irsk,
+            field!(InetRequestSock, req.__req_common.skc_v6_rcv_saddr),
+        )
+        .cast();
+        let dest: *const kernel::In6Addr = field_of(
+            irsk,
+            field!(InetRequestSock, req.__req_common.skc_v6_daddr),
+        )
+        .cast();
         seq_printf(
             seq,
             b"%4d: %08X%08X%08X%08X:%04X %08X%08X%08X%08X:%04X \0",
             [
                 u64::from(seq_num),
-                probe32(src, 0),
-                probe32(src, 4),
-                probe32(src, 8),
-                probe32(src, 12),
-                probe16(irsk, 14),
-                probe32(dest, 0),
-                probe32(dest, 4),
-                probe32(dest, 8),
-                probe32(dest, 12),
-                u64::from(low16(probe16(irsk, 12)).swap_bytes()),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 12),
+                probe16(
+                    irsk,
+                    field!(InetRequestSock, req.__req_common.skc_num),
+                ),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 12),
+                u64::from(
+                    low16(probe16(
+                        irsk,
+                        field!(InetRequestSock, req.__req_common.skc_dport),
+                    ))
+                    .swap_bytes(),
+                ),
             ],
         );
         seq_printf(
@@ -5740,7 +6489,7 @@ const _: () = {
                 1,
                 jiffies_to_clock_t(ttd.cast_unsigned(), config_hz)
                     .cast_unsigned(),
-                (probe8(req, 147) >> 1) & 0x7f,
+                (probe8(req, field!(RequestSock, num_timeout)) >> 1) & 0x7f,
                 u64::from(uid),
                 0,
                 0,
@@ -5753,12 +6502,20 @@ const _: () = {
 
     #[inline(never)]
     fn dump_tcp6(
-        seq: *const u8,
-        seq_num: u64,
-        sk_common: *const u8,
-        uid: u32,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         config_hz: u32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let sk_common = nullable_argument::<kernel::SockCommon>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
+        let uid = low32(load32(context, 16));
         if sk_common.is_null() {
             return 0;
         }
@@ -5770,23 +6527,41 @@ const _: () = {
                 [],
             );
         }
-        if probe16(sk_common, 16) != 10 {
+        if probe16(sk_common, field!(SockCommon, skc_family)) != 10 {
             return 0;
         }
         let tp = bpf_skc_to_tcp6_sock(sk_common.cast());
         if !tp.is_null() {
-            return i64::from(dump_tcp6_sock(seq, tp, uid, seq_num, config_hz))
-                .cast_unsigned();
+            return i64::from(dump_tcp6_sock(
+                seq,
+                tp.cast(),
+                uid,
+                seq_num,
+                config_hz,
+            ))
+            .cast_unsigned();
         }
         let tw = bpf_skc_to_tcp_timewait_sock(sk_common.cast());
         if !tw.is_null() {
-            return i64::from(dump_tw_sock(seq, tw, uid, seq_num, config_hz))
-                .cast_unsigned();
+            return i64::from(dump_tw_sock(
+                seq,
+                tw.cast(),
+                uid,
+                seq_num,
+                config_hz,
+            ))
+            .cast_unsigned();
         }
         let req = bpf_skc_to_tcp_request_sock(sk_common.cast());
         if !req.is_null() {
-            return i64::from(dump_req_sock(seq, req, uid, seq_num, config_hz))
-                .cast_unsigned();
+            return i64::from(dump_req_sock(
+                seq,
+                req.cast(),
+                uid,
+                seq_num,
+                config_hz,
+            ))
+            .cast_unsigned();
         }
         0
     }
@@ -5812,41 +6587,68 @@ const _: () = {
 /// both programs.
 const _: () = {
     #[inline(always)]
-    fn sock_i_ino(sk: *const u8) -> i64 {
-        let sk_socket = probe_ptr(sk, 288);
+    fn sock_i_ino(sk: *const kernel::Sock) -> i64 {
+        let sk_socket: *const kernel::Socket =
+            probe_ptr(sk, field!(Sock, sk_socket));
         let mut ino: u64 = 0;
         if sk_socket.is_null() {
             return 0;
         }
-        let inode = sk_socket.wrapping_add(128);
-        bpf_probe_read_kernel((&raw mut ino).cast(), 8, inode.wrapping_add(64));
+        let inode: *const kernel::Inode = sk_socket
+            .cast::<u8>()
+            .wrapping_sub(field!(SocketAlloc, socket))
+            .wrapping_add(field!(SocketAlloc, vfs_inode))
+            .cast();
+        bpf_probe_read_kernel(
+            (&raw mut ino).cast(),
+            8,
+            field_of(inode, field!(Inode, i_ino)),
+        );
         ino.cast_signed()
     }
 
     #[inline(always)]
-    fn tail(seq: *const u8, udp_sk: *const u8, uid: u32) {
-        let inet = udp_sk;
-        let rqueue = low32(probe32(inet, 192))
-            .cast_signed()
-            .wrapping_sub(low32(probe32(udp_sk, 1176)).cast_signed());
+    fn tail(seq: *const u8, udp_sk: *const kernel::UdpSock, uid: u32) {
+        let inet: *const kernel::InetSock =
+            field_of(udp_sk, field!(UdpSock, inet)).cast();
+        let rqueue =
+            low32(probe32(inet, field!(InetSock, sk.sk_backlog.rmem_alloc)))
+                .cast_signed()
+                .wrapping_sub(
+                    low32(probe32(udp_sk, field!(UdpSock, forward_deficit)))
+                        .cast_signed(),
+                );
         seq_printf(
             seq,
             b"%02X %08X:%08X %02X:%08lX %08X %5u %8d %lu %d %pK %u\n\0",
             [
-                probe8(inet, 18),
-                sext32(u64::from(low32(probe32(inet, 388)).wrapping_sub(1))),
+                probe8(inet, field!(InetSock, sk.__sk_common.skc_state)),
+                sext32(u64::from(
+                    low32(probe32(inet, field!(InetSock, sk.sk_wmem_alloc)))
+                        .wrapping_sub(1),
+                )),
                 i64::from(rqueue).cast_unsigned(),
                 0,
                 0,
                 0,
                 u64::from(uid),
                 0,
-                sock_i_ino(inet).cast_unsigned(),
-                sext32(probe32(inet, 128)),
+                sock_i_ino(field_of(inet, field!(InetSock, sk)).cast())
+                    .cast_unsigned(),
+                sext32(probe32(
+                    inet,
+                    field!(InetSock, sk.__sk_common.skc_refcnt),
+                )),
                 address(udp_sk),
                 sext32(u64::from(
-                    low32(probe32(udp_sk, 1216))
-                        .wrapping_add(low32(probe32(udp_sk, 1216 + 64))),
+                    low32(probe32(
+                        udp_sk,
+                        field!(UdpSock, drop_counters.drops0),
+                    ))
+                    .wrapping_add(low32(probe32(
+                        udp_sk,
+                        field!(UdpSock, drop_counters.drops1),
+                    ))),
                 )),
             ],
         );
@@ -5854,12 +6656,20 @@ const _: () = {
 
     #[inline(never)]
     fn dump_udp4(
-        seq: *const u8,
-        seq_num: u64,
-        udp_sk: *const u8,
-        uid: u32,
-        bucket: i32,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let udp_sk = nullable_argument::<kernel::UdpSock>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
+        let uid = low32(load32(context, 16));
+        let bucket = low32(load32(context, 24)).cast_signed();
         if udp_sk.is_null() {
             return 0;
         }
@@ -5871,14 +6681,18 @@ const _: () = {
                 [],
             );
         }
-        let inet = udp_sk;
-        if probe16(inet, 16) == 10 {
+        let inet: *const kernel::InetSock =
+            field_of(udp_sk, field!(UdpSock, inet)).cast();
+        if probe16(inet, field!(InetSock, sk.__sk_common.skc_family)) == 10 {
             return 0;
         }
-        let dest = probe32(inet, 0);
-        let src = probe32(inet, 4);
-        let srcp = low16(probe16(inet, 838)).swap_bytes();
-        let destp = low16(probe16(inet, 12)).swap_bytes();
+        let dest = probe32(inet, field!(InetSock, sk.__sk_common.skc_daddr));
+        let src = probe32(inet, field!(InetSock, sk.__sk_common.skc_rcv_saddr));
+        let srcp =
+            low16(probe16(inet, field!(InetSock, inet_sport))).swap_bytes();
+        let destp =
+            low16(probe16(inet, field!(InetSock, sk.__sk_common.skc_dport)))
+                .swap_bytes();
         seq_printf(
             seq,
             b"%5d: %08X:%04X %08X:%04X \0",
@@ -5896,12 +6710,20 @@ const _: () = {
 
     #[inline(never)]
     fn dump_udp6(
-        seq: *const u8,
-        seq_num: u64,
-        udp_sk: *const u8,
-        uid: u32,
-        bucket: i32,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let udp_sk = nullable_argument::<kernel::UdpSock>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
+        let uid = low32(load32(context, 16));
+        let bucket = low32(load32(context, 24)).cast_signed();
         if udp_sk.is_null() {
             return 0;
         }
@@ -5917,25 +6739,33 @@ const _: () = {
         if udp6_sk.is_null() {
             return 0;
         }
-        let inet = udp_sk;
-        let srcp = low16(probe16(inet, 838)).swap_bytes();
-        let destp = low16(probe16(inet, 12)).swap_bytes();
-        let dest = inet.wrapping_add(56);
-        let src = inet.wrapping_add(72);
+        let inet: *const kernel::InetSock =
+            field_of(udp_sk, field!(UdpSock, inet)).cast();
+        let srcp =
+            low16(probe16(inet, field!(InetSock, inet_sport))).swap_bytes();
+        let destp =
+            low16(probe16(inet, field!(InetSock, sk.__sk_common.skc_dport)))
+                .swap_bytes();
+        let dest: *const kernel::In6Addr =
+            field_of(inet, field!(InetSock, sk.__sk_common.skc_v6_daddr))
+                .cast();
+        let src: *const kernel::In6Addr =
+            field_of(inet, field!(InetSock, sk.__sk_common.skc_v6_rcv_saddr))
+                .cast();
         seq_printf(
             seq,
             b"%5d: %08X%08X%08X%08X:%04X %08X%08X%08X%08X:%04X \0",
             [
                 i64::from(bucket).cast_unsigned(),
-                probe32(src, 0),
-                probe32(src, 4),
-                probe32(src, 8),
-                probe32(src, 12),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(src, field!(In6Addr, in6_u.u6_addr32) + 12),
                 u64::from(srcp),
-                probe32(dest, 0),
-                probe32(dest, 4),
-                probe32(dest, 8),
-                probe32(dest, 12),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32)),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 4),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 8),
+                probe32(dest, field!(In6Addr, in6_u.u6_addr32) + 12),
                 u64::from(destp),
             ],
         );
@@ -5961,26 +6791,46 @@ const _: () = {
 /// `ASSERT_OK_PTR(skel, "bpf_iter_unix__open_and_load")`: the kernel loads
 /// the program.
 const _: () = {
+    static SOCKMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_SOCKMAP, 4, 8, 1, 0);
+
     #[inline(always)]
-    fn sock_i_ino(sk: *const u8) -> i64 {
-        let sk_socket = probe_ptr(sk, 288);
+    fn sock_i_ino(sk: *const kernel::Sock) -> i64 {
+        let sk_socket: *const kernel::Socket =
+            probe_ptr(sk, field!(Sock, sk_socket));
         let mut ino: u64 = 0;
         if sk_socket.is_null() {
             return 0;
         }
-        let inode = sk_socket.wrapping_add(128);
-        bpf_probe_read_kernel((&raw mut ino).cast(), 8, inode.wrapping_add(64));
+        let inode: *const kernel::Inode = sk_socket
+            .cast::<u8>()
+            .wrapping_sub(field!(SocketAlloc, socket))
+            .wrapping_add(field!(SocketAlloc, vfs_inode))
+            .cast();
+        bpf_probe_read_kernel(
+            (&raw mut ino).cast(),
+            8,
+            field_of(inode, field!(Inode, i_ino)),
+        );
         ino.cast_signed()
     }
 
     #[inline(never)]
     fn dump_unix(
-        seq: *const u8,
-        seq_num: u64,
-        unix_sk: *const u8,
-        sockmap: *const BpfMap,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
     ) -> u64 {
-        let sk = unix_sk;
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let unix_sk = nullable_argument::<kernel::UnixSock>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
+        let sockmap = &raw const SOCKMAP;
+        let sk: *const kernel::Sock =
+            field_of(unix_sk, field!(UnixSock, sk)).cast();
         if unix_sk.is_null() {
             return 0;
         }
@@ -5992,37 +6842,59 @@ const _: () = {
                 [],
             );
         }
-        let state = probe8(sk, 18);
-        let st: u64 = if !probe_ptr(sk, 288).is_null() {
-            if state == 1 { 3 } else { 1 }
-        } else if state == 1 {
-            2
-        } else {
-            4
-        };
+        let state = probe8(sk, field!(Sock, __sk_common.skc_state));
+        let st: u64 =
+            if !probe_ptr::<_, u8>(sk, field!(Sock, sk_socket)).is_null() {
+                if state == 1 { 3 } else { 1 }
+            } else if state == 1 {
+                2
+            } else {
+                4
+            };
         seq_printf(
             seq,
             b"%pK: %08X %08X %08X %04X %02X %8lu\0",
             [
                 address(unix_sk),
-                sext32(probe32(sk, 128)),
+                sext32(probe32(sk, field!(Sock, __sk_common.skc_refcnt))),
                 0,
                 if state == 10 { 1 << 16 } else { 0 },
-                probe16(sk, 550),
+                probe16(sk, field!(Sock, sk_type)),
                 st,
                 sock_i_ino(sk).cast_unsigned(),
             ],
         );
-        if !probe_ptr(unix_sk, 808).is_null() {
-            if probe8(probe_ptr(unix_sk, 808), 10) != 0 {
+        if !probe_ptr::<_, u8>(unix_sk, field!(UnixSock, addr)).is_null() {
+            if probe8(
+                probe_ptr::<_, kernel::UnixAddress>(
+                    unix_sk,
+                    field!(UnixSock, addr),
+                ),
+                field!(UnixAddress, name) + field!(SockaddrUn, sun_path),
+            ) != 0
+            {
                 seq_printf(
                     seq,
                     b" %s\0",
-                    [address(probe_ptr(unix_sk, 808).wrapping_add(10))],
+                    [address(field_of(
+                        probe_ptr::<_, kernel::UnixAddress>(
+                            unix_sk,
+                            field!(UnixSock, addr),
+                        ),
+                        field!(UnixAddress, name)
+                            + field!(SockaddrUn, sun_path),
+                    ))],
                 );
             } else {
                 let len = i64::from(
-                    low32(probe32(probe_ptr(unix_sk, 808), 4)).cast_signed(),
+                    low32(probe32(
+                        probe_ptr::<_, kernel::UnixAddress>(
+                            unix_sk,
+                            field!(UnixSock, addr),
+                        ),
+                        field!(UnixAddress, len),
+                    ))
+                    .cast_signed(),
                 )
                 .cast_unsigned()
                 .wrapping_sub(2);
@@ -6033,8 +6905,13 @@ const _: () = {
                         break;
                     }
                     let c = probe8(
-                        probe_ptr(unix_sk, 808),
-                        10 + offset(i).cast_signed(),
+                        probe_ptr::<_, kernel::UnixAddress>(
+                            unix_sk,
+                            field!(UnixSock, addr),
+                        ),
+                        field!(UnixAddress, name)
+                            + field!(SockaddrUn, sun_path)
+                            + offset(i),
                     );
                     seq_printf(
                         seq,
@@ -6047,7 +6924,7 @@ const _: () = {
         }
         seq_printf(seq, b"\n\0", []);
         let key: i32 = 0;
-        bpf_map_update_elem(sockmap, (&raw const key).cast(), sk, 0);
+        bpf_map_update_elem(sockmap, (&raw const key).cast(), sk.cast(), 0);
         0
     }
 
@@ -6056,7 +6933,7 @@ const _: () = {
 
 /// `progs/cgroup_iter.c:11` to `:38`, `cgroup_id_printer`: an
 /// `iter/cgroup` program that prints the epilogue for the null cgroup, the
-/// prologue where `seq_num` stands 0, and the id `cgrp->kn->id` (`kn` 256
+/// prologue where `seq_num` stands 0, and the id `cgrp->kn->id` (`kn` 296
 /// of `struct cgroup`, `id` 96 of `struct kernfs_node`) of the `static
 /// inline` `cgroup_id`, returning 1 where it equals the `.bss`
 /// `terminal_cgroup` or where `terminate_early` holds.
@@ -6064,18 +6941,30 @@ const _: () = {
 /// "cgroup_iter__open_and_load")`: the kernel loads the program.
 const _: () = {
     #[inline(always)]
-    fn cgroup_id(cgrp: *const u8) -> u64 {
-        probe64(probe_ptr(cgrp, 256), 96)
+    fn cgroup_id(cgrp: *const kernel::Cgroup) -> u64 {
+        probe64(
+            probe_ptr::<_, kernel::KernfsNode>(cgrp, field!(Cgroup, kn)),
+            field!(KernfsNode, id),
+        )
     }
 
     #[inline(never)]
     fn cgroup_id_printer(
-        seq: *const u8,
-        seq_num: u64,
-        cgrp: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         terminate_early: &i32,
         terminal_cgroup: &u64,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let cgrp = nullable_argument::<kernel::Cgroup>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr)
+            .cast::<u8>();
         if cgrp.is_null() {
             seq_printf(seq, b"epilogue\n\0", []);
             return 0;
@@ -6083,8 +6972,8 @@ const _: () = {
         if seq_num == 0 {
             seq_printf(seq, b"prologue\n\0", []);
         }
-        seq_printf(seq, b"%8llu\n\0", [cgroup_id(cgrp)]);
-        if *terminal_cgroup == cgroup_id(cgrp) {
+        seq_printf(seq, b"%8llu\n\0", [cgroup_id(cgrp.cast())]);
+        if *terminal_cgroup == cgroup_id(cgrp.cast()) {
             return 1;
         }
         u64::from(*terminate_early != 0)
@@ -6106,21 +6995,30 @@ const _: () = {
 /// "cgroup_iter_memcg__open_and_load")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn cgroup_memcg_query(cgrp: *const u8, memcg_query: &mut [u64; 5]) -> u64 {
-        if cgrp.is_null() {
+    fn cgroup_memcg_query(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+        memcg_query: &mut [u64; 5],
+    ) -> u64 {
+        sleepable();
+        let Some(cgrp) = nullable_argument::<kernel::Cgroup>(
+            ptr::from_ref(context).cast::<u8>(),
+            1,
+        ) else {
             return 1;
-        }
-        let css = cgrp;
-        let memcg = bpf_get_mem_cgroup(css);
-        if memcg.is_null() {
+        };
+        let Some(memcg) = bpf_get_mem_cgroup(&cgrp.get().self_) else {
             return 1;
-        }
-        bpf_mem_cgroup_flush_stats(memcg);
-        memcg_query[0] = bpf_mem_cgroup_page_state(memcg, 17);
-        memcg_query[1] = bpf_mem_cgroup_page_state(memcg, 22);
-        memcg_query[2] = bpf_mem_cgroup_page_state(memcg, 19);
-        memcg_query[3] = bpf_mem_cgroup_page_state(memcg, 18);
-        memcg_query[4] = bpf_mem_cgroup_vm_events(memcg, 23);
+        };
+        bpf_mem_cgroup_flush_stats(&memcg);
+        memcg_query[0] = bpf_mem_cgroup_page_state(&memcg, 17);
+        memcg_query[1] = bpf_mem_cgroup_page_state(&memcg, 22);
+        memcg_query[2] = bpf_mem_cgroup_page_state(&memcg, 19);
+        memcg_query[3] = bpf_mem_cgroup_page_state(&memcg, 18);
+        memcg_query[4] = bpf_mem_cgroup_vm_events(&memcg, 23);
         bpf_put_mem_cgroup(memcg);
         0
     }
@@ -6151,24 +7049,44 @@ const _: () = {
 
     #[inline(never)]
     fn slab_info_collector(
-        seq: *const u8,
-        s: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         r: Option<&mut [u8; 40]>,
         kmem_cache_seen: &mut i32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let s = nullable_argument::<kernel::KmemCache>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
         let slab_hash = &raw const SLAB_HASH;
         if !s.is_null() {
-            seq_printf(seq, b"%s: %u\n\0", [probe64(s, 88), probe32(s, 24)]);
+            seq_printf(
+                seq,
+                b"%s: %u\n\0",
+                [
+                    probe64(s, field!(KmemCache, name)),
+                    probe32(s, field!(KmemCache, size)),
+                ],
+            );
             let _idx = *kmem_cache_seen;
             let Some(r) = r else {
                 return 0;
             };
             *kmem_cache_seen = kmem_cache_seen.wrapping_add(1);
-            bpf_probe_read_kernel_str(r.as_mut_ptr(), 32, probe_ptr(s, 88));
+            bpf_probe_read_kernel_str(
+                r.as_mut_ptr(),
+                32,
+                probe_ptr(s, field!(KmemCache, name)),
+            );
             store64(
                 r.as_mut_ptr(),
                 32,
-                i64::from(low32(probe32(s, 24))).cast_unsigned(),
+                i64::from(low32(probe32(s, field!(KmemCache, size))))
+                    .cast_unsigned(),
             );
             if bpf_strncmp(r.as_ptr(), 11, b"task_struct\0".as_ptr())
                 .cast_signed()
@@ -6186,7 +7104,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_task_struct(task_struct_found: &mut i32) -> u64 {
+    fn check_task_struct(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        task_struct_found: &mut i32,
+    ) -> u64 {
         let slab_hash = &raw const SLAB_HASH;
         let curr = bpf_get_current_task();
         let s = bpf_get_kmem_cache(curr);
@@ -6207,13 +7128,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn open_coded_iter(open_coded_seen: &mut i32) -> u64 {
+    fn open_coded_iter(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        open_coded_seen: &mut i32,
+    ) -> u64 {
+        sleepable();
         let slab_result = &raw const SLAB_RESULT;
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_kmem_cache_new(it);
         loop {
-            let s = bpf_iter_kmem_cache_next(it);
+            let s: *const kernel::KmemCache =
+                bpf_iter_kmem_cache_next(it).cast();
             if s.is_null() {
                 break;
             }
@@ -6224,7 +7150,9 @@ const _: () = {
             if r.is_null() {
                 break;
             }
-            if load64(r, 32) != i64::from(low32(probe32(s, 24))).cast_unsigned()
+            if load64(r, 32)
+                != i64::from(low32(probe32(s, field!(KmemCache, size))))
+                    .cast_unsigned()
             {
                 break;
             }
@@ -6256,6 +7184,8 @@ const _: () = {
 /// finds the name. `prog_tests/dmabuf_iter.c` states `ASSERT_OK_PTR(skel,
 /// "dmabuf_iter__open_and_load")`: the kernel loads both programs.
 const _: () = {
+    static TESTBUF_HASH: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 32, 1, 5, 0);
+
     #[inline(always)]
     fn sanitize_string(src: &mut [u8; 32], size: usize) {
         let mut c = 0;
@@ -6276,28 +7206,42 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dmabuf_collector(seq: *const u8, dmabuf: *const u8) -> u64 {
+    fn dmabuf_collector(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let dmabuf = nullable_argument::<kernel::DmaBuf>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr);
         let mut name = [0_u8; 32];
         if dmabuf.is_null() {
             return 0;
         }
-        let (_, file) = core_read64(dmabuf.wrapping_add(8));
-        let file: *const u8 = ptr::with_exposed_provenance(offset(file));
-        let (_, f_inode) = core_read64(file.wrapping_add(32));
-        let f_inode: *const u8 = ptr::with_exposed_provenance(offset(f_inode));
-        let (err, inode) = core_read64(f_inode.wrapping_add(64));
+        let (_, file) = core_read64(field_of(dmabuf, field!(DmaBuf, file)));
+        let file: *const kernel::File =
+            ptr::with_exposed_provenance(offset(file));
+        let (_, f_inode) = core_read64(field_of(file, field!(File, f_inode)));
+        let f_inode: *const kernel::Inode =
+            ptr::with_exposed_provenance(offset(f_inode));
+        let (err, inode) = core_read64(field_of(f_inode, field!(Inode, i_ino)));
         if err != 0 {
             return 1;
         }
-        let (err, size) = core_read64(dmabuf);
+        let (err, size) = core_read64(field_of(dmabuf, field!(DmaBuf, size)));
         if err != 0 {
             return 1;
         }
-        let (err, pname) = core_read64(dmabuf.wrapping_add(72));
+        let (err, pname) = core_read64(field_of(dmabuf, field!(DmaBuf, name)));
         if err != 0 {
             return 1;
         }
-        let (err, exporter) = core_read64(dmabuf.wrapping_add(64));
+        let (err, exporter) =
+            core_read64(field_of(dmabuf, field!(DmaBuf, exp_name)));
         if err != 0 {
             return 1;
         }
@@ -6323,7 +7267,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn iter_dmabuf_for_each(testbuf_hash: *const BpfMap) -> u64 {
+    fn iter_dmabuf_for_each(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
+        let testbuf_hash = &raw const TESTBUF_HASH;
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_dmabuf_new(it);
@@ -6333,7 +7279,10 @@ const _: () = {
                 break;
             }
             let mut name = MaybeUninit::<[u8; 32]>::uninit();
-            let (err, pname) = core_read64(d.wrapping_add(72));
+            let (err, pname) = core_read64(field_of(
+                d.cast::<kernel::DmaBuf>(),
+                field!(DmaBuf, name),
+            ));
             if err != 0 {
                 bpf_iter_dmabuf_destroy(it);
                 return 1;
@@ -6401,19 +7350,23 @@ const _: () = {
                 break;
             }
             // SAFETY: the kernel answers a trusted task.
-            let $pos = unsafe { &*$pos.cast::<TaskStruct>() };
+            let $pos = unsafe { &*$pos.cast::<kernel::TaskStruct>() };
             $body
         }
         bpf_iter_css_task_destroy(it);
     }}
 
     #[inline(always)]
-    fn cgroup_id(cgrp: *const u8) -> u64 {
-        probe64(probe_ptr(cgrp, 256), 96)
+    fn cgroup_id(cgrp: *const kernel::Cgroup) -> u64 {
+        probe64(
+            probe_ptr::<_, kernel::KernfsNode>(cgrp, field!(Cgroup, kn)),
+            field!(KernfsNode, id),
+        )
     }
 
     #[inline(never)]
     fn iter_css_task_for_each(
+        _context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         ret: i32,
         target_pid: &i32,
         css_task_cnt: &mut i32,
@@ -6423,11 +7376,10 @@ const _: () = {
         if cur_task.pid != *target_pid {
             return bounded(i64::from(ret).cast_unsigned(), -4095, 0);
         }
-        let cgrp = bpf_cgroup_from_id(*cg_id);
-        if cgrp.is_null() {
+        let Some(cgrp) = bpf_cgroup_from_id(*cg_id) else {
             return bounded(u64::MAX, -4095, 0);
-        }
-        let css = cgrp;
+        };
+        let css = cgrp.as_ptr().cast_mut().cast::<u8>();
         *css_task_cnt = 0;
         for_each_css_task!(task in css, 1 => {
             if task.pid == *target_pid {
@@ -6440,12 +7392,21 @@ const _: () = {
 
     #[inline(never)]
     fn cgroup_id_printer(
-        seq: *const u8,
-        seq_num: u64,
-        cgrp: *const u8,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         target_pid: &i32,
         css_task_cnt: &mut i32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let seq_num = meta.seq_num;
+        let cgrp = nullable_argument::<kernel::Cgroup>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr)
+            .cast::<u8>();
         if cgrp.is_null() {
             seq_printf(seq, b"epilogue\n\0", []);
             return 0;
@@ -6453,7 +7414,7 @@ const _: () = {
         if seq_num == 0 {
             seq_printf(seq, b"prologue\n\0", []);
         }
-        seq_printf(seq, b"%8llu\n\0", [cgroup_id(cgrp)]);
+        seq_printf(seq, b"%8llu\n\0", [cgroup_id(cgrp.cast())]);
         let css = cgrp.cast_mut();
         *css_task_cnt = 0;
         for_each_css_task!(task in css, 1 => {
@@ -6478,7 +7439,7 @@ const _: () = {
 /// `ipv4_addr_loopback`), pick `idx` by `sk_num` (14) against the `.rodata`
 /// `ports`, store into the `.bss` `bucket[idx]` the listening bucket
 /// (`jhash2` of the four words of the address with `net->hash_mix`, `skc_net`
-/// 48 of `struct sock_common`, `hash_mix` 648 of `struct net`, xored with
+/// 48 of `struct sock_common`, `hash_mix` 712 of `struct net`, xored with
 /// `sk_num`, masked with `lhash2_mask` 60 of the `struct inet_hashinfo` at
 /// `net->ipv4.tcp_death_row.hashinfo`, 1024 + 128 + 64) or the UDP slot
 /// (`udp_portaddr_hash` 10 masked with `mask` 24 of the `struct udp_table`
@@ -6558,11 +7519,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn ipv6_addr_loopback(a: *const u8) -> bool {
-        (probe32(a, 0)
-            | probe32(a, 4)
-            | probe32(a, 8)
-            | (probe32(a, 12) ^ u64::from(1_u32.to_be())))
+    fn ipv6_addr_loopback(a: *const kernel::In6Addr) -> bool {
+        (probe32(a, field!(In6Addr, in6_u.u6_addr32))
+            | probe32(a, field!(In6Addr, in6_u.u6_addr32) + 4)
+            | probe32(a, field!(In6Addr, in6_u.u6_addr32) + 8)
+            | (probe32(a, field!(In6Addr, in6_u.u6_addr32) + 12)
+                ^ u64::from(1_u32.to_be())))
             == 0
     }
 
@@ -6572,20 +7534,29 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn selected(sk: *const u8, sf: u32, ss: u32, tcp: bool) -> bool {
-        let family = low32(probe16(sk, 16));
+    fn selected(sk: *const kernel::Sock, sf: u32, ss: u32, tcp: bool) -> bool {
+        let family = low32(probe16(sk, field!(Sock, __sk_common.skc_family)));
         !(family != sf
-            || (tcp && ss != 0 && low32(probe8(sk, 18)) != ss)
+            || (tcp
+                && ss != 0
+                && low32(probe8(sk, field!(Sock, __sk_common.skc_state)))
+                    != ss)
             || if family == 10 {
-                !ipv6_addr_loopback(sk.wrapping_add(72))
+                !ipv6_addr_loopback(
+                    field_of(sk, field!(Sock, __sk_common.skc_v6_rcv_saddr))
+                        .cast(),
+                )
             } else {
-                !ipv4_addr_loopback(low32(probe32(sk, 4)))
+                !ipv4_addr_loopback(low32(probe32(
+                    sk,
+                    field!(Sock, __sk_common.skc_rcv_saddr),
+                )))
             })
     }
 
     #[inline(always)]
-    fn index(sk: *const u8, ports: &[u16; 2]) -> Option<i32> {
-        let sk_num = low16(probe16(sk, 14));
+    fn index(sk: *const kernel::Sock, ports: &[u16; 2]) -> Option<i32> {
+        let sk_num = low16(probe16(sk, field!(Sock, __sk_common.skc_num)));
         if sk_num == ports[0] {
             Some(0)
         } else if sk_num == ports[1] {
@@ -6611,9 +7582,8 @@ const _: () = {
         bucket: &mut [u32; 2],
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
         let sk_common: *const u8 =
             ptr::with_exposed_provenance(offset(load64(context, 8)));
         let mut sk = sk_common;
@@ -6622,24 +7592,40 @@ const _: () = {
         }
         let sock_cookie = bpf_get_socket_cookie(sk);
         sk = bpf_rdonly_cast(sk, u64::from(sock_btf_id));
-        if !selected(sk, *sf, *ss, true) {
+        let sock: *const kernel::Sock = sk.cast();
+        if !selected(sock, *sf, *ss, true) {
             return 0;
         }
-        let Some(idx) = index(sk, ports) else {
+        let Some(idx) = index(sock, ports) else {
             return 0;
         };
-        let net = probe_ptr(sk, 48);
+        let net: *const kernel::Net =
+            probe_ptr(sock, field!(Sock, __sk_common.skc_net));
         let words = [
-            low32(probe32(sk, 72)),
-            low32(probe32(sk, 76)),
-            low32(probe32(sk, 80)),
-            low32(probe32(sk, 84)),
+            low32(probe32(
+                sock,
+                field!(Sock, __sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32),
+            )),
+            low32(probe32(
+                sock,
+                field!(Sock, __sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32) + 4,
+            )),
+            low32(probe32(
+                sock,
+                field!(Sock, __sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32) + 8,
+            )),
+            low32(probe32(
+                sock,
+                field!(Sock, __sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32) + 12,
+            )),
         ];
-        let mut hash = jhash2(&words, 4, low32(probe32(net, 648)));
-        hash ^= low32(probe16(sk, 14));
-        let hinfo = probe_ptr(net, 1024 + 128 + 64);
+        let mut hash =
+            jhash2(&words, 4, low32(probe32(net, field!(Net, hash_mix))));
+        hash ^= low32(probe16(sock, field!(Sock, __sk_common.skc_num)));
+        let hinfo: *const kernel::InetHashinfo =
+            probe_ptr(net, field!(Net, ipv4.tcp_death_row.hashinfo));
         bucket[offset(i64::from(idx).cast_unsigned())] =
-            hash & low32(probe32(hinfo, 60));
+            hash & low32(probe32(hinfo, field!(InetHashinfo, lhash2_mask)));
         bpf_seq_write(seq, (&raw const idx).cast(), 4);
         bpf_seq_write(seq, (&raw const sock_cookie).cast(), 8);
         0
@@ -6647,10 +7633,19 @@ const _: () = {
 
     #[inline(never)]
     fn iter_tcp_destroy(
-        seq: *const u8,
-        sk_common: *const u8,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         destroy_cookie: &u64,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let sk_common = nullable_argument::<kernel::SockCommon>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr)
+            .cast::<u8>();
         if sk_common.is_null() {
             return 0;
         }
@@ -6676,9 +7671,8 @@ const _: () = {
         bucket: &mut [u32; 2],
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let meta: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 0)));
-        let seq = probe_ptr(meta, 0);
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
         let udp_sk: *const u8 =
             ptr::with_exposed_provenance(offset(load64(context, 8)));
         let mut sk = udp_sk;
@@ -6687,15 +7681,23 @@ const _: () = {
         }
         let sock_cookie = bpf_get_socket_cookie(sk);
         sk = bpf_rdonly_cast(sk, u64::from(sock_btf_id));
-        if !selected(sk, *sf, 0, false) {
+        let sock: *const kernel::Sock = sk.cast();
+        if !selected(sock, *sf, 0, false) {
             return 0;
         }
-        let Some(idx) = index(sk, ports) else {
+        let Some(idx) = index(sock, ports) else {
             return 0;
         };
-        let udptable = probe_ptr(probe_ptr(sk, 48), 1024 + 256);
+        let udptable: *const kernel::UdpTable = probe_ptr(
+            probe_ptr::<_, kernel::Net>(
+                sock,
+                field!(Sock, __sk_common.skc_net),
+            ),
+            field!(Net, ipv4.udp_table),
+        );
         bucket[offset(i64::from(idx).cast_unsigned())] =
-            low32(probe16(sk, 10)) & low32(probe32(udptable, 24));
+            low32(probe16(sock, field!(Sock, __sk_common.skc_hash) + 2))
+                & low32(probe32(udptable, field!(UdpTable, mask)));
         bpf_seq_write(seq, (&raw const idx).cast(), 4);
         bpf_seq_write(seq, (&raw const sock_cookie).cast(), 8);
         0
@@ -6711,18 +7713,30 @@ const _: () = {
 
 /// `progs/map_percpu_stats.c:8` to `:23`, `dump_bpf_map`: an
 /// `iter/bpf_map` program that prints `bpf_map_sum_elem_count(map)` with
-/// `"%lld"` for the map whose `id` (92 of `struct bpf_map`) equals the
+/// `"%lld"` for the map whose `id` (84 of `struct bpf_map`) equals the
 /// `.bss` global `target_id`. `map_tests/map_percpu_stats.c` states
 /// `CHECK(ret != 0, "map_percpu_stats__load", ...)`: the kernel loads the
 /// program.
 const _: () = {
     #[inline(never)]
     fn dump_bpf_map(
-        seq: *const u8,
-        map: *const BpfMap,
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
         target_id: &u32,
     ) -> u64 {
-        if !map.is_null() && low32(probe32(map.cast(), 92)) == *target_id {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
+        let seq = kernel_pointer::<u8>(meta.seq);
+        let map = nullable_argument::<kernel::BpfMap>(context, 1)
+            .map_or(ptr::null(), Trusted::as_ptr)
+            .cast::<BpfMap>();
+        if !map.is_null()
+            && low32(probe32(map.cast::<kernel::BpfMap>(), field!(BpfMap, id)))
+                == *target_id
+        {
             let count = bpf_map_sum_elem_count(map).cast_signed();
             seq_printf(seq, b"%lld\0", [count.cast_unsigned()]);
         }

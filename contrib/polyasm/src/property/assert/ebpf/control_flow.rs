@@ -67,6 +67,13 @@
 //! `tests/errors/err-invalid-reg-dst.data`,
 //! `tests/errors/err-invalid-reg-src.data`, `tests/err-write-r10.dst` and the
 //! program of `custom_tests/srcs/ubpf_test_jit_unexpected_instruction.cc`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use super::*;
 
@@ -90,7 +97,7 @@ use super::*;
 /// `out_of_range_jump2_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
-    fn unreachable() -> u64 {
+    fn unreachable(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         if unreachable_instruction() {
             return ended();
         }
@@ -98,7 +105,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unreachable_unprivileged() -> u64 {
+    fn unreachable_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         if unreachable_instruction() {
             return ended();
@@ -107,7 +116,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unreachable2() -> u64 {
+    fn unreachable2(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         if unreachable_instruction() {
             return ended();
         }
@@ -115,7 +124,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unreachable2_unprivileged() -> u64 {
+    fn unreachable2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         if unreachable_instruction() {
             return ended();
@@ -124,7 +135,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn out_of_range_jump() -> u64 {
+    fn out_of_range_jump(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         if unreachable_instruction() {
             return ended();
         }
@@ -132,7 +145,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn out_of_range_jump_unprivileged() -> u64 {
+    fn out_of_range_jump_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         if unreachable_instruction() {
             return ended();
@@ -141,7 +156,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn out_of_range_jump2() -> u64 {
+    fn out_of_range_jump2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         if unreachable_instruction() {
             return ended();
         }
@@ -149,7 +166,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn out_of_range_jump2_unprivileged() -> u64 {
+    fn out_of_range_jump2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         if unreachable_instruction() {
             return ended();
@@ -158,7 +177,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_dw_ldsx() -> u64 {
+    fn invalid_dw_ldsx(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
@@ -190,7 +209,7 @@ const _: () = {
 /// `loop2_back_edge_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
-    fn loop_back_edge() -> u64 {
+    fn loop_back_edge(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         loop {
             if unreachable_instruction() {
                 return ended();
@@ -199,7 +218,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn loop_back_edge_unprivileged() -> u64 {
+    fn loop_back_edge_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         loop {
             if unreachable_instruction() {
@@ -209,7 +230,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn loop2_back_edge() -> u64 {
+    fn loop2_back_edge(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         loop {
             let r0 = ended();
             let _r1 = r0;
@@ -222,7 +243,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn loop2_back_edge_unprivileged() -> u64 {
+    fn loop2_back_edge_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         loop {
             let r0 = ended();
@@ -296,7 +319,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn conditional_loop2() -> u64 {
+    fn conditional_loop2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r9: u64 = 2;
         let r3: u64 = 0x20;
         let r4: u64 = 0x35;
@@ -314,7 +339,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn conditional_loop2_unprivileged() -> u64 {
+    fn conditional_loop2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r9: u64 = 2;
         let r3: u64 = 0x20;
@@ -333,7 +360,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uncond_loop_after_cond_jmp() -> u64 {
+    fn uncond_loop_after_cond_jmp(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         if r0 > 0 {
             return r0;
@@ -345,7 +374,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uncond_loop_after_cond_jmp_unprivileged() -> u64 {
+    fn uncond_loop_after_cond_jmp_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         if r0 > 0 {
@@ -365,7 +396,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uncond_loop_in_subprog_after_cond_jmp(r1: u64) -> u64 {
+    fn uncond_loop_in_subprog_after_cond_jmp(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        r1: u64,
+    ) -> u64 {
         let mut r0: u64 = 0;
         if r0 > 0 {
             return r0;
@@ -398,18 +432,24 @@ const _: () = {
 /// other three.
 const _: () = {
     #[inline(never)]
-    fn bpf_trap_with_simple_c() -> u64 {
+    fn bpf_trap_with_simple_c(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn bpf_trap_at_func_end() -> u64 {
+    fn bpf_trap_at_func_end(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 0;
         ended()
     }
 
     #[inline(never)]
-    fn dead_bpf_trap_in_middle() -> u64 {
+    fn dead_bpf_trap_in_middle(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         if r0 != 0 {
             ended();
@@ -419,7 +459,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn live_bpf_trap_in_middle() -> u64 {
+    fn live_bpf_trap_in_middle(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         if r0 != 1 {
             ended();
@@ -452,7 +494,7 @@ const _: () = {
     static JT0: [u64; 2] = [5, 7];
 
     #[inline(never)]
-    fn jump_table_ok() -> u64 {
+    fn jump_table_ok(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let r0 = load64(r0, 0);
@@ -464,7 +506,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_reserved_field_src_reg() -> u64 {
+    fn jump_table_reserved_field_src_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _r0 = load64(r0, 0);
@@ -472,7 +516,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_reserved_field_non_zero_off() -> u64 {
+    fn jump_table_reserved_field_non_zero_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _r0 = load64(r0, 0);
@@ -480,7 +526,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_reserved_field_non_zero_imm() -> u64 {
+    fn jump_table_reserved_field_non_zero_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _r0 = load64(r0, 0);
@@ -510,7 +558,9 @@ const _: () = {
     static JT0: [u64; 1] = [4];
 
     #[inline(never)]
-    fn jump_table_terminal_gotox() -> u64 {
+    fn jump_table_terminal_gotox(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0 = (&raw const JT0).cast::<u8>();
         let r0 = load64(r0, 0);
         match r0 {
@@ -535,13 +585,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_terminal_gotox_subprog() -> u64 {
+    fn jump_table_terminal_gotox_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         terminal_gotox_subprog1();
         terminal_gotox_subprog2()
     }
 
     #[inline(never)]
-    fn jump_table_no_jump_table() -> u64 {
+    fn jump_table_no_jump_table(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -569,7 +623,9 @@ const _: () = {
     static JT1: [u64; 2] = [5, 7];
 
     #[inline(never)]
-    fn jump_table_incorrect_dst_reg_type() -> u64 {
+    fn jump_table_incorrect_dst_reg_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _r0 = load64(r0, 0);
@@ -578,7 +634,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_invalid_read_size_u32() -> u64 {
+    fn jump_table_invalid_read_size_u32(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT1).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _ = r0;
@@ -586,7 +644,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_invalid_read_size_u16() -> u64 {
+    fn jump_table_invalid_read_size_u16(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT1).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _ = r0;
@@ -594,7 +654,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_invalid_read_size_u8() -> u64 {
+    fn jump_table_invalid_read_size_u8(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT1).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _ = r0;
@@ -602,7 +664,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_misaligned_access() -> u64 {
+    fn jump_table_misaligned_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT1).cast::<u8>();
         r0 = r0.wrapping_add(1);
         let _ = r0;
@@ -610,7 +674,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_invalid_mem_acceess_pos() -> u64 {
+    fn jump_table_invalid_mem_acceess_pos(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT1).cast::<u8>();
         r0 = r0.wrapping_add(24);
         let r0 = load64(r0, 0);
@@ -622,7 +688,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_invalid_mem_acceess_neg() -> u64 {
+    fn jump_table_invalid_mem_acceess_neg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT1).cast::<u8>();
         r0 = r0.wrapping_sub(24);
         let r0 = load64(r0, 0);
@@ -657,7 +725,9 @@ const _: () = {
     static JT0: [u64; 2] = [6, 8];
 
     #[inline(never)]
-    fn jump_table_add_sub_ok() -> u64 {
+    fn jump_table_add_sub_ok(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>();
         r0 = r0.wrapping_sub(24);
         r0 = r0.wrapping_add(32);
@@ -670,7 +740,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_no_writes() -> u64 {
+    fn jump_table_no_writes(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>().cast_mut();
         r0 = r0.wrapping_add(8);
         let r1: u64 = 0xbeef;
@@ -693,7 +765,7 @@ const _: () = {
     macro use_reg($($name:ident: $register:ident;)+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 let mut r0 = (&raw const JT0).cast::<u8>();
                 r0 = r0.wrapping_add(8);
                 let $register = load64(r0, 0);
@@ -756,7 +828,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_outside_subprog() -> u64 {
+    fn jump_table_outside_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT0).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let _r0 = load64(r0, 0);
@@ -765,7 +839,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_table_contains_non_unique_values() -> u64 {
+    fn jump_table_contains_non_unique_values(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = (&raw const JT1).cast::<u8>();
         r0 = r0.wrapping_add(8);
         let r0 = load64(r0, 0);
@@ -777,7 +853,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_fill_ptr_to_insn() -> u64 {
+    fn spill_fill_ptr_to_insn(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0 = (&raw const JT2).cast::<u8>();
@@ -808,7 +886,7 @@ const _: () = {
     static JT0: [u64; 2] = [7, 9];
 
     #[inline(never)]
-    fn gotox() -> u64 {
+    fn gotox(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r1 = (&raw const JT0).cast::<u8>();
         r1 = r1.wrapping_add(8);
         let r2 = load64(r1, 0);
@@ -835,7 +913,7 @@ const _: () = {
 /// `7` and `7`: the kernel loads the six programs for both loaders.
 const _: () = {
     #[inline(never)]
-    fn dead_code_start() -> u64 {
+    fn dead_code_start(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r0: u64 = 7;
         if r0 >= 10 {
             let _r8 = ended();
@@ -845,7 +923,7 @@ const _: () = {
 
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn dead_code_mid_1() -> u64 {
+    fn dead_code_mid_1(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r0: u64 = 7;
         if r0 >= 0 {
             return r0;
@@ -859,7 +937,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_mid_2(random: u64) -> u64 {
+    fn dead_code_mid_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         'insn6: {
             if r0 & 1 != 0 {
@@ -875,7 +956,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_end_1() -> u64 {
+    fn dead_code_end_1(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r0: u64 = 7;
         if r0 >= 10 {
             return r0;
@@ -884,7 +965,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_end_2() -> u64 {
+    fn dead_code_end_2(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 7;
         if r0 >= 10 {
             r0 = 12;
@@ -894,7 +975,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_end_3() -> u64 {
+    fn dead_code_end_3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 7;
         if r0 >= 8 && r0 >= 10 {
             r0 = 12;
@@ -942,7 +1023,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_tail_of_main_func() -> u64 {
+    fn dead_code_tail_of_main_func(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 7;
         if r0 >= 8 {
             return subprog_5();
@@ -951,7 +1034,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_tail_of_main_func_unprivileged() -> u64 {
+    fn dead_code_tail_of_main_func_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0: u64 = 7;
         if r0 >= 8 {
@@ -971,7 +1056,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_tail_of_main_two_functions() -> u64 {
+    fn dead_code_tail_of_main_two_functions(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 7;
         if r0 >= 8 {
             return subprog_5_two();
@@ -980,7 +1067,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_tail_of_main_two_functions_unprivileged() -> u64 {
+    fn dead_code_tail_of_main_two_functions_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0: u64 = 7;
         if r0 >= 8 {
@@ -1004,14 +1093,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_function_in_the_middle_and_mid_of_another_func() -> u64 {
+    fn dead_code_function_in_the_middle_and_mid_of_another_func(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r1: u64 = 7;
         subprog_5_mid(r1)
     }
 
     #[inline(never)]
-    fn dead_code_function_in_the_middle_and_mid_of_another_func_unprivileged()
-    -> u64 {
+    fn dead_code_function_in_the_middle_and_mid_of_another_func_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r1: u64 = 7;
         subprog_5_mid(r1)
@@ -1023,7 +1115,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_middle_of_main_before_call() -> u64 {
+    fn dead_code_middle_of_main_before_call(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r1: u64 = 2;
         if r1 < 2 {
             r1 = 5;
@@ -1032,7 +1126,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_middle_of_main_before_call_unprivileged() -> u64 {
+    fn dead_code_middle_of_main_before_call_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r1: u64 = 2;
         if r1 < 2 {
@@ -1047,13 +1143,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_code_start_of_a_function() -> u64 {
+    fn dead_code_start_of_a_function(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r1: u64 = 2;
         subprog_3_start(r1)
     }
 
     #[inline(never)]
-    fn dead_code_start_of_a_function_unprivileged() -> u64 {
+    fn dead_code_start_of_a_function_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r1: u64 = 2;
         subprog_3_start(r1)
@@ -1061,7 +1161,9 @@ const _: () = {
 
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn dead_code_zero_extension() -> u64 {
+    fn dead_code_zero_extension(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         let mut r0: u64 = 0;
@@ -1104,42 +1206,42 @@ const _: () = {
 /// loads.
 const _: () = {
     #[inline(never)]
-    fn junk_insn() -> u64 {
+    fn junk_insn(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn junk_insn2() -> u64 {
+    fn junk_insn2(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn junk_insn3() -> u64 {
+    fn junk_insn3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn junk_insn4() -> u64 {
+    fn junk_insn4(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn junk_insn5() -> u64 {
+    fn junk_insn5(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn empty_prog() -> u64 {
+    fn empty_prog(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn only_exit_insn() -> u64 {
+    fn only_exit_insn(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn no_bpf_exit() -> u64 {
+    fn no_bpf_exit(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         ended()
     }
 
@@ -1173,7 +1275,9 @@ const _: () = {
     macro off_load($($line:literal $name:ident: $off:literal;)+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            ) -> u64 {
                 let _r1 = (&raw const JT).cast::<u8>().wrapping_add($off);
                 0
             }
@@ -1196,12 +1300,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gotox_check_ldimm64_off_7() -> u64 {
+    fn bpf_gotox_check_ldimm64_off_7(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn bpf_gotox_check_ldimm64_off_80() -> u64 {
+    fn bpf_gotox_check_ldimm64_off_80(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         ended()
     }
 
@@ -1239,7 +1347,9 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            ) -> u64 {
                 let mut r1 =
                     (&raw const JT).cast::<u8>().wrapping_offset($off1);
                 r1 = r1.wrapping_offset($off2);
@@ -1263,7 +1373,9 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            ) -> u64 {
                 ended()
             }
         )+
@@ -1354,7 +1466,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gotox_check_ldimm64_off_gotox_0_7_0() -> u64 {
+    fn bpf_gotox_check_ldimm64_off_gotox_0_7_0(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut r1 = (&raw const JT).cast::<u8>().wrapping_offset(0);
         r1 = r1.wrapping_offset(7);
         let _ = r1;
@@ -1362,7 +1476,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_gotox_check_ldimm64_off_gotox_0_0_7() -> u64 {
+    fn bpf_gotox_check_ldimm64_off_gotox_0_0_7(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let mut r1 = (&raw const JT).cast::<u8>().wrapping_offset(0);
         r1 = r1.wrapping_offset(0);
         let _ = r1;
@@ -1469,7 +1585,7 @@ const _: () = {
 /// kernel loads the five programs.
 const _: () = {
     #[inline(never)]
-    fn bpf_insn_array_one2one() -> u64 {
+    fn bpf_insn_array_one2one(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
         let _r0: u64 = 4;
         let _r0: u64 = 3;
         let _r0: u64 = 2;
@@ -1479,7 +1595,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_insn_array_simple() -> u64 {
+    fn bpf_insn_array_simple(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
         let _r0: u64 = 2;
         let _r0 = bpf_jiffies64();
         let _r0: u64 = 1;
@@ -1489,7 +1605,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_insn_array_deletions() -> u64 {
+    fn bpf_insn_array_deletions(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
         let _r0: u64 = 2;
         // insn 1: `goto +0`
         let _r0: u64 = 1;
@@ -1508,7 +1624,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_insn_array_deletions_with_functions() -> u64 {
+    fn bpf_insn_array_deletions_with_functions(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         // insn 0: `goto +0`
         let _r0 = bpf_jiffies64();
         // insn 2: `goto +0`
@@ -1518,7 +1636,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_insn_array_blindness() -> u64 {
+    fn bpf_insn_array_blindness(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
         let _r0: u64 = 4;
         let _r0: u64 = 3;
         let _r0: u64 = 2;
@@ -1554,39 +1672,53 @@ const _: () = {
 /// other four.
 const _: () = {
     #[inline(never)]
-    fn bpf_insn_array_incorrect_index_out_of_bounds_index() -> u64 {
+    fn bpf_insn_array_incorrect_index_out_of_bounds_index(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn bpf_insn_array_incorrect_index_mid_insn_index() -> u64 {
+    fn bpf_insn_array_incorrect_index_mid_insn_index(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn bpf_insn_array_load_unfrozen_map_unfrozen() -> u64 {
+    fn bpf_insn_array_load_unfrozen_map_unfrozen(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn bpf_insn_array_load_unfrozen_map_frozen() -> u64 {
+    fn bpf_insn_array_load_unfrozen_map_frozen(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn bpf_insn_array_no_map_reuse_first() -> u64 {
+    fn bpf_insn_array_no_map_reuse_first(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn bpf_insn_array_no_map_reuse_reuse() -> u64 {
+    fn bpf_insn_array_no_map_reuse_reuse(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn bpf_insn_array_no_map_reuse_no_fd_array() -> u64 {
+    fn bpf_insn_array_no_map_reuse_no_fd_array(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
@@ -1614,8 +1746,12 @@ const _: () = {
 /// array map (`array`). `ASSERT_EQ(prog_fd, -EINVAL)` and `ASSERT_GE(prog_fd,
 /// 0)`: the kernel ends the load of the first program and loads the second.
 const _: () = {
+    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+
     #[inline(never)]
-    fn bpf_insn_array_bpf_side_ops_insn_array() -> u64 {
+    fn bpf_insn_array_bpf_side_ops_insn_array(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.len();
         frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
@@ -1624,13 +1760,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_insn_array_bpf_side_ops_array(map: *const u8) -> u64 {
+    fn bpf_insn_array_bpf_side_ops_array(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.len();
-        let r1 = map;
+        let r1 = &raw const ARRAY;
         frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
         let r2 = frame.as_ptr().wrapping_add(r10 - 8);
-        address(bpf_map_lookup_elem(r1.cast(), r2))
+        address(bpf_map_lookup_elem(r1, r2))
     }
 
     holds!(bpf_insn_array_bpf_side_ops_array => [LinuxSafe, XDP]);
@@ -1718,20 +1856,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn one_switch(x: u64) -> u64 {
+    fn one_switch(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>, x: u64) -> u64 {
+        sleepable();
         switch(x);
         0
     }
 
     #[inline(never)]
-    fn one_switch_non_zero_sec_off(x: u64) -> u64 {
+    fn one_switch_non_zero_sec_off(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         switch(x);
         0
     }
 
     #[inline(never)]
     fn simple_test_other_sec(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         in_user: &u64,
         pid_tgid: u64,
         pid: &i32,
@@ -1745,7 +1888,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_switches(x: u64) -> u64 {
+    fn two_switches(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>, x: u64) -> u64 {
+        sleepable();
         switch(x);
         let ret_user = load64((&raw const RET_USER).cast(), 0);
         let y = x.wrapping_add(u64::from(ret_user != 0));
@@ -1779,7 +1923,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn big_jump_table(x: u64) -> u64 {
+    fn big_jump_table(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         let mut jt = [4_u8; 256];
         jt[0] = 0;
         jt[11] = 1;
@@ -1811,7 +1959,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn one_jump_two_maps(x: u64) -> u64 {
+    fn one_jump_two_maps(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         let jt1: [u8; 2] = [1, 2];
         let jt2: [u8; 2] = [3, 4];
         let a = low32(x % 2);
@@ -1840,7 +1992,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn one_map_two_jumps(x: u64) -> u64 {
+    fn one_map_two_jumps(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         let jt: [u8; 3] = [1, 2, 3];
         let a = low32((x >> 2) & 1);
         let b = low32((x >> 3) & 1);
@@ -1864,12 +2020,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f0(ctx: *const u8) -> i32 {
+    fn f0(ctx: *const Syscall<BPF_PROG_TYPE_SYSCALL>) -> i32 {
         if ctx.is_null() { 13 } else { 1 }
     }
 
     #[inline(never)]
-    fn f1(ctx: *const u8) -> u64 {
+    fn f1(ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
+        let ctx = core::ptr::from_ref(ctx);
         set_ret_user(0);
         i64::from(f0(ctx)).cast_unsigned()
     }
@@ -1888,13 +2046,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn use_static_global1(x: u64) -> u64 {
+    fn use_static_global1(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         set_ret_user(0);
         i64::from(__static_global(x)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn use_static_global2(x: u64) -> u64 {
+    fn use_static_global2(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         set_ret_user(0);
         adjust_insns(x.wrapping_add(1));
         i64::from(__static_global(x)).cast_unsigned()
@@ -1902,7 +2068,7 @@ const _: () = {
 
     #[inline(never)]
     fn use_static_global_other_sec(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         in_user: &u64,
         pid_tgid: u64,
         pid: &i32,
@@ -1914,13 +2080,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn use_nonstatic_global1(x: u64) -> u64 {
+    fn use_nonstatic_global1(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         set_ret_user(0);
         i64::from(__nonstatic_global(x)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn use_nonstatic_global2(x: u64) -> u64 {
+    fn use_nonstatic_global2(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         set_ret_user(0);
         adjust_insns(x.wrapping_add(1));
         i64::from(__nonstatic_global(x)).cast_unsigned()
@@ -1928,7 +2102,7 @@ const _: () = {
 
     #[inline(never)]
     fn use_nonstatic_global_other_sec(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         in_user: &u64,
         pid_tgid: u64,
         pid: &i32,
@@ -1940,7 +2114,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_with_nonzero_offset(x: u64) -> u64 {
+    fn load_with_nonzero_offset(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        x: u64,
+    ) -> u64 {
+        sleepable();
         let jj: [u8; 3] = [1, 2, 3];
         if x == 2 {
             match jj[offset(x)] {
@@ -2002,8 +2180,20 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn early_exit_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 3;
+        if unreachable_instruction() {
+            let r0: u64 = 4;
+            return r0;
+        }
+        r0
+    }
+
     holds!(early_exit => [EBPF]);
-    breaks!(early_exit => [LinuxSafe, XDP]);
+    breaks!(early_exit_kernel => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/errors/err-infinite-loop.data`,
@@ -2040,7 +2230,27 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_infinite_loop_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
     fn err_jmp_out() -> u64 {
+        if unreachable_instruction() {
+            return ended();
+        }
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_jmp_out_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         if unreachable_instruction() {
             return ended();
         }
@@ -2056,7 +2266,24 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_jmp_lddw_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        if unreachable_instruction() {
+            let _r0: u64 = 0x1122_3344_5566_7788;
+        }
+        ended()
+    }
+
+    #[inline(never)]
     fn err_unknown_opcode() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_unknown_opcode_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -2066,7 +2293,21 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_invalid_reg_dst_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
     fn err_invalid_reg_src() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn err_invalid_reg_src_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -2076,7 +2317,21 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn err_write_r10_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
     fn jit_unexpected_instruction() -> u64 {
+        ended()
+    }
+
+    #[inline(never)]
+    fn jit_unexpected_instruction_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -2089,6 +2344,17 @@ const _: () = {
         err_invalid_reg_src,
         err_write_r10,
         jit_unexpected_instruction,
-        => [EBPF, LinuxSafe, XDP]
+        => [EBPF]
+    );
+    breaks!(
+        err_infinite_loop_kernel,
+        err_jmp_out_kernel,
+        err_jmp_lddw_kernel,
+        err_unknown_opcode_kernel,
+        err_invalid_reg_dst_kernel,
+        err_invalid_reg_src_kernel,
+        err_write_r10_kernel,
+        jit_unexpected_instruction_kernel,
+        => [LinuxSafe, XDP]
     );
 };

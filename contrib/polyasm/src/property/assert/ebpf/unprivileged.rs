@@ -54,7 +54,11 @@ use super::*;
 /// &tuple, sizeof tuple, 0, 0)` takes the 36 bytes of the tuple at `r10 -
 /// 48`.
 #[inline(always)]
-fn sk_lookup_tcp(context: *const u8, r10: *mut u8) -> *const u8 {
+fn sk_lookup_tcp(
+    context: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    r10: *mut u8,
+) -> *const u8 {
+    let context = context.cast::<u8>();
     let r2: u64 = 0;
     store32(r10, -8, r2);
     store64(r10, -16, r2);
@@ -82,13 +86,17 @@ fn sk_lookup_tcp(context: *const u8, r10: *mut u8) -> *const u8 {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn pseudo_btf_id_log_masks_address(bpf_prog_active: &i32) -> u64 {
+    fn pseudo_btf_id_log_masks_address(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        bpf_prog_active: &i32,
+    ) -> u64 {
         let _r1 = ptr::from_ref(bpf_prog_active);
         0
     }
 
     #[inline(never)]
     fn pseudo_btf_id_log_masks_address_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         bpf_prog_active: &i32,
     ) -> u64 {
         unprivileged();
@@ -122,13 +130,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_pseudo_func_policy() -> u64 {
+    fn unpriv_pseudo_func_policy(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         bpf_loop(1, pseudo_func_callback, ptr::null_mut(), 0);
         0
     }
 
     #[inline(never)]
-    fn unpriv_pseudo_func_policy_unprivileged() -> u64 {
+    fn unpriv_pseudo_func_policy_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         bpf_loop(1, pseudo_func_callback, ptr::null_mut(), 0);
         0
@@ -147,7 +159,9 @@ const _: () = {
 /// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_return_pointer() -> u64 {
+    fn unpriv_return_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
         let r0 = r10;
@@ -155,7 +169,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_return_pointer_unprivileged() -> u64 {
+    fn unpriv_return_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
@@ -367,7 +383,9 @@ const _: () = {
 /// one the program type admits.
 const _: () = {
     #[inline(never)]
-    fn check_that_printk_is_disallowed() -> u64 {
+    fn check_that_printk_is_disallowed(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -396,7 +414,9 @@ const _: () = {
     static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
 
     #[inline(never)]
-    fn pass_pointer_to_helper_function() -> u64 {
+    fn pass_pointer_to_helper_function(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -410,7 +430,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn pass_pointer_to_helper_function_unprivileged() -> u64 {
+    fn pass_pointer_to_helper_function_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
@@ -441,7 +463,9 @@ const _: () = {
     static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
 
     #[inline(never)]
-    fn on_stack_to_helper_function() -> u64 {
+    fn on_stack_to_helper_function(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -452,7 +476,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_stack_to_helper_function_unprivileged() -> u64 {
+    fn on_stack_to_helper_function_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_hash_8b = &raw const MAP_HASH_8B;
         let mut frame = [0_u8; 8];
@@ -483,7 +509,9 @@ const _: () = {
 /// `from_stack_in_small_chunks_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
-    fn mangle_pointer_on_stack_1() -> u64 {
+    fn mangle_pointer_on_stack_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(r10));
@@ -493,7 +521,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mangle_pointer_on_stack_1_unprivileged() -> u64 {
+    fn mangle_pointer_on_stack_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -504,7 +534,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mangle_pointer_on_stack_2() -> u64 {
+    fn mangle_pointer_on_stack_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(r10));
@@ -514,7 +546,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mangle_pointer_on_stack_2_unprivileged() -> u64 {
+    fn mangle_pointer_on_stack_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -525,7 +559,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn from_stack_in_small_chunks() -> u64 {
+    fn from_stack_in_small_chunks(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(r10));
@@ -534,7 +570,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn from_stack_in_small_chunks_unprivileged() -> u64 {
+    fn from_stack_in_small_chunks_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -569,12 +607,16 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_write_pointer_into_ctx() -> u64 {
+    fn unpriv_write_pointer_into_ctx(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn unpriv_write_pointer_into_ctx_unprivileged() -> u64 {
+    fn unpriv_write_pointer_into_ctx_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
@@ -769,7 +811,7 @@ const _: () = {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r8 = ptr::from_mut(context).cast::<u8>();
-        let r0 = sk_lookup_tcp(r8, r10);
+        let r0 = sk_lookup_tcp(r8.cast(), r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
         let mut slot = ptr::null_mut();
@@ -805,7 +847,7 @@ const _: () = {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r8 = ptr::from_mut(context).cast::<u8>();
-        let r0 = sk_lookup_tcp(r8, r10);
+        let r0 = sk_lookup_tcp(r8.cast(), r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
         let mut slot = ptr::null_mut();
@@ -835,7 +877,7 @@ const _: () = {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r8 = ptr::from_mut(context).cast::<u8>();
-        let r0 = sk_lookup_tcp(r8, r10);
+        let r0 = sk_lookup_tcp(r8.cast(), r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
         let mut slot = ptr::null_mut();
@@ -870,7 +912,7 @@ const _: () = {
         let mut frame = [0_u8; 48];
         let r10 = frame.as_mut_ptr().wrapping_add(48);
         let r8 = ptr::from_mut(context).cast::<u8>();
-        let r0 = sk_lookup_tcp(r8, r10);
+        let r0 = sk_lookup_tcp(r8.cast(), r10);
         let r2 = r0.cast_mut();
         let r1 = r8;
         let mut slot = ptr::null_mut();
@@ -918,7 +960,10 @@ const _: () = {
 /// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn pointer_into_map_elem_value(value: Option<&mut [u8; 8]>) -> u64 {
+    fn pointer_into_map_elem_value(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -930,6 +975,7 @@ const _: () = {
 
     #[inline(never)]
     fn pointer_into_map_elem_value_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
         unprivileged();
@@ -957,7 +1003,9 @@ const _: () = {
 /// kernel loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn alu32_mov_u32_const() -> u64 {
+    fn alu32_mov_u32_const(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut w7: u32 = 0;
         w7 ^= w7;
         let r0 = u64::from(w7);
@@ -968,7 +1016,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn alu32_mov_u32_const_unprivileged() -> u64 {
+    fn alu32_mov_u32_const_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut w7: u32 = 0;
         w7 ^= w7;
@@ -997,7 +1047,9 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_partial_copy_of_pointer() -> u64 {
+    fn unpriv_partial_copy_of_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
         let _w1 = low32(address(r10));
@@ -1005,7 +1057,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_partial_copy_of_pointer_unprivileged() -> u64 {
+    fn unpriv_partial_copy_of_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
@@ -1072,8 +1126,10 @@ const _: () = {
     static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
 
     #[inline(never)]
-    fn cmp_map_pointer_with_zero(map_hash_8b: &u8) -> u64 {
-        let r1 = ptr::from_ref(map_hash_8b);
+    fn cmp_map_pointer_with_zero(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = &raw const MAP_HASH_8B;
         'l0: {
             if r1.is_null() {
                 break 'l0;
@@ -1083,9 +1139,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cmp_map_pointer_with_zero_unprivileged(map_hash_8b: &u8) -> u64 {
+    fn cmp_map_pointer_with_zero_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
-        let r1 = ptr::from_ref(map_hash_8b);
+        let r1 = &raw const MAP_HASH_8B;
         'l0: {
             if r1.is_null() {
                 break 'l0;
@@ -1095,7 +1153,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cmp_map_pointer_with_const() -> u64 {
+    fn cmp_map_pointer_with_const(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let r1 = address(map_hash_8b);
         'l0: {
@@ -1107,7 +1167,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cmp_map_pointer_with_const_unprivileged() -> u64 {
+    fn cmp_map_pointer_with_const_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_hash_8b = &raw const MAP_HASH_8B;
         let r1 = address(map_hash_8b);
@@ -1141,18 +1203,24 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_write_into_frame_pointer() -> u64 {
+    fn unpriv_write_into_frame_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn unpriv_write_into_frame_pointer_unprivileged() -> u64 {
+    fn unpriv_write_into_frame_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
 
     #[inline(never)]
-    fn unpriv_spill_fill_frame_pointer() -> u64 {
+    fn unpriv_spill_fill_frame_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r6 = r10.wrapping_offset(-8);
@@ -1161,7 +1229,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_spill_fill_frame_pointer_unprivileged() -> u64 {
+    fn unpriv_spill_fill_frame_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -1193,7 +1263,9 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_cmp_of_frame_pointer() -> u64 {
+    fn unpriv_cmp_of_frame_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
         'l0: {
@@ -1205,7 +1277,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_cmp_of_frame_pointer_unprivileged() -> u64 {
+    fn unpriv_cmp_of_frame_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let frame = [0_u8; 0];
         let r10 = frame.as_ptr();
@@ -1218,7 +1292,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_cmp_of_stack_pointer() -> u64 {
+    fn unpriv_cmp_of_stack_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let r2 = r10.wrapping_offset(-8);
@@ -1231,7 +1307,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_cmp_of_stack_pointer_unprivileged() -> u64 {
+    fn unpriv_cmp_of_stack_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
@@ -1268,7 +1346,9 @@ const _: () = {
 /// `unpriv_adding_of_fp_imm_unprivileged`: the kernel ends both loads for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_adding_of_fp_reg() -> u64 {
+    fn unpriv_adding_of_fp_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
@@ -1279,7 +1359,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_adding_of_fp_reg_unprivileged() -> u64 {
+    fn unpriv_adding_of_fp_reg_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -1291,7 +1373,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_adding_of_fp_imm() -> u64 {
+    fn unpriv_adding_of_fp_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
@@ -1302,7 +1386,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_adding_of_fp_imm_unprivileged() -> u64 {
+    fn unpriv_adding_of_fp_imm_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -1343,6 +1429,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn unpriv_spec_v1_type_confusion(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         first: Option<&[u8; 8]>,
         second: Option<&[u8; 8]>,
     ) -> u64 {
@@ -1384,6 +1471,7 @@ const _: () = {
 
     #[inline(never)]
     fn unpriv_spec_v1_type_confusion_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         first: Option<&[u8; 8]>,
         second: Option<&[u8; 8]>,
     ) -> u64 {
@@ -1441,7 +1529,9 @@ const _: () = {
 /// the kernel loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn unpriv_ldimm64_spectre_v4() -> u64 {
+    fn unpriv_ldimm64_spectre_v4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0x2020200005642020;
@@ -1450,7 +1540,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unpriv_ldimm64_spectre_v4_unprivileged() -> u64 {
+    fn unpriv_ldimm64_spectre_v4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -1482,6 +1574,7 @@ const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
     fn unpriv_spectre_v1_and_v4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         first: Option<&[u8; 8]>,
         second: Option<&[u8; 8]>,
     ) -> u64 {
@@ -1521,6 +1614,7 @@ const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
     fn unpriv_spectre_v1_and_v4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         first: Option<&[u8; 8]>,
         second: Option<&[u8; 8]>,
     ) -> u64 {
@@ -1584,7 +1678,9 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn unpriv_spectre_v1_and_v4_simple() -> u64 {
+    fn unpriv_spectre_v1_and_v4_simple(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 64];
         let r10 = frame.as_mut_ptr().wrapping_add(64);
         let mut r8: u64 = 0;
@@ -1620,7 +1716,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn unpriv_spectre_v1_and_v4_simple_unprivileged() -> u64 {
+    fn unpriv_spectre_v1_and_v4_simple_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 64];
         let r10 = frame.as_mut_ptr().wrapping_add(64);
@@ -1657,7 +1755,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn unpriv_ldimm64_spectre_v1_and_v4_simple() -> u64 {
+    fn unpriv_ldimm64_spectre_v1_and_v4_simple(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 64];
         let r10 = frame.as_mut_ptr().wrapping_add(64);
         let mut r8: u64 = 0;
@@ -1694,7 +1794,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_assignments)]
-    fn unpriv_ldimm64_spectre_v1_and_v4_simple_unprivileged() -> u64 {
+    fn unpriv_ldimm64_spectre_v1_and_v4_simple_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 64];
         let r10 = frame.as_mut_ptr().wrapping_add(64);
@@ -1815,7 +1917,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_nospec_slot_index() -> u64 {
+    fn stack_write_nospec_slot_index(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0: u64 = 0;
@@ -1825,7 +1929,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_write_nospec_slot_index_unprivileged() -> u64 {
+    fn stack_write_nospec_slot_index_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);

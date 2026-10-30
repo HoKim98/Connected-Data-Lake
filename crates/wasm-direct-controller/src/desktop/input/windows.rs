@@ -12,7 +12,8 @@ use alloc::{string::String, vec::Vec};
 use consts::{
     CLIPBOARD_CLASS, CLIPBOARD_FILES_FORMAT, CLIPBOARD_FILES_MAX,
     CLIPBOARD_PATH_UNITS, CLIPBOARD_PATHS_BYTES, CLIPBOARD_TEXT_BYTES,
-    CLIPBOARD_TEXT_FORMAT, CLIPBOARD_UTF8_BYTES, FUNCTION_KEYS, WHEEL_DELTA,
+    CLIPBOARD_TEXT_FORMAT, CLIPBOARD_UTF8_BYTES, FUNCTION_KEYS,
+    POINTER_POSITION_MAX, WHEEL_DELTA,
 };
 use core::{mem, ptr};
 use wasm_direct_core::{
@@ -34,7 +35,9 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::*,
         Shell::{DROPFILES, DragQueryFileW},
         WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, HWND_MESSAGE, SetCursorPos,
+            CreateWindowExW, DestroyWindow, GetSystemMetrics, HWND_MESSAGE,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
         },
     },
 };
@@ -107,13 +110,39 @@ impl Input {
     }
 
     pub fn move_mouse(&mut self, x: i32, y: i32) -> Result<()> {
-        if unsafe { SetCursorPos(x, y) } == 0 {
-            bail!(
-                PermissionDenied,
-                "Windows did not accept the pointer position"
-            );
-        }
-        Ok(())
+        // 교시: "원격 데스크톱 기능을 추가하라, KVM, 오디오 지원"
+        // Pointer positions use the same input queue as keys and buttons.
+        // Virtual desktop coordinates retain monitors with negative origins.
+        let (left, top, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let position = |value: i32, origin: i32, size: i32| {
+            ((i64::from(value) - i64::from(origin))
+                * i64::from(POINTER_POSITION_MAX)
+                / i64::from((size - 1).max(1)))
+            .clamp(0, i64::from(POINTER_POSITION_MAX)) as i32
+        };
+        send(INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: position(x, left, width),
+                    dy: position(y, top, height),
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE
+                        | MOUSEEVENTF_ABSOLUTE
+                        | MOUSEEVENTF_VIRTUALDESK
+                        | MOUSEEVENTF_MOVE_NOCOALESCE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        })
     }
 
     pub fn move_relative(&mut self, x: i32, y: i32) -> Result<()> {

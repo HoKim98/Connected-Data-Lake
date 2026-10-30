@@ -28,7 +28,9 @@ where
                 let _ = diagnostics
                     .write(
                         crate::platform::DiagnosticLevel::Error,
-                        format_args!("controller response awaiting {operation}"),
+                        format_args!(
+                            "controller response awaiting {operation}"
+                        ),
                     )
                     .await;
             }

@@ -2,6 +2,14 @@
 pub const INITIAL_INDEX: u64 = 0;
 pub const INITIAL_TERM: u64 = 0;
 pub const PEER_PORT: u16 = 17948;
+// 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+pub const READY_PORT: u16 = 17949;
+pub(crate) const ADMISSION_SOURCES: usize = 5;
+pub const READY_RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+pub const RECOVERING_RESPONSE: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+pub const PROBE_BYTES: usize = 4096;
 pub const QUEUE_CAPACITY: i32 = 64;
 pub const REPLY_CAPACITY: i32 = 1;
 pub const FRAME_BYTES: usize = 262_144;

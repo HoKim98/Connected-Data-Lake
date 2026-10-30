@@ -90,7 +90,9 @@ const _: () = {
     static MAP_ARRAY_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 1, 0);
 
     #[inline(never)]
-    fn read_with_negative_offset_rejected() -> u64 {
+    fn read_with_negative_offset_rejected(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let r1 = map_array_48b;
         let _r6 = load64(r1.cast(), -8);
@@ -98,7 +100,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_with_negative_offset_rejected_unprivileged() -> u64 {
+    fn read_with_negative_offset_rejected_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let r1 = map_array_48b;
@@ -107,7 +111,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_map_ptr_write_rejected() -> u64 {
+    fn bpf_map_ptr_write_rejected(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -120,7 +126,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_map_ptr_write_rejected_unprivileged() -> u64 {
+    fn bpf_map_ptr_write_rejected_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let mut frame = [0_u8; 8];
@@ -134,7 +142,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_non_existent_field_rejected() -> u64 {
+    fn read_non_existent_field_rejected(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
         let r1 = map_array_48b;
@@ -143,7 +153,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_non_existent_field_rejected_unprivileged() -> u64 {
+    fn read_non_existent_field_rejected_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
@@ -153,7 +165,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_beyond_sha_field_rejected() -> u64 {
+    fn read_beyond_sha_field_rejected(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
         let r1 = map_array_48b;
@@ -162,7 +176,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_beyond_sha_field_rejected_unprivileged() -> u64 {
+    fn read_beyond_sha_field_rejected_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
@@ -172,7 +188,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_read_ops_field_accepted() -> u64 {
+    fn ptr_read_ops_field_accepted(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
         let r1 = map_array_48b;
@@ -181,7 +199,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_read_ops_field_accepted_unprivileged() -> u64 {
+    fn ptr_read_ops_field_accepted_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_array_48b = &raw const MAP_ARRAY_48B;
         let _r6: u64 = 0;
@@ -219,7 +239,9 @@ const _: () = {
     static MAP_HASH_16B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 16, 1, 0);
 
     #[inline(never)]
-    fn map_ptr_map_ptr_r() -> u64 {
+    fn map_ptr_map_ptr_r(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_hash_16b = &raw const MAP_HASH_16B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -233,7 +255,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_map_ptr_r_unprivileged() -> u64 {
+    fn map_ptr_map_ptr_r_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_hash_16b = &raw const MAP_HASH_16B;
         let mut frame = [0_u8; 8];
@@ -248,7 +272,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_r_r_map_ptr() -> u64 {
+    fn _0_r_r_map_ptr(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let map_hash_16b = &raw const MAP_HASH_16B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -263,7 +287,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_r_r_map_ptr_unprivileged() -> u64 {
+    fn _0_r_r_map_ptr_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_hash_16b = &raw const MAP_HASH_16B;
         let mut frame = [0_u8; 8];
@@ -299,12 +325,16 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 8, 0);
 
     #[inline(never)]
-    fn dummy_prog_42_socket() -> u64 {
+    fn dummy_prog_42_socket(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         42
     }
 
     #[inline(never)]
-    fn dummy_prog_24_socket() -> u64 {
+    fn dummy_prog_24_socket(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         24
     }
 
@@ -409,12 +439,12 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
         let map_array_48b = &raw const MAP_ARRAY_48B;
-        let map_in_map = &raw const MAP_IN_MAP;
+        let map_in_map = &MAP_IN_MAP;
         let context = core::ptr::from_ref(context).cast::<u8>();
         let r0 = if context.is_null() {
             lookup_hash_map_in_map__1(map_array_48b.cast())
         } else {
-            lookup_hash_map_in_map__2(map_in_map.cast())
+            lookup_hash_map_in_map__2(map_in_map)
         };
         let r1 = r0;
         let mut frame = [0_u8; 8];
@@ -575,7 +605,9 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 8, BPF_F_INNER_MAP);
 
     #[inline(never)]
-    fn map_in_map_access() -> u64 {
+    fn map_in_map_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
@@ -592,7 +624,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_in_map_access_unprivileged() -> u64 {
+    fn map_in_map_access_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
@@ -610,7 +644,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_in_map_dynamic_inner_array_lookup_is_nullable() -> u64 {
+    fn map_in_map_dynamic_inner_array_lookup_is_nullable(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_in_map_dyn = &raw const MAP_IN_MAP_DYN;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -628,7 +664,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_in_map_state_pruning() -> u64 {
+    fn map_in_map_state_pruning(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
@@ -653,7 +691,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_inner_map_pointer() -> u64 {
+    fn invalid_inner_map_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
@@ -671,7 +711,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn invalid_inner_map_pointer_unprivileged() -> u64 {
+    fn invalid_inner_map_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
@@ -690,7 +732,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_the_inner_map_pointer() -> u64 {
+    fn on_the_inner_map_pointer(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
@@ -705,7 +749,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_the_inner_map_pointer_unprivileged() -> u64 {
+    fn on_the_inner_map_pointer_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
@@ -751,9 +797,11 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn map_ptr_is_never_null(map_in_map: &u8) -> u64 {
+    fn map_ptr_is_never_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
-        let r1 = core::ptr::from_ref(map_in_map);
+        let r1 = &raw const MAP_IN_MAP;
         if r1.is_null() {
             return ended();
         }
@@ -761,7 +809,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_is_never_null_inner() -> u64 {
+    fn map_ptr_is_never_null_inner(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
@@ -778,7 +828,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_is_never_null_inner_spill_fill() -> u64 {
+    fn map_ptr_is_never_null_inner_spill_fill(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_in_map = &raw const MAP_IN_MAP;
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
@@ -828,7 +880,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_ptr_is_never_null_rb() -> u64 {
+    fn map_ptr_is_never_null_rb(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let rb_in_map = &raw const RB_IN_MAP;
         let mut rb_ctx = [0_u8; 24];
         let event_ctx = rb_ctx.as_mut_ptr();
@@ -872,7 +926,9 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 8, 0);
 
     #[inline(never)]
-    fn map_lookup_in_stack_trace() -> u64 {
+    fn map_lookup_in_stack_trace(
+        _context: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+    ) -> u64 {
         let map_stacktrace = &raw const MAP_STACKTRACE;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -883,7 +939,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_lookup_in_prog_array() -> u64 {
+    fn map_lookup_in_prog_array(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -894,7 +952,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn map_lookup_in_prog_array_unprivileged() -> u64 {
+    fn map_lookup_in_prog_array_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let map_prog2_socket = &raw const MAP_PROG2_SOCKET;
         let mut frame = [0_u8; 8];
@@ -914,25 +974,27 @@ const _: () = {
 };
 
 /// `prog_tests/fd_array.c:98`, `__load_test_prog`, the `xdp` program of
-/// `fd_array_cnt`: `r1` takes the map (`BPF_LD_MAP_FD`), the 8 frame bytes
-/// at `r10 - 8` take the key 0, `bpf_map_lookup_elem(r1, r10 - 8)` runs, and
-/// the program returns 0. The paths `no-fd-array`, `fd-array-ok`,
-/// `fd-array-dup-input`, `fd-array-ref-maps-in-array` and
-/// `fd-array-ref-btfs` pass it a null `fd_array` or one of maps and BTF
-/// objects the kernel binds to the program, each `ASSERT_GE(prog_fd, 0)`: the
-/// kernel loads the program.
+/// `fd_array_cnt`: `r1` takes the map of `new_map` (`BPF_LD_MAP_FD`, an array
+/// of one 8-byte value under a 4-byte key), the 8 frame bytes at `r10 - 8` take
+/// the key 0, `bpf_map_lookup_elem(r1, r10 - 8)` runs, and the program returns
+/// 0. The paths `no-fd-array`, `fd-array-ok`, `fd-array-dup-input`,
+/// `fd-array-ref-maps-in-array` and `fd-array-ref-btfs` pass it a null
+/// `fd_array` or one of maps and BTF objects the kernel binds to the program,
+/// each `ASSERT_GE(prog_fd, 0)`: the kernel loads the program.
 const _: () = {
+    static MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[rustc_macro_transparency = "semiopaque"]
     macro lookup_program($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name(map: *const u8) -> u64 {
+            fn $name(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
                 let mut frame = [0_u8; 8];
                 let r10 = frame.len();
-                let r1 = map;
+                let r1 = &raw const MAP;
                 frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
                 let r2 = frame.as_ptr().wrapping_add(r10 - 8);
-                let _r0 = bpf_map_lookup_elem(r1.cast(), r2);
+                let _r0 = bpf_map_lookup_elem(r1, r2);
                 0
             }
         )+
@@ -963,29 +1025,37 @@ const _: () = {
 /// `ASSERT_GE(prog_fd, 0)` and `ASSERT_EQ(prog_fd, -E2BIG)`: the kernel loads
 /// the third program and ends the load of the other three.
 const _: () = {
+    static MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
+
     #[inline(never)]
-    fn fd_array_cnt_fd_array_trash_input_trash_1() -> u64 {
+    fn fd_array_cnt_fd_array_trash_input_trash_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn fd_array_cnt_fd_array_trash_input_trash_2() -> u64 {
+    fn fd_array_cnt_fd_array_trash_input_trash_2(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn fd_array_cnt_fd_array_trash_input_trash_removed(map: *const u8) -> u64 {
+    fn fd_array_cnt_fd_array_trash_input_trash_removed(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.len();
-        let r1 = map;
+        let r1 = &raw const MAP;
         frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
         let r2 = frame.as_ptr().wrapping_add(r10 - 8);
-        let _r0 = bpf_map_lookup_elem(r1.cast(), r2);
+        let _r0 = bpf_map_lookup_elem(r1, r2);
         0
     }
 
     #[inline(never)]
-    fn fd_array_cnt_fd_array_2big() -> u64 {
+    fn fd_array_cnt_fd_array_2big(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
         ended()
     }
 
@@ -1024,7 +1094,7 @@ const _: () = {
 
     #[inline(always)]
     fn acc_map_in_map(
-        outer_map: *const BpfMap,
+        outer_map: &'static BpfMap,
         tgid: &i32,
         pid_tgid: u64,
     ) -> u64 {
@@ -1055,26 +1125,52 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_map_in_array(tgid: &i32, pid_tgid: u64) -> u64 {
-        let outer_array_map = &raw const OUTER_ARRAY_MAP;
+    fn access_map_in_array(
+        _context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
+        tgid: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        let outer_array_map = &OUTER_ARRAY_MAP;
         acc_map_in_map(outer_array_map, tgid, pid_tgid)
     }
 
     #[inline(never)]
-    fn sleepable_access_map_in_array(tgid: &i32, pid_tgid: u64) -> u64 {
-        let outer_array_map = &raw const OUTER_ARRAY_MAP;
+    fn sleepable_access_map_in_array(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        tgid: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        sleepable();
+        let outer_array_map = &OUTER_ARRAY_MAP;
         acc_map_in_map(outer_array_map, tgid, pid_tgid)
     }
 
     #[inline(never)]
-    fn access_map_in_htab(tgid: &i32, pid_tgid: u64) -> u64 {
-        let outer_htab_map = &raw const OUTER_HTAB_MAP;
+    fn access_map_in_htab(
+        _context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
+        tgid: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        let outer_htab_map = &OUTER_HTAB_MAP;
         acc_map_in_map(outer_htab_map, tgid, pid_tgid)
     }
 
     #[inline(never)]
-    fn sleepable_access_map_in_htab(tgid: &i32, pid_tgid: u64) -> u64 {
-        let outer_htab_map = &raw const OUTER_HTAB_MAP;
+    fn sleepable_access_map_in_htab(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        tgid: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
+        sleepable();
+        let outer_htab_map = &OUTER_HTAB_MAP;
         acc_map_in_map(outer_htab_map, tgid, pid_tgid)
     }
 
@@ -1102,7 +1198,9 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 5, 0);
 
     #[inline(never)]
-    fn handle__sys_enter() -> u64 {
+    fn handle__sys_enter(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let outer_map1 = &raw const OUTER_MAP1;
         let outer_key: i32 = 2;
         let inner_key: i32 = 3;
@@ -1153,7 +1251,10 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, BPF_F_INNER_MAP);
 
     #[inline(never)]
-    fn handle__sys_enter(input: &i32) -> u64 {
+    fn handle__sys_enter(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        input: &i32,
+    ) -> u64 {
         let outer_arr = &raw const OUTER_ARR;
         let outer_hash = &raw const OUTER_HASH;
         let outer_arr_dyn = &raw const OUTER_ARR_DYN;
@@ -1219,6 +1320,11 @@ const _: () = {
 
     #[inline(never)]
     fn add_to_list_in_inner_array(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         pid: &i32,
         match_value: &u64,
         done: &mut bool,
@@ -1264,15 +1370,37 @@ const _: () = {
 /// `map_in_map_btf__open_and_load()` and on
 /// `normal_map_btf__open_and_load()`: the kernel loads both programs.
 const _: () = {
+    /// `struct node_data` (`progs/normal_map_btf.c`, 32 bytes): `data` 0,
+    /// `node` 8.
+    #[repr(C)]
+    struct NodeData {
+        data: u64,
+        node: BpfListNode,
+    }
+
+    /// `struct map_value` (`progs/normal_map_btf.c`, 24 bytes): `head` 0,
+    /// `lock` 16.
+    #[repr(C)]
+    struct MapValue {
+        head: BpfListHead<NodeData, { core::mem::offset_of!(NodeData, node) }>,
+        lock: BpfSpinLock,
+    }
+
     static OUTER_ARRAY: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0)
             .inner(&OUTER_ARRAY_INNER);
     static OUTER_ARRAY_INNER: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0);
-    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0);
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0).value::<MapValue>();
+    static ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0).value::<MapValue>();
 
     #[inline(never)]
     fn add_to_list_in_inner_array(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         pid: &i32,
         done: &mut bool,
         pid_tgid: u64,
@@ -1291,12 +1419,11 @@ const _: () = {
         if value.is_null() {
             return 0;
         }
-        let new = bpf_obj_new(local_type_id);
-        if new.is_null() {
+        let Some(new) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(value.wrapping_add(16));
-        bpf_list_push_back(value, new.wrapping_add(8));
+        bpf_list_push_back(member!(value, MapValue, head), new.cast());
         bpf_spin_unlock(value.wrapping_add(16));
         *done = true;
         0
@@ -1304,6 +1431,11 @@ const _: () = {
 
     #[inline(never)]
     fn add_to_list_in_array(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         pid: &i32,
         done: &mut bool,
         pid_tgid: u64,
@@ -1318,12 +1450,11 @@ const _: () = {
         if value.is_null() {
             return 0;
         }
-        let new = bpf_obj_new(local_type_id);
-        if new.is_null() {
+        let Some(new) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(value.wrapping_add(16));
-        bpf_list_push_back(value, new.wrapping_add(8));
+        bpf_list_push_back(member!(value, MapValue, head), new.cast());
         bpf_spin_unlock(value.wrapping_add(16));
         *done = true;
         0
@@ -1348,7 +1479,13 @@ const _: () = {
     static EXCL_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn should_have_access() -> u64 {
+    fn should_have_access(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let excl_map = &raw const EXCL_MAP;
         let key: i32 = 0;
         let value: i32 = 0xdeadbeef_u32.cast_signed();
@@ -1362,7 +1499,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn should_not_have_access() -> u64 {
+    fn should_not_have_access(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         ended()
     }
 
@@ -1390,7 +1533,7 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn xdp_mimtest0() -> u64 {
+    fn xdp_mimtest0(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let mim_array = &raw const MIM_ARRAY;
         let mim_hash = &raw const MIM_HASH;
         let value: i32 = 123;
@@ -1434,7 +1577,7 @@ const _: () = {
 /// of the object ends.
 const _: () = {
     #[inline(never)]
-    fn xdp_noop0() -> u64 {
+    fn xdp_noop0(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         ended()
     }
 
@@ -1455,14 +1598,17 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 2, 0);
 
     #[inline(never)]
-    fn tailcall_1(value: &mut i32) -> u64 {
+    fn tailcall_1(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        value: &mut i32,
+    ) -> u64 {
         *value = 42;
         0
     }
 
     #[inline(never)]
     fn entry(
-        context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         my_pid: &i32,
         pid_tgid: u64,
     ) -> u64 {
@@ -1484,16 +1630,22 @@ const _: () = {
 /// returns 0 where the check of that map answers 0, 1 after the 26 checks;
 /// each check stores the line of each condition into the global `g_line`
 /// before it (`VERIFY`, the line numbers below) and answers 0 where the
-/// condition fails. The map pointers read through the `preserve_access_index`
-/// structs the loader relocates against the x86-64 kernel BTF: `struct
-/// bpf_map` (296 bytes) `map_type` 64, `key_size` 68, `value_size` 72,
-/// `max_entries` 76, `id` 92; `struct bpf_htab` (896 bytes) `count` 816,
-/// `n_buckets` 824, `elem_size` 828; `struct bpf_array` (312 bytes)
-/// `elem_size` 296; `struct bpf_ringbuf_map` (304 bytes) `rb` 296; and
-/// `struct bpf_ringbuf` `consumer_pos` 4096 and `producer_pos` 8192, read
-/// through the BTF pointer `rb`. The checks compare the fields of the map
-/// pointer with themselves (`check_bpf_map_ptr`), with the map type, the
-/// key size, the value size and `max_entries` (`MAX_ENTRIES` 8, 0 for the
+/// condition fails. Each of the 26 maps reads as the [`BpfMap`] static of
+/// its definition, and each `preserve_access_index` cast as the cast of the
+/// static to the struct of [`kernel`] the source names, the kernel struct of
+/// the map type (`map_btf_id`): `struct bpf_map` (`map_type` 56, `key_size`
+/// 60, `value_size` 64, `max_entries` 68, `id` 84) at the start of `struct
+/// bpf_htab` (832 bytes: `count` 752, `n_buckets` 760, `elem_size` 764),
+/// `struct bpf_array` (288 bytes: `elem_size` 272), `struct bpf_stack_map`
+/// (312), `struct lpm_trie` (392), `struct bpf_dtab` (320), `struct
+/// bpf_stab` (352), `struct bpf_cpu_map` (280), `struct xsk_map` (280),
+/// `struct bpf_shtab` (360), `struct bpf_cgroup_storage_map` (304), `struct
+/// reuseport_array` (272), `struct bpf_queue_stack` (288), `struct
+/// bpf_local_storage_map` (288) and `struct bpf_ringbuf_map` (280: `rb`
+/// 272), and `struct bpf_ringbuf` (`consumer_pos` 4096, `producer_pos`
+/// 8192) read through the BTF pointer `rb`. The checks compare the fields of
+/// the map pointer with themselves (`check_bpf_map_ptr`), with the map type,
+/// the key size, the value size and `max_entries` (`MAX_ENTRIES` 8, 0 for the
 /// storage maps, `page_size` for the ring buffer) and `id > 0`
 /// (`check_bpf_map_fields`); `check_hash` runs the `__noinline`
 /// `check_default_noinline`, checks `n_buckets == 8`, `elem_size == 64`,
@@ -1522,61 +1674,151 @@ const _: () = {
         }
     }
 
+    static M_HASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 4, MAX_ENTRIES, BPF_F_NO_PREALLOC);
+    static M_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, MAX_ENTRIES, 0);
+    static M_PROG_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, MAX_ENTRIES, 0);
+    static M_PERF_EVENT_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, MAX_ENTRIES, 0);
+    static M_PERCPU_HASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 4, MAX_ENTRIES, 0);
+    static M_PERCPU_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 4, MAX_ENTRIES, 0);
+    static M_STACK_TRACE: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK_TRACE, 4, 8, MAX_ENTRIES, 0);
+    static M_CGROUP_ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_CGROUP_ARRAY, 4, 4, MAX_ENTRIES, 0);
+    static M_LRU_HASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_LRU_HASH, 4, 4, MAX_ENTRIES, 0);
+    static M_LRU_PERCPU_HASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_LRU_PERCPU_HASH, 4, 4, MAX_ENTRIES, 0);
+    static M_LPM_TRIE: BpfMap = BpfMap::new(
+        BPF_MAP_TYPE_LPM_TRIE,
+        8,
+        4,
+        MAX_ENTRIES,
+        BPF_F_NO_PREALLOC,
+    );
+    static INNER_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, INNER_MAX_ENTRIES, 0);
+    static M_ARRAY_OF_MAPS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, MAX_ENTRIES, 0)
+            .inner(&INNER_MAP);
+    static M_HASH_OF_MAPS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, MAX_ENTRIES, 0)
+            .inner(&INNER_MAP);
+    static M_DEVMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_DEVMAP, 4, 4, MAX_ENTRIES, 0);
+    static M_SOCKMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_SOCKMAP, 4, 4, MAX_ENTRIES, 0);
+    static M_CPUMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_CPUMAP, 4, 4, MAX_ENTRIES, 0);
+    static M_XSKMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_XSKMAP, 4, 4, MAX_ENTRIES, 0);
+    static M_SOCKHASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_SOCKHASH, 4, 4, MAX_ENTRIES, 0);
+    static M_CGROUP_STORAGE: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_CGROUP_STORAGE, 16, 4, 0, 0);
+    static M_REUSEPORT_SOCKARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_REUSEPORT_SOCKARRAY, 4, 4, MAX_ENTRIES, 0);
+    static M_PERCPU_CGROUP_STORAGE: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_CGROUP_STORAGE, 16, 4, 0, 0);
+    static M_QUEUE: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_QUEUE, 0, 4, MAX_ENTRIES, 0);
+    static M_STACK: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_STACK, 0, 4, MAX_ENTRIES, 0);
+    static M_SK_STORAGE: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 4, 0, BPF_F_NO_PREALLOC);
+    static M_DEVMAP_HASH: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_DEVMAP_HASH, 4, 4, MAX_ENTRIES, 0);
+    static M_RINGBUF: BpfMap = BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
+
+    /// `*(u32 *)&object->member`: a load of the 4 bytes of a member of the
+    /// kernel struct of a map, at its offset.
+    #[inline(always)]
+    fn member32<T>(object: *const T, off: usize) -> u64 {
+        load32(object.cast::<u8>(), off.cast_signed())
+    }
+
     #[inline(always)]
     fn check_bpf_map_fields(
-        map: *const u8,
+        map: *const kernel::BpfMap,
         key_size: u32,
         value_size: u32,
         max_entries: u32,
         g_map_type: &u32,
         g_line: &mut u32,
     ) -> i32 {
-        at_line!(g_line, 41, load32(map.cast(), 64) == u64::from(*g_map_type));
-        at_line!(g_line, 42, load32(map.cast(), 68) == u64::from(key_size));
-        at_line!(g_line, 43, load32(map.cast(), 72) == u64::from(value_size));
-        at_line!(g_line, 44, load32(map.cast(), 76) == u64::from(max_entries));
-        at_line!(g_line, 45, load32(map.cast(), 92) > 0);
+        at_line!(
+            g_line,
+            41,
+            member32(map, field!(BpfMap, map_type)) == u64::from(*g_map_type)
+        );
+        at_line!(
+            g_line,
+            42,
+            member32(map, field!(BpfMap, key_size)) == u64::from(key_size)
+        );
+        at_line!(
+            g_line,
+            43,
+            member32(map, field!(BpfMap, value_size)) == u64::from(value_size)
+        );
+        at_line!(
+            g_line,
+            44,
+            member32(map, field!(BpfMap, max_entries))
+                == u64::from(max_entries)
+        );
+        at_line!(g_line, 45, member32(map, field!(BpfMap, id)) > 0);
         1
     }
 
     #[inline(always)]
     fn check_bpf_map_ptr(
-        indirect: *const u8,
-        direct: *const u8,
+        indirect: *const kernel::BpfMap,
+        direct: *const kernel::BpfMap,
         g_line: &mut u32,
     ) -> i32 {
         at_line!(
             g_line,
             53,
-            load32(indirect.cast(), 64) == load32(direct.cast(), 64)
+            member32(indirect, field!(BpfMap, map_type))
+                == member32(direct, field!(BpfMap, map_type))
         );
         at_line!(
             g_line,
             54,
-            load32(indirect.cast(), 68) == load32(direct.cast(), 68)
+            member32(indirect, field!(BpfMap, key_size))
+                == member32(direct, field!(BpfMap, key_size))
         );
         at_line!(
             g_line,
             55,
-            load32(indirect.cast(), 72) == load32(direct.cast(), 72)
+            member32(indirect, field!(BpfMap, value_size))
+                == member32(direct, field!(BpfMap, value_size))
         );
         at_line!(
             g_line,
             56,
-            load32(indirect.cast(), 76) == load32(direct.cast(), 76)
+            member32(indirect, field!(BpfMap, max_entries))
+                == member32(direct, field!(BpfMap, max_entries))
         );
         at_line!(
             g_line,
             57,
-            load32(indirect.cast(), 92) == load32(direct.cast(), 92)
+            member32(indirect, field!(BpfMap, id))
+                == member32(direct, field!(BpfMap, id))
         );
         1
     }
 
     #[inline(always)]
     fn check(
-        indirect: *const u8,
-        direct: *const u8,
+        indirect: *const kernel::BpfMap,
+        direct: *const kernel::BpfMap,
         sizes: (u32, u32, u32),
         g_map_type: &u32,
         g_line: &mut u32,
@@ -1600,8 +1842,8 @@ const _: () = {
 
     #[inline(always)]
     fn check_default(
-        indirect: *const u8,
-        direct: *const u8,
+        indirect: *const kernel::BpfMap,
+        direct: *const kernel::BpfMap,
         g_map_type: &u32,
         g_line: &mut u32,
     ) -> i32 {
@@ -1616,8 +1858,8 @@ const _: () = {
 
     #[inline(never)]
     fn check_default_noinline(
-        indirect: *const u8,
-        direct: *const u8,
+        indirect: *const kernel::BpfMap,
+        direct: *const kernel::BpfMap,
         g_map_type: &u32,
         g_line: &mut u32,
     ) -> i32 {
@@ -1630,22 +1872,41 @@ const _: () = {
         1
     }
 
+    /// `&object->map` and `(struct bpf_map *)&m_*`: the `struct bpf_map` at
+    /// the start of the kernel struct `T` of the map `map`, and the map
+    /// itself cast to `struct bpf_map`.
     #[inline(always)]
-    fn check_hash(
-        m_hash: &[u8; 896],
-        g_map_type: &u32,
-        g_line: &mut u32,
-    ) -> i32 {
-        let hash = m_hash.as_ptr();
-        let map = m_hash.as_ptr();
+    fn maps<T>(
+        map: &'static BpfMap,
+    ) -> (*const T, *const kernel::BpfMap, *const kernel::BpfMap) {
+        let object = ptr::from_ref(map).cast::<T>();
+        (
+            object,
+            field_of(object, 0).cast::<kernel::BpfMap>(),
+            ptr::from_ref(map).cast::<kernel::BpfMap>(),
+        )
+    }
+
+    #[inline(always)]
+    fn check_hash(g_map_type: &u32, g_line: &mut u32) -> i32 {
+        let (hash, hash_map, map) = maps::<kernel::BpfHtab>(&M_HASH);
         at_line!(
             g_line,
             114,
-            check_default_noinline(hash, map, g_map_type, g_line) != 0
+            check_default_noinline(hash_map, map, g_map_type, g_line) != 0
         );
-        at_line!(g_line, 116, load32(hash, 824) == u64::from(MAX_ENTRIES));
-        at_line!(g_line, 117, load32(hash, 828) == 64);
-        at_line!(g_line, 119, load32(hash, 816) == 0);
+        at_line!(
+            g_line,
+            116,
+            member32(hash, field!(BpfHtab, n_buckets))
+                == u64::from(MAX_ENTRIES)
+        );
+        at_line!(
+            g_line,
+            117,
+            member32(hash, field!(BpfHtab, elem_size)) == 64
+        );
+        at_line!(g_line, 119, member32(hash, field!(BpfHtab, count)) == 0);
         at_line!(
             g_line,
             120,
@@ -1656,7 +1917,7 @@ const _: () = {
             let key: u32 = i;
             let val: u32 = 1;
             if bpf_map_update_elem(
-                hash.cast(),
+                &raw const M_HASH,
                 ptr::from_ref(&key).cast(),
                 ptr::from_ref(&val).cast(),
                 0,
@@ -1668,7 +1929,11 @@ const _: () = {
             }
             i += 1;
         }
-        at_line!(g_line, 129, load32(hash, 816) == u64::from(HALF_ENTRIES));
+        at_line!(
+            g_line,
+            129,
+            member32(hash, field!(BpfHtab, count)) == u64::from(HALF_ENTRIES)
+        );
         at_line!(
             g_line,
             130,
@@ -1679,26 +1944,29 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn check_array(
-        m_array: &[u8; 312],
-        g_map_type: &u32,
-        g_line: &mut u32,
-    ) -> i32 {
-        let array = m_array.as_ptr();
-        let map = m_array.as_ptr();
+    fn check_array(g_map_type: &u32, g_line: &mut u32) -> i32 {
+        let (array, array_map, map) = maps::<kernel::BpfArray>(&M_ARRAY);
         let mut n_lookups: i32 = 0;
         let mut n_keys: i32 = 0;
         at_line!(
             g_line,
             153,
-            check_default(array, map, g_map_type, g_line) != 0
+            check_default(array_map, map, g_map_type, g_line) != 0
         );
-        at_line!(g_line, 155, load32(array, 296) == 8);
+        at_line!(
+            g_line,
+            155,
+            member32(array, field!(BpfArray, elem_size)) == 8
+        );
         let mut i: u32 = 0;
-        while u64::from(i) < load32(array, 76) && i < LOOP_BOUND {
+        while u64::from(i) < member32(array, field!(BpfArray, map.max_entries))
+            && i < LOOP_BOUND
+        {
             let key: u32 = i;
-            let val =
-                bpf_map_lookup_elem(array.cast(), ptr::from_ref(&key).cast());
+            let val = bpf_map_lookup_elem(
+                &raw const M_ARRAY,
+                ptr::from_ref(&key).cast(),
+            );
             n_lookups += 1;
             if !val.is_null() {
                 n_keys += 1;
@@ -1711,16 +1979,17 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn check_of_maps(
-        outer: *const BpfMap,
+    fn check_of_maps<T>(
+        outer: &'static BpfMap,
         key: i32,
         lines: (u32, u32, u32),
         g_map_type: &u32,
         g_line: &mut u32,
     ) -> i32 {
         let (default_line, null_line, entries_line) = lines;
+        let (_object, object_map, map) = maps::<T>(outer);
         *g_line = default_line;
-        if check_default(outer.cast(), outer.cast(), g_map_type, g_line) == 0 {
+        if check_default(object_map, map, g_map_type, g_line) == 0 {
             return 0;
         }
         let inner_map = bpf_map_lookup_elem(outer, ptr::from_ref(&key).cast());
@@ -1729,50 +1998,75 @@ const _: () = {
             return 0;
         }
         *g_line = entries_line;
-        if load32(inner_map, 76) != u64::from(INNER_MAX_ENTRIES) {
+        if member32(
+            inner_map.cast::<kernel::BpfArray>(),
+            field!(BpfArray, map.max_entries),
+        ) != u64::from(INNER_MAX_ENTRIES)
+        {
             return 0;
         }
         1
     }
 
+    /// The check of a map whose kernel struct `T` the program reads through
+    /// its `struct bpf_map` alone: `check(&object->map, map, sizes)` at the
+    /// line of the source.
+    #[inline(always)]
+    fn check_map<T>(
+        map: &'static BpfMap,
+        line: u32,
+        sizes: Option<(u32, u32, u32)>,
+        g_map_type: &u32,
+        g_line: &mut u32,
+    ) -> i32 {
+        let (_object, object_map, map) = maps::<T>(map);
+        *g_line = line;
+        let held = match sizes {
+            Some(sizes) => check(object_map, map, sizes, g_map_type, g_line),
+            None => check_default(object_map, map, g_map_type, g_line),
+        };
+        i32::from(held != 0)
+    }
+
     #[inline(always)]
     fn check_ringbuf(
-        m_ringbuf: &[u8; 304],
         page_size: &i32,
         g_map_type: &u32,
         g_line: &mut u32,
     ) -> i32 {
-        let ringbuf = m_ringbuf.as_ptr();
-        let map = m_ringbuf.as_ptr();
+        let (ringbuf, ringbuf_map, map) =
+            maps::<kernel::BpfRingbufMap>(&M_RINGBUF);
         at_line!(
             g_line,
             671,
             check(
-                ringbuf,
+                ringbuf_map,
                 map,
                 (0, 0, page_size.cast_unsigned()),
                 g_map_type,
                 g_line,
             ) != 0
         );
-        let reserved = bpf_ringbuf_reserve(map.cast(), 128, 0);
+        let reserved = bpf_ringbuf_reserve(&raw const M_RINGBUF, 128, 0);
         at_line!(g_line, 674, !reserved.is_null());
         bpf_ringbuf_discard(reserved, 0);
-        let rb: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(ringbuf, 296)));
+        let rb = kernel_pointer::<kernel::BpfRingbuf>(load64(
+            ringbuf.cast::<u8>(),
+            field!(BpfRingbufMap, rb).cast_signed(),
+        ));
         at_line!(g_line, 678, !rb.is_null());
         let mut consumer_pos = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut consumer_pos).cast(),
             8,
-            rb.wrapping_add(4096),
+            field_of(rb, field!(BpfRingbuf, consumer_pos)),
         );
         at_line!(g_line, 679, consumer_pos == 0);
         let mut producer_pos = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut producer_pos).cast(),
             8,
-            rb.wrapping_add(8192),
+            field_of(rb, field!(BpfRingbuf, producer_pos)),
         );
         at_line!(g_line, 680, producer_pos == 128 + BPF_RINGBUF_HDR_SZ);
         1
@@ -1788,85 +2082,118 @@ const _: () = {
 
     #[inline(never)]
     fn cg_skb(
-        maps: (&[u8; 896], &[u8; 312], &[u8; 312], &[u8; 312], &[u8; 896]),
-        m_percpu_array: &[u8; 312],
-        m_stack_trace: &[u8; 296],
-        m_cgroup_array: &[u8; 312],
-        lru: (&[u8; 896], &[u8; 896]),
-        m_lpm_trie: &[u8; 296],
-        of_maps: (&[u8; 312], &[u8; 896]),
-        sockets: (&[u8; 296], &[u8; 296], &[u8; 296], &[u8; 296], &[u8; 296]),
-        storages: (&[u8; 296], &[u8; 312], &[u8; 296]),
-        queues: (&[u8; 296], &[u8; 296], &[u8; 296], &[u8; 296]),
-        m_ringbuf: &[u8; 304],
+        context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
         page_size: &i32,
         g_map_type: &mut u32,
         g_line: &mut u32,
     ) -> u64 {
-        let (m_hash, m_array, m_prog_array, m_perf_event_array, m_percpu_hash) =
-            maps;
-        let (m_lru_hash, m_lru_percpu_hash) = lru;
-        let (m_array_of_maps, m_hash_of_maps) = of_maps;
-        let (m_devmap, m_sockmap, m_cpumap, m_xskmap, m_sockhash) = sockets;
-        let (m_cgroup_storage, m_reuseport_sockarray, m_percpu_cgroup_storage) =
-            storages;
-        let (m_queue, m_stack, m_sk_storage, m_devmap_hash) = queues;
-        with_map_type!(g_map_type, 1, check_hash(m_hash, g_map_type, g_line));
-        with_map_type!(g_map_type, 2, check_array(m_array, g_map_type, g_line));
-        with_map_type!(g_map_type, 3, {
-            let map = m_prog_array.as_ptr();
-            *g_line = 184;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 4, {
-            let map = m_perf_event_array.as_ptr();
-            *g_line = 201;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 5, {
-            let map = m_percpu_hash.as_ptr();
-            *g_line = 218;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 6, {
-            let map = m_percpu_array.as_ptr();
-            *g_line = 235;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 7, {
-            let map = m_stack_trace.as_ptr();
-            *g_line = 257;
-            i32::from(
-                check(map, map, (4, 8, MAX_ENTRIES), g_map_type, g_line) != 0,
+        let _ = context;
+        with_map_type!(g_map_type, 1, check_hash(g_map_type, g_line));
+        with_map_type!(g_map_type, 2, check_array(g_map_type, g_line));
+        with_map_type!(
+            g_map_type,
+            3,
+            check_map::<kernel::BpfArray>(
+                &M_PROG_ARRAY,
+                184,
+                None,
+                g_map_type,
+                g_line,
             )
-        });
-        with_map_type!(g_map_type, 8, {
-            let map = m_cgroup_array.as_ptr();
-            *g_line = 275;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 9, {
-            let map = m_lru_hash.as_ptr();
-            *g_line = 292;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 10, {
-            let map = m_lru_percpu_hash.as_ptr();
-            *g_line = 309;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 11, {
-            let map = m_lpm_trie.as_ptr();
-            *g_line = 336;
-            i32::from(
-                check(map, map, (8, 4, MAX_ENTRIES), g_map_type, g_line) != 0,
+        );
+        with_map_type!(
+            g_map_type,
+            4,
+            check_map::<kernel::BpfArray>(
+                &M_PERF_EVENT_ARRAY,
+                201,
+                None,
+                g_map_type,
+                g_line,
             )
-        });
+        );
+        with_map_type!(
+            g_map_type,
+            5,
+            check_map::<kernel::BpfHtab>(
+                &M_PERCPU_HASH,
+                218,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            6,
+            check_map::<kernel::BpfArray>(
+                &M_PERCPU_ARRAY,
+                235,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            7,
+            check_map::<kernel::BpfStackMap>(
+                &M_STACK_TRACE,
+                257,
+                Some((4, 8, MAX_ENTRIES)),
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            8,
+            check_map::<kernel::BpfArray>(
+                &M_CGROUP_ARRAY,
+                275,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            9,
+            check_map::<kernel::BpfHtab>(
+                &M_LRU_HASH,
+                292,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            10,
+            check_map::<kernel::BpfHtab>(
+                &M_LRU_PERCPU_HASH,
+                309,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            11,
+            check_map::<kernel::LpmTrie>(
+                &M_LPM_TRIE,
+                336,
+                Some((8, 4, MAX_ENTRIES)),
+                g_map_type,
+                g_line,
+            )
+        );
         with_map_type!(
             g_map_type,
             12,
-            check_of_maps(
-                m_array_of_maps.as_ptr().cast(),
+            check_of_maps::<kernel::BpfArray>(
+                &M_ARRAY_OF_MAPS,
                 0,
                 (373, 375, 376),
                 g_map_type,
@@ -1876,82 +2203,134 @@ const _: () = {
         with_map_type!(
             g_map_type,
             13,
-            check_of_maps(
-                m_hash_of_maps.as_ptr().cast(),
+            check_of_maps::<kernel::BpfHtab>(
+                &M_HASH_OF_MAPS,
                 2,
                 (400, 402, 403),
                 g_map_type,
                 g_line,
             )
         );
-        with_map_type!(g_map_type, 14, {
-            let map = m_devmap.as_ptr();
-            *g_line = 424;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 15, {
-            let map = m_sockmap.as_ptr();
-            *g_line = 445;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 16, {
-            let map = m_cpumap.as_ptr();
-            *g_line = 466;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 17, {
-            let map = m_xskmap.as_ptr();
-            *g_line = 487;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 18, {
-            let map = m_sockhash.as_ptr();
-            *g_line = 508;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 19, {
-            let map = m_cgroup_storage.as_ptr();
-            *g_line = 529;
-            i32::from(check(map, map, (16, 4, 0), g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 20, {
-            let map = m_reuseport_sockarray.as_ptr();
-            *g_line = 552;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 21, {
-            let map = m_percpu_cgroup_storage.as_ptr();
-            *g_line = 569;
-            i32::from(check(map, map, (16, 4, 0), g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 22, {
-            let map = m_queue.as_ptr();
-            *g_line = 590;
-            i32::from(
-                check(map, map, (0, 4, MAX_ENTRIES), g_map_type, g_line) != 0,
+        with_map_type!(
+            g_map_type,
+            14,
+            check_map::<kernel::BpfDtab>(
+                &M_DEVMAP, 424, None, g_map_type, g_line,
             )
-        });
-        with_map_type!(g_map_type, 23, {
-            let map = m_stack.as_ptr();
-            *g_line = 606;
-            i32::from(
-                check(map, map, (0, 4, MAX_ENTRIES), g_map_type, g_line) != 0,
+        );
+        with_map_type!(
+            g_map_type,
+            15,
+            check_map::<kernel::BpfStab>(
+                &M_SOCKMAP, 445, None, g_map_type, g_line,
             )
-        });
-        with_map_type!(g_map_type, 24, {
-            let map = m_sk_storage.as_ptr();
-            *g_line = 628;
-            i32::from(check(map, map, (4, 4, 0), g_map_type, g_line) != 0)
-        });
-        with_map_type!(g_map_type, 25, {
-            let map = m_devmap_hash.as_ptr();
-            *g_line = 645;
-            i32::from(check_default(map, map, g_map_type, g_line) != 0)
-        });
+        );
+        with_map_type!(
+            g_map_type,
+            16,
+            check_map::<kernel::BpfCpuMap>(
+                &M_CPUMAP, 466, None, g_map_type, g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            17,
+            check_map::<kernel::XskMap>(
+                &M_XSKMAP, 487, None, g_map_type, g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            18,
+            check_map::<kernel::BpfShtab>(
+                &M_SOCKHASH,
+                508,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            19,
+            check_map::<kernel::BpfCgroupStorageMap>(
+                &M_CGROUP_STORAGE,
+                529,
+                Some((16, 4, 0)),
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            20,
+            check_map::<kernel::ReuseportArray>(
+                &M_REUSEPORT_SOCKARRAY,
+                552,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            21,
+            check_map::<kernel::BpfCgroupStorageMap>(
+                &M_PERCPU_CGROUP_STORAGE,
+                569,
+                Some((16, 4, 0)),
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            22,
+            check_map::<kernel::BpfQueueStack>(
+                &M_QUEUE,
+                590,
+                Some((0, 4, MAX_ENTRIES)),
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            23,
+            check_map::<kernel::BpfQueueStack>(
+                &M_STACK,
+                606,
+                Some((0, 4, MAX_ENTRIES)),
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            24,
+            check_map::<kernel::BpfLocalStorageMap>(
+                &M_SK_STORAGE,
+                628,
+                Some((4, 4, 0)),
+                g_map_type,
+                g_line,
+            )
+        );
+        with_map_type!(
+            g_map_type,
+            25,
+            check_map::<kernel::BpfDtab>(
+                &M_DEVMAP_HASH,
+                645,
+                None,
+                g_map_type,
+                g_line,
+            )
+        );
         with_map_type!(
             g_map_type,
             27,
-            check_ringbuf(m_ringbuf, page_size, g_map_type, g_line,)
+            check_ringbuf(page_size, g_map_type, g_line)
         );
         bounded(1, 0, 3)
     }

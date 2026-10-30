@@ -1,13 +1,7 @@
 //! A process owner drains output while it waits on its eDMA request queue.
 
-use super::{consts, output::Output};
-use alloc::{
-    boxed::Box,
-    format,
-    rc::Rc,
-    string::{String, ToString},
-    vec::Vec,
-};
+use super::{Completion, consts, output::Output};
+use alloc::{boxed::Box, rc::Rc, string::ToString, vec::Vec};
 use core::{
     cell::Cell,
     future::{Future, poll_fn},
@@ -30,7 +24,7 @@ use windows_sys::Win32::{
     },
 };
 
-type Reply = TypedTx<Result<i32>>;
+type Reply = TypedTx<Result<Vec<u8>>>;
 
 struct Command {
     operation: u32,
@@ -203,13 +197,9 @@ unsafe fn request(owner: usize, operation: u32) -> crate::Answer<'static> {
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
-        let code = answer??;
+        let value = answer??;
         closed?;
-        if operation == consts::STATUS {
-            Ok(serde_json::to_vec(&code)?)
-        } else {
-            Ok(serde_json::to_vec(&())?)
-        }
+        Ok(value)
     })
 }
 
@@ -250,7 +240,8 @@ pub(super) async fn execute(process: u64, operation: u32) -> Result<Vec<u8>> {
     }
 }
 
-async fn complete(reply: Reply, result: Result<i32>) {
+async fn complete<T: serde::Serialize>(reply: Reply, result: Result<T>) {
+    let result = result.and_then(|value| Ok(serde_json::to_vec(&value)?));
     let _ = reply.send(result).await;
     let _ = reply.close().await;
 }
@@ -326,9 +317,7 @@ async fn run(
                             }
                             complete(
                                 reply,
-                                builtins::process::terminate(process)
-                                    .await
-                                    .map(|()| 0),
+                                builtins::process::terminate(process).await,
                             )
                             .await;
                         }
@@ -344,8 +333,11 @@ async fn run(
                             release = Some(reply);
                         }
                         _ => {
-                            complete(reply, Err(ErrorKind::InvalidInput.into()))
-                                .await
+                            complete::<()>(
+                                reply,
+                                Err(ErrorKind::InvalidInput.into()),
+                            )
+                            .await
                         }
                     }
                 }
@@ -353,31 +345,27 @@ async fn run(
             if let (Some(stdout), Some(stderr)) = (&out, &err) {
                 if let Some(reply) = release.take() {
                     let released = builtins::process::release(process).await;
-                    let result =
-                        if !terminated && exit.is_some_and(|code| code != 0) {
-                            let code = exit.unwrap();
-                            let message = match (stdout, stderr) {
-                                (Ok(stdout), Ok(stderr)) => {
-                                    let bytes = if stderr.is_empty() {
-                                        stdout
-                                    } else {
-                                        stderr
-                                    };
-                                    format!(
-                                        "process exits {code}: {}",
-                                        String::from_utf8_lossy(bytes)
-                                    )
-                                }
-                                (Err(error), _) | (_, Err(error)) => {
-                                    error.to_string()
-                                }
-                            };
-                            Err(error!(ConnectionAborted, "{message}"))
-                        } else {
-                            Ok(())
-                        }
-                        .and(released);
-                    complete(reply, result.map(|()| 0)).await;
+                    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                    // Preserve output until both drains and native release
+                    // finish. The caller submits the bytes to its log owner.
+                    let completion = if !terminated
+                        && exit.is_some_and(|code| code != 0)
+                    {
+                        let code = exit.unwrap();
+                        let error = match (stdout, stderr) {
+                            (Ok(stdout), Ok(stderr)) => {
+                                if stderr.is_empty() { stdout } else { stderr }
+                                    .clone()
+                            }
+                            (Err(error), _) | (_, Err(error)) => {
+                                error.to_string().into_bytes()
+                            }
+                        };
+                        Completion { code, error }
+                    } else {
+                        Completion::default()
+                    };
+                    complete(reply, released.map(|()| completion)).await;
                     return Ok(());
                 }
             }
@@ -388,7 +376,7 @@ async fn run(
     drop(stdout);
     drop(stderr);
     if let Some(reply) = release {
-        complete(reply, Err(ErrorKind::ConnectionAborted.into())).await;
+        complete::<()>(reply, Err(ErrorKind::ConnectionAborted.into())).await;
     }
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;

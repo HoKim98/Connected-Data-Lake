@@ -89,7 +89,10 @@ const _: () = {
     macro check_assert($($name:ident: |$num:ident| $cond:expr;)+) {
         $(
             #[inline(never)]
-            fn $name($num: i64) -> u64 {
+            fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+                $num: i64,
+            ) -> u64 {
                 if !($cond) {
                     bpf_throw(0);
                 }
@@ -135,8 +138,12 @@ const _: () = {
     #[inline(never)]
     fn check_assert_range_s64(
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        sk: *const u8,
     ) -> u64 {
+        let sk = kernel_pointer::<SockCommon>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            168,
+        ))
+        .cast::<u8>();
         if sk.is_null() {
             return 0;
         }
@@ -177,8 +184,12 @@ const _: () = {
     #[inline(never)]
     fn check_assert_single_range_s64(
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        sk: *const u8,
     ) -> u64 {
+        let sk = kernel_pointer::<SockCommon>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            168,
+        ))
+        .cast::<u8>();
         if sk.is_null() {
             return 0;
         }
@@ -217,7 +228,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_assert_generic(packet: &[u8]) -> u64 {
+    fn check_assert_generic(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let range = packet.as_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -230,7 +244,7 @@ const _: () = {
     #[inline(never)]
     fn check_assert_with_return(
         context: &BpfRawTracepointArgs<
-            0,
+            4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
@@ -263,19 +277,25 @@ const _: () = {
 /// the other four.
 const _: () = {
     #[inline(never)]
-    fn reject_exception_cb_type_1() -> u64 {
+    fn reject_exception_cb_type_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended();
         bpf_throw(0)
     }
 
     #[inline(never)]
-    fn reject_exception_cb_type_2() -> u64 {
+    fn reject_exception_cb_type_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended();
         bpf_throw(0)
     }
 
     #[inline(never)]
-    fn reject_exception_cb_type_3() -> u64 {
+    fn reject_exception_cb_type_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended();
         bpf_throw(0)
     }
@@ -287,13 +307,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_exception_cb_type_4(cookie: u64) -> u64 {
+    fn reject_exception_cb_type_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        cookie: u64,
+    ) -> u64 {
         exception_cb_ok_arg_small(low32(cookie).cast_signed());
         bpf_throw(0)
     }
 
     #[inline(never)]
-    fn reject_exception_cb_type_5() -> u64 {
+    fn reject_exception_cb_type_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended();
         bpf_throw(0)
     }
@@ -320,7 +345,14 @@ const _: () = {
 /// `__msg("function calls are not allowed while holding a lock")`: the
 /// kernel ends the six throws.
 const _: () = {
-    static HMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 16, 64, 0);
+    /// `struct hmap_elem` (`progs/exceptions_fail.c`, 16 bytes): `timer` 0.
+    #[repr(C)]
+    struct HmapElem {
+        timer: BpfTimer,
+    }
+
+    static HMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 16, 64, 0).value::<HmapElem>();
 
     #[inline(never)]
     extern "C" fn timer_cb(
@@ -333,7 +365,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_async_callback_throw() -> u64 {
+    fn reject_async_callback_throw(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let hmap = &raw const HMAP;
         let key: i32 = 0;
         let elem = bpf_map_lookup_elem(hmap, (&raw const key).cast());
@@ -344,7 +378,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_with_lock(lock: &mut [u8; 4]) -> u64 {
+    fn reject_with_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock: &mut [u8; 4],
+    ) -> u64 {
         bpf_spin_lock(lock.as_mut_ptr());
         ended();
         0
@@ -372,7 +409,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_with_rcu_read_lock() -> u64 {
+    fn reject_with_rcu_read_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_rcu_read_lock();
         ended();
         0
@@ -404,16 +443,16 @@ const _: () = {
 
     #[inline(never)]
     fn reject_with_rbtree_add_throw(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         lock: &mut [u8; 4],
         rbtree: &mut [u8; 16],
     ) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+        let Some(f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_spin_lock(lock.as_mut_ptr());
-        bpf_rbtree_add(rbtree.as_mut_ptr(), f, rbless);
+        raw::bpf_rbtree_add(rbtree.as_mut_ptr(), f.into_raw(), rbless);
         bpf_spin_unlock(lock.as_mut_ptr());
         0
     }
@@ -440,11 +479,13 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn reject_with_reference(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn reject_with_reference(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_throw(0)
     }
 
@@ -464,10 +505,9 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
     ) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+        let Some(f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         if load32(core::ptr::from_ref(context).cast::<u8>(), 16) != 0 {
             global_subprog_may_throw(context);
         }
@@ -482,33 +522,37 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_with_cb_reference(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn reject_with_cb_reference(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_loop(5, subprog_cb_ref, ptr::null_mut(), 0);
         bpf_obj_drop(f);
         0
     }
 
     #[inline(never)]
-    fn reject_with_cb() -> u64 {
+    fn reject_with_cb(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         bpf_loop(5, subprog_cb_ref, ptr::null_mut(), 0);
         0
     }
 
     #[inline(never)]
     fn subprog_ref(local_type_id: u64) -> i32 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+        let Some(_f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         bpf_throw(0)
     }
 
     #[inline(never)]
-    fn reject_with_subprog_reference(local_type_id: u64) -> u64 {
+    fn reject_with_subprog_reference(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         i64::from(subprog_ref(local_type_id).wrapping_add(1)).cast_unsigned()
     }
 
@@ -543,7 +587,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_throwing_exception_cb(cookie: u64) -> u64 {
+    fn reject_throwing_exception_cb(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        cookie: u64,
+    ) -> u64 {
         throwing_exception_cb(cookie);
         0
     }
@@ -576,7 +623,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_multiple_exception_cb() -> u64 {
+    fn reject_multiple_exception_cb(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended();
         bpf_throw(0)
     }
@@ -593,13 +642,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_set_exception_cb_bad_ret1(cookie: u64) -> u64 {
+    fn reject_set_exception_cb_bad_ret1(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        cookie: u64,
+    ) -> u64 {
         exception_cb_bad_ret(cookie);
         0
     }
 
     #[inline(never)]
-    fn reject_set_exception_cb_bad_ret2() -> u64 {
+    fn reject_set_exception_cb_bad_ret2(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         bpf_throw(bounded(64, 0, 0))
     }
 
@@ -641,7 +703,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_exception_throw_cb() -> u64 {
+    fn reject_exception_throw_cb(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_loop(5, loop_cb1, ptr::null_mut(), 0);
         0
     }
@@ -665,7 +729,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_out_of_range_global_throw() -> u64 {
+    fn reject_out_of_range_global_throw(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         foo();
         0
     }
@@ -678,7 +748,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_subprog_rcu_lock_throw() -> u64 {
+    fn reject_subprog_rcu_lock_throw(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         rcu_lock_then_throw();
         0
     }
@@ -690,7 +762,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_subprog_throw_preempt_lock() -> u64 {
+    fn reject_subprog_throw_preempt_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_preempt_disable();
         always_throws();
         bpf_preempt_enable();
@@ -698,7 +772,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_subprog_throw_irq_lock() -> u64 {
+    fn reject_subprog_throw_irq_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags: u64 = 0;
         bpf_local_irq_save(&raw mut flags);
         always_throws();
@@ -846,10 +922,11 @@ const _: () = {
 
     #[inline(never)]
     fn exception_tail_call_subprog(
-        ctx: *const u8,
-        jmp_table: *const BpfMap,
+        ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
+        let ctx = ctx.cast::<u8>();
         let ret: i32 = 10;
         bpf_tail_call(ctx, jmp_table, 0);
         if let Some(r0) = landed {
@@ -863,9 +940,10 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &raw const JMP_TABLE;
+        let jmp_table = &JMP_TABLE;
         let context = core::ptr::from_ref(context).cast::<u8>();
-        let ret = exception_tail_call_subprog(context, jmp_table, landed);
+        let ret =
+            exception_tail_call_subprog(context.cast(), jmp_table, landed);
         i64::from(ret.wrapping_add(8)).cast_unsigned()
     }
 
@@ -886,7 +964,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_ext_global(ctx: *const u8) -> i32 {
+    fn exception_ext_global(
+        ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> i32 {
         global();
         let _ = ctx;
         let ret: i32 = 0;
@@ -894,13 +974,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_ext_static(ctx: *const u8) -> i32 {
+    fn exception_ext_static(
+        ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> i32 {
         exception_ext_global(ctx)
     }
 
     #[inline(never)]
     fn exception_ext(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
-        let context = core::ptr::from_ref(context).cast::<u8>();
+        let context = core::ptr::from_ref(context);
         i64::from(exception_ext_static(context)).cast_unsigned()
     }
 
@@ -931,7 +1013,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog(ctx: *const u8) -> i32 {
+    fn subprog(ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         let _ = ctx;
         low32(bpf_ktime_get_ns()).cast_signed()
     }
@@ -945,7 +1027,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn global_subprog(ctx: *const u8) -> i32 {
+    fn global_subprog(ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        let ctx = ctx.cast::<u8>();
         global();
         let _ = ctx;
         low32(bpf_ktime_get_ns()).cast_signed()
@@ -965,8 +1048,8 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> u64 {
         let ret = match load32(core::ptr::from_ref(context).cast::<u8>(), 16) {
-            1 => subprog(core::ptr::from_ref(context).cast::<u8>()),
-            2 => global_subprog(core::ptr::from_ref(context).cast::<u8>()),
+            1 => subprog(core::ptr::from_ref(context)),
+            2 => global_subprog(core::ptr::from_ref(context)),
             3 => throwing_subprog(context),
             4 => throwing_global_subprog(context),
             _ => bpf_throw(1),
@@ -987,7 +1070,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn throwing_subprog_stack(ctx: *const u8) -> i32 {
+    fn throwing_subprog_stack(
+        ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> i32 {
+        let ctx = ctx.cast::<u8>();
         let _ = ctx;
         let pad = [0_u64; 4];
         bpf_throw(pad[0])
@@ -1000,7 +1086,7 @@ const _: () = {
     ) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         exception_cb_stack(cookie);
-        i64::from(throwing_subprog_stack(context)).cast_unsigned()
+        i64::from(throwing_subprog_stack(context.cast())).cast_unsigned()
     }
 
     holds!(
@@ -1076,7 +1162,7 @@ const _: () = {
     macro check_assert($($name:ident: $gfunc:ident($cookie:literal);)+) {
         $(
             #[inline(never)]
-            fn $name(context: *const u8) -> u64 {
+            fn $name(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
                 let _ = context;
                 i64::from($gfunc($cookie).wrapping_add(1)).cast_unsigned()
             }
@@ -1127,7 +1213,10 @@ const _: () = {
     macro range($($name:ident: $beg:literal, $end:expr, $value:literal;)+) {
         $(
             #[inline(never)]
-            fn $name(time: u64) -> u64 {
+            fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+                time: u64,
+            ) -> u64 {
                 if time < i64::cast_unsigned($beg) {
                     bpf_throw($value);
                 }
@@ -1225,7 +1314,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_throw_stack_arg(args: &[i64; 10], cookie: u64) -> u64 {
+    fn exception_throw_stack_arg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        args: &[i64; 10],
+        cookie: u64,
+    ) -> u64 {
         exception_cb_sa(cookie);
         throwing_many_args(
             args[0], args[1], args[2], args[3], args[4], args[5], args[6],
@@ -1235,7 +1328,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_throw_after_stack_arg(args: &[i64; 10], cookie: u64) -> u64 {
+    fn exception_throw_after_stack_arg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        args: &[i64; 10],
+        cookie: u64,
+    ) -> u64 {
         exception_cb_sa(cookie);
         let ret = no_throw_many_args(
             args[0], args[1], args[2], args[3], args[4], args[5], args[6],
@@ -1265,7 +1362,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_throw_subprog_stack_arg(arg1: &i64, cookie: u64) -> u64 {
+    fn exception_throw_subprog_stack_arg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        arg1: &i64,
+        cookie: u64,
+    ) -> u64 {
         exception_cb_sa(cookie);
         subprog_throw_sa(*arg1);
         0
@@ -1292,7 +1393,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exception_throw_subprog_after_stack_arg(arg1: &i64, cookie: u64) -> u64 {
+    fn exception_throw_subprog_after_stack_arg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        arg1: &i64,
+        cookie: u64,
+    ) -> u64 {
         exception_cb_sa(cookie);
         subprog_throw_after_sa(*arg1);
         0
@@ -1332,10 +1437,10 @@ const _: () = {
 /// those types return.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro returning($($name:ident),+ $(,)?) {
+    macro returning($($name:ident: $context:ty),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name(context: *const u8) -> u64 {
+            fn $name(context: &$context) -> u64 {
                 let _ = context;
                 0
             }
@@ -1345,10 +1450,10 @@ const _: () = {
     }
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro throwing_tracing($($name:ident),+ $(,)?) {
+    macro throwing_tracing($($name:ident: $context:ty),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name(context: *const u8) -> u64 {
+            fn $name(context: &$context) -> u64 {
                 let _ = context;
                 bpf_throw(bounded(0, 0, 0))
             }
@@ -1358,10 +1463,10 @@ const _: () = {
     }
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro throwing_extension($($name:ident),+ $(,)?) {
+    macro throwing_extension($($name:ident: $context:ty),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name(context: *const u8, cookie: u64) -> u64 {
+            fn $name(context: &$context, cookie: u64) -> u64 {
                 let _ = context;
                 exception_cb(cookie);
                 bpf_throw(64)
@@ -1372,10 +1477,10 @@ const _: () = {
     }
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro attach_ended($($name:ident),+ $(,)?) {
+    macro attach_ended($($name:ident: $context:ty),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &$context) -> u64 {
                 ended()
             }
         )+
@@ -1391,6 +1496,7 @@ const _: () = {
 
     #[inline(never)]
     fn throwing_extension_global_func_in_exception_cb(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         cookie: u64,
         cb_cookie: u64,
     ) -> u64 {
@@ -1404,46 +1510,46 @@ const _: () = {
     ]);
 
     attach_ended!(
-        non_throwing_fentry_exception_cb,
-        throwing_fentry_exception_cb,
-        non_throwing_fexit_exception_cb,
-        throwing_fexit_exception_cb,
-        throwing_extension_with_custom_cb_exception_cb,
-        non_throwing_fmod_ret_non_throwing_subprog,
-        non_throwing_fmod_ret_non_throwing_global_subprog,
-        non_throwing_extension_non_throwing_subprog,
-        non_throwing_extension_throwing_subprog,
+        non_throwing_fentry_exception_cb: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        throwing_fentry_exception_cb: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        non_throwing_fexit_exception_cb: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
+        throwing_fexit_exception_cb: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
+        throwing_extension_with_custom_cb_exception_cb: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        non_throwing_fmod_ret_non_throwing_subprog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_MODIFY_RETURN>,
+        non_throwing_fmod_ret_non_throwing_global_subprog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_MODIFY_RETURN>,
+        non_throwing_extension_non_throwing_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        non_throwing_extension_throwing_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     );
 
     returning!(
-        non_throwing_fentry_non_throwing_subprog,
-        non_throwing_fentry_throwing_subprog,
-        non_throwing_fexit_non_throwing_subprog,
-        non_throwing_fexit_throwing_subprog,
-        non_throwing_extension_non_throwing_subprog_global_subprog,
-        non_throwing_extension_throwing_global_subprog,
-        non_throwing_extension_main_subprog,
+        non_throwing_fentry_non_throwing_subprog: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        non_throwing_fentry_throwing_subprog: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        non_throwing_fexit_non_throwing_subprog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
+        non_throwing_fexit_throwing_subprog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
+        non_throwing_extension_non_throwing_subprog_global_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        non_throwing_extension_throwing_global_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        non_throwing_extension_main_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     );
 
     throwing_tracing!(
-        throwing_fentry_non_throwing_subprog,
-        throwing_fentry_throwing_subprog,
-        throwing_fexit_non_throwing_subprog,
-        throwing_fexit_throwing_subprog,
+        throwing_fentry_non_throwing_subprog: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        throwing_fentry_throwing_subprog: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+        throwing_fexit_non_throwing_subprog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
+        throwing_fexit_throwing_subprog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FEXIT>,
     );
 
     throwing_extension!(
-        throwing_extension_with_custom_cb_global_func_in_exception_cb,
-        throwing_extension_throwing_global_subprog,
-        throwing_extension_non_throwing_global_subprog,
-        throwing_extension_main_subprog,
+        throwing_extension_with_custom_cb_global_func_in_exception_cb: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        throwing_extension_throwing_global_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        throwing_extension_non_throwing_global_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        throwing_extension_main_subprog: SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     );
 };
 
 /// `progs/exhandler_kern.c:12`, `trace_task_newtask`: the
 /// `tp_btf/task_newtask` program returns 0 where the global `test_pid`
 /// differs from the upper half of `bpf_get_current_pid_tgid()`, loads
-/// `task->task_works` (3536 of `task_struct` on the x86-64 kernel BTF) and
+/// `task->task_works` (2448 of `task_struct` on the x86-64 kernel BTF) and
 /// `work->func` (8 of `struct callback_head`) through the BTF pointers, the
 /// probe loads that answer zero where the address faults, returns 0 where
 /// either holds nonzero, and otherwise adds 1 to the global

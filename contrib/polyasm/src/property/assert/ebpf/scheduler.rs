@@ -95,9 +95,9 @@
 //! - The arguments of an operator (the `BPF_PROG` arguments of
 //!   `SEC("struct_ops/<op>")` and `SEC("struct_ops.s/<op>")`) read as the
 //!   parameters of its body. A task the member hands over as trusted reads as
-//!   `&TaskStruct`, and a task the member marks nullable (the `prev` of
-//!   `dispatch`, the `to` of `yield`) as `*const TaskStruct`, null or a task,
-//!   checked with `is_null`. `struct scx_exit_info` and `struct
+//!   `&kernel::TaskStruct`, and a task the member marks nullable (the `prev` of
+//!   `dispatch`, the `to` of `yield`) as `*const kernel::TaskStruct`, null or a
+//!   task, checked with `is_null`. `struct scx_exit_info` and `struct
 //!   scx_init_task_args` read as references to [`ScxExitInfo`] and
 //!   [`ScxInitTaskArgs`].
 //! - The `SCX_*` constants (`SCX_DSQ_LOCAL`, `SCX_SLICE_DFL`, ...) are the
@@ -226,7 +226,7 @@ fn uei_record<const N: usize>(
 /// [`__scx_bpf_dsq_insert_vtime`] on it.
 #[inline(always)]
 fn scx_bpf_dsq_insert_vtime(
-    p: &TaskStruct,
+    p: &kernel::TaskStruct,
     dsq_id: u64,
     slice: u64,
     vtime: u64,
@@ -243,7 +243,7 @@ fn scx_bpf_dsq_insert_vtime(
 /// frame struct and calls [`__scx_bpf_select_cpu_and`] on it.
 #[inline(always)]
 fn scx_bpf_select_cpu_and(
-    p: &TaskStruct,
+    p: &kernel::TaskStruct,
     prev_cpu: i32,
     wake_flags: u64,
     cpus_allowed: *const u8,
@@ -265,7 +265,10 @@ fn scx_bpf_select_cpu_and(
 /// `p` differs from the current task under `CONFIG_PREEMPT_RCU` and true
 /// otherwise, and any other count answers itself.
 #[inline(always)]
-fn is_migration_disabled(p: &TaskStruct, config_preempt_rcu: bool) -> bool {
+fn is_migration_disabled(
+    p: &kernel::TaskStruct,
+    config_preempt_rcu: bool,
+) -> bool {
     if p.migration_disabled == 1 {
         if config_preempt_rcu {
             return !ptr::eq(bpf_get_current_task_btf(), p);
@@ -276,22 +279,17 @@ fn is_migration_disabled(p: &TaskStruct, config_preempt_rcu: bool) -> bool {
 }
 
 /// The trusted task an operation of `struct sched_ext_ops` receives at `off`
-/// of its context, read as the reference the 8 bytes there hold.
+/// of its context (argument `off / 8`, a [`Trusted`] pointer of the
+/// `struct_ops` program), lent as the reference the kfuncs take.
 #[inline(always)]
-fn task_argument<'a>(context: *const u8, off: isize) -> &'a TaskStruct {
-    // SAFETY: the 8 bytes at `off` of the context hold the trusted, non-null
-    // task the kernel passes to the operation.
-    unsafe {
-        &*ptr::with_exposed_provenance::<TaskStruct>(offset(load64(
-            context, off,
-        )))
-    }
+fn task_argument<'a>(context: *const u8, off: isize) -> &'a kernel::TaskStruct {
+    trusted_argument::<kernel::TaskStruct>(context, off / 8).get()
 }
 
 /// `scale_by_task_weight_inverse(p, value)` of `common.bpf.h`: `value * 100
 /// / p->scx.weight`, the 64-bit division answering zero for a zero weight.
 #[inline(always)]
-fn scale_by_task_weight_inverse(p: &TaskStruct, value: u64) -> u64 {
+fn scale_by_task_weight_inverse(p: &kernel::TaskStruct, value: u64) -> u64 {
     div64(value.wrapping_mul(100), u64::from(p.scx.weight))
 }
 
@@ -315,7 +313,7 @@ fn add_one(counter: &mut u64) {
 const _: () = {
     #[inline(never)]
     fn scx_lib_init_probe(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         scx_prolog_disables_migration: &mut bool,
     ) -> u64 {
         let p = bpf_get_current_task_btf();
@@ -343,16 +341,20 @@ const _: () = {
 /// maybe_null skel" otherwise): the kernel loads the three programs.
 const _: () = {
     #[inline(never)]
-    fn maybe_null_running(_p: &TaskStruct) -> u64 {
+    fn maybe_null_running(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
     fn maybe_null_success_dispatch(
-        _cpu: i32,
-        p: *const TaskStruct,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         vtime_test: &mut u64,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p: *const kernel::TaskStruct =
+            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
         if !p.is_null() {
             // SAFETY: `p` names the task the member hands over, past its
             // null check.
@@ -363,9 +365,11 @@ const _: () = {
 
     #[inline(never)]
     fn maybe_null_success_yield(
-        _from: &TaskStruct,
-        to: *const TaskStruct,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let to: *const kernel::TaskStruct =
+            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
         if !to.is_null() {
             // SAFETY: `to` names the task the member hands over, past its
             // null check.
@@ -400,16 +404,20 @@ const _: () = {
 /// loads `maybe_null_running` and ends the load at the other two.
 const _: () = {
     #[inline(never)]
-    fn maybe_null_running(_p: &TaskStruct) -> u64 {
+    fn maybe_null_running(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
     fn maybe_null_fail_dispatch(
-        _cpu: i32,
-        p: *const TaskStruct,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         vtime_test: &mut u64,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p: *const kernel::TaskStruct =
+            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
         // SAFETY: the load reads `scx.dsq_vtime` through the nullable `p`
         // the member hands over, the access the kernel checks.
         *vtime_test = unsafe { (*p).scx.dsq_vtime };
@@ -417,7 +425,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn maybe_null_fail_yield(_from: &TaskStruct, to: *const TaskStruct) -> u64 {
+    fn maybe_null_fail_yield(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let to: *const kernel::TaskStruct =
+            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
         let fmt = *b"Yielding to %s[%d]\0";
         // SAFETY: the address and the load reach `comm` and `pid` through
         // the nullable `to` the member hands over, the accesses the kernel
@@ -449,7 +462,9 @@ const _: () = {
 /// [`ended`].
 const _: () = {
     #[inline(never)]
-    fn tcp_ca_ssthresh(_sk: *const u8) -> u64 {
+    fn tcp_ca_ssthresh(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         ended();
         2
     }
@@ -472,16 +487,22 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn rt_stall_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
 
     #[inline(never)]
-    fn prog_run_syscall() -> u64 {
+    fn prog_run_syscall(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         scx_bpf_create_dsq(0, (-1_i64).cast_unsigned());
         let fmt = *b"Exited from PROG_RUN\0";
         let param: [u64; 1] = [0];
@@ -491,19 +512,30 @@ const _: () = {
 
     #[inline(never)]
     fn prog_run_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
 
     #[inline(never)]
     fn enq_last_no_enq_fails_exit(
-        info: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         exit_kind: &mut u32,
     ) -> u64 {
+        let info = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
+        sleepable();
         *exit_kind = info.kind;
         0
     }
@@ -532,11 +564,14 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn ddsp_bogus_dsq_fail_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
-        let mut cpu = low32(scx_bpf_pick_idle_cpu(p.cpus_ptr, 0)).cast_signed();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
+        let mut cpu =
+            low32(scx_bpf_pick_idle_cpu(kernel_pointer(p.cpus_ptr), 0))
+                .cast_signed();
         if cpu < 0 {
             cpu = prev_cpu;
         }
@@ -552,21 +587,29 @@ const _: () = {
 
     #[inline(never)]
     fn ddsp_bogus_dsq_fail_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
 
     #[inline(never)]
     fn ddsp_vtimelocal_fail_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
-        let mut cpu = low32(scx_bpf_pick_idle_cpu(p.cpus_ptr, 0)).cast_signed();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
+        let mut cpu =
+            low32(scx_bpf_pick_idle_cpu(kernel_pointer(p.cpus_ptr), 0))
+                .cast_signed();
         if cpu < 0 {
             cpu = prev_cpu;
         }
@@ -582,10 +625,15 @@ const _: () = {
 
     #[inline(never)]
     fn ddsp_vtimelocal_fail_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
@@ -608,24 +656,26 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(always)]
-    fn task_is_test(p: &TaskStruct) -> bool {
+    fn task_is_test(p: &kernel::TaskStruct) -> bool {
         bpf_strncmp(p.comm.as_ptr(), 9, b"select_cpu\0".as_ptr()).cast_signed()
             == 0
     }
 
     #[inline(never)]
     fn select_cpu_dfl_enqueue(
-        p: &TaskStruct,
-        enq_flags: u64,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         saw_local: &mut bool,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         let idle_mask = scx_bpf_get_idle_cpumask();
         if task_is_test(p)
             && (bpf_cpumask_test_cpu(
                 u64::from(
                     low32(scx_bpf_task_cpu(p)).cast_signed().cast_unsigned(),
                 ),
-                idle_mask,
+                &idle_mask,
             ) != 0)
         {
             *saw_local = true;
@@ -655,10 +705,11 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn select_cpu_dispatch_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         let mut dsq_id = SCX_DSQ_LOCAL;
         let mut cpu = prev_cpu;
         'dispatch: {
@@ -667,7 +718,8 @@ const _: () = {
             {
                 break 'dispatch;
             }
-            cpu = low32(scx_bpf_pick_idle_cpu(p.cpus_ptr, 0)).cast_signed();
+            cpu = low32(scx_bpf_pick_idle_cpu(kernel_pointer(p.cpus_ptr), 0))
+                .cast_signed();
             if cpu >= 0 {
                 break 'dispatch;
             }
@@ -680,30 +732,37 @@ const _: () = {
 
     #[inline(never)]
     fn select_cpu_dispatch_bad_dsq_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         scx_bpf_dsq_insert(p, 0xcafef00d, SCX_SLICE_DFL, 0);
         i64::from(prev_cpu).cast_unsigned()
     }
 
     #[inline(never)]
     fn select_cpu_dispatch_bad_dsq_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
 
     #[inline(never)]
     fn select_cpu_dispatch_dbl_dsp_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         scx_bpf_dsq_insert(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, 0);
         scx_bpf_dsq_insert(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, 0);
         i64::from(prev_cpu).cast_unsigned()
@@ -711,10 +770,15 @@ const _: () = {
 
     #[inline(never)]
     fn select_cpu_dispatch_dbl_dsp_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
@@ -741,13 +805,22 @@ const _: () = {
 /// the kernel loads the three programs.
 const _: () = {
     #[inline(never)]
-    fn create_dsq_exit_task(p: &TaskStruct, _args: *const u8) -> u64 {
+    fn create_dsq_exit_task(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         scx_bpf_destroy_dsq(i64::from(p.pid).cast_unsigned());
         0
     }
 
     #[inline(never)]
-    fn create_dsq_init_task(p: &TaskStruct, _args: &ScxInitTaskArgs) -> u64 {
+    fn create_dsq_init_task(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         let err = low32(scx_bpf_create_dsq(
             i64::from(p.pid).cast_unsigned(),
             (-1_i64).cast_unsigned(),
@@ -764,7 +837,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn create_dsq_init() -> u64 {
+    fn create_dsq_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
         let mut first = MaybeUninit::<u64>::uninit();
         let first = first.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(first, 0, 1024);
@@ -889,10 +965,15 @@ const _: () = {
 
     #[inline(never)]
     fn cyclic_kick_wait_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
@@ -917,21 +998,24 @@ const _: () = {
 /// `UEI_RECORD(uei, ei)`. `dsp_local_on.c` states `dsp_local_on__load(skel)`
 /// as succeeding: the kernel loads the four programs.
 const _: () = {
+    static QUEUE: BpfMap = BpfMap::new(BPF_MAP_TYPE_QUEUE, 0, 4, 8192, 0);
+
     #[inline(never)]
     fn dsp_local_on_select_cpu(
-        _p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         i64::from(prev_cpu).cast_unsigned()
     }
 
     #[inline(never)]
     fn dsp_local_on_enqueue(
-        p: &TaskStruct,
-        _enq_flags: u64,
-        queue: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let queue = &raw const QUEUE;
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         let pid = p.pid;
         if bpf_map_push_elem(queue, (&raw const pid).cast(), 0).cast_signed()
             != 0
@@ -946,23 +1030,19 @@ const _: () = {
 
     #[inline(never)]
     fn dsp_local_on_dispatch(
-        _cpu: i32,
-        _prev: *const TaskStruct,
-        queue: *const BpfMap,
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         nr_cpus: i32,
         config_preempt_rcu: bool,
     ) -> u64 {
+        let queue = &raw const QUEUE;
         let mut pid: i32 = 0;
         if bpf_map_pop_elem(queue, (&raw mut pid).cast()).cast_signed() != 0 {
             return 0;
         }
-        let p = bpf_task_from_pid(i64::from(pid).cast_unsigned());
-        if p.is_null() {
+        let Some(p) = bpf_task_from_pid(i64::from(pid).cast_unsigned()) else {
             return 0;
-        }
-        // SAFETY: `p` names the task `bpf_task_from_pid` answers, past its
-        // null check.
-        let task = unsafe { &*p };
+        };
+        let task: &kernel::TaskStruct = &p;
         let target = if task.nr_cpus_allowed == nr_cpus
             && !is_migration_disabled(task, config_preempt_rcu)
         {
@@ -983,10 +1063,15 @@ const _: () = {
 
     #[inline(never)]
     fn dsp_local_on_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
@@ -1038,32 +1123,52 @@ const _: () = {
 
     #[inline(never)]
     fn hotplug_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
 
     #[inline(never)]
     fn hotplug_exit_ops_load(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 32768],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 32768, ei);
         0
     }
 
     #[inline(never)]
-    fn hotplug_cpu_online(cpu: i32) -> u64 {
+    fn hotplug_cpu_online(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
+        let cpu =
+            low32(load32(ptr::from_ref(context).cast::<u8>(), 0)).cast_signed();
         exit_from_hotplug(cpu, true);
         0
     }
 
     #[inline(never)]
-    fn hotplug_cpu_offline(cpu: i32) -> u64 {
+    fn hotplug_cpu_offline(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
+        let cpu =
+            low32(load32(ptr::from_ref(context).cast::<u8>(), 0)).cast_signed();
         exit_from_hotplug(cpu, false);
         0
     }
@@ -1087,12 +1192,20 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn cnt_init_task(
-        _p: &TaskStruct,
-        args: &ScxInitTaskArgs,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         init_task_cnt: &mut u64,
         init_fork_cnt: &mut u64,
         init_transition_cnt: &mut u64,
     ) -> u64 {
+        sleepable();
+        let context = ptr::from_ref(context).cast::<u8>();
+        // SAFETY: the 8 bytes at 8 of the context hold the non-null
+        // `ScxInitTaskArgs` the kernel passes to the operation.
+        let args: &ScxInitTaskArgs = unsafe {
+            &*ptr::with_exposed_provenance::<ScxInitTaskArgs>(offset(load64(
+                context, 8,
+            )))
+        };
         add_one(init_task_cnt);
         if args.fork {
             add_one(init_fork_cnt);
@@ -1103,19 +1216,28 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cnt_exit_task(_p: &TaskStruct, exit_task_cnt: &mut u64) -> u64 {
+    fn cnt_exit_task(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+        exit_task_cnt: &mut u64,
+    ) -> u64 {
         add_one(exit_task_cnt);
         0
     }
 
     #[inline(never)]
-    fn cnt_enable(_p: &TaskStruct, enable_cnt: &mut u64) -> u64 {
+    fn cnt_enable(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+        enable_cnt: &mut u64,
+    ) -> u64 {
         add_one(enable_cnt);
         0
     }
 
     #[inline(never)]
-    fn cnt_disable(_p: &TaskStruct, disable_cnt: &mut u64) -> u64 {
+    fn cnt_disable(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+        disable_cnt: &mut u64,
+    ) -> u64 {
         add_one(disable_cnt);
         0
     }
@@ -1142,20 +1264,22 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn nohz_tick_select_cpu(
-        _p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         i64::from(prev_cpu).cast_unsigned()
     }
 
     #[inline(never)]
     fn nohz_tick_enqueue(
-        p: &TaskStruct,
-        enq_flags: u64,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         finite_phase: &bool,
         test_cpu: i32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         let slice = if *finite_phase {
             1000000
         } else {
@@ -1173,7 +1297,7 @@ const _: () = {
 
     #[inline(never)]
     fn nohz_tick_running(
-        _p: &TaskStruct,
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         finite_phase: &bool,
         nr_finite_running: &mut u64,
         nr_inf_running: &mut u64,
@@ -1195,7 +1319,7 @@ const _: () = {
 
     #[inline(never)]
     fn nohz_tick_tick(
-        _p: &TaskStruct,
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         finite_phase: &bool,
         nr_finite_ticks: &mut u64,
         test_cpu: i32,
@@ -1212,10 +1336,15 @@ const _: () = {
 
     #[inline(never)]
     fn nohz_tick_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
@@ -1243,7 +1372,10 @@ const _: () = {
 /// the kernel loads the six programs.
 const _: () = {
     #[inline(never)]
-    fn dequeue_iter_init() -> u64 {
+    fn dequeue_iter_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
         i64::from(
             low32(scx_bpf_create_dsq(1000, (-1_i64).cast_unsigned()))
                 .cast_signed(),
@@ -1253,29 +1385,35 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_iter_select_cpu(
-        _p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         i64::from(prev_cpu).cast_unsigned()
     }
 
     #[inline(never)]
-    fn dequeue_iter_enqueue(p: &TaskStruct, enq_flags: u64) -> u64 {
+    fn dequeue_iter_enqueue(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         scx_bpf_dsq_insert(p, 1000, SCX_SLICE_DFL, enq_flags);
         0
     }
 
     #[inline(never)]
-    fn dequeue_iter_dispatch(_cpu: i32, _task: *const TaskStruct) -> u64 {
+    fn dequeue_iter_dispatch(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         scx_bpf_dsq_move_to_local(1000, 0);
         0
     }
 
     #[inline(never)]
     fn dequeue_iter_dequeue(
-        _p: &TaskStruct,
-        _deq_flags: u64,
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         dq_count: &mut u64,
     ) -> u64 {
         let mut it = MaybeUninit::<[u64; 6]>::uninit();
@@ -1292,10 +1430,15 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_iter_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         scx_bpf_destroy_dsq(1000);
         0
@@ -1344,10 +1487,12 @@ const _: () = {
 
             #[inline(never)]
             fn exit_select_cpu(
-                p: &TaskStruct,
-                prev_cpu: i32,
-                wake_flags: u64,
+                context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
             ) -> u64 {
+                let context = ptr::from_ref(context).cast::<u8>();
+                let p = task_argument(context, 0);
+                let prev_cpu = low32(load32(context, 8)).cast_signed();
+                let wake_flags = load64(context, 16);
                 let mut found = false;
                 if EXIT_POINT == 0 {
                     exit_cleanly();
@@ -1365,7 +1510,12 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn exit_enqueue(p: &TaskStruct, enq_flags: u64) -> u64 {
+            fn exit_enqueue(
+                context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
+                let context = ptr::from_ref(context).cast::<u8>();
+                let p = task_argument(context, 0);
+                let enq_flags = load64(context, 8);
                 if EXIT_POINT == 1 {
                     exit_cleanly();
                 }
@@ -1374,7 +1524,9 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn exit_dispatch(_cpu: i32, _p: *const TaskStruct) -> u64 {
+            fn exit_dispatch(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
                 if EXIT_POINT == 2 {
                     exit_cleanly();
                 }
@@ -1383,7 +1535,9 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn exit_enable(_p: &TaskStruct) -> u64 {
+            fn exit_enable(
+                _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
                 if EXIT_POINT == 3 {
                     exit_cleanly();
                 }
@@ -1391,7 +1545,9 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn exit_init_task(_p: &TaskStruct, _args: &ScxInitTaskArgs) -> u64 {
+            fn exit_init_task(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
                 if EXIT_POINT == 4 {
                     exit_cleanly();
                 }
@@ -1400,16 +1556,24 @@ const _: () = {
 
             #[inline(never)]
             fn exit_exit(
-                ei: &ScxExitInfo,
+                context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
                 uei: &mut UserExitInfo,
                 uei_dump: &mut [u8; 1],
             ) -> u64 {
+                let ei = trusted_argument::<ScxExitInfo>(
+                    ptr::from_ref(context).cast::<u8>(),
+                    0,
+                )
+                .get();
                 uei_record(uei, uei_dump, 0, ei);
                 0
             }
 
             #[inline(never)]
-            fn exit_init() -> u64 {
+            fn exit_init(
+                _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
+                sleepable();
                 if EXIT_POINT == 5 {
                     exit_cleanly();
                 }
@@ -1455,13 +1619,18 @@ const _: () = {
 /// `select_cpu_dfl_nodispatch.c` states the load as succeeding: the kernel
 /// loads the three programs.
 const _: () = {
+    static TASK_CTX_STOR: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 1, 0, BPF_F_NO_PREALLOC);
+
     #[inline(never)]
     fn select_cpu_dfl_nodispatch_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        wake_flags: u64,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let task_ctx_stor = &raw const TASK_CTX_STOR;
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
+        let wake_flags = load64(context, 16);
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 0);
         if tctx.is_null() {
             let fmt = *b"select_cpu_dfl_nodispatch.bpf.c:42: task_ctx lookup \
@@ -1482,11 +1651,13 @@ const _: () = {
 
     #[inline(never)]
     fn select_cpu_dfl_nodispatch_enqueue(
-        p: &TaskStruct,
-        enq_flags: u64,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         saw_local: &mut bool,
     ) -> u64 {
+        let task_ctx_stor = &raw const TASK_CTX_STOR;
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         let mut dsq_id = SCX_DSQ_GLOBAL;
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 0);
         if tctx.is_null() {
@@ -1507,10 +1678,11 @@ const _: () = {
 
     #[inline(never)]
     fn select_cpu_dfl_nodispatch_init_task(
-        p: &TaskStruct,
-        _args: &ScxInitTaskArgs,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let task_ctx_stor = &raw const TASK_CTX_STOR;
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         if bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 1).is_null()
         {
             return (-12_i64).cast_unsigned();
@@ -1547,7 +1719,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn task_vtime(p: &TaskStruct, vtime_now: u64) -> u64 {
+    fn task_vtime(p: &kernel::TaskStruct, vtime_now: u64) -> u64 {
         let vtime = p.scx.dsq_vtime;
         if vtime_before(vtime, vtime_now.wrapping_sub(SCX_SLICE_DFL)) {
             vtime_now.wrapping_sub(SCX_SLICE_DFL)
@@ -1558,12 +1730,15 @@ const _: () = {
 
     #[inline(never)]
     fn select_cpu_vtime_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
         vtime_now: &u64,
     ) -> u64 {
-        let mut cpu = low32(scx_bpf_pick_idle_cpu(p.cpus_ptr, 0)).cast_signed();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
+        let mut cpu =
+            low32(scx_bpf_pick_idle_cpu(kernel_pointer(p.cpus_ptr), 0))
+                .cast_signed();
         'ddsp: {
             if cpu >= 0 {
                 break 'ddsp;
@@ -1583,8 +1758,7 @@ const _: () = {
 
     #[inline(never)]
     fn select_cpu_vtime_dispatch(
-        _cpu: i32,
-        _p: *const TaskStruct,
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         consumed: &mut bool,
     ) -> u64 {
         if scx_bpf_dsq_move_to_local(0, 0) != 0 {
@@ -1594,7 +1768,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn select_cpu_vtime_running(p: &TaskStruct, vtime_now: &mut u64) -> u64 {
+    fn select_cpu_vtime_running(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+        vtime_now: &mut u64,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         if vtime_before(*vtime_now, p.scx.dsq_vtime) {
             *vtime_now = p.scx.dsq_vtime;
         }
@@ -1602,7 +1781,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn select_cpu_vtime_stopping(p: &TaskStruct, _runnable: bool) -> u64 {
+    fn select_cpu_vtime_stopping(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         let delta = scale_by_task_weight_inverse(
             p,
             SCX_SLICE_DFL.wrapping_sub(p.scx.slice),
@@ -1612,13 +1795,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn select_cpu_vtime_enable(p: &TaskStruct, vtime_now: &u64) -> u64 {
+    fn select_cpu_vtime_enable(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+        vtime_now: &u64,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         scx_bpf_task_set_dsq_vtime(p, *vtime_now);
         0
     }
 
     #[inline(never)]
-    fn select_cpu_vtime_init() -> u64 {
+    fn select_cpu_vtime_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
         i64::from(
             low32(scx_bpf_create_dsq(0, (-1_i64).cast_unsigned()))
                 .cast_signed(),
@@ -1652,15 +1843,20 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn enq_select_cpu_select_cpu(
-        _p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         i64::from(prev_cpu).cast_unsigned()
     }
 
     #[inline(never)]
-    fn enq_select_cpu_enqueue(p: &TaskStruct, enq_flags: u64) -> u64 {
+    fn enq_select_cpu_enqueue(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         let prev_cpu = low32(scx_bpf_task_cpu(p)).cast_signed();
         let mut found = false;
         let cpu = low32(scx_bpf_select_cpu_dfl(
@@ -1685,29 +1881,35 @@ const _: () = {
 
     #[inline(never)]
     fn enq_select_cpu_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
 
     #[inline(never)]
-    fn select_cpu_from_user(input: &[u8; 65535]) -> u64 {
-        let p = bpf_task_from_pid(
-            i64::from(low32(load32(input.as_ptr(), 0)).cast_signed())
-                .cast_unsigned(),
-        );
-        if p.is_null() {
+    fn select_cpu_from_user(input: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
+        let Some(p) = bpf_task_from_pid(
+            i64::from(
+                low32(load32(ptr::from_ref(input).cast::<u8>(), 0))
+                    .cast_signed(),
+            )
+            .cast_unsigned(),
+        ) else {
             return (-22_i64).cast_unsigned();
-        }
+        };
         let mut found = false;
         bpf_rcu_read_lock();
-        // SAFETY: `p` names the task `bpf_task_from_pid` answers, past its
-        // null check.
         let mut cpu = low32(scx_bpf_select_cpu_dfl(
-            unsafe { &*p },
+            &p,
             i64::from(low32(bpf_get_smp_processor_id()).cast_signed())
                 .cast_unsigned(),
             0,
@@ -1745,169 +1947,209 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn maximal_select_cpu(
-        _p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         i64::from(prev_cpu).cast_unsigned()
     }
 
     #[inline(never)]
-    fn maximal_enqueue(p: &TaskStruct, enq_flags: u64) -> u64 {
+    fn maximal_enqueue(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         scx_bpf_dsq_insert(p, 0, SCX_SLICE_DFL, enq_flags);
         0
     }
 
     #[inline(never)]
-    fn maximal_dequeue(_p: &TaskStruct, _deq_flags: u64) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_dispatch(_cpu: i32, _prev: *const TaskStruct) -> u64 {
-        scx_bpf_dsq_move_to_local(0, 0);
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_runnable(_p: &TaskStruct, _enq_flags: u64) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_running(_p: &TaskStruct) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_stopping(_p: &TaskStruct, _runnable: bool) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_quiescent(_p: &TaskStruct, _deq_flags: u64) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_yield(_from: &TaskStruct, _to: *const TaskStruct) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_core_sched_before(_a: &TaskStruct, _b: &TaskStruct) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_set_weight(_p: &TaskStruct, _weight: u32) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_set_cpumask(_p: &TaskStruct, _cpumask: *const u8) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_update_idle(_cpu: i32, _idle: bool) -> u64 {
-        0
-    }
-
-    #[inline(never)]
-    fn maximal_sched_switch(
-        _preempt: bool,
-        _prev: &TaskStruct,
-        _next: &TaskStruct,
-        _prev_state: u32,
+    fn maximal_dequeue(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_cpu_online(_cpu: i32) -> u64 {
+    fn maximal_dispatch(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        scx_bpf_dsq_move_to_local(0, 0);
         0
     }
 
     #[inline(never)]
-    fn maximal_cpu_offline(_cpu: i32) -> u64 {
+    fn maximal_runnable(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_init_task(_p: &TaskStruct, _args: &ScxInitTaskArgs) -> u64 {
+    fn maximal_running(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_enable(_p: &TaskStruct) -> u64 {
+    fn maximal_stopping(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_exit_task(_p: &TaskStruct, _args: *const u8) -> u64 {
+    fn maximal_quiescent(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_disable(_p: &TaskStruct) -> u64 {
+    fn maximal_yield(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_cgroup_init(_cgrp: *const u8, _args: *const u8) -> u64 {
+    fn maximal_core_sched_before(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_cgroup_exit(_cgrp: *const u8) -> u64 {
+    fn maximal_set_weight(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_set_cpumask(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_update_idle(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_sched_switch(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_cpu_online(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_cpu_offline(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_init_task(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_enable(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_exit_task(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_disable(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_cgroup_init(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        0
+    }
+
+    #[inline(never)]
+    fn maximal_cgroup_exit(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
     fn maximal_cgroup_prep_move(
-        _p: &TaskStruct,
-        _from: *const u8,
-        _to: *const u8,
+        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
         0
     }
 
     #[inline(never)]
     fn maximal_cgroup_move(
-        _p: &TaskStruct,
-        _from: *const u8,
-        _to: *const u8,
+        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
         0
     }
 
     #[inline(never)]
     fn maximal_cgroup_cancel_move(
-        _p: &TaskStruct,
-        _from: *const u8,
-        _to: *const u8,
+        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_cgroup_set_weight(_cgrp: *const u8, _weight: u32) -> u64 {
+    fn maximal_cgroup_set_weight(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
     #[inline(never)]
     fn maximal_cgroup_set_bandwidth(
-        _cgrp: *const u8,
-        _period_us: u64,
-        _quota_us: u64,
-        _burst_us: u64,
+        _context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn maximal_init() -> u64 {
+    fn maximal_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
         i64::from(
             low32(scx_bpf_create_dsq(0, (-1_i64).cast_unsigned()))
                 .cast_signed(),
@@ -1916,7 +2158,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn maximal_exit(_info: &ScxExitInfo) -> u64 {
+    fn maximal_exit(
+        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
         0
     }
 
@@ -1988,7 +2232,7 @@ const _: () = {
         let idle_cpumask =
             scx_bpf_get_idle_cpumask_node(i64::from(node).cast_unsigned());
         let cpu_is_idle =
-            bpf_cpumask_test_cpu(u64::from(cpu.cast_unsigned()), idle_cpumask)
+            bpf_cpumask_test_cpu(u64::from(cpu.cast_unsigned()), &idle_cpumask)
                 != 0;
         scx_bpf_put_cpumask(idle_cpumask);
         if !curr_is_idle && cpu_is_idle {
@@ -2000,20 +2244,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn numa_select_cpu(p: &TaskStruct, prev_cpu: i32, _wake_flags: u64) -> u64 {
+    fn numa_select_cpu(
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         let task_cpu = low32(scx_bpf_task_cpu(p)).cast_signed();
         let node = low32(scx_bpf_cpu_node(i64::from(task_cpu).cast_unsigned()))
             .cast_signed();
         validate_local_idle_state();
         let mut cpu = low32(scx_bpf_pick_idle_cpu_node(
-            p.cpus_ptr,
+            kernel_pointer(p.cpus_ptr),
             i64::from(node).cast_unsigned(),
             SCX_PICK_IDLE_IN_NODE,
         ))
         .cast_signed();
         if cpu < 0 {
             cpu = low32(scx_bpf_pick_any_cpu_node(
-                p.cpus_ptr,
+                kernel_pointer(p.cpus_ptr),
                 i64::from(node).cast_unsigned(),
                 SCX_PICK_IDLE_IN_NODE,
             ))
@@ -2022,7 +2271,7 @@ const _: () = {
         if cpu < 0
             && !(bpf_cpumask_test_cpu(
                 u64::from(task_cpu.cast_unsigned()),
-                p.cpus_ptr,
+                rcu_pointer::<kernel::Cpumask>(p.cpus_ptr).get(),
             ) != 0)
         {
             return i64::from(prev_cpu).cast_unsigned();
@@ -2041,7 +2290,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn numa_enqueue(p: &TaskStruct, enq_flags: u64) -> u64 {
+    fn numa_enqueue(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         let node = low32(scx_bpf_cpu_node(
             i64::from(low32(scx_bpf_task_cpu(p)).cast_signed()).cast_unsigned(),
         ))
@@ -2056,7 +2310,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn numa_dispatch(cpu: i32, _prev: *const TaskStruct) -> u64 {
+    fn numa_dispatch(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let cpu = low32(load32(context, 0)).cast_signed();
         let node = low32(scx_bpf_cpu_node(i64::from(cpu).cast_unsigned()))
             .cast_signed();
         scx_bpf_dsq_move_to_local(i64::from(node).cast_unsigned(), 0);
@@ -2064,7 +2322,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn numa_init() -> u64 {
+    fn numa_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(
@@ -2099,10 +2360,15 @@ const _: () = {
 
     #[inline(never)]
     fn numa_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
@@ -2150,7 +2416,7 @@ const _: () = {
         bpf_rcu_read_unlock();
         let idle = scx_bpf_get_idle_cpumask();
         let cpu_is_idle =
-            bpf_cpumask_test_cpu(u64::from(cpu.cast_unsigned()), idle) != 0;
+            bpf_cpumask_test_cpu(u64::from(cpu.cast_unsigned()), &idle) != 0;
         scx_bpf_put_idle_cpumask(idle);
         if !curr_is_idle && cpu_is_idle {
             let fmt = *b"allowed_cpus.bpf.c:40: running CPU %d should be \
@@ -2162,11 +2428,11 @@ const _: () = {
 
     #[inline(always)]
     fn validate_selected_cpu(
-        p: &TaskStruct,
+        p: &kernel::TaskStruct,
         cpu: i32,
-        pref_cpus: &mut [u8; 8],
+        pref_cpus: &mut Kptr<kernel::BpfCpumask>,
     ) {
-        let allowed = load_kptr(pref_cpus.as_ptr(), 0);
+        let allowed = load_kptr(ptr::from_ref(pref_cpus).cast(), 0);
         if allowed.is_null() {
             let fmt = *b"allowed_cpus.bpf.c:49: allowed domain not \
                          initialized\0";
@@ -2179,14 +2445,19 @@ const _: () = {
             i64::from(p.pid).cast_unsigned(),
             address(p.comm.as_ptr()),
         ];
-        if !(bpf_cpumask_test_cpu(u64::from(cpu.cast_unsigned()), allowed) != 0)
+        if !(bpf_cpumask_test_cpu(
+            u64::from(cpu.cast_unsigned()),
+            kernel_object(allowed.cast()),
+        ) != 0)
         {
             let fmt = *b"allowed_cpus.bpf.c:54: CPU %d not in the allowed \
                          domain for %d (%s)\0";
             scx_bpf_error_bstr(fmt.as_ptr(), param.as_ptr(), 24);
         }
-        if !(bpf_cpumask_test_cpu(u64::from(cpu.cast_unsigned()), p.cpus_ptr)
-            != 0)
+        if !(bpf_cpumask_test_cpu(
+            u64::from(cpu.cast_unsigned()),
+            rcu_pointer::<kernel::Cpumask>(p.cpus_ptr).get(),
+        ) != 0)
         {
             let fmt = *b"allowed_cpus.bpf.c:58: CPU %d not in the affinity \
                          mask for %d (%s)\0";
@@ -2196,13 +2467,15 @@ const _: () = {
 
     #[inline(never)]
     fn allowed_cpus_select_cpu(
-        p: &TaskStruct,
-        prev_cpu: i32,
-        wake_flags: u64,
-        pref_cpus: &mut [u8; 8],
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
+        pref_cpus: &mut Kptr<kernel::BpfCpumask>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
+        let wake_flags = load64(context, 16);
         validate_local_idle_state();
-        let allowed = load_kptr(pref_cpus.as_ptr(), 0);
+        let allowed = load_kptr(ptr::from_ref(pref_cpus).cast(), 0);
         if allowed.is_null() {
             let fmt = *b"allowed_cpus.bpf.c:71: allowed domain not \
                          initialized\0";
@@ -2221,14 +2494,15 @@ const _: () = {
 
     #[inline(never)]
     fn allowed_cpus_enqueue(
-        p: &TaskStruct,
-        _enq_flags: u64,
-        pref_cpus: &mut [u8; 8],
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+        pref_cpus: &mut Kptr<kernel::BpfCpumask>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         let prev_cpu = low32(scx_bpf_task_cpu(p)).cast_signed();
         scx_bpf_dsq_insert(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, 0);
         validate_local_idle_state();
-        let allowed = load_kptr(pref_cpus.as_ptr(), 0);
+        let allowed = load_kptr(ptr::from_ref(pref_cpus).cast(), 0);
         if allowed.is_null() {
             let fmt = *b"allowed_cpus.bpf.c:99: allowed domain not \
                          initialized\0";
@@ -2245,20 +2519,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn allowed_cpus_init(pref_cpus: &mut [u8; 8]) -> u64 {
-        let mut mask = bpf_cpumask_create();
-        if mask.is_null() {
+    fn allowed_cpus_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+        pref_cpus: &mut Kptr<kernel::BpfCpumask>,
+    ) -> u64 {
+        sleepable();
+        let Some(mask) = bpf_cpumask_create() else {
             return (-12_i64).cast_unsigned();
-        }
-        mask = bpf_kptr_xchg(pref_cpus.as_mut_ptr(), mask);
-        if !mask.is_null() {
+        };
+        let mask = bpf_kptr_xchg(ptr::from_mut(pref_cpus), Some(mask));
+        if let Some(mask) = mask {
             bpf_cpumask_release(mask);
         }
         bpf_rcu_read_lock();
-        let mask = load_kptr(pref_cpus.as_ptr(), 0);
+        let mask = load_kptr(ptr::from_ref(pref_cpus).cast(), 0);
         if !mask.is_null() {
             let online = scx_bpf_get_online_cpumask();
-            bpf_cpumask_set_cpu(bpf_cpumask_first(online), mask);
+            bpf_cpumask_set_cpu(
+                bpf_cpumask_first(&online),
+                kernel_object(mask.cast()),
+            );
             scx_bpf_put_cpumask(online);
         }
         bpf_rcu_read_unlock();
@@ -2267,32 +2547,38 @@ const _: () = {
 
     #[inline(never)]
     fn allowed_cpus_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
 
     #[inline(never)]
-    fn select_cpu_from_user(input: &[u8; 65535]) -> u64 {
-        let p = bpf_task_from_pid(
-            i64::from(low32(load32(input.as_ptr(), 0)).cast_signed())
-                .cast_unsigned(),
-        );
-        if p.is_null() {
+    fn select_cpu_from_user(input: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
+        let Some(p) = bpf_task_from_pid(
+            i64::from(
+                low32(load32(ptr::from_ref(input).cast::<u8>(), 0))
+                    .cast_signed(),
+            )
+            .cast_unsigned(),
+        ) else {
             return (-22_i64).cast_unsigned();
-        }
+        };
         bpf_rcu_read_lock();
-        // SAFETY: `p` names the task `bpf_task_from_pid` answers, past its
-        // null check.
-        let task = unsafe { &*p };
+        let task: &kernel::TaskStruct = &p;
         let cpu = scx_bpf_select_cpu_and(
             task,
             low32(bpf_get_smp_processor_id()).cast_signed(),
             0,
-            task.cpus_ptr,
+            kernel_pointer(task.cpus_ptr),
             0,
         );
         bpf_rcu_read_unlock();
@@ -2336,6 +2622,8 @@ const _: () = {
 /// receives 1. `peek_dsq.c` states `peek_dsq__load(skel)` as succeeding: the
 /// kernel loads the four programs.
 const _: () = {
+    static PEEK_RESULTS: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 100, 0);
+
     #[repr(C)]
     struct PeekDsqData {
         dsq_peek_result1: i32,
@@ -2366,10 +2654,11 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn record_peek_result(pid: i64, peek_results: *const BpfMap) {
+    fn record_peek_result(pid: i64) {
         if pid <= 0 {
             return;
         }
+        let peek_results = &raw const PEEK_RESULTS;
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_num_new(it, 0, 10);
@@ -2399,10 +2688,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn scan_dsq_pool(
-        data: &mut PeekDsqData,
-        peek_results: *const BpfMap,
-    ) -> i32 {
+    fn scan_dsq_pool(data: &mut PeekDsqData) -> i32 {
         let mut moved = 0;
         let mut it = MaybeUninit::<u64>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
@@ -2423,10 +2709,7 @@ const _: () = {
                 data.successful_peeks = data.successful_peeks.wrapping_add(1);
                 // SAFETY: the load reads `pid` of the task `scx_bpf_dsq_peek`
                 // answers, past its null check.
-                record_peek_result(
-                    i64::from(unsafe { &*task }.pid),
-                    peek_results,
-                );
+                record_peek_result(i64::from(unsafe { &*task }.pid));
                 if moved == 0
                     && (scx_bpf_dsq_move_to_local(
                         i64::from(dsq_id).cast_unsigned(),
@@ -2444,10 +2727,12 @@ const _: () = {
 
     #[inline(never)]
     fn peek_dsq_enqueue(
-        p: &TaskStruct,
-        enq_flags: u64,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         data: &mut PeekDsqData,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let enq_flags = load64(context, 8);
         data.enqueue_count = data.enqueue_count.wrapping_add(1);
         let cpu = low32(bpf_get_smp_processor_id()).cast_signed();
         // SAFETY: the compare-and-swap addresses the 4 bytes of the global.
@@ -2494,11 +2779,11 @@ const _: () = {
 
     #[inline(never)]
     fn peek_dsq_dispatch(
-        cpu: i32,
-        _prev: *const TaskStruct,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         data: &mut PeekDsqData,
-        peek_results: *const BpfMap,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let cpu = low32(load32(context, 0)).cast_signed();
         data.dispatch_count = data.dispatch_count.wrapping_add(1);
         if data.insert_test_cpu == cpu && data.dsq_peek_result2 == -1 {
             let fmt = *b"peek_dsq_dispatch completing phase 1 peek test on \
@@ -2527,7 +2812,7 @@ const _: () = {
                 i64::from(data.real_dsq_id).cast_unsigned(),
                 0,
             );
-        } else if scan_dsq_pool(data, peek_results) == 0 {
+        } else if scan_dsq_pool(data) == 0 {
             scx_bpf_dsq_move_to_local(
                 i64::from(data.real_dsq_id).cast_unsigned(),
                 0,
@@ -2538,10 +2823,12 @@ const _: () = {
 
     #[inline(never)]
     fn peek_dsq_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
         data: &mut PeekDsqData,
         debug_ksym_exists: &mut bool,
-        peek_results: *const BpfMap,
     ) -> u64 {
+        sleepable();
+        let peek_results = &raw const PEEK_RESULTS;
         *debug_ksym_exists = true;
         data.insert_test_cpu = -1;
         data.enqueue_count = 0;
@@ -2635,11 +2922,16 @@ const _: () = {
 
     #[inline(never)]
     fn peek_dsq_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         data: &PeekDsqData,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         scx_bpf_destroy_dsq(i64::from(data.test_dsq_id).cast_unsigned());
         scx_bpf_destroy_dsq(i64::from(data.real_dsq_id).cast_unsigned());
         let mut it = MaybeUninit::<u64>::uninit();
@@ -2725,7 +3017,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn task_has_core_cookie(p: &TaskStruct) -> bool {
+    fn task_has_core_cookie(p: &kernel::TaskStruct) -> bool {
         let mut core_cookie = 0_u64;
         bpf_probe_read_kernel(
             (&raw mut core_cookie).cast(),
@@ -2737,10 +3029,10 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_remote_select_cpu(
-        _p: &TaskStruct,
-        prev_cpu: i32,
-        _wake_flags: u64,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let prev_cpu = low32(load32(context, 8)).cast_signed();
         i64::from(prev_cpu).cast_unsigned()
     }
 
@@ -2805,10 +3097,12 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_remote_dequeue(
-        p: &TaskStruct,
-        deq_flags: u64,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         counters: &mut Counters,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let deq_flags = load64(context, 8);
         let task_ctx_stor = &raw const TASK_CTX_STOR;
         add_one(&mut counters.dequeue_cnt);
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 0);
@@ -2888,13 +3182,11 @@ const _: () = {
                 bpf_iter_num_destroy(it);
                 return 0;
             }
-            let p = bpf_task_from_pid(i64::from(pid).cast_unsigned());
-            if p.is_null() {
+            let Some(p) = bpf_task_from_pid(i64::from(pid).cast_unsigned())
+            else {
                 continue;
-            }
-            // SAFETY: `p` names the task `bpf_task_from_pid` answers, past
-            // its null check.
-            let task = unsafe { &*p };
+            };
+            let task: &kernel::TaskStruct = &p;
             let tctx =
                 bpf_task_storage_get(task_ctx_stor, task, ptr::null_mut(), 0);
             if tctx.is_null() || load32(tctx, 0) != 1 {
@@ -2903,7 +3195,7 @@ const _: () = {
             }
             if bpf_cpumask_test_cpu(
                 u64::from(cpu.cast_unsigned()),
-                task.cpus_ptr,
+                rcu_pointer::<kernel::Cpumask>(task.cpus_ptr).get(),
             ) != 0
             {
                 if low32(scx_bpf_task_cpu(task)).cast_signed() != cpu {
@@ -2932,7 +3224,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dequeue_remote_running(p: &TaskStruct, counters: &mut Counters) -> u64 {
+    fn dequeue_remote_running(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+        counters: &mut Counters,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         let task_ctx_stor = &raw const TASK_CTX_STOR;
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 0);
         if tctx.is_null() {
@@ -2963,9 +3260,10 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_remote_init_task(
-        p: &TaskStruct,
-        _args: &ScxInitTaskArgs,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         let task_ctx_stor = &raw const TASK_CTX_STOR;
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 1);
         if tctx.is_null() {
@@ -2978,7 +3276,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dequeue_remote_init() -> u64 {
+    fn dequeue_remote_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
         i64::from(
             low32(scx_bpf_create_dsq(0, (-1_i64).cast_unsigned()))
                 .cast_signed(),
@@ -2988,10 +3289,15 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_remote_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 32768],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 32768, ei);
         0
     }
@@ -3054,7 +3360,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn enqueued_twice(p: &TaskStruct, tctx: *mut u8, fmt: &[u8]) {
+    fn enqueued_twice(p: &kernel::TaskStruct, tctx: *mut u8, fmt: &[u8]) {
         if load32(tctx, 0) == 1 {
             let param: [u64; 3] = [
                 i64::from(p.pid).cast_unsigned(),
@@ -3181,11 +3487,13 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_dequeue(
-        p: &TaskStruct,
-        deq_flags: u64,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         test_scenario: &u32,
         counters: &mut Counters,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let deq_flags = load64(context, 8);
         let task_ctx_stor = &raw const TASK_CTX_STOR;
         add_one(&mut counters.dequeue_cnt);
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 0);
@@ -3245,10 +3553,11 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_dispatch(
-        cpu: i32,
-        _prev: *const TaskStruct,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         test_scenario: &u32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let cpu = low32(load32(context, 0)).cast_signed();
         let task_ctx_stor = &raw const TASK_CTX_STOR;
         let global_queue = &raw const GLOBAL_QUEUE;
         if *test_scenario == 6 {
@@ -3259,13 +3568,11 @@ const _: () = {
             {
                 return 0;
             }
-            let p = bpf_task_from_pid(i64::from(pid).cast_unsigned());
-            if p.is_null() {
+            let Some(p) = bpf_task_from_pid(i64::from(pid).cast_unsigned())
+            else {
                 return 0;
-            }
-            // SAFETY: `p` names the task `bpf_task_from_pid` answers, past
-            // its null check.
-            let task = unsafe { &*p };
+            };
+            let task: &kernel::TaskStruct = &p;
             let tctx =
                 bpf_task_storage_get(task_ctx_stor, task, ptr::null_mut(), 0);
             if tctx.is_null() || load32(tctx, 0) == 0 {
@@ -3274,7 +3581,7 @@ const _: () = {
             }
             if bpf_cpumask_test_cpu(
                 u64::from(cpu.cast_unsigned()),
-                task.cpus_ptr,
+                rcu_pointer::<kernel::Cpumask>(task.cpus_ptr).get(),
             ) != 0
             {
                 scx_bpf_dsq_insert(
@@ -3294,7 +3601,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dequeue_init_task(p: &TaskStruct, _args: &ScxInitTaskArgs) -> u64 {
+    fn dequeue_init_task(
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         let task_ctx_stor = &raw const TASK_CTX_STOR;
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 1);
         if tctx.is_null() {
@@ -3304,7 +3615,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dequeue_init() -> u64 {
+    fn dequeue_init(
+        _context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_STRUCT_OPS>,
+    ) -> u64 {
+        sleepable();
         let ret = low32(scx_bpf_create_dsq(0, (-1_i64).cast_unsigned()))
             .cast_signed();
         if ret != 0 {
@@ -3315,10 +3629,15 @@ const _: () = {
 
     #[inline(never)]
     fn dequeue_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }
@@ -3362,6 +3681,11 @@ const _: () = {
 /// `enable_cmask__load(skel)` as succeeding: the kernel loads the seven
 /// programs.
 const _: () = {
+    static ARENA: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 1 << 16, BPF_F_MMAPABLE);
+    static TASK_CTX_STOR: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
+
     #[repr(C)]
     struct Counters {
         nr_enable: u64,
@@ -3383,10 +3707,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn lookup_task_ctx(
-        p: &TaskStruct,
-        task_ctx_stor: *const BpfMap,
-    ) -> *mut u8 {
+    fn lookup_task_ctx(p: &kernel::TaskStruct) -> *mut u8 {
+        let task_ctx_stor = &raw const TASK_CTX_STOR;
         let tctx = bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 0);
         if tctx.is_null() {
             let fmt = *b"enable_cmask.bpf.c:50: task_ctx lookup failed for \
@@ -3416,7 +3738,7 @@ const _: () = {
 
     #[inline(always)]
     fn check_mask(
-        p: &TaskStruct,
+        p: &kernel::TaskStruct,
         m: u64,
         fp: *mut u8,
         mm: &mut MaskMismatch,
@@ -3454,7 +3776,7 @@ const _: () = {
             }
             let want = bpf_cpumask_test_cpu(
                 u64::from(cpu.cast_unsigned()),
-                p.cpus_ptr,
+                rcu_pointer::<kernel::Cpumask>(p.cpus_ptr).get(),
             ) != 0;
             let got = cmask_test(cid.cast_unsigned(), m);
             if want != got {
@@ -3473,10 +3795,12 @@ const _: () = {
 
     #[inline(never)]
     fn enable_cmask_init_task(
-        p: &TaskStruct,
-        _args: &ScxInitTaskArgs,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
+        sleepable();
+        let task_ctx_stor = &raw const TASK_CTX_STOR;
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
         if bpf_task_storage_get(task_ctx_stor, p, ptr::null_mut(), 1).is_null()
         {
             return (-12_i64).cast_unsigned();
@@ -3486,20 +3810,26 @@ const _: () = {
 
     #[inline(never)]
     fn enable_cmask_enable(
-        p: &TaskStruct,
-        args: &ScxEnableArgs,
-        arena: *const u8,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         counters: &mut Counters,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        // SAFETY: the 8 bytes at 8 of the context hold the non-null
+        // `ScxEnableArgs` the kernel passes to the operation.
+        let args: &ScxEnableArgs = unsafe {
+            &*ptr::with_exposed_provenance::<ScxEnableArgs>(offset(load64(
+                context, 8,
+            )))
+        };
         let m = args.cmask_arena_addr;
         let mut mm = MaskMismatch {
             cid: 0,
             want: false,
             got: false,
         };
-        let _arena = arena;
-        let tctx = lookup_task_ctx(p, task_ctx_stor);
+        let _arena = &raw const ARENA;
+        let tctx = lookup_task_ctx(p);
         if tctx.is_null() {
             return 0;
         }
@@ -3534,20 +3864,20 @@ const _: () = {
 
     #[inline(never)]
     fn enable_cmask_set_cmask(
-        p: &TaskStruct,
-        m: u64,
-        arena: *const u8,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         counters: &mut Counters,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let m = load64(context, 8);
         let mut mm = MaskMismatch {
             cid: 0,
             want: false,
             got: false,
         };
         let mut fp = MaybeUninit::<u64>::uninit();
-        let _arena = arena;
-        let tctx = lookup_task_ctx(p, task_ctx_stor);
+        let _arena = &raw const ARENA;
+        let tctx = lookup_task_ctx(p);
         if tctx.is_null() {
             return 0;
         }
@@ -3595,12 +3925,12 @@ const _: () = {
 
     #[inline(never)]
     fn enable_cmask_set_weight(
-        p: &TaskStruct,
-        _weight: u32,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
         counters: &mut Counters,
     ) -> u64 {
-        let tctx = lookup_task_ctx(p, task_ctx_stor);
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let tctx = lookup_task_ctx(p);
         if tctx.is_null() {
             return 0;
         }
@@ -3617,11 +3947,11 @@ const _: () = {
 
     #[inline(never)]
     fn enable_cmask_runnable(
-        p: &TaskStruct,
-        _enq_flags: u64,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
-        let tctx = lookup_task_ctx(p, task_ctx_stor);
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let tctx = lookup_task_ctx(p);
         if tctx.is_null() {
             return 0;
         }
@@ -3637,10 +3967,11 @@ const _: () = {
 
     #[inline(never)]
     fn enable_cmask_disable(
-        p: &TaskStruct,
-        task_ctx_stor: *const BpfMap,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
-        let tctx = lookup_task_ctx(p, task_ctx_stor);
+        let context = ptr::from_ref(context).cast::<u8>();
+        let p = task_argument(context, 0);
+        let tctx = lookup_task_ctx(p);
         if tctx.is_null() {
             return 0;
         }
@@ -3651,10 +3982,15 @@ const _: () = {
 
     #[inline(never)]
     fn enable_cmask_exit(
-        ei: &ScxExitInfo,
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
         uei: &mut UserExitInfo,
         uei_dump: &mut [u8; 1],
     ) -> u64 {
+        let ei = trusted_argument::<ScxExitInfo>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         uei_record(uei, uei_dump, 0, ei);
         0
     }

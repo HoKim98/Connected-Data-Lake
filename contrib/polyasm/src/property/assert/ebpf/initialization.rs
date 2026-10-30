@@ -29,23 +29,31 @@ use super::*;
 /// `t_init_r0_before_exit_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
-    fn read_uninitialized_register() -> u64 {
+    fn read_uninitialized_register(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn read_uninitialized_register_unprivileged() -> u64 {
+    fn read_uninitialized_register_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
 
     #[inline(never)]
-    fn read_invalid_register() -> u64 {
+    fn read_invalid_register(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn read_invalid_register_unprivileged() -> u64 {
+    fn read_invalid_register_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         ended()
     }
@@ -168,7 +176,10 @@ const _: () = {
 /// loads the program for the privileged loader.
 const _: () = {
     #[inline(never)]
-    fn read_uninit_stack_var_off(random: u64) -> u64 {
+    fn read_uninit_stack_var_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 64]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(64);
         let mut r0 = random;

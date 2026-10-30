@@ -88,11 +88,11 @@
 //!   `rcu_read_lock_sleepable_global_subprog_indirect`) and the table
 //!   `rcuptr_misuse_tests` (`task_untrusted_rcuptr`, `cross_rcu_region`).
 //!
-//! The value of `map_spin_lock` reads as the 8 bytes of `struct val` (`cnt`
-//! 0, `l` 4), and a `struct bpf_res_spin_lock` global of a `.data.*`
-//! section as a `&mut [u8; 4]` argument under its own name. An `unsigned
-//! long` flag slot of the frame reads as a `MaybeUninit<u64>` local, handed
-//! through `as_mut_ptr`.
+//! The value of `map_spin_lock` reads as [`Val`], the `struct val` of its
+//! value BTF (`cnt` 0, the [`BpfSpinLock`] `l` 4), and a `struct
+//! bpf_res_spin_lock` global of a `.data.*` section as a `&mut [u8; 4]`
+//! argument under its own name. An `unsigned long` flag slot of the frame reads
+//! as a `MaybeUninit<u64>` local, handed through `as_mut_ptr`.
 
 use core::{
     mem::MaybeUninit,
@@ -101,6 +101,16 @@ use core::{
 };
 
 use super::*;
+
+/// `struct val` of `progs/verifier_spin_lock.c:8` (8 bytes): `cnt` 0 and the
+/// lock `l` 4, the value BTF of `map_spin_lock` (`__type(value, struct
+/// val)`), which every `map_spin_lock` program takes as the value of its
+/// lookup.
+#[repr(C)]
+struct Val {
+    cnt: i32,
+    l: BpfSpinLock,
+}
 
 /// The frame bytes of the key 0 at `r10 - 4` every `map_spin_lock` program
 /// writes before its lookup.
@@ -127,12 +137,15 @@ fn key_zero() -> [u8; 4] {
 /// `lock_test4_direct_ld_st_unprivileged`: the kernel ends the loads for it.
 const _: () = {
     #[inline(never)]
-    fn spin_lock_test1_success(value: Option<&mut [u8; 8]>) -> u64 {
+    fn spin_lock_test1_success(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = load32(r6, 0);
@@ -142,14 +155,15 @@ const _: () = {
 
     #[inline(never)]
     fn spin_lock_test1_success_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = load32(r6, 0);
@@ -158,12 +172,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lock_test2_direct_ld_st(value: Option<&mut [u8; 8]>) -> u64 {
+    fn lock_test2_direct_ld_st(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = ended();
@@ -173,14 +190,15 @@ const _: () = {
 
     #[inline(never)]
     fn lock_test2_direct_ld_st_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = ended();
@@ -189,12 +207,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lock_test3_direct_ld_st(value: Option<&mut [u8; 8]>) -> u64 {
+    fn lock_test3_direct_ld_st(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = ended();
@@ -204,14 +225,15 @@ const _: () = {
 
     #[inline(never)]
     fn lock_test3_direct_ld_st_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = ended();
@@ -220,12 +242,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lock_test4_direct_ld_st(value: Option<&mut [u8; 8]>) -> u64 {
+    fn lock_test4_direct_ld_st(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = ended();
@@ -235,14 +260,15 @@ const _: () = {
 
     #[inline(never)]
     fn lock_test4_direct_ld_st_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let _r0 = ended();
@@ -287,12 +313,15 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn call_within_a_locked_region(value: Option<&mut [u8; 8]>) -> u64 {
+    fn call_within_a_locked_region(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let _r0 = bpf_get_prandom_u32();
         let r1 = r6.wrapping_add(4);
@@ -302,14 +331,15 @@ const _: () = {
 
     #[inline(never)]
     fn call_within_a_locked_region_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let _r0 = bpf_get_prandom_u32();
         let r1 = r6.wrapping_add(4);
@@ -318,12 +348,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spin_lock_test6_missing_unlock(value: Option<&mut [u8; 8]>) -> u64 {
+    fn spin_lock_test6_missing_unlock(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let r0 = load32(r6, 0);
@@ -335,14 +368,15 @@ const _: () = {
 
     #[inline(never)]
     fn spin_lock_test6_missing_unlock_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
         let r0 = load32(r6, 0);
@@ -353,12 +387,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lock_test7_unlock_without_lock(value: Option<&mut [u8; 8]>) -> u64 {
+    fn lock_test7_unlock_without_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         let r1 = r6.wrapping_add(4);
         if r1.is_null() {
             bpf_spin_lock(r1);
@@ -371,14 +408,15 @@ const _: () = {
 
     #[inline(never)]
     fn lock_test7_unlock_without_lock_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         let r1 = r6.wrapping_add(4);
         if r1.is_null() {
             bpf_spin_lock(r1);
@@ -390,12 +428,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spin_lock_test8_double_lock(value: Option<&mut [u8; 8]>) -> u64 {
+    fn spin_lock_test8_double_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
@@ -406,14 +447,15 @@ const _: () = {
 
     #[inline(never)]
     fn spin_lock_test8_double_lock_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         bpf_spin_lock(r6.wrapping_add(4));
         let r1 = r6.wrapping_add(4);
@@ -424,18 +466,19 @@ const _: () = {
 
     #[inline(never)]
     fn spin_lock_test9_different_lock(
-        first: Option<&mut [u8; 8]>,
-        second: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        first: Option<&mut Val>,
+        second: Option<&mut Val>,
     ) -> u64 {
         let _key = key_zero();
         let Some(r0) = first else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         let Some(r0) = second else {
             return 0;
         };
-        let r7 = r0.as_mut_ptr();
+        let r7 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         bpf_spin_unlock(r7.wrapping_add(4));
         bounded(0, 0, 1)
@@ -443,19 +486,20 @@ const _: () = {
 
     #[inline(never)]
     fn spin_lock_test9_different_lock_unprivileged(
-        first: Option<&mut [u8; 8]>,
-        second: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        first: Option<&mut Val>,
+        second: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = first else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         let Some(r0) = second else {
             return 0;
         };
-        let r7 = r0.as_mut_ptr();
+        let r7 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r6.wrapping_add(4));
         bpf_spin_unlock(r7.wrapping_add(4));
         bounded(0, 0, 1)
@@ -469,12 +513,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lock_in_subprog_without_unlock(value: Option<&mut [u8; 8]>) -> u64 {
+    fn lock_in_subprog_without_unlock(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         lock_in_subprog_without_unlock__1(r6.wrapping_add(4));
         bpf_spin_unlock(r6.wrapping_add(4));
         bounded(1, 0, 1)
@@ -482,14 +529,15 @@ const _: () = {
 
     #[inline(never)]
     fn lock_in_subprog_without_unlock_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = ptr::from_mut(r0).cast::<u8>();
         lock_in_subprog_without_unlock__1(r6.wrapping_add(4));
         bpf_spin_unlock(r6.wrapping_add(4));
         bounded(1, 0, 1)
@@ -536,14 +584,15 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test11_ld_abs_under_lock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
-        value: Option<&mut [u8; 8]>,
+        value: Option<&mut Val>,
     ) -> u64 {
         let _key = key_zero();
         let Some(r0) = value else {
             return 0;
         };
-        let r7 = r0.as_mut_ptr();
+        let r7 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r7.wrapping_add(4));
         let Some(_r0) = legacy_load::<1>(packet, 0) else {
             return 0;
@@ -554,20 +603,21 @@ const _: () = {
 
     #[inline(never)]
     fn reg_id_for_map_value(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         mark: u32,
-        first: Option<&mut [u8; 8]>,
-        second: Option<&mut [u8; 8]>,
+        first: Option<&mut Val>,
+        second: Option<&mut Val>,
     ) -> u64 {
         let r6 = u64::from(mark);
         let _key = key_zero();
         let Some(r0) = first else {
             return 0;
         };
-        let mut r7 = r0.as_mut_ptr();
+        let mut r7 = ptr::from_mut(r0).cast::<u8>();
         let Some(r0) = second else {
             return 0;
         };
-        let r8 = r0.as_mut_ptr();
+        let r8 = ptr::from_mut(r0).cast::<u8>();
         bpf_spin_lock(r7.wrapping_add(4));
         if r6 == 0 {
             r7 = r8;
@@ -578,8 +628,9 @@ const _: () = {
 
     #[inline(never)]
     fn check_ids_similar_id_mappings(
-        first: Option<&mut [u8; 8]>,
-        second: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        first: Option<&mut Val>,
+        second: Option<&mut Val>,
         ktime_first: u64,
         ktime_second: u64,
     ) -> u64 {
@@ -587,11 +638,11 @@ const _: () = {
         let Some(r0) = first else {
             return bounded(0, 0, 1);
         };
-        let mut r9 = r0.as_mut_ptr();
+        let mut r9 = ptr::from_mut(r0).cast::<u8>();
         let Some(r0) = second else {
             return bounded(0, 0, 1);
         };
-        let r8 = r0.as_mut_ptr();
+        let r8 = ptr::from_mut(r0).cast::<u8>();
         let r7 = ktime_first;
         let r6 = ktime_second;
         if r6 > r7 {
@@ -606,8 +657,9 @@ const _: () = {
 
     #[inline(never)]
     fn check_ids_similar_id_mappings_unprivileged(
-        first: Option<&mut [u8; 8]>,
-        second: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
+        first: Option<&mut Val>,
+        second: Option<&mut Val>,
         ktime_first: u64,
         ktime_second: u64,
     ) -> u64 {
@@ -616,11 +668,11 @@ const _: () = {
         let Some(r0) = first else {
             return bounded(0, 0, 1);
         };
-        let mut r9 = r0.as_mut_ptr();
+        let mut r9 = ptr::from_mut(r0).cast::<u8>();
         let Some(r0) = second else {
             return bounded(0, 0, 1);
         };
-        let r8 = r0.as_mut_ptr();
+        let r8 = ptr::from_mut(r0).cast::<u8>();
         let r7 = ktime_first;
         let r6 = ktime_second;
         if r6 > r7 {
@@ -634,14 +686,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_loop_inside_locked_region(value: Option<&mut [u8; 8]>) -> u64 {
+    fn bpf_loop_inside_locked_region(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut Val>,
+    ) -> u64 {
         let zero: i32 = 0;
         let _ = zero;
         let mut j: i32 = 0;
         let Some(val) = value else {
             return i64::from(-1_i32).cast_unsigned();
         };
-        let l = val.as_mut_ptr().wrapping_add(4);
+        let l = ptr::from_mut(val).cast::<u8>().wrapping_add(4);
         bpf_spin_lock(l);
         let mut it = MaybeUninit::<[u8; 8]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
@@ -663,7 +718,8 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_loop_inside_locked_region_unprivileged(
-        value: Option<&mut [u8; 8]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut Val>,
     ) -> u64 {
         unprivileged();
         let zero: i32 = 0;
@@ -672,7 +728,7 @@ const _: () = {
         let Some(val) = value else {
             return i64::from(-1_i32).cast_unsigned();
         };
-        let l = val.as_mut_ptr().wrapping_add(4);
+        let l = ptr::from_mut(val).cast::<u8>().wrapping_add(4);
         bpf_spin_lock(l);
         let mut it = MaybeUninit::<[u8; 8]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
@@ -728,6 +784,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn res_spin_lock_arg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         sk_buff_btf_id: u32,
     ) -> u64 {
@@ -744,7 +801,10 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn res_spin_lock_AA(elem: Option<&mut [u8; 4]>) -> u64 {
+    fn res_spin_lock_AA(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        elem: Option<&mut [u8; 4]>,
+    ) -> u64 {
         let Some(elem) = elem else {
             return 0;
         };
@@ -756,7 +816,10 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn res_spin_lock_cond_AA(elem: Option<&mut [u8; 4]>) -> u64 {
+    fn res_spin_lock_cond_AA(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        elem: Option<&mut [u8; 4]>,
+    ) -> u64 {
         let Some(elem) = elem else {
             return 0;
         };
@@ -770,6 +833,7 @@ const _: () = {
 
     #[inline(never)]
     fn res_spin_lock_mismatch_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         res_lock: &mut [u8; 4],
     ) -> u64 {
@@ -785,6 +849,7 @@ const _: () = {
 
     #[inline(never)]
     fn res_spin_lock_mismatch_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         res_lock: &mut [u8; 4],
     ) -> u64 {
@@ -800,6 +865,7 @@ const _: () = {
 
     #[inline(never)]
     fn res_spin_lock_irq_mismatch_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         res_lock: &mut [u8; 4],
     ) -> u64 {
@@ -817,6 +883,7 @@ const _: () = {
 
     #[inline(never)]
     fn res_spin_lock_irq_mismatch_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         res_lock: &mut [u8; 4],
     ) -> u64 {
@@ -839,6 +906,7 @@ const _: () = {
 
     #[inline(never)]
     fn res_spin_lock_ooo(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         res_lock: &mut [u8; 4],
     ) -> u64 {
@@ -859,6 +927,7 @@ const _: () = {
 
     #[inline(never)]
     fn res_spin_lock_ooo_irq(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         res_lock: &mut [u8; 4],
     ) -> u64 {
@@ -926,6 +995,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn res_spin_lock_ooo_unlock(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         lock1: &mut [u8; 4],
         lock2: &mut [u8; 4],
     ) -> u64 {
@@ -942,7 +1012,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn res_spin_lock_bad_off(elem: Option<&mut [u8; 4]>) -> u64 {
+    fn res_spin_lock_bad_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        elem: Option<&mut [u8; 4]>,
+    ) -> u64 {
         let Some(elem) = elem else {
             return 0;
         };
@@ -952,6 +1025,7 @@ const _: () = {
 
     #[inline(never)]
     fn res_spin_lock_var_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem: Option<&mut [u8; 4]>,
         value: &mut [u8; 8],
     ) -> u64 {
@@ -967,18 +1041,23 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn res_spin_lock_no_lock_map(value: &mut [u8; 8]) -> u64 {
+    fn res_spin_lock_no_lock_map(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: &mut [u8; 8],
+    ) -> u64 {
         bpf_res_spin_lock(value.as_mut_ptr().wrapping_add(1));
         0
     }
 
     #[inline(never)]
-    fn res_spin_lock_no_lock_kptr(local_type_id: u64) -> u64 {
-        let p = bpf_obj_new_impl(local_type_id, ptr::null_mut());
-        if p.is_null() {
+    fn res_spin_lock_no_lock_kptr(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(p) = bpf_obj_new_impl(local_type_id, ptr::null_mut()) else {
             return 0;
-        }
-        bpf_res_spin_lock(p);
+        };
+        bpf_res_spin_lock(p.as_ptr().cast_mut());
         0
     }
 
@@ -1023,19 +1102,27 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_save_bad_arg(global_flags: &mut u64) -> u64 {
+    fn irq_save_bad_arg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        global_flags: &mut u64,
+    ) -> u64 {
         bpf_local_irq_save(ptr::from_mut(global_flags));
         0
     }
 
     #[inline(never)]
-    fn irq_restore_bad_arg(global_flags: &mut u64) -> u64 {
+    fn irq_restore_bad_arg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        global_flags: &mut u64,
+    ) -> u64 {
         bpf_local_irq_restore(ptr::from_mut(global_flags));
         0
     }
 
     #[inline(never)]
-    fn irq_restore_missing_2() -> u64 {
+    fn irq_restore_missing_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags1.as_mut_ptr());
@@ -1044,7 +1131,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_missing_3() -> u64 {
+    fn irq_restore_missing_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1055,7 +1144,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_missing_3_minus_2() -> u64 {
+    fn irq_restore_missing_3_minus_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1068,14 +1159,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_missing_1_subprog() -> u64 {
+    fn irq_restore_missing_1_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags = MaybeUninit::<u64>::uninit();
         local_irq_save(flags.as_mut_ptr());
         0
     }
 
     #[inline(never)]
-    fn irq_restore_missing_2_subprog() -> u64 {
+    fn irq_restore_missing_2_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         local_irq_save(flags1.as_mut_ptr());
@@ -1084,7 +1179,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_missing_3_subprog() -> u64 {
+    fn irq_restore_missing_3_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1095,7 +1192,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_missing_3_minus_2_subprog() -> u64 {
+    fn irq_restore_missing_3_minus_2_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1108,7 +1207,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_balance() -> u64 {
+    fn irq_balance(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags = MaybeUninit::<u64>::uninit();
         local_irq_save(flags.as_mut_ptr());
         local_irq_restore(flags.as_mut_ptr());
@@ -1116,7 +1215,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_balance_n() -> u64 {
+    fn irq_balance_n(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1130,7 +1229,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_balance_subprog() -> u64 {
+    fn irq_balance_subprog(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         local_irq_balance();
         0
     }
@@ -1200,7 +1299,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_sleepable_helper() -> u64 {
+    fn irq_sleepable_helper(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let mut flags = MaybeUninit::<u64>::uninit();
         let mut data = MaybeUninit::<u32>::uninit();
         local_irq_save(flags.as_mut_ptr());
@@ -1210,7 +1315,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_sleepable_kfunc() -> u64 {
+    fn irq_sleepable_kfunc(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let mut flags = MaybeUninit::<u64>::uninit();
         let mut data = MaybeUninit::<u32>::uninit();
         local_irq_save(flags.as_mut_ptr());
@@ -1227,7 +1338,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_global_subprog() -> u64 {
+    fn irq_global_subprog(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags.as_mut_ptr());
         global_local_irq_balance();
@@ -1236,7 +1347,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_ooo() -> u64 {
+    fn irq_restore_ooo(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags1.as_mut_ptr());
@@ -1247,7 +1358,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_ooo_3() -> u64 {
+    fn irq_restore_ooo_3(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1261,7 +1372,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_3_subprog() -> u64 {
+    fn irq_restore_3_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1277,7 +1390,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_4_subprog() -> u64 {
+    fn irq_restore_4_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1295,7 +1410,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_ooo_3_subprog() -> u64 {
+    fn irq_restore_ooo_3_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         let mut flags3 = MaybeUninit::<u64>::uninit();
@@ -1312,7 +1429,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_invalid() -> u64 {
+    fn irq_restore_invalid(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags: u64 = 0xfaceb00c;
         bpf_local_irq_save(flags1.as_mut_ptr());
@@ -1321,7 +1438,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_save_invalid() -> u64 {
+    fn irq_save_invalid(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags1.as_mut_ptr());
         bpf_local_irq_save(flags1.as_mut_ptr());
@@ -1329,7 +1446,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_restore_iter() -> u64 {
+    fn irq_restore_iter(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         bpf_iter_num_new(it.as_mut_ptr().cast(), 0, 42);
         bpf_local_irq_restore(it.as_mut_ptr());
@@ -1337,7 +1454,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_save_iter() -> u64 {
+    fn irq_save_iter(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut it = MaybeUninit::<u64>::uninit();
         bpf_iter_num_new(it.as_mut_ptr().cast(), 0, 42);
         bpf_local_irq_save(it.as_mut_ptr());
@@ -1346,7 +1463,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_flag_overwrite() -> u64 {
+    fn irq_flag_overwrite(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut flags = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags.as_mut_ptr());
         flags.write(0xdeadbeef);
@@ -1355,7 +1472,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_flag_overwrite_partial() -> u64 {
+    fn irq_flag_overwrite_partial(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut flags = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags.as_mut_ptr());
         store8(flags.as_mut_ptr().cast(), 1, 0xff);
@@ -1442,15 +1561,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_ooo_refs_array(local_type_id: u64) -> u64 {
+    fn irq_ooo_refs_array(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
         let mut flags = MaybeUninit::<[u64; 4]>::uninit();
         let flags = flags.as_mut_ptr().cast::<u64>();
         bpf_local_irq_save(flags);
-        let p = bpf_obj_new_impl(local_type_id, ptr::null_mut());
-        if p.is_null() {
+        let Some(p) = bpf_obj_new_impl(local_type_id, ptr::null_mut()) else {
             bpf_local_irq_restore(flags);
             return 0;
-        }
+        };
         bpf_local_irq_save(flags.wrapping_add(1));
         bpf_local_irq_save(flags.wrapping_add(2));
         bpf_obj_drop_impl(p, ptr::null_mut());
@@ -1463,7 +1584,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_non_sleepable_global_subprog() -> u64 {
+    fn irq_non_sleepable_global_subprog(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags.as_mut_ptr());
         global_subprog(0);
@@ -1472,7 +1596,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_sleepable_helper_global_subprog() -> u64 {
+    fn irq_sleepable_helper_global_subprog(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags.as_mut_ptr());
         global_sleepable_helper_subprog(0);
@@ -1481,7 +1608,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn irq_sleepable_global_subprog_indirect() -> u64 {
+    fn irq_sleepable_global_subprog_indirect(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags.as_mut_ptr());
         global_subprog_calling_sleepable_global(0);
@@ -1491,7 +1621,11 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn irq_ooo_lock_cond_inv(lockA: &mut [u8; 4], lockB: &mut [u8; 4]) -> u64 {
+    fn irq_ooo_lock_cond_inv(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lockA: &mut [u8; 4],
+        lockB: &mut [u8; 4],
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         if low32(bpf_res_spin_lock_irqsave(
@@ -1523,7 +1657,10 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn irq_wrong_kfunc_class_1(lockA: &mut [u8; 4]) -> u64 {
+    fn irq_wrong_kfunc_class_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lockA: &mut [u8; 4],
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         if low32(bpf_res_spin_lock_irqsave(
             lockA.as_mut_ptr(),
@@ -1541,7 +1678,10 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn irq_wrong_kfunc_class_2(lockA: &mut [u8; 4]) -> u64 {
+    fn irq_wrong_kfunc_class_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lockA: &mut [u8; 4],
+    ) -> u64 {
         let mut flags1 = MaybeUninit::<u64>::uninit();
         let mut flags2 = MaybeUninit::<u64>::uninit();
         bpf_local_irq_save(flags1.as_mut_ptr());
@@ -1598,20 +1738,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_lock_missing_1() -> u64 {
+    fn preempt_lock_missing_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_preempt_disable();
         0
     }
 
     #[inline(never)]
-    fn preempt_lock_missing_2() -> u64 {
+    fn preempt_lock_missing_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_preempt_disable();
         bpf_preempt_disable();
         0
     }
 
     #[inline(never)]
-    fn preempt_lock_missing_3() -> u64 {
+    fn preempt_lock_missing_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_preempt_disable();
         bpf_preempt_disable();
         bpf_preempt_disable();
@@ -1619,7 +1765,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_lock_missing_3_minus_2() -> u64 {
+    fn preempt_lock_missing_3_minus_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         bpf_preempt_disable();
         bpf_preempt_disable();
         bpf_preempt_disable();
@@ -1629,20 +1777,26 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_lock_missing_1_subprog() -> u64 {
+    fn preempt_lock_missing_1_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         preempt_disable();
         0
     }
 
     #[inline(never)]
-    fn preempt_lock_missing_2_subprog() -> u64 {
+    fn preempt_lock_missing_2_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         preempt_disable();
         preempt_disable();
         0
     }
 
     #[inline(never)]
-    fn preempt_lock_missing_2_minus_1_subprog() -> u64 {
+    fn preempt_lock_missing_2_minus_1_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         preempt_disable();
         preempt_disable();
         preempt_enable();
@@ -1650,14 +1804,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_balance() -> u64 {
+    fn preempt_balance(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         bpf_preempt_disable();
         bpf_preempt_enable();
         0
     }
 
     #[inline(never)]
-    fn preempt_balance_subprog_test() -> u64 {
+    fn preempt_balance_subprog_test(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         preempt_balance_subprog();
         0
     }
@@ -1759,7 +1915,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_sleepable_helper() -> u64 {
+    fn preempt_sleepable_helper(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let mut data = MaybeUninit::<u32>::uninit();
         bpf_preempt_disable();
         bpf_copy_from_user(data.as_mut_ptr().cast(), 4, ptr::null());
@@ -1771,6 +1933,7 @@ const _: () = {
     fn preempt_sleepable_get_stack(
         context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
     ) -> u64 {
+        sleepable();
         let context = ptr::from_ref(context).cast::<u8>();
         let mut stack = MaybeUninit::<[u8; 32]>::uninit();
         bpf_preempt_disable();
@@ -1785,7 +1948,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_sleepable_get_task_stack() -> u64 {
+    fn preempt_sleepable_get_task_stack(
+        _context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
+    ) -> u64 {
+        sleepable();
         let mut stack = MaybeUninit::<[u8; 32]>::uninit();
         let task = bpf_get_current_task_btf();
         bpf_preempt_disable();
@@ -1801,6 +1967,7 @@ const _: () = {
 
     #[inline(never)]
     fn sleepable_get_stack(context: &PtRegs<BPF_PROG_TYPE_KPROBE>) -> u64 {
+        sleepable();
         let context = ptr::from_ref(context).cast::<u8>();
         let mut stack = MaybeUninit::<[u8; 32]>::uninit();
         bpf_get_stack(
@@ -1813,7 +1980,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sleepable_get_task_stack() -> u64 {
+    fn sleepable_get_task_stack(
+        _context: &PtRegs<BPF_PROG_TYPE_KPROBE>,
+    ) -> u64 {
+        sleepable();
         let mut stack = MaybeUninit::<[u8; 32]>::uninit();
         let task = bpf_get_current_task_btf();
         bpf_get_task_stack(
@@ -1826,7 +1996,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_sleepable_kfunc() -> u64 {
+    fn preempt_sleepable_kfunc(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let mut data = MaybeUninit::<u32>::uninit();
         bpf_preempt_disable();
         bpf_copy_from_user_str(data.as_mut_ptr().cast(), 4, ptr::null(), 0);
@@ -1835,7 +2011,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_global_subprog_test() -> u64 {
+    fn preempt_global_subprog_test(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         preempt_disable();
         preempt_global_subprog();
         preempt_enable();
@@ -1843,9 +2021,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_global_sleepable_helper_subprog(context: &[u8; 65535]) -> u64 {
+    fn preempt_global_sleepable_helper_subprog(
+        context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         preempt_disable();
-        let mark = load32(context.as_ptr(), 8);
+        let mark = load32(ptr::from_ref(context).cast::<u8>(), 8);
         if mark != 0 {
             global_sleepable_helper_subprog(low32(mark).cast_signed());
         }
@@ -1854,9 +2035,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_global_sleepable_kfunc_subprog(context: &[u8; 65535]) -> u64 {
+    fn preempt_global_sleepable_kfunc_subprog(
+        context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         preempt_disable();
-        let mark = load32(context.as_ptr(), 8);
+        let mark = load32(ptr::from_ref(context).cast::<u8>(), 8);
         if mark != 0 {
             global_sleepable_kfunc_subprog(low32(mark).cast_signed());
         }
@@ -1865,9 +2049,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn preempt_global_sleepable_subprog_indirect(context: &[u8; 65535]) -> u64 {
+    fn preempt_global_sleepable_subprog_indirect(
+        context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         preempt_disable();
-        let mark = load32(context.as_ptr(), 8);
+        let mark = load32(ptr::from_ref(context).cast::<u8>(), 8);
         if mark != 0 {
             global_subprog_calling_sleepable_global(low32(mark).cast_signed());
         }
@@ -1908,23 +2095,31 @@ const _: () = {
 /// `R0=map_value(id=2,ks=4,vs=8)`: the kernel ends the four loads.
 const _: () = {
     #[inline(never)]
-    fn lock_id_kptr_preserve(local_type_id: u64) -> u64 {
-        let f = bpf_obj_new(local_type_id);
-        if f.is_null() {
+    fn lock_id_kptr_preserve(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(f) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
-        bpf_this_cpu_ptr(f);
+        };
+        bpf_this_cpu_ptr(f.as_ptr());
         0
     }
 
     #[inline(never)]
-    fn lock_id_global_zero(lock_a: &mut [u8; 4]) -> u64 {
+    fn lock_id_global_zero(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock_a: &mut [u8; 4],
+    ) -> u64 {
         bpf_this_cpu_ptr(lock_a.as_ptr());
         0
     }
 
     #[inline(never)]
-    fn lock_id_mapval_preserve(value: Option<&mut [u8; 8]>) -> u64 {
+    fn lock_id_mapval_preserve(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let Some(f) = value else {
             return 0;
         };
@@ -1934,6 +2129,7 @@ const _: () = {
 
     #[inline(never)]
     fn lock_id_innermapval_preserve(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         map: Option<&u8>,
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -1981,6 +2177,7 @@ const _: () = {
             #[inline(never)]
             #[allow(unused_variables)]
             fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
                 $map: Option<&u8>,
                 $iv: Option<&mut [u8; 8]>,
                 $v: Option<&mut [u8; 8]>,
@@ -1996,15 +2193,13 @@ const _: () = {
                 let Some($v) = $v else {
                     return 0;
                 };
-                let $f1 = bpf_obj_new(local_type_id);
-                if $f1.is_null() {
+                let Some($f1) = bpf_obj_new(local_type_id) else {
                     return 0;
-                }
-                let $f2 = bpf_obj_new(local_type_id);
-                if $f2.is_null() {
+                };
+                let Some($f2) = bpf_obj_new(local_type_id) else {
                     bpf_obj_drop($f1);
                     return 0;
-                }
+                };
                 bpf_spin_lock($a);
                 bpf_spin_unlock($b);
                 0
@@ -2014,24 +2209,25 @@ const _: () = {
 
     check!(
         [map iv v f1 f2]
-        lock_id_mismatch_kptr_kptr() => f1, f2;
-        lock_id_mismatch_kptr_global(lock_a: &mut [u8; 4]) => f1, lock_a.as_mut_ptr();
-        lock_id_mismatch_kptr_mapval() => f1, v.as_mut_ptr();
-        lock_id_mismatch_kptr_innermapval() => f1, iv.as_mut_ptr();
+        lock_id_mismatch_kptr_kptr() => f1.as_ptr().cast_mut(), f2.as_ptr().cast_mut();
+        lock_id_mismatch_kptr_global(lock_a: &mut [u8; 4]) => f1.as_ptr().cast_mut(), lock_a.as_mut_ptr();
+        lock_id_mismatch_kptr_mapval() => f1.as_ptr().cast_mut(), v.as_mut_ptr();
+        lock_id_mismatch_kptr_innermapval() => f1.as_ptr().cast_mut(), iv.as_mut_ptr();
         lock_id_mismatch_global_global(lock_a: &mut [u8; 4], lock_b: &mut [u8; 4]) => lock_a.as_mut_ptr(), lock_b.as_mut_ptr();
-        lock_id_mismatch_global_kptr(lock_a: &mut [u8; 4]) => lock_a.as_mut_ptr(), f1;
+        lock_id_mismatch_global_kptr(lock_a: &mut [u8; 4]) => lock_a.as_mut_ptr(), f1.as_ptr().cast_mut();
         lock_id_mismatch_global_mapval(lock_a: &mut [u8; 4]) => lock_a.as_mut_ptr(), v.as_mut_ptr();
         lock_id_mismatch_global_innermapval(lock_a: &mut [u8; 4]) => lock_a.as_mut_ptr(), iv.as_mut_ptr();
-        lock_id_mismatch_mapval_kptr() => v.as_mut_ptr(), f1;
+        lock_id_mismatch_mapval_kptr() => v.as_mut_ptr(), f1.as_ptr().cast_mut();
         lock_id_mismatch_mapval_global(lock_b: &mut [u8; 4]) => v.as_mut_ptr(), lock_b.as_mut_ptr();
         lock_id_mismatch_mapval_innermapval() => v.as_mut_ptr(), iv.as_mut_ptr();
-        lock_id_mismatch_innermapval_kptr() => iv.as_mut_ptr(), f1;
+        lock_id_mismatch_innermapval_kptr() => iv.as_mut_ptr(), f1.as_ptr().cast_mut();
         lock_id_mismatch_innermapval_global(lock_a: &mut [u8; 4]) => iv.as_mut_ptr(), lock_a.as_mut_ptr();
         lock_id_mismatch_innermapval_mapval() => iv.as_mut_ptr(), v.as_mut_ptr();
     );
 
     #[inline(never)]
     fn lock_id_mismatch_mapval_mapval(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         first: Option<&mut [u8; 8]>,
         second: Option<&mut [u8; 8]>,
     ) -> u64 {
@@ -2049,6 +2245,7 @@ const _: () = {
 
     #[inline(never)]
     fn lock_id_mismatch_innermapval_innermapval1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         map: Option<&u8>,
         first: Option<&mut [u8; 8]>,
         second: Option<&mut [u8; 8]>,
@@ -2070,6 +2267,7 @@ const _: () = {
 
     #[inline(never)]
     fn lock_id_mismatch_innermapval_innermapval2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         map: Option<&u8>,
         first: Option<&mut [u8; 8]>,
         map2: Option<&u8>,
@@ -2162,8 +2360,8 @@ const _: () = {
 
     #[inline(never)]
     fn lock_global_subprog_call1(
-        lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock_a: &mut [u8; 4],
     ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
@@ -2176,8 +2374,8 @@ const _: () = {
 
     #[inline(never)]
     fn lock_global_subprog_call2(
-        lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock_a: &mut [u8; 4],
     ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
@@ -2226,9 +2424,11 @@ const _: () = {
 
     #[inline(never)]
     fn lock_global_sleepable_helper_subprog(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
+        sleepable();
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
         let mark =
@@ -2242,9 +2442,11 @@ const _: () = {
 
     #[inline(never)]
     fn lock_global_sleepable_kfunc_subprog(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
+        sleepable();
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
         let mark =
@@ -2258,9 +2460,11 @@ const _: () = {
 
     #[inline(never)]
     fn lock_global_sleepable_subprog_indirect(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
+        sleepable();
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
         let mark =
@@ -2296,8 +2500,16 @@ const _: () = {
 /// The map `map_of_maps` a callback looks up reads as the `static` of the
 /// block the callback reaches it through.
 const _: () = {
+    /// `struct foo` (`progs/test_spin_lock_fail.c`, 8 bytes): `lock` 0, `data`
+    /// 4.
+    #[repr(C)]
+    struct Foo {
+        lock: BpfSpinLock,
+        data: i32,
+    }
+
     static CALLBACK_ARRAY_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0);
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0).value::<Foo>();
 
     static MAP_OF_MAPS: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 2, 0)
@@ -2337,7 +2549,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_value_lock_identity() -> u64 {
+    fn callback_value_lock_identity(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let callback_array_map = &raw const CALLBACK_ARRAY_MAP;
         bpf_for_each_map_elem(
             callback_array_map,
@@ -2374,7 +2588,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_inner_map_value_lock_identity() -> u64 {
+    fn callback_inner_map_value_lock_identity(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let map_of_maps = &raw const MAP_OF_MAPS;
         let inner_key: i32 = 0;
         let inner_map =
@@ -2421,12 +2637,32 @@ const _: () = {
 /// `bpf_spin_lock_test` with the return value 0: the kernel loads the four
 /// programs.
 const _: () = {
-    static HMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 12, 1, 0);
+    /// `struct hmap_elem` (`progs/test_spin_lock.c`, 12 bytes): `cnt` 0, `lock`
+    /// 4, `test_padding` 8.
+    #[repr(C)]
+    struct HmapElem {
+        cnt: i32,
+        lock: BpfSpinLock,
+        test_padding: i32,
+    }
+
+    /// `struct cls_elem` (`progs/test_spin_lock.c`, 8 bytes): `lock` 0, `cnt`
+    /// 4.
+    #[repr(C)]
+    struct ClsElem {
+        lock: BpfSpinLock,
+        cnt: i32,
+    }
+
+    static HMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 12, 1, 0).value::<HmapElem>();
     static CLS_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_CGROUP_STORAGE, 16, 8, 0, 0);
+        BpfMap::new(BPF_MAP_TYPE_CGROUP_STORAGE, 16, 8, 0, 0)
+            .value::<ClsElem>();
 
     #[inline(never)]
     fn bpf_spin_lock_test(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
         first: Option<&mut [u8; 12]>,
         second: Option<&mut [u8; 12]>,
         vqueue: Option<&mut [u8; 24]>,
@@ -2527,8 +2763,8 @@ const _: () = {
 
     #[inline(never)]
     fn lock_static_subprog_call(
-        lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock_a: &mut [u8; 4],
     ) -> u64 {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
@@ -2541,8 +2777,8 @@ const _: () = {
 
     #[inline(never)]
     fn lock_static_subprog_lock(
-        lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock_a: &mut [u8; 4],
     ) -> u64 {
         let ret = static_subprog_lock(lock_a.as_mut_ptr(), ctx);
         bpf_spin_unlock(lock_a.as_mut_ptr());
@@ -2551,8 +2787,8 @@ const _: () = {
 
     #[inline(never)]
     fn lock_static_subprog_unlock(
-        lock_a: &mut [u8; 4],
         ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        lock_a: &mut [u8; 4],
     ) -> u64 {
         bpf_spin_lock(lock_a.as_mut_ptr());
         let ret = static_subprog_unlock(lock_a.as_mut_ptr(), ctx);
@@ -2584,10 +2820,18 @@ const _: () = {
 /// states `ASSERT_OK_PTR(skel, "res_spin_lock__open_and_load")`: the kernel
 /// loads the four programs.
 const _: () = {
-    static ARRMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 64, 0);
+    /// `struct arr_elem` (`progs/res_spin_lock.c`, 4 bytes): `lock` 0.
+    #[repr(C)]
+    struct ArrElem {
+        lock: BpfResSpinLock,
+    }
+
+    static ARRMAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 64, 0).value::<ArrElem>();
 
     #[inline(never)]
     fn res_spin_lock_test(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         elem1: Option<&mut [u8; 4]>,
         elem2: Option<&mut [u8; 4]>,
     ) -> u64 {
@@ -2614,6 +2858,7 @@ const _: () = {
     #[inline(never)]
     #[allow(non_snake_case)]
     fn res_spin_lock_test_AB(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         lock_a: &mut [u8; 4],
         lock_b: &mut [u8; 4],
     ) -> u64 {
@@ -2631,6 +2876,7 @@ const _: () = {
     #[inline(never)]
     #[allow(non_snake_case)]
     fn res_spin_lock_test_BA(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         lock_a: &mut [u8; 4],
         lock_b: &mut [u8; 4],
         err: &mut i32,
@@ -2652,7 +2898,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn res_spin_lock_test_held_lock_max() -> u64 {
+    fn res_spin_lock_test_held_lock_max(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let arrmap = &raw const ARRMAP;
         let mut locks: [*mut u8; 48] = [ptr::null_mut(); 48];
         let mut ret: i32 = 0;
@@ -2726,6 +2974,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn bpf_map_lock_test(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB>,
         val: Option<&mut [u8; 68]>,
         q: Option<&mut [u8; 68]>,
         rnd: u32,
@@ -2775,7 +3024,12 @@ const _: () = {
     static LRU_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_LRU_HASH, 4, 8, 64, 0);
 
     #[inline(never)]
-    fn oncpu(first: u32, second: u32, hits: &mut i32) -> u64 {
+    fn oncpu(
+        _context: &BpfPerfEventData<BPF_PROG_TYPE_PERF_EVENT>,
+        first: u32,
+        second: u32,
+        hits: &mut i32,
+    ) -> u64 {
         let lru_map = &raw const LRU_MAP;
         let key: u32 = first % 128;
         let do_update = second & 1 != 0;
@@ -2806,7 +3060,7 @@ const _: () = {
 /// through `bpf_program__set_autoload` (`SEC("?fentry.s/...")`,
 /// `SEC("?fentry/...")`, `SEC("?lsm.s/bpf")`, `SEC("?tp_btf/tcp_probe")`).
 /// The fields stand at their offsets in the x86-64 kernel BTF:
-/// `task->cgroups` 3984, `cgroups->dfl_cgrp` 136, `dfl_cgrp->kn` 256,
+/// `task->cgroups` 2768, `cgroups->dfl_cgrp` 128, `dfl_cgrp->kn` 296,
 /// `kn->id` 96, `regs->ip` 128 of `struct pt_regs`, `sk->sk_wq` 256 and
 /// `wq->flags` 32; `node->key` stands at 0 of `struct rcu_node_data`, the
 /// kptr `node` at 0 of the 8-byte `struct rcu_node_stash` of `node_stash`.
@@ -2825,20 +3079,20 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 8, 0, BPF_F_NO_PREALLOC);
 
     #[inline(always)]
-    fn probe64(base: *const u8, off: usize) -> u64 {
+    fn probe64<T>(base: *const T, off: usize) -> u64 {
         let mut value: u64 = 0;
-        bpf_probe_read_kernel(
-            (&raw mut value).cast(),
-            8,
-            base.wrapping_add(off),
-        );
+        bpf_probe_read_kernel((&raw mut value).cast(), 8, field_of(base, off));
         value
     }
 
     #[inline(never)]
     fn get_cgroup_id(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         target_pid: &u32,
-        cgroups: *const u8,
         cgroup_id: &mut u64,
     ) -> u64 {
         let task = bpf_get_current_task_btf();
@@ -2847,14 +3101,13 @@ const _: () = {
         }
         bpf_rcu_read_lock();
         'unlock: {
-            if cgroups.is_null() {
+            let cgroups = rcu_pointer::<kernel::CssSet>(task.cgroups);
+            if cgroups.as_ptr().is_null() {
                 break 'unlock;
             }
-            let dfl_cgrp: *const u8 =
-                ptr::with_exposed_provenance(offset(probe64(cgroups, 136)));
-            let kn: *const u8 =
-                ptr::with_exposed_provenance(offset(probe64(dfl_cgrp, 256)));
-            *cgroup_id = probe64(kn, 96);
+            let dfl_cgrp = rcu_pointer::<kernel::Cgroup>(cgroups.dfl_cgrp);
+            let kn = rcu_pointer::<kernel::KernfsNode>(dfl_cgrp.kn);
+            *cgroup_id = kn.id;
         }
         bpf_rcu_read_unlock();
         0
@@ -2862,8 +3115,12 @@ const _: () = {
 
     #[inline(never)]
     fn task_succ(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         target_pid: &u32,
-        real_parent: Option<&TaskStruct>,
         task_storage_val: &mut u64,
     ) -> u64 {
         let map_a = &raw const MAP_A;
@@ -2873,6 +3130,8 @@ const _: () = {
             return 0;
         }
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         'out: {
             let Some(real_parent) = real_parent else {
                 break 'out;
@@ -2898,19 +3157,33 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn no_lock() -> u64 {
+    fn no_lock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let _task = bpf_get_current_task_btf();
         ended();
         0
     }
 
     #[inline(never)]
-    fn two_regions(real_parent: Option<&TaskStruct>) -> u64 {
+    fn two_regions(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_unlock();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         if let Some(real_parent) = real_parent {
             bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
         }
@@ -2919,10 +3192,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_sleepable_1(real_parent: Option<&TaskStruct>) -> u64 {
+    fn non_sleepable_1(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         if let Some(real_parent) = real_parent {
             bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
         }
@@ -2931,12 +3212,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_sleepable_2(real_parent: Option<&TaskStruct>) -> u64 {
+    fn non_sleepable_2(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
         bpf_rcu_read_lock();
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_unlock();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         if let Some(real_parent) = real_parent {
             bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
         }
@@ -2946,12 +3235,20 @@ const _: () = {
 
     #[inline(never)]
     fn task_acquire(
-        real_parent: Option<&TaskStruct>,
-        gparent: Option<&TaskStruct>,
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
     ) -> u64 {
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
+        let gparent = real_parent.map(|parent| {
+            rcu_pointer::<kernel::TaskStruct>(parent.real_parent).get()
+        });
         'out: {
             if real_parent.is_none() {
                 break 'out;
@@ -2959,18 +3256,10 @@ const _: () = {
             let Some(gparent) = gparent else {
                 break 'out;
             };
-            let gparent = bpf_task_acquire(gparent);
-            if gparent.is_null() {
+            let Some(gparent) = bpf_task_acquire(gparent) else {
                 break 'out;
-            }
-            // SAFETY: `gparent` names the task `bpf_task_acquire` answers,
-            // past its null check, a reference the program holds.
-            bpf_task_storage_get(
-                map_a,
-                unsafe { &*gparent },
-                ptr::null_mut(),
-                0,
-            );
+            };
+            bpf_task_storage_get(map_a, &gparent, ptr::null_mut(), 0);
             bpf_task_release(gparent);
         }
         bpf_rcu_read_unlock();
@@ -2978,7 +3267,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn miss_lock() -> u64 {
+    fn miss_lock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -2989,7 +3284,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn miss_unlock() -> u64 {
+    fn miss_unlock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -2998,10 +3299,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn non_sleepable_rcu_mismatch(real_parent: Option<&TaskStruct>) -> u64 {
+    fn non_sleepable_rcu_mismatch(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         let Some(real_parent) = real_parent else {
             return 0;
         };
@@ -3012,13 +3321,19 @@ const _: () = {
 
     #[inline(never)]
     fn inproper_sleepable_helper(
-        real_parent: Option<&TaskStruct>,
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         user_data: &mut u32,
     ) -> u64 {
         let map_a = &raw const MAP_A;
         let mut value: u32 = 0;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         'out: {
             let Some(real_parent) = real_parent else {
                 break 'out;
@@ -3027,8 +3342,10 @@ const _: () = {
             if regs.is_null() {
                 break 'out;
             }
-            let ptr: *const u8 =
-                ptr::with_exposed_provenance(offset(probe64(regs, 128)));
+            let ptr: *const u8 = ptr::with_exposed_provenance(offset(probe64(
+                regs.cast::<kernel::PtRegs>(),
+                field!(PtRegs, ip),
+            )));
             bpf_copy_from_user_task((&raw mut value).cast(), 4, ptr, task, 0);
             *user_data = value;
             bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
@@ -3038,24 +3355,37 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn inproper_sleepable_kfunc(key_serial: &i32, flags: &u64) -> u64 {
+    fn inproper_sleepable_kfunc(
+        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        key_serial: &i32,
+        flags: &u64,
+    ) -> u64 {
+        sleepable();
         bpf_rcu_read_lock();
         let bkey =
             bpf_lookup_user_key(i64::from(*key_serial).cast_unsigned(), *flags);
         bpf_rcu_read_unlock();
-        if bkey.is_null() {
+        let Some(bkey) = bkey else {
             return u64::MAX;
-        }
+        };
         bpf_key_put(bkey);
         0
     }
 
     #[inline(never)]
-    fn nested_rcu_region(real_parent: Option<&TaskStruct>) -> u64 {
+    fn nested_rcu_region(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         if let Some(real_parent) = real_parent {
             bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
         }
@@ -3065,11 +3395,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nested_rcu_region_unbalanced_1(real_parent: Option<&TaskStruct>) -> u64 {
+    fn nested_rcu_region_unbalanced_1(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         if let Some(real_parent) = real_parent {
             bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
         }
@@ -3080,12 +3418,20 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nested_rcu_region_unbalanced_2(real_parent: Option<&TaskStruct>) -> u64 {
+    fn nested_rcu_region_unbalanced_2(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_lock();
         bpf_rcu_read_lock();
+        let real_parent =
+            Some(rcu_pointer::<kernel::TaskStruct>(task.real_parent).get());
         if let Some(real_parent) = real_parent {
             bpf_task_storage_get(map_a, real_parent, ptr::null_mut(), 0);
         }
@@ -3095,7 +3441,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_trusted_non_rcuptr(group_leader: &TaskStruct) -> u64 {
+    fn task_trusted_non_rcuptr(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        group_leader: &kernel::TaskStruct,
+    ) -> u64 {
         let map_a = &raw const MAP_A;
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3105,7 +3458,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn task_untrusted_rcuptr() -> u64 {
+    fn task_untrusted_rcuptr(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_unlock();
@@ -3114,7 +3473,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cross_rcu_region() -> u64 {
+    fn cross_rcu_region(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_unlock();
@@ -3175,7 +3540,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_subprog(prandom: u32) -> u64 {
+    fn rcu_read_lock_subprog(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        prandom: u32,
+    ) -> u64 {
         let mut ret: i32 = 0;
         bpf_rcu_read_lock();
         if prandom != 0 {
@@ -3187,7 +3559,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_global_subprog(prandom: u32) -> u64 {
+    fn rcu_read_lock_global_subprog(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        prandom: u32,
+    ) -> u64 {
         let mut ret: i32 = 0;
         bpf_rcu_read_lock();
         if prandom != 0 {
@@ -3200,7 +3579,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_subprog_lock() -> u64 {
+    fn rcu_read_lock_subprog_lock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let ret: i32 = 0;
         let _ret = ret.wrapping_add(static_subprog_lock());
         bpf_rcu_read_unlock();
@@ -3208,7 +3593,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_global_subprog_lock() -> u64 {
+    fn rcu_read_lock_global_subprog_lock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let ret: i32 = 0;
         let _ret = ret
             .wrapping_add(global_subprog_lock(i64::from(ret).cast_unsigned()));
@@ -3217,7 +3608,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_subprog_unlock() -> u64 {
+    fn rcu_read_lock_subprog_unlock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(static_subprog_unlock());
@@ -3225,7 +3622,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_global_subprog_unlock() -> u64 {
+    fn rcu_read_lock_global_subprog_unlock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(global_subprog_unlock(
@@ -3260,7 +3663,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_sleepable_helper_global_subprog() -> u64 {
+    fn rcu_read_lock_sleepable_helper_global_subprog(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(global_sleepable_helper_subprog(ret));
@@ -3269,7 +3678,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_sleepable_kfunc_global_subprog() -> u64 {
+    fn rcu_read_lock_sleepable_kfunc_global_subprog(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(global_sleepable_kfunc_subprog(ret));
@@ -3278,7 +3693,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn rcu_read_lock_sleepable_global_subprog_indirect() -> u64 {
+    fn rcu_read_lock_sleepable_global_subprog_indirect(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret =
@@ -3289,6 +3710,11 @@ const _: () = {
 
     #[inline(never)]
     fn non_own_ref_untrusted_ld(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         stash: Option<&mut [u8; 8]>,
         non_own_ref_key: &mut i64,
     ) -> u64 {
@@ -3316,16 +3742,22 @@ const _: () = {
         >,
         rcu_untrusted_wq_flags: &mut i64,
     ) -> u64 {
-        let sk: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let sk: *const u8 = trusted_argument::<kernel::Sock>(
             ptr::from_ref(context).cast::<u8>(),
             0,
+        )
+        .as_ptr()
+        .cast::<u8>();
+        let wq: *const u8 = ptr::with_exposed_provenance(offset(probe64(
+            sk.cast::<kernel::Sock>(),
+            field!(Sock, sk_wq),
         )));
-        let wq: *const u8 =
-            ptr::with_exposed_provenance(offset(probe64(sk, 256)));
         if wq.is_null() {
             return 0;
         }
-        *rcu_untrusted_wq_flags = probe64(wq, 32).cast_signed();
+        *rcu_untrusted_wq_flags =
+            probe64(wq.cast::<kernel::SocketWq>(), field!(SocketWq, flags))
+                .cast_signed();
         0
     }
 

@@ -98,10 +98,15 @@
 //!   `raw_tracepoint__sched_process_fork` of each object.
 //!
 //! A pointer field of a trusted kernel object that the nested-trust
-//! allowlist keeps trusted (`task->cpus_ptr`, `skb->sk`) and the address of
-//! a field a trusted object embeds (`&task->cpus_mask`) read as raw pointer
-//! arguments of the body under the name of the field, and a field the
-//! allowlist leaves out (`task->user_cpus_ptr`, `skb->next`) answers an
+//! allowlists keep trusted reads through the [`Trusted`] deref of the struct
+//! of [`kernel`] the argument points to (`kernel/bpf/verifier.c:5869` to
+//! `:5937`): `task->cpus_ptr` (`BTF_TYPE_SAFE_RCU`) as the [`Rcu`] pointer
+//! [`rcu_pointer`] makes of the field, `skb->sk`
+//! (`BTF_TYPE_SAFE_RCU_OR_NULL`) as the pointer [`kernel_pointer`] makes of
+//! it, and the address of a field a trusted object embeds
+//! (`&task->cpus_mask`) as the address of the field of the reference
+//! [`Trusted::get`] lends. A field the allowlists leave out
+//! (`task->user_cpus_ptr`, `skb->next`) loads the same way and answers an
 //! untrusted pointer, which a kfunc or helper taking a trusted pointer ends
 //! (`R2 must be`, `R2 type=untrusted_ptr_ expected=ptr_, trusted_ptr_,
 //! rcu_ptr_`), so its call reads as [`ended`].
@@ -136,34 +141,89 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 8, 0, BPF_F_NO_PREALLOC);
 
     #[inline(never)]
-    fn test_invalid_nested_user_cpus(_task: &TaskStruct) -> u64 {
+    fn test_invalid_nested_user_cpus(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        let _user_cpus_ptr =
+            kernel_pointer::<kernel::Cpumask>(task.user_cpus_ptr);
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_invalid_skb_field() -> u64 {
+    fn test_invalid_skb_field(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
         let _sk_storage_map = &raw const SK_STORAGE_MAP;
+        let skb = trusted_argument::<kernel::SkBuff>(
+            ptr::from_ref(context).cast::<u8>(),
+            1,
+        );
+        let _next = kernel_pointer::<kernel::SkBuff>(skb.next);
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_read_cpumask(cpus_ptr: *const u8) -> u64 {
-        bpf_cpumask_test_cpu(0, cpus_ptr);
+    fn test_read_cpumask(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        let cpus_ptr = rcu_pointer::<kernel::Cpumask>(task.cpus_ptr);
+        bpf_cpumask_test_cpu(0, cpus_ptr.get());
         0
     }
 
     #[inline(never)]
-    fn test_skb_field(sk: *const u8) -> u64 {
+    fn test_skb_field(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
         let sk_storage_map = &raw const SK_STORAGE_MAP;
+        let skb = trusted_argument::<kernel::SkBuff>(
+            ptr::from_ref(context).cast::<u8>(),
+            1,
+        );
+        let sk = kernel_pointer::<kernel::Sock>(skb.sk);
         bpf_sk_storage_get(sk_storage_map, sk.cast(), ptr::null_mut(), 0);
         0
     }
 
     #[inline(never)]
-    fn test_nested_offset(cpus_mask: *const u8) -> u64 {
-        bpf_cpumask_first_zero(cpus_mask);
+    fn test_nested_offset(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        bpf_cpumask_first_zero(&task.get().cpus_mask);
         0
     }
 
@@ -177,7 +237,10 @@ const _: () = {
 /// __retval(0)`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn test_default_trusted_ptr() -> u64 {
+    fn test_default_trusted_ptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         let trusted_ptr = bpf_kfunc_get_default_trusted_ptr_test();
         bpf_kfunc_put_default_trusted_ptr_test(trusted_ptr);
         0
@@ -195,22 +258,41 @@ const _: () = {
 /// test_flex_batch at off 4 size 1")`: the kernel ends the load of the
 /// byte.
 const _: () = {
+    /// `struct test_flex_batch` (`progs/verifier_btf_flex_array.c`, 4
+    /// bytes): `nr` 0 and the empty `events[]` at 4.
+    #[repr(C)]
+    struct TestFlexBatch {
+        nr: i32,
+    }
+
+    /// `struct map_value` (`progs/verifier_btf_flex_array.c`, 8 bytes): the
+    /// referenced kptr `batch` 0, the value BTF of `batches`.
+    #[repr(C)]
+    struct MapValue {
+        batch: Kptr<TestFlexBatch>,
+    }
+
     #[inline(never)]
-    fn stash_and_peek(v: Option<&mut [u8; 8]>, local_type_id: u64) -> u64 {
+    fn stash_and_peek(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        v: Option<&mut MapValue>,
+        local_type_id: u64,
+    ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(v) = v else {
             return 0;
         };
-        let b = bpf_obj_new(local_type_id);
-        if b.is_null() {
+        let Some(b) = bpf_obj_new(local_type_id) else {
             return 0;
+        };
+        let b = b.cast::<TestFlexBatch>();
+        store32(b.as_ptr().cast_mut().cast(), 0, 1);
+        let old = bpf_kptr_xchg(&raw mut v.batch, Some(b));
+        if let Some(old) = old {
+            bpf_obj_drop(old.cast());
         }
-        store32(b, 0, 1);
-        let old = bpf_kptr_xchg(v.as_mut_ptr(), b);
-        if !old.is_null() {
-            bpf_obj_drop(old);
-        }
-        let b = load_kptr(v.as_ptr(), 0);
+        let b = load_kptr(ptr::from_ref(v).cast(), 0);
         if b.is_null() {
             return 0;
         }
@@ -256,7 +338,10 @@ const _: () = {
 /// `SEC("raw_tp") __success __arch_x86_64`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn percpu_addr(percpu_data: &i32) -> u64 {
+    fn percpu_addr(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        percpu_data: &i32,
+    ) -> u64 {
         let _r0 = ptr::from_ref(percpu_data);
         let _r1 = ptr::from_ref(percpu_data);
         let _r2 = ptr::from_ref(percpu_data);
@@ -290,7 +375,9 @@ const _: () = {
 /// 0)`, the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn without_func_info_control_load() -> u64 {
+    fn without_func_info_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         if r0 != 0 {
             r0 = 0;
@@ -299,7 +386,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn without_func_info_poisoned_load() -> u64 {
+    fn without_func_info_poisoned_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let _poison = ended();
@@ -308,7 +397,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_exit_control_load() -> u64 {
+    fn poison_exit_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             return r0;
@@ -318,7 +409,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_ja_control_load() -> u64 {
+    fn poison_ja_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             return r0;
@@ -328,7 +421,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_jmp_control_load() -> u64 {
+    fn poison_jmp_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 && r0 == 0 {
             return r0;
@@ -338,7 +433,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_jmp32_control_load() -> u64 {
+    fn poison_jmp32_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 && low32(r0) == 0 {
             return r0;
@@ -348,7 +445,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_call_control_load(random: u64) -> u64 {
+    fn poison_call_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let _r0 = random;
@@ -358,7 +458,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_alu_reg_control_load(context: *const u8) -> u64 {
+    fn poison_alu_reg_control_load(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r0: u64 = 0;
         if r0 != 0 {
             let _r0 = u64::from(low32(address(context)));
@@ -368,7 +471,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_alu64_reg_control_load(context: *const u8) -> u64 {
+    fn poison_alu64_reg_control_load(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let r0: u64 = 0;
         if r0 != 0 {
             let _r0 = context;
@@ -378,7 +484,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_ld_abs_control_load(packet: &[u8]) -> u64 {
+    fn poison_ld_abs_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let Some(_r0) = legacy_load::<4>(packet, 0) else {
@@ -390,7 +499,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_alu_imm_control_load() -> u64 {
+    fn poison_alu_imm_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let _r0 = u64::from(0_u32);
@@ -400,7 +511,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_alu64_imm_control_load() -> u64 {
+    fn poison_alu64_imm_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let _r0: u64 = 0;
@@ -422,7 +535,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_st_control_load() -> u64 {
+    fn poison_st_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let _slot: u32 = 0;
@@ -432,7 +547,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_stx_control_load() -> u64 {
+    fn poison_stx_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let _slot = low32(r0);
@@ -442,7 +559,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn poison_ldimm64_control_load() -> u64 {
+    fn poison_ldimm64_control_load(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 != 0 {
             let r0: u64 = 0;
@@ -455,7 +574,7 @@ const _: () = {
     macro dead_poison($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 let r0: u64 = 0;
                 if r0 != 0 {
                     let _poison = ended();
@@ -519,7 +638,7 @@ const _: () = {
     macro relocation_ended($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 ended()
             }
         )+
@@ -577,7 +696,7 @@ const _: () = {
     macro table_ended($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>) -> u64 {
                 ended()
             }
         )+
@@ -611,7 +730,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn btf_func_type_main_func_one_sub() -> u64 {
+    fn btf_func_type_main_func_one_sub(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let _r0 = func_b();
         let r0: u64 = 1;
         r0
@@ -621,7 +742,7 @@ const _: () = {
     macro add($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>) -> u64 {
                 let mut r0: u64 = 1;
                 let r1: u64 = 2;
                 r0 = r0.wrapping_add(r1);
@@ -643,7 +764,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn btf_line_info_subprog() -> u64 {
+    fn btf_line_info_subprog(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut r2: u64 = 1;
         r2 = r2.wrapping_add(1);
         let r1 = r2;
@@ -658,7 +781,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn btf_line_info_subprog_func_info() -> u64 {
+    fn btf_line_info_subprog_func_info(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut r2: u64 = 1;
         r2 = r2.wrapping_add(1);
         let r1 = r2;
@@ -666,7 +791,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn btf_line_info_dead_start() -> u64 {
+    fn btf_line_info_dead_start(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         // insn 0: `goto +0`
         let mut r0: u64 = 1;
         let r1: u64 = 2;
@@ -675,7 +802,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn btf_line_info_dead_end() -> u64 {
+    fn btf_line_info_dead_end(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 2;
         r0 = r0.wrapping_add(r1);
@@ -687,7 +816,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_comparisons)]
-    fn btf_line_info_dead_code_subprog_func_info() -> u64 {
+    fn btf_line_info_dead_code_subprog_func_info(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut r2: u64 = 1;
         r2 = r2.wrapping_add(1);
         let r1 = r2;
@@ -739,7 +870,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_comparisons)]
-    fn btf_line_info_dead_subprog() -> u64 {
+    fn btf_line_info_dead_subprog(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let r2: u64 = 1;
         if !(r2 >= 0) {
             let _r0 = dead(r2);
@@ -757,7 +890,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_comparisons)]
-    fn btf_line_info_dead_last_subprog() -> u64 {
+    fn btf_line_info_dead_last_subprog(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let r2: u64 = 1;
         if !(r2 >= 0) {
             let _r0 = dead_last();
@@ -782,7 +917,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_comparisons)]
-    fn btf_line_info_dead_subprog_dead_start() -> u64 {
+    fn btf_line_info_dead_subprog_dead_start(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         // insn 0: `goto +0`
         let r2: u64 = 1;
         if !(r2 >= 0) {
@@ -809,7 +946,9 @@ const _: () = {
 
     #[inline(never)]
     #[allow(unused_comparisons)]
-    fn btf_line_info_dead_subprog_dead_start_w_move() -> u64 {
+    fn btf_line_info_dead_subprog_dead_start_w_move(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let r2: u64 = 1;
         if !(r2 >= 0) {
             let _r0 = dead_move(r2);
@@ -825,7 +964,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn btf_line_info_dead_end_subprog_start_w_no_linfo() -> u64 {
+    fn btf_line_info_dead_end_subprog_start_w_no_linfo(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 >= 1 {
             return r0;
@@ -856,7 +997,7 @@ const _: () = {
     static HASHMAP1: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 12, 8, 3, 0);
 
     #[inline(never)]
-    fn foo(hashmap1: *const BpfMap, x: i32) -> u64 {
+    fn foo(hashmap1: &'static BpfMap, x: i32) -> u64 {
         let mut key = [0_u8; 12];
         let val = [0_u8; 8];
         let x = u64::from(x.cast_unsigned());
@@ -868,8 +1009,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub(x: i32) -> u64 {
-        let hashmap1 = &raw const HASHMAP1;
+    fn sub(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        x: i32,
+    ) -> u64 {
+        let hashmap1 = &HASHMAP1;
         foo(hashmap1, x)
     }
 
@@ -883,7 +1031,14 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(never)]
-    fn sub(_x: i32) -> u64 {
+    fn sub(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        _x: i32,
+    ) -> u64 {
         0
     }
 
@@ -915,13 +1070,29 @@ const _: () = {
 /// kernel ends the first six loads and loads the seventh.
 const _: () = {
     #[inline(never)]
-    fn test_user1(_arg: *const u8) -> u64 {
+    fn test_user1(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_user2(arg: *const u8) -> u64 {
+    fn test_user2(
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        let arg = kernel_pointer::<u8>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         let mut p = 0_u64;
         bpf_probe_read_kernel((&raw mut p).cast(), 8, arg);
         ended();
@@ -930,6 +1101,11 @@ const _: () = {
 
     #[inline(never)]
     fn test_sys_getsockname(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         _fd: i32,
         _usockaddr: *const u8,
         _usockaddr_len: *const u8,
@@ -939,13 +1115,29 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_percpu1(_arg: *const u8) -> u64 {
+    fn test_percpu1(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_percpu2(arg: *const u8) -> u64 {
+    fn test_percpu2(
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        let arg = kernel_pointer::<u8>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         let mut p = 0_u64;
         bpf_probe_read_kernel((&raw mut p).cast(), 8, arg);
         ended();
@@ -953,13 +1145,29 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_percpu_load(_rstat_cpu: *const u8, _path: *const u8) -> u64 {
+    fn test_percpu_load(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        _rstat_cpu: *const u8,
+        _path: *const u8,
+    ) -> u64 {
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_percpu_helper(rstat_cpu: *const u8, _path: *const u8) -> u64 {
+    fn test_percpu_helper(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        rstat_cpu: *const u8,
+        _path: *const u8,
+    ) -> u64 {
         let cpu = low32(bpf_get_smp_processor_id());
         let rstat = bpf_per_cpu_ptr(rstat_cpu, u64::from(cpu));
         if !rstat.is_null() {
@@ -993,7 +1201,10 @@ const _: () = {
 /// pass to a parameter of writable memory read as [`ended`].
 const _: () = {
     #[inline(never)]
-    fn handler1(bpf_prog_active: &i32) -> u64 {
+    fn handler1(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        bpf_prog_active: &i32,
+    ) -> u64 {
         let cpu = low32(bpf_get_smp_processor_id());
         let active = bpf_per_cpu_ptr(
             ptr::from_ref(bpf_prog_active).cast(),
@@ -1006,7 +1217,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn handler2(bpf_prog_active: &i32) -> u64 {
+    fn handler2(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        bpf_prog_active: &i32,
+    ) -> u64 {
         let _active = bpf_this_cpu_ptr(ptr::from_ref(bpf_prog_active).cast());
         ended();
         0
@@ -1025,7 +1239,11 @@ const _: () = {
 /// load at the field load through the copy it holds possibly null.
 const _: () = {
     #[inline(never)]
-    fn handler(runqueues: &u8, bpf_prog_active: &i32) -> u64 {
+    fn handler(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        runqueues: &u8,
+        bpf_prog_active: &i32,
+    ) -> u64 {
         let cpu = low32(bpf_get_smp_processor_id());
         let rq = bpf_per_cpu_ptr(ptr::from_ref(runqueues), u64::from(cpu));
         let active = bpf_per_cpu_ptr(
@@ -1073,7 +1291,10 @@ macro core_read_rows($(
     $(
         #[inline(never)]
         #[allow(non_snake_case)]
-        fn $name(data: &mut [u8; 512]) -> u64 {
+        fn $name(
+            _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            data: &mut [u8; 512],
+        ) -> u64 {
             let input = data.as_mut_ptr();
             let out = input.wrapping_add(256);
             core_reads!(input, out: $(($dst, $size, $src))*);
@@ -1098,7 +1319,10 @@ macro core_read_poisoned($(
     $(
         #[inline(never)]
         #[allow(non_snake_case)]
-        fn $name(data: &mut [u8; 512]) -> u64 {
+        fn $name(
+            _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            data: &mut [u8; 512],
+        ) -> u64 {
             let input = data.as_mut_ptr();
             let out = input.wrapping_add(256);
             core_reads!(input, out: $(($dst, $size, $src))*);
@@ -1126,7 +1350,7 @@ macro core_relocation_ended($($line:literal $name:ident;)+) {
     $(
         #[inline(never)]
         #[allow(non_snake_case)]
-        fn $name() -> u64 {
+        fn $name(_context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>) -> u64 {
             ended()
         }
 
@@ -1255,7 +1479,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 512]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 512],
+            ) -> u64 {
                 let input = data.as_mut_ptr();
                 let out = input.wrapping_add(256);
                 core_reads!(input, out: $(($dst, $size, $src))*);
@@ -1296,7 +1523,10 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn arrays___err_bad_signed_arr_elem_sz(data: &mut [u8; 512]) -> u64 {
+    fn arrays___err_bad_signed_arr_elem_sz(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        data: &mut [u8; 512],
+    ) -> u64 {
         let input = data.as_mut_ptr();
         let out = input.wrapping_add(256);
         core_reads!(
@@ -1469,7 +1699,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 512]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 512],
+            ) -> u64 {
                 let input = data.as_mut_ptr();
                 let out = input.wrapping_add(256);
                 field!(input, out, 0, 4, $a, 0xff000001);
@@ -1532,7 +1765,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 512]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 512],
+            ) -> u64 {
                 let input = data.as_mut_ptr();
                 let out = input.wrapping_add(256);
                 $(
@@ -1571,7 +1807,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 512]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>,
+                data: &mut [u8; 512],
+            ) -> u64 {
                 let input = data.as_mut_ptr();
                 let out = input.wrapping_add(256);
                 $(
@@ -1646,8 +1885,21 @@ const _: () = {
 
     core_relocation_ended! {
         750 probed_bitfields___err_too_big_bitfield;
-        750 direct_bitfields___err_too_big_bitfield;
     }
+
+    #[inline(never)]
+    #[allow(non_snake_case)]
+    fn direct_bitfields___err_too_big_bitfield(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
+        ended()
+    }
+
+    breaks!(direct_bitfields___err_too_big_bitfield => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_core_reloc_size.c:45`, `test_core_size`, which
@@ -1682,7 +1934,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 512]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 512],
+            ) -> u64 {
                 let out = data.as_mut_ptr().wrapping_add(256);
                 store32(out, 0, $int_sz);
                 store32(out, 4, $int_off);
@@ -1764,7 +2019,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 513]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 513],
+            ) -> u64 {
                 let out = data.as_mut_ptr().wrapping_add(256);
                 store8(out, 0, $e0);
                 store8(out, 1, $e1);
@@ -1852,6 +2110,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn type_id(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         data: &mut [u8; 513],
         local_type_id: [u32; 13],
         target_type_id: [u32; 7],
@@ -1886,6 +2145,7 @@ const _: () = {
     #[inline(never)]
     #[allow(non_snake_case)]
     fn type_id___missing_targets(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         data: &mut [u8; 513],
         local_type_id: [u32; 13],
     ) -> u64 {
@@ -1952,7 +2212,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 513]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 513],
+            ) -> u64 {
                 let out = data.as_mut_ptr().wrapping_add(256);
                 store8(out, 0, $e0);
                 store8(out, 1, $e1);
@@ -1982,7 +2245,10 @@ const _: () = {
         $(
             #[inline(never)]
             #[allow(non_snake_case)]
-            fn $name(data: &mut [u8; 513]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 513],
+            ) -> u64 {
                 let out = data.as_mut_ptr().wrapping_add(256);
                 store8(out, 0, $e0);
                 store8(out, 1, $e1);
@@ -2017,7 +2283,10 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn enumval___err_missing(data: &mut [u8; 513]) -> u64 {
+    fn enumval___err_missing(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        data: &mut [u8; 513],
+    ) -> u64 {
         let out = data.as_mut_ptr().wrapping_add(256);
         store8(out, 0, 1);
         store8(out, 1, 0);
@@ -2034,7 +2303,10 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn enum64val___err_missing(data: &mut [u8; 513]) -> u64 {
+    fn enum64val___err_missing(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        data: &mut [u8; 513],
+    ) -> u64 {
         let out = data.as_mut_ptr().wrapping_add(256);
         store8(out, 0, 1);
         store8(out, 1, 0);
@@ -2089,10 +2361,10 @@ const _: () = {
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro task_field {
-        (pid) => { 2800 },
-        (tgid) => { 2804 },
-        (group_leader) => { 2864 },
-        (comm) => { 3344 },
+        (pid) => { field!(TaskStruct, pid) },
+        (tgid) => { field!(TaskStruct, tgid) },
+        (group_leader) => { field!(TaskStruct, group_leader) },
+        (comm) => { field!(TaskStruct, comm) },
     }
 
     #[rustc_macro_transparency = "semiopaque"]
@@ -2123,7 +2395,11 @@ const _: () = {
     }}
 
     #[inline(never)]
-    fn kernel(data: &mut [u8; 528], pid_tgid: u64) -> u64 {
+    fn kernel(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        data: &mut [u8; 528],
+        pid_tgid: u64,
+    ) -> u64 {
         let task: *const u8 =
             ptr::with_exposed_provenance(offset(bpf_get_current_task()));
         let base = data.as_mut_ptr();
@@ -2246,19 +2522,20 @@ const _: () = {
     }
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro module($($line:literal $name:ident;)+) {
+    macro module($($line:literal $name:ident: $context:ty;)+) {
         $(
             #[inline(never)]
             fn $name(
-                context: &[u8; 16],
+                context: &$context,
                 data: &mut [u8; 528],
                 pid_tgid: u64,
             ) -> u64 {
+                let context = ptr::from_ref(context).cast::<u8>();
                 let task: *const u8 = ptr::with_exposed_provenance(offset(
-                    load64(context.as_ptr(), 0),
+                    load64(context, 0),
                 ));
                 let read_ctx: *const u8 = ptr::with_exposed_provenance(offset(
-                    load64(context.as_ptr(), 8),
+                    load64(context, 8),
                 ));
                 let base = data.as_mut_ptr();
                 let out = base.wrapping_add(256);
@@ -2316,8 +2593,9 @@ const _: () = {
     }
 
     module! {
-        568 module_probed;
-        569 module_direct;
+        568 module_probed: BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>;
+        569 module_direct:
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>;
     }
 
     holds!(kernel, module_probed, module_direct => [LinuxSafe, XDP]);
@@ -2352,7 +2630,9 @@ const _: () = {
     static EXISTING_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn bad_relo() -> u64 {
+    fn bad_relo(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         ended()
     }
 
@@ -2362,12 +2642,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bad_relo_subprog() -> u64 {
+    fn bad_relo_subprog(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         u64::from(low32(bad_subprog()).wrapping_add(4))
     }
 
     #[inline(never)]
-    fn use_missing_map() -> u64 {
+    fn use_missing_map(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let existing_map = &raw const EXISTING_MAP;
         let zero: i32 = 0;
         let _value =
@@ -2382,7 +2666,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn use_missing_kfunc() -> u64 {
+    fn use_missing_kfunc(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let _r0 = ended();
         0
     }
@@ -2409,7 +2695,9 @@ const _: () = {
 /// kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn core_relo_proto() -> u64 {
+    fn core_relo_proto(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         ended()
     }
 
@@ -2425,22 +2713,22 @@ const _: () = {
 /// of `bpf_get_prandom_u32()`, looks up the key `bpf_get_prandom_u32() &
 /// 0xff` and stores `bpf_get_prandom_u32() + v + dev->mtu` into a value it
 /// finds, then returns 0; `v` is `from_dev->ifindex` or `dev->ifindex +
-/// skb->len` (`struct net_device` `mtu` at 56 and `ifindex` at 224, `struct
-/// sk_buff` `len` at 112 on the x86-64 kernel BTF, each load through the BTF
-/// pointer). `balancer_ingress` runs the step `C` 90 times (`C30` three
-/// times): `ptr = data + i`, past `ptr + 14 > data_end` the step ends,
-/// otherwise `ctx->tc_index` (44) takes `jhash(ptr, 14, ctx->cb[0] + i++)`
-/// (`cb[0]` at 48, `jhash` of `progs/test_jhash.h` inlined with `ATTR
-/// __always_inline`), and under the frozen `.rodata` `never` (0) two field
-/// loads of `struct __sk_bUfF` (which the kernel BTF lacks, so the
-/// relocation is poisoned) and of `struct bpf_testmod_test_read_ctx` sit on
-/// the dead branch (`len` at 16 of the module struct). The `fentry` context
-/// holds the two arguments of `eth_type_trans` and the `fexit` context adds
-/// its return value. `core_relo_proto` stores `bpf_core_type_exists` of
-/// `func_proto_typedef___match` (1), `func_proto_typedef___doesnt_match`
-/// (0) and `func_proto_typedef_nested1` (1) into the global `proto_out[3]`.
-/// `prog_tests/core_kern.c` states `ASSERT_OK_PTR(skel, "open_and_load")`
-/// on `core_kern_lskel__open_and_load`: the kernel loads the five programs.
+/// skb->len` (`mtu` and `ifindex` of `struct net_device`, `len` of `struct
+/// sk_buff`, each load through the BTF pointer by name). `balancer_ingress`
+/// runs the step `C` 90 times (`C30` three times): `ptr = data + i`, past `ptr
+/// + 14 > data_end` the step ends, otherwise `ctx->tc_index` (44) takes
+/// `jhash(ptr, 14, ctx->cb[0] + i++)` (`cb[0]` at 48, `jhash` of
+/// `progs/test_jhash.h` inlined with `ATTR __always_inline`), and under the
+/// frozen `.rodata` `never` (0) two field loads of `struct __sk_bUfF` (which
+/// the kernel BTF lacks, so the relocation is poisoned) and of `struct
+/// bpf_testmod_test_read_ctx` sit on the dead branch (`len` at 16 of the module
+/// struct). The `fentry` context holds the two arguments of `eth_type_trans`
+/// and the `fexit` context adds its return value. `core_relo_proto` stores
+/// `bpf_core_type_exists` of `func_proto_typedef___match` (1),
+/// `func_proto_typedef___doesnt_match` (0) and `func_proto_typedef_nested1` (1)
+/// into the global `proto_out[3]`. `prog_tests/core_kern.c` states
+/// `ASSERT_OK_PTR(skel, "open_and_load")` on `core_kern_lskel__open_and_load`:
+/// the kernel loads the five programs.
 const _: () = {
     static ARRAY1: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 256, 0);
     static ARRAY2: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 256, 0);
@@ -2450,9 +2738,9 @@ const _: () = {
     #[inline(never)]
     fn randmap(
         v: i32,
-        dev: *const u8,
-        array1: *const BpfMap,
-        array2: *const BpfMap,
+        dev: *const kernel::NetDevice,
+        array1: &'static BpfMap,
+        array2: &'static BpfMap,
         random: [u32; 3],
     ) -> u64 {
         let mut map = array1;
@@ -2460,13 +2748,13 @@ const _: () = {
         if random[1] & 1 != 0 {
             map = array2;
         }
-        let val = bpf_map_lookup_elem(map.cast(), ptr::from_ref(&key).cast());
+        let val = bpf_map_lookup_elem(map, ptr::from_ref(&key).cast());
         if !val.is_null() {
             let mut mtu: u32 = 0;
             bpf_probe_read_kernel(
                 (&raw mut mtu).cast(),
                 4,
-                dev.wrapping_add(56),
+                field_of(dev, field!(NetDevice, mtu)),
             );
             let value =
                 random[2].wrapping_add(v.cast_unsigned()).wrapping_add(mtu);
@@ -2476,12 +2764,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn btf_load32(pointer: *const u8, off: usize) -> u32 {
+    fn btf_load32<T>(pointer: *const T, off: usize) -> u32 {
         let mut value: u32 = 0;
         bpf_probe_read_kernel(
             (&raw mut value).cast(),
             4,
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         value
     }
@@ -2495,14 +2783,14 @@ const _: () = {
         >,
         random: [u32; 3],
     ) -> u64 {
-        let array1 = &raw const ARRAY1;
-        let array2 = &raw const ARRAY2;
-        let from_dev: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let from_dev = trusted_argument::<kernel::NetDevice>(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
-        let ifindex = btf_load32(from_dev, 224).cast_signed();
-        randmap(ifindex, from_dev, array1, array2, random)
+        )
+        .as_ptr();
+        let ifindex =
+            btf_load32(from_dev, field!(NetDevice, ifindex)).cast_signed();
+        randmap(ifindex, from_dev, &ARRAY1, &ARRAY2, random)
     }
 
     #[inline(never)]
@@ -2514,18 +2802,17 @@ const _: () = {
         >,
         random: [u32; 3],
     ) -> u64 {
-        let array1 = &raw const ARRAY1;
-        let array2 = &raw const ARRAY2;
-        let skb: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let skb = kernel_pointer::<kernel::SkBuff>(load64(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
-        let dev: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        ));
+        let dev = kernel_pointer::<kernel::NetDevice>(load64(
             core::ptr::from_ref(context).cast::<u8>(),
             8,
-        )));
-        let v = btf_load32(dev, 224).wrapping_add(btf_load32(skb, 112));
-        randmap(v.cast_signed(), dev, array1, array2, random)
+        ));
+        let v = btf_load32(dev, field!(NetDevice, ifindex))
+            .wrapping_add(btf_load32(skb, field!(SkBuff, len)));
+        randmap(v.cast_signed(), dev, &ARRAY1, &ARRAY2, random)
     }
 
     #[inline(never)]
@@ -2537,18 +2824,17 @@ const _: () = {
         >,
         random: [u32; 3],
     ) -> u64 {
-        let array1 = &raw const ARRAY1;
-        let array2 = &raw const ARRAY2;
-        let skb: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let skb = kernel_pointer::<kernel::SkBuff>(load64(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
-        let dev: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        ));
+        let dev = kernel_pointer::<kernel::NetDevice>(load64(
             core::ptr::from_ref(context).cast::<u8>(),
             8,
-        )));
-        let v = btf_load32(dev, 224).wrapping_add(btf_load32(skb, 112));
-        randmap(v.cast_signed(), dev, array1, array2, random)
+        ));
+        let v = btf_load32(dev, field!(NetDevice, ifindex))
+            .wrapping_add(btf_load32(skb, field!(SkBuff, len)));
+        randmap(v.cast_signed(), dev, &ARRAY1, &ARRAY2, random)
     }
 
     #[inline(always)]
@@ -2678,7 +2964,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn core_relo_proto(proto_out: &mut [i32; 3]) -> u64 {
+    fn core_relo_proto(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        proto_out: &mut [i32; 3],
+    ) -> u64 {
         proto_out[0] = 1;
         proto_out[1] = 0;
         proto_out[2] = 1;
@@ -2718,6 +3007,7 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
                 input: &[u8; 20],
                 ptr_out: &mut u64,
                 val1_out: &mut u64,
@@ -2763,6 +3053,7 @@ const _: () = {
 
     #[inline(never)]
     fn handle_probed(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         input: &[u8; 20],
         ptr_probed: &mut u64,
         val1_probed: &mut u64,
@@ -2781,6 +3072,7 @@ const _: () = {
 
     #[inline(never)]
     fn handle_signed(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         val2_signed: &mut u64,
         val3_signed: &mut u64,
         val4_signed: &mut u64,
@@ -2833,7 +3125,11 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(data: &mut [u8; 88], linux_kernel_version: i32) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                data: &mut [u8; 88],
+                linux_kernel_version: i32,
+            ) -> u64 {
                 const LINUX_UNKNOWN_VIRTUAL_EXTERN: i32 = 0;
                 const CONFIG_BPF_SYSCALL: bool = $bpf_syscall;
                 const CONFIG_TRISTATE: u32 = $tristate;
@@ -2886,7 +3182,7 @@ const _: () = {
     macro kconfig_ended($($line:literal $name:ident;)+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>) -> u64 {
                 ended()
             }
 
@@ -2957,7 +3253,10 @@ const _: () = {
     static RESULTS: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn handle_sys_enter(pid_tgid: u64) -> u64 {
+    fn handle_sys_enter(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        pid_tgid: u64,
+    ) -> u64 {
         let exp_tgid_map = &raw const EXP_TGID_MAP;
         let results = &raw const RESULTS;
         let task: *const u8 =
@@ -2966,7 +3265,10 @@ const _: () = {
         bpf_probe_read_kernel(
             (&raw mut tgid).cast(),
             4,
-            task.wrapping_add(2804),
+            field_of(
+                task.cast::<kernel::TaskStruct>(),
+                field!(TaskStruct, tgid),
+            ),
         );
         let zero: i32 = 0;
         let real_tgid = low32(pid_tgid >> 32).cast_signed();
@@ -3039,6 +3341,7 @@ const _: () = {
 
     #[inline(never)]
     fn handler(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         k_probe_in: &mut [u8; 16],
         k_core_in: &mut [u8; 16],
         u_probe_in: &u64,
@@ -3100,6 +3403,7 @@ const _: () = {
     #[inline(never)]
     #[allow(non_snake_case)]
     fn handler(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         bpf_link_fops: &u8,
         __start_BTF: &u8,
         __stop_BTF: &u8,
@@ -3134,6 +3438,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn pass_handler(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         runqueues: &u8,
         bpf_prog_active: &u8,
         out_existing_typed: &mut i32,
@@ -3230,6 +3535,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn handler(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         runqueues: &u8,
         bpf_prog_active: &i32,
         out_addr: &mut [u64; 2],
@@ -3302,9 +3608,11 @@ const _: () = {
 
     #[inline(never)]
     fn trigger_all_contexts(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         __preempt_count: &i32,
         count_task: &mut i32,
     ) -> u64 {
+        sleepable();
         let pcnt = get_preempt_count(__preempt_count);
         let in_task = if CONFIG_PREEMPT_RT {
             let _tsk = bpf_get_current_task_btf();
@@ -3322,7 +3630,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_hardirq(__preempt_count: &i32, count_hardirq: &mut i32) -> u64 {
+    fn on_hardirq(
+        _context: &BpfRawTracepointArgs<
+            0,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        __preempt_count: &i32,
+        count_hardirq: &mut i32,
+    ) -> u64 {
         if get_preempt_count(__preempt_count) & HARDIRQ_MASK != 0 {
             add_one(count_hardirq);
         }
@@ -3330,7 +3646,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn on_softirq(__preempt_count: &i32, count_softirq: &mut i32) -> u64 {
+    fn on_softirq(
+        _context: &BpfRawTracepointArgs<
+            0,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        __preempt_count: &i32,
+        count_softirq: &mut i32,
+    ) -> u64 {
         let pcnt = get_preempt_count(__preempt_count);
         let in_serving_softirq = if CONFIG_PREEMPT_RT {
             let _tsk = bpf_get_current_task_btf();
@@ -3393,17 +3717,17 @@ const _: () = {
 /// 136, `src_filepath_length` 144, `dst_filepath_length` 146, `payload`
 /// 148, 19112 bytes). Each `BPF_CORE_READ` reads
 /// [`bpf_probe_read_kernel`] at the offsets of the x86-64 kernel BTF
-/// (`struct task_struct`: `mm` 2680, `pid` 2800, `tgid` 2804, `real_parent`
-/// 2816, `start_time` 3144, `real_cred` 3320, `comm` 3344, `nsproxy` 3440,
-/// `self_exec_id` 3616 (a `u64`), `cgroups` 3984; `struct nsproxy`
-/// `cgroup_ns` 64; `struct cgroup_namespace` `root_cset` 272; `struct
-/// css_set` `subsys` 0, `dfl_cgrp` 136; `struct cgroup` `kn` 256; `struct
+/// (`struct task_struct`: `mm` 1656, `pid` 1784, `tgid` 1788, `real_parent`
+/// 1800, `start_time` 2072, `real_cred` 2240, `comm` 2264, `nsproxy` 2352,
+/// `self_exec_id` 2528 (a `u64`), `cgroups` 2768; `struct nsproxy`
+/// `cgroup_ns` 64; `struct cgroup_namespace` `root_cset` 336; `struct
+/// css_set` `subsys` 0, `dfl_cgrp` 128; `struct cgroup` `kn` 296; `struct
 /// cgroup_subsys_state` `cgroup` 0, `ss` 8; `struct cgroup_subsys` `id` 156,
 /// `root` 176; `struct cgroup_root` `kf_root` 0; `struct kernfs_root` `kn`
 /// 0; `struct kernfs_node` `__parent` 8, `name` 16, `id` 96, `iattr` 112;
 /// `struct kernfs_iattrs` `ia_mtime.tv_nsec` 32; `struct cred` `uid` 8;
-/// `struct mm_struct` `arg_start` 696, `arg_end` 704, `env_start` 712,
-/// `env_end` 720; `struct linux_binprm` `file` 64, `filename` 96; `struct
+/// `struct mm_struct` `arg_start` 728, `arg_end` 736, `env_start` 744,
+/// `env_end` 752; `struct linux_binprm` `file` 88, `filename` 120; `struct
 /// file` `f_inode` 32, `f_flags` 40, `f_path.dentry` 72; `struct inode`
 /// `i_mode` 0, `i_ino` 64; `struct dentry` `d_parent` 24, `d_name.name` 40,
 /// `d_inode` 48, `d_sb` 104; `struct super_block` `s_dev` 16; `struct
@@ -3422,25 +3746,25 @@ const _: () = {
 /// `profiler3`: the kernel loads the eight programs of each object, one
 /// block per object.
 const _: () = {
-    const TASK_MM: usize = 2680;
-    const TASK_PID: usize = 2800;
-    const TASK_TGID: usize = 2804;
-    const TASK_REAL_PARENT: usize = 2816;
-    const TASK_START_TIME: usize = 3144;
-    const TASK_REAL_CRED: usize = 3320;
-    const TASK_COMM: usize = 3344;
-    const TASK_NSPROXY: usize = 3440;
-    const TASK_SELF_EXEC_ID: usize = 3616;
-    const TASK_CGROUPS: usize = 3984;
-    const KN_PARENT: usize = 8;
-    const KN_NAME: usize = 16;
-    const KN_ID: usize = 96;
-    const KN_IATTR: usize = 112;
-    const DENTRY_PARENT: usize = 24;
-    const DENTRY_NAME: usize = 40;
-    const DENTRY_INODE: usize = 48;
-    const DENTRY_SB: usize = 104;
-    const INODE_INO: usize = 64;
+    const TASK_MM: usize = field!(TaskStruct, mm);
+    const TASK_PID: usize = field!(TaskStruct, pid);
+    const TASK_TGID: usize = field!(TaskStruct, tgid);
+    const TASK_REAL_PARENT: usize = field!(TaskStruct, real_parent);
+    const TASK_START_TIME: usize = field!(TaskStruct, start_time);
+    const TASK_REAL_CRED: usize = field!(TaskStruct, real_cred);
+    const TASK_COMM: usize = field!(TaskStruct, comm);
+    const TASK_NSPROXY: usize = field!(TaskStruct, nsproxy);
+    const TASK_SELF_EXEC_ID: usize = field!(TaskStruct, self_exec_id);
+    const TASK_CGROUPS: usize = field!(TaskStruct, cgroups);
+    const KN_PARENT: usize = field!(KernfsNode, __parent);
+    const KN_NAME: usize = field!(KernfsNode, name);
+    const KN_ID: usize = field!(KernfsNode, id);
+    const KN_IATTR: usize = field!(KernfsNode, iattr);
+    const DENTRY_PARENT: usize = field!(Dentry, d_parent);
+    const DENTRY_NAME: usize = field!(Dentry, d_name.name);
+    const DENTRY_INODE: usize = field!(Dentry, d_inode);
+    const DENTRY_SB: usize = field!(Dentry, d_sb);
+    const INODE_INO: usize = field!(Inode, i_ino);
     const MAX_PATH: u32 = 256;
     const TASK_COMM_LEN: u32 = 16;
     const CTL_MAXNAME: u32 = 10;
@@ -3458,14 +3782,6 @@ const _: () = {
     const S_IFMT: u16 = 0o170000;
 
     struct Env<'a> {
-        data_heap: *const u8,
-        events: *const u8,
-        var_tpid_to_data: *const u8,
-        bpf_func_stats: *const u8,
-        allowed_devices: *const u8,
-        allowed_file_inodes: *const u8,
-        allowed_directory_inodes: *const u8,
-        disallowed_exec_inodes: *const u8,
         bpf_config: &'a [u8; 48],
         config_cgroup_pids: bool,
         pid_tgid: u64,
@@ -3505,6 +3821,15 @@ const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro profiler($($inline:tt)*) {
         const _: () = {
+            static DATA_HEAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 23040, 1, 0);
+            static EVENTS: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 0, 0);
+            static VAR_TPID_TO_DATA: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 23040, 8, 0);
+            static BPF_FUNC_STATS: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 24, 8, 0);
+            static ALLOWED_DEVICES: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 1, 16, 0);
+            static ALLOWED_FILE_INODES: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 1, 1024, 0);
+            static ALLOWED_DIRECTORY_INODES: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 1, 1024, 0);
+            static DISALLOWED_EXEC_INODES: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 1, 16, 0);
+
             $($inline)*
             fn is_err(ptr: *const u8) -> bool {
                 address(ptr) >= (-4095_i64).cast_unsigned()
@@ -3624,27 +3949,30 @@ const _: () = {
                 let mut root_kernfs = core_ptr(
                     core_ptr(
                         core_ptr(
-                            core_ptr(core_ptr(task, TASK_NSPROXY), 64),
-                            272,
+                            core_ptr(core_ptr(task, TASK_NSPROXY), field!(Nsproxy, cgroup_ns)),
+                            field!(CgroupNamespace, root_cset),
                         ),
-                        136,
+                        field!(CssSet, dfl_cgrp),
                     ),
-                    256,
+                    field!(Cgroup, kn),
                 );
                 let mut proc_kernfs =
-                    core_ptr(core_ptr(core_ptr(task, TASK_CGROUPS), 136), 256);
+                    core_ptr(core_ptr(core_ptr(task, TASK_CGROUPS), field!(CssSet, dfl_cgrp)), field!(Cgroup, kn));
                 if load8(env.bpf_config.as_ptr(), 46) != 0 && env.config_cgroup_pids {
                     let cgrp_id: i32 = 11;
                     for i in 0..15_usize {
-                        let subsys = core_ptr(core_ptr(task, TASK_CGROUPS), 8 * i);
+                        let subsys = core_ptr(core_ptr(task, TASK_CGROUPS), field!(CssSet, subsys) + 8 * i);
                         if !subsys.is_null() {
                             let subsys_id =
-                                low32(core_read(core_ptr(subsys, 8), 156, 4)).cast_signed();
+                                low32(core_read(core_ptr(subsys, field!(CgroupSubsysState, ss)), field!(CgroupSubsys, id), 4)).cast_signed();
                             if subsys_id == cgrp_id {
-                                proc_kernfs = core_ptr(core_ptr(subsys, 0), 256);
+                                proc_kernfs = core_ptr(core_ptr(subsys, field!(CgroupSubsysState, cgroup)), field!(Cgroup, kn));
                                 root_kernfs = core_ptr(
-                                    core_ptr(core_ptr(core_ptr(subsys, 8), 176), 0),
-                                    0,
+                                    core_ptr(
+                                        core_ptr(core_ptr(subsys, field!(CgroupSubsysState, ss)), field!(CgroupSubsys, root)),
+                                        field!(CgroupRoot, kf_root),
+                                    ),
+                                    field!(KernfsRoot, kn),
                                 );
                                 break;
                             }
@@ -3653,8 +3981,8 @@ const _: () = {
                 }
                 store64(cgroup_data, 0, get_inode_from_kernfs(root_kernfs));
                 store64(cgroup_data, 8, get_inode_from_kernfs(proc_kernfs));
-                store64(cgroup_data, 16, core_read(core_ptr(root_kernfs, KN_IATTR), 32, 8));
-                store64(cgroup_data, 24, core_read(core_ptr(proc_kernfs, KN_IATTR), 32, 8));
+                store64(cgroup_data, 16, core_read(core_ptr(root_kernfs, KN_IATTR), field!(KernfsIattrs, ia_mtime.tv_nsec), 8));
+                store64(cgroup_data, 24, core_read(core_ptr(proc_kernfs, KN_IATTR), field!(KernfsIattrs, ia_mtime.tv_nsec), 8));
                 store16(cgroup_data, 32, 0);
                 store16(cgroup_data, 34, 0);
                 store16(cgroup_data, 36, 0);
@@ -3716,7 +4044,7 @@ const _: () = {
             fn get_var_kill_data(env: &Env, spid: i32, tpid: i32, sig: i32) -> *mut u8 {
                 let zero: i32 = 0;
                 let kill_data =
-                    bpf_map_lookup_elem(env.data_heap.cast::<BpfMap>(), (&raw const zero).cast());
+                    bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                 if kill_data.is_null() {
                     return ptr::null_mut();
                 }
@@ -3752,7 +4080,7 @@ const _: () = {
                 }
                 let spid = get_userspace_pid(env);
                 let mut arr_struct =
-                    bpf_map_lookup_elem(env.var_tpid_to_data.cast::<BpfMap>(), (&raw const tpid).cast());
+                    bpf_map_lookup_elem(&raw const VAR_TPID_TO_DATA, (&raw const tpid).cast());
                 if arr_struct.is_null() {
                     let kill_data =
                         get_var_kill_data(env, spid.cast_signed(), tpid, sig);
@@ -3761,7 +4089,7 @@ const _: () = {
                         return 0;
                     }
                     arr_struct =
-                        bpf_map_lookup_elem(env.data_heap.cast(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if arr_struct.is_null() {
                         return 0;
                     }
@@ -3779,7 +4107,7 @@ const _: () = {
                             if load32(entry, 4) == 0 {
                                 bpf_probe_read_kernel(entry, 2880, kill_data);
                                 bpf_map_update_elem(
-                                    env.var_tpid_to_data.cast(),
+                                    &raw const VAR_TPID_TO_DATA,
                                     (&raw const tpid).cast(),
                                     arr_struct,
                                     0,
@@ -3813,7 +4141,7 @@ const _: () = {
                     }
                 }
                 bpf_map_update_elem(
-                    env.var_tpid_to_data.cast(),
+                    &raw const VAR_TPID_TO_DATA,
                     (&raw const tpid).cast(),
                     arr_struct,
                     0,
@@ -3822,11 +4150,11 @@ const _: () = {
             }
 
             $($inline)*
-            fn bpf_stats_enter(env: &Env, ctx: &mut StatsCtx, func_id: i32) {
+            fn bpf_stats_enter(ctx: &mut StatsCtx, func_id: i32) {
                 let func_id_key = func_id;
                 ctx.start_time_ns = bpf_ktime_get_ns();
                 ctx.bpf_func_stats_data_val = bpf_map_lookup_elem(
-                    env.bpf_func_stats.cast::<BpfMap>(),
+                    &raw const BPF_FUNC_STATS,
                     (&raw const func_id_key).cast(),
                 );
                 if !ctx.bpf_func_stats_data_val.is_null() {
@@ -3886,13 +4214,13 @@ const _: () = {
             }
 
             $($inline)*
-            fn is_ancestor_in_allowed_inodes(env: &Env, filp_dentry: *const u8) -> bool {
+            fn is_ancestor_in_allowed_inodes(filp_dentry: *const u8) -> bool {
                 let mut filp_dentry = filp_dentry;
                 for _i in 0..32 {
                     let dir_ino =
                         core_read(core_ptr(filp_dentry, DENTRY_INODE), INODE_INO, 8);
                     let allowed_dir = bpf_map_lookup_elem(
-                        env.allowed_directory_inodes.cast::<BpfMap>(),
+                        &raw const ALLOWED_DIRECTORY_INODES,
                         (&raw const dir_ino).cast(),
                     );
                     if !allowed_dir.is_null() {
@@ -3909,25 +4237,23 @@ const _: () = {
 
             $($inline)*
             fn is_dentry_allowed_for_filemod(
-                env: &Env,
                 file_dentry: *const u8,
                 device_id: &mut u32,
                 file_ino: &mut u64,
             ) -> bool {
-                let dev_id = low32(core_read(core_ptr(file_dentry, DENTRY_SB), 16, 4));
+                let dev_id = low32(core_read(core_ptr(file_dentry, DENTRY_SB), field!(SuperBlock, s_dev), 4));
                 *device_id = dev_id;
                 let allowed_device =
-                    bpf_map_lookup_elem(env.allowed_devices.cast::<BpfMap>(), (&raw const dev_id).cast());
+                    bpf_map_lookup_elem(&raw const ALLOWED_DEVICES, (&raw const dev_id).cast());
                 if allowed_device.is_null() {
                     return false;
                 }
                 let ino = core_read(core_ptr(file_dentry, DENTRY_INODE), INODE_INO, 8);
                 *file_ino = ino;
                 let allowed_file =
-                    bpf_map_lookup_elem(env.allowed_file_inodes.cast(), (&raw const ino).cast());
+                    bpf_map_lookup_elem(&raw const ALLOWED_FILE_INODES, (&raw const ino).cast());
                 if allowed_file.is_null()
                     && !is_ancestor_in_allowed_inodes(
-                        env,
                         core_ptr(file_dentry, DENTRY_PARENT),
                     )
                 {
@@ -3951,12 +4277,12 @@ const _: () = {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 0);
+                bpf_stats_enter(&mut stats_ctx, 0);
                 'out: {
                     let pid = get_userspace_pid(env);
                     let zero: i32 = 0;
                     let sysctl_data =
-                        bpf_map_lookup_elem(env.data_heap.cast::<BpfMap>(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if sysctl_data.is_null() {
                         break 'out;
                     }
@@ -3986,7 +4312,7 @@ const _: () = {
                     let sysctl_path_length = read_str(
                         payload,
                         MAX_PATH,
-                        core_ptr(core_ptr(filp, 72), DENTRY_NAME),
+                        core_ptr(core_ptr(filp, field!(File, f_path.dentry)), DENTRY_NAME),
                     );
                     if sysctl_path_length <= u64::from(MAX_PATH) {
                         store16(sysctl_data, 186, sysctl_path_length);
@@ -3996,7 +4322,7 @@ const _: () = {
                     let data_len = data_len(payload, sysctl_data, 3032);
                     bpf_perf_event_output(
                         ctx,
-                        env.events.cast(),
+                        &raw const EVENTS,
                         BPF_F_CURRENT_CPU,
                         sysctl_data,
                         data_len,
@@ -4007,13 +4333,13 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn tracepoint__syscalls__sys_enter_kill(context: &[u8; 64], env: &Env) -> u64 {
-                let ctx = context.as_ptr();
+            fn tracepoint__syscalls__sys_enter_kill(context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>, env: &Env) -> u64 {
+                let ctx = ptr::from_ref(context).cast::<u8>();
                 let mut stats_ctx = StatsCtx {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 3);
+                bpf_stats_enter(&mut stats_ctx, 3);
                 let pid = low32(load64(ctx, 16)).cast_signed();
                 let sig = low32(load64(ctx, 24)).cast_signed();
                 let ret = trace_var_sys_kill(env, pid, sig);
@@ -4022,27 +4348,27 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn raw_tracepoint__sched_process_exit(context: &BpfRawTracepointArgs<0, BPF_PROG_TYPE_RAW_TRACEPOINT>, env: &Env) -> u64 {
+            fn raw_tracepoint__sched_process_exit(context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_RAW_TRACEPOINT>, env: &Env) -> u64 {
                 let context = core::ptr::from_ref(context).cast::<u8>();
                 let zero: i32 = 0;
                 let mut stats_ctx = StatsCtx {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 2);
+                bpf_stats_enter(&mut stats_ctx, 2);
                 'out: {
                     let tpid = get_userspace_pid(env);
                     let arr_struct =
-                        bpf_map_lookup_elem(env.var_tpid_to_data.cast::<BpfMap>(), (&raw const tpid).cast());
+                        bpf_map_lookup_elem(&raw const VAR_TPID_TO_DATA, (&raw const tpid).cast());
                     let kill_data =
-                        bpf_map_lookup_elem(env.data_heap.cast(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if arr_struct.is_null() || kill_data.is_null() {
                         break 'out;
                     }
                     let task: *const u8 =
                         ptr::with_exposed_provenance(offset(bpf_get_current_task()));
                     let proc_kernfs =
-                        core_ptr(core_ptr(core_ptr(task, TASK_CGROUPS), 136), 256);
+                        core_ptr(core_ptr(core_ptr(task, TASK_CGROUPS), field!(CssSet, dfl_cgrp)), field!(Cgroup, kn));
                     for i in 0..8_usize {
                         let past_kill_data = arr_struct.wrapping_add(i * KILL_SIZE);
                         if !past_kill_data.is_null()
@@ -4080,14 +4406,14 @@ const _: () = {
                             let data_len = data_len(payload, kill_data, 2880);
                             bpf_perf_event_output(
                                 context,
-                                env.events.cast(),
+                                &raw const EVENTS,
                                 BPF_F_CURRENT_CPU,
                                 kill_data,
                                 data_len,
                             );
                         }
                     }
-                    bpf_map_delete_elem(env.var_tpid_to_data.cast(), (&raw const tpid).cast());
+                    bpf_map_delete_elem(&raw const VAR_TPID_TO_DATA, (&raw const tpid).cast());
                 }
                 bpf_stats_exit(&stats_ctx);
                 0
@@ -4100,14 +4426,18 @@ const _: () = {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 1);
+                bpf_stats_enter(&mut stats_ctx, 1);
                 'out: {
                     let bprm: *const u8 =
                         ptr::with_exposed_provenance(offset(load64(ctx, 16)));
                     let inode =
-                        core_read(core_ptr(core_ptr(bprm, 64), 32), INODE_INO, 8);
+                        core_read(
+                            core_ptr(core_ptr(bprm, field!(LinuxBinprm, file)), field!(File, f_inode)),
+                            INODE_INO,
+                            8,
+                        );
                     let should_filter_binprm = bpf_map_lookup_elem(
-                        env.disallowed_exec_inodes.cast::<BpfMap>(),
+                        &raw const DISALLOWED_EXEC_INODES,
                         (&raw const inode).cast(),
                     );
                     if !should_filter_binprm.is_null() {
@@ -4115,7 +4445,7 @@ const _: () = {
                     }
                     let zero: i32 = 0;
                     let proc_exec_data =
-                        bpf_map_lookup_elem(env.data_heap.cast(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if proc_exec_data.is_null() {
                         break 'out;
                     }
@@ -4147,7 +4477,7 @@ const _: () = {
                     store32(
                         proc_exec_data,
                         120,
-                        core_read(core_ptr(parent_task, TASK_REAL_CRED), 8, 4),
+                        core_read(core_ptr(parent_task, TASK_REAL_CRED), field!(Cred, uid), 4),
                     );
                     store32(
                         proc_exec_data,
@@ -4159,15 +4489,15 @@ const _: () = {
                         128,
                         core_read(parent_task, TASK_START_TIME, 8),
                     );
-                    let filename = core_ptr(bprm, 96);
+                    let filename = core_ptr(bprm, field!(LinuxBinprm, filename));
                     let bin_path_length = read_str(payload, MAX_FILENAME_LEN, filename);
                     if bin_path_length <= u64::from(MAX_FILENAME_LEN) {
                         store16(proc_exec_data, 136, bin_path_length);
                         payload = payload.wrapping_add(offset(bin_path_length));
                     }
                     let mm = core_ptr(task, TASK_MM);
-                    let arg_start = core_read(mm, 696, 8);
-                    let arg_end = core_read(mm, 704, 8);
+                    let arg_start = core_read(mm, field!(MmStruct, arg_start), 8);
+                    let arg_end = core_read(mm, field!(MmStruct, arg_end), 8);
                     let cmdline_length = low32(probe_read_lim(
                         payload,
                         ptr::with_exposed_provenance(offset(arg_start)),
@@ -4180,8 +4510,8 @@ const _: () = {
                     }
                     if load8(env.bpf_config.as_ptr(), 45) != 0 {
                         let mm = core_ptr(task, TASK_MM);
-                        let env_start = core_read(mm, 712, 8);
-                        let env_end = core_read(mm, 720, 8);
+                        let env_start = core_read(mm, field!(MmStruct, env_start), 8);
+                        let env_end = core_read(mm, field!(MmStruct, env_end), 8);
                         let env_len = probe_read_lim(
                             payload,
                             ptr::with_exposed_provenance(offset(env_start)),
@@ -4197,7 +4527,7 @@ const _: () = {
                     let data_len = data_len(payload, proc_exec_data, 15520);
                     bpf_perf_event_output(
                         ctx,
-                        env.events.cast(),
+                        &raw const EVENTS,
                         BPF_F_CURRENT_CPU,
                         proc_exec_data,
                         data_len,
@@ -4235,21 +4565,21 @@ const _: () = {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 4);
+                bpf_stats_enter(&mut stats_ctx, 4);
                 'out: {
-                    let filp = core_ptr(ctx, 80);
+                    let filp = core_ptr(ctx, field!(PtRegs, ax));
                     if filp.is_null() || is_err(filp) {
                         break 'out;
                     }
-                    let flags = low32(core_read(filp, 40, 4));
+                    let flags = low32(core_read(filp, field!(File, f_flags), 4));
                     if flags & (O_RDWR | O_WRONLY) == 0 {
                         break 'out;
                     }
                     if flags & O_TMPFILE > 0 {
                         break 'out;
                     }
-                    let file_inode = core_ptr(filp, 32);
-                    let mode = low16(core_read(file_inode, 0, 2));
+                    let file_inode = core_ptr(filp, field!(File, f_inode));
+                    let mode = low16(core_read(file_inode, field!(Inode, i_mode), 2));
                     if s_is(mode, 0o040000)
                         || s_is(mode, 0o020000)
                         || s_is(mode, 0o060000)
@@ -4258,11 +4588,10 @@ const _: () = {
                     {
                         break 'out;
                     }
-                    let filp_dentry = core_ptr(filp, 72);
+                    let filp_dentry = core_ptr(filp, field!(File, f_path.dentry));
                     let mut device_id: u32 = 0;
                     let mut file_ino: u64 = 0;
                     if !is_dentry_allowed_for_filemod(
-                        env,
                         filp_dentry,
                         &mut device_id,
                         &mut file_ino,
@@ -4271,7 +4600,7 @@ const _: () = {
                     }
                     let zero: i32 = 0;
                     let filemod_data =
-                        bpf_map_lookup_elem(env.data_heap.cast::<BpfMap>(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if filemod_data.is_null() {
                         break 'out;
                     }
@@ -4300,7 +4629,7 @@ const _: () = {
                     let data_len = data_len(payload, filemod_data, 19112);
                     bpf_perf_event_output(
                         ctx,
-                        env.events.cast(),
+                        &raw const EVENTS,
                         BPF_F_CURRENT_CPU,
                         filemod_data,
                         data_len,
@@ -4321,19 +4650,17 @@ const _: () = {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 6);
+                bpf_stats_enter(&mut stats_ctx, 6);
                 'out: {
                     let mut src_device_id: u32 = 0;
                     let mut src_file_ino: u64 = 0;
                     let mut dst_device_id: u32 = 0;
                     let mut dst_file_ino: u64 = 0;
                     if !is_dentry_allowed_for_filemod(
-                        env,
                         old_dentry,
                         &mut src_device_id,
                         &mut src_file_ino,
                     ) && !is_dentry_allowed_for_filemod(
-                        env,
                         new_dentry,
                         &mut dst_device_id,
                         &mut dst_file_ino,
@@ -4342,7 +4669,7 @@ const _: () = {
                     }
                     let zero: i32 = 0;
                     let filemod_data =
-                        bpf_map_lookup_elem(env.data_heap.cast::<BpfMap>(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if filemod_data.is_null() {
                         break 'out;
                     }
@@ -4384,7 +4711,7 @@ const _: () = {
                     let data_len = data_len(payload, filemod_data, 19112);
                     bpf_perf_event_output(
                         ctx,
-                        env.events.cast(),
+                        &raw const EVENTS,
                         BPF_F_CURRENT_CPU,
                         filemod_data,
                         data_len,
@@ -4405,12 +4732,11 @@ const _: () = {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 7);
+                bpf_stats_enter(&mut stats_ctx, 7);
                 'out: {
                     let mut dst_device_id: u32 = 0;
                     let mut dst_file_ino: u64 = 0;
                     if !is_dentry_allowed_for_filemod(
-                        env,
                         dentry,
                         &mut dst_device_id,
                         &mut dst_file_ino,
@@ -4419,7 +4745,7 @@ const _: () = {
                     }
                     let zero: i32 = 0;
                     let filemod_data =
-                        bpf_map_lookup_elem(env.data_heap.cast::<BpfMap>(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if filemod_data.is_null() {
                         break 'out;
                     }
@@ -4453,7 +4779,7 @@ const _: () = {
                     let data_len = data_len(payload, filemod_data, 19112);
                     bpf_perf_event_output(
                         ctx,
-                        env.events.cast(),
+                        &raw const EVENTS,
                         BPF_F_CURRENT_CPU,
                         filemod_data,
                         data_len,
@@ -4464,17 +4790,17 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn raw_tracepoint__sched_process_fork(context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>, env: &Env) -> u64 {
+            fn raw_tracepoint__sched_process_fork(context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>) -> u64 {
                 let ctx = core::ptr::from_ref(context).cast::<u8>();
                 let mut stats_ctx = StatsCtx {
                     start_time_ns: 0,
                     bpf_func_stats_data_val: ptr::null_mut(),
                 };
-                bpf_stats_enter(env, &mut stats_ctx, 5);
+                bpf_stats_enter(&mut stats_ctx, 5);
                 'out: {
                     let zero: i32 = 0;
                     let fork_data =
-                        bpf_map_lookup_elem(env.data_heap.cast::<BpfMap>(), (&raw const zero).cast());
+                        bpf_map_lookup_elem(&raw const DATA_HEAP, (&raw const zero).cast());
                     if fork_data.is_null() {
                         break 'out;
                     }
@@ -4496,7 +4822,7 @@ const _: () = {
                     let data_len = data_len(payload, fork_data, 96);
                     bpf_perf_event_output(
                         ctx,
-                        env.events.cast(),
+                        &raw const EVENTS,
                         BPF_F_CURRENT_CPU,
                         fork_data,
                         data_len,

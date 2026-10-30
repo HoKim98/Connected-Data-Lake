@@ -155,7 +155,9 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[inline(never)]
-    fn basic_alloc1_nosleep() -> u64 {
+    fn basic_alloc1_nosleep(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let page1 =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -191,7 +193,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn basic_alloc1() -> u64 {
+    fn basic_alloc1(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
         let arena = &raw const ARENA;
         let page1 =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -239,7 +241,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn free_scalar_below_arena() -> u64 {
+    fn free_scalar_below_arena(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let bad_addr: u64 =
             ((1_u64 << 44) | u64::from(!0_u32 - 4096 * 2 + 1)) - 4096;
@@ -287,7 +291,9 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[inline(never)]
-    fn basic_alloc2_nosleep() -> u64 {
+    fn basic_alloc2_nosleep(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let page1 =
             bpf_arena_alloc_pages(arena, 0, 2, (-1_i64).cast_unsigned(), 0);
@@ -330,7 +336,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn basic_alloc2() -> u64 {
+    fn basic_alloc2(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
         let arena = &raw const ARENA;
         let page1 =
             bpf_arena_alloc_pages(arena, 0, 2, (-1_i64).cast_unsigned(), 0);
@@ -386,10 +392,11 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro alloc3($($name:ident),+) {
+    macro alloc3($($name:ident: $context:ty $([$loader:ident])?),+) {
         $(
             #[inline(never)]
-            fn $name(max_entries: u32) -> u64 {
+            fn $name(_context: &$context, max_entries: u32) -> u64 {
+                $($loader();)?
                 let arena = &raw const ARENA;
                 let ar = arena;
                 let pages = bpf_arena_alloc_pages(ar, 0, u64::from(max_entries), (-1_i64).cast_unsigned(), 0);
@@ -403,7 +410,10 @@ const _: () = {
         holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
-    alloc3!(basic_alloc3_nosleep, basic_alloc3);
+    alloc3!(
+        basic_alloc3_nosleep: SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        basic_alloc3: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable]
+    );
 };
 
 /// `progs/verifier_arena.c:232` to `:293`: a page allocated, the page past
@@ -416,10 +426,11 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro reserve1($($name:ident),+) {
+    macro reserve1($($name:ident: $context:ty $([$loader:ident])?),+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &$context) -> u64 {
+                $($loader();)?
                 let arena = &raw const ARENA;
                 let mut page = bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
                 if page == 0 {
@@ -445,7 +456,10 @@ const _: () = {
         holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
-    reserve1!(basic_reserve1_nosleep, basic_reserve1);
+    reserve1!(
+        basic_reserve1_nosleep: SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        basic_reserve1: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable]
+    );
 };
 
 /// `progs/verifier_arena.c:296` to `:333`: the first page of the arena
@@ -458,10 +472,11 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro reserve2($($name:ident),+) {
+    macro reserve2($($name:ident: $context:ty $([$loader:ident])?),+) {
         $(
             #[inline(never)]
-            fn $name(user_vm_start: u64) -> u64 {
+            fn $name(_context: &$context, user_vm_start: u64) -> u64 {
+                $($loader();)?
                 let arena = &raw const ARENA;
                 let mut page = user_vm_start;
                 let ret = low32(bpf_arena_reserve_pages(arena, page, 1)).cast_signed();
@@ -479,7 +494,10 @@ const _: () = {
         holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
-    reserve2!(basic_reserve2_nosleep, basic_reserve2);
+    reserve2!(
+        basic_reserve2_nosleep: SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        basic_reserve2: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable]
+    );
 };
 
 /// `progs/verifier_arena.c:337` to `:376`: the first page of the arena
@@ -492,10 +510,11 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro twice($($name:ident),+) {
+    macro twice($($name:ident: $context:ty $([$loader:ident])?),+) {
         $(
             #[inline(never)]
-            fn $name(user_vm_start: u64) -> u64 {
+            fn $name(_context: &$context, user_vm_start: u64) -> u64 {
+                $($loader();)?
                 let arena = &raw const ARENA;
                 let page = user_vm_start;
                 let mut ret = low32(bpf_arena_reserve_pages(arena, page, 1)).cast_signed();
@@ -513,7 +532,10 @@ const _: () = {
         holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
-    twice!(reserve_twice_nosleep, reserve_twice);
+    twice!(
+        reserve_twice_nosleep: SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        reserve_twice: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable]
+    );
 };
 
 /// `progs/verifier_arena.c:380` to `:437`: reservations of 3 pages at
@@ -527,10 +549,11 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro invalid_region($($name:ident),+) {
+    macro invalid_region($($name:ident: $context:ty $([$loader:ident])?),+) {
         $(
             #[inline(never)]
-            fn $name(user_vm_start: u64) -> u64 {
+            fn $name(_context: &$context, user_vm_start: u64) -> u64 {
+                $($loader();)?
                 let arena = &raw const ARENA;
                 let mut ret = low32(bpf_arena_reserve_pages(arena, 0, 3)).cast_signed();
                 if ret != -22 {
@@ -556,35 +579,68 @@ const _: () = {
         holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
-    invalid_region!(reserve_invalid_region_nosleep, reserve_invalid_region);
+    invalid_region!(
+        reserve_invalid_region_nosleep: SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        reserve_invalid_region: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable]
+    );
 };
 
 /// `progs/verifier_arena.c:440` to `:473`, the map of a `bpf_map` iterator
 /// handed to `bpf_arena_alloc_pages`: `ctx->map` past its null check with
 /// its `max_entries` pages; `ctx->meta->seq`, a `struct seq_file`; and the
-/// `inner_map_meta` of `ctx->map`, an untrusted pointer.
+/// `inner_map_meta` of `ctx->map`, an untrusted pointer. Each program takes
+/// the `meta` and `map` slots of `struct bpf_iter__bpf_map` as its context.
 /// `SEC("iter.s/bpf_map")` with `__success __log_level(2)`, `__failure
 /// __msg("expected pointer to STRUCT bpf_map")` and `__failure
 /// __msg("untrusted_ptr_bpf_map")`: the kernel loads the first program and ends
 /// the other two calls.
 const _: () = {
     #[inline(never)]
-    fn iter_maps1(map: *const BpfMap, max_entries: u32) -> u64 {
+    fn iter_maps1(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+        max_entries: u32,
+    ) -> u64 {
+        let map = trusted_argument::<kernel::BpfMap>(
+            ptr::from_ref(context).cast::<u8>(),
+            1,
+        )
+        .as_ptr();
         if map.is_null() {
             return 0;
         }
-        bpf_arena_alloc_pages(map, 0, u64::from(max_entries), 0, 0);
+        bpf_arena_alloc_pages(map.cast(), 0, u64::from(max_entries), 0, 0);
         0
     }
 
     #[inline(never)]
-    fn iter_maps2() -> u64 {
+    fn iter_maps2(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
         ended();
         0
     }
 
     #[inline(never)]
-    fn iter_maps3(map: *const u8) -> u64 {
+    fn iter_maps3(
+        context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+        >,
+    ) -> u64 {
+        let map = trusted_argument::<kernel::BpfMap>(
+            ptr::from_ref(context).cast::<u8>(),
+            1,
+        )
+        .as_ptr();
         if map.is_null() {
             return 0;
         }
@@ -609,6 +665,7 @@ const _: () = {
 
     #[inline(never)]
     fn arena_kfuncs_under_bpf_lock(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         user_vm_start: u64,
         arena_bpf_test_lock: &mut [u8; 4],
     ) -> u64 {
@@ -652,7 +709,10 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[inline(never)]
-    fn scalar_add_arena_ptr(user_vm_start: u64) -> u64 {
+    fn scalar_add_arena_ptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+    ) -> u64 {
         let _base = user_vm_start;
         let mut arena_ptr: u64 = 8192;
         arena_ptr = u64::from(low32(arena_ptr));
@@ -663,7 +723,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_ptr_add_arena_ptr(user_vm_start: u64) -> u64 {
+    fn arena_ptr_add_arena_ptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+    ) -> u64 {
         let _base = user_vm_start;
         let mut arena_ptr1: u64 = 8192;
         arena_ptr1 = u64::from(low32(arena_ptr1));
@@ -675,7 +738,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mixed_arena_scalar_alu64_scalar_first(pick_arena: u32) -> u64 {
+    fn mixed_arena_scalar_alu64_scalar_first(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        pick_arena: u32,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let mut reg: u64 = 1 << 32;
         let mut arena_pointer = false;
@@ -693,7 +759,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mixed_arena_scalar_alu64_arena_first(pick_scalar: u32) -> u64 {
+    fn mixed_arena_scalar_alu64_arena_first(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        pick_scalar: u32,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let _r9 = arena;
         let mut reg: u64 = 0;
@@ -711,7 +780,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalar_xor_arena_ptr(user_vm_start: u64) -> u64 {
+    fn scalar_xor_arena_ptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+    ) -> u64 {
         let _base = user_vm_start;
         let mut arena_ptr: u64 = 8192;
         arena_ptr = u64::from(low32(arena_ptr));
@@ -723,9 +795,11 @@ const _: () = {
 
     #[inline(never)]
     fn arena_ptr_add_to_non_arena_ptr(
-        context: *const u8,
+        context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         user_vm_start: u64,
     ) -> u64 {
+        sleepable();
+        let context = ptr::from_ref(context).cast::<u8>();
         let _base = user_vm_start;
         let mut arena_ptr: u64 = 8192;
         arena_ptr = u64::from(low32(arena_ptr));
@@ -737,9 +811,11 @@ const _: () = {
 
     #[inline(never)]
     fn non_arena_ptr_add_to_arena_ptr(
-        context: *const u8,
+        context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         user_vm_start: u64,
     ) -> u64 {
+        sleepable();
+        let context = ptr::from_ref(context).cast::<u8>();
         let _base = user_vm_start;
         let mut arena_ptr: u64 = 8192;
         arena_ptr = u64::from(low32(arena_ptr));
@@ -778,7 +854,10 @@ const _: () = {
             .extra(0x1000ffffe000);
 
     #[inline(never)]
-    fn mixed_arena_stack_atomic(r0: u64) -> u64 {
+    fn mixed_arena_stack_atomic(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        r0: u64,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let _r1 = arena;
         let slot = AtomicU64::new(0);
@@ -853,7 +932,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_arena_arg_ret() -> u64 {
+    fn check_arena_arg_ret(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
         let arena = &raw const ARENA;
         let page =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -907,7 +986,12 @@ const _: () = {
             .extra(0x100000000000);
 
     #[inline(never)]
-    fn check_reserve1(user_vm_start: u64, global_data: u64) -> u64 {
+    fn check_reserve1(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+        global_data: u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let magic: u8 = 0x5a;
         let guard = user_vm_start;
@@ -941,7 +1025,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_relocation(global_data: u64) -> u64 {
+    fn check_relocation(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        global_data: u64,
+    ) -> u64 {
+        sleepable();
         let magic: u8 = 0xfa;
         arena_store(
             global_data
@@ -970,7 +1058,11 @@ const _: () = {
             .extra(0x1000fffe0000);
 
     #[inline(never)]
-    fn check_reserve2(user_vm_start: u64) -> u64 {
+    fn check_reserve2(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let guard = user_vm_start;
         let ret = low32(bpf_arena_reserve_pages(arena, guard, 1)).cast_signed();
@@ -1000,7 +1092,11 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 1048576, BPF_F_MMAPABLE);
 
     #[inline(never)]
-    fn big_alloc1(user_vm_start: u64) -> u64 {
+    fn big_alloc1(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let base = user_vm_start;
         let page1 =
@@ -1084,7 +1180,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_reserved(user_vm_start: u64, mut count: u64) -> u64 {
+    fn access_reserved(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+        mut count: u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let base = user_vm_start.wrapping_add(16384 * 4096);
         let mut page = base;
@@ -1115,7 +1216,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn request_partially_reserved(user_vm_start: u64) -> u64 {
+    fn request_partially_reserved(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let base = user_vm_start.wrapping_add(4096 * 4096);
         let _page = base;
@@ -1137,7 +1242,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn free_reserved(user_vm_start: u64) -> u64 {
+    fn free_reserved(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let addr = user_vm_start.wrapping_add(32768 * 4096);
         let mut page =
@@ -1248,7 +1357,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn big_alloc2(mut count: u64) -> u64 {
+    fn big_alloc2(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        mut count: u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let first =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1324,7 +1437,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn big_alloc3() -> u64 {
+    fn big_alloc3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let arena = &raw const ARENA;
         let pages =
             bpf_arena_alloc_pages(arena, 0, 2051, (-1_i64).cast_unsigned(), 0);
@@ -1364,7 +1477,12 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 2, BPF_F_MMAPABLE);
 
     #[inline(never)]
-    fn arena_arg_forms(user_vm_start: u64, stash: &mut u64) -> u64 {
+    fn arena_arg_forms(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        user_vm_start: u64,
+        stash: &mut u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let val =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1392,7 +1510,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_arg_rebase(stash: &mut u64) -> u64 {
+    fn arena_arg_rebase(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        stash: &mut u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let val =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1426,7 +1548,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_args5() -> u64 {
+    fn arena_args5(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let val =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1463,7 +1586,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_arg_mixed() -> u64 {
+    fn arena_arg_mixed(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let val =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1483,7 +1607,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_arg_unpopulated(stash: &mut u64) -> u64 {
+    fn arena_arg_unpopulated(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        stash: &mut u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let val =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1521,13 +1649,15 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 2, BPF_F_MMAPABLE);
 
     #[inline(never)]
-    fn arena_arg_no_arena() -> u64 {
+    fn arena_arg_no_arena(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         ended();
         0
     }
 
     #[inline(never)]
-    fn arena_arg_bad_reg() -> u64 {
+    fn arena_arg_bad_reg(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let _buf: u64 = 0;
         bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1536,7 +1666,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_arg_stack() -> u64 {
+    fn arena_arg_stack(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
         ended();
@@ -1565,7 +1696,10 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 1, BPF_F_MMAPABLE);
 
     #[inline(never)]
-    fn arena_arg_jit_rebase(stash: &mut u64) -> u64 {
+    fn arena_arg_jit_rebase(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        stash: &mut u64,
+    ) -> u64 {
         let arena = &raw const ARENA;
         *stash =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1574,7 +1708,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_arg_jit_nullable(stash: &mut u64) -> u64 {
+    fn arena_arg_jit_nullable(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        stash: &mut u64,
+    ) -> u64 {
         let arena = &raw const ARENA;
         *stash =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1583,7 +1720,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_arg_jit_args5() -> u64 {
+    fn arena_arg_jit_args5(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
         let arena = &raw const ARENA;
         let val =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1630,7 +1767,7 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_ARENA, 0, 0, 1, BPF_F_MMAPABLE);
 
     #[inline(never)]
-    fn arena_ldsx_disasm() -> u64 {
+    fn arena_ldsx_disasm(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
         let arena = &raw const ARENA;
         let mut r0 =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1652,7 +1789,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_ldsx_exception() -> u64 {
+    fn arena_ldsx_exception(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let _r1 = arena;
         let mut r0 = i64::from(0xdeadbeef_u32.cast_signed()).cast_unsigned();
@@ -1663,7 +1801,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_ldsx_s8() -> u64 {
+    fn arena_ldsx_s8(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let mut r0 =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1675,7 +1814,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_ldsx_s16() -> u64 {
+    fn arena_ldsx_s16(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let mut r0 =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1687,7 +1827,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arena_ldsx_s32() -> u64 {
+    fn arena_ldsx_s32(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let mut r0 =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1731,7 +1872,14 @@ const _: () = {
     );
 
     #[inline(never)]
-    fn arena_ptr(user_vm_start: u64) -> u64 {
+    fn arena_ptr(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        user_vm_start: u64,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let r0 = bpf_arena_alloc_pages(arena, 0, 1, 0, 0);
         let mut r1 = u64::from(low32(r0));
@@ -1742,7 +1890,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn zext_arena_cmpxchg32() -> u64 {
+    fn zext_arena_cmpxchg32(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let _r9 = arena;
         let r1 = u64::from(low32(0));
@@ -1753,7 +1903,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn addr_space_cast() -> u64 {
+    fn addr_space_cast(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let arena = &raw const ARENA;
         let r0 = bpf_arena_alloc_pages(arena, 0, 1, 0, 0);
         let r1 = u64::from(low32(r0));
@@ -1774,7 +1930,9 @@ const _: () = {
 /// value pointer, value_size=0 off=%u" (`arena_sz`): the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn arena_direct_value_one_past_end() -> u64 {
+    fn arena_direct_value_one_past_end(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         ended()
     }
 
@@ -1794,7 +1952,12 @@ const _: () = {
             .extra(0x100000000000);
 
     #[inline(never)]
-    fn alloc(_ctx: *const u8, alloc_cnt: &i32, ptr: &mut u64) -> u64 {
+    fn alloc(
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        alloc_cnt: &i32,
+        ptr: &mut u64,
+    ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         *ptr = bpf_arena_alloc_pages(
             arena,
@@ -1808,11 +1971,12 @@ const _: () = {
 
     #[inline(never)]
     fn free_pages(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         ptr: &u64,
         free_byte_off: &i64,
         free_cnt: &i32,
     ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         if *ptr == 0 {
             return 1;
@@ -1852,7 +2016,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn add(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
         pid: &u32,
         add64_value: u64,
@@ -1885,7 +2049,7 @@ const _: () = {
 
     #[inline(never)]
     fn sub(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
         pid: &u32,
         sub64_value: u64,
@@ -1933,7 +2097,7 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name(
-                _ctx: *const u8,
+                _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
                 pid_tgid: u64,
                 pid: &u32,
                 value64: u64,
@@ -1959,7 +2123,7 @@ const _: () = {
 
     #[inline(never)]
     fn cmpxchg(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
         pid: &u32,
         cmpxchg32_value: u64,
@@ -1997,7 +2161,7 @@ const _: () = {
 
     #[inline(never)]
     fn xchg(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
         pid: &u32,
         xchg64_value: u64,
@@ -2024,7 +2188,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uaf(_ctx: *const u8, pid_tgid: u64, pid: &u32) -> u64 {
+    fn uaf(
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        pid_tgid: u64,
+        pid: &u32,
+    ) -> u64 {
+        sleepable();
         if u64::from(*pid) != pid_tgid >> 32 {
             return 0;
         }
@@ -2033,7 +2202,7 @@ const _: () = {
 
     #[inline(never)]
     fn load_acquire(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         values: [u64; 4],
         results: [u64; 4],
     ) -> u64 {
@@ -2048,7 +2217,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store_release(_ctx: *const u8, results: [u64; 4]) -> u64 {
+    fn store_release(
+        _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        results: [u64; 4],
+    ) -> u64 {
         arena_store(results[0], 1, 0x12);
         arena_store(results[1], 2, 0x1234);
         arena_store(results[2], 4, 0x12345678);
@@ -2069,7 +2241,11 @@ const _: () = {
 /// fresh page from the static `ARENA` of the block where the CPU holds none
 /// or the offset falls below 0 (`goto refill`), keeps the count of objects
 /// in the last 8 bytes of the page and answers the arena address of the
-/// object.
+/// object; and `bpf_free(addr)` of `bpf_arena_alloc.h:55` to `:63`, which
+/// frees the page of `addr` (`addr & ~(PAGE_SIZE - 1)`) back to the static
+/// `ARENA` of the block once its count of objects drops to 0. Each object
+/// that includes the header compiles both functions over its own `arena`,
+/// so each block that expands the macro names its own map.
 #[rustc_macro_transparency = "semiopaque"]
 macro arena_alloc() {
     #[inline(always)]
@@ -2111,18 +2287,16 @@ macro arena_alloc() {
             return page.wrapping_add(i64::from(offset).cast_unsigned());
         }
     }
-}
 
-/// `bpf_free(addr)` of `bpf_arena_alloc.h:55` to `:63`: the page of `addr`
-/// (`addr & ~(PAGE_SIZE - 1)`) freed once its count of objects drops to 0.
-#[inline(always)]
-fn bpf_free(arena: *const BpfMap, addr: u64) {
-    let addr = addr & !(4096 - 1);
-    let obj_cnt = addr.wrapping_add(4096 - 8);
-    let count = arena_load(obj_cnt, 8).wrapping_sub(1);
-    arena_store(obj_cnt, 8, count);
-    if count == 0 {
-        bpf_arena_free_pages(arena, addr, 1);
+    #[inline(always)]
+    fn bpf_free(addr: u64) {
+        let addr = addr & !(4096 - 1);
+        let obj_cnt = addr.wrapping_add(4096 - 8);
+        let count = arena_load(obj_cnt, 8).wrapping_sub(1);
+        arena_store(obj_cnt, 8, count);
+        if count == 0 {
+            bpf_arena_free_pages(&raw const ARENA, addr, 1);
+        }
     }
 }
 
@@ -2223,7 +2397,7 @@ macro arena_htab() {
         list_add_head(l_new.wrapping_add(16), head);
         if l_old != 0 {
             list_del(l_old.wrapping_add(16));
-            bpf_free(&raw const ARENA, l_old);
+            bpf_free(l_old);
         }
         0
     }
@@ -2293,13 +2467,14 @@ const _: () = {
 
     #[inline(never)]
     fn arena_htab_llvm(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         zero: &i32,
         arr1: u64,
         arr2: &mut [u8; 1000],
         htab_for_user: &mut u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let htab = bpf_alloc(16);
         htab_init(htab);
         let arr = arr1;
@@ -2378,13 +2553,14 @@ const _: () = {
 
     #[inline(never)]
     fn arena_htab_asm(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         zero: &i32,
         arr1: &mut [u8; 100000],
         arr2: &mut [u8; 1000],
         htab_for_user: &mut u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let htab = bpf_alloc(16);
         htab_init(htab);
         let arr = address(arr1.as_ptr());
@@ -2479,7 +2655,7 @@ const _: () = {
 
     #[inline(never)]
     fn arena_list_add(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         zero: &i32,
         cnt: &i32,
         list_head: &mut u64,
@@ -2488,6 +2664,7 @@ const _: () = {
         arena_sum: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         *list_head = global_head;
         let mut i = i64::from(*zero).cast_unsigned();
         while i < i64::from(*cnt).cast_unsigned() && !may_goto(&mut count) {
@@ -2503,13 +2680,14 @@ const _: () = {
 
     #[inline(never)]
     fn arena_list_del(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         nonsleepable: &bool,
         list_head: &u64,
         list_sum: &mut i32,
         arena_sum: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let mut sum: i32 = 0;
         if *nonsleepable {
             bpf_rcu_read_lock();
@@ -2530,7 +2708,7 @@ const _: () = {
                 arena_load(arena_sum, 8).wrapping_add(value),
             );
             list_del(n);
-            bpf_free(&raw const ARENA, n);
+            bpf_free(n);
             n = tmp;
         }
         *list_sum = sum;
@@ -2667,10 +2845,11 @@ const _: () = {
 
     #[inline(never)]
     fn arena_strsearch(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         glob_tests: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let mut successes: u32 = 0;
         let mut n: u32 = 0;
         let mut p = glob_tests;
@@ -4015,29 +4194,33 @@ macro libarena_common() {
     }
 
     #[inline(never)]
-    fn arena_get_info(args: &mut [u8; 65535], user_vm_start: u64) -> u64 {
-        store64(args.as_mut_ptr(), 0, user_vm_start);
+    fn arena_get_info(args: &mut Syscall<BPF_PROG_TYPE_SYSCALL>, user_vm_start: u64) -> u64 {
+        sleepable();
+        store64(ptr::from_mut(args).cast::<u8>(), 0, user_vm_start);
         0
     }
 
     #[inline(never)]
-    fn arena_alloc_reserve(args: &[u8; 65535]) -> u64 {
+    fn arena_alloc_reserve(args: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         i64::from(low32(bpf_arena_reserve_pages(
             &raw const ARENA,
             0,
-            u64::from(low32(load64(args.as_ptr(), 0))),
+            u64::from(low32(load64(ptr::from_ref(args).cast::<u8>(), 0))),
         )).cast_signed())
         .cast_unsigned()
     }
 
     #[inline(never)]
-    fn arena_buddy_reset(_ctx: *const u8, count: u64) -> u64 {
+    fn arena_buddy_reset(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         buddy_destroy(buddy(), count);
         i64::from(buddy_init(buddy(), count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn arena_buddy_destroy(_ctx: *const u8, count: u64) -> u64 {
+    fn arena_buddy_destroy(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         i64::from(buddy_destroy(buddy(), count)).cast_unsigned()
     }
 
@@ -5473,7 +5656,8 @@ macro libarena_rbtree() {
 #[rustc_macro_transparency = "semiopaque"]
 macro buddy_programs() {
     #[inline(never)]
-    fn test_buddy_create(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_buddy_create(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let iters: i32 = 10;
         let mut i = zero().cast_signed();
         while i < iters && !may_goto(&mut count) {
@@ -5491,7 +5675,8 @@ macro buddy_programs() {
     }
 
     #[inline(never)]
-    fn test_buddy_alloc(_ctx: *const u8, alloc_sizes: u64, mut count: u64) -> u64 {
+    fn test_buddy_alloc(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, alloc_sizes: u64, mut count: u64) -> u64 {
+        sleepable();
         let mut i = zero().cast_signed();
         while i < 8 && !may_goto(&mut count) {
             let ret = buddy_init(buddy(), count);
@@ -5519,10 +5704,11 @@ macro buddy_programs() {
 
     #[inline(never)]
     fn test_buddy_alloc_free(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         alloc_free_sizes: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let iters: i32 = 800;
         let ret = buddy_init(buddy(), count);
         if ret != 0 {
@@ -5552,11 +5738,12 @@ macro buddy_programs() {
 
     #[inline(never)]
     fn test_buddy_alloc_multiple(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         segarr: u64,
         alloc_multiple_sizes: u64,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let ret = buddy_init(buddy(), count);
         if ret != 0 {
             return i64::from(ret).cast_unsigned();
@@ -5627,11 +5814,12 @@ macro buddy_programs() {
 
     #[inline(never)]
     fn test_buddy_alignment(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         alignment_sizes: u64,
         ptrs: &mut [u64; 17],
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let ret = buddy_init(buddy(), count);
         if ret != 0 {
             return i64::from(ret).cast_unsigned();
@@ -5701,7 +5889,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_alloc_free(_ctx: *const u8, count: u64) -> u64 {
+    fn test_bitmap_alloc_free(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let bmp = bmp_alloc(TEST_BITS, count);
         if bmp == 0 {
             return (-12_i64).cast_unsigned();
@@ -5726,7 +5915,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_bit_ops(_ctx: *const u8, count: u64) -> u64 {
+    fn test_bitmap_bit_ops(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let bmp = bmp_alloc(TEST_BITS, count);
         if bmp == 0 {
             return (-12_i64).cast_unsigned();
@@ -5810,7 +6000,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_test_and_clear_bit(_ctx: *const u8, count: u64) -> u64 {
+    fn test_bitmap_test_and_clear_bit(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let bmp = bmp_alloc(TEST_BITS, count);
         if bmp == 0 {
             return (-12_i64).cast_unsigned();
@@ -5837,7 +6028,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_test_and_set_bit(_ctx: *const u8, count: u64) -> u64 {
+    fn test_bitmap_test_and_set_bit(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let bmp = bmp_alloc(TEST_BITS, count);
         if bmp == 0 {
             return (-12_i64).cast_unsigned();
@@ -5860,7 +6052,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_and(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_bitmap_and(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let src1 = bmp_alloc(TEST_BITS, count);
         let src2 = bmp_alloc(TEST_BITS, count);
         let dst = bmp_alloc(TEST_BITS, count);
@@ -5904,7 +6097,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_or(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_bitmap_or(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let src1 = bmp_alloc(TEST_BITS, count);
         let src2 = bmp_alloc(TEST_BITS, count);
         let dst = bmp_alloc(TEST_BITS, count);
@@ -5947,7 +6141,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_subset(_ctx: *const u8, count: u64) -> u64 {
+    fn test_bitmap_subset(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let big = bmp_alloc(TEST_BITS, count);
         let small = bmp_alloc(TEST_BITS, count);
         'err: {
@@ -5987,7 +6182,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_intersects(_ctx: *const u8, count: u64) -> u64 {
+    fn test_bitmap_intersects(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let arg1 = bmp_alloc(TEST_BITS, count);
         let arg2 = bmp_alloc(TEST_BITS, count);
         'err: {
@@ -6017,7 +6213,8 @@ macro bitmap_programs() {
     }
 
     #[inline(never)]
-    fn test_bitmap_copy(_ctx: *const u8, count: u64) -> u64 {
+    fn test_bitmap_copy(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let arg1 = bmp_alloc(TEST_BITS, count);
         let arg2 = bmp_alloc(TEST_BITS, count);
         'err: {
@@ -6201,12 +6398,14 @@ macro parallel_bitmap_programs() {
     }
 
     #[inline(never)]
-    fn parallel_test_bitmap__enabled(_ctx: *const u8) -> u64 {
+    fn parallel_test_bitmap__enabled(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         if bitmap_tests_enabled() { 0 } else { (-95_i64).cast_unsigned() }
     }
 
     #[inline(never)]
-    fn parallel_test_bitmap__init(_ctx: *const u8, count: u64) -> u64 {
+    fn parallel_test_bitmap__init(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         store64((&raw mut BITMAP).cast(), 0, bmp_alloc(2 * 64, count));
         if bitmap() == 0 {
             return (-12_i64).cast_unsigned();
@@ -6215,7 +6414,8 @@ macro parallel_bitmap_programs() {
     }
 
     #[inline(never)]
-    fn parallel_test_bitmap__fini(_ctx: *const u8, count: u64) -> u64 {
+    fn parallel_test_bitmap__fini(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let ret = 0;
         if bitmap() == 0 {
             return (-22_i64).cast_unsigned();
@@ -6226,12 +6426,14 @@ macro parallel_bitmap_programs() {
     }
 
     #[inline(never)]
-    fn parallel_test_bitmap__0(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_bitmap__0(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(bitmap_test_common(0, &mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_bitmap__1(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_bitmap__1(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(bitmap_test_common(1, &mut count)).cast_unsigned()
     }
 
@@ -6258,7 +6460,8 @@ macro parallel_bitmap_programs() {
 #[rustc_macro_transparency = "semiopaque"]
 macro spmc_programs() {
     #[inline(never)]
-    fn test_spmc_remove_empty(_ctx: *const u8, count: u64) -> u64 {
+    fn test_spmc_remove_empty(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let mut val: u64 = 0;
         let spmc = spmc_create(count);
         if spmc == 0 {
@@ -6273,7 +6476,8 @@ macro spmc_programs() {
     }
 
     #[inline(never)]
-    fn test_spmc_steal_empty(_ctx: *const u8, count: u64) -> u64 {
+    fn test_spmc_steal_empty(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let mut val: u64 = 0;
         let spmc = spmc_create(count);
         if spmc == 0 {
@@ -6288,7 +6492,8 @@ macro spmc_programs() {
     }
 
     #[inline(never)]
-    fn test_spmc_steal_one(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_spmc_steal_one(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let mut newval: u64 = 0;
         let spmc = spmc_create(count);
         if spmc == 0 {
@@ -6315,7 +6520,8 @@ macro spmc_programs() {
     }
 
     #[inline(never)]
-    fn test_spmc_remove_one(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_spmc_remove_one(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let mut newval: u64 = 0;
         let spmc = spmc_create(count);
         if spmc == 0 {
@@ -6342,7 +6548,8 @@ macro spmc_programs() {
     }
 
     #[inline(never)]
-    fn test_spmc_remove_many(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_spmc_remove_many(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let mut newval: u64 = 0;
         let spmc = spmc_create(count);
         if spmc == 0 {
@@ -6393,7 +6600,8 @@ macro spmc_programs() {
     }
 
     #[inline(never)]
-    fn test_spmc_steal_many(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_spmc_steal_many(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let mut newval: u64 = 0;
         let spmc = spmc_create(count);
         if spmc == 0 {
@@ -6954,93 +7162,111 @@ macro parallel_spmc_programs() {
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_singleval__enabled(_ctx: *const u8) -> u64 {
+    fn parallel_test_spmc_singleval__enabled(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         if spmc_tests_enabled() { 0 } else { (-95_i64).cast_unsigned() }
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_singleval__init(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_singleval__init(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_common_init(64, &mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_singleval__fini(_ctx: *const u8, count: u64) -> u64 {
+    fn parallel_test_spmc_singleval__fini(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_common_fini(count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_singleval__0(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_singleval__0(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_singleval_owner(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_singleval__1(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_singleval__1(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_singleval_stealer(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_singleval__2(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_singleval__2(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_singleval_stealer(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_resize__enabled(_ctx: *const u8) -> u64 {
+    fn parallel_test_spmc_resize__enabled(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         if spmc_tests_enabled() { 0 } else { (-95_i64).cast_unsigned() }
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_resize__init(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_resize__init(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_common_init((128 << 2) - 1 + (128 << 2), &mut count))
             .cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_resize__fini(_ctx: *const u8, count: u64) -> u64 {
+    fn parallel_test_spmc_resize__fini(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_common_fini(count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_resize__0(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_resize__0(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_resize_owner(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_resize__1(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_resize__1(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_resize_stealer(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_resize__2(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_resize__2(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_resize_stealer(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_burst__enabled(_ctx: *const u8) -> u64 {
+    fn parallel_test_spmc_burst__enabled(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         if spmc_tests_enabled() { 0 } else { (-95_i64).cast_unsigned() }
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_burst__init(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_burst__init(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_common_init(4 * 64, &mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_burst__fini(_ctx: *const u8, count: u64) -> u64 {
+    fn parallel_test_spmc_burst__fini(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_common_fini(count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_burst__0(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_burst__0(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_burst_owner(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_burst__1(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_burst__1(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_burst_stealer(&mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn parallel_test_spmc_burst__2(_ctx: *const u8, mut count: u64) -> u64 {
+    fn parallel_test_spmc_burst__2(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(spmc_burst_stealer(&mut count)).cast_unsigned()
     }
 
@@ -7124,7 +7350,8 @@ macro rbtree_programs() {
     ];
 
     #[inline(never)]
-    fn test_rbtree_find_nonexistent(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_find_nonexistent(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let key: u64 = 0xdeadbeef;
         let mut value: u64 = 0;
         let rbtree = rb_create(0, 0, count);
@@ -7139,7 +7366,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_insert_existing(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_insert_existing(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let key: u64 = 525252;
         let value: u64 = 24;
         let rbtree = rb_create(0, 0, count);
@@ -7158,7 +7386,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_update_existing(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_update_existing(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let key: u64 = 33333;
         let rbtree = rb_create(0, 1, count);
         if rbtree == 0 {
@@ -7192,7 +7421,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_insert_one(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_insert_one(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let key: u64 = 202020;
         let mut value: u64 = 0xbadcafe;
         let rbtree = rb_create(0, 1, count);
@@ -7214,7 +7444,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_insert_ten(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_rbtree_insert_ten(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let mut value: u64 = 0;
         let rbtree = rb_create(0, 1, count);
         if rbtree == 0 {
@@ -7252,7 +7483,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_duplicate(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_rbtree_duplicate(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let key: u64 = 0x121212;
         let mut value: u64 = 0;
         let rbtree = rb_create(0, 2, count);
@@ -7370,7 +7602,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_remove_one(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_remove_one(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let key: u64 = 20;
         let value: u64 = 5;
         let mut newvalue: u64 = 0;
@@ -7597,27 +7830,32 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_insert_many_update(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_insert_many_update(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         i64::from(insert_many(0, 1, count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn test_rbtree_insert_many_noalloc(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_insert_many_noalloc(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         i64::from(insert_many(1, 2, count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn test_rbtree_remove_many_update(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_rbtree_remove_many_update(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(remove_many(0, 1, &mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn test_rbtree_remove_many_noalloc(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_rbtree_remove_many_noalloc(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         i64::from(remove_many(1, 2, &mut count)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn test_rbtree_add_remove_circular(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_rbtree_add_remove_circular(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let iters: u64 = 60;
         let prefill: u64 = 10;
         let numkeys: u64 = 50;
@@ -7709,9 +7947,10 @@ macro rbtree_programs() {
 
     #[inline(never)]
     fn test_rbtree_add_remove_circular_reverse(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         mut count: u64,
     ) -> u64 {
+        sleepable();
         let iters: u64 = 110;
         let prefill: u64 = 10;
         let numkeys: u64 = 50;
@@ -7813,7 +8052,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_least_pop(_ctx: *const u8, mut count: u64) -> u64 {
+    fn test_rbtree_least_pop(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, mut count: u64) -> u64 {
+        sleepable();
         let keys: u64 = 10;
         let mut key: u64 = 0;
         let mut value: u64 = 0;
@@ -7901,7 +8141,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_noalloc_pop(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_noalloc_pop(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let expect_value: u64 = 1;
         let expect_key: u64 = 0;
         let mut value: u64 = 0;
@@ -7940,7 +8181,8 @@ macro rbtree_programs() {
     }
 
     #[inline(never)]
-    fn test_rbtree_alloc_check(_ctx: *const u8, count: u64) -> u64 {
+    fn test_rbtree_alloc_check(_ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>, count: u64) -> u64 {
+        sleepable();
         let alloc = rb_create(0, 0, count);
         if alloc == 0 {
             return 1;
@@ -8326,9 +8568,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn asan_init(args: &[u8; 65535]) -> u64 {
-        let globals_pages = load64(args.as_ptr(), 8);
-        let all_pages = load64(args.as_ptr(), 0);
+    fn asan_init(args: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
+        let globals_pages = load64(ptr::from_ref(args).cast::<u8>(), 8);
+        let all_pages = load64(ptr::from_ref(args).cast::<u8>(), 0);
         if load8((&raw const ASAN_INITED).cast(), 0) != 0 {
             return 0;
         }
@@ -8578,7 +8821,11 @@ const _: () = {
         }
 
         #[inline(never)]
-        fn asan_test_buddy_oob(_ctx: *const u8, mut count: u64) -> u64 {
+        fn asan_test_buddy_oob(
+            _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+            mut count: u64,
+        ) -> u64 {
+            sleepable();
             let sizes: [u64; 9] = [7, 8, 17, 18, 64, 256, 317, 512, 1024];
             let ret = buddy_init(buddy(), count);
             if ret != 0 {
@@ -8615,7 +8862,11 @@ const _: () = {
         }
 
         #[inline(never)]
-        fn asan_test_buddy_uaf(_ctx: *const u8, mut count: u64) -> u64 {
+        fn asan_test_buddy_uaf(
+            _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+            mut count: u64,
+        ) -> u64 {
+            sleepable();
             let sizes: [u64; 8] = [16, 32, 64, 128, 256, 512, 1024, 16384];
             let ret = buddy_init(buddy(), count);
             if ret != 0 {
@@ -8652,7 +8903,11 @@ const _: () = {
         }
 
         #[inline(never)]
-        fn asan_test_buddy_blob(_ctx: *const u8, mut count: u64) -> u64 {
+        fn asan_test_buddy_blob(
+            _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+            mut count: u64,
+        ) -> u64 {
+            sleepable();
             let iters: i32 = 10;
             let ret = buddy_init(buddy(), count);
             if ret != 0 {

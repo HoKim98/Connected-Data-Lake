@@ -38,6 +38,13 @@
 //! `smod32-neg.data`, `smod32-by-zero.data`, `smod32-overflow.data`,
 //! `smod64.data`, `smod64-neg.data`, `smod64-by-zero.data` and
 //! `smod64-overflow.data`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use super::*;
 
@@ -56,7 +63,9 @@ use super::*;
 /// `mod64_by_0_zero_check_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
-    fn by_0_zero_check_1_1() -> u64 {
+    fn by_0_zero_check_1_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let r2 = u64::from(1_u32);
@@ -66,7 +75,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_1_1_unprivileged() -> u64 {
+    fn by_0_zero_check_1_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
@@ -77,7 +88,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_2_1() -> u64 {
+    fn by_0_zero_check_2_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0 = u64::from(42_u32);
         let r1: u64 = 0xffffffff00000000;
         let r2 = u64::from(1_u32);
@@ -87,7 +100,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_2_1_unprivileged() -> u64 {
+    fn by_0_zero_check_2_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(42_u32);
         let r1: u64 = 0xffffffff00000000;
@@ -98,7 +113,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn div64_by_0_zero_check() -> u64 {
+    fn div64_by_0_zero_check(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let r2 = u64::from(1_u32);
@@ -108,7 +125,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn div64_by_0_zero_check_unprivileged() -> u64 {
+    fn div64_by_0_zero_check_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
@@ -119,7 +138,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_1_2() -> u64 {
+    fn by_0_zero_check_1_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let r2 = u64::from(1_u32);
@@ -129,7 +150,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_1_2_unprivileged() -> u64 {
+    fn by_0_zero_check_1_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
@@ -140,7 +163,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_2_2() -> u64 {
+    fn by_0_zero_check_2_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0 = u64::from(42_u32);
         let r1: u64 = 0xffffffff00000000;
         let r2 = u64::from(1_u32);
@@ -150,7 +175,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_2_2_unprivileged() -> u64 {
+    fn by_0_zero_check_2_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(42_u32);
         let r1: u64 = 0xffffffff00000000;
@@ -161,7 +188,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mod64_by_0_zero_check() -> u64 {
+    fn mod64_by_0_zero_check(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let r2 = u64::from(1_u32);
@@ -171,7 +200,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mod64_by_0_zero_check_unprivileged() -> u64 {
+    fn mod64_by_0_zero_check_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
@@ -210,7 +241,9 @@ const _: () = {
 /// `__retval(2)` and `__retval(-1)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn _0_zero_check_ok_cls_1() -> u64 {
+    fn _0_zero_check_ok_cls_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(2_u32);
         let mut r2 = u64::from(16_u32);
@@ -219,7 +252,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_zero_check_1_cls_1() -> u64 {
+    fn _0_zero_check_1_cls_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = u64::from(0_u32);
         let mut r0 = u64::from(1_u32);
         r0 = u64::from(div32(low32(r0), low32(r1)));
@@ -227,7 +262,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_zero_check_2_cls_1() -> u64 {
+    fn _0_zero_check_2_cls_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1: u64 = 0xffffffff00000000;
         let mut r0 = u64::from(1_u32);
         r0 = u64::from(div32(low32(r0), low32(r1)));
@@ -235,7 +272,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn by_0_zero_check_cls() -> u64 {
+    fn by_0_zero_check_cls(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let r1 = u64::from(0_u32);
         let mut r0 = u64::from(1_u32);
         r0 = div64(r0, r1);
@@ -243,7 +280,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_zero_check_ok_cls_2() -> u64 {
+    fn _0_zero_check_ok_cls_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(3_u32);
         let mut r2 = u64::from(5_u32);
@@ -252,7 +291,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_zero_check_1_cls_2() -> u64 {
+    fn _0_zero_check_1_cls_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = u64::from(0_u32);
         let mut r0 = u64::from(1_u32);
         r0 = u64::from(mod32(low32(r0), low32(r1)));
@@ -260,7 +301,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_zero_check_2_cls_2() -> u64 {
+    fn _0_zero_check_2_cls_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1: u64 = 0xffffffff00000000;
         let mut r0 = u64::from(1_u32);
         r0 = u64::from(mod32(low32(r0), low32(r1)));
@@ -268,7 +311,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_zero_check_1_cls_3() -> u64 {
+    fn _0_zero_check_1_cls_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = u64::from(0_u32);
         let mut r0 = u64::from(2_u32);
         r0 = mod64(r0, r1);
@@ -276,7 +321,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_zero_check_2_cls_3() -> u64 {
+    fn _0_zero_check_2_cls_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = u64::from(0_u32);
         let mut r0 = u64::from((-1_i32).cast_unsigned());
         r0 = mod64(r0, r1);
@@ -308,7 +355,9 @@ const _: () = {
 /// `tc` program.
 const _: () = {
     #[inline(never)]
-    fn div32_overflow_check_1() -> u64 {
+    fn div32_overflow_check_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = u64::from((-1_i32).cast_unsigned());
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(div32(low32(r0), low32(r1)));
@@ -316,14 +365,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn div32_overflow_check_2() -> u64 {
+    fn div32_overflow_check_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(div32(low32(r0), (-1_i32).cast_unsigned()));
         r0
     }
 
     #[inline(never)]
-    fn div64_overflow_check_1() -> u64 {
+    fn div64_overflow_check_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = (-1_i64).cast_unsigned();
         let mut r2 = i64::MIN.cast_unsigned();
         r2 = div64(r2, r1);
@@ -335,7 +388,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn div64_overflow_check_2() -> u64 {
+    fn div64_overflow_check_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r1 = i64::MIN.cast_unsigned();
         r1 = div64(r1, (-1_i64).cast_unsigned());
         let mut r0 = u64::from(0_u32);
@@ -346,7 +401,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mod32_overflow_check_1() -> u64 {
+    fn mod32_overflow_check_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = u64::from((-1_i32).cast_unsigned());
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(mod32(low32(r0), low32(r1)));
@@ -354,14 +411,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mod32_overflow_check_2() -> u64 {
+    fn mod32_overflow_check_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(mod32(low32(r0), (-1_i32).cast_unsigned()));
         r0
     }
 
     #[inline(never)]
-    fn mod64_overflow_check_1() -> u64 {
+    fn mod64_overflow_check_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r1 = (-1_i64).cast_unsigned();
         let mut r2 = i64::MIN.cast_unsigned();
         let r3 = r2;
@@ -374,7 +435,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mod64_overflow_check_2() -> u64 {
+    fn mod64_overflow_check_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r2 = i64::MIN.cast_unsigned();
         let r3 = r2;
         r2 = mod64(r2, (-1_i64).cast_unsigned());
@@ -418,7 +481,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 let mut r0 = u64::from(i32::cast_unsigned($lhs));
                 $(let $w1 = u64::from(i32::cast_unsigned($reg));)?
                 r0 = u64::from(
@@ -429,7 +492,7 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn $unprivileged() -> u64 {
+            fn $unprivileged(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 unprivileged();
                 let mut r0 = u64::from(i32::cast_unsigned($lhs));
                 $(let $w1 = u64::from(i32::cast_unsigned($reg));)?
@@ -452,7 +515,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 let mut r0 = i64::cast_unsigned($lhs);
                 $(let $r1 = i64::cast_unsigned($reg);)?
                 r0 = $operation(r0.cast_signed(), divisor64!($rhs))
@@ -461,7 +524,7 @@ const _: () = {
             }
 
             #[inline(never)]
-            fn $unprivileged() -> u64 {
+            fn $unprivileged(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 unprivileged();
                 let mut r0 = i64::cast_unsigned($lhs);
                 $(let $r1 = i64::cast_unsigned($reg);)?
@@ -661,7 +724,9 @@ const _: () = {
 /// `smod64_zero_divisor_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
-    fn sdiv32_zero_divisor() -> u64 {
+    fn sdiv32_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let mut r2 = u64::from((-1_i32).cast_unsigned());
@@ -673,7 +738,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv32_zero_divisor_unprivileged() -> u64 {
+    fn sdiv32_zero_divisor_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
@@ -686,7 +753,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_zero_divisor() -> u64 {
+    fn sdiv64_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 42;
         let r1: u64 = 0;
         let mut r2 = (-1_i64).cast_unsigned();
@@ -695,7 +764,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_zero_divisor_unprivileged() -> u64 {
+    fn sdiv64_zero_divisor_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let _r0: u64 = 42;
         let r1: u64 = 0;
@@ -705,7 +776,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_zero_divisor() -> u64 {
+    fn smod32_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
         let mut r2 = u64::from((-1_i32).cast_unsigned());
@@ -717,7 +790,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_zero_divisor_unprivileged() -> u64 {
+    fn smod32_zero_divisor_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let _r0 = u64::from(42_u32);
         let r1 = u64::from(0_u32);
@@ -730,7 +805,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_zero_divisor() -> u64 {
+    fn smod64_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0: u64 = 42;
         let r1: u64 = 0;
         let mut r2 = (-1_i64).cast_unsigned();
@@ -739,7 +816,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_zero_divisor_unprivileged() -> u64 {
+    fn smod64_zero_divisor_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let _r0: u64 = 42;
         let r1: u64 = 0;
@@ -775,7 +854,9 @@ const _: () = {
 /// `__retval(-5)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn sdiv64_overflow_rr() -> u64 {
+    fn sdiv64_overflow_rr(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = i64::MIN.cast_unsigned();
         let r3 = (-1_i64).cast_unsigned();
         let r4 = r2;
@@ -788,7 +869,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_rr_divisor_neg_1() -> u64 {
+    fn sdiv64_rr_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2: u64 = 5;
         let r3 = (-1_i64).cast_unsigned();
         r2 = sdiv64(r2.cast_signed(), r3.cast_signed()).cast_unsigned();
@@ -796,7 +879,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_overflow_ri() -> u64 {
+    fn sdiv64_overflow_ri(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = i64::MIN.cast_unsigned();
         let r4 = r2;
         r2 = sdiv64(r2.cast_signed(), -1).cast_unsigned();
@@ -808,7 +893,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_ri_divisor_neg_1() -> u64 {
+    fn sdiv64_ri_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2: u64 = 5;
         let _r4 = r2;
         r2 = sdiv64(r2.cast_signed(), -1).cast_unsigned();
@@ -816,7 +903,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv32_overflow_rr() -> u64 {
+    fn sdiv32_overflow_rr(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from(i32::MIN.cast_unsigned());
         let r3 = u64::from((-1_i32).cast_unsigned());
         let r4 = u64::from(low32(r2));
@@ -832,7 +921,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv32_rr_divisor_neg_1() -> u64 {
+    fn sdiv32_rr_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from((-5_i32).cast_unsigned());
         let r3 = u64::from((-1_i32).cast_unsigned());
         let _r4 = u64::from(low32(r2));
@@ -844,7 +935,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv32_overflow_ri() -> u64 {
+    fn sdiv32_overflow_ri(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from(i32::MIN.cast_unsigned());
         let r4 = u64::from(low32(r2));
         r2 = u64::from(sdiv32(low32(r2).cast_signed(), -1).cast_unsigned());
@@ -856,7 +949,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv32_ri_divisor_neg_1() -> u64 {
+    fn sdiv32_ri_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from(5_u32);
         let _r4 = u64::from(low32(r2));
         r2 = u64::from(sdiv32(low32(r2).cast_signed(), -1).cast_unsigned());
@@ -888,7 +983,9 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn smod64_overflow_rr() -> u64 {
+    fn smod64_overflow_rr(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = i64::MIN.cast_unsigned();
         let r3 = (-1_i64).cast_unsigned();
         let _r4 = r2;
@@ -897,7 +994,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_rr_divisor_neg_1() -> u64 {
+    fn smod64_rr_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2: u64 = 5;
         let r3 = (-1_i64).cast_unsigned();
         let _r4 = r2;
@@ -906,7 +1005,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_overflow_ri() -> u64 {
+    fn smod64_overflow_ri(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = i64::MIN.cast_unsigned();
         let _r4 = r2;
         r2 = smod64(r2.cast_signed(), -1).cast_unsigned();
@@ -914,7 +1015,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_ri_divisor_neg_1() -> u64 {
+    fn smod64_ri_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2: u64 = 5;
         let _r4 = r2;
         r2 = smod64(r2.cast_signed(), -1).cast_unsigned();
@@ -922,7 +1025,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_overflow_rr() -> u64 {
+    fn smod32_overflow_rr(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from(i32::MIN.cast_unsigned());
         let r3 = u64::from((-1_i32).cast_unsigned());
         let _r4 = u64::from(low32(r2));
@@ -934,7 +1039,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_rr_divisor_neg_1() -> u64 {
+    fn smod32_rr_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from((-5_i32).cast_unsigned());
         let r3 = u64::from((-1_i32).cast_unsigned());
         let _r4 = u64::from(low32(r2));
@@ -946,7 +1053,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_overflow_ri() -> u64 {
+    fn smod32_overflow_ri(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from(i32::MIN.cast_unsigned());
         let _r4 = u64::from(low32(r2));
         r2 = u64::from(smod32(low32(r2).cast_signed(), -1).cast_unsigned());
@@ -954,7 +1063,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_ri_divisor_neg_1() -> u64 {
+    fn smod32_ri_divisor_neg_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2 = u64::from(5_u32);
         let _r4 = u64::from(low32(r2));
         r2 = u64::from(smod32(low32(r2).cast_signed(), -1).cast_unsigned());
@@ -988,14 +1099,18 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn sdiv32_int_min_div_2_imm() -> u64 {
+    fn sdiv32_int_min_div_2_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(sdiv32(low32(r0).cast_signed(), 2).cast_unsigned());
         r0
     }
 
     #[inline(never)]
-    fn sdiv32_int_min_div_2_imm_unprivileged() -> u64 {
+    fn sdiv32_int_min_div_2_imm_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(sdiv32(low32(r0).cast_signed(), 2).cast_unsigned());
@@ -1003,7 +1118,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv32_int_min_div_2_reg() -> u64 {
+    fn sdiv32_int_min_div_2_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         let r1 = u64::from(2_u32);
         r0 = u64::from(
@@ -1014,7 +1131,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv32_int_min_div_2_reg_unprivileged() -> u64 {
+    fn sdiv32_int_min_div_2_reg_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         let r1 = u64::from(2_u32);
@@ -1026,14 +1145,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_int_min_mod_2_imm() -> u64 {
+    fn smod32_int_min_mod_2_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(smod32(low32(r0).cast_signed(), 2).cast_unsigned());
         r0
     }
 
     #[inline(never)]
-    fn smod32_int_min_mod_2_imm_unprivileged() -> u64 {
+    fn smod32_int_min_mod_2_imm_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(smod32(low32(r0).cast_signed(), 2).cast_unsigned());
@@ -1041,14 +1164,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_int_min_mod_neg2_imm() -> u64 {
+    fn smod32_int_min_mod_neg2_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(smod32(low32(r0).cast_signed(), -2).cast_unsigned());
         r0
     }
 
     #[inline(never)]
-    fn smod32_int_min_mod_neg2_imm_unprivileged() -> u64 {
+    fn smod32_int_min_mod_neg2_imm_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0 = u64::from(i32::MIN.cast_unsigned());
         r0 = u64::from(smod32(low32(r0).cast_signed(), -2).cast_unsigned());
@@ -1074,7 +1201,7 @@ const _: () = {
 /// `__success`: the kernel loads it.
 const _: () = {
     #[inline(never)]
-    fn dummy_test() -> u64 {
+    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         0
     }
 
@@ -1099,7 +1226,10 @@ const _: () = {
 /// kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn udiv32_pos_divisor(random: u32) -> u64 {
+    fn udiv32_pos_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         r1 = u64::from(low32(r1) & 8);
         r1 = u64::from(low32(r1) | 1);
@@ -1111,7 +1241,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn udiv32_zero_divisor(random: u32) -> u64 {
+    fn udiv32_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         r1 = u64::from(low32(r1) & 8);
         r1 = u64::from(low32(r1) | 1);
@@ -1124,7 +1257,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn udiv64_pos_divisor(random: u64) -> u64 {
+    fn udiv64_pos_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
@@ -1136,7 +1272,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn udiv64_zero_divisor(random: u64) -> u64 {
+    fn udiv64_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
@@ -1149,7 +1288,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod32_pos_divisor(random: u32) -> u64 {
+    fn umod32_pos_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         r1 = u64::from(low32(r1) & 8);
         r1 = u64::from(low32(r1) | 1);
@@ -1161,7 +1303,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod32_pos_divisor_unchanged(random: u32) -> u64 {
+    fn umod32_pos_divisor_unchanged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         r1 = u64::from(low32(r1) & 8);
         r1 = u64::from(low32(r1) | 1);
@@ -1179,7 +1324,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod32_zero_divisor(random: u32) -> u64 {
+    fn umod32_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         r1 = u64::from(low32(r1) & 8);
         r1 = u64::from(low32(r1) | 1);
@@ -1198,7 +1346,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod64_pos_divisor(random: u64) -> u64 {
+    fn umod64_pos_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
@@ -1210,7 +1361,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod64_pos_divisor_unchanged(random: u64) -> u64 {
+    fn umod64_pos_divisor_unchanged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
@@ -1228,7 +1382,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn umod64_zero_divisor(random: u64) -> u64 {
+    fn umod64_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
@@ -1282,7 +1439,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(random: u32) -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>, random: u32) -> u64 {
                 let mut r1 = u64::from(random);
                 if low32(r1).cast_signed() $guard1 $bound1 {
                     return 0;
@@ -1316,7 +1473,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(random: u64) -> u64 {
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>, random: u64) -> u64 {
                 let mut r1 = random;
                 if r1.cast_signed() $guard1 $bound1 {
                     return 0;
@@ -1390,7 +1547,10 @@ const _: () = {
 /// __log_level(2)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn sdiv32_zero_divisor(random: u32) -> u64 {
+    fn sdiv32_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         r1 = u64::from(low32(r1) & 8);
         r1 = u64::from(low32(r1) | 1);
@@ -1406,7 +1566,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_zero_divisor(random: u64) -> u64 {
+    fn sdiv64_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         r1 &= 8;
         r1 |= 1;
@@ -1419,7 +1582,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_zero_divisor(random: u32) -> u64 {
+    fn smod32_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         if low32(r1).cast_signed() < -8 {
             return 0;
@@ -1442,7 +1608,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_zero_divisor(random: u64) -> u64 {
+    fn smod64_zero_divisor(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         if r1.cast_signed() < -8 {
             return 0;
@@ -1483,7 +1652,10 @@ const _: () = {
 /// __retval(0) __log_level(2)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn sdiv32_overflow_1(random: u32) -> u64 {
+    fn sdiv32_overflow_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         let mut r2 = u64::from(i32::MIN.cast_unsigned());
         r2 = u64::from(low32(r2).wrapping_add(10));
@@ -1496,7 +1668,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_overflow_1(time: u64) -> u64 {
+    fn sdiv64_overflow_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r1 = time;
         let mut r2 = i64::MIN.cast_unsigned();
         r2 = r2.wrapping_add(10);
@@ -1509,7 +1684,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_overflow_1(random: u32) -> u64 {
+    fn smod32_overflow_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r1 = u64::from(random);
         let mut r2 = u64::from(i32::MIN.cast_unsigned());
         r2 = u64::from(low32(r2).wrapping_add(10));
@@ -1523,7 +1701,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_overflow_1(time: u64) -> u64 {
+    fn smod64_overflow_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r1 = time;
         let mut r2 = i64::MIN.cast_unsigned();
         r2 = r2.wrapping_add(10);
@@ -1557,7 +1738,9 @@ const _: () = {
 /// __retval(0) __log_level(2)`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn sdiv32_overflow_2() -> u64 {
+    fn sdiv32_overflow_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r1 = u64::from(i32::MIN.cast_unsigned());
         r1 = u64::from(sdiv32(low32(r1).cast_signed(), -1).cast_unsigned());
         if low32(r1) != i32::MIN.cast_unsigned() {
@@ -1567,7 +1750,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sdiv64_overflow_2() -> u64 {
+    fn sdiv64_overflow_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r1 = i64::MIN.cast_unsigned();
         r1 = sdiv64(r1.cast_signed(), -1).cast_unsigned();
         let r2 = i64::MIN.cast_unsigned();
@@ -1578,7 +1763,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod32_overflow_2() -> u64 {
+    fn smod32_overflow_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r1 = u64::from(i32::MIN.cast_unsigned());
         r1 = u64::from(smod32(low32(r1).cast_signed(), -1).cast_unsigned());
         if low32(r1) != 0 {
@@ -1588,7 +1775,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn smod64_overflow_2() -> u64 {
+    fn smod64_overflow_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r1 = i64::MIN.cast_unsigned();
         r1 = smod64(r1.cast_signed(), -1).cast_unsigned();
         if r1 != 0 {
@@ -1614,7 +1803,9 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jit_various_div_tests() -> u64 {
+    fn jit_various_div_tests(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r2: u64 = 0xefeffe;
         let mut r0: u64 = 0xeeff0d413122;
         let mut r1: u64 = 0xfefeee;
@@ -1700,6 +1891,7 @@ macro divisor64 {
 const _: () = {
     #[inline(never)]
     fn twfw_verifier(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
         _skb: *const u8,
         tier: Option<&[u64; 1]>,
         rule: Option<&[u8; 1]>,
@@ -1740,7 +1932,25 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn div_by_zero_imm_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = u64::from(div32(low32(r0), 0));
+        r0
+    }
+
+    #[inline(never)]
     fn div64_by_zero_imm() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = div64(r0, 0);
+        r0
+    }
+
+    #[inline(never)]
+    fn div64_by_zero_imm_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(1_u32);
         r0 = div64(r0, 0);
         r0
@@ -1754,7 +1964,25 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn mod_by_zero_imm_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = u64::from(mod32(low32(r0), 0));
+        r0
+    }
+
+    #[inline(never)]
     fn mod64_by_zero_imm() -> u64 {
+        let mut r0 = u64::from(1_u32);
+        r0 = mod64(r0, 0);
+        r0
+    }
+
+    #[inline(never)]
+    fn mod64_by_zero_imm_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(1_u32);
         r0 = mod64(r0, 0);
         r0
@@ -1768,10 +1996,10 @@ const _: () = {
         => [EBPF]
     );
     breaks!(
-        div_by_zero_imm,
-        div64_by_zero_imm,
-        mod_by_zero_imm,
-        mod64_by_zero_imm,
+        div_by_zero_imm_kernel,
+        div64_by_zero_imm_kernel,
+        mod_by_zero_imm_kernel,
+        mod64_by_zero_imm_kernel,
         => [LinuxSafe, XDP]
     );
 };
@@ -1797,7 +2025,30 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn div_by_zero_reg_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0 = u64::from(1_u32);
+        let r1 = u64::from(0_u32);
+        r0 = u64::from(div32(low32(r0), low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
     fn sdiv32_by_zero() -> u64 {
+        let mut r0 = u64::from(10_u32);
+        let r1 = u64::from(0_u32);
+        r0 = u64::from(
+            sdiv32(low32(r0).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv32_by_zero_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(10_u32);
         let r1 = u64::from(0_u32);
         r0 = u64::from(
@@ -1816,7 +2067,30 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn sdiv64_by_zero_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0: u64 = 10;
+        let r1: u64 = 0;
+        r0 = sdiv64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
     fn smod32_by_zero() -> u64 {
+        let mut r0 = u64::from(10_u32);
+        let r1 = u64::from(0_u32);
+        r0 = u64::from(
+            smod32(low32(r0).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32_by_zero_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(10_u32);
         let r1 = u64::from(0_u32);
         r0 = u64::from(
@@ -1834,13 +2108,31 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn smod64_by_zero_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0: u64 = 10;
+        let r1: u64 = 0;
+        r0 = smod64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
     holds!(
         div_by_zero_reg,
         sdiv32_by_zero,
         sdiv64_by_zero,
         smod32_by_zero,
         smod64_by_zero,
-        => [EBPF, LinuxSafe, XDP]
+        => [EBPF]
+    );
+    holds!(
+        div_by_zero_reg_kernel,
+        sdiv32_by_zero_kernel,
+        sdiv64_by_zero_kernel,
+        smod32_by_zero_kernel,
+        smod64_by_zero_kernel,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -1866,7 +2158,27 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn sdiv32_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let mut r0 = u64::from(15_u32);
+        r0 = u64::from(
+            super::sdiv32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
     fn sdiv32_neg() -> u64 {
+        let mut r0: u64 = 0xfffffff3;
+        r0 = u64::from(
+            super::sdiv32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv32_neg_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0xfffffff3;
         r0 = u64::from(
             super::sdiv32(low32(r0).cast_signed(), 4).cast_unsigned(),
@@ -1884,7 +2196,27 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn sdiv32_overflow_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0 = u64::from(0x80000000_u32);
+        r0 = u64::from(
+            super::sdiv32(low32(r0).cast_signed(), -1).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
     fn smod32() -> u64 {
+        let mut r0 = u64::from(13_u32);
+        r0 = u64::from(
+            super::smod32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0 = u64::from(13_u32);
         r0 = u64::from(
             super::smod32(low32(r0).cast_signed(), 4).cast_unsigned(),
@@ -1902,7 +2234,29 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn smod32_neg_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0: u64 = 0xfffffff3;
+        r0 = u64::from(
+            super::smod32(low32(r0).cast_signed(), 4).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
     fn smod32_overflow() -> u64 {
+        let mut r0 = u64::from(0x80000000_u32);
+        r0 = u64::from(
+            super::smod32(low32(r0).cast_signed(), -1).cast_unsigned(),
+        );
+        r0
+    }
+
+    #[inline(never)]
+    fn smod32_overflow_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0 = u64::from(0x80000000_u32);
         r0 = u64::from(
             super::smod32(low32(r0).cast_signed(), -1).cast_unsigned(),
@@ -1917,7 +2271,16 @@ const _: () = {
         smod32,
         smod32_neg,
         smod32_overflow,
-        => [EBPF, LinuxSafe, XDP]
+        => [EBPF]
+    );
+    holds!(
+        sdiv32_kernel,
+        sdiv32_neg_kernel,
+        sdiv32_overflow_kernel,
+        smod32_kernel,
+        smod32_neg_kernel,
+        smod32_overflow_kernel,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -1941,7 +2304,23 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn sdiv64_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let mut r0: u64 = 0x100000000;
+        r0 = super::sdiv64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
     fn sdiv64_neg() -> u64 {
+        let mut r0: u64 = 0xfffffffffffffff3;
+        r0 = super::sdiv64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn sdiv64_neg_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0xfffffffffffffff3;
         r0 = super::sdiv64(r0.cast_signed(), 4).cast_unsigned();
         r0
@@ -1956,7 +2335,24 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn sdiv64_overflow_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0: u64 = 0x8000000000000000;
+        let r1 = i64::from(-1_i32).cast_unsigned();
+        r0 = super::sdiv64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
     fn smod64() -> u64 {
+        let mut r0: u64 = 0x100000005;
+        r0 = super::smod64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn smod64_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0x100000005;
         r0 = super::smod64(r0.cast_signed(), 4).cast_unsigned();
         r0
@@ -1970,7 +2366,26 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn smod64_neg_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut r0: u64 = 0xfffffffffffffff3;
+        r0 = super::smod64(r0.cast_signed(), 4).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
     fn smod64_overflow() -> u64 {
+        let mut r0: u64 = 0x8000000000000000;
+        let r1 = i64::from(-1_i32).cast_unsigned();
+        r0 = super::smod64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    #[inline(never)]
+    fn smod64_overflow_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0x8000000000000000;
         let r1 = i64::from(-1_i32).cast_unsigned();
         r0 = super::smod64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
@@ -1984,6 +2399,15 @@ const _: () = {
         smod64,
         smod64_neg,
         smod64_overflow,
-        => [EBPF, LinuxSafe, XDP]
+        => [EBPF]
+    );
+    holds!(
+        sdiv64_kernel,
+        sdiv64_neg_kernel,
+        sdiv64_overflow_kernel,
+        smod64_kernel,
+        smod64_neg_kernel,
+        smod64_overflow_kernel,
+        => [LinuxSafe, XDP]
     );
 };

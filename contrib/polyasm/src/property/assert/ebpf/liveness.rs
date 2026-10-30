@@ -92,7 +92,9 @@ use super::*;
 /// loader.
 const _: () = {
     #[inline(never)]
-    fn simple_read_simple_write() -> u64 {
+    fn simple_read_simple_write(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 24]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(24);
         let r1 = load64(r10, -8);
@@ -102,7 +104,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn read_write_join(random: u64) -> u64 {
+    fn read_write_join(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 40]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(40);
         let mut r0 = random;
@@ -118,7 +123,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn must_write_not_same_slot(random: u64) -> u64 {
+    fn must_write_not_same_slot(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let r0 = random;
@@ -133,7 +141,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn must_write_not_same_type(value: Option<&mut [u8; 8]>) -> u64 {
+    fn must_write_not_same_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         store64(r10, -8, 0);
@@ -172,7 +183,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn caller_stack_write() -> u64 {
+    fn caller_stack_write(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r1 = r10;
@@ -186,7 +199,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn caller_stack_read() -> u64 {
+    fn caller_stack_read(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(16);
         let mut r1 = r10;
@@ -204,7 +219,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arg_track_join_convergence() -> u64 {
+    fn arg_track_join_convergence(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r1: u64 = 1;
         let r2: u64 = 2;
         arg_track_join_convergence_subprog(r1, r2);
@@ -242,7 +259,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn caller_stack_pruning(random: u64) -> u64 {
+    fn caller_stack_pruning(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let map = &raw const MAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -271,7 +291,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn caller_stack_pruning_callback() -> u64 {
+    fn caller_stack_pruning_callback(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let map = &raw const MAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -295,7 +317,9 @@ const _: () = {
 /// the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn syzbot_postorder_bug1() -> u64 {
+    fn syzbot_postorder_bug1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         while r0 != 0 {}
         r0
@@ -317,14 +341,14 @@ const _: () = {
 
     #[inline(never)]
     fn write_tail_call(
-        r1: *const u8,
+        r1: *const SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         r2: *mut u8,
-        map_array: *const BpfMap,
+        map_array: &'static BpfMap,
         landed: Option<u64>,
     ) -> u64 {
         let r6 = r2;
         let r3: u64 = 0;
-        bpf_tail_call(r1, map_array, u64::from(low32(r3)));
+        bpf_tail_call(r1.cast(), map_array, u64::from(low32(r3)));
         if let Some(r0) = landed {
             return r0;
         }
@@ -338,8 +362,8 @@ const _: () = {
         random: u64,
         landed: Option<u64>,
     ) -> u64 {
-        let map_array = &raw const MAP_ARRAY;
-        let context = ptr::from_ref(context).cast::<u8>();
+        let map_array = &MAP_ARRAY;
+        let context = ptr::from_ref(context);
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
         let r6 = context;
@@ -379,7 +403,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_precise_stack_access() -> u64 {
+    fn subprog_precise_stack_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -8, 0);
@@ -405,7 +431,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_multilevel_conservative() -> u64 {
+    fn subprog_multilevel_conservative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -8, 0);
@@ -448,7 +476,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callee_consumed_caller_stack(random: u64) -> u64 {
+    fn callee_consumed_caller_stack(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let map = &raw const MAP;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -480,7 +511,10 @@ const _: () = {
     static ARRAY_MAP_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
 
     #[inline(never)]
-    fn stack_zero_to_misc_unsound_array_lookup(random: u64) -> u64 {
+    fn stack_zero_to_misc_unsound_array_lookup(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let array_map_8b = &raw const ARRAY_MAP_8B;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
@@ -506,7 +540,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_stack_zero_to_misc_unsound() -> u64 {
+    fn subprog_stack_zero_to_misc_unsound(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let array_map_8b = &raw const ARRAY_MAP_8B;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
@@ -586,7 +622,9 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(never)]
-    fn kfunc_iter_stack_liveness() -> u64 {
+    fn kfunc_iter_stack_liveness(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 24];
         let r10 = frame.as_mut_ptr().wrapping_add(24);
         store64(r10, -8, 0);
@@ -622,6 +660,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn spill_ptr_liveness_type_confusion(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
         random: u64,
     ) -> u64 {
@@ -671,7 +710,9 @@ const _: () = {
 /// loads the seven programs.
 const _: () = {
     #[inline(never)]
-    fn four_byte_write_kills_slot() -> u64 {
+    fn four_byte_write_kills_slot(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -681,7 +722,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_half_spi_write() -> u64 {
+    fn dead_half_spi_write(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store32(r10, -8, 0);
@@ -691,7 +734,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn four_byte_read_upper_half() -> u64 {
+    fn four_byte_read_upper_half(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -700,7 +745,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_byte_write_no_kill() -> u64 {
+    fn two_byte_write_no_kill(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -710,7 +757,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn one_byte_write_no_kill() -> u64 {
+    fn one_byte_write_no_kill(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -720,7 +769,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn high_stack_second_bitmask_word() -> u64 {
+    fn high_stack_second_bitmask_word(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 264];
         let r10 = frame.as_mut_ptr().wrapping_add(264);
         store64(r10, -264, 0);
@@ -729,7 +780,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_four_byte_writes_kill_full_spi() -> u64 {
+    fn two_four_byte_writes_kill_full_spi(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store32(r10, -8, 0);
@@ -770,7 +823,10 @@ const _: () = {
     static ARRAY_MAP_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
 
     #[inline(never)]
-    fn both_branches_kill_slot(random: u64) -> u64 {
+    fn both_branches_kill_slot(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r0 = random;
@@ -784,7 +840,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn half_spi_clean_preserves_stack_zero(random: u64) -> u64 {
+    fn half_spi_clean_preserves_stack_zero(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let array_map_8b = &raw const ARRAY_MAP_8B;
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -801,7 +860,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn dead_spill_at_merge_enables_pruning(random: u64) -> u64 {
+    fn dead_spill_at_merge_enables_pruning(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r0 = random;
@@ -834,7 +896,10 @@ const _: () = {
 /// 42.
 const _: () = {
     #[inline(never)]
-    fn fp_add_loses_precision_kills_liveness(random: u64) -> u64 {
+    fn fp_add_loses_precision_kills_liveness(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = [0_u8; 24];
         let r10 = frame.as_mut_ptr().wrapping_add(24);
         let r0 = random;
@@ -859,7 +924,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn fp_spill_loses_precision_kills_liveness(random: u64) -> u64 {
+    fn fp_spill_loses_precision_kills_liveness(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 160]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(160);
         let r0 = random;
@@ -921,7 +989,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn conditional_stx_in_subprog() -> u64 {
+    fn conditional_stx_in_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 42;
@@ -938,7 +1008,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn multiple_callsites_different_offsets() -> u64 {
+    fn multiple_callsites_different_offsets(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -16, 0);
@@ -965,7 +1037,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nested_fp_passthrough() -> u64 {
+    fn nested_fp_passthrough(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -8, 0);
@@ -988,7 +1062,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callee_must_write_before_read() -> u64 {
+    fn callee_must_write_before_read(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r1 = r10;
@@ -998,7 +1074,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn return_site_liveness_bleeding() -> u64 {
+    fn return_site_liveness_bleeding(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -1048,7 +1126,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_conditional_read_beyond_ctx() -> u64 {
+    fn callback_conditional_read_beyond_ctx(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 42;
@@ -1072,7 +1152,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_write_before_read_kills() -> u64 {
+    fn callback_write_before_read_kills(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 42;
@@ -1098,7 +1180,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_conditional_write_preserves() -> u64 {
+    fn callback_conditional_write_preserves(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 42;
@@ -1119,7 +1203,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn callback_two_calls_different_ctx() -> u64 {
+    fn callback_two_calls_different_ctx(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 24]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(24);
         store64(r10, -8, 0);
@@ -1173,6 +1259,7 @@ const _: () = {
 
     #[inline(never)]
     fn transitive_parent_stack_read_unsound(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
         random: u64,
     ) -> u64 {
@@ -1220,6 +1307,7 @@ const _: () = {
 
     #[inline(never)]
     fn propagate_callee_ancestor_chain(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
         random: u64,
     ) -> u64 {
@@ -1291,7 +1379,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_fp_clear_stack_threshold() -> u64 {
+    fn two_fp_clear_stack_threshold(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r1 = r10;
@@ -1319,7 +1409,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn one_fp_clear_stack_threshold() -> u64 {
+    fn one_fp_clear_stack_threshold(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r1 = r10;
@@ -1348,7 +1440,7 @@ const _: () = {
     #[inline(never)]
     fn fwd_parent_key_to_helper(
         r1: *const u8,
-        array_map_8b: *const BpfMap,
+        array_map_8b: &'static BpfMap,
     ) -> u64 {
         let r2 = r1;
         let r0 = bpf_map_lookup_elem(array_map_8b, r2);
@@ -1357,8 +1449,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn helper_parent_stack_read_unsound(random: u64) -> u64 {
-        let array_map_8b = &raw const ARRAY_MAP_8B;
+    fn helper_parent_stack_read_unsound(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
+        let array_map_8b = &ARRAY_MAP_8B;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -1405,7 +1500,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn helper_arg_fallback_keeps_scanning(snprintf_u64_fmt: &[u8; 5]) -> u64 {
+    fn helper_arg_fallback_keeps_scanning(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        snprintf_u64_fmt: &[u8; 5],
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 42;
@@ -1454,7 +1552,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spilled_fp_cross_frame_deref(value: Option<&[u8; 8]>) -> u64 {
+    fn spilled_fp_cross_frame_deref(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store32(r10, -32, 0);
@@ -1496,7 +1597,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_merge_nonlocal_live() -> u64 {
+    fn test_merge_nonlocal_live(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 0;
@@ -1549,7 +1652,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_loop_two_callbacks() -> u64 {
+    fn bpf_loop_two_callbacks(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 0;
@@ -1589,7 +1694,10 @@ const _: () = {
 /// takes by default, and `__success`: the kernel loads the three programs.
 const _: () = {
     #[inline(never)]
-    fn stack_or_non_stack_write(value: Option<&mut [u8; 8]>) -> u64 {
+    fn stack_or_non_stack_write(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -1613,7 +1721,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn shared_instance_must_write_overwrite() -> u64 {
+    fn shared_instance_must_write_overwrite(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let r1: u64 = 1;
@@ -1644,7 +1754,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stale_must_write_cross_callsite(value: Option<&mut [u8; 8]>) -> u64 {
+    fn stale_must_write_cross_callsite(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         store64(r10, -8, 0);
@@ -1681,7 +1794,9 @@ const _: () = {
 /// ; def: fp0-16")` and `__success`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn load_acquire_dont_clear_dst() -> u64 {
+    fn load_acquire_dont_clear_dst(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let slot = AtomicU64::new(0);
         let r0 = slot.as_ptr().cast::<u8>();
         store64(r0, 0, address(r0));
@@ -1708,7 +1823,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn imprecise_fill_loses_cross_frame() -> u64 {
+    fn imprecise_fill_loses_cross_frame(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, 0);
@@ -1746,7 +1863,10 @@ const _: () = {
 /// and ends the third, whose load reads through the 0 on one path.
 const _: () = {
     #[inline(never)]
-    fn spill_join_with_multi_off(random: u64) -> u64 {
+    fn spill_join_with_multi_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -24, 0);
@@ -1773,7 +1893,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spill_join_with_imprecise_off() -> u64 {
+    fn spill_join_with_imprecise_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -24, 0);
@@ -1796,7 +1918,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn st_imm_join_with_multi_off(random: u64) -> u64 {
+    fn st_imm_join_with_multi_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -24, 0);
@@ -1820,7 +1945,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn st_imm_join_with_single_off() -> u64 {
+    fn st_imm_join_with_single_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.as_mut_ptr().wrapping_add(16);
         let mut r2 = r10;
@@ -1833,7 +1960,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn st_imm_join_with_imprecise_off() -> u64 {
+    fn st_imm_join_with_imprecise_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -24, 0);
@@ -1897,7 +2026,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn imprecise_dst_spill_join(value: Option<&mut [u8; 8]>) -> u64 {
+    fn imprecise_dst_spill_join(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         store64(r10, -24, 0);
@@ -1996,7 +2128,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn liveness_exponential_complexity() -> u64 {
+    fn liveness_exponential_complexity(
+        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+    ) -> u64 {
         let frame = [0_u8; 400];
         let r10 = frame.as_ptr().wrapping_add(400);
         calls_50!(r10, exp_sub1);
@@ -2020,7 +2154,10 @@ const _: () = {
 /// for it.
 const _: () = {
     #[inline(never)]
-    fn state_equality_check_way_1(value: Option<&[u8; 8]>) -> u64 {
+    fn state_equality_check_way_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -2033,7 +2170,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn state_equality_check_way_1_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn state_equality_check_way_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -2047,7 +2187,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn state_equality_check_way_2(value: Option<&[u8; 8]>) -> u64 {
+    fn state_equality_check_way_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -2059,7 +2202,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn state_equality_check_way_2_unprivileged(value: Option<&[u8; 8]>) -> u64 {
+    fn state_equality_check_way_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -2091,7 +2237,10 @@ const _: () = {
 const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn liveness_pruning_and_write_screening(len: u32) -> u64 {
+    fn liveness_pruning_and_write_screening(
+        _context: &SkBuff<BPF_PROG_TYPE_LWT_IN>,
+        len: u32,
+    ) -> u64 {
         let r2 = u64::from(len);
         let mut r0: Option<u64> = None;
         if r2 < 0 {
@@ -2125,7 +2274,10 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn varlen_map_value_access_pruning(value: Option<&mut [u8; 48]>) -> u64 {
+    fn varlen_map_value_access_pruning(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 48]>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r1: u64 = 0;
@@ -2148,6 +2300,7 @@ const _: () = {
 
     #[inline(never)]
     fn varlen_map_value_access_pruning_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
         unprivileged();
@@ -2197,6 +2350,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn should_be_verified_nop_operation(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
         value: Option<&[u8; 8]>,
         ktime: u64,
     ) -> u64 {
@@ -2224,6 +2378,7 @@ const _: () = {
 
     #[inline(never)]
     fn be_verified_invalid_stack_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
         ktime: u64,
     ) -> u64 {
@@ -2250,6 +2405,7 @@ const _: () = {
 
     #[inline(never)]
     fn be_verified_invalid_stack_access_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         value: Option<&[u8; 8]>,
         ktime: u64,
     ) -> u64 {
@@ -2297,6 +2453,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn tracking_for_u32_spill_fill(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
         first: u64,
         second: u64,
         value: Option<&[u8; 8]>,
@@ -2327,7 +2484,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn for_u32_spills_u64_fill(first: u64, second: u64) -> u64 {
+    fn for_u32_spills_u64_fill(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        first: u64,
+        second: u64,
+    ) -> u64 {
         let _r6 = first;
         let _r7 = u64::from(0xffffffff_u32);
         let r0 = second;
@@ -2448,7 +2609,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn and_register_parent_chain_bug(first: u64, second: u64) -> u64 {
+    fn and_register_parent_chain_bug(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        first: u64,
+        second: u64,
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r6 = first;
@@ -2465,6 +2630,7 @@ const _: () = {
 
     #[inline(never)]
     fn and_register_parent_chain_bug_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         first: u64,
         second: u64,
     ) -> u64 {
@@ -2534,7 +2700,7 @@ const _: () = {
 /// the five programs.
 const _: () = {
     #[inline(never)]
-    fn assign_chain() -> u64 {
+    fn assign_chain(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r0: u64 = 42;
         let r1 = r0;
         let r2 = r1;
@@ -2549,7 +2715,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn arithmetics() -> u64 {
+    fn arithmetics(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r1: u64 = 7;
         r1 = r1.wrapping_add(7);
         let mut r2: u64 = 7;
@@ -2560,7 +2726,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn store() -> u64 {
+    fn store(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r1 = r10;
@@ -2573,7 +2739,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load() -> u64 {
+    fn load(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(16);
         let mut r4 = r10;
@@ -2585,7 +2751,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn endian(len: u32) -> u64 {
+    fn endian(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>, len: u32) -> u64 {
         let mut r2 = u64::from(len);
         r2 = identity(r2);
         r2
@@ -2607,7 +2773,10 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn atomic(value: Option<&mut [u8; 8]>) -> u64 {
+    fn atomic(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let mut r2 = frame.as_mut_ptr().wrapping_add(8);
         r2 = r2.wrapping_offset(-8);
@@ -2636,7 +2805,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn atomic_load_acq_store_rel() -> u64 {
+    fn atomic_load_acq_store_rel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let slot = AtomicU64::new(0);
         let r1: u64 = 42;
         slot.store(r1, Release);
@@ -2657,7 +2828,7 @@ const _: () = {
 /// programs for the privileged loader, which compares pointers.
 const _: () = {
     #[inline(never)]
-    fn regular_call() -> u64 {
+    fn regular_call(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_ptr().cast::<u8>().wrapping_add(8);
         let r7: u64 = 1;
@@ -2745,7 +2916,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn may_goto(mut count: u64) -> u64 {
+    fn may_goto(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        mut count: u64,
+    ) -> u64 {
         loop {
             let r1: u64 = 1;
             if super::may_goto(&mut count) {
@@ -2755,7 +2929,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldimm64() -> u64 {
+    fn ldimm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         let r2: u64 = 0x7;
         r0 = r0.wrapping_add(r2);
@@ -2774,7 +2948,10 @@ const _: () = {
 /// takes by default: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn ldabs(packet: &[u8]) -> u64 {
+    fn ldabs(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let mut r7: u64 = 0;
         let Some(r0) = legacy_load::<1>(packet, 42) else {
             return 0;
@@ -2796,7 +2973,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog1() -> u64 {
+    fn subprog1(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r1: u64 = 1;
         let r2: u64 = 2;
         let _r3: u64 = 3;

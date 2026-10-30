@@ -37,19 +37,31 @@ pub struct Listener {
 }
 
 impl Listener {
-    pub async fn bind() -> Result<(Self, HttpServer<StaticHttpRouter>)> {
+    pub async fn bind() -> Result<(
+        Self,
+        impl Future<Output = Result<HttpServer<StaticHttpRouter>>> + 'static,
+    )> {
         let mut random = [0; INSTANCE_BYTES];
         builtins::clock::fill_random(&mut random).await?;
-        let server =
-            HttpServer::bind(([0, 0, 0, 0], 0).into(), LISTENER_BACKLOG)
-                .await?;
-        let port = local_port(server.as_raw_fd())?;
+        // 교시: "전용으로 만들어 작업을 비동기 제출+대기하는 식으로
+        // 작업 큐를 구성해 처리해야 한다."
+        // Bind supplies the advertised port; the HTTP task submits accept.
+        let socket =
+            builtins::socket::bind_tcp(([0, 0, 0, 0], 0).into()).await?;
+        let port = local_port(socket.as_raw_fd())?;
         Ok((
             Self {
                 instance: wasm_direct_fs::hex(&random),
                 port,
             },
-            server,
+            async move {
+                HttpServer::from_bound_socket(
+                    socket,
+                    LISTENER_BACKLOG,
+                    StaticHttpRouter::default(),
+                )
+                .await
+            },
         ))
     }
 
@@ -400,12 +412,19 @@ pub(crate) async fn controllers(
     settings: &crate::Settings,
     token: &str,
 ) -> Result<Vec<wasm_direct_console::control::ControllerInfo>> {
-    let value = request(settings, token, &format!("{RELAY_ORIGIN}{RELAY_PATH}"),
-        "GET", &[]).await?;
+    let value = request(
+        settings,
+        token,
+        &format!("{RELAY_ORIGIN}{RELAY_PATH}"),
+        "GET",
+        &[],
+    )
+    .await?;
     let keys: Vec<String> = serde_json::from_value(value)?;
     let mut entries = Vec::new();
     for key in keys {
-        let address = format!("{RELAY_ORIGIN}{RELAY_PATH}/{key}{RELAY_IDENTITY}");
+        let address =
+            format!("{RELAY_ORIGIN}{RELAY_PATH}/{key}{RELAY_IDENTITY}");
         let value = request(settings, token, &address, "GET", &[]).await?;
         entries.push(serde_json::from_value(value)?);
     }

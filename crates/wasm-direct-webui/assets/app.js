@@ -1,5 +1,6 @@
 import { AccountWorkspace } from "/assets/accounts.js";
 import { Topology } from "/assets/topology.js";
+import { RoutingTable } from "/assets/routing.js";
 import { DesktopSession } from "/assets/desktop.js";
 import { FilesystemSession, DirectoryCatalog, PreviewCatalog, FileTable, ResourceTable, DownloadStream } from "/assets/filesystem.js";
 import { DashboardStudio } from "/assets/dashboard.js";
@@ -14,13 +15,15 @@ const main = $("#main");
 const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
 // 교시: "영어 사용을 원칙으로 한다."
 const names = {node:"Node",network:"Network",kubernetes:"Kubernetes", "storage-class":"StorageClass", "persistent-volume":"PersistentVolume", "persistent-volume-claim":"PVC", "block-device":"Block device", cephfs:"CephFS", "wasm-direct-fs":"wasm-direct-fs"};
-const views = {overview:"Overview",dashboards:"Dashboards",resources:"Resources",topology:"Topology",files:"Filesystems",profile:"User settings",controllers:"Devices",installation:"Install controller",desktop:"Remote desktop",channels:"Channels",responses:"Responses"};
+const views = {overview:"Overview",dashboards:"Dashboards",resources:"Resources",topology:"Topology",routing:"Routing",files:"Filesystems",profile:"User settings",controllers:"Devices",installation:"Install controller",desktop:"Remote desktop",channels:"Channels",responses:"Responses"};
 const symbols = {node:"▧",network:"⌘",kubernetes:"◈",cephfs:"▤","wasm-direct-fs":"▤","block-device":"▣"};
 let config, user, profile = {}, tokens, doc = {resources:{},mounts:{},graph:{vertices:[],edges:[]}}, local;
 let view = "overview", controller = false, search = "", groupBy = "category", busy = false;
 let renewal, localInfo, localId = "", selected = "", historical, loadingWorkspace, detecting, connecting, enrolling;
 // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
 const accounts = new AccountWorkspace({escape, icon});
+const routing = new RoutingTable({escape,icon,dialog,notice,render:()=>{if(view==="routing")render();},request:(method,body)=>controllerSessionRequest()("/v1/routing",method,body)});
+let routingTimer;
 // 교시: "숨겨진 탭의 갱신과 기존 로그인 세션을 유지한다."
 const accountSessions=editor.active?null:new BroadcastChannel("cdl-account-sessions");
 let sharedSession, credentialTimer, workspaceTimer;
@@ -82,10 +85,10 @@ const pendingActions = new Set();
 const pendingSnapshots = new Map();
 const pendingMounts = new Map();
 const shareCatalog = new Map(), shareQueries = new Map();
-const routes = {overview:"",dashboards:"dashboards",resources:"resources",topology:"topology",files:"filesystems",profile:"settings",controllers:"devices",installation:"devices/setup",desktop:"desktop",channels:"channels",responses:"response-system"};
+const routes = {overview:"",dashboards:"dashboards",resources:"resources",topology:"topology",routing:"topology/routing",files:"filesystems",profile:"settings",controllers:"devices",installation:"devices/setup",desktop:"desktop",channels:"channels",responses:"response-system"};
 // 교시: "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로 특정 서브시스템만 활성화"
-const viewSubsystems={overview:"inventory",dashboards:"inventory",resources:"inventory",topology:"inventory",files:"filesystem",desktop:"desktop",channels:"modec",responses:"modec"};
-const subsystemCapabilities={inventory:"resources",filesystem:"filesystem-queues",desktop:"remote-control",vpn:"vpn",modec:"modec",lifecycle:"drivers"};
+const viewSubsystems={overview:"inventory",dashboards:"inventory",resources:"inventory",topology:"inventory",routing:"routing",files:"filesystem",desktop:"desktop",channels:"modec",responses:"modec"};
+const subsystemCapabilities={inventory:"resources",routing:"routing",filesystem:"filesystem-queues",desktop:"remote-control",vpn:"vpn",modec:"modec",lifecycle:"drivers"};
 function subsystem(name) {
   const selected=localInfo?.subsystems ?? config?.subsystems;
   if(Array.isArray(selected))return selected.includes(name);
@@ -118,6 +121,7 @@ function routeState() {
   view=Object.keys(routes).find(key=>routes[key]===(parts[0] || "")) || "overview";
   // 교시: "환영 페이지, 컨트롤러 설치 안내 페이지에도 정렬을 준수하라. 이미지로 확인하라."
   if(view==="controllers" && parts[1]==="setup")view="installation";
+  if(view==="topology" && parts[1]==="routing")view="routing";
   selected=["resources","topology","controllers"].includes(view)?parts[1] || "":"";
   dashboardId=view==="dashboards"?parts[1] || "":"";
   modec.channel=view==="channels"?parts[1] || "":"";
@@ -176,6 +180,10 @@ async function restoreRoute() {
     }
     if(config.accounts && view==="profile" && controller) {
       await accounts.read(backendBase,relayMachine?await access():"");
+      redraw=true;
+    }
+    if(view==="routing") {
+      await routing.load();
       redraw=true;
     }
     if(subsystem("modec") && (view==="channels" || view==="responses")) {
@@ -478,7 +486,8 @@ function saveNotice(message, level) {
   flushNotices();return entry;
 }
 async function flushNotices() {
-  if(!user || !tokens || savingNotifications || !notificationOutbox.size)return;
+  // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+  if(!user || savingNotifications || !notificationOutbox.size)return;
   savingNotifications=true;
   try {
     for(const [id,entry] of notificationOutbox) {
@@ -1812,7 +1821,7 @@ function renderPage() {
   const className=dashboardPage&&dashboards.page(dashboardPage)?"overview-main":view==="topology"?"topology-main":view==="desktop"?"desktop-main":"";
   if(main.className!==className)main.className=className;
   modec.capture(main);
-  main.innerHTML = directoryHTML ?? ({overview,dashboards:()=>dashboardId?overview():dashboards.library(),resources:resourceView,topology:topologyView,files:filesView,profile:profileView,controllers:controllersView,installation:introduction,desktop:desktopView,channels:()=>modec.channelsView(),responses:()=>modec.responseView()})[view]();
+  main.innerHTML = directoryHTML ?? ({overview,dashboards:()=>dashboardId?overview():dashboards.library(),resources:resourceView,topology:topologyView,routing:()=>heading("Routing","",button("routing-add",`${icon("plus")}Add route`,"primary"))+routing.view(),files:filesView,profile:profileView,controllers:controllersView,installation:introduction,desktop:desktopView,channels:()=>modec.channelsView(),responses:()=>modec.responseView()})[view]();
   fileMarkup=directoryHTML || "";fileMarkupLocation=directoryLocation;
   fileCatalog.attach($("#file-catalog"),fileCatalogItems,4,catalogFocus);
   fileTable.attach($("#file-rows"),fileRows,4,fileFocus);
@@ -2036,6 +2045,7 @@ async function action(name,id) {
   }
   if(name==="login") return login();
   if(!user) throw new Error("Sign in to use this.");
+  if(name.startsWith("routing-"))return routing.action(name,id);
   if(name.startsWith("dashboard-"))return dashboards.action(name,id);
   if(name.startsWith("modec-"))return modec.action(name,id);
   if(name==="resources") return navigate("resources","");
@@ -2332,6 +2342,11 @@ async function start() {
   try {await restoreRoute();}finally {open();}
   if(user)refreshNotifications().catch(()=>{});
   clearInterval(fileSyncTimer);fileSyncTimer=setInterval(refreshFiles,2000);
+  // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
+  clearInterval(routingTimer);routingTimer=setInterval(async()=>{
+    if(!user || view!=="routing" || !nativeController() || document.hidden || $("#dialog").open)return;
+    try {if(await routing.load())render();}catch(error){notice(error.message,true);}
+  },2000);
   clearInterval(workspaceTimer);workspaceTimer=setInterval(async()=>{
     if(!user || busy || dashboards.draft || dashboards.saving || document.hidden || historical)return;
     // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."

@@ -230,10 +230,13 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
             .collect::<Vec<_>>().join("/");
         // 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록 구현한다."
         let links = &config.anonymous_link_origin;
+        // 교시: "https://relay.mobilex.kr/remote GET 으로 현재 사용자의 token 과 일치하는 key 목록을 조회한 다음, 그 중 하나를 활용하고"
+        let relay = &config.relay_origin;
+        let relay_socket = relay.replacen("https://", "wss://", 1);
         // 교시: "extension 형태의 콘솔 제어는 console.mobilex.kr 화면을
         // webview 형태로 띄우는 것을 기본으로 하고"
         let editors = super::consts::EDITOR_ANCESTORS;
-        response.append_header("Content-Security-Policy", &format!("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' {controllers} {releases} {links}; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors {editors}; base-uri 'none'; form-action 'self'"));
+        response.append_header("Content-Security-Policy", &format!("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' {controllers} {releases} {links} {relay} {relay_socket}; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors {editors}; base-uri 'none'; form-action 'self'"));
         return response.body(bytes).await;
     }
     // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이
@@ -336,7 +339,9 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
 }
 
 fn public_config(config: &Config) -> Value {
+    // 교시: "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다."
     let result = json!({"issuer":config.issuer,"clientId":config.client_id,"controllerUrl":config.controller_url,
+        "relayOrigin":config.relay_origin,
         "controllerOrigins":controller_origins(config),
         "subsystems":config.controller_installation.as_ref().map(|installation| &installation.subsystems),
         "dashboardTemplates":config.assets.dashboard_templates,"vpn":config.vpn,"downloads":config.downloads,"releaseManifest":config.release_manifest,"authProxyLogin":config.auth_proxy_login,"authProxyLogout":config.auth_proxy_logout});

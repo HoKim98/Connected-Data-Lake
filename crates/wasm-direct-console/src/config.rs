@@ -11,6 +11,9 @@ pub struct Config {
     pub client_id: String,
     // 교시: "TTL 값 등도 helm values 로 수정할 수 있게 한다."
     pub anonymous_link_origin: String,
+    // 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는
+    // 서비스를 그대로 사용할 계획이다."
+    pub relay_origin: String,
     pub data_root: String,
     pub assets: Assets,
     pub vpn: Vpn,
@@ -51,6 +54,7 @@ impl Default for Config {
             anonymous_link_origin: String::from(
                 crate::consts::ANONYMOUS_LINK_ORIGIN,
             ),
+            relay_origin: String::from(crate::consts::RELAY_ORIGIN),
             data_root: String::from("/var/lib/wasm-direct-console"),
             assets: Assets::default(),
             vpn: Vpn::default(),
@@ -146,6 +150,7 @@ impl Config {
         }
         if !https_origin(&self.console_origin)
             || !https_origin(&self.anonymous_link_origin)
+            || !https_origin(&self.relay_origin)
             || ((!cfg!(feature = "oidc") || !self.issuer.is_empty())
                 && (!self.issuer.starts_with("https://")
                     || self.issuer.ends_with('/')

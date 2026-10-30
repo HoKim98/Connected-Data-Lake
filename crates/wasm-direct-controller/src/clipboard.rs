@@ -653,14 +653,9 @@ pub(crate) async fn export(
                     destination.import(&path, &name, &[], false).await?;
                 }
                 FileType::Directory => {
-                    builtins::fs::mkdir(
-                        &PathBuf::try_from(
-                            destination.table_path(&name).as_str(),
-                        )?,
-                        DIRECTORY_MODE,
-                        true,
-                    )
-                    .await?;
+                    // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과
+                    // 작은 로그 파일밖에 없어야 한다."
+                    destination.mkdir(&name).await?;
                     let mut entries =
                         builtins::fs_stream::listdir(&path).await?;
                     while let Some(entry) = entries.try_next().await? {
@@ -733,11 +728,7 @@ impl State {
                         );
                     }
                     let root = native_path(
-                        &settings
-                            .state
-                            .join("runtime")
-                            .join("clipboard")
-                            .join(&owner)
+                        &crate::files::clipboard_directory(settings, &owner)?
                             .join(&id),
                     )?;
                     match clipboard.as_ref() {

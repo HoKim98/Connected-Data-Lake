@@ -38,14 +38,16 @@ use super::*;
 /// the programs for it.
 const _: () = {
     #[inline(never)]
-    fn mov32sx_s8() -> u64 {
+    fn mov32sx_s8(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0 = u64::from(0xff23_u32);
         r0 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
         r0
     }
 
     #[inline(never)]
-    fn mov32sx_s8_unprivileged() -> u64 {
+    fn mov32sx_s8_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0 = u64::from(0xff23_u32);
         r0 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
@@ -53,14 +55,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32sx_s16() -> u64 {
+    fn mov32sx_s16(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0 = u64::from(0xff23_u32);
         r0 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
         r0
     }
 
     #[inline(never)]
-    fn mov32sx_s16_unprivileged() -> u64 {
+    fn mov32sx_s16_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0 = u64::from(0xff23_u32);
         r0 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
@@ -68,14 +72,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s8() -> u64 {
+    fn mov64sx_s8(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0x1fe;
         r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
         r0
     }
 
     #[inline(never)]
-    fn mov64sx_s8_unprivileged() -> u64 {
+    fn mov64sx_s8_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0x1fe;
         r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
@@ -83,14 +89,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s16() -> u64 {
+    fn mov64sx_s16(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0xf0f23;
         r0 = i64::from(low16(r0).cast_signed()).cast_unsigned();
         r0
     }
 
     #[inline(never)]
-    fn mov64sx_s16_unprivileged() -> u64 {
+    fn mov64sx_s16_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0xf0f23;
         r0 = i64::from(low16(r0).cast_signed()).cast_unsigned();
@@ -98,7 +106,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32() -> u64 {
+    fn mov64sx_s32(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
         r0 = i64::from(low32(r0).cast_signed()).cast_unsigned();
         r0 >>= 1;
@@ -106,7 +114,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_unprivileged() -> u64 {
+    fn mov64sx_s32_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
         r0 = i64::from(low32(r0).cast_signed()).cast_unsigned();
@@ -144,7 +154,10 @@ const _: () = {
 /// `mov64sx_s32_range_unprivileged`: the kernel loads the programs for it.
 const _: () = {
     #[inline(never)]
-    fn mov32sx_s8_range(random: u32) -> u64 {
+    fn mov32sx_s8_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r0 = u64::from(random);
         let r1 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
         if low32(r1).cast_signed() > 0x7f {
@@ -157,7 +170,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32sx_s8_range_unprivileged(random: u32) -> u64 {
+    fn mov32sx_s8_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(random);
         let r1 = u64::from(i32::from(low8(r0).cast_signed()).cast_unsigned());
@@ -171,7 +187,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32sx_s16_range(random: u32) -> u64 {
+    fn mov32sx_s16_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r0 = u64::from(random);
         let r1 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
         if low32(r1).cast_signed() > 0x7fff {
@@ -184,7 +203,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32sx_s16_range_unprivileged(random: u32) -> u64 {
+    fn mov32sx_s16_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(random);
         let r1 = u64::from(i32::from(low16(r0).cast_signed()).cast_unsigned());
@@ -198,7 +220,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32sx_s16_range_2() -> u64 {
+    fn mov32sx_s16_range_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r1: u64 = 65535;
         let mut r2 =
             u64::from(i32::from(low16(r1).cast_signed()).cast_unsigned());
@@ -210,7 +234,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32sx_s16_range_2_unprivileged() -> u64 {
+    fn mov32sx_s16_range_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r1: u64 = 65535;
         let mut r2 =
@@ -223,7 +249,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s8_range(random: u32) -> u64 {
+    fn mov64sx_s8_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r0 = u64::from(random);
         let r1 = i64::from(low8(r0).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7f {
@@ -236,7 +265,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s8_range_unprivileged(random: u32) -> u64 {
+    fn mov64sx_s8_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(random);
         let r1 = i64::from(low8(r0).cast_signed()).cast_unsigned();
@@ -250,7 +282,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s16_range(random: u32) -> u64 {
+    fn mov64sx_s16_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r0 = u64::from(random);
         let r1 = i64::from(low16(r0).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7fff {
@@ -263,7 +298,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s16_range_unprivileged(random: u32) -> u64 {
+    fn mov64sx_s16_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(random);
         let r1 = i64::from(low16(r0).cast_signed()).cast_unsigned();
@@ -277,7 +315,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_range(random: u32) -> u64 {
+    fn mov64sx_s32_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r0 = u64::from(random);
         let r1 = i64::from(low32(r0).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7fffffff {
@@ -290,7 +331,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_range_unprivileged(random: u32) -> u64 {
+    fn mov64sx_s32_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         unprivileged();
         let r0 = u64::from(random);
         let r1 = i64::from(low32(r0).cast_signed()).cast_unsigned();
@@ -332,7 +376,7 @@ const _: () = {
 /// ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn mov64sx_s16_r10() -> u64 {
+    fn mov64sx_s16_r10(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr_range().end;
         let mut r1: u64 = 553656332;
@@ -349,7 +393,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s16_r10_unprivileged() -> u64 {
+    fn mov64sx_s16_r10_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr_range().end;
@@ -380,7 +426,10 @@ const _: () = {
 /// kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn mov64sx_s32_varoff_1(slot: u8) -> u64 {
+    fn mov64sx_s32_varoff_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        slot: u8,
+    ) -> u64 {
         loop {
             let r3 = u64::from(slot);
             let r7 =
@@ -393,7 +442,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_varoff_1_unprivileged(slot: u8) -> u64 {
+    fn mov64sx_s32_varoff_1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        slot: u8,
+    ) -> u64 {
         unprivileged();
         loop {
             let r3 = u64::from(slot);
@@ -426,7 +478,10 @@ const _: () = {
 /// `mov64sx_s32_varoff_3_unprivileged`: the kernel loads both programs for it.
 const _: () = {
     #[inline(never)]
-    fn mov64sx_s32_varoff_2(random: u64) -> u64 {
+    fn mov64sx_s32_varoff_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r3 = random;
         r3 &= 0xf;
         let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
@@ -437,7 +492,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_varoff_2_unprivileged(random: u64) -> u64 {
+    fn mov64sx_s32_varoff_2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         unprivileged();
         let mut r3 = random;
         r3 &= 0xf;
@@ -449,7 +507,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_varoff_3(random: u64) -> u64 {
+    fn mov64sx_s32_varoff_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r3 = random;
         r3 &= 0xf;
         r3 |= 0x80;
@@ -461,7 +522,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov64sx_s32_varoff_3_unprivileged(random: u64) -> u64 {
+    fn mov64sx_s32_varoff_3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         unprivileged();
         let mut r3 = random;
         r3 &= 0xf;
@@ -490,7 +554,10 @@ const _: () = {
 /// `__success __retval(0)`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn mov64sx_s8_range_check(random: u64) -> u64 {
+    fn mov64sx_s8_range_check(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x1;
         r0 = r0.wrapping_add(0xfe);
@@ -502,7 +569,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mov32sx_s8_range_check(random: u32) -> u64 {
+    fn mov32sx_s8_range_check(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0x1);
         r0 = u64::from(low32(r0).wrapping_add(0xfe));
@@ -524,7 +594,7 @@ const _: () = {
 /// place of each file, returning 0. `__success`: the kernel loads it.
 const _: () = {
     #[inline(never)]
-    fn dummy_test() -> u64 {
+    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         0
     }
 
@@ -543,14 +613,16 @@ const _: () = {
 /// programs for it.
 const _: () = {
     #[inline(never)]
-    fn ldsx_s8() -> u64 {
+    fn ldsx_s8(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r1: u64 = 0x3fe;
         let slot = r1;
         i64::from(low8(slot).cast_signed()).cast_unsigned()
     }
 
     #[inline(never)]
-    fn ldsx_s8_unprivileged() -> u64 {
+    fn ldsx_s8_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r1: u64 = 0x3fe;
         let slot = r1;
@@ -558,14 +630,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s16() -> u64 {
+    fn ldsx_s16(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r1: u64 = 0x3fffe;
         let slot = r1;
         i64::from(low16(slot).cast_signed()).cast_unsigned()
     }
 
     #[inline(never)]
-    fn ldsx_s16_unprivileged() -> u64 {
+    fn ldsx_s16_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r1: u64 = 0x3fffe;
         let slot = r1;
@@ -573,7 +647,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s32() -> u64 {
+    fn ldsx_s32(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r1 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
         let slot = r1;
         let mut r0 = i64::from(low32(slot).cast_signed()).cast_unsigned();
@@ -582,7 +656,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s32_unprivileged() -> u64 {
+    fn ldsx_s32_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r1 = i64::from(0xfffffffe_u32.cast_signed()).cast_unsigned();
         let slot = r1;
@@ -616,7 +692,10 @@ const _: () = {
 /// `ldsx_s32_range_unprivileged`: the kernel loads both programs for it.
 const _: () = {
     #[inline(never)]
-    fn ldsx_s8_range_priv(random: u64) -> u64 {
+    fn ldsx_s8_range_priv(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let slot = random;
         let r1 = i64::from(low8(slot).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7f {
@@ -629,7 +708,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s16_range(random: u64) -> u64 {
+    fn ldsx_s16_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let slot = random;
         let r1 = i64::from(low16(slot).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7fff {
@@ -642,7 +724,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s16_range_unprivileged(random: u64) -> u64 {
+    fn ldsx_s16_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         unprivileged();
         let slot = random;
         let r1 = i64::from(low16(slot).cast_signed()).cast_unsigned();
@@ -656,7 +741,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s32_range(random: u64) -> u64 {
+    fn ldsx_s32_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let slot = random;
         let r1 = i64::from(low32(slot).cast_signed()).cast_unsigned();
         if r1.cast_signed() > 0x7fffFFFF {
@@ -669,7 +757,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ldsx_s32_range_unprivileged(random: u64) -> u64 {
+    fn ldsx_s32_range_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         unprivileged();
         let slot = random;
         let r1 = i64::from(low32(slot).cast_signed()).cast_unsigned();
@@ -706,7 +797,11 @@ const _: () = {
     const VAL2: i32 = -1;
 
     #[inline(never)]
-    fn rdonly_map_prog(done1: &mut i32, ret1: &mut i32) -> u64 {
+    fn rdonly_map_prog(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        done1: &mut i32,
+        ret1: &mut i32,
+    ) -> u64 {
         if *done1 != 0 {
             return 0;
         }
@@ -719,6 +814,7 @@ const _: () = {
 
     #[inline(never)]
     fn map_val_prog(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         val3: &i16,
         val4: &i32,
         done2: &mut i32,
@@ -747,7 +843,18 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(never)]
-    fn test_ptr_struct_arg(p: *const u8, int_member: &mut i64) -> u64 {
+    fn test_ptr_struct_arg(
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        int_member: &mut i64,
+    ) -> u64 {
+        let p = kernel_pointer::<u8>(load64(
+            core::ptr::from_ref(context).cast(),
+            0,
+        ));
         let mut a = 0_i32;
         bpf_probe_read_kernel((&raw mut a).cast(), 4, p);
         *int_member = i64::from(a);

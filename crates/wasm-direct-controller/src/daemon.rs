@@ -76,6 +76,8 @@ struct State {
     peers: crate::peer::Connections,
     #[cfg(feature = "vpn")]
     vpn: Option<crate::vpn::Sessions>,
+    #[cfg(all(windows, feature = "routing"))]
+    routing: Option<crate::routing::Owner>,
     ledger: crate::ledger::Owner,
     #[cfg(feature = "relay")]
     tunnels: Option<relay::tunnel::Tunnels>,
@@ -257,13 +259,12 @@ impl State {
     ) -> Result<wasm_direct_console::User> {
         #[cfg(feature = "accounts")]
         if local && token.is_empty() && self.accounts.is_some() {
-            if let Some(user) =
-                crate::task::observe(
-                    self.settings.diagnostics.as_ref(),
-                    "account ledger owner",
-                    self.ledger.read(|ledger| Ok(ledger.active.clone())),
-                )
-                .await?
+            if let Some(user) = crate::task::observe(
+                self.settings.diagnostics.as_ref(),
+                "account ledger owner",
+                self.ledger.read(|ledger| Ok(ledger.active.clone())),
+            )
+            .await?
             {
                 return Ok(user);
             }
@@ -619,6 +620,15 @@ impl State {
     ) -> Result<Value> {
         // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless
         // frontend 일 뿐이다."
+        #[cfg(all(windows, feature = "routing"))]
+        if path == crate::routing::consts::PATH {
+            return self
+                .routing
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?
+                .request(method, body)
+                .await;
+        }
         if admits!(
             plan,
             Workspace,
@@ -1874,6 +1884,14 @@ async fn serve_owned(
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
 ) -> Result<()> {
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
+    // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+    // 파일밖에 없어야 한다."
+    #[cfg(windows)]
+    let memory_work = {
+        let (filesystem, work) = wasm_direct_fs::Filesystem::memory().await?;
+        settings.filesystem = filesystem;
+        work
+    };
     #[cfg(unix)]
     crate::platform::owner_permissions(&settings, &settings.state).await?;
     let preferences = settings
@@ -1890,7 +1908,7 @@ async fn serve_owned(
     }
     let (ledger, ledger_work) =
         crate::ledger::Owner::open(ledger, preferences.clone()).await?;
-    let (peer, mut peer_server) = if settings.subsystems.filesystem()
+    let (peer, peer_server) = if settings.subsystems.filesystem()
         || settings.subsystems.desktop()
         || settings.subsystems.vpn()
     {
@@ -1905,7 +1923,11 @@ async fn serve_owned(
     #[cfg(any(feature = "filesystem", feature = "desktop"))]
     let roots_work =
         if settings.subsystems.filesystem() || settings.subsystems.desktop() {
-            let (roots, work) = crate::files::Roots::open().await?;
+            let (roots, work) = crate::files::Roots::open(
+                native_path(&settings.state.join(consts::RUNTIME_DIRECTORY))?
+                    .to_string(),
+            )
+            .await?;
             settings.file_roots = Some(roots);
             Some(work)
         } else {
@@ -1923,6 +1945,16 @@ async fn serve_owned(
     let (enrollments, enrollment_commands) =
         enrollments::Enrollments::open().await?;
     let (workspace, workspace_commands) = workspace::Workspace::open().await?;
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    #[cfg(all(windows, feature = "routing"))]
+    let (routing, routing_work) = if settings.subsystems.routing() {
+        let (routing, work) =
+            crate::routing::Owner::open(&settings, identity.id.clone()).await?;
+        (Some(routing), Some(work))
+    } else {
+        (None, None)
+    };
     #[cfg(feature = "accounts")]
     let (accounts, accounts_work) = if settings.subsystems.accounts() {
         let (accounts, work) =
@@ -2040,6 +2072,8 @@ async fn serve_owned(
         (None, None)
     };
     let state = Rc::new(State {
+        #[cfg(all(windows, feature = "routing"))]
+        routing,
         peer,
         peers: crate::peer::Connections::default(),
         #[cfg(feature = "vpn")]
@@ -2156,40 +2190,32 @@ async fn serve_owned(
     };
     // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
     // 서브시스템이기도 하다."
-    // Bind selects the resident; this HTTP owner submits and consumes accept.
-    #[cfg(windows)]
-    let mut server = HttpServer::from_bound_socket(
-        listener,
-        crate::consts::LISTEN_BACKLOG,
-        StaticHttpRouter::default(),
-    )
-    .await?;
-    #[cfg(not(windows))]
-    let mut server: HttpServer<StaticHttpRouter> =
-        HttpServer::bind(state.settings.listen, crate::consts::LISTEN_BACKLOG)
-            .await?;
+    // The dedicated HTTP task creates and consumes its multishot accept CQ.
     let handlers = state.clone();
-    server.register(
-        0,
-        HttpRoutePattern::from_static(r"^/(v1/[^?]*|healthz)$"),
-        move || {
-            let handlers = handlers.clone();
-            Some(move |request| handle(handlers.clone(), request))
-        },
-    );
-    // 교시: "콘솔은 리소스 취합과 컨트롤러 중계, 그리고 관련된 필수 시설과
-    // UI/UX 외엔 아무 기능도 없어야 한다."
-    if let Some(server) = peer_server.as_mut() {
-        let handlers = state.clone();
+    let server = async move {
+        #[cfg(windows)]
+        let mut server = HttpServer::from_bound_socket(
+            listener,
+            crate::consts::LISTEN_BACKLOG,
+            StaticHttpRouter::default(),
+        )
+        .await?;
+        #[cfg(not(windows))]
+        let mut server: HttpServer<StaticHttpRouter> = HttpServer::bind(
+            handlers.settings.listen,
+            crate::consts::LISTEN_BACKLOG,
+        )
+        .await?;
         server.register(
             0,
-            HttpRoutePattern::from_static(r"^/(peer/[^/]+|v1/[^?]*)$"),
+            HttpRoutePattern::from_static(r"^/(v1/[^?]*|healthz)$"),
             move || {
                 let handlers = handlers.clone();
-                Some(move |request| handle_peer(handlers.clone(), request))
+                Some(move |request| handle(handlers.clone(), request))
             },
         );
-    }
+        Ok(server)
+    };
     let reports = crate::task::run(bridge(state.clone()));
     let supervision = crate::task::run(supervise(state.clone()));
     let collection = {
@@ -2215,6 +2241,23 @@ async fn serve_owned(
         crate::http::Connections::open(server, false).await?;
     let (peer_connections, peer_work) = match peer_server {
         Some(server) => {
+            // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬
+            // 컨트롤러를 통해야 한다."
+            let handlers = state.clone();
+            let server = async move {
+                let mut server = server.await?;
+                server.register(
+                    0,
+                    HttpRoutePattern::from_static(r"^/(peer/[^/]+|v1/[^?]*)$"),
+                    move || {
+                        let handlers = handlers.clone();
+                        Some(move |request| {
+                            handle_peer(handlers.clone(), request)
+                        })
+                    },
+                );
+                Ok(server)
+            };
             let (connections, work) =
                 crate::http::Connections::open(server, true).await?;
             (Some(connections), Some(work))
@@ -2222,8 +2265,18 @@ async fn serve_owned(
         None => (None, None),
     };
     let closing = async {
+        // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+        // 순서대로 두어야 한다."
+        // The HTTP owner receives Stop directly while its background owners
+        // retain their admitted operations through completion.
+        #[cfg(windows)]
+        let stop = state.settings.shutdown.watch().await?;
         let (answer, closed, peer_closed, stopped) = {
             let service = local_connections.next().fuse();
+            #[cfg(windows)]
+            let requested = stop.wait().fuse();
+            #[cfg(not(windows))]
+            let requested = core::future::pending::<Result<()>>().fuse();
             let peers = async {
                 match &peer_connections {
                     Some(peers) => peers.next().await,
@@ -2231,8 +2284,9 @@ async fn serve_owned(
                 }
             }
             .fuse();
-            futures::pin_mut!(service, peers);
+            futures::pin_mut!(service, peers, requested);
             let answer = futures::select! {
+                answer = requested => { phase!("stop requested"); answer },
                 answer = service => { phase!("local HTTP ended"); answer },
                 answer = peers => { phase!("peer HTTP ended"); answer },
                 answer = reports => { phase!("reports ended"); answer },
@@ -2251,11 +2305,32 @@ async fn serve_owned(
                 )
                 .await;
             }
-            let stopped = state.settings.shutdown.request().await?;
+            let stopped = crate::task::observe(
+                state.settings.diagnostics.as_ref(),
+                consts::STOP_PUBLICATION,
+                state.settings.shutdown.request(),
+            )
+            .await?;
+            #[cfg(windows)]
+            if !futures::future::FusedFuture::is_terminated(&requested) {
+                let _ = requested.await;
+            }
             phase!("server");
-            let closed = local_connections.seal().await;
+            let closed = crate::task::observe(
+                state.settings.diagnostics.as_ref(),
+                consts::LOCAL_HTTP_STOP,
+                local_connections.seal(),
+            )
+            .await;
             let peer_closed = match &peer_connections {
-                Some(peers) => peers.seal().await,
+                Some(peers) => {
+                    crate::task::observe(
+                        state.settings.diagnostics.as_ref(),
+                        consts::PEER_HTTP_STOP,
+                        peers.seal(),
+                    )
+                    .await
+                }
                 None => Ok(()),
             };
             if !futures::future::FusedFuture::is_terminated(&service) {
@@ -2268,6 +2343,8 @@ async fn serve_owned(
             }
             (answer, closed, peer_closed, stopped)
         };
+        #[cfg(windows)]
+        stop.close().await?;
         let mut owners_closed = Ok(());
         // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
         // 제거되도록 하라."
@@ -2367,6 +2444,11 @@ async fn serve_owned(
         }
         phase!("HTTP connections");
         let local_closed = local_connections.close().await;
+        #[cfg(all(windows, feature = "routing"))]
+        if let (Some(routing), Some(work)) = (&state.routing, routing_work) {
+            owners_closed = owners_closed.and(routing.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
         let peers_closed = match peer_connections {
             Some(peers) => peers.close().await,
             None => Ok(()),
@@ -2410,6 +2492,12 @@ async fn serve_owned(
         phase!("ledger");
         owners_closed = owners_closed.and(state.ledger.close().await);
         owners_closed = owners_closed.and(ledger_work.await);
+        #[cfg(windows)]
+        {
+            owners_closed = owners_closed
+                .and(state.settings.filesystem.close_memory().await);
+            owners_closed = owners_closed.and(memory_work.await);
+        }
         phase!("complete");
         if stopped {
             closed
@@ -2430,13 +2518,14 @@ async fn serve_owned(
                 .and(owners_closed)
         }
     };
-    let peers = async {
-        match peer_work {
-            Some(work) => work.await,
-            None => Ok(()),
-        }
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    // HTTP owners execute independently and publish completion before join.
+    let answer = closing.await;
+    let local = local_work.await;
+    let peer = match peer_work {
+        Some(work) => work.await,
+        None => Ok(()),
     };
-    let (answer, local, peer) =
-        futures::future::join3(closing, local_work, peers).await;
     answer.and(local).and(peer)
 }

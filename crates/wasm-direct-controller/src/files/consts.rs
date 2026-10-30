@@ -22,6 +22,13 @@ pub(super) const CLIPBOARD_ENTRIES: usize = 256;
 pub(super) const TRANSFER_SECONDS: i64 = 86400;
 pub(super) const PRIVATE_DIRECTORY: u32 = 0o700;
 pub(super) const DIRECTORY: u32 = 0o755;
+#[cfg(not(windows))]
+pub(super) const TRANSFER_DIRECTORY: &str = "transfers";
+#[cfg(windows)]
+pub(super) const TRANSFER_PREFIX: &str = "DataPond-Transfer-";
+pub(super) const TRANSFER_CONTENTS: &str = "contents";
+#[cfg(windows)]
+pub(super) const CLIPBOARD_PREFIX: &str = "DataPond-Clipboard-";
 #[cfg(windows)]
 pub(super) const FILETIME_MILLISECOND: u64 = 10_000;
 #[cfg(windows)]

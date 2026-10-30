@@ -86,32 +86,46 @@ use super::*;
 const _: () = {
     #[inline(always)]
     fn redirect_skb(
-        skb: *const u8,
-        map: *const BpfMap,
+        skb: *const SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_VERDICT>,
+        map: &'static BpfMap,
         key: &i32,
         flags: u64,
     ) -> i64 {
-        bpf_sk_redirect_map(skb, map, u64::from(key.cast_unsigned()), flags)
-            .cast_signed()
+        bpf_sk_redirect_map(
+            skb.cast(),
+            map,
+            u64::from(key.cast_unsigned()),
+            flags,
+        )
+        .cast_signed()
     }
 
     #[inline(always)]
     fn redirect_msg(
-        msg: *const u8,
-        map: *const BpfMap,
+        msg: *const SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
+        map: &'static BpfMap,
         key: &i32,
         flags: u64,
     ) -> i64 {
-        bpf_msg_redirect_map(msg, map, u64::from(key.cast_unsigned()), flags)
-            .cast_signed()
+        bpf_msg_redirect_map(
+            msg.cast(),
+            map,
+            u64::from(key.cast_unsigned()),
+            flags,
+        )
+        .cast_signed()
     }
 
     #[inline(always)]
-    fn update(skops: *const u8, map: *const BpfMap, key: &i32) {
-        bpf_sock_map_update(skops, map, ptr::from_ref(key).cast(), 1);
+    fn update(
+        skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
+        map: &'static BpfMap,
+        key: &i32,
+    ) {
+        bpf_sock_map_update(skops.cast(), map, ptr::from_ref(key).cast(), 1);
     }
 
-    sockmap_programs!();
+    sockmap_programs!(BPF_MAP_TYPE_SOCKMAP);
 
     holds!(
         bpf_prog1, bpf_prog2, bpf_sockmap, bpf_prog4, bpf_prog6, bpf_prog8,
@@ -129,32 +143,36 @@ const _: () = {
 const _: () = {
     #[inline(always)]
     fn redirect_skb(
-        skb: *const u8,
-        map: *const BpfMap,
+        skb: *const SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_VERDICT>,
+        map: &'static BpfMap,
         key: &i32,
         flags: u64,
     ) -> i64 {
-        bpf_sk_redirect_hash(skb, map, ptr::from_ref(key).cast(), flags)
+        bpf_sk_redirect_hash(skb.cast(), map, ptr::from_ref(key).cast(), flags)
             .cast_signed()
     }
 
     #[inline(always)]
     fn redirect_msg(
-        msg: *const u8,
-        map: *const BpfMap,
+        msg: *const SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
+        map: &'static BpfMap,
         key: &i32,
         flags: u64,
     ) -> i64 {
-        bpf_msg_redirect_hash(msg, map, ptr::from_ref(key).cast(), flags)
+        bpf_msg_redirect_hash(msg.cast(), map, ptr::from_ref(key).cast(), flags)
             .cast_signed()
     }
 
     #[inline(always)]
-    fn update(skops: *const u8, map: *const BpfMap, key: &i32) {
-        bpf_sock_hash_update(skops, map, ptr::from_ref(key).cast(), 1);
+    fn update(
+        skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
+        map: &'static BpfMap,
+        key: &i32,
+    ) {
+        bpf_sock_hash_update(skops.cast(), map, ptr::from_ref(key).cast(), 1);
     }
 
-    sockmap_programs!();
+    sockmap_programs!(BPF_MAP_TYPE_SOCKHASH);
 
     holds!(
         bpf_prog1, bpf_prog2, bpf_sockmap, bpf_prog4, bpf_prog6, bpf_prog8,
@@ -166,19 +184,31 @@ const _: () = {
 /// The eight programs of `progs/test_sockmap_kern.h`, spelled once for the
 /// socket map and the socket hash objects: each block names its
 /// `redirect_skb`, `redirect_msg` and `update`, the forms `SOCKMAP`
-/// selects.
+/// selects, and the map type `TEST_MAP_TYPE` of `sock_map` and
+/// `sock_map_redir` (20 entries of a 4-byte key and a 4-byte value); the
+/// arrays `sock_apply_bytes`, `sock_cork_bytes`, `sock_bytes`,
+/// `sock_redir_flags` and `sock_skb_opts` hold 1, 1, 6, 1 and 3 `int`
+/// values. Each program addresses each map through its own `ld_imm64`.
 #[rustc_macro_transparency = "semiopaque"]
-macro sockmap_programs() {
+macro sockmap_programs($map_type:ident) {
+    static SOCK_MAP: BpfMap = BpfMap::new($map_type, 4, 4, 20, 0);
+    static SOCK_MAP_REDIR: BpfMap = BpfMap::new($map_type, 4, 4, 20, 0);
+    static SOCK_APPLY_BYTES: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static SOCK_CORK_BYTES: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static SOCK_BYTES: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 6, 0);
+    static SOCK_REDIR_FLAGS: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
+    static SOCK_SKB_OPTS: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 3, 0);
+
     #[inline(never)]
     fn bpf_prog1(
         context: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_PARSER>,
-        sock_skb_opts: *const u8,
     ) -> u64 {
+        let sock_skb_opts = &raw const SOCK_SKB_OPTS;
         let two: i32 = 2;
-        let f = bpf_map_lookup_elem(
-            sock_skb_opts.cast::<BpfMap>(),
-            ptr::from_ref(&two).cast(),
-        );
+        let f = bpf_map_lookup_elem(sock_skb_opts, ptr::from_ref(&two).cast());
         if !f.is_null() && load32(f, 0) != 0 {
             return i64::from(low32(load32(f, 0)).cast_signed())
                 .cast_unsigned();
@@ -190,9 +220,8 @@ macro sockmap_programs() {
     fn bpf_prog2(
         context: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_VERDICT>,
         packet: &[u8],
-        sock_map: *const u8,
-        sock_skb_opts: *const u8,
     ) -> u64 {
+        let sock_skb_opts = &raw const SOCK_SKB_OPTS;
         let skb = core::ptr::from_ref(context).cast::<u8>();
         let lport = low32(load32(skb, 136));
         let _rport = low32(load32(skb, 132));
@@ -203,22 +232,19 @@ macro sockmap_programs() {
         let _len = low32(address(range.end))
             .wrapping_sub(low32(address(range.start)))
             .cast_signed();
-        let f = bpf_map_lookup_elem(
-            sock_skb_opts.cast::<BpfMap>(),
-            ptr::from_ref(&zero).cast(),
-        );
+        let f = bpf_map_lookup_elem(sock_skb_opts, ptr::from_ref(&zero).cast());
         if !f.is_null() && load32(f, 0) != 0 {
             ret = 3;
             flags =
                 i64::from(low32(load32(f, 0)).cast_signed()).cast_unsigned();
         }
-        redirect_skb(skb, sock_map.cast(), &ret, flags).cast_unsigned()
+        redirect_skb(core::ptr::from_ref(context), &SOCK_MAP, &ret, flags)
+            .cast_unsigned()
     }
 
     #[inline(never)]
     fn bpf_sockmap(
         context: &BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
-        sock_map: *const u8,
     ) -> u64 {
         let skops = core::ptr::from_ref(context).cast::<u8>();
         let op = low32(load32(skops, 0)).cast_signed();
@@ -228,7 +254,7 @@ macro sockmap_programs() {
                 let _rport = low32(load32(skops, 64));
                 if lport == 10000 {
                     let ret: i32 = 1;
-                    update(skops, sock_map.cast::<BpfMap>(), &ret);
+                    update(core::ptr::from_ref(context), &SOCK_MAP, &ret);
                 }
             }
             4 => {
@@ -236,7 +262,7 @@ macro sockmap_programs() {
                 let rport = low32(load32(skops, 64));
                 if rport.swap_bytes() == 10001 {
                     let ret: i32 = 10;
-                    update(skops, sock_map.cast(), &ret);
+                    update(core::ptr::from_ref(context), &SOCK_MAP, &ret);
                 }
             }
             _ => {}
@@ -246,38 +272,37 @@ macro sockmap_programs() {
 
     #[inline(always)]
     fn apply_cork_pull_push_pop(
-        msg: *const u8,
-        sock_apply_bytes: *const u8,
-        sock_cork_bytes: *const u8,
-        sock_bytes: *const u8,
+        msg: *const SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
+        sock_apply_bytes: &'static BpfMap,
+        sock_cork_bytes: &'static BpfMap,
+        sock_bytes: &'static BpfMap,
     ) -> Option<i64> {
         let keys: [i32; 6] = [0, 1, 2, 3, 4, 5];
         let key = |i: usize| ptr::from_ref(&keys[i]).cast::<u8>();
         let int = |p: *const u8| low32(load32(p, 0));
-        let bytes =
-            bpf_map_lookup_elem(sock_apply_bytes.cast::<BpfMap>(), key(0));
+        let bytes = bpf_map_lookup_elem(sock_apply_bytes, key(0));
         if !bytes.is_null() {
-            bpf_msg_apply_bytes(msg, u64::from(int(bytes)));
+            bpf_msg_apply_bytes(msg.cast(), u64::from(int(bytes)));
         }
-        let bytes = bpf_map_lookup_elem(sock_cork_bytes.cast(), key(0));
+        let bytes = bpf_map_lookup_elem(sock_cork_bytes, key(0));
         if !bytes.is_null() {
-            bpf_msg_cork_bytes(msg, u64::from(int(bytes)));
+            bpf_msg_cork_bytes(msg.cast(), u64::from(int(bytes)));
         }
-        let start = bpf_map_lookup_elem(sock_bytes.cast(), key(0));
-        let end = bpf_map_lookup_elem(sock_bytes.cast(), key(1));
+        let start = bpf_map_lookup_elem(sock_bytes, key(0));
+        let end = bpf_map_lookup_elem(sock_bytes, key(1));
         if !start.is_null() && !end.is_null() {
             bpf_msg_pull_data(
-                msg,
+                msg.cast(),
                 u64::from(int(start)),
                 u64::from(int(end)),
                 0,
             );
         }
-        let start_push = bpf_map_lookup_elem(sock_bytes.cast(), key(2));
-        let end_push = bpf_map_lookup_elem(sock_bytes.cast(), key(3));
+        let start_push = bpf_map_lookup_elem(sock_bytes, key(2));
+        let end_push = bpf_map_lookup_elem(sock_bytes, key(3));
         if !start_push.is_null() && !end_push.is_null() {
             let err = bpf_msg_push_data(
-                msg,
+                msg.cast(),
                 u64::from(int(start_push)),
                 u64::from(int(end_push)),
                 0,
@@ -287,11 +312,11 @@ macro sockmap_programs() {
                 return None;
             }
         }
-        let start_pop = bpf_map_lookup_elem(sock_bytes.cast(), key(4));
-        let pop = bpf_map_lookup_elem(sock_bytes.cast(), key(5));
+        let start_pop = bpf_map_lookup_elem(sock_bytes, key(4));
+        let pop = bpf_map_lookup_elem(sock_bytes, key(5));
         if !start_pop.is_null() && !pop.is_null() {
             bpf_msg_pop_data(
-                msg,
+                msg.cast(),
                 u64::from(int(start_pop)),
                 u64::from(int(pop)),
                 0,
@@ -303,16 +328,12 @@ macro sockmap_programs() {
     #[inline(never)]
     fn bpf_prog4(
         context: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
-        sock_apply_bytes: *const u8,
-        sock_cork_bytes: *const u8,
-        sock_bytes: *const u8,
     ) -> u64 {
-        let msg = core::ptr::from_ref(context).cast::<u8>();
         if apply_cork_pull_push_pop(
-            msg,
-            sock_apply_bytes,
-            sock_cork_bytes,
-            sock_bytes,
+            core::ptr::from_ref(context),
+            &SOCK_APPLY_BYTES,
+            &SOCK_CORK_BYTES,
+            &SOCK_BYTES,
         )
         .is_none()
         {
@@ -324,51 +345,43 @@ macro sockmap_programs() {
     #[inline(never)]
     fn bpf_prog6(
         context: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
-        sock_apply_bytes: *const u8,
-        sock_cork_bytes: *const u8,
-        sock_bytes: *const u8,
-        sock_redir_flags: *const u8,
-        sock_map_redir: *const u8,
     ) -> u64 {
-        let msg = core::ptr::from_ref(context).cast::<u8>();
+        let sock_redir_flags = &raw const SOCK_REDIR_FLAGS;
         let zero: i32 = 0;
         let mut key: i32 = 0;
         let mut flags: u64 = 0;
         if apply_cork_pull_push_pop(
-            msg,
-            sock_apply_bytes,
-            sock_cork_bytes,
-            sock_bytes,
+            core::ptr::from_ref(context),
+            &SOCK_APPLY_BYTES,
+            &SOCK_CORK_BYTES,
+            &SOCK_BYTES,
         )
         .is_none()
         {
             return 0;
         }
-        let f = bpf_map_lookup_elem(
-            sock_redir_flags.cast::<BpfMap>(),
-            ptr::from_ref(&zero).cast(),
-        );
+        let f =
+            bpf_map_lookup_elem(sock_redir_flags, ptr::from_ref(&zero).cast());
         if !f.is_null() && load32(f, 0) != 0 {
             key = 2;
             flags =
                 i64::from(low32(load32(f, 0)).cast_signed()).cast_unsigned();
         }
-        redirect_msg(msg, sock_map_redir.cast(), &key, flags).cast_unsigned()
+        redirect_msg(core::ptr::from_ref(context), &SOCK_MAP_REDIR, &key, flags)
+            .cast_unsigned()
     }
 
     #[inline(never)]
     fn bpf_prog8(
         context: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         packet: &[u8],
-        sock_apply_bytes: *const u8,
     ) -> u64 {
+        let sock_apply_bytes = &raw const SOCK_APPLY_BYTES;
         let msg = core::ptr::from_ref(context).cast::<u8>();
         let range = packet.as_ptr_range();
         let zero: i32 = 0;
-        let bytes = bpf_map_lookup_elem(
-            sock_apply_bytes.cast::<BpfMap>(),
-            ptr::from_ref(&zero).cast(),
-        );
+        let bytes =
+            bpf_map_lookup_elem(sock_apply_bytes, ptr::from_ref(&zero).cast());
         if !bytes.is_null() {
             let ret =
                 bpf_msg_apply_bytes(msg, u64::from(low32(load32(bytes, 0))))
@@ -388,15 +401,13 @@ macro sockmap_programs() {
     fn bpf_prog9(
         context: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         packet: &[u8],
-        sock_cork_bytes: *const u8,
     ) -> u64 {
+        let sock_cork_bytes = &raw const SOCK_CORK_BYTES;
         let msg = core::ptr::from_ref(context).cast::<u8>();
         let range = packet.as_ptr_range();
         let zero: i32 = 0;
-        let bytes = bpf_map_lookup_elem(
-            sock_cork_bytes.cast::<BpfMap>(),
-            ptr::from_ref(&zero).cast(),
-        );
+        let bytes =
+            bpf_map_lookup_elem(sock_cork_bytes, ptr::from_ref(&zero).cast());
         if !bytes.is_null() {
             let cork = i64::from(low32(load32(bytes, 0)).cast_signed())
                 .cast_unsigned();
@@ -416,16 +427,12 @@ macro sockmap_programs() {
     #[inline(never)]
     fn bpf_prog10(
         context: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
-        sock_apply_bytes: *const u8,
-        sock_cork_bytes: *const u8,
-        sock_bytes: *const u8,
     ) -> u64 {
-        let msg = core::ptr::from_ref(context).cast::<u8>();
         if apply_cork_pull_push_pop(
-            msg,
-            sock_apply_bytes,
-            sock_cork_bytes,
-            sock_bytes,
+            core::ptr::from_ref(context),
+            &SOCK_APPLY_BYTES,
+            &SOCK_CORK_BYTES,
+            &SOCK_BYTES,
         )
         .is_none()
         {
@@ -460,7 +467,7 @@ const _: () = {
 
 const _: () = {
     #[inline(never)]
-    fn bpf_prog1(_msg: &[u8; 80]) -> u64 {
+    fn bpf_prog1(_msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG>) -> u64 {
         1
     }
 
@@ -468,13 +475,14 @@ const _: () = {
 };
 
 const _: () = {
+    static SOCK_MAP_RX: BpfMap = BpfMap::new(BPF_MAP_TYPE_SOCKMAP, 4, 4, 20, 0);
+    static SOCK_MAP_TX: BpfMap = BpfMap::new(BPF_MAP_TYPE_SOCKMAP, 4, 4, 20, 0);
+
     #[inline(never)]
     fn bpf_prog2(
         context: &SkBuff<BPF_PROG_TYPE_SK_SKB>,
         packet: &mut [u8],
         pulled: &mut [u8],
-        sock_map_rx: *const BpfMap,
-        sock_map_tx: *const BpfMap,
     ) -> u64 {
         let skb = core::ptr::from_ref(context).cast::<u8>();
         let range = packet.as_mut_ptr_range();
@@ -504,6 +512,7 @@ const _: () = {
         store8(d, 6, 0xe);
         store8(d, 7, 0xf);
         if map == 0 {
+            let sock_map_rx = &raw const SOCK_MAP_RX;
             return bpf_sk_redirect_map(
                 skb,
                 sock_map_rx,
@@ -513,6 +522,7 @@ const _: () = {
             .cast_signed()
             .cast_unsigned();
         }
+        let sock_map_tx = &raw const SOCK_MAP_TX;
         bpf_sk_redirect_map(skb, sock_map_tx, u64::from(low32(sk)), 0)
     }
 
@@ -528,7 +538,9 @@ const _: () = {
 /// `__open_and_load`: the kernel loads the four programs.
 const _: () = {
     #[inline(never)]
-    fn prog_skb_verdict(_skb: &[u8; 192]) -> u64 {
+    fn prog_skb_verdict(
+        _skb: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_VERDICT>,
+    ) -> u64 {
         0
     }
 
@@ -537,12 +549,14 @@ const _: () = {
 
 const _: () = {
     #[inline(never)]
-    fn prog_skb_verdict(_skb: &[u8; 192]) -> u64 {
+    fn prog_skb_verdict(_skb: &SkBuff<BPF_PROG_TYPE_SK_SKB>) -> u64 {
         1
     }
 
     #[inline(never)]
-    fn prog_skmsg_verdict(_msg: &[u8; 80]) -> u64 {
+    fn prog_skmsg_verdict(
+        _msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
+    ) -> u64 {
         1
     }
 
@@ -551,7 +565,7 @@ const _: () = {
 
 const _: () = {
     #[inline(never)]
-    fn prog_skb_verdict(_skb: &[u8; 192]) -> u64 {
+    fn prog_skb_verdict(_skb: &SkBuff<BPF_PROG_TYPE_SK_SKB>) -> u64 {
         0
     }
 
@@ -571,18 +585,25 @@ const _: () = {
     static SOCK_MAP_RX: BpfMap = BpfMap::new(BPF_MAP_TYPE_SOCKMAP, 4, 4, 20, 0);
 
     #[inline(never)]
-    fn prog_skb_verdict(_skb: &[u8; 192]) -> u64 {
+    fn prog_skb_verdict(
+        _skb: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_VERDICT>,
+    ) -> u64 {
         1
     }
 
     #[inline(never)]
-    fn prog_skb_verdict_clone(_skb: &[u8; 192], clone_called: &mut i32) -> u64 {
+    fn prog_skb_verdict_clone(
+        _skb: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_VERDICT>,
+        clone_called: &mut i32,
+    ) -> u64 {
         *clone_called = 1;
         1
     }
 
     #[inline(never)]
-    fn prog_skb_parser(_skb: &[u8; 192]) -> u64 {
+    fn prog_skb_parser(
+        _skb: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_PARSER>,
+    ) -> u64 {
         1
     }
 
@@ -715,7 +736,7 @@ const _: () = {
     #[inline(never)]
     fn prog_msg_verdict_common(
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
-        socket_storage: *const BpfMap,
+        socket_storage: &'static BpfMap,
         pid_tgid: u64,
     ) -> i32 {
         let task: *const u8 =
@@ -750,8 +771,7 @@ const _: () = {
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         pid_tgid: u64,
     ) -> u64 {
-        let socket_storage = &raw const SOCKET_STORAGE;
-        i64::from(prog_msg_verdict_common(msg, socket_storage, pid_tgid))
+        i64::from(prog_msg_verdict_common(msg, &SOCKET_STORAGE, pid_tgid))
             .cast_unsigned()
     }
 
@@ -760,8 +780,7 @@ const _: () = {
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         pid_tgid: u64,
     ) -> u64 {
-        let socket_storage = &raw const SOCKET_STORAGE;
-        i64::from(prog_msg_verdict_common(msg, socket_storage, pid_tgid))
+        i64::from(prog_msg_verdict_common(msg, &SOCKET_STORAGE, pid_tgid))
             .cast_unsigned()
     }
 
@@ -770,13 +789,14 @@ const _: () = {
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         pid_tgid: u64,
     ) -> u64 {
-        let socket_storage = &raw const SOCKET_STORAGE;
-        i64::from(prog_msg_verdict_common(msg, socket_storage, pid_tgid))
+        i64::from(prog_msg_verdict_common(msg, &SOCKET_STORAGE, pid_tgid))
             .cast_unsigned()
     }
 
     #[inline(never)]
-    fn prog_skb_verdict(_skb: &[u8; 192]) -> u64 {
+    fn prog_skb_verdict(
+        _skb: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_VERDICT>,
+    ) -> u64 {
         1
     }
 
@@ -821,7 +841,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn prog_skb_verdict_pass(_skb: &[u8; 192]) -> u64 {
+    fn prog_skb_verdict_pass(
+        _skb: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_VERDICT>,
+    ) -> u64 {
         1
     }
 
@@ -876,19 +898,24 @@ const _: () = {
 /// "open_and_load")` on `test_sockmap_redir__open_and_load`: the kernel
 /// loads the two programs.
 const _: () = {
+    static SOCK_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_SOCKMAP, 4, 8, 1, 0);
+    static SOCK_HASH: BpfMap = BpfMap::new(BPF_MAP_TYPE_SOCKHASH, 4, 8, 1, 0);
+    static VERDICT_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 2, 0);
+
     #[inline(never)]
     fn prog_skb_verdict(
-        data: &[u8; 192],
-        sock_map: *const BpfMap,
-        sock_hash: *const BpfMap,
-        verdict_map: *const BpfMap,
+        data: &SkBuff<BPF_PROG_TYPE_SK_SKB>,
         redirect_type: &i32,
         redirect_flags: &i32,
     ) -> u64 {
+        let data = ptr::from_ref(data).cast::<u8>();
+        let sock_map = &raw const SOCK_MAP;
+        let sock_hash = &raw const SOCK_HASH;
+        let verdict_map = &raw const VERDICT_MAP;
         let flags = i64::from(*redirect_flags).cast_unsigned();
         let verdict: i32 = if *redirect_type == 15 {
             low32(
-                bpf_sk_redirect_map(data.as_ptr(), sock_map, 0, flags)
+                bpf_sk_redirect_map(data, sock_map, 0, flags)
                     .cast_signed()
                     .cast_unsigned(),
             )
@@ -897,7 +924,7 @@ const _: () = {
             let key: u32 = 0;
             low32(
                 bpf_sk_redirect_hash(
-                    data.as_ptr(),
+                    data,
                     sock_hash,
                     ptr::from_ref(&key).cast(),
                     flags,
@@ -919,17 +946,18 @@ const _: () = {
 
     #[inline(never)]
     fn prog_msg_verdict(
-        data: &[u8; 80],
-        sock_map: *const BpfMap,
-        sock_hash: *const BpfMap,
-        verdict_map: *const BpfMap,
+        data: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         redirect_type: &i32,
         redirect_flags: &i32,
     ) -> u64 {
+        let data = ptr::from_ref(data).cast::<u8>();
+        let sock_map = &raw const SOCK_MAP;
+        let sock_hash = &raw const SOCK_HASH;
+        let verdict_map = &raw const VERDICT_MAP;
         let flags = i64::from(*redirect_flags).cast_unsigned();
         let verdict: i32 = if *redirect_type == 15 {
             low32(
-                bpf_msg_redirect_map(data.as_ptr(), sock_map, 0, flags)
+                bpf_msg_redirect_map(data, sock_map, 0, flags)
                     .cast_signed()
                     .cast_unsigned(),
             )
@@ -938,7 +966,7 @@ const _: () = {
             let key: u32 = 0;
             low32(
                 bpf_msg_redirect_hash(
-                    data.as_ptr(),
+                    data,
                     sock_hash,
                     ptr::from_ref(&key).cast(),
                     flags,
@@ -981,7 +1009,7 @@ const _: () = {
     static VERDICT_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 2, 0);
 
     #[inline(always)]
-    fn count_verdict(verdict_map: *const BpfMap, verdict: i32) -> u64 {
+    fn count_verdict(verdict_map: &'static BpfMap, verdict: i32) -> u64 {
         let count =
             bpf_map_lookup_elem(verdict_map, ptr::from_ref(&verdict).cast());
         if !count.is_null() {
@@ -1011,7 +1039,7 @@ const _: () = {
     ) -> u64 {
         let sock_map = &raw const SOCK_MAP;
         let sock_hash = &raw const SOCK_HASH;
-        let verdict_map = &raw const VERDICT_MAP;
+        let verdict_map = &VERDICT_MAP;
         let zero: u32 = 0;
         let verdict = if *test_sockmap {
             bpf_sk_redirect_map(
@@ -1041,7 +1069,7 @@ const _: () = {
     ) -> u64 {
         let sock_map = &raw const SOCK_MAP;
         let sock_hash = &raw const SOCK_HASH;
-        let verdict_map = &raw const VERDICT_MAP;
+        let verdict_map = &VERDICT_MAP;
         let zero: u32 = 0;
         let flags: u64 = if *test_ingress { 1 } else { 0 };
         let verdict = if *test_sockmap {
@@ -1071,7 +1099,7 @@ const _: () = {
     ) -> u64 {
         let sock_map = &raw const SOCK_MAP;
         let sock_hash = &raw const SOCK_HASH;
-        let verdict_map = &raw const VERDICT_MAP;
+        let verdict_map = &VERDICT_MAP;
         let zero: u32 = 0;
         let verdict = if *test_sockmap {
             bpf_msg_redirect_map(
@@ -1103,7 +1131,7 @@ const _: () = {
     ) -> u64 {
         let sock_map = &raw const SOCK_MAP;
         let sock_hash = &raw const SOCK_HASH;
-        let verdict_map = &raw const VERDICT_MAP;
+        let verdict_map = &VERDICT_MAP;
         let mut zero: u32 = 0;
         let err = if *test_sockmap {
             bpf_sk_select_reuseport(
@@ -1230,7 +1258,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn prog_skb_parser(_skb: &[u8; 192], pkt_size: &i32) -> u64 {
+    fn prog_skb_parser(
+        _skb: &SkBuff<BPF_PROG_TYPE_SK_SKB, BPF_SK_SKB_STREAM_PARSER>,
+        pkt_size: &i32,
+    ) -> u64 {
         i64::from(*pkt_size).cast_unsigned()
     }
 

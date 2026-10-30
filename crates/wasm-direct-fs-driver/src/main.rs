@@ -34,9 +34,19 @@ struct Options {
     remote_config: Option<String>,
 }
 
+// 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서 로그 파일은
+// 하나 뿐이다."
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    let options = Options::parse();
+    let runtime = options.runtime.clone();
+    let result = wasm_direct_fs_driver::network::Network::open()
+        .and_then(|_network| run(options));
+    wasm_direct_fs_driver::finish(runtime, result)
+}
+
+#[cfg(not(windows))]
 fn main() -> Result<()> {
-    #[cfg(windows)]
-    let _network = wasm_direct_fs_driver::network::Network::open()?;
     let options = Options::parse();
     let root = options.root.clone();
     let runtime = options.runtime.clone();

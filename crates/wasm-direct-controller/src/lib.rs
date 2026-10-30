@@ -41,6 +41,9 @@ mod peer;
 pub mod platform;
 pub mod process;
 pub mod relay;
+// 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+#[cfg(all(windows, feature = "routing"))]
+mod routing;
 pub mod shutdown;
 mod subsystems;
 mod task;
@@ -124,12 +127,14 @@ pub fn run(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
 pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
-    runtime.clone().try_block_on(serve(
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+    // Keep resident owners in one heap-pinned future through shutdown.
+    runtime.clone().try_block_on(alloc::boxed::Box::pin(serve(
         runtime,
         settings,
         #[cfg(windows)]
         None,
-    ))
+    )))
 }
 
 // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
@@ -169,6 +174,12 @@ pub async fn serve(
         )
         .await?;
         settings.diagnostics = Some(diagnostics.clone());
+        // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+        // 로그 파일은 하나 뿐이다."
+        #[cfg(windows)]
+        settings
+            .processes
+            .set_diagnostics(settings.diagnostics.clone());
         // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
         // 환경에서는 트레이 아이콘을 가져야 한다."
         // The process owns one release queue for its API and tray workers.
@@ -186,7 +197,9 @@ pub async fn serve(
         // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
         // 서브시스템이기도 하다."
         #[cfg(all(windows, feature = "inventory"))]
-        let probes = if settings.subsystems.inventory() {
+        let probes = if settings.subsystems.inventory()
+            || settings.subsystems.routing()
+        {
             let (probes, workers) = tool::Probes::open(runtime.clone()).await?;
             settings.probes = Some(probes.clone());
             Some((probes, workers))

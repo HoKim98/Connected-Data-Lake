@@ -84,11 +84,15 @@ spec:
               containerPort: {{ .Values.runtime.httpPort }}
             - name: peers
               containerPort: {{ .Values.cluster.peerPort }}
+            - name: ready
+              containerPort: {{ .Values.cluster.readyPort }}
             - name: sessions
               containerPort: {{ .Values.relay.sessionPort }}
           readinessProbe:
-            tcpSocket:
-              port: sessions
+            # 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+            httpGet:
+              path: /
+              port: ready
             periodSeconds: 2
             timeoutSeconds: 5
           resources:

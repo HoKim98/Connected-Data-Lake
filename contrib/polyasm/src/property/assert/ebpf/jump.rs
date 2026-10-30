@@ -210,11 +210,11 @@ const _: () = {
 /// The unprivileged loader reads as `jump_test_3_unprivileged`: the kernel ends
 /// the load for it.
 const _: () = {
+    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
+
     #[inline(never)]
-    fn jump_test_3(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        map: *const BpfMap,
-    ) -> u64 {
+    fn jump_test_3(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let map = &raw const MAP_HASH_8B;
         let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 56];
         let mut r2 = frame.len();
@@ -246,9 +246,9 @@ const _: () = {
     #[inline(never)]
     fn jump_test_3_unprivileged(
         context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        map: *const BpfMap,
     ) -> u64 {
         unprivileged();
+        let map = &raw const MAP_HASH_8B;
         let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 56];
         let mut r2 = frame.len();
@@ -446,7 +446,7 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jump_test_6() -> u64 {
+    fn jump_test_6(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 2;
         'insn22: {
@@ -470,7 +470,7 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn jump_test_7() -> u64 {
+    fn jump_test_7(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         'insn21: {
             if r0 != 2 {
@@ -498,7 +498,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_test_8() -> u64 {
+    fn jump_test_8(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 2;
         'insn21: {
@@ -536,7 +536,7 @@ const _: () = {
 /// range from insn 1 to 4"`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn jump_call_test_9() -> u64 {
+    fn jump_call_test_9(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let _r0: u64 = 1;
         ended()
     }
@@ -552,7 +552,7 @@ const _: () = {
 /// kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn jump_call_test_10() -> u64 {
+    fn jump_call_test_10(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let _r0: u64 = 1;
         ended()
     }
@@ -609,7 +609,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_call_test_11() -> u64 {
+    fn jump_call_test_11(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let _r0: u64 = 1;
         let _r0 = subprog_6();
         3
@@ -625,7 +625,9 @@ const _: () = {
 /// loads the program.
 const _: () = {
     #[inline(never)]
-    fn jump_dead_code_elimination() -> u64 {
+    fn jump_dead_code_elimination(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let mut r0: u64 = 1;
         let mut r3: u64 = 0;
         r3 = r3.wrapping_neg();
@@ -656,7 +658,10 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn jset32_bpf_k(packet: &[u8]) -> u64 {
+    fn jset32_bpf_k(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         if low32(r7) & (-2_i32).cast_unsigned() != 0 {
@@ -677,7 +682,10 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset32_bpf_x(packet: &[u8]) -> u64 {
+    fn jset32_bpf_x(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         let mut r8: u64 = 0x8000000000000000;
@@ -700,7 +708,9 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset32_ignores_upper_bits() -> u64 {
+    fn jset32_ignores_upper_bits(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let mut r0: u64 = 0;
         let r7: u64 = 0x8000000000000000;
         let r8: u64 = 0x8000000000000000;
@@ -725,7 +735,10 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn jset32_min_max_deduction(random: u64) -> u64 {
+    fn jset32_min_max_deduction(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) & 0x10 == 0 {
@@ -738,7 +751,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jeq32_min_max_deduction(random: u64) -> u64 {
+    fn jeq32_min_max_deduction(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) != 0x10 {
@@ -751,7 +767,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne32_min_max_deduction(random: u64) -> u64 {
+    fn jne32_min_max_deduction(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) != 0x10 {
@@ -788,7 +807,10 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(packet: &[u8]) -> u64 {
+            fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+                packet: &[u8],
+            ) -> u64 {
                 let r0: u64 = 0;
                 let $r7 = direct_packet_r7!(packet, r0);
                 $(let $r8: u64 = $value;)?
@@ -857,7 +879,10 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(random: u64) -> u64 {
+            fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+                random: u64,
+            ) -> u64 {
                 let $r7 = $random(random);
                 let r0 = u64::from(2_u32);
                 let $r8: u64 = $value;
@@ -915,6 +940,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jgt32_range_bound_deduction_reg_op_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         value: Option<&mut [u8; 48]>,
         classid: u64,
     ) -> u64 {
@@ -937,6 +963,7 @@ const _: () = {
 
     #[inline(never)]
     fn jgt32_range_bound_deduction_reg1_op_reg2_reg1_unknown(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         value: Option<&mut [u8; 48]>,
         classid: u64,
     ) -> u64 {
@@ -960,6 +987,7 @@ const _: () = {
 
     #[inline(never)]
     fn jle32_range_bound_deduction_reg1_op_reg2_reg2_unknown(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         value: Option<&mut [u8; 48]>,
         classid: u64,
     ) -> u64 {
@@ -995,7 +1023,9 @@ const _: () = {
 /// = ACCEPT, .retval = 1`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jeq32_jne32_bounds_checking() -> u64 {
+    fn jeq32_jne32_bounds_checking(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r6: u64 = 563;
         let mut r2: u64 = 0;
         r2 = r2.wrapping_neg();
@@ -1021,7 +1051,10 @@ const _: () = {
 /// 0, 0 over seven packet words: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset_functional(packet: &[u8]) -> u64 {
+    fn jset_functional(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         let mut r8: u64 = 0x8000000000000001;
@@ -1050,7 +1083,10 @@ const _: () = {
 /// .retval = 2`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset_sign_extend(packet: &[u8]) -> u64 {
+    fn jset_sign_extend(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         if r7 & i64::from(0x80000000_u32.cast_signed()).cast_unsigned() == 0 {
@@ -1069,7 +1105,9 @@ const _: () = {
 /// kernel loads the program for both loaders.
 const _: () = {
     #[inline(never)]
-    fn jset_known_const_compare() -> u64 {
+    fn jset_known_const_compare(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 1;
         if r0 & 1 == 0 {
             let _r8 = ended();
@@ -1090,7 +1128,9 @@ const _: () = {
 /// it.
 const _: () = {
     #[inline(never)]
-    fn jset_known_const_compare_bad() -> u64 {
+    fn jset_known_const_compare_bad(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         if r0 & 1 == 0 {
             let _r8 = ended();
@@ -1099,7 +1139,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jset_known_const_compare_bad_unprivileged() -> u64 {
+    fn jset_known_const_compare_bad_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let r0: u64 = 0;
         if r0 & 1 == 0 {
@@ -1128,7 +1170,10 @@ const _: () = {
 /// loads for it.
 const _: () = {
     #[inline(never)]
-    fn jset_unknown_const_compare_taken(random: u64) -> u64 {
+    fn jset_unknown_const_compare_taken(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         if r0 & 1 != 0 {
             let _r8 = ended();
@@ -1137,7 +1182,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jset_unknown_const_compare_taken_unprivileged(random: u64) -> u64 {
+    fn jset_unknown_const_compare_taken_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         unprivileged();
         let r0 = random;
         if r0 & 1 != 0 {
@@ -1147,7 +1195,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jset_unknown_const_compare_not_taken(random: u64) -> u64 {
+    fn jset_unknown_const_compare_not_taken(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let r0 = random;
         if r0 & 1 == 0 {
             let _r8 = ended();
@@ -1156,7 +1207,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jset_unknown_const_compare_not_taken_unprivileged(random: u64) -> u64 {
+    fn jset_unknown_const_compare_not_taken_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         unprivileged();
         let r0 = random;
         if r0 & 1 == 0 {
@@ -1181,7 +1235,10 @@ const _: () = {
 /// program for both loaders.
 const _: () = {
     #[inline(never)]
-    fn jset_half_known_const_compare(random: u64) -> u64 {
+    fn jset_half_known_const_compare(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 |= 2;
         if r0 & 3 == 0 {
@@ -1202,7 +1259,10 @@ const _: () = {
 /// program for both loaders.
 const _: () = {
     #[inline(never)]
-    fn jset_range(random: u64) -> u64 {
+    fn jset_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r1 = random;
         let r0: u64 = 0;
         r1 &= 0xff;
@@ -1230,7 +1290,7 @@ const _: () = {
 /// the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jit_jsgt_jslt() -> u64 {
+    fn jit_jsgt_jslt(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r1: u64 = 0x80000000;
         let r2: u64 = 0x0;
         if r1.cast_signed() <= r2.cast_signed() {
@@ -1276,6 +1336,7 @@ const _: () = {
 
     #[inline(never)]
     fn jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         random: u64,
     ) -> u64 {
         let r0 = random;
@@ -1287,6 +1348,7 @@ const _: () = {
 
     #[inline(never)]
     fn jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         random: u64,
     ) -> u64 {
         let r0 = random;
@@ -1297,11 +1359,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jit_torturous_jumps_in_subprog(random_1: u64, random_2: u64) -> u64 {
-        let _r0 =
-            jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(random_1);
-        let _r0 =
-            jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding(random_2);
+    fn jit_torturous_jumps_in_subprog(
+        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        random_1: u64,
+        random_2: u64,
+    ) -> u64 {
+        let _r0 = jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(
+            context, random_1,
+        );
+        let _r0 = jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding(
+            context, random_2,
+        );
         let mut _frame = [0_u8; 32];
         let r10 = _frame.len();
         _frame[r10 - 32] = 0;
@@ -1325,7 +1393,10 @@ const _: () = {
 /// loads the program for it.
 const _: () = {
     #[inline(never)]
-    fn gotol_small_imm(time: u64) -> u64 {
+    fn gotol_small_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         if r0 == 0 {
             r0 = 2;
@@ -1336,7 +1407,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn gotol_small_imm_unprivileged(time: u64) -> u64 {
+    fn gotol_small_imm_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         unprivileged();
         let mut r0 = time;
         if r0 == 0 {
@@ -1371,7 +1445,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn gotol_large_imm() -> u64 {
+    fn gotol_large_imm(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0;
         // 40000 = 5 * 5 * 5 * 5 * 2 * 2 * 2 * 2 * 2 * 2 copies
         five! { five! { five! { five! {
@@ -1383,7 +1457,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn gotol_large_imm_unprivileged() -> u64 {
+    fn gotol_large_imm_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0;
         // 40000 = 5 * 5 * 5 * 5 * 2 * 2 * 2 * 2 * 2 * 2 copies
@@ -1404,7 +1480,7 @@ const _: () = {
 /// branch returns 0. `__success`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn dummy_test() -> u64 {
+    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         0
     }
 
@@ -1419,7 +1495,7 @@ const _: () = {
 /// invalid mem access 'scalar'")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn or_jmp32_k() -> u64 {
+    fn or_jmp32_k(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
         r0 = div64(r0, 1);
         let _r1: u64 = 0;
@@ -1458,6 +1534,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn btf_jit_convergence_je_jmp(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         random: u64,
         value: Option<&mut [u8; 256]>,
         random_r7: u64,

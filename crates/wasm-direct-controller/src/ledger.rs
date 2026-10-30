@@ -63,12 +63,26 @@ impl Ledger {
 
     pub async fn load(preferences: &configuration::Owner) -> Result<Self> {
         let state = preferences.read(|state| Ok(state.clone())).await?;
+        // 교시: "이 정보는 로컬 컨트롤러에 있다." Keep the linked account's
+        // existing identity when rebuilding the in-memory workspace.
+        let identity = |sub: String| {
+            #[cfg(feature = "accounts")]
+            if let Some(link) = state
+                .federation
+                .links
+                .iter()
+                .find(|link| link.user.sub == sub)
+            {
+                return link.user.clone();
+            }
+            User {
+                sub,
+                ..User::default()
+            }
+        };
         let mut ledger = Self::default();
         for (subject, account) in state.accounts {
-            let user = User {
-                sub: subject.clone(),
-                ..User::default()
-            };
+            let user = identity(subject.clone());
             if account.cloud {
                 ledger.cloud_links.insert(subject.clone(), user.clone());
             }
@@ -81,10 +95,7 @@ impl Ledger {
                 document.profile = profile;
             }
         }
-        ledger.active = state.active.map(|sub| User {
-            sub,
-            ..User::default()
-        });
+        ledger.active = state.active.map(identity);
         Ok(ledger)
     }
 

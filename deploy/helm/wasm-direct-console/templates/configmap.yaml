@@ -12,6 +12,8 @@
     {{- $config := dict "consoleOrigin" $origin "issuer" $issuer "clientId" .Values.keycloak.clientId "dataRoot" "/var/lib/wasm-direct-console" "controllerUrl" .Values.console.controllerUrl "downloads" .Values.console.downloads "drivers" .Values.console.drivers -}}
     {{/* 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는 서비스를 그대로 사용할 계획이다." */}}
     {{- $_ := set $config "anonymousLinkOrigin" .Values.console.anonymousLinkOrigin -}}
+    {{/* 교시: "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다." */}}
+    {{- $_ := set $config "relayOrigin" .Values.console.relayOrigin -}}
     {{/* 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다." */}}
     {{- $_ := set $config "releaseManifest" (required "releases.manifest must be supplied with --values" .Values.releases.manifest) -}}
     {{- $_ := set $config "jwks" .Values.keycloak.jwks -}}

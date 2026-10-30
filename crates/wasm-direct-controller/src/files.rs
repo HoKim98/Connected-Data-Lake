@@ -15,14 +15,9 @@ use wasm_direct_console::{
     Document, ResourceKind, User, control, model::tenant, storage,
 };
 use wasm_direct_core::{
-    buf::Buf,
     builtins,
-    epipe::{
-        ElementResult, ElementState, StaticElement,
-        builtins::{FileSink, FileSrc},
-        from_value,
-    },
     error::{ErrorKind, bail},
+    fd::AsRawFd,
     fs::{File, FileOptions, FileType},
     futures::TryStreamExt,
     path::PathBuf as CorePath,
@@ -45,8 +40,9 @@ pub(crate) use worker::Operations;
 #[cfg(windows)]
 mod windows;
 
-/// Feeds stored parts through core's FileSrc and FileSink with one shared
-/// pool.
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
+// 없다."
+/// Publishes queued memory parts through the destination's eDMA handle.
 async fn assemble(
     fs: Filesystem,
     root: String,
@@ -54,59 +50,41 @@ async fn assemble(
     parts: u64,
     size: u64,
 ) -> Result<()> {
-    let mut state = ElementState::<usize>::try_with_capacity(1)?;
-    state.create_buffer_pool(PART, 1)?;
-    let mut bufs: [_; 1] = state
-        .into_bufs()
-        .try_into()
-        .map_err(|_| ErrorKind::InvalidData)?;
-    let template = from_value(json!({"path":path,"mkdir":true}))?;
-    let mut sink = FileSink::init(&template, &bufs, &[]).await?;
+    let file = File::open(
+        &path,
+        FileOptions::default().write_only().create().truncate(),
+    )
+    .await?;
     let result = async {
         let mut offset = 0u64;
         for _ in 0..parts {
-            let (stat, part) =
-                fs.materialize(&format!("{root}/parts/{offset}")).await?;
-            let end = offset
-                .checked_add(stat.size)
-                .ok_or(ErrorKind::InvalidData)?;
-            if stat.size == 0 || stat.size > PART as u64 || end > size {
+            let part = fs.read(&format!("{root}/parts/{offset}")).await?;
+            let length = part.len() as u64;
+            let end =
+                offset.checked_add(length).ok_or(ErrorKind::InvalidData)?;
+            if length == 0 || length > PART as u64 || end > size {
                 bail!(InvalidData, "invalid stored file transfer part");
             }
-            let template =
-                from_value(json!({"path":part,"chunk-size":PART.to_string()}))?;
-            let mut source = FileSrc::init(&template, &[], &bufs).await?;
-            loop {
-                match source.call([], &mut bufs).await? {
-                    ElementResult::Ready(chunk) => {
-                        offset = offset
-                            .checked_add(chunk.len() as u64)
-                            .filter(|offset| *offset <= end)
-                            .ok_or(ErrorKind::InvalidData)?;
-                        sink.call([Some(chunk)], &mut []).await?;
-                    }
-                    ElementResult::Fuse => break,
-                    _ => bail!(InvalidData, "invalid stored part stream"),
+            let mut written = 0usize;
+            while written < part.len() {
+                let count = file
+                    .write_to(offset as i64, &part[written..])
+                    .await? as usize;
+                if count == 0 {
+                    return Err(ErrorKind::WriteZero.into());
                 }
-            }
-            if offset != end {
-                bail!(InvalidData, "stored file transfer part is truncated");
+                written += count;
+                offset += count as u64;
             }
         }
         if offset != size {
             bail!(InvalidData, "file transfer size differs from its parts");
         }
-        Ok::<(), wasm_direct_core::error::Error>(())
+        file.flush().await
     }
     .await;
-    let closed = sink.call([None], &mut []).await;
-    result?;
-    closed?;
-    let file = File::open(&path, FileOptions::default().write_only()).await?;
-    let flushed = file.flush().await;
     let closed = file.close().await;
-    flushed?;
-    closed
+    result.and(closed)
 }
 
 #[derive(Clone, Serialize)]
@@ -128,7 +106,7 @@ async fn locations(
     settings: &Settings,
     document: &Document,
     scope: Option<&str>,
-) -> Vec<Location> {
+) -> Result<Vec<Location>> {
     let mut locations = BTreeMap::new();
     // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
     #[cfg(feature = "desktop")]
@@ -138,11 +116,7 @@ async fn locations(
             Location {
                 id: String::from("clipboard"),
                 name: String::from("클립보드"),
-                root: settings
-                    .state
-                    .join("runtime")
-                    .join("clipboard")
-                    .join(tenant(&document.owner)),
+                root: clipboard_directory(settings, &tenant(&document.owner))?,
                 filesystem: String::new(),
                 total_bytes: None,
                 available_bytes: None,
@@ -275,10 +249,10 @@ async fn locations(
             },
         );
     }
-    locations
+    Ok(locations
         .into_values()
         .filter(|location| scope.is_none_or(|scope| location.id == scope))
-        .collect()
+        .collect())
 }
 
 pub(crate) async fn validate_location(
@@ -290,7 +264,7 @@ pub(crate) async fn validate_location(
     // 교시: "컨트롤러는 모든 권한을 무제한으로 여므로, 권한 제어나 접근 제한
     // 기능이 존재하면 안 된다."
     if locations(settings, document, Some(location))
-        .await
+        .await?
         .is_empty()
     {
         bail!(NotFound, "the filesystem resource is not present");
@@ -324,11 +298,16 @@ async fn virtual_store(
     settings: &Settings,
     location: &Location,
 ) -> Result<Filesystem> {
+    resident_store(settings, native_path(&location.root)?.to_string()).await
+}
+
+async fn resident_store(
+    settings: &Settings,
+    root: String,
+) -> Result<Filesystem> {
     #[cfg(all(windows, feature = "lifecycle"))]
     if let Some(native) = &settings.native {
-        return native
-            .store(Some(native_path(&location.root)?.to_string()))
-            .await;
+        return native.store(Some(root)).await;
     }
     // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
     // 서브시스템이기도 하다."
@@ -336,7 +315,7 @@ async fn virtual_store(
         .file_roots
         .as_ref()
         .ok_or(ErrorKind::NotConnected)?
-        .store(native_path(&location.root)?.to_string())
+        .store(root)
         .await
 }
 
@@ -381,12 +360,7 @@ async fn list(
     if location.virtual_filesystem {
         let fs = virtual_store(settings, location).await?;
         if path.is_empty() && !location.read_only {
-            builtins::fs::mkdir(
-                &CorePath::try_from(fs.table_path("").as_str())?,
-                PRIVATE_DIRECTORY,
-                true,
-            )
-            .await?;
+            fs.mkdir("").await?;
         }
         for entry in fs.list(path).await? {
             let child = entry["name"].as_str().ok_or(ErrorKind::InvalidData)?;
@@ -457,7 +431,7 @@ async fn exists(
             Err(error) if *error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        CorePath::try_from(fs.table_path(path).as_str())?
+        return fs.is_directory(path).await;
     } else {
         native_path(&host_path(location, path, true).await?)?
     };
@@ -570,12 +544,7 @@ async fn import_tree(
     }
     let mut pending = alloc::vec![(source.clone(), destination.to_string())];
     while let Some((directory, prefix)) = pending.pop() {
-        builtins::fs::mkdir(
-            &CorePath::try_from(fs.table_path(&prefix).as_str())?,
-            DIRECTORY,
-            true,
-        )
-        .await?;
+        fs.mkdir(&prefix).await?;
         let mut listing = builtins::fs_stream::listdir(&directory).await?;
         while let Some(entry) = listing.try_next().await? {
             let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
@@ -606,8 +575,7 @@ async fn export_tree(
         Err(error) if *error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let source_path = CorePath::try_from(fs.table_path(source).as_str())?;
-    if !builtins::fs::statx(&source_path).await?.is_dir() {
+    if !fs.is_directory(source).await? {
         return Err(ErrorKind::InvalidInput.into());
     }
     fs.export(source, destination).await?;
@@ -643,15 +611,10 @@ async fn copy_tree(
                 fs.write(&destination, &contents).await?;
             }
             Err(error) if *error.kind() == ErrorKind::NotFound => {
-                let directory =
-                    CorePath::try_from(fs.table_path(&source).as_str())?;
-                builtins::fs::statx(&directory).await?;
-                builtins::fs::mkdir(
-                    &CorePath::try_from(fs.table_path(&destination).as_str())?,
-                    DIRECTORY,
-                    true,
-                )
-                .await?;
+                if !fs.is_directory(&source).await? {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                fs.mkdir(&destination).await?;
                 for entry in fs.list(&source).await? {
                     let name =
                         entry["name"].as_str().ok_or(ErrorKind::InvalidData)?;
@@ -736,7 +699,7 @@ async fn extract(
     {
         bail!(AlreadyExists, "archive destination already exists");
     }
-    let scratch = settings.state.join("transfers").join(token().await?);
+    let scratch = transfer_directory(settings, &token().await?)?;
     let staging = scratch.join("contents");
     builtins::fs::mkdir(&native_path(&staging)?, PRIVATE_DIRECTORY, true)
         .await?;
@@ -923,7 +886,48 @@ struct Transfer {
     #[serde(default)]
     extract: bool,
     source: Option<String>,
+    native: Option<String>,
+    store: Option<String>,
     expires: i64,
+}
+
+// 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고, 다운로드가 끝나면 임시
+// 디렉토리는 폐기되어야 함은 원칙이다."
+fn transfer_directory(settings: &Settings, id: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let root = settings
+            .environment
+            .temporary
+            .as_ref()
+            .ok_or(ErrorKind::NotFound)?;
+        Ok(PathBuf::from(root).join(format!("{TRANSFER_PREFIX}{id}")))
+    }
+    #[cfg(not(windows))]
+    Ok(settings.state.join(TRANSFER_DIRECTORY).join(id))
+}
+
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에
+// 없어야 한다." Native clipboard file offers use the Windows temporary area.
+pub(crate) fn clipboard_directory(
+    settings: &Settings,
+    account: &str,
+) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let root = settings
+            .environment
+            .temporary
+            .as_ref()
+            .ok_or(ErrorKind::NotFound)?;
+        Ok(PathBuf::from(root).join(format!("{CLIPBOARD_PREFIX}{account}")))
+    }
+    #[cfg(not(windows))]
+    Ok(settings
+        .state
+        .join("runtime")
+        .join("clipboard")
+        .join(account))
 }
 
 fn input<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -986,7 +990,7 @@ pub(crate) async fn open_queue(
     // 교시: "컨트롤러는 모든 권한을 무제한으로 여므로, 권한 제어나 접근 제한
     // 기능이 존재하면 안 된다."
     let mut source = locations(settings, document, Some(location))
-        .await
+        .await?
         .into_iter()
         .find(|source| source.id == location)
         .ok_or(ErrorKind::NotFound)?;
@@ -1069,7 +1073,7 @@ pub(crate) async fn export_source(
     // 교시: "컨트롤러는 모든 권한을 무제한으로 여므로, 권한 제어나 접근 제한
     // 기능이 존재하면 안 된다."
     let source = locations(settings, document, Some(location))
-        .await
+        .await?
         .into_iter()
         .find(|source| source.id == location)
         .ok_or(ErrorKind::NotFound)?;
@@ -1105,7 +1109,7 @@ async fn execute_inner(
             "this file operation does not accept file data"
         );
     }
-    let catalog = locations(settings, document, scope).await;
+    let catalog = locations(settings, document, scope).await?;
     if scope.is_some() && catalog.is_empty() {
         bail!(NotFound, "the filesystem resource is not present");
     }
@@ -1263,13 +1267,10 @@ async fn execute_inner(
             .await?;
         }
         if operation == "cancel" {
-            if matches!(location.id.as_str(), "clipboard" | "clipboard-out") {
-                fs.delete(&root).await?;
-                fs.flush().await?;
-                return Ok(json!({"cancelled":true}));
-            }
-            state.expires = 0;
-            storage::write(fs, &journal, &state, key.as_deref()).await?;
+            // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은
+            // 로그 파일밖에 없어야 한다."
+            fs.delete(&root).await?;
+            fs.flush().await?;
             return Ok(json!({"cancelled":true}));
         }
         if operation == "read" && !state.upload {
@@ -1285,9 +1286,35 @@ async fn execute_inner(
                 .as_u64()
                 .unwrap_or(PART as u64)
                 .min(PART as u64);
-            *output = fs
-                .read_range(&format!("{root}/contents"), offset, length)
+            // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+            // 파일밖에 없어야 한다." Native downloads retain a path
+            // and read the selected source.
+            *output = if let Some(path) = &state.native {
+                let file = File::open(
+                    &CorePath::try_from(path.as_str())?,
+                    FileOptions::default().read_only(),
+                )
                 .await?;
+                let mut bytes = Vec::new();
+                let read = builtins::pipe::pread(
+                    file.as_raw_fd(),
+                    offset as i64,
+                    &mut bytes,
+                    length,
+                    false,
+                )
+                .await;
+                let closed = file.close().await;
+                read?;
+                closed?;
+                bytes
+            } else if let Some(root) = &state.store {
+                let source = resident_store(settings, root.clone()).await?;
+                source.read_range(&state.path, offset, length).await?
+            } else {
+                fs.read_range(&format!("{root}/contents"), offset, length)
+                    .await?
+            };
             return Ok(
                 json!({"offset":offset,"end":offset+output.len() as u64==size}),
             );
@@ -1341,19 +1368,19 @@ async fn execute_inner(
         // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
         // A streamed browser decoder determines the archive size at EOF.
         state.size = Some(state.received);
-        let scratch = settings.state.join("transfers");
+        let scratch = transfer_directory(settings, id)?;
         builtins::fs::mkdir(&native_path(&scratch)?, PRIVATE_DIRECTORY, true)
             .await?;
-        let temporary = scratch.join(id);
-        assemble(
-            fs,
-            root.clone(),
-            native_path(&temporary)?,
-            state.parts,
-            state.received,
-        )
-        .await?;
+        let temporary = scratch.join(TRANSFER_CONTENTS);
         let result = async {
+            assemble(
+                fs,
+                root.clone(),
+                native_path(&temporary)?,
+                state.parts,
+                state.received,
+            )
+            .await?;
             if state.extract {
                 extract(
                     settings,
@@ -1364,13 +1391,6 @@ async fn execute_inner(
                 )
                 .await?;
             } else {
-                fs.import(
-                    &native_path(&temporary)?,
-                    &format!("{root}/contents"),
-                    &[],
-                    false,
-                )
-                .await?;
                 if location.virtual_filesystem {
                     let destination = virtual_store(settings, location).await?;
                     if !state.overwrite
@@ -1431,10 +1451,13 @@ async fn execute_inner(
             }
             state.complete = true;
             storage::write(fs, &journal, &state, key.as_deref()).await?;
+            if state.parts > 0 {
+                fs.delete(&format!("{root}/parts")).await?;
+            }
             Ok(json!({"complete":true,"size":state.size}))
         }
         .await;
-        let _ = builtins::fs::unlink(&native_path(&temporary)?).await;
+        let _ = remove_tree(native_path(&scratch)?).await;
         return result;
     }
     let location = catalog
@@ -1529,13 +1552,14 @@ async fn execute_inner(
         }
         let id = token().await?;
         let root = format!("{user_root}/transfers/{id}");
+        let mut native = None;
+        let mut store = None;
         let size = if upload {
             request["size"].as_u64()
         } else if location.virtual_filesystem {
             let source = virtual_store(settings, location).await?;
-            let (stat, host) = source.materialize(path).await?;
-            fs.import(&host, &format!("{root}/contents"), &[], false)
-                .await?;
+            let stat = source.stat(path).await?;
+            store = Some(native_path(&location.root)?.to_string());
             Some(stat.size)
         } else {
             #[cfg(not(windows))]
@@ -1554,14 +1578,8 @@ async fn execute_inner(
             if !matches!(metadata.ty(), FileType::File) {
                 bail!(InvalidInput, "download requires a regular file");
             }
-            fs.import(
-                &native_path(&source)?,
-                &format!("{root}/contents"),
-                &[],
-                false,
-            )
-            .await?;
-            Some(fs.stat(&format!("{root}/contents")).await?.size)
+            native = Some(native_path(&source)?.to_string());
+            Some(metadata.size)
         };
         let state = Transfer {
             location: location.id.clone(),
@@ -1574,6 +1592,8 @@ async fn execute_inner(
             complete: false,
             extract: upload && request["extract"].as_bool().unwrap_or(false),
             source: request["source"].as_str().map(String::from),
+            native,
+            store,
             expires: now + TRANSFER_SECONDS,
         };
         storage::write(fs, &format!("{root}/state.json"), &state, None).await?;
@@ -1596,14 +1616,13 @@ async fn execute_inner(
         )
         .await?;
     } else if operation == "mkdir" {
-        let target = if location.virtual_filesystem {
-            PathBuf::from(
-                virtual_store(settings, location).await?.table_path(path),
-            )
+        if location.virtual_filesystem {
+            virtual_store(settings, location).await?.mkdir(path).await?;
         } else {
-            host_path(location, path, true).await?
-        };
-        builtins::fs::mkdir(&native_path(&target)?, DIRECTORY, true).await?;
+            let target = host_path(location, path, true).await?;
+            builtins::fs::mkdir(&native_path(&target)?, DIRECTORY, true)
+                .await?;
+        }
     } else if operation == "rename" || operation == "copy" {
         let destination = name(input(request, "destination")?)?;
         if destination.is_empty()
@@ -1651,15 +1670,12 @@ async fn execute_inner(
         }
         let from = attribute_path(&user_root, location, path);
         let to = attribute_path(&user_root, location, destination);
-        match builtins::fs::statx(&CorePath::try_from(
-            fs.table_path(&from).as_str(),
-        )?)
-        .await
-        {
-            Ok(_) if operation == "rename" => fs.rename(&from, &to).await?,
-            Ok(_) => copy_tree(fs, &from, &to).await?,
-            Err(error) if *error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        if fs.is_directory(&from).await? {
+            if operation == "rename" {
+                fs.rename(&from, &to).await?;
+            } else {
+                copy_tree(fs, &from, &to).await?;
+            }
         }
     } else if operation == "delete" {
         // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과
@@ -1698,105 +1714,110 @@ async fn execute_inner(
         }
     } else if matches!(operation, "compress" | "archive") {
         let id = token().await?;
-        let scratch = settings.state.join("transfers").join(&id);
+        let scratch = transfer_directory(settings, &id)?;
         builtins::fs::mkdir(&native_path(&scratch)?, PRIVATE_DIRECTORY, true)
             .await?;
-        let source = if location.virtual_filesystem {
-            let source = scratch
-                .join("input")
-                .join(path.rsplit('/').next().unwrap_or(path));
-            export_tree(
-                virtual_store(settings, location).await?,
-                path,
-                &native_path(&source)?,
+        let result = async {
+            let source = if location.virtual_filesystem {
+                let source = scratch
+                    .join("input")
+                    .join(path.rsplit('/').next().unwrap_or(path));
+                export_tree(
+                    virtual_store(settings, location).await?,
+                    path,
+                    &native_path(&source)?,
+                )
+                .await?;
+                source
+            } else {
+                host_path(location, path, false).await?
+            };
+            // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
+            let archive = scratch.join("archive.tar");
+            let parent = source.parent().ok_or(ErrorKind::InvalidInput)?;
+            let entry = source
+                .file_name()
+                .ok_or(ErrorKind::InvalidInput)?
+                .to_string_lossy();
+            let result = settings
+                .tools()
+                .run(
+                    Job::new(
+                        "tar",
+                        &[
+                            "-cf",
+                            &archive.to_string_lossy(),
+                            "-C",
+                            &parent.to_string_lossy(),
+                            "--",
+                            &entry,
+                        ],
+                    ),
+                    ARCHIVE_TIMEOUT,
+                )
+                .await;
+            if !result.ok() {
+                // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+                // 로그 파일은 하나 뿐이다."
+                if let Some(diagnostics) = &settings.diagnostics {
+                    diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            format!("Archive creation: {}", result.reason()),
+                        )
+                        .await?;
+                }
+                // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
+                // 부재/구현중 상태가 아니라면 사용할 수 없다."
+                bail!(InvalidData, "archive command failed: {}", result.reason());
+            }
+            let archive = if operation == "compress" {
+                let compressed = scratch.join("archive.tar.gz");
+                work::compress(&native_path(&archive)?, &native_path(&compressed)?)
+                    .await?;
+                compressed
+            } else {
+                archive
+            };
+            let root = format!("{user_root}/transfers/{id}");
+            fs.import(
+                &native_path(&archive)?,
+                &format!("{root}/contents"),
+                &[],
+                false,
             )
             .await?;
-            source
-        } else {
-            host_path(location, path, false).await?
-        };
-        // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
-        let archive = scratch.join("archive.tar");
-        let parent = source.parent().ok_or(ErrorKind::InvalidInput)?;
-        let entry = source
-            .file_name()
-            .ok_or(ErrorKind::InvalidInput)?
-            .to_string_lossy();
-        let result = settings
-            .tools()
-            .run(
-                Job::new(
-                    "tar",
-                    &[
-                        "-cf",
-                        &archive.to_string_lossy(),
-                        "-C",
-                        &parent.to_string_lossy(),
-                        "--",
-                        &entry,
-                    ],
+            let size = fs.stat(&format!("{root}/contents")).await?.size;
+            let state = Transfer {
+                location: location.id.clone(),
+                path: format!(
+                    "{}.{}",
+                    path.rsplit('/').next().unwrap_or(path),
+                    if operation == "compress" {
+                        "tar.gz"
+                    } else {
+                        "tar"
+                    }
                 ),
-                ARCHIVE_TIMEOUT,
+                size: Some(size),
+                received: 0,
+                parts: 0,
+                upload: false,
+                overwrite: false,
+                complete: true,
+                extract: false,
+                source: None,
+                native: None,
+                store: None,
+                expires: now + TRANSFER_SECONDS,
+            };
+            storage::write(fs, &format!("{root}/state.json"), &state, None).await?;
+            Ok(
+                json!({"transfer":id,"size":size,"partSize":PART,"name":state.path}),
             )
-            .await;
-        if !result.ok() {
-            // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
-            // 로그 파일은 하나 뿐이다."
-            if let Some(diagnostics) = &settings.diagnostics {
-                diagnostics
-                    .write(
-                        crate::platform::DiagnosticLevel::Error,
-                        format!("Archive creation: {}", result.reason()),
-                    )
-                    .await?;
-            }
-            // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
-            // 부재/구현중 상태가 아니라면 사용할 수 없다."
-            bail!(InvalidData, "archive command failed: {}", result.reason());
-        }
-        let archive = if operation == "compress" {
-            let compressed = scratch.join("archive.tar.gz");
-            work::compress(&native_path(&archive)?, &native_path(&compressed)?)
-                .await?;
-            compressed
-        } else {
-            archive
-        };
-        let root = format!("{user_root}/transfers/{id}");
-        fs.import(
-            &native_path(&archive)?,
-            &format!("{root}/contents"),
-            &[],
-            false,
-        )
-        .await?;
-        let size = fs.stat(&format!("{root}/contents")).await?.size;
-        let state = Transfer {
-            location: location.id.clone(),
-            path: format!(
-                "{}.{}",
-                path.rsplit('/').next().unwrap_or(path),
-                if operation == "compress" {
-                    "tar.gz"
-                } else {
-                    "tar"
-                }
-            ),
-            size: Some(size),
-            received: 0,
-            parts: 0,
-            upload: false,
-            overwrite: false,
-            complete: true,
-            extract: false,
-            source: None,
-            expires: now + TRANSFER_SECONDS,
-        };
-        storage::write(fs, &format!("{root}/state.json"), &state, None).await?;
+        }.await;
         let _ = remove_tree(native_path(&scratch)?).await;
-        return Ok(
-            json!({"transfer":id,"size":size,"partSize":PART,"name":state.path}),
-        );
+        return result;
     } else {
         bail!(InvalidInput, "unknown file operation");
     }

@@ -23,3 +23,7 @@ pub(super) mod dispatch {
     #[cfg(feature = "desktop")]
     pub(crate) const FILE_DRAG: &str = "/v1/files/drag";
 }
+pub(super) const RUNTIME_DIRECTORY: &str = "runtime";
+pub(super) const STOP_PUBLICATION: &str = "stop publication";
+pub(super) const LOCAL_HTTP_STOP: &str = "local HTTP stop";
+pub(super) const PEER_HTTP_STOP: &str = "peer HTTP stop";

@@ -239,7 +239,10 @@ use super::*;
 /// the kernel ends the load for it.
 const _: () = {
     #[inline(never)]
-    fn end_pkt_start_is_allowed(packet: &[u8]) -> u64 {
+    fn end_pkt_start_is_allowed(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r0 = packet.end;
         let r2 = packet.start;
@@ -247,7 +250,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn direct_packet_access_test1(packet: &[u8]) -> u64 {
+    fn direct_packet_access_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -289,20 +295,27 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn direct_packet_access_test3() -> u64 {
+    fn direct_packet_access_test3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r2 = ended();
         0
     }
 
     #[inline(never)]
-    fn direct_packet_access_test3_unprivileged() -> u64 {
+    fn direct_packet_access_test3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let _r2 = ended();
         0
     }
 
     #[inline(never)]
-    fn direct_packet_access_test4_write(packet: &mut [u8]) -> u64 {
+    fn direct_packet_access_test4_write(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -341,7 +354,10 @@ const _: () = {
 /// load of test6, test7 and test10.
 const _: () = {
     #[inline(never)]
-    fn pkt_end_reg_good_access(packet: &[u8]) -> u64 {
+    fn pkt_end_reg_good_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -354,7 +370,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn pkt_end_reg_bad_access(packet: &[u8]) -> u64 {
+    fn pkt_end_reg_bad_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -367,7 +386,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn pkt_end_reg_both_accesses(packet: &[u8]) -> u64 {
+    fn pkt_end_reg_both_accesses(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -381,7 +403,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test8_double_test_variant_1(packet: &[u8]) -> u64 {
+    fn test8_double_test_variant_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -397,7 +422,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test9_double_test_variant_2(packet: &[u8]) -> u64 {
+    fn test9_double_test_variant_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -413,7 +441,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn packet_access_test10_write_invalid(packet: &mut [u8]) -> u64 {
+    fn packet_access_test10_write_invalid(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -449,7 +480,10 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn access_test11_shift_good_access(packet: &[u8]) -> u64 {
+    fn access_test11_shift_good_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -466,7 +500,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_test12_and_good_access(packet: &[u8]) -> u64 {
+    fn access_test12_and_good_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -509,7 +546,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn _0_const_imm_good_access(packet: &[u8]) -> u64 {
+    fn _0_const_imm_good_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -549,7 +589,10 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn access_test15_spill_with_xadd(packet: &mut [u8]) -> u64 {
+    fn access_test15_spill_with_xadd(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -566,7 +609,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test16_arith_on_data_end(packet: &mut [u8]) -> u64 {
+    fn test16_arith_on_data_end(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let mut r3 = packet.end;
@@ -630,7 +676,10 @@ const _: () = {
 /// the kernel loads six programs and ends the load of test23.
 const _: () = {
     #[inline(never)]
-    fn test18_imm_pkt_ptr_1(packet: &mut [u8]) -> u64 {
+    fn test18_imm_pkt_ptr_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -643,7 +692,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test19_imm_pkt_ptr_2(packet: &mut [u8]) -> u64 {
+    fn test19_imm_pkt_ptr_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -657,7 +709,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test20_x_pkt_ptr_1(packet: &mut [u8]) -> u64 {
+    fn test20_x_pkt_ptr_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -675,7 +730,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test21_x_pkt_ptr_2(packet: &mut [u8]) -> u64 {
+    fn test21_x_pkt_ptr_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -697,7 +755,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test22_x_pkt_ptr_3(packet: &mut [u8]) -> u64 {
+    fn test22_x_pkt_ptr_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -750,7 +811,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test24_x_pkt_ptr_5(packet: &mut [u8]) -> u64 {
+    fn test24_x_pkt_ptr_5(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+    ) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -796,7 +860,10 @@ const _: () = {
 /// test28.
 const _: () = {
     #[inline(never)]
-    fn test25_marking_on_good_access(packet: &[u8]) -> u64 {
+    fn test25_marking_on_good_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -808,7 +875,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test26_marking_on_bad_access(packet: &[u8]) -> u64 {
+    fn test26_marking_on_bad_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -820,7 +890,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test27_marking_on_good_access(packet: &[u8]) -> u64 {
+    fn test27_marking_on_good_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -832,7 +905,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test28_marking_on_bad_access(packet: &[u8]) -> u64 {
+    fn test28_marking_on_bad_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -853,7 +929,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reg_pkt_end_in_subprog(packet: &[u8]) -> u64 {
+    fn reg_pkt_end_in_subprog(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r6 = packet.start;
         let r2 = packet.end;
@@ -888,7 +967,12 @@ const _: () = {
 /// `r6 != r7`.
 const _: () = {
     #[inline(never)]
-    fn id_in_regsafe_bad_access(packet: &[u8], r7: u64, r6: u64) -> u64 {
+    fn id_in_regsafe_bad_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+        r7: u64,
+        r6: u64,
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r2 = packet.start;
         let mut r3 = packet.start;
@@ -928,7 +1012,10 @@ const _: () = {
 /// `data_end` ending the linear part.
 const _: () = {
     #[inline(never)]
-    fn access_non_linear_test31(packet: &[u8]) -> u64 {
+    fn access_non_linear_test31(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -941,7 +1028,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_non_linear_test32(packet: &[u8]) -> u64 {
+    fn access_non_linear_test32(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -954,7 +1044,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_non_linear_test33(packet: &[u8]) -> u64 {
+    fn access_non_linear_test33(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -967,7 +1060,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_non_linear_test34(packet: &[u8]) -> u64 {
+    fn access_non_linear_test34(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -980,7 +1076,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_non_linear_test35(packet: &[u8]) -> u64 {
+    fn access_non_linear_test35(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -993,7 +1092,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn access_non_linear_test36(packet: &[u8]) -> u64 {
+    fn access_non_linear_test36(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -1045,7 +1147,10 @@ const _: () = {
 /// of 0 bytes on `r9`.
 const _: () = {
     #[inline(never)]
-    fn pkt_range_clear_after_sub(packet: &[u8]) -> u64 {
+    fn pkt_range_clear_after_sub(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r9 = packet.start;
         let r8 = packet.end;
@@ -1062,7 +1167,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn pkt_range_clear_after_add(packet: &[u8]) -> u64 {
+    fn pkt_range_clear_after_add(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r9 = packet.start;
         let r8 = packet.end;
@@ -1266,7 +1374,10 @@ const _: () = {
 /// pkt_end")` (twice): the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn end_mangling_bad_access_1(packet: &[u8]) -> u64 {
+    fn end_mangling_bad_access_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let mut r3 = packet.end;
@@ -1279,7 +1390,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn end_mangling_bad_access_2(packet: &[u8]) -> u64 {
+    fn end_mangling_bad_access_2(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let mut r3 = packet.end;
@@ -1333,7 +1447,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(packet: &[u8]) -> u64 {
+            fn $name(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, packet: &[u8]) -> u64 {
                 let packet = packet.as_ptr_range();
                 let r2 = packet.start;
                 let r3 = packet.end;
@@ -1358,7 +1472,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(packet: &[u8]) -> u64 {
+            fn $name(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, packet: &[u8]) -> u64 {
                 let packet = packet.as_ptr_range();
                 let r2 = packet.start;
                 let r3 = packet.end;
@@ -1380,7 +1494,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(packet: &[u8]) -> u64 {
+            fn $name(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, packet: &[u8]) -> u64 {
                 let packet = packet.as_ptr_range();
                 let r2 = packet.start;
                 let r3 = packet.end;
@@ -1476,7 +1590,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(buffer: &[u8], meta: usize) -> u64 {
+            fn $name(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, buffer: &[u8], meta: usize) -> u64 {
                 let r2 = buffer.as_ptr();
                 let r3 = r2.wrapping_add(meta.min(buffer.len()));
                 let r1 = r2.wrapping_add($k);
@@ -1500,7 +1614,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(buffer: &[u8], meta: usize) -> u64 {
+            fn $name(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, buffer: &[u8], meta: usize) -> u64 {
                 let r2 = buffer.as_ptr();
                 let r3 = r2.wrapping_add(meta.min(buffer.len()));
                 let r1 = r2.wrapping_add($k);
@@ -1521,7 +1635,7 @@ const _: () = {
     )+) {
         $(
             #[inline(never)]
-            fn $name(buffer: &[u8], meta: usize) -> u64 {
+            fn $name(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, buffer: &[u8], meta: usize) -> u64 {
                 let r2 = buffer.as_ptr();
                 let r3 = r2.wrapping_add(meta.min(buffer.len()));
                 let r1 = r2.wrapping_add($k);
@@ -1643,7 +1757,11 @@ const _: () = {
 /// kernel loads test1 and ends the load of the other five.
 const _: () = {
     #[inline(never)]
-    fn meta_access_test1(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r0 = r2.wrapping_add(8);
@@ -1654,7 +1772,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test2(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test2(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r0 = r2.wrapping_sub(8);
@@ -1666,7 +1788,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test3(buffer: &[u8]) -> u64 {
+    fn meta_access_test3(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = buffer.as_ptr_range().end;
         let r0 = r2.wrapping_add(8);
@@ -1677,7 +1802,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test4(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test4(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = buffer.as_ptr_range().end;
         let r4 = r2.wrapping_add(meta.min(buffer.len()));
@@ -1710,7 +1839,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test6(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test6(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r0 = r3.wrapping_add(8);
@@ -1751,7 +1884,11 @@ const _: () = {
 /// test11 and test12 and ends the load of test9, test10 and the last one.
 const _: () = {
     #[inline(never)]
-    fn meta_access_test7(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test7(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let _r0 = r3.wrapping_add(8);
@@ -1763,7 +1900,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test8(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test8(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r4 = r2.wrapping_add(0xFFFF);
@@ -1774,7 +1915,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test9(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test9(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let mut r4 = r2.wrapping_add(0xFFFF);
@@ -1786,7 +1931,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test10(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test10(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let mut r3 = r2.wrapping_add(meta.min(buffer.len()));
         let _r4 = buffer.as_ptr_range().end;
@@ -1808,7 +1957,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test11(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test11(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let mut r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r5: u64 = 42;
@@ -1829,7 +1982,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn meta_access_test12(buffer: &[u8], meta: usize) -> u64 {
+    fn meta_access_test12(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        buffer: &[u8],
+        meta: usize,
+    ) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r4 = buffer.as_ptr_range().end;
@@ -1848,6 +2005,7 @@ const _: () = {
 
     #[inline(never)]
     fn meta_access_check_base_load_via_copy(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         buffer: &[u8],
         meta: usize,
         r0: u64,
@@ -1990,7 +2148,10 @@ const _: () = {
 /// `ind_check_calling_conv_r4` and `ind_check_calling_conv_r5` for it.
 const _: () = {
     #[inline(never)]
-    fn ind_check_calling_conv_r1(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r1: u64 = 1;
         let off = low32(r1).cast_signed().wrapping_add(-0x200000);
         let Some(_r0) = legacy_load::<4>(packet, off) else {
@@ -2000,7 +2161,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r1_unprivileged(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r1_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         unprivileged();
         let r1: u64 = 1;
         let off = low32(r1).cast_signed().wrapping_add(-0x200000);
@@ -2011,7 +2175,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r2(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r2: u64 = 1;
         let off = low32(r2).cast_signed().wrapping_add(-0x200000);
         let Some(_r0) = legacy_load::<4>(packet, off) else {
@@ -2021,7 +2188,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r2_unprivileged(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r2_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         unprivileged();
         let r2: u64 = 1;
         let off = low32(r2).cast_signed().wrapping_add(-0x200000);
@@ -2032,7 +2202,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r3(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r3: u64 = 1;
         let off = low32(r3).cast_signed().wrapping_add(-0x200000);
         let Some(_r0) = legacy_load::<4>(packet, off) else {
@@ -2042,7 +2215,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r3_unprivileged(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r3_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         unprivileged();
         let r3: u64 = 1;
         let off = low32(r3).cast_signed().wrapping_add(-0x200000);
@@ -2053,7 +2229,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r4(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r4: u64 = 1;
         let off = low32(r4).cast_signed().wrapping_add(-0x200000);
         let Some(_r0) = legacy_load::<4>(packet, off) else {
@@ -2063,7 +2242,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r4_unprivileged(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r4_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         unprivileged();
         let r4: u64 = 1;
         let off = low32(r4).cast_signed().wrapping_add(-0x200000);
@@ -2074,7 +2256,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r5(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r5(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r5: u64 = 1;
         let off = low32(r5).cast_signed().wrapping_add(-0x200000);
         let Some(_r0) = legacy_load::<4>(packet, off) else {
@@ -2084,7 +2269,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r5_unprivileged(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r5_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         unprivileged();
         let r5: u64 = 1;
         let off = low32(r5).cast_signed().wrapping_add(-0x200000);
@@ -2095,7 +2283,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r7(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r7(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r7: u64 = 1;
         let off = low32(r7).cast_signed().wrapping_add(-0x200000);
         let Some(_r0) = legacy_load::<4>(packet, off) else {
@@ -2105,7 +2296,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ind_check_calling_conv_r7_unprivileged(packet: &[u8]) -> u64 {
+    fn ind_check_calling_conv_r7_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         unprivileged();
         let r7: u64 = 1;
         let off = low32(r7).cast_signed().wrapping_add(-0x200000);
@@ -2164,7 +2358,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_subprog_early_exit(packet: &[u8]) -> u64 {
+    fn ld_abs_subprog_early_exit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r0 = ldabs_subprog(packet);
         if r0 == 0 {
             let _r0 = ended();
@@ -2173,7 +2370,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_ind_subprog_early_exit(packet: &[u8]) -> u64 {
+    fn ld_ind_subprog_early_exit(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r0 = ldind_subprog(packet);
         if r0 == 0 {
             let _r0 = ended();
@@ -2182,13 +2382,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_subprog_both_paths_safe(packet: &[u8]) -> u64 {
+    fn ld_abs_subprog_both_paths_safe(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let _r0 = ldabs_subprog(packet);
         0
     }
 
     #[inline(never)]
-    fn ld_ind_subprog_both_paths_safe(packet: &[u8]) -> u64 {
+    fn ld_ind_subprog_both_paths_safe(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let _r0 = ldind_subprog(packet);
         0
     }
@@ -2259,14 +2465,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_ind_global_static(skb: *const u8) -> u64 {
+    fn ld_ind_global_static(
+        skb: *const SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r7: u64 = 0;
         let _r0 = ended();
-        load32(skb, 8)
+        load32(skb.cast(), 8)
     }
 
     #[inline(never)]
-    fn ld_ind_global(skb: *const u8) -> u64 {
+    fn ld_ind_global(skb: *const SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         global();
         ld_ind_global_static(skb)
     }
@@ -2275,7 +2483,10 @@ const _: () = {
     extern "C" fn ld_ind_global_callback(_index: u64, ctx: *mut u8) -> i64 {
         // SAFETY: `ctx` addresses the frame slot of the context pointer the
         // main program hands to `bpf_loop`.
-        let skb = unsafe { ctx.cast::<*const u8>().read() };
+        let skb = unsafe {
+            ctx.cast::<*const SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>>()
+                .read()
+        };
         ld_ind_global(skb);
         0
     }
@@ -2284,8 +2495,7 @@ const _: () = {
     fn ld_ind_global_callback_reject(
         skb: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
     ) -> u64 {
-        let skb = ptr::from_ref(skb).cast::<u8>();
-        let mut skb = skb;
+        let mut skb = ptr::from_ref(skb);
         bpf_loop(1, ld_ind_global_callback, ptr::from_mut(&mut skb).cast(), 0);
         0
     }
@@ -2358,13 +2568,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_void_subprog_reject() -> u64 {
+    fn ld_abs_void_subprog_reject(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0 = ldabs_void_subprog();
         0
     }
 
     #[inline(never)]
-    fn ld_ind_void_subprog_reject() -> u64 {
+    fn ld_ind_void_subprog_reject(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _r0 = ldind_void_subprog();
         0
     }
@@ -2384,7 +2598,10 @@ const _: () = {
 /// programs and loads the sixth.
 const _: () = {
     #[inline(never)]
-    fn ld_abs_check_calling_conv_r1(packet: &[u8]) -> u64 {
+    fn ld_abs_check_calling_conv_r1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let _r1: u64 = 0;
         let Some(_r0) = legacy_load::<4>(packet, -0x200000) else {
             return 0;
@@ -2393,7 +2610,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_check_calling_conv_r2(packet: &[u8]) -> u64 {
+    fn ld_abs_check_calling_conv_r2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let _r2: u64 = 0;
         let Some(_r0) = legacy_load::<4>(packet, -0x200000) else {
             return 0;
@@ -2402,7 +2622,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_check_calling_conv_r3(packet: &[u8]) -> u64 {
+    fn ld_abs_check_calling_conv_r3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let _r3: u64 = 0;
         let Some(_r0) = legacy_load::<4>(packet, -0x200000) else {
             return 0;
@@ -2411,7 +2634,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_check_calling_conv_r4(packet: &[u8]) -> u64 {
+    fn ld_abs_check_calling_conv_r4(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let _r4: u64 = 0;
         let Some(_r0) = legacy_load::<4>(packet, -0x200000) else {
             return 0;
@@ -2420,7 +2646,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_check_calling_conv_r5(packet: &[u8]) -> u64 {
+    fn ld_abs_check_calling_conv_r5(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let _r5: u64 = 0;
         let Some(_r0) = legacy_load::<4>(packet, -0x200000) else {
             return 0;
@@ -2429,7 +2658,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_check_calling_conv_r7(packet: &[u8]) -> u64 {
+    fn ld_abs_check_calling_conv_r7(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        packet: &[u8],
+    ) -> u64 {
         let r7: u64 = 0;
         let Some(_r0) = legacy_load::<4>(packet, -0x200000) else {
             return 0;
@@ -2495,12 +2727,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_invalid_op_1() -> u64 {
+    fn ld_abs_invalid_op_1(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn ld_abs_invalid_op_2() -> u64 {
+    fn ld_abs_invalid_op_2(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let _r0: u64 = 256;
         ended()
     }
@@ -2564,7 +2796,10 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn ld_abs_nmap_reduced(packet: &[u8]) -> u64 {
+    fn ld_abs_nmap_reduced(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let mut frame = [0_u8; 64];
         let r10 = frame.as_mut_ptr().wrapping_add(64);
         let Some(r0) = legacy_load::<2>(packet, 12) else {
@@ -2621,7 +2856,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_div_abs_test_1(packet: &[u8]) -> u64 {
+    fn ld_abs_div_abs_test_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let Some(r0) = legacy_load::<1>(packet, 3) else {
             return 0;
         };
@@ -2640,7 +2878,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_div_abs_test_2(packet: &[u8]) -> u64 {
+    fn ld_abs_div_abs_test_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let Some(r0) = legacy_load::<1>(packet, 3) else {
             return 0;
         };
@@ -2659,7 +2900,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_div_abs_test_3(packet: &[u8]) -> u64 {
+    fn ld_abs_div_abs_test_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r7: u64 = 0;
         let Some(r0) = legacy_load::<1>(packet, 3) else {
             return 0;
@@ -2668,7 +2912,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_div_abs_test_4(packet: &[u8]) -> u64 {
+    fn ld_abs_div_abs_test_4(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let r7: u64 = 0;
         let Some(r0) = legacy_load::<1>(packet, 256) else {
             return 0;
@@ -2744,7 +2991,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_jump_around_ld_abs(packet: &[u8]) -> u64 {
+    #[allow(unused_assignments)]
+    fn ld_abs_jump_around_ld_abs(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let Some(mut r0) = legacy_load::<1>(packet, 0) else {
             return 0;
         };
@@ -2782,7 +3033,10 @@ const _: () = {
     static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
 
     #[inline(never)]
-    fn test1_valid_packet_ptr_range(packet: &[u8]) -> u64 {
+    fn test1_valid_packet_ptr_range(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
@@ -2798,7 +3052,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn packet_test2_unchecked_packet_ptr(packet: &[u8]) -> u64 {
+    fn packet_test2_unchecked_packet_ptr(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let r2 = packet.as_ptr();
         let r1 = map_hash_8b;
@@ -2807,7 +3064,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_packet_test3_variable_add(packet: &[u8]) -> u64 {
+    fn to_packet_test3_variable_add(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
@@ -2828,7 +3088,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn packet_ptr_with_bad_range_1(packet: &[u8]) -> u64 {
+    fn packet_ptr_with_bad_range_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
@@ -2843,7 +3106,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_with_too_short_range_1(packet: &[u8]) -> u64 {
+    fn ptr_with_too_short_range_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let mut r2 = packet.start;
@@ -2858,7 +3124,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cls_valid_packet_ptr_range(packet: &[u8]) -> u64 {
+    fn cls_valid_packet_ptr_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
@@ -2874,7 +3143,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test7_cls_unchecked_packet_ptr(packet: &[u8]) -> u64 {
+    fn test7_cls_unchecked_packet_ptr(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let r2 = packet.as_ptr();
         let r1 = map_hash_8b;
@@ -2883,7 +3155,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn packet_test8_cls_variable_add(packet: &[u8]) -> u64 {
+    fn packet_test8_cls_variable_add(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
@@ -2904,7 +3179,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn packet_ptr_with_bad_range_2(packet: &[u8]) -> u64 {
+    fn packet_ptr_with_bad_range_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
@@ -2919,7 +3197,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ptr_with_too_short_range_2(packet: &[u8]) -> u64 {
+    fn ptr_with_too_short_range_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let map_hash_8b = &raw const MAP_HASH_8B;
         let packet = packet.as_ptr_range();
         let mut r2 = packet.start;
@@ -3021,7 +3302,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn packet_test13_cls_helper_ok(packet: &[u8]) -> u64 {
+    fn packet_test13_cls_helper_ok(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3045,7 +3329,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test14_cls_helper_ok_sub(packet: &[u8]) -> u64 {
+    fn test14_cls_helper_ok_sub(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3069,7 +3356,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test15_cls_helper_fail_sub(packet: &[u8]) -> u64 {
+    fn test15_cls_helper_fail_sub(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3093,7 +3383,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cls_helper_fail_range_1(packet: &[u8]) -> u64 {
+    fn cls_helper_fail_range_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3117,7 +3410,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cls_helper_fail_range_2(packet: &[u8]) -> u64 {
+    fn cls_helper_fail_range_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3141,7 +3437,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cls_helper_fail_range_3(packet: &[u8]) -> u64 {
+    fn cls_helper_fail_range_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3165,7 +3464,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test19_cls_helper_range_zero(packet: &[u8]) -> u64 {
+    fn test19_cls_helper_range_zero(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3189,7 +3491,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test20_pkt_end_as_input(packet: &[u8]) -> u64 {
+    fn test20_pkt_end_as_input(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3213,7 +3518,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn to_packet_test21_wrong_reg(packet: &[u8]) -> u64 {
+    fn to_packet_test21_wrong_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let mut r6 = packet.start;
         let r7 = packet.end;
@@ -3500,6 +3808,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn xdp_find_sizes(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         xdpf_sz: &mut i32,
         sinfo_sz: &mut i32,
@@ -3562,22 +3871,22 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn xdp_handler() -> u64 {
+    fn xdp_handler(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn tc_handler() -> u64 {
+    fn tc_handler(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn xdp_dummy_prog() -> u64 {
+    fn xdp_dummy_prog(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         2
     }
 
     #[inline(never)]
-    fn __x64_sys_nop() -> u64 {
+    fn __x64_sys_nop(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         2
     }
 
@@ -3603,13 +3912,13 @@ const _: () = {
     static DM_PORTS: BpfMap = BpfMap::new(BPF_MAP_TYPE_DEVMAP, 4, 8, 4, 0);
 
     #[inline(never)]
-    fn xdp_redir_prog() -> u64 {
+    fn xdp_redir_prog(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let dm_ports = &raw const DM_PORTS;
         bpf_redirect_map(dm_ports, 0, 0)
     }
 
     #[inline(never)]
-    fn xdp_dummy_prog() -> u64 {
+    fn xdp_dummy_prog(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         2
     }
 
@@ -3630,7 +3939,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_dummy_dm_frags() -> u64 {
+    fn xdp_dummy_dm_frags(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_DEVMAP>,
+    ) -> u64 {
         2
     }
 
@@ -3641,12 +3952,16 @@ const _: () = {
 
 const _: () = {
     #[inline(never)]
-    fn xdp_dummy_dm() -> u64 {
+    fn xdp_dummy_dm(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_DEVMAP>,
+    ) -> u64 {
         2
     }
 
     #[inline(never)]
-    fn xdp_dummy_dm_frags() -> u64 {
+    fn xdp_dummy_dm_frags(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_DEVMAP>,
+    ) -> u64 {
         2
     }
 
@@ -3668,13 +3983,13 @@ const _: () = {
     static CPU_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_CPUMAP, 4, 8, 4, 0);
 
     #[inline(never)]
-    fn xdp_redir_prog() -> u64 {
+    fn xdp_redir_prog(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let cpu_map = &raw const CPU_MAP;
         bpf_redirect_map(cpu_map, 0, 0)
     }
 
     #[inline(never)]
-    fn xdp_dummy_prog() -> u64 {
+    fn xdp_dummy_prog(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         2
     }
 
@@ -3693,7 +4008,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_dummy_cm_frags() -> u64 {
+    fn xdp_dummy_cm_frags(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_CPUMAP>,
+    ) -> u64 {
         2
     }
 
@@ -3704,12 +4021,16 @@ const _: () = {
 
 const _: () = {
     #[inline(never)]
-    fn xdp_dummy_cm() -> u64 {
+    fn xdp_dummy_cm(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_CPUMAP>,
+    ) -> u64 {
         2
     }
 
     #[inline(never)]
-    fn xdp_dummy_cm_frags() -> u64 {
+    fn xdp_dummy_cm_frags(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_CPUMAP>,
+    ) -> u64 {
         2
     }
 
@@ -3736,12 +4057,12 @@ const _: () = {
     static XDP_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn xdp_devmap(context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+    fn xdp_devmap(context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_DEVMAP>) -> u64 {
         load32(ptr::from_ref(context).cast::<u8>(), 20)
     }
 
     #[inline(never)]
-    fn xdp_entry(context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
+    fn xdp_entry(context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_DEVMAP>) -> u64 {
         let xdp_map = &raw const XDP_MAP;
         let context = ptr::from_ref(context).cast::<u8>();
         bpf_tail_call(context, xdp_map, 0);
@@ -3753,17 +4074,21 @@ const _: () = {
 
 const _: () = {
     #[inline(never)]
-    fn xdp_devmap_tailcall_0_0() -> u64 {
+    fn xdp_devmap_tailcall_0_0(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn xdp_devmap_tailcall_devmap_0() -> u64 {
+    fn xdp_devmap_tailcall_devmap_0(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_DEVMAP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn xdp_devmap_tailcall_0_devmap() -> u64 {
+    fn xdp_devmap_tailcall_0_devmap(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
@@ -3784,12 +4109,12 @@ const _: () = {
 /// `xdp_tx__open_and_load()`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn entry() -> u64 {
+    fn entry(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         1
     }
 
     #[inline(never)]
-    fn xdp_tx() -> u64 {
+    fn xdp_tx(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         3
     }
 
@@ -3805,13 +4130,17 @@ const _: () = {
 /// "test_tc_qevent__open_and_load")`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn qevent_redirect_verdict(verdict_calls: &AtomicU64) -> u64 {
+    fn qevent_redirect_verdict(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        verdict_calls: &AtomicU64,
+    ) -> u64 {
         verdict_calls.fetch_add(1, Relaxed);
         7
     }
 
     #[inline(never)]
     fn qevent_redirect_helper(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         helper_calls: &AtomicU64,
         redirect_ifindex: &i32,
     ) -> u64 {
@@ -3830,7 +4159,11 @@ const _: () = {
 /// "load freplace skeleton")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn freplace_rx(context: *const u8, called: &mut i32) -> u64 {
+    fn freplace_rx(
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        called: &mut i32,
+    ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
         let mut ty = 0_u32;
         let mut hash = 0_u32;
         bpf_xdp_metadata_rx_hash(context, &raw mut hash, &raw mut ty);
@@ -3849,7 +4182,8 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(never)]
-    fn subprog_tc(skb: *const u8) -> i32 {
+    fn subprog_tc(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        let skb = skb.cast::<u8>();
         let ret = 1;
         bpf_skb_change_proto(skb, 0, 0);
         ret
@@ -3858,7 +4192,7 @@ const _: () = {
     #[inline(never)]
     fn entry_tc(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        i64::from(subprog_tc(context)).cast_unsigned()
+        i64::from(subprog_tc(context.cast())).cast_unsigned()
     }
 
     holds!(entry_tc => [LinuxSafe, XDP]);
@@ -3964,9 +4298,11 @@ const _: () = {
 
     #[inline(never)]
     #[allow(non_snake_case)]
-    fn tp__xdp__bpf_xdp_link_attach_failed(context: &[u8; 16]) -> u64 {
+    fn tp__xdp__bpf_xdp_link_attach_failed(
+        context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let xdp_errmsg_pb = &raw const XDP_ERRMSG_PB;
-        let ctx = context.as_ptr();
+        let ctx = ptr::from_ref(context).cast::<u8>();
         let msg = ctx.wrapping_add(offset(load32(ctx, 8) & 0xffff));
         let mut errmsg = [0_u8; 64];
         bpf_probe_read_kernel_str(errmsg.as_mut_ptr(), 64, msg);
@@ -4011,12 +4347,12 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(always)]
-    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
         let mut word = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut word).cast(),
             u64::from(size),
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         word
     }
@@ -4049,12 +4385,12 @@ const _: () = {
         if load16(udph.as_ptr(), 2) != u64::from(7777_u16.to_be()) {
             return 0;
         }
-        let kskb = bpf_cast_to_kern_ctx(skb);
-        *had_dst = probe(kskb, 88, 8) != 0;
+        let kskb: *const kernel::SkBuff = bpf_cast_to_kern_ctx(skb).cast();
+        *had_dst = probe(kskb, field!(SkBuff, _skb_refdst), 8) != 0;
         if bpf_skb_adjust_room(skb, 20, 1, 1 | 2).cast_signed() != 0 {
             return 2;
         }
-        *dst_cleared = probe(kskb, 88, 8) == 0;
+        *dst_cleared = probe(kskb, field!(SkBuff, _skb_refdst), 8) == 0;
         2
     }
 
@@ -4087,8 +4423,10 @@ const _: () = {
         if load16(udph.as_ptr(), 2) != u64::from(7777_u16.to_be()) {
             return 2;
         }
-        let kskb = bpf_cast_to_kern_ctx(skb);
-        let ip_summed = |kskb: *const u8| (probe(kskb, 128, 1) >> 5) & 3;
+        let kskb: *const kernel::SkBuff = bpf_cast_to_kern_ctx(skb).cast();
+        let ip_summed = |kskb: *const kernel::SkBuff| {
+            (probe(kskb, field!(SkBuff, ip_summed), 1) >> 5) & 3
+        };
         *init_csum_partial = ip_summed(kskb) == 3;
         if bpf_skb_adjust_room(
             skb,
@@ -4103,10 +4441,15 @@ const _: () = {
         }
         *final_csum_none = ip_summed(kskb) == 0;
         let headroom =
-            low32(probe(kskb, 208, 8).wrapping_sub(probe(kskb, 200, 8)));
-        let start_offset = low32(probe(kskb, 140, 2)).wrapping_sub(headroom);
-        let headlen =
-            low32(probe(kskb, 112, 4)).wrapping_sub(low32(probe(kskb, 116, 4)));
+            low32(probe(kskb, field!(SkBuff, data), 8).wrapping_sub(probe(
+                kskb,
+                field!(SkBuff, head),
+                8,
+            )));
+        let start_offset = low32(probe(kskb, field!(SkBuff, csum_start), 2))
+            .wrapping_sub(headroom);
+        let headlen = low32(probe(kskb, field!(SkBuff, len), 4))
+            .wrapping_sub(low32(probe(kskb, field!(SkBuff, data_len), 4)));
         if ip_summed(kskb) == 3 && start_offset >= headlen {
             *broken_csum_start = true;
         }
@@ -4134,21 +4477,25 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 0, 0);
 
     #[inline(always)]
-    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
         let mut word = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut word).cast(),
             u64::from(size),
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         word
     }
 
     #[inline(always)]
     fn ifindex(xdp: *const u8) -> i32 {
-        let rxq = ptr::with_exposed_provenance::<u8>(offset(probe(xdp, 32, 8)));
-        let dev = ptr::with_exposed_provenance::<u8>(offset(probe(rxq, 0, 8)));
-        low32(probe(dev, 224, 4)).cast_signed()
+        let rxq = ptr::with_exposed_provenance::<kernel::XdpRxqInfo>(offset(
+            probe(xdp.cast::<kernel::XdpBuff>(), field!(XdpBuff, rxq), 8),
+        ));
+        let dev = ptr::with_exposed_provenance::<kernel::NetDevice>(offset(
+            probe(rxq, field!(XdpRxqInfo, dev), 8),
+        ));
+        low32(probe(dev, field!(NetDevice, ifindex), 4)).cast_signed()
     }
 
     #[inline(never)]
@@ -4216,17 +4563,23 @@ const _: () = {
 /// the kernel loads the seven programs.
 const _: () = {
     #[inline(never)]
-    fn tc_chk() -> u64 {
+    fn tc_chk(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         2
     }
 
     #[inline(never)]
-    fn tc_dst(ifindex_src: &u32) -> u64 {
+    fn tc_dst(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        ifindex_src: &u32,
+    ) -> u64 {
         bpf_redirect_peer(u64::from(*ifindex_src), 0)
     }
 
     #[inline(never)]
-    fn tc_src(ifindex_dst: &u32) -> u64 {
+    fn tc_src(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        ifindex_dst: &u32,
+    ) -> u64 {
         bpf_redirect_peer(u64::from(*ifindex_dst), 0)
     }
 
@@ -4259,7 +4612,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn tc_dst_l3(ifindex_src: &u32) -> u64 {
+    fn tc_dst_l3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        ifindex_src: &u32,
+    ) -> u64 {
         bpf_redirect(u64::from(*ifindex_src), 0)
     }
 
@@ -4325,7 +4681,8 @@ const _: () = {
 /// <section>` fails: the kernel loads the four programs.
 const _: () = {
     #[inline(always)]
-    fn prepend_dummy_mac(skb: *const u8) -> i32 {
+    fn prepend_dummy_mac(skb: *const SkBuff<BPF_PROG_TYPE_LWT_XMIT>) -> i32 {
+        let skb = skb.cast::<u8>();
         let mac: [u8; 14] = [
             0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0xf, 0xe, 0xd, 0xc, 0xb, 0xa, 0x08,
             0x00,
@@ -4353,7 +4710,11 @@ const _: () = {
     macro redirect($($name:ident: $mac:literal, $flags:literal;)+) {
         $(
             #[inline(never)]
-            fn $name(context: *const u8, packet: &[u8]) -> u64 {
+            fn $name(
+                context: &SkBuff<BPF_PROG_TYPE_LWT_XMIT>,
+                packet: &[u8],
+            ) -> u64 {
+                let context = ptr::from_ref(context);
                 let target = get_redirect_target(packet);
                 if target < 0 {
                     return 0;
@@ -4413,7 +4774,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn handle_v4(skb: *const u8, shootdowns: &mut i32) -> u64 {
+    fn handle_v4(skb: *const kernel::SkBuff, shootdowns: &mut i32) -> u64 {
+        let skb = skb.cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut iph_buf = [0_u8; 20];
         if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
@@ -4435,7 +4797,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn handle_v6(skb: *const u8, shootdowns: &mut i32) -> u64 {
+    fn handle_v6(skb: *const kernel::SkBuff, shootdowns: &mut i32) -> u64 {
+        let skb = skb.cast::<u8>();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut ip6h_buf = [0_u8; 40];
         if low32(bpf_dynptr_from_skb(skb, 0, ptr.as_mut_ptr().cast()))
@@ -4458,11 +4821,14 @@ const _: () = {
 
     #[inline(never)]
     fn defrag(
-        skb: &BpfNfCtx<BPF_PROG_TYPE_NETFILTER, BPF_NETFILTER>,
+        ctx: &BpfNfCtx<BPF_PROG_TYPE_NETFILTER, BPF_NETFILTER>,
         protocol: &u16,
         shootdowns: &mut i32,
     ) -> u64 {
-        let skb = ptr::from_ref(skb).cast::<u8>();
+        let skb = kernel_pointer::<kernel::SkBuff>(load64(
+            ptr::from_ref(ctx).cast::<u8>(),
+            8,
+        ));
         let r0 = match protocol.swap_bytes() {
             0x0800 => handle_v4(skb, shootdowns),
             0x86DD => handle_v6(skb, shootdowns),
@@ -4581,11 +4947,12 @@ const _: () = {
 
     #[inline(always)]
     fn throttle_flow(
-        skb: *mut u8,
-        flow_map: *const BpfMap,
+        skb: *mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        flow_map: &'static BpfMap,
         target_rate: &u64,
         now: u64,
     ) -> u64 {
+        let skb = skb.cast::<u8>();
         let key: i32 = 0;
         let key_ptr = ptr::from_ref(&key).cast::<u8>();
         let last_tstamp = bpf_map_lookup_elem(flow_map, key_ptr);
@@ -4641,7 +5008,7 @@ const _: () = {
         target_rate: &u64,
         now: u64,
     ) -> u64 {
-        let flow_map = &raw const FLOW_MAP;
+        let flow_map = &FLOW_MAP;
         let skb = ptr::from_mut(context).cast::<u8>();
         if load32(skb, 16) != u64::from(0x0800_u16.to_be()) {
             return 0;
@@ -4668,7 +5035,7 @@ const _: () = {
             return 2;
         }
         if load16(tcp, 0) == u64::from(9000_u16.to_be()) {
-            return throttle_flow(skb, flow_map, target_rate, now);
+            return throttle_flow(skb.cast(), flow_map, target_rate, now);
         }
         0
     }
@@ -4744,7 +5111,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_redirect_map_all_prog() -> u64 {
+    fn xdp_redirect_map_all_prog(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         let map_egress = &raw const MAP_EGRESS;
         bpf_redirect_map(map_egress, 0, 8 | 16)
     }
@@ -4798,7 +5167,7 @@ const _: () = {
     static RX_MAC: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0);
 
     #[inline(always)]
-    fn xdp_count(packet: &[u8], key: u32, rxcnt: *const BpfMap) -> u64 {
+    fn xdp_count(packet: &[u8], key: u32, rxcnt: &'static BpfMap) -> u64 {
         let range = packet.as_ptr_range();
         let eth = range.start;
         if range.start.wrapping_add(14) > range.end {
@@ -4814,7 +5183,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn store_mac(packet: &[u8], id: u32, rx_mac: *const BpfMap) -> u64 {
+    fn store_mac(packet: &[u8], id: u32, rx_mac: &'static BpfMap) -> u64 {
         let range = packet.as_ptr_range();
         let eth = range.start;
         let key: u32 = id;
@@ -4839,50 +5208,65 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_redirect_map_0() -> u64 {
+    fn xdp_redirect_map_0(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let tx_port = &raw const TX_PORT;
         bpf_redirect_map(tx_port, 0, 0)
     }
 
     #[inline(never)]
-    fn xdp_redirect_map_1() -> u64 {
+    fn xdp_redirect_map_1(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let tx_port = &raw const TX_PORT;
         bpf_redirect_map(tx_port, 1, 0)
     }
 
     #[inline(never)]
-    fn xdp_redirect_map_2() -> u64 {
+    fn xdp_redirect_map_2(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let tx_port = &raw const TX_PORT;
         bpf_redirect_map(tx_port, 2, 0)
     }
 
     #[inline(never)]
-    fn xdp_count_0(packet: &[u8]) -> u64 {
-        let rxcnt = &raw const RXCNT;
+    fn xdp_count_0(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
+        let rxcnt = &RXCNT;
         xdp_count(packet, 0, rxcnt)
     }
 
     #[inline(never)]
-    fn xdp_count_1(packet: &[u8]) -> u64 {
-        let rxcnt = &raw const RXCNT;
+    fn xdp_count_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
+        let rxcnt = &RXCNT;
         xdp_count(packet, 1, rxcnt)
     }
 
     #[inline(never)]
-    fn xdp_count_2(packet: &[u8]) -> u64 {
-        let rxcnt = &raw const RXCNT;
+    fn xdp_count_2(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
+        let rxcnt = &RXCNT;
         xdp_count(packet, 2, rxcnt)
     }
 
     #[inline(never)]
-    fn store_mac_1(packet: &[u8]) -> u64 {
-        let rx_mac = &raw const RX_MAC;
+    fn store_mac_1(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
+        let rx_mac = &RX_MAC;
         store_mac(packet, 0, rx_mac)
     }
 
     #[inline(never)]
-    fn store_mac_2(packet: &[u8]) -> u64 {
-        let rx_mac = &raw const RX_MAC;
+    fn store_mac_2(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
+        let rx_mac = &RX_MAC;
         store_mac(packet, 1, rx_mac)
     }
 
@@ -5073,12 +5457,12 @@ const _: () = {
 /// `test_tc_link__open_and_load()`: the kernel loads the eight programs.
 const _: () = {
     #[inline(always)]
-    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
         let mut word = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut word).cast(),
             u64::from(size),
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         word
     }
@@ -5123,7 +5507,10 @@ const _: () = {
     macro seen($($name:ident => $r0:literal;)+) {
         $(
             #[inline(never)]
-            fn $name(flag: &mut bool) -> u64 {
+            fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS, BPF_TCX_EGRESS>,
+                flag: &mut bool,
+            ) -> u64 {
                 *flag = true;
                 i64::from($r0).cast_unsigned()
             }
@@ -5175,12 +5562,14 @@ const _: () = {
         let [mark, prio] = mark_prio;
         let [headroom, tailroom] = room;
         let skb = ptr::from_ref(context).cast::<u8>();
-        let dev = ptr::with_exposed_provenance::<u8>(offset(probe(skb, 16, 8)));
+        let dev = ptr::with_exposed_provenance::<kernel::NetDevice>(offset(
+            probe(skb.cast::<kernel::SkBuff>(), field!(SkBuff, dev), 8),
+        ));
         *seen_tc8 = true;
         *mark = low32(load32(skb, 8)).cast_signed();
         *prio = low32(load32(skb, 32)).cast_signed();
-        *headroom = low16(probe(dev, 60, 2));
-        *tailroom = low16(probe(dev, 482, 2));
+        *headroom = low16(probe(dev, field!(NetDevice, needed_headroom), 2));
+        *tailroom = low16(probe(dev, field!(NetDevice, needed_tailroom), 2));
         0
     }
 
@@ -5317,13 +5706,16 @@ const _: () = {
     static XSK: BpfMap = BpfMap::new(BPF_MAP_TYPE_XSKMAP, 4, 4, 2, 0);
 
     #[inline(never)]
-    fn xsk_def_prog() -> u64 {
+    fn xsk_def_prog(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let xsk = &raw const XSK;
         bpf_redirect_map(xsk, 0, 1)
     }
 
     #[inline(never)]
-    fn xsk_xdp_drop(drop_idx: &mut u32) -> u64 {
+    fn xsk_xdp_drop(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        drop_idx: &mut u32,
+    ) -> u64 {
         let xsk = &raw const XSK;
         let index = *drop_idx;
         *drop_idx = index.wrapping_add(1);
@@ -5361,7 +5753,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xsk_xdp_shared_umem(packet: &[u8], idx: &mut u32) -> u64 {
+    fn xsk_xdp_shared_umem(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+        idx: &mut u32,
+    ) -> u64 {
         let xsk = &raw const XSK;
         let range = packet.as_ptr_range();
         let eth = range.start;
@@ -5517,7 +5913,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_count_pkts(packet: &mut [u8], pkts_seen_xdp: &mut i32) -> u64 {
+    fn xdp_count_pkts(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &mut [u8],
+        pkts_seen_xdp: &mut i32,
+    ) -> u64 {
         if check_pkt(packet, 0) {
             *pkts_seen_xdp = pkts_seen_xdp.wrapping_add(1);
         }
@@ -5525,17 +5925,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_redirect_to_111() -> u64 {
+    fn xdp_redirect_to_111(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         bpf_redirect(111, 0)
     }
 
     #[inline(never)]
-    fn xdp_redirect_to_222() -> u64 {
+    fn xdp_redirect_to_222(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         bpf_redirect(222, 0)
     }
 
     #[inline(never)]
-    fn tc_count_pkts(packet: &mut [u8], pkts_seen_tc: &mut i32) -> u64 {
+    fn tc_count_pkts(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &mut [u8],
+        pkts_seen_tc: &mut i32,
+    ) -> u64 {
         if check_pkt(packet, 0x45) {
             *pkts_seen_tc = pkts_seen_tc.wrapping_add(1);
         }
@@ -5749,12 +6157,13 @@ const _: () = {
 
     #[inline(always)]
     fn redirect_to(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
         ip4: u32,
         ip6: [u8; 16],
         ifindex: u32,
     ) -> u64 {
+        let skb = skb.cast::<u8>();
         let protocol = load32(skb, 16);
         let redirect = if protocol == u64::from(0x0800_u16.to_be()) {
             is_remote_ep_v4(packet, ip4.to_be())
@@ -5774,7 +6183,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn tc_chk(packet: &[u8]) -> u64 {
+    fn tc_chk(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let range = packet.as_ptr_range();
         let raw = range.start;
         if range.start.wrapping_add(14) > range.end {
@@ -5794,7 +6206,7 @@ const _: () = {
         ifindex_src: &u32,
     ) -> u64 {
         redirect_to(
-            ptr::from_ref(context).cast::<u8>(),
+            ptr::from_ref(context),
             packet,
             0xac100164,
             IP6_SRC,
@@ -5809,7 +6221,7 @@ const _: () = {
         ifindex_dst: &u32,
     ) -> u64 {
         redirect_to(
-            ptr::from_ref(context).cast::<u8>(),
+            ptr::from_ref(context),
             packet,
             0xac100264,
             IP6_DST,
@@ -5899,7 +6311,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn tc_redir(skb: *const u8, packet: &[u8], pulled: &mut [u8]) -> u64 {
+    fn tc_redir(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+        pulled: &mut [u8],
+    ) -> u64 {
+        let skb = skb.cast::<u8>();
         let mut fib_params = [0_u8; 64];
         let fib = fib_params.as_mut_ptr();
         store32(fib, 8, load32(skb, 36));
@@ -5952,7 +6369,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn tc_chk(packet: &[u8]) -> u64 {
+    fn tc_chk(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+    ) -> u64 {
         let range = packet.as_ptr_range();
         let raw = range.start;
         if range.start.wrapping_add(14) > range.end {
@@ -5971,7 +6391,7 @@ const _: () = {
         packet: &[u8],
         pulled: &mut [u8],
     ) -> u64 {
-        tc_redir(ptr::from_ref(context).cast::<u8>(), packet, pulled)
+        tc_redir(ptr::from_ref(context), packet, pulled)
     }
 
     #[inline(never)]
@@ -5980,7 +6400,7 @@ const _: () = {
         packet: &[u8],
         pulled: &mut [u8],
     ) -> u64 {
-        tc_redir(ptr::from_ref(context).cast::<u8>(), packet, pulled)
+        tc_redir(ptr::from_ref(context), packet, pulled)
     }
 
     holds!(tc_chk, tc_dst, tc_src => [LinuxSafe, XDP]);
@@ -6339,7 +6759,7 @@ const _: () = {
     static VIP2TNL: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 24, 40, 256, 0);
 
     #[inline(always)]
-    fn count_tx(rxcnt: *const BpfMap, protocol: u32) {
+    fn count_tx(rxcnt: &'static BpfMap, protocol: u32) {
         let rxcnt_count =
             bpf_map_lookup_elem(rxcnt, ptr::from_ref(&protocol).cast());
         if !rxcnt_count.is_null() {
@@ -6388,12 +6808,13 @@ const _: () = {
 
     #[inline(always)]
     fn handle_ipv4(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         pulled: &mut [u8],
-        rxcnt: *const BpfMap,
-        vip2tnl: *const BpfMap,
+        rxcnt: &'static BpfMap,
+        vip2tnl: &'static BpfMap,
     ) -> u64 {
+        let xdp = xdp.cast::<u8>();
         let range = packet.as_ptr_range();
         let data_end = range.end;
         let iph = range.start.wrapping_add(14);
@@ -6458,12 +6879,13 @@ const _: () = {
 
     #[inline(always)]
     fn handle_ipv6(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         pulled: &mut [u8],
-        rxcnt: *const BpfMap,
-        vip2tnl: *const BpfMap,
+        rxcnt: &'static BpfMap,
+        vip2tnl: &'static BpfMap,
     ) -> u64 {
+        let xdp = xdp.cast::<u8>();
         let range = packet.as_ptr_range();
         let data_end = range.end;
         let ip6h = range.start.wrapping_add(14);
@@ -6531,8 +6953,6 @@ const _: () = {
         packet: &[u8],
         pulled: &mut [u8],
     ) -> u64 {
-        let rxcnt = &raw const RXCNT;
-        let vip2tnl = &raw const VIP2TNL;
         let context = ptr::from_ref(context).cast::<u8>();
         let range = packet.as_ptr_range();
         let eth = range.start;
@@ -6541,9 +6961,9 @@ const _: () = {
         }
         let h_proto = load16(eth, 12);
         if h_proto == u64::from(0x0800_u16.to_be()) {
-            handle_ipv4(context, packet, pulled, rxcnt, vip2tnl)
+            handle_ipv4(context.cast(), packet, pulled, &RXCNT, &VIP2TNL)
         } else if h_proto == u64::from(0x86DD_u16.to_be()) {
-            handle_ipv6(context, packet, pulled, rxcnt, vip2tnl)
+            handle_ipv6(context.cast(), packet, pulled, &RXCNT, &VIP2TNL)
         } else {
             1
         }
@@ -6705,7 +7125,7 @@ const _: () = {
     static VIP2TNL: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 24, 40, 256, 0);
 
     #[inline(always)]
-    fn count_tx(rxcnt: *const BpfMap, protocol: u32) {
+    fn count_tx(rxcnt: &'static BpfMap, protocol: u32) {
         let rxcnt_count =
             bpf_map_lookup_elem(rxcnt, ptr::from_ref(&protocol).cast());
         if !rxcnt_count.is_null() {
@@ -6754,12 +7174,13 @@ const _: () = {
 
     #[inline(always)]
     fn handle_ipv4(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         pulled: &mut [u8],
-        rxcnt: *const BpfMap,
-        vip2tnl: *const BpfMap,
+        rxcnt: &'static BpfMap,
+        vip2tnl: &'static BpfMap,
     ) -> u64 {
+        let xdp = xdp.cast::<u8>();
         let range = packet.as_ptr_range();
         let data_end = range.end;
         let iph = range.start.wrapping_add(14);
@@ -6824,12 +7245,13 @@ const _: () = {
 
     #[inline(always)]
     fn handle_ipv6(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         pulled: &mut [u8],
-        rxcnt: *const BpfMap,
-        vip2tnl: *const BpfMap,
+        rxcnt: &'static BpfMap,
+        vip2tnl: &'static BpfMap,
     ) -> u64 {
+        let xdp = xdp.cast::<u8>();
         let range = packet.as_ptr_range();
         let data_end = range.end;
         let ip6h = range.start.wrapping_add(14);
@@ -6897,8 +7319,6 @@ const _: () = {
         packet: &[u8],
         pulled: &mut [u8],
     ) -> u64 {
-        let rxcnt = &raw const RXCNT;
-        let vip2tnl = &raw const VIP2TNL;
         let context = ptr::from_ref(context).cast::<u8>();
         let range = packet.as_ptr_range();
         let eth = range.start;
@@ -6907,9 +7327,9 @@ const _: () = {
         }
         let h_proto = load16(eth, 12);
         if h_proto == u64::from(0x0800_u16.to_be()) {
-            handle_ipv4(context, packet, pulled, rxcnt, vip2tnl)
+            handle_ipv4(context.cast(), packet, pulled, &RXCNT, &VIP2TNL)
         } else if h_proto == u64::from(0x86DD_u16.to_be()) {
-            handle_ipv6(context, packet, pulled, rxcnt, vip2tnl)
+            handle_ipv6(context.cast(), packet, pulled, &RXCNT, &VIP2TNL)
         } else {
             1
         }
@@ -7100,12 +7520,12 @@ const _: () = {
 /// kernel loads the program under both settings, one row each.
 const _: () = {
     #[inline(always)]
-    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
         let mut word = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut word).cast(),
             u64::from(size),
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         word
     }
@@ -7123,14 +7543,16 @@ const _: () = {
         fexit_triggered: &mut bool,
     ) -> u64 {
         let ctx = ptr::from_ref(context).cast::<u8>();
-        let skb = ptr::with_exposed_provenance::<u8>(offset(load64(ctx, 0)));
+        let skb = ptr::with_exposed_provenance::<kernel::SkBuff>(offset(
+            load64(ctx, 0),
+        ));
         let retval = low32(load64(ctx, 32)).cast_signed();
         if retval != 0 || *fexit_triggered {
             return 0;
         }
-        let head = probe(skb, 200, 8);
+        let head = probe(skb, field!(SkBuff, head), 8);
         let iph = ptr::with_exposed_provenance::<u8>(offset(
-            head.wrapping_add(probe(skb, 184, 2)),
+            head.wrapping_add(probe(skb, field!(SkBuff, network_header), 2)),
         ));
         let version = (probe(iph, 0, 1) >> 4) & 0xf;
         if version != u64::from(tgt_ip_version.cast_unsigned()) {
@@ -7140,8 +7562,9 @@ const _: () = {
             || (version == 6 && probe(iph, 6, 1) == 17)
         {
             *fexit_triggered = true;
-            *transport_hdr = low16(probe(skb, 182, 2));
-            *network_hdr = low16(probe(skb, 184, 2));
+            *transport_hdr =
+                low16(probe(skb, field!(SkBuff, transport_header), 2));
+            *network_hdr = low16(probe(skb, field!(SkBuff, network_header), 2));
         }
         0
     }
@@ -7219,7 +7642,7 @@ const _: () = {
     static VIP2TNL: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 24, 40, 256, 0);
 
     #[inline(always)]
-    fn count_tx(rxcnt: *const BpfMap, protocol: u32) {
+    fn count_tx(rxcnt: &'static BpfMap, protocol: u32) {
         let rxcnt_count =
             bpf_map_lookup_elem(rxcnt, ptr::from_ref(&protocol).cast());
         if !rxcnt_count.is_null() {
@@ -7254,12 +7677,13 @@ const _: () = {
 
     #[inline(always)]
     fn handle_ipv4(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         xdp_ptr: *const u8,
-        rxcnt: *const BpfMap,
-        vip2tnl: *const BpfMap,
+        rxcnt: &'static BpfMap,
+        vip2tnl: &'static BpfMap,
     ) -> u64 {
+        let xdp = xdp.cast::<u8>();
         let mut eth_buffer = [0_u8; 48];
         let mut iph_buffer_tcp = [0_u8; 40];
         let mut iph_buffer_udp = [0_u8; 28];
@@ -7331,12 +7755,13 @@ const _: () = {
 
     #[inline(always)]
     fn handle_ipv6(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         xdp_ptr: *const u8,
-        rxcnt: *const BpfMap,
-        vip2tnl: *const BpfMap,
+        rxcnt: &'static BpfMap,
+        vip2tnl: &'static BpfMap,
     ) -> u64 {
+        let xdp = xdp.cast::<u8>();
         let mut eth_buffer = [0_u8; 68];
         let mut ip6h_buffer_tcp = [0_u8; 60];
         let mut ip6h_buffer_udp = [0_u8; 48];
@@ -7410,8 +7835,6 @@ const _: () = {
         xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
     ) -> u64 {
-        let rxcnt = &raw const RXCNT;
-        let vip2tnl = &raw const VIP2TNL;
         let xdp = ptr::from_ref(xdp).cast::<u8>();
         let mut buffer = [0_u8; 14];
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
@@ -7423,9 +7846,21 @@ const _: () = {
         }
         let h_proto = load16(eth, 12);
         if h_proto == u64::from(0x0800_u16.to_be()) {
-            handle_ipv4(xdp, packet, ptr.as_ptr().cast(), rxcnt, vip2tnl)
+            handle_ipv4(
+                xdp.cast(),
+                packet,
+                ptr.as_ptr().cast(),
+                &RXCNT,
+                &VIP2TNL,
+            )
         } else if h_proto == u64::from(0x86DD_u16.to_be()) {
-            handle_ipv6(xdp, packet, ptr.as_ptr().cast(), rxcnt, vip2tnl)
+            handle_ipv6(
+                xdp.cast(),
+                packet,
+                ptr.as_ptr().cast(),
+                &RXCNT,
+                &VIP2TNL,
+            )
         } else {
             1
         }
@@ -7496,11 +7931,12 @@ const _: () = {
 
     #[inline(always)]
     fn update_tlv_pad(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
         new_pad: u32,
         old_pad: u32,
         pad_off: u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         if new_pad != old_pad {
             let err = bpf_lwt_seg6_adjust_srh(
                 skb,
@@ -7536,13 +7972,14 @@ const _: () = {
 
     #[inline(always)]
     fn is_valid_tlv_boundary(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
         data: *const u8,
         srh: *const u8,
         tlv_off: &mut u32,
         pad_size: &mut u32,
         pad_off: &mut u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut offset_valid = 0;
         let srh_off = low32(address(srh).wrapping_sub(address(data)));
         let mut cur_off =
@@ -7593,13 +8030,14 @@ const _: () = {
 
     #[inline(always)]
     fn add_tlv(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
         data: *const u8,
         srh: *const u8,
         mut tlv_off: u32,
         itlv: *const u8,
         tlv_size: u8,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let srh_off = low32(address(srh).wrapping_sub(address(data)));
         let mut pad_off = 0_u32;
         let mut pad_size = 0_u32;
@@ -7610,7 +8048,7 @@ const _: () = {
             return -22;
         }
         let err = is_valid_tlv_boundary(
-            skb,
+            skb.cast(),
             data,
             srh,
             &mut tlv_off,
@@ -7648,7 +8086,7 @@ const _: () = {
         } else if new_pad == 8 {
             new_pad = 0;
         }
-        update_tlv_pad(skb, u32::from(new_pad), pad_size, pad_off)
+        update_tlv_pad(skb.cast(), u32::from(new_pad), pad_size, pad_off)
     }
 
     #[inline(never)]
@@ -7670,7 +8108,7 @@ const _: () = {
             0x0, 0x0, 0x0, 0x0, 0x0, 0x4,
         ];
         let err = add_tlv(
-            skb,
+            skb.cast(),
             packet.as_ptr(),
             srh,
             low32((load8(srh, 1) + 1) << 3),
@@ -7773,7 +8211,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_drop_vlan_4011(packet: &[u8]) -> u64 {
+    fn xdp_drop_vlan_4011(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let range = packet.as_ptr_range();
         let mut pkt = [0_u8; 10];
         if !parse_eth_frame(range.start, range.end, pkt.as_mut_ptr()) {
@@ -7786,7 +8227,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_vlan_change(packet: &mut [u8]) -> u64 {
+    fn xdp_vlan_change(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &mut [u8],
+    ) -> u64 {
         let range = packet.as_mut_ptr_range();
         let data = range.start;
         let mut pkt = [0_u8; 10];
@@ -7999,8 +8443,8 @@ const _: () = {
         data_end: *const u8,
         tx: bool,
         dut: bool,
-        stats: *const BpfMap,
-        dut_stats: *const BpfMap,
+        stats: &'static BpfMap,
+        dut_stats: &'static BpfMap,
         addrs: (&[u8; 16], &[u8; 16]),
     ) -> i32 {
         let key = 0_u32;
@@ -8035,12 +8479,11 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_tester_check_tx(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
     ) -> u64 {
-        let stats = &raw const STATS;
-        let dut_stats = &raw const DUT_STATS;
         let range = packet.as_ptr_range();
         let addrs = (tester_addr, dut_addr);
         xdp_update_stats(
@@ -8048,8 +8491,8 @@ const _: () = {
             range.end,
             true,
             false,
-            stats,
-            dut_stats,
+            &STATS,
+            &DUT_STATS,
             addrs,
         );
         2
@@ -8057,12 +8500,11 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_tester_check_rx(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
     ) -> u64 {
-        let stats = &raw const STATS;
-        let dut_stats = &raw const DUT_STATS;
         let range = packet.as_ptr_range();
         let addrs = (tester_addr, dut_addr);
         xdp_update_stats(
@@ -8070,8 +8512,8 @@ const _: () = {
             range.end,
             false,
             false,
-            stats,
-            dut_stats,
+            &STATS,
+            &DUT_STATS,
             addrs,
         );
         2
@@ -8079,12 +8521,11 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_do_pass(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
     ) -> u64 {
-        let stats = &raw const STATS;
-        let dut_stats = &raw const DUT_STATS;
         let range = packet.as_ptr_range();
         let addrs = (tester_addr, dut_addr);
         xdp_update_stats(
@@ -8092,8 +8533,8 @@ const _: () = {
             range.end,
             true,
             true,
-            stats,
-            dut_stats,
+            &STATS,
+            &DUT_STATS,
             addrs,
         );
         2
@@ -8101,12 +8542,11 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_do_drop(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
     ) -> u64 {
-        let stats = &raw const STATS;
-        let dut_stats = &raw const DUT_STATS;
         let range = packet.as_ptr_range();
         let addrs = (tester_addr, dut_addr);
         if xdp_update_stats(
@@ -8114,8 +8554,8 @@ const _: () = {
             range.end,
             true,
             true,
-            stats,
-            dut_stats,
+            &STATS,
+            &DUT_STATS,
             addrs,
         ) != 0
         {
@@ -8126,6 +8566,7 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_do_aborted(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
@@ -8146,18 +8587,17 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_do_tx(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &mut [u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
     ) -> u64 {
-        let stats = &raw const STATS;
-        let dut_stats = &raw const DUT_STATS;
         let range = packet.as_mut_ptr_range();
         let data = range.start;
         let eh = data;
         let addrs = (tester_addr, dut_addr);
         if xdp_update_stats(
-            data, range.end, true, true, stats, dut_stats, addrs,
+            data, range.end, true, true, &STATS, &DUT_STATS, addrs,
         ) != 0
         {
             return 2;
@@ -8168,6 +8608,7 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_do_redirect(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
@@ -8188,7 +8629,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_exception() -> u64 {
+    fn xdp_exception(
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
         let dut_stats = &raw const DUT_STATS;
         let key = 0_u32;
         let val = bpf_map_lookup_elem(dut_stats, ptr::from_ref(&key).cast());
@@ -8199,7 +8646,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn tp_xdp_cpumap_kthread() -> u64 {
+    fn tp_xdp_cpumap_kthread(
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+    ) -> u64 {
         let dut_stats = &raw const DUT_STATS;
         let key = 0_u32;
         let val = bpf_map_lookup_elem(dut_stats, ptr::from_ref(&key).cast());
@@ -8211,6 +8664,7 @@ const _: () = {
 
     #[inline(never)]
     fn xdp_do_redirect_cpumap(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP_CPUMAP>,
         packet: &mut [u8],
         tester_addr: &[u8; 16],
         dut_addr: &[u8; 16],
@@ -8307,14 +8761,6 @@ const _: () = {
         flags: u8,
     }
 
-    struct Maps {
-        v6_addr_map: *const BpfMap,
-        v4_addr_map: *const BpfMap,
-        v4_lpm_val_map: *const BpfMap,
-        tcp_port_map: *const BpfMap,
-        udp_port_map: *const BpfMap,
-    }
-
     #[inline(always)]
     fn parse_ethhdr(data: *const u8, data_end: *const u8) -> *const u8 {
         let eth = data;
@@ -8325,8 +8771,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn filter_ipv6_addr(maps: &Maps, ipv6addr: *const u8) -> u8 {
-        let leaf = bpf_map_lookup_elem(maps.v6_addr_map, ipv6addr);
+    fn filter_ipv6_addr(ipv6addr: *const u8) -> u8 {
+        let leaf = bpf_map_lookup_elem(&raw const V6_ADDR_MAP, ipv6addr);
         if leaf.is_null() {
             0
         } else {
@@ -8335,9 +8781,9 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn filter_ipv4_addr(maps: &Maps, ipaddr: u32) -> u8 {
+    fn filter_ipv4_addr(ipaddr: u32) -> u8 {
         let leaf = bpf_map_lookup_elem(
-            maps.v4_addr_map,
+            &raw const V4_ADDR_MAP,
             ptr::from_ref(&ipaddr).cast(),
         );
         if leaf.is_null() {
@@ -8348,12 +8794,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn filter_ipv4_lpm(maps: &Maps, ipaddr: u32) -> u8 {
+    fn filter_ipv4_lpm(ipaddr: u32) -> u8 {
         let mut v4_key = [0_u8; 8];
         let k = v4_key.as_mut_ptr();
         store32(k, 4, u64::from(ipaddr));
         store32(k, 0, 32);
-        let lpm_val = bpf_map_lookup_elem(maps.v4_lpm_val_map, k);
+        let lpm_val = bpf_map_lookup_elem(&raw const V4_LPM_VAL_MAP, k);
         if lpm_val.is_null() {
             0
         } else {
@@ -8362,21 +8808,17 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn filter_src_dst_ip(
-        maps: &Maps,
-        info: &PktInfo,
-        match_info: &mut FwMatchInfo,
-    ) {
+    fn filter_src_dst_ip(info: &PktInfo, match_info: &mut FwMatchInfo) {
         if info.r#type == 2 {
             match_info.v6_src_ip_match =
-                filter_ipv6_addr(maps, info.ip.wrapping_add(8));
+                filter_ipv6_addr(info.ip.wrapping_add(8));
         } else if info.r#type == 1 {
             match_info.v4_src_ip_match =
-                filter_ipv4_addr(maps, low32(load32(info.ip, 12)));
+                filter_ipv4_addr(low32(load32(info.ip, 12)));
             match_info.v4_src_prefix_match =
-                filter_ipv4_lpm(maps, low32(load32(info.ip, 12)));
+                filter_ipv4_lpm(low32(load32(info.ip, 12)));
             match_info.v4_dst_prefix_match =
-                filter_ipv4_lpm(maps, low32(load32(info.ip, 16)));
+                filter_ipv4_lpm(low32(load32(info.ip, 16)));
         }
     }
 
@@ -8445,9 +8887,11 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn filter_tcp_port(maps: &Maps, port: i32) -> u8 {
-        let leaf =
-            bpf_map_lookup_elem(maps.tcp_port_map, ptr::from_ref(&port).cast());
+    fn filter_tcp_port(port: i32) -> u8 {
+        let leaf = bpf_map_lookup_elem(
+            &raw const TCP_PORT_MAP,
+            ptr::from_ref(&port).cast(),
+        );
         if leaf.is_null() {
             0
         } else {
@@ -8456,9 +8900,11 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn filter_udp_port(maps: &Maps, port: i32) -> u16 {
-        let leaf =
-            bpf_map_lookup_elem(maps.udp_port_map, ptr::from_ref(&port).cast());
+    fn filter_udp_port(port: i32) -> u16 {
+        let leaf = bpf_map_lookup_elem(
+            &raw const UDP_PORT_MAP,
+            ptr::from_ref(&port).cast(),
+        );
         if leaf.is_null() {
             0
         } else {
@@ -8468,7 +8914,6 @@ const _: () = {
 
     #[inline(always)]
     fn filter_transport_hdr(
-        maps: &Maps,
         transport_hdr: *const u8,
         data_end: *const u8,
         info: &mut PktInfo,
@@ -8480,13 +8925,13 @@ const _: () = {
             }
             match_info.is_tcp = true;
             match_info.is_tcp_syn = (info.flags & 0x2) > 0;
-            match_info.tcp_dp_match = filter_tcp_port(maps, info.dport);
+            match_info.tcp_dp_match = filter_tcp_port(info.dport);
         } else if info.proto == 17 {
             if !parse_udp(info, transport_hdr, data_end) {
                 return false;
             }
-            match_info.udp_dp_match = filter_udp_port(maps, info.dport);
-            match_info.udp_sp_match = filter_udp_port(maps, info.sport);
+            match_info.udp_dp_match = filter_udp_port(info.dport);
+            match_info.udp_sp_match = filter_udp_port(info.sport);
         }
         true
     }
@@ -8552,19 +8997,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn edgewall(packet: &[u8]) -> u64 {
-        let v6_addr_map = &raw const V6_ADDR_MAP;
-        let v4_addr_map = &raw const V4_ADDR_MAP;
-        let v4_lpm_val_map = &raw const V4_LPM_VAL_MAP;
-        let tcp_port_map = &raw const TCP_PORT_MAP;
-        let udp_port_map = &raw const UDP_PORT_MAP;
-        let maps = Maps {
-            v6_addr_map,
-            v4_addr_map,
-            v4_lpm_val_map,
-            tcp_port_map,
-            udp_port_map,
-        };
+    fn edgewall(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
         let range = packet.as_ptr_range();
         let data_end = range.end;
         let data = range.start;
@@ -8605,14 +9041,13 @@ const _: () = {
         if info.proto != 6 && info.proto != 17 {
             return 1;
         }
-        filter_src_dst_ip(&maps, &info, &mut match_info);
+        filter_src_dst_ip(&info, &mut match_info);
         let transport_hdr =
             get_transport_hdr(info.trans_hdr_offset, data, data_end);
         if transport_hdr.is_null() {
             return 1;
         }
         let filter_res = filter_transport_hdr(
-            &maps,
             transport_hdr,
             data_end,
             &mut info,
@@ -8731,7 +9166,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn skb_get_type(skb: *const u8, packet: &[u8], g: &Globals) -> i32 {
+    fn skb_get_type(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+        g: &Globals,
+    ) -> i32 {
+        let skb = skb.cast::<u8>();
         const IP6_SRC: [u8; 16] = [
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xde,
             0xad, 0xbe, 0xef, 0xca, 0xfe,
@@ -8810,7 +9250,7 @@ const _: () = {
         g: &mut Globals,
     ) -> u64 {
         let skb = ptr::from_mut(context).cast::<u8>();
-        let skb_type = skb_get_type(skb, packet, g);
+        let skb_type = skb_get_type(skb.cast(), packet, g);
         if skb_type == -1 {
             return 2;
         }
@@ -8843,7 +9283,7 @@ const _: () = {
         g: &mut Globals,
     ) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        let skb_type = skb_get_type(skb, packet, g);
+        let skb_type = skb_get_type(skb.cast(), packet, g);
         if skb_type == -1 {
             return 2;
         }
@@ -8865,7 +9305,7 @@ const _: () = {
         g: &mut Globals,
     ) -> u64 {
         let skb = ptr::from_mut(context).cast::<u8>();
-        let skb_type = skb_get_type(skb, packet, g);
+        let skb_type = skb_get_type(skb.cast(), packet, g);
         if skb_type == -1 {
             return 2;
         }
@@ -8888,7 +9328,7 @@ const _: () = {
         g: &mut Globals,
     ) -> u64 {
         let skb = ptr::from_mut(context).cast::<u8>();
-        let skb_type = skb_get_type(skb, packet, g);
+        let skb_type = skb_get_type(skb.cast(), packet, g);
         if skb_type == -1 {
             return 2;
         }
@@ -8915,7 +9355,7 @@ const _: () = {
         ifindex_dst: &u32,
     ) -> u64 {
         let skb = ptr::from_mut(context).cast::<u8>();
-        let skb_type = skb_get_type(skb, packet, g);
+        let skb_type = skb_get_type(skb.cast(), packet, g);
         if skb_type == -1 || skb_type == 0 {
             return 2;
         }
@@ -8958,7 +9398,7 @@ const _: () = {
         g: &mut Globals,
     ) -> u64 {
         let skb = ptr::from_mut(context).cast::<u8>();
-        let skb_type = skb_get_type(skb, packet, g);
+        let skb_type = skb_get_type(skb.cast(), packet, g);
         if skb_type == -1 || skb_type == 0 {
             return 2;
         }
@@ -9056,11 +9496,12 @@ const _: () = {
 
     #[inline(always)]
     fn update_tlv_pad(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
         new_pad: u32,
         old_pad: u32,
         pad_off: u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         if new_pad != old_pad {
             let err = bpf_lwt_seg6_adjust_srh(
                 skb,
@@ -9096,13 +9537,14 @@ const _: () = {
 
     #[inline(always)]
     fn is_valid_tlv_boundary(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
         data: *const u8,
         srh: *const u8,
         tlv_off: &mut u32,
         pad_size: &mut u32,
         pad_off: &mut u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut offset_valid = 0;
         let srh_off = low32(address(srh).wrapping_sub(address(data)));
         let mut cur_off =
@@ -9153,13 +9595,14 @@ const _: () = {
 
     #[inline(always)]
     fn add_tlv(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
         data: *const u8,
         srh: *const u8,
         mut tlv_off: u32,
         itlv: *const u8,
         tlv_size: u8,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let srh_off = low32(address(srh).wrapping_sub(address(data)));
         let mut pad_off = 0_u32;
         let mut pad_size = 0_u32;
@@ -9170,7 +9613,7 @@ const _: () = {
             return -22;
         }
         let err = is_valid_tlv_boundary(
-            skb,
+            skb.cast(),
             data,
             srh,
             &mut tlv_off,
@@ -9208,23 +9651,24 @@ const _: () = {
         } else if new_pad == 8 {
             new_pad = 0;
         }
-        update_tlv_pad(skb, u32::from(new_pad), pad_size, pad_off)
+        update_tlv_pad(skb.cast(), u32::from(new_pad), pad_size, pad_off)
     }
 
     #[inline(always)]
     fn delete_tlv(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
         data: *const u8,
         srh: *const u8,
         mut tlv_off: u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let srh_off = low32(address(srh).wrapping_sub(address(data)));
         let mut pad_off = 0_u32;
         let mut pad_size = 0_u32;
         let mut tlv = [0_u8; 2];
         tlv_off = tlv_off.wrapping_add(srh_off);
         let err = is_valid_tlv_boundary(
-            skb,
+            skb.cast(),
             data,
             srh,
             &mut tlv_off,
@@ -9261,11 +9705,15 @@ const _: () = {
         } else if new_pad == 8 {
             new_pad = 0;
         }
-        update_tlv_pad(skb, u32::from(new_pad), pad_size, pad_off)
+        update_tlv_pad(skb.cast(), u32::from(new_pad), pad_size, pad_off)
     }
 
     #[inline(always)]
-    fn has_egr_tlv(skb: *const u8, srh: *const u8) -> i32 {
+    fn has_egr_tlv(
+        skb: *const SkBuff<BPF_PROG_TYPE_LWT_SEG6LOCAL>,
+        srh: *const u8,
+    ) -> i32 {
+        let skb = skb.cast::<u8>();
         let tlv_offset =
             low32(40 + 8 + ((load8(srh, 4) + 1) << 4)).cast_signed();
         let mut tlv = [0_u8; 2];
@@ -9347,7 +9795,7 @@ const _: () = {
             0x0, 0x0, 0x0, 0x0, 0x0, 0x4,
         ];
         let err = add_tlv(
-            skb,
+            skb.cast(),
             packet.as_ptr(),
             srh,
             low32((load8(srh, 1) + 1) << 3),
@@ -9396,11 +9844,11 @@ const _: () = {
         if load8(srh, 1) != 11 {
             return 2;
         }
-        if has_egr_tlv(skb, srh) == 0 {
+        if has_egr_tlv(skb.cast(), srh) == 0 {
             return 2;
         }
         let err = delete_tlv(
-            skb,
+            skb.cast(),
             packet.as_ptr(),
             srh,
             low32(8 + (load8(srh, 4) + 1) * 16),
@@ -9517,14 +9965,6 @@ const _: () = {
     static STATS: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 16, 12, 0);
     static CTL_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 16, 0);
 
-    struct Maps {
-        vip_map: *const BpfMap,
-        ch_rings: *const BpfMap,
-        reals: *const BpfMap,
-        stats: *const BpfMap,
-        ctl_array: *const BpfMap,
-    }
-
     #[inline(always)]
     fn rol32(word: u32, shift: u32) -> u32 {
         (word << shift) | (word >> (shift.wrapping_neg() & 31))
@@ -9655,7 +10095,6 @@ const _: () = {
 
     #[inline(always)]
     fn get_packet_dst(
-        maps: &Maps,
         real: &mut *const u8,
         pckt: *const u8,
         vip_info: *const u8,
@@ -9665,13 +10104,16 @@ const _: () = {
         let mut key = 2_u32
             .wrapping_mul(low32(load32(vip_info, 4)))
             .wrapping_add(hash);
-        let real_pos =
-            bpf_map_lookup_elem(maps.ch_rings, ptr::from_ref(&key).cast());
+        let real_pos = bpf_map_lookup_elem(
+            &raw const CH_RINGS,
+            ptr::from_ref(&key).cast(),
+        );
         if real_pos.is_null() {
             return false;
         }
         key = low32(load32(real_pos, 0));
-        *real = bpf_map_lookup_elem(maps.reals, ptr::from_ref(&key).cast());
+        *real =
+            bpf_map_lookup_elem(&raw const REALS, ptr::from_ref(&key).cast());
         if real.is_null() {
             return false;
         }
@@ -9782,14 +10224,14 @@ const _: () = {
 
     #[inline(always)]
     fn process_packet(
-        maps: &Maps,
         data: *const u8,
         mut off: u64,
         data_end: *const u8,
         is_ipv6: bool,
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         pkt_start: *mut u8,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut pckt_buf = [0_u8; 40];
         let pckt = pckt_buf.as_mut_ptr();
         let eth = pkt_start;
@@ -9875,10 +10317,10 @@ const _: () = {
         }
         store16(vip, 16, load16(pckt, 34));
         store8(vip, 20, load8(pckt, 36));
-        let mut vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+        let mut vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
         if vip_info.is_null() {
             store16(vip, 16, 0);
-            vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+            vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
             if vip_info.is_null() {
                 return 2;
             }
@@ -9887,12 +10329,12 @@ const _: () = {
         if load32(vip_info, 0) & 1 != 0 {
             store16(pckt, 32, 0);
         }
-        if !get_packet_dst(maps, &mut dst, pckt, vip_info, is_ipv6) {
+        if !get_packet_dst(&mut dst, pckt, vip_info, is_ipv6) {
             return 2;
         }
         if load8(dst, 16) & 1 != 0 {
             let cval = bpf_map_lookup_elem(
-                maps.ctl_array,
+                &raw const CTL_ARRAY,
                 ptr::from_ref(&v6_intf_pos).cast(),
             );
             if cval.is_null() {
@@ -9905,7 +10347,7 @@ const _: () = {
             tun_flag = 1;
         } else {
             let cval = bpf_map_lookup_elem(
-                maps.ctl_array,
+                &raw const CTL_ARRAY,
                 ptr::from_ref(&v4_intf_pos).cast(),
             );
             if cval.is_null() {
@@ -9915,8 +10357,10 @@ const _: () = {
             store32(tkey, 4, load32(dst, 0));
         }
         let vip_num = low32(load32(vip_info, 4));
-        let data_stats =
-            bpf_map_lookup_elem(maps.stats, ptr::from_ref(&vip_num).cast());
+        let data_stats = bpf_map_lookup_elem(
+            &raw const STATS,
+            ptr::from_ref(&vip_num).cast(),
+        );
         if data_stats.is_null() {
             return 2;
         }
@@ -9941,18 +10385,6 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &mut [u8],
     ) -> u64 {
-        let vip_map = &raw const VIP_MAP;
-        let ch_rings = &raw const CH_RINGS;
-        let reals = &raw const REALS;
-        let stats = &raw const STATS;
-        let ctl_array = &raw const CTL_ARRAY;
-        let maps = Maps {
-            vip_map,
-            ch_rings,
-            reals,
-            stats,
-            ctl_array,
-        };
         let skb = ptr::from_ref(context).cast::<u8>();
         let range = packet.as_mut_ptr_range();
         let data_end = range.end;
@@ -9965,22 +10397,20 @@ const _: () = {
         let eth_proto = low32(load16(eth, 12));
         let r0 = if eth_proto == u32::from(0x0800_u16.to_be()) {
             process_packet(
-                &maps,
                 data,
                 u64::from(nh_off),
                 data_end,
                 false,
-                skb,
+                skb.cast(),
                 data,
             )
         } else if eth_proto == u32::from(0x86DD_u16.to_be()) {
             process_packet(
-                &maps,
                 data,
                 u64::from(nh_off),
                 data_end,
                 true,
-                skb,
+                skb.cast(),
                 data,
             )
         } else {
@@ -10009,14 +10439,6 @@ const _: () = {
     static STATS: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 16, 12, 0);
     static CTL_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 16, 0);
 
-    struct Maps {
-        vip_map: *const BpfMap,
-        ch_rings: *const BpfMap,
-        reals: *const BpfMap,
-        stats: *const BpfMap,
-        ctl_array: *const BpfMap,
-    }
-
     #[inline(always)]
     fn rol32(word: u32, shift: u32) -> u32 {
         (word << shift) | (word >> (shift.wrapping_neg() & 31))
@@ -10147,7 +10569,6 @@ const _: () = {
 
     #[inline(never)]
     fn get_packet_dst(
-        maps: &Maps,
         real: &mut *const u8,
         pckt: *const u8,
         vip_info: *const u8,
@@ -10160,13 +10581,16 @@ const _: () = {
         if hash != 0x358459b7 && hash != 0x2f4bc6bb {
             return false;
         }
-        let real_pos =
-            bpf_map_lookup_elem(maps.ch_rings, ptr::from_ref(&key).cast());
+        let real_pos = bpf_map_lookup_elem(
+            &raw const CH_RINGS,
+            ptr::from_ref(&key).cast(),
+        );
         if real_pos.is_null() {
             return false;
         }
         key = low32(load32(real_pos, 0));
-        *real = bpf_map_lookup_elem(maps.reals, ptr::from_ref(&key).cast());
+        *real =
+            bpf_map_lookup_elem(&raw const REALS, ptr::from_ref(&key).cast());
         if real.is_null() {
             return false;
         }
@@ -10277,14 +10701,14 @@ const _: () = {
 
     #[inline(never)]
     fn process_packet(
-        maps: &Maps,
         data: *const u8,
         mut off: u64,
         data_end: *const u8,
         is_ipv6: bool,
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         pkt_start: *mut u8,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut pckt_buf = [0_u8; 40];
         let pckt = pckt_buf.as_mut_ptr();
         let eth = pkt_start;
@@ -10370,10 +10794,10 @@ const _: () = {
         }
         store16(vip, 16, load16(pckt, 34));
         store8(vip, 20, load8(pckt, 36));
-        let mut vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+        let mut vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
         if vip_info.is_null() {
             store16(vip, 16, 0);
-            vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+            vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
             if vip_info.is_null() {
                 return 2;
             }
@@ -10382,12 +10806,12 @@ const _: () = {
         if load32(vip_info, 0) & 1 != 0 {
             store16(pckt, 32, 0);
         }
-        if !get_packet_dst(maps, &mut dst, pckt, vip_info, is_ipv6) {
+        if !get_packet_dst(&mut dst, pckt, vip_info, is_ipv6) {
             return 2;
         }
         if load8(dst, 16) & 1 != 0 {
             let cval = bpf_map_lookup_elem(
-                maps.ctl_array,
+                &raw const CTL_ARRAY,
                 ptr::from_ref(&v6_intf_pos).cast(),
             );
             if cval.is_null() {
@@ -10400,7 +10824,7 @@ const _: () = {
             tun_flag = 1;
         } else {
             let cval = bpf_map_lookup_elem(
-                maps.ctl_array,
+                &raw const CTL_ARRAY,
                 ptr::from_ref(&v4_intf_pos).cast(),
             );
             if cval.is_null() {
@@ -10410,8 +10834,10 @@ const _: () = {
             store32(tkey, 4, load32(dst, 0));
         }
         let vip_num = low32(load32(vip_info, 4));
-        let data_stats =
-            bpf_map_lookup_elem(maps.stats, ptr::from_ref(&vip_num).cast());
+        let data_stats = bpf_map_lookup_elem(
+            &raw const STATS,
+            ptr::from_ref(&vip_num).cast(),
+        );
         if data_stats.is_null() {
             return 2;
         }
@@ -10436,18 +10862,6 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &mut [u8],
     ) -> u64 {
-        let vip_map = &raw const VIP_MAP;
-        let ch_rings = &raw const CH_RINGS;
-        let reals = &raw const REALS;
-        let stats = &raw const STATS;
-        let ctl_array = &raw const CTL_ARRAY;
-        let maps = Maps {
-            vip_map,
-            ch_rings,
-            reals,
-            stats,
-            ctl_array,
-        };
         let skb = ptr::from_ref(context).cast::<u8>();
         let range = packet.as_mut_ptr_range();
         let data_end = range.end;
@@ -10460,22 +10874,20 @@ const _: () = {
         let eth_proto = low32(load16(eth, 12));
         let r0 = if eth_proto == u32::from(0x0800_u16.to_be()) {
             process_packet(
-                &maps,
                 data,
                 u64::from(nh_off),
                 data_end,
                 false,
-                skb,
+                skb.cast(),
                 data,
             )
         } else if eth_proto == u32::from(0x86DD_u16.to_be()) {
             process_packet(
-                &maps,
                 data,
                 u64::from(nh_off),
                 data_end,
                 true,
-                skb,
+                skb.cast(),
                 data,
             )
         } else {
@@ -10511,14 +10923,6 @@ const _: () = {
     static STATS: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 16, 12, 0);
     static CTL_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 16, 0);
 
-    struct Maps {
-        vip_map: *const BpfMap,
-        ch_rings: *const BpfMap,
-        reals: *const BpfMap,
-        stats: *const BpfMap,
-        ctl_array: *const BpfMap,
-    }
-
     #[inline(always)]
     fn rol32(word: u32, shift: u32) -> u32 {
         (word << shift) | (word >> (shift.wrapping_neg() & 31))
@@ -10649,7 +11053,6 @@ const _: () = {
 
     #[inline(never)]
     fn get_packet_dst(
-        maps: &Maps,
         real: &mut *const u8,
         pckt: *const u8,
         vip_info: *const u8,
@@ -10662,13 +11065,16 @@ const _: () = {
         if hash != 0x358459b7 && hash != 0x2f4bc6bb {
             return false;
         }
-        let real_pos =
-            bpf_map_lookup_elem(maps.ch_rings, ptr::from_ref(&key).cast());
+        let real_pos = bpf_map_lookup_elem(
+            &raw const CH_RINGS,
+            ptr::from_ref(&key).cast(),
+        );
         if real_pos.is_null() {
             return false;
         }
         key = low32(load32(real_pos, 0));
-        *real = bpf_map_lookup_elem(maps.reals, ptr::from_ref(&key).cast());
+        *real =
+            bpf_map_lookup_elem(&raw const REALS, ptr::from_ref(&key).cast());
         if real.is_null() {
             return false;
         }
@@ -10762,13 +11168,13 @@ const _: () = {
 
     #[inline(never)]
     fn process_packet(
-        maps: &Maps,
         skb_ptr: *const u8,
         eth: *mut u8,
         mut off: u64,
         is_ipv6: bool,
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut pckt_buf = [0_u8; 40];
         let pckt = pckt_buf.as_mut_ptr();
         let mut tkey_buf = [0_u8; 44];
@@ -10852,10 +11258,10 @@ const _: () = {
         }
         store16(vip, 16, load16(pckt, 34));
         store8(vip, 20, load8(pckt, 36));
-        let mut vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+        let mut vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
         if vip_info.is_null() {
             store16(vip, 16, 0);
-            vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+            vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
             if vip_info.is_null() {
                 return 2;
             }
@@ -10864,12 +11270,12 @@ const _: () = {
         if load32(vip_info, 0) & 1 != 0 {
             store16(pckt, 32, 0);
         }
-        if !get_packet_dst(maps, &mut dst, pckt, vip_info, is_ipv6) {
+        if !get_packet_dst(&mut dst, pckt, vip_info, is_ipv6) {
             return 2;
         }
         if load8(dst, 16) & 1 != 0 {
             let cval = bpf_map_lookup_elem(
-                maps.ctl_array,
+                &raw const CTL_ARRAY,
                 ptr::from_ref(&v6_intf_pos).cast(),
             );
             if cval.is_null() {
@@ -10882,7 +11288,7 @@ const _: () = {
             tun_flag = 1;
         } else {
             let cval = bpf_map_lookup_elem(
-                maps.ctl_array,
+                &raw const CTL_ARRAY,
                 ptr::from_ref(&v4_intf_pos).cast(),
             );
             if cval.is_null() {
@@ -10892,8 +11298,10 @@ const _: () = {
             store32(tkey, 4, load32(dst, 0));
         }
         let vip_num = low32(load32(vip_info, 4));
-        let data_stats =
-            bpf_map_lookup_elem(maps.stats, ptr::from_ref(&vip_num).cast());
+        let data_stats = bpf_map_lookup_elem(
+            &raw const STATS,
+            ptr::from_ref(&vip_num).cast(),
+        );
         if data_stats.is_null() {
             return 2;
         }
@@ -10915,18 +11323,6 @@ const _: () = {
 
     #[inline(never)]
     fn balancer_ingress(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
-        let vip_map = &raw const VIP_MAP;
-        let ch_rings = &raw const CH_RINGS;
-        let reals = &raw const REALS;
-        let stats = &raw const STATS;
-        let ctl_array = &raw const CTL_ARRAY;
-        let maps = Maps {
-            vip_map,
-            ch_rings,
-            reals,
-            stats,
-            ctl_array,
-        };
         let ctx = ptr::from_ref(context).cast::<u8>();
         let mut buffer = [0_u8; 14];
         let b = buffer.as_mut_ptr();
@@ -10940,21 +11336,19 @@ const _: () = {
         let eth_proto = low32(load16(eth, 12));
         let err = if eth_proto == u32::from(0x0800_u16.to_be()) {
             process_packet(
-                &maps,
                 ptr.as_ptr().cast(),
                 eth,
                 u64::from(nh_off),
                 false,
-                ctx,
+                ctx.cast(),
             )
         } else if eth_proto == u32::from(0x86DD_u16.to_be()) {
             process_packet(
-                &maps,
                 ptr.as_ptr().cast(),
                 eth,
                 u64::from(nh_off),
                 true,
-                ctx,
+                ctx.cast(),
             )
         } else {
             return 2;
@@ -11067,7 +11461,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn is_test_packet_xdp(ctx: *const u8) -> bool {
+    fn is_test_packet_xdp(
+        ctx: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> bool {
+        let ctx = ctx.cast::<u8>();
         let mut meta_have = [0_u8; 32];
         let len = low32(bpf_xdp_get_buff_len(ctx));
         if len < 32 {
@@ -11091,7 +11488,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn is_test_packet_tc(ctx: *const u8) -> bool {
+    fn is_test_packet_tc(ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> bool {
+        let ctx = ctx.cast::<u8>();
         let mut meta_have = [0_u8; 32];
         if load32(ctx, 0) < 32 {
             return false;
@@ -11114,7 +11512,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ing_cls(buffer: &[u8], meta: usize, test_pass: &mut bool) -> u64 {
+    fn ing_cls(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        buffer: &[u8],
+        meta: usize,
+        test_pass: &mut bool,
+    ) -> u64 {
         let meta = meta.min(buffer.len());
         let meta_have = buffer.as_ptr();
         let data = meta_have.wrapping_add(meta);
@@ -11380,7 +11783,7 @@ const _: () = {
         meta: usize,
     ) -> u64 {
         let ctx = ptr::from_ref(context).cast::<u8>();
-        if !is_test_packet_xdp(ctx) {
+        if !is_test_packet_xdp(ctx.cast()) {
             return 1;
         }
         let ret = low32(bpf_xdp_adjust_meta(ctx, (-32_i64).cast_unsigned()))
@@ -11407,7 +11810,7 @@ const _: () = {
         meta: usize,
     ) -> u64 {
         let ctx = ptr::from_ref(context).cast::<u8>();
-        if !is_test_packet_xdp(ctx) {
+        if !is_test_packet_xdp(ctx.cast()) {
             return 1;
         }
         let ret = low32(bpf_xdp_adjust_meta(ctx, (-32_i64).cast_unsigned()))
@@ -11444,7 +11847,7 @@ const _: () = {
             if eth.wrapping_add(14) > range.end {
                 break 'out;
             }
-            if !is_test_packet_tc(ctx) {
+            if !is_test_packet_tc(ctx.cast()) {
                 break 'out;
             }
             if meta_have.wrapping_add(32) > eth {
@@ -11475,7 +11878,7 @@ const _: () = {
             if eth.wrapping_add(14) > range.end {
                 break 'out;
             }
-            if !is_test_packet_tc(ctx) {
+            if !is_test_packet_tc(ctx.cast()) {
                 break 'out;
             }
             if meta_have.wrapping_add(32) > eth {
@@ -11506,7 +11909,7 @@ const _: () = {
             if eth.is_null() {
                 break 'out;
             }
-            if !is_test_packet_tc(ctx) {
+            if !is_test_packet_tc(ctx.cast()) {
                 break 'out;
             }
             bpf_dynptr_from_skb_meta(ctx, 0, meta.as_mut_ptr().cast());
@@ -11533,7 +11936,7 @@ const _: () = {
         let ctx = ptr::from_ref(context).cast::<u8>();
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         'out: {
-            if !is_test_packet_tc(ctx) {
+            if !is_test_packet_tc(ctx.cast()) {
                 break 'out;
             }
             bpf_dynptr_from_skb_meta(ctx, 0, meta.as_mut_ptr().cast());
@@ -11564,7 +11967,7 @@ const _: () = {
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         let mut meta_have = [0_u8; 32];
         'out: {
-            if !is_test_packet_tc(ctx) {
+            if !is_test_packet_tc(ctx.cast()) {
                 break 'out;
             }
             bpf_dynptr_from_skb_meta(ctx, 0, meta.as_mut_ptr().cast());
@@ -11613,7 +12016,7 @@ const _: () = {
         let mut meta = MaybeUninit::<[u8; 16]>::uninit();
         let mut meta_have = [0_u8; 32];
         'out: {
-            if !is_test_packet_tc(ctx) {
+            if !is_test_packet_tc(ctx.cast()) {
                 break 'out;
             }
             bpf_dynptr_from_skb_meta(ctx, 0, meta.as_mut_ptr().cast());
@@ -11671,7 +12074,7 @@ const _: () = {
         test_pass: &mut bool,
     ) -> u64 {
         let ctx = ptr::from_ref(context).cast::<u8>();
-        if !is_test_packet_tc(ctx) {
+        if !is_test_packet_tc(ctx.cast()) {
             return 0;
         }
         let data_meta = buffer.as_ptr();
@@ -11912,15 +12315,6 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 16, 515, 0);
     static CTL_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 16, 0);
 
-    struct Maps {
-        vip_map: *const BpfMap,
-        lru_cache: *const BpfMap,
-        ch_rings: *const BpfMap,
-        reals: *const BpfMap,
-        stats: *const BpfMap,
-        ctl_array: *const BpfMap,
-    }
-
     #[inline(always)]
     fn rol32(word: u32, shift: u32) -> u32 {
         (word << shift) | (word >> (shift.wrapping_neg() & 31))
@@ -12110,13 +12504,14 @@ const _: () = {
 
     #[inline(never)]
     fn encap_v6(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         cval: *const u8,
         pckt: *const u8,
         dst: *const u8,
         pkt_bytes: u32,
         pulled: &mut [u8],
     ) -> bool {
+        let xdp = xdp.cast::<u8>();
         if bpf_xdp_adjust_head(xdp, i64::from(0 - 40).cast_unsigned())
             .cast_signed()
             != 0
@@ -12163,13 +12558,14 @@ const _: () = {
 
     #[inline(never)]
     fn encap_v4(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         cval: *const u8,
         pckt: *const u8,
         dst: *const u8,
         pkt_bytes: u32,
         pulled: &mut [u8],
     ) -> bool {
+        let xdp = xdp.cast::<u8>();
         let mut ip_suffix = u32::from(low16(load16(pckt, 32)).swap_bytes());
         let mut csum: u32 = 0;
         ip_suffix <<= 15;
@@ -12383,7 +12779,6 @@ const _: () = {
 
     #[inline(never)]
     fn get_packet_dst(
-        maps: &Maps,
         real: &mut *const u8,
         pckt: *mut u8,
         vip_info: *const u8,
@@ -12408,20 +12803,23 @@ const _: () = {
         let mut key = 2_u32
             .wrapping_mul(low32(load32(vip_info, 4)))
             .wrapping_add(hash % 2);
-        let real_pos =
-            bpf_map_lookup_elem(maps.ch_rings, ptr::from_ref(&key).cast());
+        let real_pos = bpf_map_lookup_elem(
+            &raw const CH_RINGS,
+            ptr::from_ref(&key).cast(),
+        );
         if real_pos.is_null() {
             return false;
         }
         key = low32(load32(real_pos, 0));
-        *real = bpf_map_lookup_elem(maps.reals, ptr::from_ref(&key).cast());
+        *real =
+            bpf_map_lookup_elem(&raw const REALS, ptr::from_ref(&key).cast());
         if real.is_null() {
             return false;
         }
         if load32(vip_info, 0) & (1 << 1) == 0 {
             let conn_rate_key: u32 = 512 + 2;
             let conn_rate_stats = bpf_map_lookup_elem(
-                maps.stats,
+                &raw const STATS,
                 ptr::from_ref(&conn_rate_key).cast(),
             );
             if conn_rate_stats.is_null() {
@@ -12455,7 +12853,6 @@ const _: () = {
 
     #[inline(never)]
     fn connection_table_lookup(
-        maps: &Maps,
         real: &mut *const u8,
         pckt: *const u8,
         lru_map: *const BpfMap,
@@ -12472,7 +12869,8 @@ const _: () = {
             store64(dst_lru, 8, cur_time);
         }
         let key = low32(load32(dst_lru, 0));
-        *real = bpf_map_lookup_elem(maps.reals, ptr::from_ref(&key).cast());
+        *real =
+            bpf_map_lookup_elem(&raw const REALS, ptr::from_ref(&key).cast());
     }
 
     #[inline(never)]
@@ -12548,21 +12946,21 @@ const _: () = {
 
     #[inline(never)]
     fn process_packet(
-        maps: &Maps,
         data: *mut u8,
         off: u64,
         data_end: *mut u8,
         is_ipv6: bool,
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         pulled: &mut [u8],
         pulled2: &mut [u8],
     ) -> i32 {
+        let xdp = xdp.cast::<u8>();
         let mut dst: *const u8 = ptr::null();
         let mut pckt_buf = [0_u8; 44];
         let pckt = pckt_buf.as_mut_ptr();
         let mut vip_buf = [0_u8; 24];
         let vip = vip_buf.as_mut_ptr();
-        let lru_map = maps.lru_cache;
+        let lru_map = &raw const LRU_CACHE;
         let lru_stats_key: u32 = 513;
         let mac_addr_pos: u32 = 0;
         let stats_key: u32 = 512;
@@ -12610,10 +13008,10 @@ const _: () = {
         }
         store16(vip, 16, load16(pckt, 34));
         store8(vip, 20, load8(pckt, 36));
-        let mut vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+        let mut vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
         if vip_info.is_null() {
             store16(vip, 16, 0);
-            vip_info = bpf_map_lookup_elem(maps.vip_map, vip);
+            vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, vip);
             if vip_info.is_null() {
                 return 2;
             }
@@ -12624,8 +13022,10 @@ const _: () = {
         if address(data_end).wrapping_sub(address(data)).cast_signed() > 1400 {
             return 1;
         }
-        let data_stats =
-            bpf_map_lookup_elem(maps.stats, ptr::from_ref(&stats_key).cast());
+        let data_stats = bpf_map_lookup_elem(
+            &raw const STATS,
+            ptr::from_ref(&stats_key).cast(),
+        );
         if data_stats.is_null() {
             return 1;
         }
@@ -12638,14 +13038,14 @@ const _: () = {
                 if load8(pckt, 40) & (1 << 1) == 0
                     && load32(vip_info, 0) & (1 << 1) == 0
                 {
-                    connection_table_lookup(maps, &mut dst, pckt, lru_map);
+                    connection_table_lookup(&mut dst, pckt, lru_map);
                 }
                 if !dst.is_null() {
                     break 'out;
                 }
                 if load8(pckt, 36) == 6 {
                     let lru_stats = bpf_map_lookup_elem(
-                        maps.stats,
+                        &raw const STATS,
                         ptr::from_ref(&lru_stats_key).cast(),
                     );
                     if lru_stats.is_null() {
@@ -12665,35 +13065,49 @@ const _: () = {
                         );
                     }
                 }
-                if !get_packet_dst(
-                    maps, &mut dst, pckt, vip_info, is_ipv6, lru_map,
-                ) {
+                if !get_packet_dst(&mut dst, pckt, vip_info, is_ipv6, lru_map) {
                     return 1;
                 }
                 store64(data_stats, 0, load64(data_stats, 0).wrapping_add(1));
             }
         }
         let cval = bpf_map_lookup_elem(
-            maps.ctl_array,
+            &raw const CTL_ARRAY,
             ptr::from_ref(&mac_addr_pos).cast(),
         );
         if cval.is_null() {
             return 1;
         }
         let packet = if load8(dst, 16) & (1 << 0) != 0 {
-            if !encap_v6(xdp, cval, pckt, dst, u32::from(pkt_bytes), pulled) {
+            if !encap_v6(
+                xdp.cast(),
+                cval,
+                pckt,
+                dst,
+                u32::from(pkt_bytes),
+                pulled,
+            ) {
                 return 1;
             }
             pulled
         } else {
-            if !encap_v4(xdp, cval, pckt, dst, u32::from(pkt_bytes), pulled) {
+            if !encap_v4(
+                xdp.cast(),
+                cval,
+                pckt,
+                dst,
+                u32::from(pkt_bytes),
+                pulled,
+            ) {
                 return 1;
             }
             pulled2
         };
         let vip_num = low32(load32(vip_info, 4));
-        let data_stats =
-            bpf_map_lookup_elem(maps.stats, ptr::from_ref(&vip_num).cast());
+        let data_stats = bpf_map_lookup_elem(
+            &raw const STATS,
+            ptr::from_ref(&vip_num).cast(),
+        );
         if data_stats.is_null() {
             return 1;
         }
@@ -12719,23 +13133,7 @@ const _: () = {
         packet: &mut [u8],
         pulled: &mut [u8],
         pulled2: &mut [u8],
-        maps: (
-            *const u8,
-            *const u8,
-            *const u8,
-            *const u8,
-            *const u8,
-            *const u8,
-        ),
     ) -> u64 {
-        let maps = Maps {
-            vip_map: maps.0.cast(),
-            lru_cache: maps.1.cast(),
-            ch_rings: maps.2.cast(),
-            reals: maps.3.cast(),
-            stats: maps.4.cast(),
-            ctl_array: maps.5.cast(),
-        };
         let range = packet.as_mut_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -12747,12 +13145,11 @@ const _: () = {
         let eth_proto = u32::from(low16(load16(eth, 12)).swap_bytes());
         if eth_proto == 0x0800 {
             let r0 = process_packet(
-                &maps,
                 data,
                 u64::from(nh_off),
                 data_end,
                 false,
-                ptr::from_ref(context).cast::<u8>(),
+                ptr::from_ref(context),
                 pulled,
                 pulled2,
             );
@@ -12768,23 +13165,7 @@ const _: () = {
         packet: &mut [u8],
         pulled: &mut [u8],
         pulled2: &mut [u8],
-        maps: (
-            *const u8,
-            *const u8,
-            *const u8,
-            *const u8,
-            *const u8,
-            *const u8,
-        ),
     ) -> u64 {
-        let maps = Maps {
-            vip_map: maps.0.cast(),
-            lru_cache: maps.1.cast(),
-            ch_rings: maps.2.cast(),
-            reals: maps.3.cast(),
-            stats: maps.4.cast(),
-            ctl_array: maps.5.cast(),
-        };
         let range = packet.as_mut_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -12796,12 +13177,11 @@ const _: () = {
         let eth_proto = u32::from(low16(load16(eth, 12)).swap_bytes());
         if eth_proto == 0x86DD {
             let r0 = process_packet(
-                &maps,
                 data,
                 u64::from(nh_off),
                 data_end,
                 true,
-                ptr::from_ref(context).cast::<u8>(),
+                ptr::from_ref(context),
                 pulled,
                 pulled2,
             );
@@ -12886,11 +13266,6 @@ const _: () = {
         ipv6: *mut u8,
         tcp: *mut u8,
         tcp_len: u16,
-    }
-
-    struct Maps {
-        values: *const BpfMap,
-        allowed_ports: *const BpfMap,
     }
 
     #[inline(always)]
@@ -13082,7 +13457,6 @@ const _: () = {
 
     #[inline(always)]
     fn values_get_tcpipopts(
-        maps: &Maps,
         mss: &mut u16,
         wscale: &mut u8,
         ttl: &mut u8,
@@ -13090,7 +13464,7 @@ const _: () = {
     ) {
         let key = 0_u32;
         let value =
-            bpf_map_lookup_elem(maps.values, ptr::from_ref(&key).cast());
+            bpf_map_lookup_elem(&raw const VALUES, ptr::from_ref(&key).cast());
         if !value.is_null() && load64(value, 0) != 0 {
             if ipv6 {
                 *mss = low16((load64(value, 0) >> 32) & 0xffff);
@@ -13107,21 +13481,21 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn values_inc_synacks(maps: &Maps) {
+    fn values_inc_synacks() {
         let key = 1_u32;
         let value =
-            bpf_map_lookup_elem(maps.values, ptr::from_ref(&key).cast());
+            bpf_map_lookup_elem(&raw const VALUES, ptr::from_ref(&key).cast());
         if !value.is_null() {
             unsafe { AtomicU64::from_ptr(value.cast()) }.fetch_add(1, Relaxed);
         }
     }
 
     #[inline(always)]
-    fn check_port_allowed(maps: &Maps, port: u16) -> bool {
+    fn check_port_allowed(port: u16) -> bool {
         for i in 0..8_u32 {
             let key = i;
             let value = bpf_map_lookup_elem(
-                maps.allowed_ports,
+                &raw const ALLOWED_PORTS,
                 ptr::from_ref(&key).cast(),
             );
             if value.is_null() {
@@ -13194,18 +13568,19 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
         let mut word = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut word).cast(),
             u64::from(size),
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         word
     }
 
     #[inline(always)]
-    fn tcp_lookup(ctx: *const u8, hdr: &HeaderPointers, xdp: bool) -> i32 {
+    fn tcp_lookup<C>(ctx: *const C, hdr: &HeaderPointers, xdp: bool) -> i32 {
+        let ctx = ctx.cast::<u8>();
         let mut ct_lookup_opts = [0_u8; 12];
         let o = ct_lookup_opts.as_mut_ptr();
         store32(o, 0, (-1_i32).cast_unsigned().into());
@@ -13240,8 +13615,8 @@ const _: () = {
         } else {
             bpf_skb_ct_lookup(ctx, t, u64::from(tup_size), o, 12)
         };
-        if !ct.is_null() {
-            let status = probe(ct, 128, 8);
+        if let Some(ct) = ct {
+            let status = probe(ct.as_ptr(), field!(NfConn, status), 8);
             bpf_ct_release(ct);
             if status & 8 != 0 {
                 return 2;
@@ -13352,7 +13727,6 @@ const _: () = {
 
     #[inline(always)]
     fn tcpv4_gen_synack(
-        maps: &Maps,
         hdr: &mut HeaderPointers,
         cookie: u32,
         tsopt: *const u8,
@@ -13360,7 +13734,7 @@ const _: () = {
         let mut wscale: u8 = 0;
         let mut mss: u16 = 0;
         let mut ttl: u8 = 0;
-        values_get_tcpipopts(maps, &mut mss, &mut wscale, &mut ttl, false);
+        values_get_tcpipopts(&mut mss, &mut wscale, &mut ttl, false);
         swap_eth_addr(hdr.eth.wrapping_add(6), hdr.eth);
         let tmp = load32(hdr.ipv4, 12);
         store32(hdr.ipv4, 12, load32(hdr.ipv4, 16));
@@ -13380,7 +13754,6 @@ const _: () = {
 
     #[inline(always)]
     fn tcpv6_gen_synack(
-        maps: &Maps,
         hdr: &mut HeaderPointers,
         cookie: u32,
         tsopt: *const u8,
@@ -13388,7 +13761,7 @@ const _: () = {
         let mut wscale: u8 = 0;
         let mut mss: u16 = 0;
         let mut ttl: u8 = 0;
-        values_get_tcpipopts(maps, &mut mss, &mut wscale, &mut ttl, true);
+        values_get_tcpipopts(&mut mss, &mut wscale, &mut ttl, true);
         swap_eth_addr(hdr.eth.wrapping_add(6), hdr.eth);
         for i in 0..4_isize {
             let tmp = load32(hdr.ipv6, 8 + 4 * i);
@@ -13403,14 +13776,14 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn syncookie_handle_syn(
-        maps: &Maps,
+    fn syncookie_handle_syn<C>(
         hdr: &mut HeaderPointers,
-        ctx: *const u8,
+        ctx: *const C,
         data: *mut u8,
         data_end: *const u8,
         xdp: bool,
     ) -> i32 {
+        let ctx = ctx.cast::<u8>();
         let mut tsopt: *const u8 = ptr::null();
         let mut tsopt_buf = [0_u8; 8];
         let tb = tsopt_buf.as_mut_ptr();
@@ -13419,7 +13792,7 @@ const _: () = {
         if (load8(hdr.tcp, 13) & 1) != 0 || (load8(hdr.tcp, 13) >> 2) & 1 != 0 {
             return 1;
         }
-        if !check_port_allowed(maps, low16(load16(hdr.tcp, 2)).swap_bytes()) {
+        if !check_port_allowed(low16(load16(hdr.tcp, 2)).swap_bytes()) {
             return 1;
         }
         if !hdr.ipv4.is_null() {
@@ -13531,9 +13904,9 @@ const _: () = {
                 hdr.tcp = new_tcp_header;
                 store8(hdr.ipv4, 0, (load8(hdr.ipv4, 0) & 0xf0) | (20 / 4));
             }
-            tcpv4_gen_synack(maps, hdr, cookie, tsopt);
+            tcpv4_gen_synack(hdr, cookie, tsopt);
         } else if !hdr.ipv6.is_null() {
-            tcpv6_gen_synack(maps, hdr, cookie, tsopt);
+            tcpv6_gen_synack(hdr, cookie, tsopt);
         } else {
             return 0;
         }
@@ -13609,7 +13982,7 @@ const _: () = {
         {
             return 0;
         }
-        values_inc_synacks(maps);
+        values_inc_synacks();
         3
     }
 
@@ -13642,8 +14015,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn syncookie_part1(
-        ctx: *const u8,
+    fn syncookie_part1<C>(
+        ctx: *const C,
         data: *mut u8,
         data_end: *const u8,
         hdr: &mut HeaderPointers,
@@ -13664,7 +14037,7 @@ const _: () = {
         }
         if xdp {
             if bpf_xdp_adjust_tail(
-                ctx,
+                ctx.cast(),
                 i64::from(60 - i32::from(hdr.tcp_len)).cast_unsigned(),
             )
             .cast_signed()
@@ -13677,7 +14050,8 @@ const _: () = {
             let len = old_len
                 .wrapping_add(60)
                 .wrapping_sub(u64::from(hdr.tcp_len));
-            if bpf_skb_change_tail(ctx, u64::from(low32(len)), 0).cast_signed()
+            if bpf_skb_change_tail(ctx.cast(), u64::from(low32(len)), 0)
+                .cast_signed()
                 != 0
             {
                 return 0;
@@ -13687,9 +14061,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn syncookie_part2(
-        maps: &Maps,
-        ctx: *const u8,
+    fn syncookie_part2<C>(
+        ctx: *const C,
         data: *mut u8,
         data_end: *const u8,
         hdr: &mut HeaderPointers,
@@ -13719,7 +14092,7 @@ const _: () = {
             return 0;
         }
         if (load8(hdr.tcp, 13) >> 1) & 1 != 0 {
-            syncookie_handle_syn(maps, hdr, ctx, data, data_end, xdp)
+            syncookie_handle_syn(hdr, ctx, data, data_end, xdp)
         } else {
             syncookie_handle_ack(hdr)
         }
@@ -13731,13 +14104,7 @@ const _: () = {
         packet: &mut [u8],
         pulled: &mut [u8],
     ) -> u64 {
-        let values = &raw const VALUES;
-        let allowed_ports = &raw const ALLOWED_PORTS;
-        let maps = Maps {
-            values,
-            allowed_ports,
-        };
-        let ctx = ptr::from_ref(context).cast::<u8>();
+        let ctx = ptr::from_ref(context);
         let range = packet.as_mut_ptr_range();
         let mut hdr = HeaderPointers {
             eth: ptr::null_mut(),
@@ -13751,8 +14118,7 @@ const _: () = {
             return i64::from(ret).cast_unsigned();
         }
         let range = pulled.as_mut_ptr_range();
-        let ret =
-            syncookie_part2(&maps, ctx, range.start, range.end, &mut hdr, true);
+        let ret = syncookie_part2(ctx, range.start, range.end, &mut hdr, true);
         i64::from(ret).cast_unsigned()
     }
 
@@ -13762,12 +14128,6 @@ const _: () = {
         packet: &mut [u8],
         pulled: &mut [u8],
     ) -> u64 {
-        let values = &raw const VALUES;
-        let allowed_ports = &raw const ALLOWED_PORTS;
-        let maps = Maps {
-            values,
-            allowed_ports,
-        };
         let skb = ptr::from_ref(context).cast::<u8>();
         let range = packet.as_mut_ptr_range();
         let mut hdr = HeaderPointers {
@@ -13777,14 +14137,19 @@ const _: () = {
             tcp: ptr::null_mut(),
             tcp_len: 0,
         };
-        let ret = syncookie_part1(skb, range.start, range.end, &mut hdr, false);
+        let ret = syncookie_part1(
+            ptr::from_ref(context),
+            range.start,
+            range.end,
+            &mut hdr,
+            false,
+        );
         if ret != 3 {
             return if ret == 2 { 0 } else { 2 };
         }
         let range = pulled.as_mut_ptr_range();
         let ret = syncookie_part2(
-            &maps,
-            skb,
+            ptr::from_ref(context),
             range.start,
             range.end,
             &mut hdr,
@@ -13864,13 +14229,14 @@ const _: () = {
 
     #[inline(always)]
     fn encap_l2(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         h_outer: *mut u8,
         olen: i32,
         l2_proto: u16,
         ext_proto: u16,
         flags: &mut u64,
     ) -> bool {
+        let skb = skb.cast::<u8>();
         let mut l2_hdr =
             h_outer.wrapping_add(offset(i64::from(olen).cast_unsigned()));
         match l2_proto {
@@ -13913,11 +14279,12 @@ const _: () = {
 
     #[inline(always)]
     fn __encap_ipv4(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         encap_proto: u8,
         l2_proto: u16,
         ext_proto: u16,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut iph_inner = [0_u8; 20];
         let ii = iph_inner.as_mut_ptr();
         let mut udp_dst: u16 = 5555;
@@ -13996,7 +14363,7 @@ const _: () = {
             4 | 41 => {}
             _ => return 0,
         }
-        if !encap_l2(skb, h, olen, l2_proto, ext_proto, &mut flags) {
+        if !encap_l2(skb.cast(), h, olen, l2_proto, ext_proto, &mut flags) {
             return 2;
         }
         olen += l2_len;
@@ -14053,11 +14420,12 @@ const _: () = {
 
     #[inline(always)]
     fn __encap_ipv6(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         encap_proto: u8,
         l2_proto: u16,
         ext_proto: u16,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut udp_dst: u16 = 5555;
         let mut iph_inner = [0_u8; 40];
         let ii = iph_inner.as_mut_ptr();
@@ -14109,7 +14477,7 @@ const _: () = {
             41 => {}
             _ => return 0,
         }
-        if !encap_l2(skb, h, olen, l2_proto, ext_proto, &mut flags) {
+        if !encap_l2(skb.cast(), h, olen, l2_proto, ext_proto, &mut flags) {
             return 2;
         }
         olen += l2_len;
@@ -14150,7 +14518,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn encap_ipv6_ipip6(skb: *const u8) -> i32 {
+    fn encap_ipv6_ipip6(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut h_outer = [0_u8; 70];
         let h = h_outer.as_mut_ptr();
         let mut iph_inner = [0_u8; 20];
@@ -14213,15 +14582,19 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn is_proto(skb: *const u8, proto: u16) -> bool {
+    fn is_proto(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        proto: u16,
+    ) -> bool {
+        let skb = skb.cast::<u8>();
         load32(skb, 16) == u64::from(proto.to_be())
     }
 
     #[inline(never)]
     fn __encap_ipip_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 4, 0x0800, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 4, 0x0800, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14230,8 +14603,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_gre_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 47, 0x0800, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 47, 0x0800, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14240,8 +14613,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_gre_mpls(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 47, 0x8847, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 47, 0x8847, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14250,8 +14623,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_gre_eth(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 47, 0x6558, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 47, 0x6558, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14260,8 +14633,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_udp_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 17, 0x0800, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 17, 0x0800, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14270,8 +14643,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_udp_mpls(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 17, 0x8847, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 17, 0x8847, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14280,8 +14653,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_udp_eth(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 17, 0x6558, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 17, 0x6558, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14290,8 +14663,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_vxlan_eth(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(__encap_ipv4(skb, 17, 0x6558, 0x1)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(__encap_ipv4(skb.cast(), 17, 0x6558, 0x1)).cast_unsigned()
         } else {
             0
         }
@@ -14300,8 +14673,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_sit_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv4(skb, 41, 0x0800, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv4(skb.cast(), 41, 0x0800, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14310,8 +14683,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6tnl_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 41, 0x86DD, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 41, 0x86DD, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14320,8 +14693,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ipip6_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x0800) {
-            i64::from(encap_ipv6_ipip6(skb)).cast_unsigned()
+        if is_proto(skb.cast(), 0x0800) {
+            i64::from(encap_ipv6_ipip6(skb.cast())).cast_unsigned()
         } else {
             0
         }
@@ -14330,8 +14703,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6gre_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 47, 0x86DD, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 47, 0x86DD, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14340,8 +14713,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6gre_mpls(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 47, 0x8847, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 47, 0x8847, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14350,8 +14723,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6gre_eth(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 47, 0x6558, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 47, 0x6558, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14360,8 +14733,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6udp_none(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 17, 0x86DD, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 17, 0x86DD, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14370,8 +14743,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6udp_mpls(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 17, 0x8847, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 17, 0x8847, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14380,8 +14753,8 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6udp_eth(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 17, 0x6558, 0)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 17, 0x6558, 0)).cast_unsigned()
         } else {
             0
         }
@@ -14390,20 +14763,20 @@ const _: () = {
     #[inline(never)]
     fn __encap_ip6vxlan_eth(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
-        if is_proto(skb, 0x86DD) {
-            i64::from(__encap_ipv6(skb, 17, 0x6558, 0x1)).cast_unsigned()
+        if is_proto(skb.cast(), 0x86DD) {
+            i64::from(__encap_ipv6(skb.cast(), 17, 0x6558, 0x1)).cast_unsigned()
         } else {
             0
         }
     }
 
     #[inline(always)]
-    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
         let mut word = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut word).cast(),
             u64::from(size),
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         word
     }
@@ -14423,13 +14796,14 @@ const _: () = {
 
     #[inline(never)]
     fn decap_internal(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         off: i32,
         len: i32,
         proto: i8,
         ipxip_flag: u64,
         shinfo_id: u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut flags: u64 = 1 << 0;
         let mut olen = len;
         let at = (off + len).cast_unsigned();
@@ -14507,17 +14881,26 @@ const _: () = {
         {
             return 2;
         }
-        let kskb = bpf_cast_to_kern_ctx(skb);
-        let end = probe(kskb, 192, 4);
+        let kskb: *const kernel::SkBuff = bpf_cast_to_kern_ctx(skb).cast();
+        let end = probe(kskb, field!(SkBuff, end), 4);
         let shinfo = bpf_rdonly_cast(
             ptr::with_exposed_provenance::<u8>(offset(
-                probe(kskb, 200, 8).wrapping_add(end),
+                probe(kskb, field!(SkBuff, head), 8).wrapping_add(end),
             )),
             u64::from(shinfo_id),
         );
-        let gso_size = probe(shinfo, 4, 2);
-        let gso_type = probe(shinfo, 24, 4);
-        let encapsulation = (probe(kskb, 130, 1) >> 6) & 1 != 0;
+        let gso_size = probe(
+            shinfo.cast::<kernel::SkbSharedInfo>(),
+            field!(SkbSharedInfo, gso_size),
+            2,
+        );
+        let gso_type = probe(
+            shinfo.cast::<kernel::SkbSharedInfo>(),
+            field!(SkbSharedInfo, gso_type),
+            4,
+        );
+        let encapsulation =
+            (probe(kskb, field!(SkBuff, encapsulation), 1) >> 6) & 1 != 0;
         let tunnel_mask: u64 = (1 << 10)
             | (1 << 11)
             | (1 << 6)
@@ -14555,7 +14938,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn decap_ipv4(skb: *const u8, shinfo_id: u32) -> i32 {
+    fn decap_ipv4(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        shinfo_id: u32,
+    ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut iph_outer = [0_u8; 20];
         if enum_value_missing(DECAP_IPXIP4_EXISTS) {
             return 2;
@@ -14569,7 +14956,7 @@ const _: () = {
             return 0;
         }
         decap_internal(
-            skb,
+            skb.cast(),
             14,
             20,
             iph_outer[9].cast_signed(),
@@ -14579,7 +14966,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn decap_ipv6(skb: *const u8, shinfo_id: u32) -> i32 {
+    fn decap_ipv6(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        shinfo_id: u32,
+    ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut iph_outer = [0_u8; 40];
         if enum_value_missing(DECAP_IPXIP6_EXISTS) {
             return 2;
@@ -14590,7 +14981,7 @@ const _: () = {
             return 0;
         }
         decap_internal(
-            skb,
+            skb.cast(),
             14,
             40,
             iph_outer[6].cast_signed(),
@@ -14606,9 +14997,9 @@ const _: () = {
     ) -> u64 {
         let skb = ptr::from_ref(context).cast::<u8>();
         let r0 = if load32(skb, 16) == u64::from(0x0800_u16.to_be()) {
-            decap_ipv4(skb, shinfo_id)
+            decap_ipv4(skb.cast(), shinfo_id)
         } else if load32(skb, 16) == u64::from(0x86DD_u16.to_be()) {
-            decap_ipv6(skb, shinfo_id)
+            decap_ipv6(skb.cast(), shinfo_id)
         } else {
             0
         };
@@ -14717,7 +15108,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn set_key(skb: *const u8, key: *const u8, flags: u64) -> u64 {
+    fn set_key(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        key: *const u8,
+        flags: u64,
+    ) -> u64 {
+        let skb = skb.cast::<u8>();
         let ret =
             low32(bpf_skb_set_tunnel_key(skb, key, 44, flags)).cast_signed();
         if ret < 0 {
@@ -14728,7 +15124,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn get_key(skb: *const u8, key: *mut u8, flags: u64) -> bool {
+    fn get_key(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        key: *mut u8,
+        flags: u64,
+    ) -> bool {
+        let skb = skb.cast::<u8>();
         let ret =
             low32(bpf_skb_get_tunnel_key(skb, key, 44, flags)).cast_signed();
         if ret < 0 {
@@ -14746,7 +15147,7 @@ const _: () = {
         store32(k, 0, 2);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        set_key(ptr::from_ref(context).cast::<u8>(), k, 2 | 8)
+        set_key(ptr::from_ref(context), k, 2 | 8)
     }
 
     #[inline(never)]
@@ -14755,13 +15156,13 @@ const _: () = {
         let k = key.as_mut_ptr();
         store32(k, 4, 0xac100164);
         store8(k, 21, 64);
-        set_key(ptr::from_ref(context).cast::<u8>(), k, 2 | 8 | 16)
+        set_key(ptr::from_ref(context), k, 2 | 8 | 16)
     }
 
     #[inline(never)]
     fn gre_get_tunnel(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut key = [0_u8; 44];
-        if !get_key(ptr::from_ref(context).cast::<u8>(), key.as_mut_ptr(), 0) {
+        if !get_key(ptr::from_ref(context), key.as_mut_ptr(), 0) {
             return 2;
         }
         printk(b"key %d remote ip 0x%x\n\0");
@@ -14777,13 +15178,13 @@ const _: () = {
         store8(k, 20, 0);
         store8(k, 21, 64);
         store32(k, 24, 0xabcde);
-        set_key(ptr::from_ref(context).cast::<u8>(), k, 1 | 2 | 8)
+        set_key(ptr::from_ref(context), k, 1 | 2 | 8)
     }
 
     #[inline(never)]
     fn ip6gretap_get_tunnel(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut key = [0_u8; 44];
-        if !get_key(ptr::from_ref(context).cast::<u8>(), key.as_mut_ptr(), 1) {
+        if !get_key(ptr::from_ref(context), key.as_mut_ptr(), 1) {
             return 2;
         }
         printk(b"key %d remote ip6 ::%x label %x\n\0");
@@ -14820,7 +15221,7 @@ const _: () = {
         store32(k, 0, 2);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        if set_key(skb, k, 2) != 0 {
+        if set_key(skb.cast(), k, 2) != 0 {
             return 2;
         }
         erspan_md2(md.as_mut_ptr(), 1, 7);
@@ -14837,7 +15238,7 @@ const _: () = {
         let skb = ptr::from_ref(context).cast::<u8>();
         let mut key = [0_u8; 44];
         let mut md = [0_u8; 12];
-        if !get_key(skb, key.as_mut_ptr(), 0) {
+        if !get_key(skb.cast(), key.as_mut_ptr(), 0) {
             return 2;
         }
         if low32(bpf_skb_get_tunnel_opt(skb, md.as_mut_ptr(), 12)).cast_signed()
@@ -14863,7 +15264,7 @@ const _: () = {
         store32(k, 0, 2);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        if set_key(skb, k, 1) != 0 {
+        if set_key(skb.cast(), k, 1) != 0 {
             return 2;
         }
         erspan_md2(md.as_mut_ptr(), 0, 17);
@@ -14882,7 +15283,7 @@ const _: () = {
         let skb = ptr::from_ref(context).cast::<u8>();
         let mut key = [0_u8; 44];
         let mut md = [0_u8; 12];
-        if !get_key(skb, key.as_mut_ptr(), 1) {
+        if !get_key(skb.cast(), key.as_mut_ptr(), 1) {
             return 2;
         }
         if low32(bpf_skb_get_tunnel_opt(skb, md.as_mut_ptr(), 12)).cast_signed()
@@ -14897,7 +15298,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn set_vxlan_opt(skb: *const u8) -> u64 {
+    fn set_vxlan_opt(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = skb.cast::<u8>();
         let mut md = [0_u8; 4];
         store32(md.as_mut_ptr(), 0, 0x800FF);
         if low32(bpf_skb_set_tunnel_opt(skb, md.as_ptr(), 4)).cast_signed() < 0
@@ -14926,10 +15328,10 @@ const _: () = {
         store32(k, 0, 2);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        if set_key(skb, k, 2) != 0 {
+        if set_key(skb.cast(), k, 2) != 0 {
             return 2;
         }
-        set_vxlan_opt(skb)
+        set_vxlan_opt(skb.cast())
     }
 
     #[inline(never)]
@@ -14950,10 +15352,10 @@ const _: () = {
         store32(k, 0, 2);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        if set_key(skb, k, 2) != 0 {
+        if set_key(skb.cast(), k, 2) != 0 {
             return 2;
         }
-        set_vxlan_opt(skb)
+        set_vxlan_opt(skb.cast())
     }
 
     #[inline(never)]
@@ -14962,7 +15364,7 @@ const _: () = {
         let mut key = [0_u8; 44];
         let k = key.as_mut_ptr();
         let mut md = [0_u8; 4];
-        if !get_key(skb, k, 16) {
+        if !get_key(skb.cast(), k, 16) {
             return 2;
         }
         if low32(bpf_skb_get_tunnel_opt(skb, md.as_mut_ptr(), 4)).cast_signed()
@@ -15086,7 +15488,7 @@ const _: () = {
         store32(k, 0, 22);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        set_key(skb, k, 1)
+        set_key(skb.cast(), k, 1)
     }
 
     #[inline(never)]
@@ -15109,7 +15511,7 @@ const _: () = {
         store32(k, 0, 22);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        set_key(skb, k, 1)
+        set_key(skb.cast(), k, 1)
     }
 
     #[inline(never)]
@@ -15127,7 +15529,7 @@ const _: () = {
         }
         let mut key = [0_u8; 44];
         let k = key.as_mut_ptr();
-        if !get_key(skb, k, 1 | 16) {
+        if !get_key(skb.cast(), k, 1 | 16) {
             return 2;
         }
         let flags = load16(k, 22);
@@ -15178,7 +15580,7 @@ const _: () = {
         store8(k, 20, 0);
         store8(k, 21, 64);
         fill_geneve_opt(gopt, 0xdeadbeef);
-        if set_key(skb, k, 2) != 0 {
+        if set_key(skb.cast(), k, 2) != 0 {
             return 2;
         }
         if low32(bpf_skb_set_tunnel_opt(skb, gopt, 8)).cast_signed() < 0 {
@@ -15193,7 +15595,7 @@ const _: () = {
         let skb = ptr::from_ref(context).cast::<u8>();
         let mut key = [0_u8; 44];
         let mut gopt = [0_u8; 4];
-        if !get_key(skb, key.as_mut_ptr(), 0) {
+        if !get_key(skb.cast(), key.as_mut_ptr(), 0) {
             return 2;
         }
         let ret = low32(bpf_skb_get_tunnel_opt(skb, gopt.as_mut_ptr(), 4))
@@ -15216,7 +15618,7 @@ const _: () = {
         store32(k, 0, 22);
         store8(k, 20, 0);
         store8(k, 21, 64);
-        if set_key(skb, k, 1) != 0 {
+        if set_key(skb.cast(), k, 1) != 0 {
             return 2;
         }
         fill_geneve_opt(gopt, 0xfeedbeef);
@@ -15232,7 +15634,7 @@ const _: () = {
         let skb = ptr::from_ref(context).cast::<u8>();
         let mut key = [0_u8; 44];
         let mut gopt = [0_u8; 4];
-        if !get_key(skb, key.as_mut_ptr(), 1) {
+        if !get_key(skb.cast(), key.as_mut_ptr(), 1) {
             return 2;
         }
         let ret = low32(bpf_skb_get_tunnel_opt(skb, gopt.as_mut_ptr(), 4))
@@ -15263,13 +15665,13 @@ const _: () = {
         if load8(iph, 9) == 1 {
             store32(k, 4, 0xac100164);
         }
-        set_key(skb, k, 0)
+        set_key(skb.cast(), k, 0)
     }
 
     #[inline(never)]
     fn ipip_get_tunnel(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut key = [0_u8; 44];
-        if !get_key(ptr::from_ref(context).cast::<u8>(), key.as_mut_ptr(), 0) {
+        if !get_key(ptr::from_ref(context), key.as_mut_ptr(), 0) {
             return 2;
         }
         printk(b"remote ip 0x%x\n\0");
@@ -15298,7 +15700,7 @@ const _: () = {
         if load8(iph, 9) == 1 {
             store32(k, 4, 0xac100164);
         }
-        if set_key(skb, k, 0) != 0 {
+        if set_key(skb.cast(), k, 0) != 0 {
             return 2;
         }
         store16(e, 0, 0);
@@ -15340,7 +15742,7 @@ const _: () = {
         let k = key.as_mut_ptr();
         let mut encap = [0_u8; 4];
         let e = encap.as_mut_ptr();
-        if !get_key(skb, k, 0) {
+        if !get_key(skb.cast(), k, 0) {
             return 2;
         }
         let ret = low32(bpf_skb_get_fou_encap(skb, e)).cast_signed();
@@ -15385,13 +15787,13 @@ const _: () = {
         if load8(iph, 9) == 1 {
             store32(k, 16, u64::from(0x11_u32.to_be()));
         }
-        set_key(skb, k, 1)
+        set_key(skb.cast(), k, 1)
     }
 
     #[inline(never)]
     fn ipip6_get_tunnel(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut key = [0_u8; 44];
-        if !get_key(ptr::from_ref(context).cast::<u8>(), key.as_mut_ptr(), 1) {
+        if !get_key(ptr::from_ref(context), key.as_mut_ptr(), 1) {
             return 2;
         }
         printk(b"remote ip6 %x::%x\n\0");
@@ -15417,13 +15819,13 @@ const _: () = {
         if load8(iph, 6) == 58 {
             store32(k, 16, u64::from(0x11_u32.to_be()));
         }
-        set_key(skb, k, 1)
+        set_key(skb.cast(), k, 1)
     }
 
     #[inline(never)]
     fn ip6ip6_get_tunnel(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let mut key = [0_u8; 44];
-        if !get_key(ptr::from_ref(context).cast::<u8>(), key.as_mut_ptr(), 1) {
+        if !get_key(ptr::from_ref(context), key.as_mut_ptr(), 1) {
             return 2;
         }
         printk(b"remote ip6 %x::%x\n\0");
@@ -15461,12 +15863,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn probe(pointer: *const u8, off: usize, size: u32) -> u64 {
+    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
         let mut word = 0_u64;
         bpf_probe_read_kernel(
             ptr::from_mut(&mut word).cast(),
             u64::from(size),
-            pointer.wrapping_add(off),
+            field_of(pointer, off),
         );
         word
     }
@@ -15479,7 +15881,7 @@ const _: () = {
         let xdp = ptr::from_ref(context).cast::<u8>();
         let mut opts = [0_u8; 36];
         let o = opts.as_mut_ptr();
-        let mut x: *mut u8 = ptr::null_mut();
+        let mut x: Option<Referenced<'static, kernel::XfrmState>> = None;
         let mut esph_buf = [0_u8; 8];
         let mut iph_buf = [0_u8; 20];
         let mut dynptr = MaybeUninit::<[u8; 16]>::uninit();
@@ -15516,21 +15918,22 @@ const _: () = {
             store8(o, 32, 50);
             store16(o, 34, 2);
             x = bpf_xdp_get_xfrm_state(xdp, o, 36);
-            if x.is_null() {
+            let Some(state) = &x else {
                 break 'out;
-            }
-            let replay_esn = probe(x, 480, 8);
+            };
+            let replay_esn =
+                probe(state.as_ptr(), field!(XfrmState, replay_esn), 8);
             if replay_esn == 0 {
                 break 'out;
             }
             *xfrm_replay_window = low32(probe(
-                ptr::with_exposed_provenance(offset(replay_esn)),
+                ptr::with_exposed_provenance::<u8>(offset(replay_esn)),
                 20,
                 4,
             ))
             .cast_signed();
         }
-        if !x.is_null() {
+        if let Some(x) = x {
             bpf_xdp_xfrm_state_release(x);
         }
         2
@@ -15621,7 +16024,7 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 216, 1, 0);
 
     struct Buf {
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         data: *const u8,
         head: *mut u8,
         tail: *const u8,
@@ -15644,7 +16047,7 @@ const _: () = {
     #[inline(always)]
     fn buf_copy(buf: &mut Buf, dst: *mut u8, len: u64) -> bool {
         if bpf_skb_load_bytes(
-            buf.skb,
+            buf.skb.cast(),
             u64::from(low32(buf_off(buf))),
             dst,
             u64::from(low32(len)),
@@ -15660,7 +16063,7 @@ const _: () = {
 
     #[inline(always)]
     fn buf_skip(buf: &mut Buf, len: u64) -> bool {
-        if buf_off(buf).wrapping_add(len) > load32(buf.skb, 0) {
+        if buf_off(buf).wrapping_add(len) > load32(buf.skb.cast(), 0) {
             return false;
         }
         buf.head = buf.head.wrapping_add(offset(len));
@@ -15792,13 +16195,17 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn get_global_metrics(metrics_map: *const BpfMap) -> *mut u8 {
+    fn get_global_metrics(metrics_map: &'static BpfMap) -> *mut u8 {
         let key: u64 = 0;
         bpf_map_lookup_elem(metrics_map, ptr::from_ref(&key).cast())
     }
 
     #[inline(always)]
-    fn accept_locally(skb: *const u8, encap: *mut u8) -> i32 {
+    fn accept_locally(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        encap: *mut u8,
+    ) -> i32 {
+        let skb = skb.cast::<u8>();
         let payload_off = 50 + 4 * low32(load8(encap, 49)).cast_signed();
         let encap_overhead = payload_off - 14;
         if load8(encap, 43) == 41 {
@@ -15821,13 +16228,14 @@ const _: () = {
 
     #[inline(always)]
     fn forward_with_gre(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         encap: *mut u8,
         next_hop: *const u8,
         metrics: *mut u8,
         encapsulation_ip: &u32,
         pulled: &mut [u8],
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         inc(metrics, 11);
         let payload_off = 50 + 4 * low32(load8(encap, 49)).cast_signed();
         let encap_overhead = payload_off - 14 - 20;
@@ -15939,7 +16347,7 @@ const _: () = {
         }
         let range = pulled.as_mut_ptr_range();
         let mut pkt = Buf {
-            skb,
+            skb: skb.cast(),
             data: range.start,
             head: range.start,
             tail: range.end,
@@ -15970,13 +16378,14 @@ const _: () = {
 
     #[inline(always)]
     fn forward_to_next_hop(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         encap: *mut u8,
         next_hop: *const u8,
         metrics: *mut u8,
         encapsulation_ip: &u32,
         pulled: &mut [u8],
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut temp = [0_u8; 6];
         let t = temp.as_mut_ptr();
         for i in 0..6_isize {
@@ -15993,7 +16402,7 @@ const _: () = {
             && (load8(encap, 46) >> 2) & 1 != 0
         {
             return forward_with_gre(
-                skb,
+                skb.cast(),
                 encap,
                 next_hop,
                 metrics,
@@ -16096,14 +16505,14 @@ const _: () = {
 
     #[inline(always)]
     fn classify_tcp(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         tuple: *const u8,
         tuplen: u64,
         iph: *const u8,
         tcp: *const u8,
     ) -> u32 {
         let sk = bpf_skc_lookup_tcp(
-            skb,
+            skb.cast(),
             tuple,
             u64::from(low32(tuplen)),
             u64::MAX,
@@ -16140,9 +16549,13 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn classify_udp(skb: *const u8, tuple: *const u8, tuplen: u64) -> u32 {
+    fn classify_udp(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        tuple: *const u8,
+        tuplen: u64,
+    ) -> u32 {
         let sk = bpf_sk_lookup_udp(
-            skb,
+            skb.cast(),
             tuple,
             u64::from(low32(tuplen)),
             u64::MAX,
@@ -16161,7 +16574,7 @@ const _: () = {
 
     #[inline(always)]
     fn classify_icmp(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         proto: u8,
         tuple: *const u8,
         tuplen: u64,
@@ -16384,7 +16797,7 @@ const _: () = {
         encapsulation_port: &u16,
         encapsulation_ip: &u32,
     ) -> u64 {
-        let metrics_map = &raw const METRICS_MAP;
+        let metrics_map = &METRICS_MAP;
         let skb = ptr::from_ref(context).cast::<u8>();
         let metrics = get_global_metrics(metrics_map);
         if metrics.is_null() {
@@ -16399,7 +16812,7 @@ const _: () = {
         }
         let range = packet.as_mut_ptr_range();
         let mut pkt = Buf {
-            skb,
+            skb: skb.cast(),
             data: range.start,
             head: range.start,
             tail: range.end,
@@ -16454,7 +16867,8 @@ const _: () = {
         }
         if load32(nh, 0) == 0 {
             inc(metrics, 7);
-            return i64::from(accept_locally(skb, encap)).cast_unsigned();
+            return i64::from(accept_locally(skb.cast(), encap))
+                .cast_unsigned();
         }
         let verdict = match load8(encap, 43) {
             4 => process_ipv4(&mut pkt, metrics),
@@ -16468,7 +16882,7 @@ const _: () = {
             0 => return 2,
             1 => {
                 return i64::from(forward_to_next_hop(
-                    skb,
+                    skb.cast(),
                     encap,
                     nh,
                     metrics,
@@ -16481,7 +16895,7 @@ const _: () = {
             3 => {
                 if (load8(encap, 46) >> 3) & 1 != 0 {
                     return i64::from(forward_to_next_hop(
-                        skb,
+                        skb.cast(),
                         encap,
                         nh,
                         metrics,
@@ -16496,7 +16910,7 @@ const _: () = {
             5 => inc(metrics, 9),
             _ => {}
         }
-        i64::from(accept_locally(skb, encap)).cast_unsigned()
+        i64::from(accept_locally(skb.cast(), encap)).cast_unsigned()
     }
 
     holds!(cls_redirect => [LinuxSafe, XDP]);
@@ -16515,7 +16929,7 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 216, 1, 0);
 
     struct Buf {
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         data: *const u8,
         head: *mut u8,
         tail: *const u8,
@@ -16538,7 +16952,7 @@ const _: () = {
     #[inline(always)]
     fn buf_copy(buf: &mut Buf, dst: *mut u8, len: u64) -> bool {
         if bpf_skb_load_bytes(
-            buf.skb,
+            buf.skb.cast(),
             u64::from(low32(buf_off(buf))),
             dst,
             u64::from(low32(len)),
@@ -16554,7 +16968,7 @@ const _: () = {
 
     #[inline(always)]
     fn buf_skip(buf: &mut Buf, len: u64) -> bool {
-        if buf_off(buf).wrapping_add(len) > load32(buf.skb, 0) {
+        if buf_off(buf).wrapping_add(len) > load32(buf.skb.cast(), 0) {
             return false;
         }
         buf.head = buf.head.wrapping_add(offset(len));
@@ -16686,13 +17100,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn get_global_metrics(metrics_map: *const BpfMap) -> *mut u8 {
+    fn get_global_metrics(metrics_map: &'static BpfMap) -> *mut u8 {
         let key: u64 = 0;
         bpf_map_lookup_elem(metrics_map, ptr::from_ref(&key).cast())
     }
 
     #[inline(never)]
-    fn accept_locally(skb: *const u8, encap: *mut u8) -> i32 {
+    fn accept_locally(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        encap: *mut u8,
+    ) -> i32 {
+        let skb = skb.cast::<u8>();
         let payload_off = 50 + 4 * low32(load8(encap, 49)).cast_signed();
         let encap_overhead = payload_off - 14;
         if load8(encap, 43) == 41 {
@@ -16715,13 +17133,14 @@ const _: () = {
 
     #[inline(never)]
     fn forward_with_gre(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         encap: *mut u8,
         next_hop: *const u8,
         metrics: *mut u8,
         encapsulation_ip: &u32,
         pulled: &mut [u8],
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         inc(metrics, 11);
         let payload_off = 50 + 4 * low32(load8(encap, 49)).cast_signed();
         let encap_overhead = payload_off - 14 - 20;
@@ -16833,7 +17252,7 @@ const _: () = {
         }
         let range = pulled.as_mut_ptr_range();
         let mut pkt = Buf {
-            skb,
+            skb: skb.cast(),
             data: range.start,
             head: range.start,
             tail: range.end,
@@ -16864,13 +17283,14 @@ const _: () = {
 
     #[inline(never)]
     fn forward_to_next_hop(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         encap: *mut u8,
         next_hop: *const u8,
         metrics: *mut u8,
         encapsulation_ip: &u32,
         pulled: &mut [u8],
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut temp = [0_u8; 6];
         let t = temp.as_mut_ptr();
         for i in 0..6_isize {
@@ -16887,7 +17307,7 @@ const _: () = {
             && (load8(encap, 46) >> 2) & 1 != 0
         {
             return forward_with_gre(
-                skb,
+                skb.cast(),
                 encap,
                 next_hop,
                 metrics,
@@ -16990,14 +17410,14 @@ const _: () = {
 
     #[inline(never)]
     fn classify_tcp(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         tuple: *const u8,
         tuplen: u64,
         iph: *const u8,
         tcp: *const u8,
     ) -> u32 {
         let sk = bpf_skc_lookup_tcp(
-            skb,
+            skb.cast(),
             tuple,
             u64::from(low32(tuplen)),
             u64::MAX,
@@ -17034,9 +17454,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn classify_udp(skb: *const u8, tuple: *const u8, tuplen: u64) -> u32 {
+    fn classify_udp(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        tuple: *const u8,
+        tuplen: u64,
+    ) -> u32 {
         let sk = bpf_sk_lookup_udp(
-            skb,
+            skb.cast(),
             tuple,
             u64::from(low32(tuplen)),
             u64::MAX,
@@ -17055,7 +17479,7 @@ const _: () = {
 
     #[inline(never)]
     fn classify_icmp(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         proto: u8,
         tuple: *const u8,
         tuplen: u64,
@@ -17278,7 +17702,7 @@ const _: () = {
         encapsulation_port: &u16,
         encapsulation_ip: &u32,
     ) -> u64 {
-        let metrics_map = &raw const METRICS_MAP;
+        let metrics_map = &METRICS_MAP;
         let skb = ptr::from_ref(context).cast::<u8>();
         let metrics = get_global_metrics(metrics_map);
         if metrics.is_null() {
@@ -17293,7 +17717,7 @@ const _: () = {
         }
         let range = packet.as_mut_ptr_range();
         let mut pkt = Buf {
-            skb,
+            skb: skb.cast(),
             data: range.start,
             head: range.start,
             tail: range.end,
@@ -17348,7 +17772,8 @@ const _: () = {
         }
         if load32(nh, 0) == 0 {
             inc(metrics, 7);
-            return i64::from(accept_locally(skb, encap)).cast_unsigned();
+            return i64::from(accept_locally(skb.cast(), encap))
+                .cast_unsigned();
         }
         let verdict = match load8(encap, 43) {
             4 => process_ipv4(&mut pkt, metrics),
@@ -17362,7 +17787,7 @@ const _: () = {
             0 => return 2,
             1 => {
                 return i64::from(forward_to_next_hop(
-                    skb,
+                    skb.cast(),
                     encap,
                     nh,
                     metrics,
@@ -17375,7 +17800,7 @@ const _: () = {
             3 => {
                 if (load8(encap, 46) >> 3) & 1 != 0 {
                     return i64::from(forward_to_next_hop(
-                        skb,
+                        skb.cast(),
                         encap,
                         nh,
                         metrics,
@@ -17390,7 +17815,7 @@ const _: () = {
             5 => inc(metrics, 9),
             _ => {}
         }
-        i64::from(accept_locally(skb, encap)).cast_unsigned()
+        i64::from(accept_locally(skb.cast(), encap)).cast_unsigned()
     }
 
     holds!(cls_redirect => [LinuxSafe, XDP]);
@@ -17556,12 +17981,16 @@ const _: () = {
         0
     }
 
-    fn get_global_metrics(metrics_map: *const BpfMap) -> *mut u8 {
+    fn get_global_metrics(metrics_map: &'static BpfMap) -> *mut u8 {
         let key: u64 = 0;
         bpf_map_lookup_elem(metrics_map, ptr::from_ref(&key).cast())
     }
 
-    fn accept_locally(skb: *const u8, encap: *mut u8) -> i32 {
+    fn accept_locally(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        encap: *mut u8,
+    ) -> i32 {
+        let skb = skb.cast::<u8>();
         let payload_off = 50 + 4 * low32(load8(encap, 49)).cast_signed();
         let encap_overhead = payload_off - 14;
         if load8(encap, 43) == 41 {
@@ -17583,13 +18012,14 @@ const _: () = {
     }
 
     fn forward_with_gre(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         dynptr: *const u8,
         encap: *mut u8,
         next_hop: *const u8,
         metrics: *mut u8,
         encapsulation_ip: &u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let payload_off = 50 + 4 * low32(load8(encap, 49)).cast_signed();
         let encap_overhead = payload_off - 14 - 20;
         let delta: i32 = 4 - encap_overhead;
@@ -17729,13 +18159,14 @@ const _: () = {
     }
 
     fn forward_to_next_hop(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         dynptr: *const u8,
         encap: *mut u8,
         next_hop: *const u8,
         metrics: *mut u8,
         encapsulation_ip: &u32,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let mut temp = [0_u8; 6];
         let t = temp.as_mut_ptr();
         for i in 0..6_isize {
@@ -17752,7 +18183,7 @@ const _: () = {
             && (load8(encap, 46) >> 2) & 1 != 0
         {
             return forward_with_gre(
-                skb,
+                skb.cast(),
                 dynptr,
                 encap,
                 next_hop,
@@ -17858,12 +18289,13 @@ const _: () = {
     }
 
     fn classify_tcp(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         tuple: *const u8,
         tuplen: u64,
         iph: *const u8,
         tcp: *const u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         let sk = bpf_skc_lookup_tcp(
             skb,
             tuple,
@@ -17901,7 +18333,12 @@ const _: () = {
         1
     }
 
-    fn classify_udp(skb: *const u8, tuple: *const u8, tuplen: u64) -> u32 {
+    fn classify_udp(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        tuple: *const u8,
+        tuplen: u64,
+    ) -> u32 {
+        let skb = skb.cast::<u8>();
         let sk = bpf_sk_lookup_udp(
             skb,
             tuple,
@@ -17921,15 +18358,22 @@ const _: () = {
     }
 
     fn classify_icmp(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         proto: u8,
         tuple: *const u8,
         tuplen: u64,
         metrics: *mut u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         match proto {
-            6 => classify_tcp(skb, tuple, tuplen, ptr::null(), ptr::null()),
-            17 => classify_udp(skb, tuple, tuplen),
+            6 => classify_tcp(
+                skb.cast(),
+                tuple,
+                tuplen,
+                ptr::null(),
+                ptr::null(),
+            ),
+            17 => classify_udp(skb.cast(), tuple, tuplen),
             _ => {
                 inc(metrics, 16);
                 0
@@ -17938,11 +18382,12 @@ const _: () = {
     }
 
     fn process_icmpv4(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         dynptr: *const u8,
         offset: &mut u64,
         metrics: *mut u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         let mut icmp = [0_u8; 8];
         let mut ipv4 = [0_u8; 20];
         if bpf_dynptr_read(
@@ -17982,15 +18427,16 @@ const _: () = {
             inc(metrics, 18);
             return 0;
         }
-        classify_icmp(skb, ipv4[9], t, 12, metrics)
+        classify_icmp(skb.cast(), ipv4[9], t, 12, metrics)
     }
 
     fn process_icmpv6(
         dynptr: *const u8,
         offset: &mut u64,
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         metrics: *mut u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         let mut tuple = [0_u8; 36];
         let t = tuple.as_mut_ptr();
         let mut ipv6 = [0_u8; 40];
@@ -18045,16 +18491,17 @@ const _: () = {
             inc(metrics, 18);
             return 0;
         }
-        classify_icmp(skb, l4_proto, t, 36, metrics)
+        classify_icmp(skb.cast(), l4_proto, t, 36, metrics)
     }
 
     fn process_tcp(
         dynptr: *const u8,
         offset: &mut u64,
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         info: &IphdrInfo,
         metrics: *mut u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         let mut tuple = [0_u8; 36];
         let mut tcp = [0_u8; 20];
         inc(metrics, 3);
@@ -18082,16 +18529,17 @@ const _: () = {
             load16(tcp.as_ptr(), 0),
             load16(tcp.as_ptr(), 2),
         );
-        classify_tcp(skb, tuple.as_ptr(), tuplen, info.hdr, tcp.as_ptr())
+        classify_tcp(skb.cast(), tuple.as_ptr(), tuplen, info.hdr, tcp.as_ptr())
     }
 
     fn process_udp(
         dynptr: *const u8,
         offset: &mut u64,
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         info: &IphdrInfo,
         metrics: *mut u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         let mut tuple = [0_u8; 36];
         let mut udph = [0_u8; 8];
         inc(metrics, 4);
@@ -18116,15 +18564,16 @@ const _: () = {
             load16(udph.as_ptr(), 0),
             load16(udph.as_ptr(), 2),
         );
-        classify_udp(skb, tuple.as_ptr(), tuplen)
+        classify_udp(skb.cast(), tuple.as_ptr(), tuplen)
     }
 
     fn process_ipv4(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         dynptr: *const u8,
         offset: &mut u64,
         metrics: *mut u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         let mut ipv4 = [0_u8; 20];
         let info = IphdrInfo {
             hdr: ipv4.as_ptr(),
@@ -18144,9 +18593,9 @@ const _: () = {
             return 0;
         }
         match ipv4[9] {
-            1 => process_icmpv4(skb, dynptr, offset, metrics),
-            6 => process_tcp(dynptr, offset, skb, &info, metrics),
-            17 => process_udp(dynptr, offset, skb, &info, metrics),
+            1 => process_icmpv4(skb.cast(), dynptr, offset, metrics),
+            6 => process_tcp(dynptr, offset, skb.cast(), &info, metrics),
+            17 => process_udp(dynptr, offset, skb.cast(), &info, metrics),
             _ => {
                 inc(metrics, 13);
                 0
@@ -18155,11 +18604,12 @@ const _: () = {
     }
 
     fn process_ipv6(
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         dynptr: *const u8,
         offset: &mut u64,
         metrics: *mut u8,
     ) -> u32 {
+        let skb = skb.cast::<u8>();
         let mut ipv6 = [0_u8; 40];
         let info = IphdrInfo {
             hdr: ipv6.as_ptr(),
@@ -18188,9 +18638,9 @@ const _: () = {
             return 0;
         }
         match l4_proto {
-            58 => process_icmpv6(dynptr, offset, skb, metrics),
-            6 => process_tcp(dynptr, offset, skb, &info, metrics),
-            17 => process_udp(dynptr, offset, skb, &info, metrics),
+            58 => process_icmpv6(dynptr, offset, skb.cast(), metrics),
+            6 => process_tcp(dynptr, offset, skb.cast(), &info, metrics),
+            17 => process_udp(dynptr, offset, skb.cast(), &info, metrics),
             _ => {
                 inc(metrics, 13);
                 0
@@ -18204,7 +18654,7 @@ const _: () = {
         encapsulation_port: &u16,
         encapsulation_ip: &u32,
     ) -> u64 {
-        let metrics_map = &raw const METRICS_MAP;
+        let metrics_map = &METRICS_MAP;
         let skb = ptr::from_ref(context).cast::<u8>();
         let mut encap_buffer = [0_u8; 50];
         let eb = encap_buffer.as_mut_ptr();
@@ -18274,11 +18724,12 @@ const _: () = {
         }
         if load32(nh, 0) == 0 {
             inc(metrics, 7);
-            return i64::from(accept_locally(skb, encap)).cast_unsigned();
+            return i64::from(accept_locally(skb.cast(), encap))
+                .cast_unsigned();
         }
         let verdict = match load8(encap, 43) {
-            4 => process_ipv4(skb, d, &mut off, metrics),
-            41 => process_ipv6(skb, d, &mut off, metrics),
+            4 => process_ipv4(skb.cast(), d, &mut off, metrics),
+            41 => process_ipv6(skb.cast(), d, &mut off, metrics),
             _ => {
                 inc(metrics, 12);
                 return 2;
@@ -18288,7 +18739,7 @@ const _: () = {
             0 => return 2,
             1 => {
                 return i64::from(forward_to_next_hop(
-                    skb,
+                    skb.cast(),
                     d,
                     encap,
                     nh,
@@ -18301,7 +18752,7 @@ const _: () = {
             3 => {
                 if (load8(encap, 46) >> 3) & 1 != 0 {
                     return i64::from(forward_to_next_hop(
-                        skb,
+                        skb.cast(),
                         d,
                         encap,
                         nh,
@@ -18316,7 +18767,7 @@ const _: () = {
             5 => inc(metrics, 9),
             _ => {}
         }
-        let ret = accept_locally(skb, encap);
+        let ret = accept_locally(skb.cast(), encap);
         if encap == eb {
             bpf_dynptr_write(d, 0, eb, 50, 0);
         }
@@ -18403,7 +18854,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_ingress_v6(packet: &[u8], server_id: &mut u32) -> u64 {
+    fn xdp_ingress_v6(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+        server_id: &mut u32,
+    ) -> u64 {
         let range = packet.as_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -18593,12 +19048,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn probe16(pointer: *const u8, off: isize) -> u64 {
+    fn probe16<T>(pointer: *const T, off: usize) -> u64 {
         let mut half = 0_u16;
         bpf_probe_read_kernel(
             (&raw mut half).cast(),
             2,
-            pointer.wrapping_offset(off),
+            field_of(pointer, off),
         );
         u64::from(half)
     }
@@ -18664,10 +19119,11 @@ const _: () = {
     #[inline(always)]
     fn handle_ip_tcp(
         eth: *const u8,
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         data_end: *const u8,
         bss: &mut Bss,
     ) -> i32 {
+        let skb = skb.cast::<u8>();
         let tuple;
         let tuple_len: u32;
         let iphdr;
@@ -18736,7 +19192,10 @@ const _: () = {
                     log(bss, 140);
                     break 'release;
                 }
-                bss.req_sk_sport = low16(probe16(req_sk, 14));
+                bss.req_sk_sport = low16(probe16(
+                    req_sk.cast::<kernel::SockCommon>(),
+                    field!(SockCommon, skc_num),
+                ));
                 bpf_sk_release(req_sk.cast());
                 return 0;
             } else if load32(bpf_skc.cast(), 72) == 10 {
@@ -18749,7 +19208,10 @@ const _: () = {
                     log(bss, 158);
                     break 'release;
                 }
-                bss.listen_tp_sport = low16(probe16(tp, 14));
+                bss.listen_tp_sport = low16(probe16(
+                    tp.cast::<kernel::SockCommon>(),
+                    field!(SockCommon, skc_num),
+                ));
                 test_syncookie_helper(iphdr, iphdr_size, th, tp, data_end, bss);
                 bpf_sk_release(tp.cast());
                 return 0;
@@ -18781,7 +19243,9 @@ const _: () = {
         {
             return 0;
         }
-        u64::from(handle_ip_tcp(eth, context, data_end, bss).cast_unsigned())
+        u64::from(
+            handle_ip_tcp(eth, context.cast(), data_end, bss).cast_unsigned(),
+        )
     }
 
     holds!(cls_ingress => [LinuxSafe, XDP]);
@@ -18820,9 +19284,9 @@ const _: () = {
     const BPF_DROP: i32 = 2;
 
     struct Skb<'a> {
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &'a [u8],
-        keys: &'a mut [u8; 56],
+        keys: *mut BpfFlowKeys,
         jmp_table: *const u8,
         last_dissection: *const u8,
     }
@@ -18835,7 +19299,7 @@ const _: () = {
     impl Skb<'_> {
         #[inline(always)]
         fn k(&mut self) -> *mut u8 {
-            self.keys.as_mut_ptr()
+            self.keys.cast::<u8>()
         }
 
         #[inline(always)]
@@ -18862,7 +19326,9 @@ const _: () = {
         fn export_flow_keys(&mut self, ret: i32) -> i32 {
             let k = self.k();
             let key: u32 = (low32(load16(k, 12)) << 16) | low32(load16(k, 14));
-            let val: [u8; 56] = *self.keys;
+            // SAFETY: the kernel points `flow_keys` at the 56 bytes of the
+            // keys of the dissection, which the copy reads.
+            let val: [u8; 56] = unsafe { self.keys.cast::<[u8; 56]>().read() };
             bpf_map_update_elem(
                 self.last_dissection.cast(),
                 (&raw const key).cast(),
@@ -18886,7 +19352,7 @@ const _: () = {
                 return hdr;
             }
             if bpf_skb_load_bytes(
-                self.skb,
+                self.skb.cast(),
                 u64::from(u32::from(thoff)),
                 buffer,
                 u64::from(u32::from(hdr_size)),
@@ -18902,17 +19368,17 @@ const _: () = {
         #[inline(always)]
         fn parse_eth_proto(&mut self, proto: u64) -> i32 {
             if proto == u64::from(0x0800_u16.to_be()) {
-                bpf_tail_call(self.skb, self.jmp_table.cast(), 0);
+                bpf_tail_call(self.skb.cast(), self.jmp_table.cast(), 0);
             } else if proto == u64::from(0x86DD_u16.to_be()) {
-                bpf_tail_call(self.skb, self.jmp_table.cast(), 1);
+                bpf_tail_call(self.skb.cast(), self.jmp_table.cast(), 1);
             } else if proto == u64::from(0x8848_u16.to_be())
                 || proto == u64::from(0x8847_u16.to_be())
             {
-                bpf_tail_call(self.skb, self.jmp_table.cast(), 4);
+                bpf_tail_call(self.skb.cast(), self.jmp_table.cast(), 4);
             } else if proto == u64::from(0x8100_u16.to_be())
                 || proto == u64::from(0x88A8_u16.to_be())
             {
-                bpf_tail_call(self.skb, self.jmp_table.cast(), 5);
+                bpf_tail_call(self.skb.cast(), self.jmp_table.cast(), 5);
             } else {
                 return self.export_flow_keys(BPF_DROP);
             }
@@ -19015,10 +19481,10 @@ const _: () = {
         fn parse_ipv6_proto(&mut self, nexthdr: u8) -> i32 {
             match nexthdr {
                 0 | 60 => {
-                    bpf_tail_call(self.skb, self.jmp_table.cast(), 2);
+                    bpf_tail_call(self.skb.cast(), self.jmp_table.cast(), 2);
                 }
                 44 => {
-                    bpf_tail_call(self.skb, self.jmp_table.cast(), 3);
+                    bpf_tail_call(self.skb.cast(), self.jmp_table.cast(), 3);
                 }
                 _ => return self.parse_ip_proto(nexthdr),
             }
@@ -19035,15 +19501,14 @@ const _: () = {
     fn _dissect(
         skb: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &[u8],
-        keys: &mut [u8; 56],
     ) -> u64 {
         let jmp_table = &raw const JMP_TABLE;
         let last_dissection = &raw const LAST_DISSECTION;
         let skb = ptr::from_ref(skb).cast::<u8>();
         let mut s = Skb {
-            skb,
+            skb: skb.cast(),
             packet,
-            keys,
+            keys: kernel_pointer::<BpfFlowKeys>(load64(skb, 144)).cast_mut(),
             jmp_table: jmp_table.cast(),
             last_dissection: last_dissection.cast(),
         };
@@ -19063,19 +19528,19 @@ const _: () = {
 
     #[inline(never)]
     fn flow_dissector_0(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &[u8],
-        keys: &mut [u8; 56],
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let jmp_table = &raw const JMP_TABLE;
         let last_dissection = &raw const LAST_DISSECTION;
         let range = packet.as_ptr_range();
         let data_end = range.end;
         let data = range.start;
         let mut s = Skb {
-            skb,
+            skb: skb.cast(),
             packet,
-            keys,
+            keys: kernel_pointer::<BpfFlowKeys>(load64(skb, 144)).cast_mut(),
             jmp_table: jmp_table.cast(),
             last_dissection: last_dissection.cast(),
         };
@@ -19115,16 +19580,16 @@ const _: () = {
 
     #[inline(never)]
     fn flow_dissector_1(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &[u8],
-        keys: &mut [u8; 56],
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let jmp_table = &raw const JMP_TABLE;
         let last_dissection = &raw const LAST_DISSECTION;
         let mut s = Skb {
-            skb,
+            skb: skb.cast(),
             packet,
-            keys,
+            keys: kernel_pointer::<BpfFlowKeys>(load64(skb, 144)).cast_mut(),
             jmp_table: jmp_table.cast(),
             last_dissection: last_dissection.cast(),
         };
@@ -19148,16 +19613,16 @@ const _: () = {
 
     #[inline(never)]
     fn flow_dissector_2(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &[u8],
-        keys: &mut [u8; 56],
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let jmp_table = &raw const JMP_TABLE;
         let last_dissection = &raw const LAST_DISSECTION;
         let mut s = Skb {
-            skb,
+            skb: skb.cast(),
             packet,
-            keys,
+            keys: kernel_pointer::<BpfFlowKeys>(load64(skb, 144)).cast_mut(),
             jmp_table: jmp_table.cast(),
             last_dissection: last_dissection.cast(),
         };
@@ -19173,16 +19638,16 @@ const _: () = {
 
     #[inline(never)]
     fn flow_dissector_3(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &[u8],
-        keys: &mut [u8; 56],
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let jmp_table = &raw const JMP_TABLE;
         let last_dissection = &raw const LAST_DISSECTION;
         let mut s = Skb {
-            skb,
+            skb: skb.cast(),
             packet,
-            keys,
+            keys: kernel_pointer::<BpfFlowKeys>(load64(skb, 144)).cast_mut(),
             jmp_table: jmp_table.cast(),
             last_dissection: last_dissection.cast(),
         };
@@ -19207,16 +19672,16 @@ const _: () = {
 
     #[inline(never)]
     fn flow_dissector_4(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &[u8],
-        keys: &mut [u8; 56],
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let jmp_table = &raw const JMP_TABLE;
         let last_dissection = &raw const LAST_DISSECTION;
         let mut s = Skb {
-            skb,
+            skb: skb.cast(),
             packet,
-            keys,
+            keys: kernel_pointer::<BpfFlowKeys>(load64(skb, 144)).cast_mut(),
             jmp_table: jmp_table.cast(),
             last_dissection: last_dissection.cast(),
         };
@@ -19230,16 +19695,16 @@ const _: () = {
 
     #[inline(never)]
     fn flow_dissector_5(
-        skb: *const u8,
+        skb: &SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR, BPF_FLOW_DISSECTOR>,
         packet: &[u8],
-        keys: &mut [u8; 56],
     ) -> u64 {
+        let skb = ptr::from_ref(skb).cast::<u8>();
         let jmp_table = &raw const JMP_TABLE;
         let last_dissection = &raw const LAST_DISSECTION;
         let mut s = Skb {
-            skb,
+            skb: skb.cast(),
             packet,
-            keys,
+            keys: kernel_pointer::<BpfFlowKeys>(load64(skb, 144)).cast_mut(),
             jmp_table: jmp_table.cast(),
             last_dissection: last_dissection.cast(),
         };
@@ -19334,7 +19799,7 @@ const _: () = {
 
     #[repr(C)]
     struct TcpSyncookie {
-        skb: *const u8,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         data: *mut u8,
         data_end: *mut u8,
         eth: *mut u8,
@@ -19554,7 +20019,7 @@ const _: () = {
             return -1;
         }
         if bpf_skb_change_tail(
-            ctx.skb,
+            ctx.skb.cast(),
             u64::from(low32(
                 data_len.wrapping_add(60).wrapping_sub(doff(ctx.tcp) * 4),
             )),
@@ -19983,7 +20448,7 @@ const _: () = {
             store8(eth, i, load8(tmp.as_ptr(), i));
         }
         if bpf_skb_change_tail(
-            ctx.skb,
+            ctx.skb.cast(),
             u64::from(low32(address(ctx.ptr32).wrapping_sub(address(eth)))),
             0,
         )
@@ -19992,8 +20457,11 @@ const _: () = {
         {
             return 2;
         }
-        low32(bpf_redirect(u64::from(low32(load32(ctx.skb, 40))), 0))
-            .cast_signed()
+        low32(bpf_redirect(
+            u64::from(low32(load32(ctx.skb.cast(), 40))),
+            0,
+        ))
+        .cast_signed()
     }
 
     #[inline(always)]
@@ -20072,7 +20540,7 @@ const _: () = {
             return ret;
         }
         let skc = bpf_skc_lookup_tcp(
-            ctx.skb,
+            ctx.skb.cast(),
             tuple.as_ptr(),
             u64::from(tuple_size),
             (-1_i64).cast_unsigned(),
@@ -20098,7 +20566,7 @@ const _: () = {
                     break 'err;
                 }
                 ret = low32(bpf_sk_assign_tcp_reqsk(
-                    ctx.skb,
+                    ctx.skb.cast(),
                     sk,
                     ctx.attrs.as_mut_ptr(),
                     20,
@@ -20124,7 +20592,7 @@ const _: () = {
         prandom: u32,
     ) -> u64 {
         let mut ctx = TcpSyncookie {
-            skb: ptr::from_ref(context).cast::<u8>(),
+            skb: ptr::from_ref(context),
             data: ptr::null_mut(),
             data_end: ptr::null_mut(),
             eth: ptr::null_mut(),
@@ -20254,18 +20722,6 @@ const _: () = {
         timing_enabled: u32,
     }
 
-    struct Maps {
-        vip_map: *const BpfMap,
-        lru_mapping: *const BpfMap,
-        ch_rings: *const BpfMap,
-        reals: *const BpfMap,
-        stats: *const BpfMap,
-        reals_stats: *const BpfMap,
-        ctl_array: *const BpfMap,
-        vip_miss_stats: *const BpfMap,
-        lru_miss_stats: *const BpfMap,
-    }
-
     #[inline(always)]
     fn rol32(word: u32, shift: u32) -> u32 {
         word.wrapping_shl(shift) | (word >> (shift.wrapping_neg() & 31))
@@ -20371,13 +20827,14 @@ const _: () = {
 
     #[inline(always)]
     fn encap_v4(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         pulled: &mut [u8],
         saddr: u32,
         daddr: u32,
         payload_len: u16,
         dst_mac: *const u8,
     ) -> i32 {
+        let xdp = xdp.cast::<u8>();
         if bpf_xdp_adjust_head(xdp, (-20_i64).cast_unsigned()).cast_signed()
             != 0
         {
@@ -20418,7 +20875,7 @@ const _: () = {
 
     #[inline(always)]
     fn encap_v6(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         pulled: &mut [u8],
         saddr: &[u32; 4],
         daddr: *const u8,
@@ -20426,6 +20883,7 @@ const _: () = {
         payload_len: u16,
         dst_mac: *const u8,
     ) -> i32 {
+        let xdp = xdp.cast::<u8>();
         if bpf_xdp_adjust_head(xdp, (-40_i64).cast_unsigned()).cast_signed()
             != 0
         {
@@ -20476,7 +20934,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn count_action(maps: &Maps, action: i32) {
+    fn count_action(action: i32) {
         let key: u32 = if action == XDP_TX {
             STATS_XDP_TX
         } else if action == XDP_PASS {
@@ -20484,16 +20942,17 @@ const _: () = {
         } else {
             STATS_XDP_DROP
         };
-        let st = bpf_map_lookup_elem(maps.stats, (&raw const key).cast());
+        let st = bpf_map_lookup_elem(&raw const STATS, (&raw const key).cast());
         if !st.is_null() {
             store64(st, 0, load64(st, 0).wrapping_add(1));
         }
     }
 
     #[inline(always)]
-    fn is_under_flood(maps: &Maps) -> bool {
+    fn is_under_flood() -> bool {
         let key: u32 = STATS_NEW_CONN;
-        let conn_st = bpf_map_lookup_elem(maps.stats, (&raw const key).cast());
+        let conn_st =
+            bpf_map_lookup_elem(&raw const STATS, (&raw const key).cast());
         if conn_st.is_null() {
             return true;
         }
@@ -20512,7 +20971,6 @@ const _: () = {
 
     #[inline(always)]
     fn connection_table_lookup(
-        maps: &Maps,
         lru_map: *const BpfMap,
         flow: *const u8,
         out_pos: &mut u32,
@@ -20530,12 +20988,11 @@ const _: () = {
         }
         let key = low32(load32(dst_lru, 0));
         *out_pos = key;
-        bpf_map_lookup_elem(maps.reals, (&raw const key).cast())
+        bpf_map_lookup_elem(&raw const REALS, (&raw const key).cast())
     }
 
     #[inline(always)]
     fn get_packet_dst(
-        maps: &Maps,
         real: &mut *mut u8,
         flow: *mut u8,
         vip_info: *const u8,
@@ -20544,7 +21001,7 @@ const _: () = {
         is_rst: bool,
         out_pos: &mut u32,
     ) -> bool {
-        let under_flood = is_under_flood(maps);
+        let under_flood = is_under_flood();
         let hash = if is_v6 {
             let src_hash = jhash2_4words(flow, MAX_VIPS);
             jhash_2words(src_hash, low32(load32(flow, 32)), CH_RING_SIZE)
@@ -20558,13 +21015,16 @@ const _: () = {
         let ch_key = CH_RING_SIZE
             .wrapping_mul(low32(load32(vip_info, 4)))
             .wrapping_add(hash % CH_RING_SIZE);
-        let ch_val =
-            bpf_map_lookup_elem(maps.ch_rings, (&raw const ch_key).cast());
+        let ch_val = bpf_map_lookup_elem(
+            &raw const CH_RINGS,
+            (&raw const ch_key).cast(),
+        );
         if ch_val.is_null() {
             return false;
         }
         let real_pos = low32(load32(ch_val, 0));
-        *real = bpf_map_lookup_elem(maps.reals, (&raw const real_pos).cast());
+        *real =
+            bpf_map_lookup_elem(&raw const REALS, (&raw const real_pos).cast());
         if real.is_null() {
             return false;
         }
@@ -20584,15 +21044,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn update_vip_lru_miss_stats(
-        maps: &Maps,
-        vip: *const u8,
-        is_v6: bool,
-        real_idx: u32,
-    ) {
+    fn update_vip_lru_miss_stats(vip: *const u8, is_v6: bool, real_idx: u32) {
         let key: u32 = 0;
-        let miss_vip =
-            bpf_map_lookup_elem(maps.vip_miss_stats, (&raw const key).cast());
+        let miss_vip = bpf_map_lookup_elem(
+            &raw const VIP_MISS_STATS,
+            (&raw const key).cast(),
+        );
         if miss_vip.is_null() {
             return;
         }
@@ -20613,7 +21070,7 @@ const _: () = {
             return;
         }
         let cnt = bpf_map_lookup_elem(
-            maps.lru_miss_stats,
+            &raw const LRU_MISS_STATS,
             (&raw const real_idx).cast(),
         );
         if !cnt.is_null() {
@@ -20623,11 +21080,11 @@ const _: () = {
 
     #[inline(never)]
     fn process_packet(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         packet: &[u8],
         pulled: &mut [u8],
-        maps: &Maps,
     ) -> i32 {
+        let xdp = xdp.cast::<u8>();
         let range = packet.as_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -20714,39 +21171,34 @@ const _: () = {
             store8(f, 36, u64::from(proto));
             store16(v, 16, load16(f, 34));
             store8(v, 18, u64::from(proto));
-            let vip_info = bpf_map_lookup_elem(maps.vip_map, v);
+            let vip_info = bpf_map_lookup_elem(&raw const VIP_MAP, v);
             if vip_info.is_null() {
                 action = XDP_PASS;
                 break 'out;
             }
             let mut key: u32 = STATS_LRU;
             let data_stats =
-                bpf_map_lookup_elem(maps.stats, (&raw const key).cast());
+                bpf_map_lookup_elem(&raw const STATS, (&raw const key).cast());
             if data_stats.is_null() {
                 break 'out;
             }
             store64(data_stats, 0, load64(data_stats, 0).wrapping_add(1));
             let cpu_num = low32(bpf_get_smp_processor_id());
             let lru_map = bpf_map_lookup_elem(
-                maps.lru_mapping,
+                &raw const LRU_MAPPING,
                 (&raw const cpu_num).cast(),
             );
             if lru_map.is_null() {
                 break 'out;
             }
             if low32(load32(vip_info, 0)) & F_LRU_BYPASS == 0 && !is_syn {
-                dst = connection_table_lookup(
-                    maps,
-                    lru_map.cast(),
-                    f,
-                    &mut real_pos,
-                );
+                dst = connection_table_lookup(lru_map.cast(), f, &mut real_pos);
             }
             if dst.is_null() {
                 if load8(f, 36) == 6 {
                     key = STATS_LRU_MISS;
                     let miss_st = bpf_map_lookup_elem(
-                        maps.stats,
+                        &raw const STATS,
                         (&raw const key).cast(),
                     );
                     if !miss_st.is_null() {
@@ -20754,7 +21206,6 @@ const _: () = {
                     }
                 }
                 if !get_packet_dst(
-                    maps,
                     &mut dst,
                     f,
                     vip_info,
@@ -20765,22 +21216,28 @@ const _: () = {
                 ) {
                     break 'out;
                 }
-                update_vip_lru_miss_stats(maps, v, is_v6, real_pos);
+                update_vip_lru_miss_stats(v, is_v6, real_pos);
                 store64(data_stats, 8, load64(data_stats, 8).wrapping_add(1));
             }
             key = 0;
-            let cval =
-                bpf_map_lookup_elem(maps.ctl_array, (&raw const key).cast());
+            let cval = bpf_map_lookup_elem(
+                &raw const CTL_ARRAY,
+                (&raw const key).cast(),
+            );
             if cval.is_null() {
                 break 'out;
             }
-            update_stats(maps.stats, low32(load32(vip_info, 4)), payload_len);
-            update_stats(maps.reals_stats, real_pos, payload_len);
+            update_stats(
+                &raw const STATS,
+                low32(load32(vip_info, 4)),
+                payload_len,
+            );
+            update_stats(&raw const REALS_STATS, real_pos, payload_len);
             let port0 = low16(load16(f, 32));
             if is_v6 {
                 create_encap_ipv6_src(port0, low32(load32(f, 0)), &mut tnl_src);
                 if encap_v6(
-                    xdp,
+                    xdp.cast(),
                     pulled,
                     &tnl_src,
                     dst.wrapping_add(4),
@@ -20794,7 +21251,7 @@ const _: () = {
             } else if low32(load8(dst, 20)) & F_IPV6 != 0 {
                 create_encap_ipv6_src(port0, low32(load32(f, 0)), &mut tnl_src);
                 if encap_v6(
-                    xdp,
+                    xdp.cast(),
                     pulled,
                     &tnl_src,
                     dst.wrapping_add(4),
@@ -20806,7 +21263,7 @@ const _: () = {
                     break 'out;
                 }
             } else if encap_v4(
-                xdp,
+                xdp.cast(),
                 pulled,
                 create_encap_ipv4_src(port0, low32(load32(f, 0))),
                 low32(load32(dst, 0)),
@@ -20818,16 +21275,17 @@ const _: () = {
             }
             action = XDP_TX;
         }
-        count_action(maps, action);
+        count_action(action);
         action
     }
 
     #[inline(always)]
     fn strip_encap(
-        xdp: *const u8,
+        xdp: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         pulled: &mut [u8],
         saved_eth: &[u8; 14],
     ) -> i32 {
+        let xdp = xdp.cast::<u8>();
         let range = pulled.as_mut_ptr_range();
         let eth = range.start;
         if eth.wrapping_add(14) > range.end {
@@ -20897,17 +21355,6 @@ const _: () = {
         bss: &mut Bss,
         count: u64,
     ) -> u64 {
-        let maps = &Maps {
-            vip_map: &raw const VIP_MAP,
-            lru_mapping: &raw const LRU_MAPPING,
-            ch_rings: &raw const CH_RINGS,
-            reals: &raw const REALS,
-            stats: &raw const STATS,
-            reals_stats: &raw const REALS_STATS,
-            ctl_array: &raw const CTL_ARRAY,
-            vip_miss_stats: &raw const VIP_MISS_STATS,
-            lru_miss_stats: &raw const LRU_MISS_STATS,
-        };
         let xdp = ptr::from_ref(context).cast::<u8>();
         let mut count = count;
         let range = packet.as_mut_ptr_range();
@@ -20944,9 +21391,9 @@ const _: () = {
         let bench_start = bpf_ktime_get_ns();
         let mut bench_i: u32 = 0;
         while bench_i < bss.batch_iters && !may_goto(&mut count) {
-            let bench_result = process_packet(xdp, packet, pulled, maps);
+            let bench_result = process_packet(xdp.cast(), packet, pulled);
             if bench_result == XDP_TX {
-                if strip_encap(xdp, pulled, &saved_eth) != 0 {
+                if strip_encap(xdp.cast(), pulled, &saved_eth) != 0 {
                     return u64::from(XDP_DROP.cast_unsigned());
                 }
                 if rand_state != 0 {
@@ -20965,7 +21412,7 @@ const _: () = {
             bench_i = bench_i.wrapping_add(1);
         }
         bench_record_sample(bss, bpf_ktime_get_ns().wrapping_sub(bench_start));
-        let bench_result = process_packet(xdp, packet, pulled, maps);
+        let bench_result = process_packet(xdp.cast(), packet, pulled);
         u64::from(bench_result.cast_unsigned())
     }
 
@@ -20981,12 +21428,14 @@ const _: () = {
 /// the load fails: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn xdp_dummy_prog(_context: *const u8) -> u64 {
+    fn xdp_dummy_prog(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         2
     }
 
     #[inline(never)]
-    fn xdp_dummy_prog_frags(_context: *const u8) -> u64 {
+    fn xdp_dummy_prog_frags(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         2
     }
 
@@ -21039,7 +21488,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn nk_primary_rx_redirect(packet: &[u8], phys_ifindex: &u32) -> u64 {
+    fn nk_primary_rx_redirect(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        packet: &[u8],
+        phys_ifindex: &u32,
+    ) -> u64 {
         let range = packet.as_ptr_range();
         let data = range.start;
         if data.wrapping_add(14) > range.end {
@@ -21100,7 +21553,7 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn add_count(map_rss: *const BpfMap, key: u32) {
+    fn add_count(map_rss: &'static BpfMap, key: u32) {
         let cnt = bpf_map_lookup_elem(map_rss, (&raw const key).cast());
         if !cnt.is_null() {
             // SAFETY: the atomic adds to the 4 bytes of the value past its
@@ -21110,7 +21563,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn xdp_rss_hash(context: *const u8, packet: &[u8]) -> u64 {
+    fn xdp_rss_hash(
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        packet: &[u8],
+    ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         let map_xdp_setup = &raw const MAP_XDP_SETUP;
         let map_rss = &raw const MAP_RSS;
         let range = packet.as_ptr_range();
@@ -21167,7 +21624,7 @@ const _: () = {
         ))
         .cast_signed();
         if ret < 0 {
-            add_count(map_rss, 3);
+            add_count(&MAP_RSS, 3);
             return 2;
         }
         key = 0;
@@ -21185,7 +21642,7 @@ const _: () = {
             (&raw const val).cast(),
             0,
         );
-        add_count(map_rss, 2);
+        add_count(&MAP_RSS, 2);
         2
     }
 
@@ -21229,9 +21686,11 @@ const _: () = {
 /// the program: the kernel loads both programs.
 const _: () = {
     static MAP_XDP_SETUP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 5, 0);
+    static MAP_XDP_STATS: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 5, 0);
 
     #[inline(always)]
-    fn record_stats(map_xdp_stats: *const BpfMap, stat_type: u32) {
+    fn record_stats(stat_type: u32) {
+        let map_xdp_stats = &MAP_XDP_STATS;
         let count =
             bpf_map_lookup_elem(map_xdp_stats, (&raw const stat_type).cast());
         if !count.is_null() {
@@ -21243,12 +21702,12 @@ const _: () = {
 
     #[inline(never)]
     fn filter_udphdr(
-        context: *const u8,
-        map_xdp_stats: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         port: u16,
         pulled_eth: &[u8],
         pulled: &[u8],
     ) -> *const u8 {
+        let context = context.cast::<u8>();
         if low32(bpf_xdp_pull_data(context, 14)).cast_signed() != 0 {
             return ptr::null();
         }
@@ -21293,41 +21752,39 @@ const _: () = {
         if load16(udph, 2) != u64::from(port.to_be()) {
             return ptr::null();
         }
-        record_stats(map_xdp_stats, 0);
+        record_stats(0);
         udph
     }
 
     #[inline(always)]
     fn xdp_mode_pass(
-        context: *const u8,
-        map_xdp_stats: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         port: u16,
         pulled_eth: &[u8],
         pulled: &[u8],
     ) -> i32 {
-        let udph =
-            filter_udphdr(context, map_xdp_stats, port, pulled_eth, pulled);
+        let context = context.cast::<u8>();
+        let udph = filter_udphdr(context.cast(), port, pulled_eth, pulled);
         if udph.is_null() {
             return 2;
         }
-        record_stats(map_xdp_stats, 1);
+        record_stats(1);
         2
     }
 
     #[inline(always)]
     fn xdp_mode_drop_handler(
-        context: *const u8,
-        map_xdp_stats: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         port: u16,
         pulled_eth: &[u8],
         pulled: &[u8],
     ) -> i32 {
-        let udph =
-            filter_udphdr(context, map_xdp_stats, port, pulled_eth, pulled);
+        let context = context.cast::<u8>();
+        let udph = filter_udphdr(context.cast(), port, pulled_eth, pulled);
         if udph.is_null() {
             return 2;
         }
-        record_stats(map_xdp_stats, 2);
+        record_stats(2);
         1
     }
 
@@ -21342,12 +21799,12 @@ const _: () = {
 
     #[inline(always)]
     fn xdp_mode_tx_handler(
-        context: *const u8,
-        map_xdp_stats: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         port: u16,
         pulled_eth: &[u8],
         pulled: &mut [u8],
     ) -> i32 {
+        let context = context.cast::<u8>();
         if low32(bpf_xdp_pull_data(context, 14)).cast_signed() != 0 {
             return 2;
         }
@@ -21378,12 +21835,12 @@ const _: () = {
             if load16(udph, 2) != u64::from(port.to_be()) {
                 return 2;
             }
-            record_stats(map_xdp_stats, 0);
+            record_stats(0);
             swap_machdr(data);
             let tmp_ip = load32(iph, 12);
             store32(iph, 12, load32(iph, 16));
             store32(iph, 16, tmp_ip);
-            record_stats(map_xdp_stats, 3);
+            record_stats(3);
             return 3;
         } else if h_proto == u64::from(0x86DD_u16.to_be()) {
             if low32(bpf_xdp_pull_data(context, u64::from(14_u32 + 40 + 8)))
@@ -21406,14 +21863,14 @@ const _: () = {
             if load16(udph, 2) != u64::from(port.to_be()) {
                 return 2;
             }
-            record_stats(map_xdp_stats, 0);
+            record_stats(0);
             swap_machdr(data);
             let tmp_ipv6 = (load64(ipv6h, 8), load64(ipv6h, 16));
             store64(ipv6h, 8, load64(ipv6h, 24));
             store64(ipv6h, 16, load64(ipv6h, 32));
             store64(ipv6h, 24, tmp_ipv6.0);
             store64(ipv6h, 32, tmp_ipv6.1);
-            record_stats(map_xdp_stats, 3);
+            record_stats(3);
             return 3;
         }
         2
@@ -21517,11 +21974,12 @@ const _: () = {
 
     #[inline(always)]
     fn xdp_adjst_tail_shrnk_data(
-        context: *const u8,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         offset: u16,
         hdr_len: u64,
         pulled: &mut [u8],
     ) -> i32 {
+        let context = context.cast::<u8>();
         let mut tmp_buff = [0_u8; 256];
         let mut udp_csum: u32 = 0;
         let delta = 0_u16.wrapping_sub(offset).cast_signed();
@@ -21576,11 +22034,12 @@ const _: () = {
 
     #[inline(always)]
     fn xdp_adjst_tail_grow_data(
-        context: *const u8,
-        map_xdp_setup: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         offset: u16,
         pulled: &mut [u8],
     ) -> i32 {
+        let context = context.cast::<u8>();
+        let map_xdp_setup = &MAP_XDP_SETUP;
         let mut udp_csum: u32 = 0;
         let udph = update_pkt(pulled, offset.cast_signed(), &mut udp_csum);
         if udph.is_null() {
@@ -21640,15 +22099,14 @@ const _: () = {
 
     #[inline(always)]
     fn xdp_adjst_tail(
-        context: *const u8,
-        map_xdp_setup: *const BpfMap,
-        map_xdp_stats: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         port: u16,
         pulled_eth: &[u8],
         pulled: &mut [u8],
     ) -> i32 {
-        let udph =
-            filter_udphdr(context, map_xdp_stats, port, pulled_eth, pulled);
+        let context = context.cast::<u8>();
+        let map_xdp_setup = &MAP_XDP_SETUP;
+        let udph = filter_udphdr(context.cast(), port, pulled_eth, pulled);
         if udph.is_null() {
             return 2;
         }
@@ -21665,26 +22123,27 @@ const _: () = {
             let adjust = low32(load32(adjust_offset, 0)).cast_signed();
             let offset =
                 low16(u64::from(0_i32.wrapping_sub(adjust).cast_unsigned()));
-            xdp_adjst_tail_shrnk_data(context, offset, hdr_len, pulled)
+            xdp_adjst_tail_shrnk_data(context.cast(), offset, hdr_len, pulled)
         } else {
             let offset = low16(load32(adjust_offset, 0));
-            xdp_adjst_tail_grow_data(context, map_xdp_setup, offset, pulled)
+            xdp_adjst_tail_grow_data(context.cast(), offset, pulled)
         };
         if ret != 0 {
-            record_stats(map_xdp_stats, 4);
+            record_stats(4);
             return 0;
         }
-        record_stats(map_xdp_stats, 1);
+        record_stats(1);
         2
     }
 
     #[inline(always)]
     fn xdp_adjst_head_shrnk_data(
-        context: *const u8,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         hdr_len: u64,
         offset: u32,
         pulled: &mut [u8],
     ) -> i32 {
+        let context = context.cast::<u8>();
         let mut tmp_buff = [0_u8; 256];
         let mut udp_csum: u32 = 0;
         let delta = low16(u64::from(0_u32.wrapping_sub(offset))).cast_signed();
@@ -21759,12 +22218,13 @@ const _: () = {
 
     #[inline(always)]
     fn xdp_adjst_head_grow_data(
-        context: *const u8,
-        map_xdp_setup: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         hdr_len: u64,
         offset: u32,
         pulled: &mut [u8],
     ) -> i32 {
+        let context = context.cast::<u8>();
+        let map_xdp_setup = &MAP_XDP_SETUP;
         let mut frame = [0_u8; 320];
         let r10 = frame.as_mut_ptr().wrapping_add(320);
         let hdr_buff = r10.wrapping_sub(320);
@@ -21847,15 +22307,14 @@ const _: () = {
 
     #[inline(always)]
     fn xdp_head_adjst(
-        context: *const u8,
-        map_xdp_setup: *const BpfMap,
-        map_xdp_stats: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         port: u16,
         pulled_eth: &[u8],
         pulled: &mut [u8],
     ) -> i32 {
-        let udph_ptr =
-            filter_udphdr(context, map_xdp_stats, port, pulled_eth, pulled);
+        let context = context.cast::<u8>();
+        let map_xdp_setup = &MAP_XDP_SETUP;
+        let udph_ptr = filter_udphdr(context.cast(), port, pulled_eth, pulled);
         if udph_ptr.is_null() {
             return 2;
         }
@@ -21878,38 +22337,32 @@ const _: () = {
             _ => {
                 let fmt = *b"Invalid adjustment offset: %d\n\0";
                 bpf_trace_printk(fmt.as_ptr(), 31);
-                record_stats(map_xdp_stats, 4);
+                record_stats(4);
                 return 0;
             }
         };
         let hdr_len = u64::from(hdr_len);
         let res = if low32(load32(val, 0)).cast_signed() < 0 {
-            xdp_adjst_head_grow_data(
-                context,
-                map_xdp_setup,
-                hdr_len,
-                size,
-                pulled,
-            )
+            xdp_adjst_head_grow_data(context.cast(), hdr_len, size, pulled)
         } else {
-            xdp_adjst_head_shrnk_data(context, hdr_len, size, pulled)
+            xdp_adjst_head_shrnk_data(context.cast(), hdr_len, size, pulled)
         };
         if res != 0 {
-            record_stats(map_xdp_stats, 4);
+            record_stats(4);
             return 0;
         }
-        record_stats(map_xdp_stats, 1);
+        record_stats(1);
         2
     }
 
     #[inline(never)]
     fn xdp_prog_common(
-        context: *const u8,
-        map_xdp_setup: *const BpfMap,
-        map_xdp_stats: *const BpfMap,
+        context: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         pulled_eth: &[u8],
         pulled: &mut [u8],
     ) -> i32 {
+        let context = context.cast::<u8>();
+        let map_xdp_setup = &MAP_XDP_SETUP;
         let mut key: u32 = 0;
         let mode = bpf_map_lookup_elem(map_xdp_setup, (&raw const key).cast());
         if mode.is_null() {
@@ -21921,57 +22374,37 @@ const _: () = {
             return 2;
         }
         let port = low16(load32(port, 0));
-        let stats = map_xdp_stats;
-        let setup = map_xdp_setup;
         match low32(load32(mode, 0)).cast_signed() {
-            0 => xdp_mode_pass(context, stats, port, pulled_eth, pulled),
+            0 => xdp_mode_pass(context.cast(), port, pulled_eth, pulled),
             1 => {
-                xdp_mode_drop_handler(context, stats, port, pulled_eth, pulled)
+                xdp_mode_drop_handler(context.cast(), port, pulled_eth, pulled)
             }
-            2 => xdp_mode_tx_handler(context, stats, port, pulled_eth, pulled),
-            3 => {
-                xdp_adjst_tail(context, setup, stats, port, pulled_eth, pulled)
-            }
-            4 => {
-                xdp_head_adjst(context, setup, stats, port, pulled_eth, pulled)
-            }
+            2 => xdp_mode_tx_handler(context.cast(), port, pulled_eth, pulled),
+            3 => xdp_adjst_tail(context.cast(), port, pulled_eth, pulled),
+            4 => xdp_head_adjst(context.cast(), port, pulled_eth, pulled),
             _ => 2,
         }
     }
 
     #[inline(never)]
     fn xdp_prog(
-        context: *const u8,
-        map_xdp_stats: *const u8,
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         pulled_eth: &[u8],
         pulled: &mut [u8],
     ) -> u64 {
-        let map_xdp_setup = &raw const MAP_XDP_SETUP;
-        let ret = xdp_prog_common(
-            context,
-            map_xdp_setup,
-            map_xdp_stats.cast(),
-            pulled_eth,
-            pulled,
-        );
+        let context = ptr::from_ref(context).cast::<u8>();
+        let ret = xdp_prog_common(context.cast(), pulled_eth, pulled);
         u64::from(ret.cast_unsigned())
     }
 
     #[inline(never)]
     fn xdp_prog_frags(
-        context: *const u8,
-        map_xdp_stats: *const u8,
+        context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
         pulled_eth: &[u8],
         pulled: &mut [u8],
     ) -> u64 {
-        let map_xdp_setup = &raw const MAP_XDP_SETUP;
-        let ret = xdp_prog_common(
-            context,
-            map_xdp_setup,
-            map_xdp_stats.cast(),
-            pulled_eth,
-            pulled,
-        );
+        let context = ptr::from_ref(context).cast::<u8>();
+        let ret = xdp_prog_common(context.cast(), pulled_eth, pulled);
         u64::from(ret.cast_unsigned())
     }
 

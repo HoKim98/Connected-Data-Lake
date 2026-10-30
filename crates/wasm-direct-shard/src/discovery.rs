@@ -1,4 +1,7 @@
-use alloc::{string::{String, ToString}, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::net::{IpAddr, SocketAddr};
 use wasm_direct_core::{
     builtins, error::ErrorKind, fs, path::PathBuf, result::Result,
@@ -14,8 +17,14 @@ pub async fn local_member() -> Result<String> {
     let hosts = fs::read(&PathBuf::try_from(consts::HOSTS_PATH)?).await?;
     let hosts = core::str::from_utf8(&hosts)?;
     for line in hosts.lines() {
-        let mut fields = line.split('#').next().unwrap_or_default().split_whitespace();
-        let Some(address) = fields.next() else { continue };
+        let mut fields = line
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace();
+        let Some(address) = fields.next() else {
+            continue;
+        };
         if fields.any(|name| name == hostname)
             && let Ok(ip) = address.parse::<IpAddr>()
             && !ip.is_loopback()
@@ -49,6 +58,18 @@ impl Discovery {
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
 impl Placement for Discovery {
+    // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+    async fn members(&mut self) -> Result<Vec<Replica>> {
+        self.current().await?;
+        self.members
+            .as_ref()
+            .ok_or(ErrorKind::NotFound)?
+            .members()
+            .iter()
+            .map(replica)
+            .collect()
+    }
+
     async fn locate(&mut self, operation: &Operation) -> Result<Partition> {
         if self.config.discovery.is_empty()
             || self.config.replicas == 0
@@ -61,6 +82,14 @@ impl Placement for Discovery {
 }
 
 impl Discovery {
+    async fn current(&mut self) -> Result<()> {
+        let now = builtins::clock::wall_clock_now().await?.as_second();
+        if self.members.is_none() || now >= self.expires {
+            self.refresh(now).await?;
+        }
+        Ok(())
+    }
+
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
     // 구조다."
     async fn refresh(&mut self, now: i64) -> Result<()> {
@@ -119,20 +148,11 @@ impl Discovery {
         namespace: &[u8],
         key: &[u8],
     ) -> Result<Partition> {
-        let now = builtins::clock::wall_clock_now().await?.as_second();
-        if self.members.is_none() || now >= self.expires {
-            self.refresh(now).await?;
-        }
+        self.current().await?;
         let members = self.members.as_ref().ok_or(ErrorKind::NotFound)?;
         let mut replicas = Vec::new();
         for member in members.replicas(namespace, key, self.config.replicas) {
-            replicas.push(Replica {
-                id: member.id,
-                endpoint: member
-                    .address
-                    .parse()
-                    .map_err(|_| ErrorKind::InvalidData)?,
-            });
+            replicas.push(replica(member)?);
         }
         Ok(Partition {
             // A membership update changes replicas while retaining the
@@ -142,6 +162,13 @@ impl Discovery {
             replicas,
         })
     }
+}
+
+fn replica(member: &Member) -> Result<Replica> {
+    Ok(Replica {
+        id: member.id,
+        endpoint: member.address.parse().map_err(|_| ErrorKind::InvalidData)?,
+    })
 }
 
 fn endpoint(value: &str, port: u16) -> Result<SocketAddr> {

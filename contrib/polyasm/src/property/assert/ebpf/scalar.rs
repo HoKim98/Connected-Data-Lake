@@ -51,7 +51,9 @@ use super::*;
 /// and ends the load of the second and fourth.
 const _: () = {
     #[inline(never)]
-    fn constant_should_keep_constant_type() -> u64 {
+    fn constant_should_keep_constant_type(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.len();
         let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
@@ -68,7 +70,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn not_bypass_stack_boundary_checks_1() -> u64 {
+    fn not_bypass_stack_boundary_checks_1(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.len();
         let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
@@ -85,7 +89,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn register_should_keep_constant_type() -> u64 {
+    fn register_should_keep_constant_type(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.len();
         let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
@@ -103,7 +109,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn not_bypass_stack_boundary_checks_2() -> u64 {
+    fn not_bypass_stack_boundary_checks_2(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+    ) -> u64 {
         let mut frame = [0_u8; 48];
         let r10 = frame.len();
         let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
@@ -150,7 +158,11 @@ const _: () = {
 /// programs and ends the load of the other three.
 const _: () = {
     #[inline(never)]
-    fn regalloc_basic(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_basic(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -170,7 +182,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_negative(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_negative(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -190,7 +206,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_src_reg_mark(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_src_reg_mark(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -211,7 +231,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_src_reg_negative(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_src_reg_negative(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -232,7 +256,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_and_spill(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_and_spill(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -256,6 +284,7 @@ const _: () = {
 
     #[inline(never)]
     fn regalloc_and_spill_negative(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
         value: Option<&[u8; 48]>,
         random: u64,
     ) -> u64 {
@@ -281,7 +310,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_three_regs(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_three_regs(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -309,7 +342,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_after_call(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_after_call(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -346,7 +383,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_in_callee(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_in_callee(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -360,7 +401,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_spill_jeq(value: Option<&[u8; 48]>, random: u64) -> u64 {
+    fn regalloc_spill_jeq(
+        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        value: Option<&[u8; 48]>,
+        random: u64,
+    ) -> u64 {
         let _key: u64 = 0;
         let slot = value;
         'l0: {
@@ -413,7 +458,10 @@ const _: () = {
 /// matching lines of the other three): the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn linked_regs_bpf_k(time: u64) -> u64 {
+    fn linked_regs_bpf_k(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -432,7 +480,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_bpf_x_src(time: u64) -> u64 {
+    fn linked_regs_bpf_x_src(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -452,7 +503,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_bpf_x_dst(time: u64) -> u64 {
+    fn linked_regs_bpf_x_dst(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -473,7 +527,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_broken_link(time: u64) -> u64 {
+    fn linked_regs_broken_link(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let _r1 = r0;
@@ -538,7 +595,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precision_many_frames(time: u64) -> u64 {
+    fn precision_many_frames(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -579,7 +639,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precision_stack(time: u64) -> u64 {
+    fn precision_stack(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -605,7 +668,11 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn precision_two_ids(time_1: u64, time_2: u64) -> u64 {
+    fn precision_two_ids(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time_1: u64,
+        time_2: u64,
+    ) -> u64 {
         let mut r0 = time_1;
         r0 &= 0xff;
         let r6 = r0;
@@ -635,7 +702,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_too_many_regs(time: u64) -> u64 {
+    fn linked_regs_too_many_regs(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -660,7 +730,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cjmp_no_linked_regs_trigger(time: u64) -> u64 {
+    fn cjmp_no_linked_regs_trigger(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -689,7 +762,11 @@ const _: () = {
 /// zero")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn linked_regs_broken_link_2(random_1: u64, random_2: u64) -> u64 {
+    fn linked_regs_broken_link_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_1: u64,
+        random_2: u64,
+    ) -> u64 {
         let r0 = random_1;
         let r7 = r0;
         let r8 = r0;
@@ -724,7 +801,11 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn check_ids_in_regsafe(time_r7: u64, time_r6: u64) -> u64 {
+    fn check_ids_in_regsafe(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time_r7: u64,
+        time_r6: u64,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.len();
         let r1: u64 = 0;
@@ -743,7 +824,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_ids_in_regsafe_2(time_r8: u64, time_r7: u64, time_r6: u64) -> u64 {
+    fn check_ids_in_regsafe_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time_r8: u64,
+        time_r7: u64,
+        time_r6: u64,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.len();
         let r1: u64 = 0;
@@ -780,7 +866,10 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn no_scalar_id_for_const(time: u64) -> u64 {
+    fn no_scalar_id_for_const(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let r0 = time;
         let r3;
         let r4;
@@ -808,7 +897,10 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn no_scalar_id_for_const32(time: u64) -> u64 {
+    fn no_scalar_id_for_const32(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let r0 = time;
         let r3;
         let r4;
@@ -852,7 +944,11 @@ const _: () = {
 /// each program.
 const _: () = {
     #[inline(never)]
-    fn ignore_unique_scalar_ids_cur(time_1: u64, time_2: u64) -> u64 {
+    fn ignore_unique_scalar_ids_cur(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time_1: u64,
+        time_2: u64,
+    ) -> u64 {
         let r6 = time_1;
         let mut r0 = time_2;
         r0 &= 0xff;
@@ -868,7 +964,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ignore_unique_scalar_ids_old(time_1: u64, time_2: u64) -> u64 {
+    fn ignore_unique_scalar_ids_old(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time_1: u64,
+        time_2: u64,
+    ) -> u64 {
         let r6 = time_1;
         let mut r0 = time_2;
         r0 &= 0xff;
@@ -884,7 +984,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_nil_old_ids_one_cur_id(time_1: u64, time_2: u64) -> u64 {
+    fn two_nil_old_ids_one_cur_id(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time_1: u64,
+        time_2: u64,
+    ) -> u64 {
         let mut r0 = time_1;
         r0 &= 0xff;
         let mut r6 = r0;
@@ -905,7 +1009,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_old_ids_one_cur_id(time_1: u64, time_2: u64) -> u64 {
+    fn two_old_ids_one_cur_id(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time_1: u64,
+        time_2: u64,
+    ) -> u64 {
         let mut r0 = time_1;
         r0 &= 0xff;
         let mut r6 = r0;
@@ -943,7 +1051,10 @@ const _: () = {
 /// w0")` and `__xlated("r1 >>= 32")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn linked_regs_and_subreg_def(time: u64) -> u64 {
+    fn linked_regs_and_subreg_def(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut r0 = time;
         r0 &= 0x7fffffff;
         let mut r1 = u64::from(low32(r0));
@@ -968,7 +1079,10 @@ const _: () = {
 /// kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn ldsx_fill_scalar_id_not_shared(value: Option<&[u8; 8]>) -> u64 {
+    fn ldsx_fill_scalar_id_not_shared(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
         let mut frame = [0_u8; 8];
         let r1: u64 = 0;
         frame.copy_from_slice(&r1.to_le_bytes());
@@ -1006,7 +1120,7 @@ const _: () = {
 /// allowed")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn scalars() -> u64 {
+    fn scalars(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let r0: u64 = 0;
         let mut r1: u64 = 0x80000001;
         r1 = div64(r1, 1);
@@ -1040,7 +1154,10 @@ const _: () = {
 /// `__success`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn sync_linked_regs_preserves_id(random: u64) -> u64 {
+    fn sync_linked_regs_preserves_id(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1059,7 +1176,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg(random: u64) -> u64 {
+    fn scalars_neg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1074,7 +1194,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg_sub(random: u64) -> u64 {
+    fn scalars_neg_sub(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1089,7 +1212,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg_alu32_add(random: u32) -> u64 {
+    fn scalars_neg_alu32_add(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xff);
         let mut r1 = u64::from(low32(r0));
@@ -1104,7 +1230,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg_alu32_sub(random: u32) -> u64 {
+    fn scalars_neg_alu32_sub(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xff);
         let mut r1 = u64::from(low32(r0));
@@ -1119,7 +1248,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_pos(random: u64) -> u64 {
+    fn scalars_pos(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1134,7 +1266,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_sub_neg_imm(random: u64) -> u64 {
+    fn scalars_sub_neg_imm(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1166,7 +1301,10 @@ const _: () = {
 /// `__failure __msg("div by zero")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn scalars_double_add(random: u64) -> u64 {
+    fn scalars_double_add(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1195,7 +1333,10 @@ const _: () = {
 /// loads each program.
 const _: () = {
     #[inline(never)]
-    fn scalars_sync_delta_overflow(random: u64) -> u64 {
+    fn scalars_sync_delta_overflow(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1212,7 +1353,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_sync_delta_overflow_large_range(random: u64) -> u64 {
+    fn scalars_sync_delta_overflow_large_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1229,7 +1373,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_big_offset(random: u32) -> u64 {
+    fn scalars_alu32_big_offset(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xff);
         let mut r1 = u64::from(low32(r0));
@@ -1244,7 +1391,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_wrap(random: u32) -> u64 {
+    fn scalars_alu32_wrap(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) | 0xffffff00);
         let mut r1 = r0;
@@ -1261,7 +1411,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_zext_linked_reg(random: u32) -> u64 {
+    fn scalars_alu32_zext_linked_reg(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r0 = u64::from(random);
         let r6 = u64::from(low32(r0));
         let mut r7 = r6;
@@ -1299,7 +1452,10 @@ const _: () = {
 /// the load of each program.
 const _: () = {
     #[inline(never)]
-    fn scalars_alu32_basic(random: u64) -> u64 {
+    fn scalars_alu32_basic(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         let mut r1 = r0;
         r1 = u64::from(low32(r1).wrapping_add(1));
@@ -1314,7 +1470,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_alu64_cross_type(random: u32) -> u64 {
+    fn scalars_alu32_alu64_cross_type(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let r0 = u64::from(random);
         let r6 = u64::from(low32(r0));
         let mut r7 = r6;
@@ -1333,6 +1492,7 @@ const _: () = {
 
     #[inline(never)]
     fn scalars_alu32_alu64_regsafe_pruning(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         random_1: u32,
         random_2: u64,
     ) -> u64 {
@@ -1370,7 +1530,10 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(never)]
-    fn alu32_negative_offset(random: u32) -> u64 {
+    fn alu32_negative_offset(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut path = [0_u8; 5];
         let offset_slot = random.cast_signed();
         let off = offset_slot;
@@ -1391,7 +1554,10 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn spurious_precision_marks(random: u64) -> u64 {
+    fn spurious_precision_marks(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut iter = 0_u64;
         let r1 = (&raw mut iter).cast::<u8>();
         let _r0 = low32(bpf_iter_num_new(r1, 0, 10)).cast_signed();
@@ -1437,7 +1603,11 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn scalars_self_add_clears_id(random_1: u64, random_2: u64) -> u64 {
+    fn scalars_self_add_clears_id(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_1: u64,
+        random_2: u64,
+    ) -> u64 {
         let mut r6 = random_1;
         let r7 = r6;
         let r8 = random_2;
@@ -1457,7 +1627,11 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn scalars_self_add_alu32_clears_id(random_1: u32, random_2: u32) -> u64 {
+    fn scalars_self_add_alu32_clears_id(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_1: u32,
+        random_2: u32,
+    ) -> u64 {
         let mut r6 = u64::from(random_1);
         let r7 = u64::from(low32(r6));
         let r8 = u64::from(random_2);
@@ -1476,7 +1650,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_stale_delta_from_cleared_id(random: u64) -> u64 {
+    fn scalars_stale_delta_from_cleared_id(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r6 = random;
         r6 = r6.wrapping_add(5);
         r6 ^= 0;
@@ -1493,7 +1670,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_stale_delta_from_cleared_id_alu32(random: u32) -> u64 {
+    fn scalars_stale_delta_from_cleared_id_alu32(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u32,
+    ) -> u64 {
         let mut r6 = u64::from(random);
         r6 = u64::from(low32(r6).wrapping_add(5));
         r6 = u64::from(low32(r6) ^ 0);
@@ -1527,7 +1707,11 @@ const _: () = {
 /// load.
 const _: () = {
     #[inline(never)]
-    fn add_const_base_id_pruning(random_1: u64, random_2: u64) -> u64 {
+    fn add_const_base_id_pruning(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random_1: u64,
+        random_2: u64,
+    ) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.len();
         let r1: u64 = 0;

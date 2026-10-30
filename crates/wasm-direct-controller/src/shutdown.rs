@@ -196,7 +196,9 @@ impl Signal {
 // volume.
 #[cfg(windows)]
 pub(crate) struct Deadline {
-    finished: TypedTx<()>,
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    // A nonempty message keeps completion pending until the owner sends it.
+    finished: TypedTx<bool>,
     work: LocalJoinHandle<Result<()>>,
 }
 
@@ -255,7 +257,7 @@ impl Deadline {
     }
 
     pub(crate) async fn close(self) -> Result<()> {
-        let sent = self.finished.send(()).await;
+        let sent = self.finished.send(true).await;
         let closed = self.finished.close().await;
         let joined = self.work.await;
         sent.and(closed).and(joined)

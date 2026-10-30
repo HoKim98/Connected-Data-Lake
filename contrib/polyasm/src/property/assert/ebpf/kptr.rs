@@ -154,7 +154,7 @@ fn store_kptr_scalar(base: *mut u8, off: isize, value: u64) {
 /// `*(u32 *)(pointer + off)` through an untrusted pointer: the probe load
 /// of 4 bytes the kernel translates it to, zero where the address faults.
 #[inline(always)]
-fn probe32(pointer: *const u8, off: isize) -> u64 {
+fn probe32<T>(pointer: *const T, off: isize) -> u64 {
     let mut word = 0_u32;
     bpf_probe_read_kernel(
         ptr::from_mut(&mut word).cast(),
@@ -167,7 +167,7 @@ fn probe32(pointer: *const u8, off: isize) -> u64 {
 /// `*(u64 *)(pointer + off)` through an untrusted pointer: the probe load
 /// of 8 bytes the kernel translates it to, zero where the address faults.
 #[inline(always)]
-fn probe64(pointer: *const u8, off: isize) -> u64 {
+fn probe64<T>(pointer: *const T, off: isize) -> u64 {
     let mut word = 0_u64;
     bpf_probe_read_kernel(
         ptr::from_mut(&mut word).cast(),
@@ -185,6 +185,17 @@ fn protocol<const PROG_TYPE: u32, const EXPECTED_ATTACH_TYPE: u32>(
     low32(load32(ptr::from_ref(context).cast::<u8>(), 16)).cast_signed()
 }
 
+/// `struct map_value` (`progs/map_kptr_fail.c:9`, 32 bytes): `buf` 0, the
+/// untrusted kptr `unref_ptr` 8 and the referenced kptrs `ref_ptr` 16 and
+/// `ref_memb_ptr` 24, the value BTF of `array_map`.
+#[repr(C)]
+struct MapKptrFailValue {
+    buf: [u8; 8],
+    unref_ptr: KptrUntrusted<kernel::ProgTestRefKfunc>,
+    ref_ptr: Kptr<kernel::ProgTestRefKfunc>,
+    ref_memb_ptr: Kptr<kernel::ProgTestMember>,
+}
+
 /// `progs/map_kptr_fail.c:23` to `:104`, the accesses of the kptr fields
 /// themselves: past the null check of the lookup of `array_map`, a 4-byte
 /// store of 0 at `unref_ptr` (8); an 8-byte store of 0 at `v + id`, and
@@ -197,7 +208,10 @@ fn protocol<const PROG_TYPE: u32, const EXPECTED_ATTACH_TYPE: u32>(
 /// access misaligned expected=8 off=1")`: the kernel ends the five loads.
 const _: () = {
     #[inline(never)]
-    fn size_not_bpf_dw(v: Option<&mut [u8; 32]>) -> u64 {
+    fn size_not_bpf_dw(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(_v) = v else {
             return 0;
         };
@@ -208,7 +222,7 @@ const _: () = {
     #[inline(never)]
     fn non_const_var_off(
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        v: Option<&mut [u8; 32]>,
+        v: Option<&mut MapKptrFailValue>,
     ) -> u64 {
         let Some(_v) = v else {
             return 0;
@@ -224,7 +238,7 @@ const _: () = {
     #[inline(never)]
     fn non_const_var_off_kptr_xchg(
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        v: Option<&mut [u8; 32]>,
+        v: Option<&mut MapKptrFailValue>,
     ) -> u64 {
         let Some(_v) = v else {
             return 0;
@@ -238,7 +252,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn misaligned_access_write(v: Option<&mut [u8; 32]>) -> u64 {
+    fn misaligned_access_write(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(_v) = v else {
             return 0;
         };
@@ -247,7 +264,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn misaligned_access_read(v: Option<&mut [u8; 32]>) -> u64 {
+    fn misaligned_access_read(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(_v) = v else {
             return 0;
         };
@@ -283,12 +303,12 @@ const _: () = {
     #[inline(never)]
     fn reject_var_off_store(
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        v: Option<&mut [u8; 32]>,
+        v: Option<&mut MapKptrFailValue>,
     ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let unref_ptr = load_kptr(v.as_ptr(), 8);
+        let unref_ptr = load_kptr(ptr::from_ref(v).cast::<u8>(), 8);
         if unref_ptr.is_null() {
             return 0;
         }
@@ -303,11 +323,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_bad_type_match(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_bad_type_match(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let unref_ptr = load_kptr(v.as_ptr(), 8);
+        let unref_ptr = load_kptr(ptr::from_ref(v).cast::<u8>(), 8);
         if unref_ptr.is_null() {
             return 0;
         }
@@ -317,21 +340,27 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn marked_as_untrusted_or_null(v: Option<&mut [u8; 32]>) -> u64 {
+    fn marked_as_untrusted_or_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let _r1 = load_kptr(v.as_ptr(), 8);
+        let _r1 = load_kptr(ptr::from_ref(v).cast::<u8>(), 8);
         ended();
         0
     }
 
     #[inline(never)]
-    fn correct_btf_id_check_size(v: Option<&mut [u8; 32]>) -> u64 {
+    fn correct_btf_id_check_size(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let p = load_kptr(v.as_ptr(), 8);
+        let p = load_kptr(ptr::from_ref(v).cast::<u8>(), 8);
         if p.is_null() {
             return 0;
         }
@@ -339,11 +368,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn inherit_untrusted_on_walk(v: Option<&mut [u8; 32]>) -> u64 {
+    fn inherit_untrusted_on_walk(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let unref_ptr = load_kptr(v.as_ptr(), 8);
+        let unref_ptr = load_kptr(ptr::from_ref(v).cast::<u8>(), 8);
         if unref_ptr.is_null() {
             return 0;
         }
@@ -353,7 +385,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_kptr_xchg_on_unref(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_kptr_xchg_on_unref(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(_v) = v else {
             return 0;
         };
@@ -362,11 +397,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mark_ref_as_untrusted_or_null(v: Option<&mut [u8; 32]>) -> u64 {
+    fn mark_ref_as_untrusted_or_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let _r1 = load_kptr(v.as_ptr(), 16);
+        let _r1 = load_kptr(ptr::from_ref(v).cast::<u8>(), 16);
         ended();
         0
     }
@@ -400,11 +438,14 @@ const _: () = {
 /// accessed indirectly by helper")` (twice): the kernel ends the six loads.
 const _: () = {
     #[inline(never)]
-    fn reject_untrusted_store_to_ref(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_untrusted_store_to_ref(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let p = load_kptr(v.as_ptr(), 16);
+        let p = load_kptr(ptr::from_ref(v).cast::<u8>(), 16);
         if p.is_null() {
             return 0;
         }
@@ -413,11 +454,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_untrusted_xchg(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_untrusted_xchg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        let p = load_kptr(v.as_ptr(), 16);
+        let p = load_kptr(ptr::from_ref(v).cast::<u8>(), 16);
         if p.is_null() {
             return 0;
         }
@@ -426,26 +470,34 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_bad_type_xchg(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_bad_type_xchg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(_v) = v else {
             return 0;
         };
         let mut scalar: u64 = 0;
-        let ref_ptr = bpf_kfunc_call_test_acquire(&raw mut scalar);
-        if ref_ptr.is_null() {
+        let Some(_ref_ptr) = bpf_kfunc_call_test_acquire(&raw mut scalar)
+        else {
             return 0;
-        }
+        };
         ended();
         0
     }
 
     #[inline(never)]
-    fn reject_member_of_ref_xchg(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_member_of_ref_xchg(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(_v) = v else {
             return 0;
         };
         let mut scalar: u64 = 0;
-        let ref_ptr = bpf_kfunc_call_test_acquire(&raw mut scalar);
+        let ref_ptr = bpf_kfunc_call_test_acquire(&raw mut scalar)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if ref_ptr.is_null() {
             return 0;
         }
@@ -455,7 +507,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_indirect_helper_access(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_indirect_helper_access(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
+        sleepable();
         let Some(_v) = v else {
             return 0;
         };
@@ -474,12 +530,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn reject_indirect_global_func_access(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_indirect_global_func_access(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
         ended();
-        u64::from(write_func(v.as_mut_ptr().wrapping_add(5)).cast_unsigned())
+        u64::from(
+            write_func(ptr::from_mut(v).cast::<u8>().wrapping_add(5))
+                .cast_unsigned(),
+        )
     }
 
     breaks!(
@@ -509,49 +571,63 @@ const _: () = {
 /// loads.
 const _: () = {
     #[inline(never)]
-    fn kptr_xchg_ref_state(v: Option<&mut [u8; 32]>) -> u64 {
+    fn kptr_xchg_ref_state(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
         let mut scalar: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut scalar);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut scalar) else {
             return 0;
-        }
-        let _old = bpf_kptr_xchg(v.as_mut_ptr().wrapping_add(16), p);
+        };
+        let _old = bpf_kptr_xchg(&raw mut v.ref_ptr, Some(p));
         0
     }
 
     #[inline(never)]
-    fn kptr_xchg_possibly_null(v: Option<&mut [u8; 32]>) -> u64 {
+    fn kptr_xchg_possibly_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
         let mut scalar: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut scalar);
-        let p = bpf_kptr_xchg(v.as_mut_ptr().wrapping_add(16), p);
+        let p = bpf_kfunc_call_test_acquire(&raw mut scalar)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
+        let p = raw::bpf_kptr_xchg(
+            ptr::from_mut(v).cast::<u8>().wrapping_add(16),
+            p,
+        );
         if !p.is_null() {
-            bpf_kfunc_call_test_release(p);
+            bpf_kfunc_call_test_release(Referenced::from_raw(p.cast()));
         }
         0
     }
 
     #[inline(never)]
-    fn reject_scalar_store_to_kptr(v: Option<&mut [u8; 32]>) -> u64 {
+    fn reject_scalar_store_to_kptr(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut MapKptrFailValue>,
+    ) -> u64 {
         let Some(v) = v else {
             return 0;
         };
-        store_kptr_scalar(v.as_mut_ptr(), 8, 0xBADC0DE);
+        store_kptr_scalar(ptr::from_mut(v).cast::<u8>(), 8, 0xBADC0DE);
         0
     }
 
     #[inline(never)]
     fn reject_imprecise_scalar_store_to_kptr(
-        value: Option<&mut [u8; 32]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut MapKptrFailValue>,
     ) -> u64 {
         let _key: u32 = 0;
         if let Some(r0) = value {
-            let r6 = r0.as_mut_ptr();
+            let r6 = ptr::from_mut(r0).cast::<u8>();
             let r9 = load64(r6, 0);
             let r7: u64 = if r9 == 0 {
                 rept!([0 1 0 1]
@@ -578,6 +654,18 @@ const _: () = {
     );
 };
 
+/// `struct btf_ptr` of `create_map_kptr` (`test_verifier.c:730` to `:734`, 24
+/// bytes), the value BTF of `map_kptr`: the untrusted kptr of `struct
+/// prog_test_ref_kfunc` at 0, the referenced kptr of `struct
+/// prog_test_ref_kfunc` at 8 and the referenced kptr of `struct
+/// prog_test_member` at 16, the three members the BTF names `ptr`.
+#[repr(C)]
+struct BtfPtr {
+    ptr_0: KptrUntrusted<kernel::ProgTestRefKfunc>,
+    ptr_8: Kptr<kernel::ProgTestRefKfunc>,
+    ptr_16: Kptr<kernel::ProgTestMember>,
+}
+
 /// `verifier/map_kptr.c:1` to `:155`, the accesses of the kptr fields of a
 /// `sched_cls` program: past `*(u32 *)(r10 - 4) = 0` and the null check of
 /// the lookup of `map_kptr`, an 8-byte `BPF_ST` of 1, and a 4-byte `BPF_ST`
@@ -594,38 +682,43 @@ const _: () = {
 /// access var_off=(0x0; 0x7) disallowed"`: the kernel ends the six loads.
 const _: () = {
     #[inline(never)]
-    fn map_kptr_bpf_st_imm_0(value: Option<&mut [u8; 24]>) -> u64 {
+    fn map_kptr_bpf_st_imm_0(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
+    ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         store_kptr_scalar(r0, 0, 1);
         address(r0)
     }
 
     #[inline(never)]
     fn map_kptr_size_bpf_size_to_bytes_bpf_dw(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         ended();
         address(r0)
     }
 
     #[inline(never)]
     fn map_kptr_map_value_non_const_var_off(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         let r3 = r0;
         let r2 = load_kptr(r0, 0);
         if r2.is_null() {
@@ -641,13 +734,14 @@ const _: () = {
 
     #[inline(never)]
     fn map_kptr_bpf_kptr_xchg_non_const_var_off(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         let r3 = r0;
         let r2 = load_kptr(r0, 0);
         if r2.is_null() {
@@ -664,24 +758,28 @@ const _: () = {
 
     #[inline(never)]
     fn map_kptr_unaligned_boundary_load_store(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr().wrapping_add(7);
+        let r0 = ptr::from_mut(r0).cast::<u8>().wrapping_add(7);
         ended();
         address(r0)
     }
 
     #[inline(never)]
-    fn map_kptr_reject_var_off_0(value: Option<&mut [u8; 24]>) -> u64 {
+    fn map_kptr_reject_var_off_0(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
+    ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         let r1 = load_kptr(r0, 0);
         if r1.is_null() {
             return address(r0);
@@ -721,13 +819,14 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn map_kptr_unref_reject_btf_struct_ids_match_false(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         let r1 = load_kptr(r0, 0);
         if r1.is_null() {
             return address(r0);
@@ -739,25 +838,27 @@ const _: () = {
 
     #[inline(never)]
     fn map_kptr_unref_loaded_pointer_marked_as_untrusted(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let _r0 = load_kptr(r0.as_ptr(), 0);
+        let _r0 = load_kptr(ptr::from_ref(r0).cast::<u8>(), 0);
         ended()
     }
 
     #[inline(never)]
     fn map_kptr_unref_correct_in_kernel_type_size(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = load_kptr(r0.as_ptr(), 0);
+        let r0 = load_kptr(ptr::from_ref(r0).cast::<u8>(), 0);
         if r0.is_null() {
             return 0;
         }
@@ -766,13 +867,14 @@ const _: () = {
 
     #[inline(never)]
     fn map_kptr_unref_inherit_ptr_untrusted_on_struct_walk(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = load_kptr(r0.as_ptr(), 0);
+        let r0 = load_kptr(ptr::from_ref(r0).cast::<u8>(), 0);
         if r0.is_null() {
             return 0;
         }
@@ -782,13 +884,14 @@ const _: () = {
 
     #[inline(never)]
     fn map_kptr_unref_no_reference_state_created(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = load_kptr(r0.as_ptr(), 0);
+        let r0 = load_kptr(ptr::from_ref(r0).cast::<u8>(), 0);
         if r0.is_null() {
             return address(r0);
         }
@@ -797,13 +900,14 @@ const _: () = {
 
     #[inline(never)]
     fn map_kptr_unref_bpf_kptr_xchg_rejected(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let _r1 = r0.as_mut_ptr();
+        let _r1 = ptr::from_mut(r0).cast::<u8>();
         let _r2: u64 = 0;
         ended();
         0
@@ -835,27 +939,34 @@ const _: () = {
 /// `"kptr cannot be accessed indirectly by helper"`: the kernel ends the
 /// six loads.
 const _: () = {
+    static MAP_KPTR: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 24, 1, 0).value::<BtfPtr>();
+
     #[inline(never)]
     fn map_kptr_ref_loaded_pointer_marked_as_untrusted(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let _r1 = load_kptr(r0.as_ptr(), 8);
+        let _r1 = load_kptr(ptr::from_ref(r0).cast::<u8>(), 8);
         ended()
     }
 
     #[inline(never)]
-    fn map_kptr_ref_reject_off_0(value: Option<&mut [u8; 24]>) -> u64 {
+    fn map_kptr_ref_reject_off_0(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
+    ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr().wrapping_add(8);
+        let r0 = ptr::from_mut(r0).cast::<u8>().wrapping_add(8);
         let r7 = r0;
-        let r0 = bpf_kptr_xchg(r0, ptr::null_mut());
+        let r0 = raw::bpf_kptr_xchg(r0, ptr::null_mut());
         if r0.is_null() {
             return 0;
         }
@@ -866,56 +977,62 @@ const _: () = {
 
     #[inline(never)]
     fn map_kptr_ref_reference_state_created_and_released_on_xchg(
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r7 = r0.as_mut_ptr().wrapping_add(8);
+        let r7 = ptr::from_mut(r0).cast::<u8>().wrapping_add(8);
         let mut slot: u64 = 0;
-        let r0 = bpf_kfunc_call_test_acquire(&raw mut slot);
-        if r0.is_null() {
+        let Some(r0) = bpf_kfunc_call_test_acquire(&raw mut slot) else {
             return 0;
-        }
-        let _r0 = bpf_kptr_xchg(r7, r0);
+        };
+        let _r0 = raw::bpf_kptr_xchg(r7, r0.into_raw().cast());
         0
     }
 
     #[inline(never)]
-    fn map_kptr_ref_reject_stx(value: Option<&mut [u8; 24]>) -> u64 {
+    fn map_kptr_ref_reject_stx(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
+    ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         let _r1 = r0;
         ended();
         address(r0)
     }
 
     #[inline(never)]
-    fn map_kptr_ref_reject_st(value: Option<&mut [u8; 24]>) -> u64 {
+    fn map_kptr_ref_reject_st(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
+    ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let r0 = r0.as_mut_ptr();
+        let r0 = ptr::from_mut(r0).cast::<u8>();
         ended();
         address(r0)
     }
 
     #[inline(never)]
     fn map_kptr_reject_helper_access_to_kptr(
-        map: *const u8,
-        value: Option<&mut [u8; 24]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        value: Option<&mut BtfPtr>,
     ) -> u64 {
         let _key: u32 = 0;
         let Some(r0) = value else {
             return 0;
         };
-        let _r1 = map;
-        let _r2 = r0.as_mut_ptr().wrapping_add(2);
+        let _r1 = &raw const MAP_KPTR;
+        let _r2 = ptr::from_mut(r0).cast::<u8>().wrapping_add(2);
         ended()
     }
 
@@ -941,32 +1058,38 @@ const _: () = {
 /// to release func")`: the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn stash_rb_nodes(mapval: Option<&mut [u8; 8]>, local_type_id: u64) -> u64 {
-        let Some(_mapval) = mapval else {
-            return 1;
-        };
-        let res = bpf_obj_new(local_type_id);
-        if res.is_null() {
-            return 1;
-        }
-        store64(res, 0, 40);
-        ended();
-        0
-    }
-
-    #[inline(never)]
-    fn drop_rb_node_off(
+    fn stash_rb_nodes(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         mapval: Option<&mut [u8; 8]>,
         local_type_id: u64,
     ) -> u64 {
         let Some(_mapval) = mapval else {
             return 1;
         };
-        let res = bpf_obj_new(local_type_id);
+        let Some(res) = bpf_obj_new(local_type_id) else {
+            return 1;
+        };
+        store64(res.as_ptr().cast_mut(), 0, 40);
+        ended();
+        0
+    }
+
+    #[inline(never)]
+    fn drop_rb_node_off(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        mapval: Option<&mut [u8; 8]>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(_mapval) = mapval else {
+            return 1;
+        };
+        let res = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if res.is_null() {
             return 1;
         }
-        bpf_obj_drop(res.wrapping_add(16));
+        bpf_obj_drop(Referenced::from_raw(res.wrapping_add(16).cast()));
         0
     }
 
@@ -989,22 +1112,43 @@ const _: () = {
 /// expected for bpf_percpu_obj_drop()")` and `__msg("R1 expected for
 /// bpf_obj_drop()")`: the kernel ends the five loads.
 const _: () = {
+    /// `struct val_t` (`progs/percpu_alloc_fail.c`, 24 bytes): `b` 0, `c` 8,
+    /// `d` 16.
+    #[repr(C)]
+    struct ValT {
+        b: i64,
+        c: i64,
+        d: i64,
+    }
+
+    /// `struct elem` (`progs/percpu_alloc_fail.c`, 16 bytes): `sum` 0 and
+    /// the per-CPU kptr `pc` 8, the value BTF of `array`.
+    #[repr(C)]
+    struct Elem {
+        sum: i64,
+        pc: PercpuKptr<ValT>,
+    }
+
     #[inline(never)]
     fn test_array_map_1(
-        e: Option<&mut [u8; 16]>,
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        e: Option<&mut Elem>,
         local_type_id: u64,
         ret: &i64,
     ) -> u64 {
         let Some(e) = e else {
             return 0;
         };
-        let p = bpf_percpu_obj_new(local_type_id);
-        if p.is_null() {
+        let Some(p) = bpf_percpu_obj_new(local_type_id) else {
             return 0;
-        }
-        let p = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), p);
-        if !p.is_null() {
-            bpf_percpu_obj_drop(p);
+        };
+        let p = bpf_kptr_xchg(&raw mut e.pc, Some(p.cast()));
+        if let Some(p) = p {
+            bpf_percpu_obj_drop(p.cast());
         }
         let _ret = *ret;
         ended();
@@ -1012,34 +1156,49 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_array_map_2(e: Option<&mut [u8; 16]>, local_type_id: u64) -> u64 {
+    fn test_array_map_2(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        e: Option<&mut Elem>,
+        local_type_id: u64,
+    ) -> u64 {
         let Some(_e) = e else {
             return 0;
         };
-        let p2 = bpf_percpu_obj_new(local_type_id);
-        if p2.is_null() {
+        let Some(_p2) = bpf_percpu_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended();
         0
     }
 
     #[inline(never)]
     fn test_array_map_3(
-        e: Option<&mut [u8; 16]>,
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        e: Option<&mut Elem>,
         local_type_id: u64,
         ret: &mut i64,
     ) -> u64 {
+        sleepable();
         let Some(e) = e else {
             return 0;
         };
-        let p = bpf_percpu_obj_new(local_type_id);
+        let p = bpf_percpu_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if p.is_null() {
             return 0;
         }
-        let p1 = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), p);
+        let p1 = raw::bpf_kptr_xchg((&raw mut e.pc).cast(), p);
         if !p1.is_null() {
-            bpf_percpu_obj_drop(p1);
+            bpf_percpu_obj_drop(Referenced::from_raw(p1.cast()));
         }
         let v = bpf_this_cpu_ptr(p);
         *ret = load64(v, 0).cast_signed();
@@ -1047,21 +1206,35 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_array_map_4(local_type_id: u64) -> u64 {
-        let p = bpf_percpu_obj_new(local_type_id);
-        if p.is_null() {
+    fn test_array_map_4(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        local_type_id: u64,
+    ) -> u64 {
+        sleepable();
+        let Some(_p) = bpf_percpu_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_array_map_5(local_type_id: u64) -> u64 {
-        let p = bpf_obj_new(local_type_id);
-        if p.is_null() {
+    fn test_array_map_5(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        local_type_id: u64,
+    ) -> u64 {
+        sleepable();
+        let Some(_p) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended();
         0
     }
@@ -1093,48 +1266,77 @@ const _: () = {
 /// size (600) is greater than 512")`: the kernel ends the five loads.
 const _: () = {
     #[inline(never)]
-    fn reject_kernel_ptr_into_percpu_kptr(e: Option<&mut [u8; 8]>) -> u64 {
+    fn reject_kernel_ptr_into_percpu_kptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        e: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        sleepable();
         let Some(_e) = e else {
             return 0;
         };
-        let p = bpf_task_from_pid(1);
-        if p.is_null() {
+        let Some(_p) = bpf_task_from_pid(1) else {
             return 0;
-        }
+        };
         ended();
         0
     }
 
     #[inline(never)]
     fn reject_plain_alloc_into_percpu_kptr(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         e: Option<&mut [u8; 16]>,
         local_type_id: u64,
     ) -> u64 {
+        sleepable();
         let Some(_e) = e else {
             return 0;
         };
-        let p = bpf_obj_new(local_type_id);
-        if p.is_null() {
+        let Some(_p) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
+        };
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_array_map_6() -> u64 {
+    fn test_array_map_6(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        sleepable();
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_array_map_7() -> u64 {
+    fn test_array_map_7(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        sleepable();
         ended();
         0
     }
 
     #[inline(never)]
-    fn test_array_map_8() -> u64 {
+    fn test_array_map_8(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        sleepable();
         ended();
         0
     }
@@ -1166,7 +1368,8 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 24, 0, BPF_F_NO_PREALLOC);
 
     #[inline(never)]
-    fn uptr_write() -> u64 {
+    fn uptr_write(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let datamap = &raw const DATAMAP;
         let task = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(datamap, task, ptr::null_mut(), 1);
@@ -1178,7 +1381,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uptr_write_nested() -> u64 {
+    fn uptr_write_nested(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let datamap = &raw const DATAMAP;
         let task = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(datamap, task, ptr::null_mut(), 1);
@@ -1190,7 +1394,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uptr_no_null_check() -> u64 {
+    fn uptr_no_null_check(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let datamap = &raw const DATAMAP;
         let task = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(datamap, task, ptr::null_mut(), 1);
@@ -1203,7 +1408,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uptr_kptr_xchg() -> u64 {
+    fn uptr_kptr_xchg(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let datamap = &raw const DATAMAP;
         let task = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(datamap, task, ptr::null_mut(), 1);
@@ -1215,12 +1421,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn uptr_obj_new(local_type_id: u64) -> u64 {
-        let v = bpf_obj_new(local_type_id);
-        if v.is_null() {
+    fn uptr_obj_new(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        local_type_id: u64,
+    ) -> u64 {
+        sleepable();
+        let Some(v) = bpf_obj_new(local_type_id) else {
             return 0;
-        }
-        if load64(v, 0) != 0 {
+        };
+        if load64(v.as_ptr(), 0) != 0 {
             ended();
         }
         bpf_obj_drop(v);
@@ -1273,17 +1482,22 @@ extern "C" fn less_a(a: *mut u8, b: *const u8) -> bool {
 const _: () = {
     #[inline(never)]
     fn rbtree_refcounted_node_ref_escapes(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
-        let m = bpf_refcount_acquire(n);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(glock.as_mut_ptr());
         if m.is_null() {
             return 2;
@@ -1293,14 +1507,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn refcount_acquire_maybe_null(local_type_id: u64) -> u64 {
-        let n = bpf_obj_new(local_type_id);
-        let m = bpf_refcount_acquire(n);
+    fn refcount_acquire_maybe_null(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if !m.is_null() {
-            bpf_obj_drop(m);
+            bpf_obj_drop(Referenced::from_raw(m.cast()));
         }
         if !n.is_null() {
-            bpf_obj_drop(n);
+            bpf_obj_drop(Referenced::from_raw(n.cast()));
         }
         0
     }
@@ -1343,13 +1564,14 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn refcount_acquire_rcu_map_kptr_unchecked_drop(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         local_type_id: u64,
         mapval: Option<&mut [u8; 8]>,
     ) -> u64 {
-        let tmp = bpf_obj_new(local_type_id);
-        if tmp.is_null() {
+        sleepable();
+        let Some(tmp) = bpf_obj_new(local_type_id) else {
             return 3;
-        }
+        };
         bpf_obj_drop(tmp);
         let Some(mapval) = mapval else {
             return 1;
@@ -1360,18 +1582,22 @@ const _: () = {
             bpf_rcu_read_unlock();
             return 2;
         }
-        let m = bpf_refcount_acquire(n);
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_rcu_read_unlock();
-        bpf_obj_drop(m);
+        bpf_obj_drop(Referenced::from_raw(m.cast()));
         0
     }
 
     #[inline(never)]
     fn rbtree_remove_after_rcu_unlock(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         mapval: Option<&mut [u8; 8]>,
         graph_lock: &mut [u8; 4],
         graph_root: &mut [u8; 16],
     ) -> u64 {
+        sleepable();
         let Some(mapval) = mapval else {
             return 0;
         };
@@ -1383,16 +1609,22 @@ const _: () = {
         }
         bpf_rcu_read_unlock();
         bpf_spin_lock(graph_lock.as_mut_ptr());
-        let rb_node = bpf_rbtree_remove(graph_root.as_mut_ptr(), node);
+        let rb_node = raw::bpf_rbtree_remove(graph_root.as_mut_ptr(), node)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(graph_lock.as_mut_ptr());
         if !rb_node.is_null() {
-            bpf_obj_drop(rb_node);
+            bpf_obj_drop(Referenced::from_raw(rb_node.cast()));
         }
         0
     }
 
     #[inline(never)]
-    fn refcount_acquire_after_rcu_unlock(mapval: Option<&mut [u8; 8]>) -> u64 {
+    fn refcount_acquire_after_rcu_unlock(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        mapval: Option<&mut [u8; 8]>,
+    ) -> u64 {
+        sleepable();
         let Some(mapval) = mapval else {
             return 0;
         };
@@ -1403,8 +1635,7 @@ const _: () = {
             return 0;
         }
         bpf_rcu_read_unlock();
-        let r#ref = bpf_refcount_acquire(node);
-        if !r#ref.is_null() {
+        if let Some(r#ref) = bpf_refcount_acquire(node) {
             bpf_obj_drop(r#ref);
         }
         0
@@ -1412,9 +1643,11 @@ const _: () = {
 
     #[inline(never)]
     fn graph_kptr_after_spin_unlock(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         mapval: Option<&mut [u8; 8]>,
         graph_lock: &mut [u8; 4],
     ) -> u64 {
+        sleepable();
         let Some(mapval) = mapval else {
             return 0;
         };
@@ -1453,61 +1686,80 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn rbtree_refcounted_node_ref_escapes_owning_input(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
-        let m = bpf_refcount_acquire(n);
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         store64(m, 0, 2);
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
         bpf_spin_unlock(glock.as_mut_ptr());
         0
     }
 
     #[inline(never)]
     fn refcount_acquire_list_node_offset(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         lock: &mut [u8; 4],
         head: &mut [u8; 16],
     ) -> u64 {
-        let node = bpf_obj_new(local_type_id);
+        let node = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if node.is_null() {
             return 1;
         }
         bpf_spin_lock(lock.as_mut_ptr());
-        bpf_list_push_front(head.as_mut_ptr(), node.wrapping_add(8));
-        let list_node = bpf_list_pop_front(head.as_mut_ptr());
+        raw::bpf_list_push_front(head.as_mut_ptr(), node.wrapping_add(8));
+        let list_node = raw::bpf_list_pop_front(head.as_mut_ptr())
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(lock.as_mut_ptr());
         if list_node.is_null() {
             return 2;
         }
         let base = list_node.wrapping_sub(8);
-        let r#ref = bpf_refcount_acquire(list_node);
+        let r#ref = bpf_refcount_acquire(list_node)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if !r#ref.is_null() {
-            bpf_obj_drop(r#ref);
+            bpf_obj_drop(Referenced::from_raw(r#ref.cast()));
         }
-        bpf_obj_drop(base);
+        bpf_obj_drop(Referenced::from_raw(base.cast()));
         0
     }
 
     #[inline(never)]
     fn rbtree_fail_sleepable_lock_across_rcu(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         local_type_id: u64,
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 0;
         }
         bpf_rcu_read_lock();
         bpf_spin_lock(glock.as_mut_ptr());
-        bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(groot.as_mut_ptr(), n.wrapping_add(16), less);
         bpf_rcu_read_unlock();
         bpf_rcu_read_lock();
         bpf_spin_unlock(glock.as_mut_ptr());
@@ -1523,35 +1775,66 @@ const _: () = {
     );
 };
 
+/// `struct node_data` (`progs/refcounted_kptr.c:15`, 80 bytes): `key` 0,
+/// `list_data` 8, the tree node `r` 16, the list node `l` 48 and `ref` 72,
+/// the object the roots, heads and kptrs of the helpers below hold.
+#[repr(C)]
+struct NodeData {
+    key: i64,
+    list_data: i64,
+    r: BpfRbNode,
+    l: BpfListNode,
+    r#ref: BpfRefcount,
+}
+
+/// `struct map_value` (`progs/refcounted_kptr.c:22`, 8 bytes): the kptr
+/// `node` at 0.
+#[repr(C)]
+struct MapValue {
+    node: Kptr<NodeData>,
+}
+
+/// `stashed_nodes` (`progs/refcounted_kptr.c:35` to `:40`): the array map of
+/// 2 `struct map_value`, the map the `ld_imm64` of each stash helper below
+/// names (`bpf_map_lookup_elem(&stashed_nodes, &idx)`).
+static STASHED_NODES: BpfMap =
+    BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0).value::<MapValue>();
+
 /// `__insert_in_tree_and_list` of `progs/refcounted_kptr.c:89`: a new
 /// `struct node_data` (`key` 0, `list_data` 8, `r` 16, `l` 48, `ref` 72)
 /// refcounted, its second reference written (`key` 123, `list_data` 456),
 /// the first added to `root` and the second pushed into `head` under `lock`;
-/// -1, -2 or -3 where a step fails, 0 past both.
+/// -1, -2 or -3 where a step fails, 0 past both. The program writes the
+/// second reference past `bpf_refcount_acquire` before any null check, so
+/// that reference keeps the raw form.
 #[inline(always)]
 fn insert_in_tree_and_list(
-    head: *mut u8,
-    root: *mut u8,
+    head: *mut BpfListHead<NodeData, { core::mem::offset_of!(NodeData, l) }>,
+    root: *mut BpfRbRoot<NodeData, { core::mem::offset_of!(NodeData, r) }>,
     lock: *mut u8,
     local_type_id: u64,
 ) -> i64 {
-    let n = bpf_obj_new(local_type_id);
-    if n.is_null() {
+    let Some(n) = bpf_obj_new(local_type_id) else {
         return -1;
-    }
-    let m = bpf_refcount_acquire(n);
+    };
+    let n = n.cast::<NodeData>();
+    let m = bpf_refcount_acquire(n.as_ptr().cast_mut().cast())
+        .map_or(ptr::null_mut(), Referenced::into_raw)
+        .cast::<u8>();
     store64(m, 0, 123);
     store64(m, 8, 456);
     bpf_spin_lock(lock);
-    if low32(bpf_rbtree_add(root, n.wrapping_add(16), less)).cast_signed() != 0
-    {
+    if low32(bpf_rbtree_add(root, n, less)).cast_signed() != 0 {
         bpf_spin_unlock(lock);
-        bpf_obj_drop(m);
+        bpf_obj_drop(Referenced::from_raw(m.cast()));
         return -2;
     }
     bpf_spin_unlock(lock);
     bpf_spin_lock(lock);
-    if low32(bpf_list_push_front(head, m.wrapping_add(48))).cast_signed() != 0 {
+    if low32(raw::bpf_list_push_front(head.cast(), m.wrapping_add(48)))
+        .cast_signed()
+        != 0
+    {
         bpf_spin_unlock(lock);
         return -3;
     }
@@ -1562,35 +1845,43 @@ fn insert_in_tree_and_list(
 /// `__stash_map_insert_tree` of `progs/refcounted_kptr.c:122`: a new
 /// `struct node_data` whose `key` takes `val`, refcounted, the first
 /// reference swapped into `node` of the slot `idx` of `stashed_nodes` and
-/// the second added to `root` under `lock`; -1 to -4 where a step fails.
+/// the second added to `root` under `lock`; -1 to -4 where a step fails. The
+/// second reference keeps the raw form, the program handing it on before any
+/// null check.
 #[inline(always)]
 fn stash_map_insert_tree(
-    stashed_nodes: *const u8,
     idx: i32,
     val: i32,
-    root: *mut u8,
+    root: *mut BpfRbRoot<NodeData, { core::mem::offset_of!(NodeData, r) }>,
     lock: *mut u8,
     local_type_id: u64,
 ) -> i64 {
-    let mapval =
-        bpf_map_lookup_elem(stashed_nodes.cast(), ptr::from_ref(&idx).cast());
+    let stashed_nodes = &raw const STASHED_NODES;
+    let mapval = bpf_map_lookup_elem(stashed_nodes, ptr::from_ref(&idx).cast());
     if mapval.is_null() {
         return -1;
     }
-    let n = bpf_obj_new(local_type_id);
-    if n.is_null() {
+    let Some(n) = bpf_obj_new(local_type_id) else {
         return -2;
-    }
-    store64(n, 0, i64::from(val).cast_unsigned());
-    let m = bpf_refcount_acquire(n);
-    let n = bpf_kptr_xchg(mapval, n);
-    if !n.is_null() {
-        bpf_obj_drop(n);
-        bpf_obj_drop(m);
+    };
+    let n = n.cast::<NodeData>();
+    store64(
+        n.as_ptr().cast_mut().cast(),
+        0,
+        i64::from(val).cast_unsigned(),
+    );
+    let m = bpf_refcount_acquire(n.as_ptr().cast_mut().cast())
+        .map_or(ptr::null_mut(), Referenced::into_raw)
+        .cast::<u8>();
+    if let Some(n) = bpf_kptr_xchg(mapval.cast::<Kptr<NodeData>>(), Some(n)) {
+        bpf_obj_drop(n.cast());
+        bpf_obj_drop(Referenced::from_raw(m.cast()));
         return -3;
     }
     bpf_spin_lock(lock);
-    if low32(bpf_rbtree_add(root, m.wrapping_add(16), less)).cast_signed() != 0
+    if low32(raw::bpf_rbtree_add(root.cast(), m.wrapping_add(16), less))
+        .cast_signed()
+        != 0
     {
         bpf_spin_unlock(lock);
         return -4;
@@ -1601,28 +1892,32 @@ fn stash_map_insert_tree(
 
 /// `__read_from_tree` of `progs/refcounted_kptr.c:156`: the `key` of the
 /// first node of `root` under `lock`, the node removed and dropped where
-/// `remove_from_tree` stands; -1 or -2 where a step fails.
+/// `remove_from_tree` stands; -1 or -2 where a step fails. The first node is
+/// the non-owning reference `bpf_rbtree_first` answers, which the removal
+/// takes and answers owned again.
 #[inline(always)]
-fn read_from_tree(root: *mut u8, lock: *mut u8, remove_from_tree: bool) -> i64 {
+fn read_from_tree(
+    root: *mut BpfRbRoot<NodeData, { core::mem::offset_of!(NodeData, r) }>,
+    lock: *mut u8,
+    remove_from_tree: bool,
+) -> i64 {
     bpf_spin_lock(lock);
-    let rb = bpf_rbtree_first(root);
-    if rb.is_null() {
+    let n = bpf_rbtree_first(root);
+    if n.is_null() {
         bpf_spin_unlock(lock);
         return -1;
     }
-    let n = rb.wrapping_sub(16);
-    let res = load64(n, 0).cast_signed();
+    let res = load64(n.cast(), 0).cast_signed();
     if !remove_from_tree {
         bpf_spin_unlock(lock);
         return res;
     }
-    let rb = bpf_rbtree_remove(root, rb);
+    let n = bpf_rbtree_remove(root, n);
     bpf_spin_unlock(lock);
-    if rb.is_null() {
+    let Some(n) = n else {
         return -2;
-    }
-    let n = rb.wrapping_sub(16);
-    bpf_obj_drop(n);
+    };
+    bpf_obj_drop(n.cast());
     res
 }
 
@@ -1631,26 +1926,27 @@ fn read_from_tree(root: *mut u8, lock: *mut u8, remove_from_tree: bool) -> i64 {
 /// back, or dropped where `remove_from_list` stands; -1 or -2 where a step
 /// fails.
 #[inline(always)]
-fn read_from_list(head: *mut u8, lock: *mut u8, remove_from_list: bool) -> i64 {
+fn read_from_list(
+    head: *mut BpfListHead<NodeData, { core::mem::offset_of!(NodeData, l) }>,
+    lock: *mut u8,
+    remove_from_list: bool,
+) -> i64 {
     bpf_spin_lock(lock);
-    let l = bpf_list_pop_front(head);
-    if l.is_null() {
+    let Some(n) = bpf_list_pop_front(head) else {
         bpf_spin_unlock(lock);
         return -1;
+    };
+    let res = n.list_data;
+    if remove_from_list {
+        bpf_spin_unlock(lock);
+        bpf_obj_drop(n.cast());
+        return res;
     }
-    let n = l.wrapping_sub(48);
-    let res = load64(n, 8).cast_signed();
-    if !remove_from_list
-        && low32(bpf_list_push_back(head, n.wrapping_add(48))).cast_signed()
-            != 0
-    {
+    if low32(bpf_list_push_back(head, n)).cast_signed() != 0 {
         bpf_spin_unlock(lock);
         return -2;
     }
     bpf_spin_unlock(lock);
-    if remove_from_list {
-        bpf_obj_drop(n);
-    }
     res
 }
 
@@ -1658,34 +1954,39 @@ fn read_from_list(head: *mut u8, lock: *mut u8, remove_from_list: bool) -> i64 {
 /// node swapped out of the slot `idx` of `stashed_nodes`, dropped; -1 or -2
 /// where a step fails.
 #[inline(always)]
-fn read_from_unstash(stashed_nodes: *const u8, idx: i32) -> i64 {
-    let mapval =
-        bpf_map_lookup_elem(stashed_nodes.cast(), ptr::from_ref(&idx).cast());
+fn read_from_unstash(idx: i32) -> i64 {
+    let stashed_nodes = &raw const STASHED_NODES;
+    let mapval = bpf_map_lookup_elem(stashed_nodes, ptr::from_ref(&idx).cast());
     if mapval.is_null() {
         return -1;
     }
-    let n = bpf_kptr_xchg(mapval, ptr::null_mut());
-    if n.is_null() {
+    let Some(n) = bpf_kptr_xchg(mapval.cast::<Kptr<NodeData>>(), None) else {
         return -2;
-    }
-    let val = load64(n, 0).cast_signed();
-    bpf_obj_drop(n);
+    };
+    let val = n.key;
+    bpf_obj_drop(n.cast());
     val
 }
 
 /// `__add_in_list` of `progs/refcounted_kptr.c:415`: a new `struct
 /// node_data` pushed into the front of `head` under `lock`, and the second
-/// reference `bpf_refcount_acquire` answers for it; null where the
-/// allocation fails.
+/// reference `bpf_refcount_acquire` answers for it, which the caller takes
+/// before any null check (the raw form); null where the allocation fails.
 #[inline(always)]
-fn add_in_list(head: *mut u8, lock: *mut u8, local_type_id: u64) -> *mut u8 {
-    let node_new = bpf_obj_new(local_type_id);
-    if node_new.is_null() {
+fn add_in_list(
+    head: *mut BpfListHead<NodeData, { core::mem::offset_of!(NodeData, l) }>,
+    lock: *mut u8,
+    local_type_id: u64,
+) -> *mut u8 {
+    let Some(node_new) = bpf_obj_new(local_type_id) else {
         return ptr::null_mut();
-    }
-    let node_ref = bpf_refcount_acquire(node_new);
+    };
+    let node_new = node_new.cast::<NodeData>();
+    let node_ref = bpf_refcount_acquire(node_new.as_ptr().cast_mut().cast())
+        .map_or(ptr::null_mut(), Referenced::into_raw)
+        .cast::<u8>();
     bpf_spin_lock(lock);
-    bpf_list_push_front(head, node_new.wrapping_add(48));
+    bpf_list_push_front(head, node_new);
     bpf_spin_unlock(lock);
     node_ref
 }
@@ -1710,6 +2011,7 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name(
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
                 head: &mut [u8; 16],
                 root: &mut [u8; 16],
                 lock: &mut [u8; 4],
@@ -1718,28 +2020,28 @@ const _: () = {
                 let head = head.as_mut_ptr();
                 let root = root.as_mut_ptr();
                 let lock = lock.as_mut_ptr();
-                let err = insert_in_tree_and_list(head, root, lock, local_type_id);
+                let err = insert_in_tree_and_list(head.cast(), root.cast(), lock, local_type_id);
                 if err != 0 {
                     return err.cast_unsigned();
                 }
                 let (tree_data, list_data) = if $tree_first {
-                    let err = read_from_tree(root, lock, $rem_tree);
+                    let err = read_from_tree(root.cast(), lock, $rem_tree);
                     if err < 0 {
                         return err.cast_unsigned();
                     }
                     let tree_data = err;
-                    let err = read_from_list(head, lock, $rem_list);
+                    let err = read_from_list(head.cast(), lock, $rem_list);
                     if err < 0 {
                         return err.cast_unsigned();
                     }
                     (tree_data, err)
                 } else {
-                    let err = read_from_list(head, lock, $rem_list);
+                    let err = read_from_list(head.cast(), lock, $rem_list);
                     if err < 0 {
                         return err.cast_unsigned();
                     }
                     let list_data = err;
-                    let err = read_from_tree(root, lock, $rem_tree);
+                    let err = read_from_tree(root.cast(), lock, $rem_tree);
                     if err < 0 {
                         return err.cast_unsigned();
                     }
@@ -1764,6 +2066,7 @@ const _: () = {
     #[allow(non_snake_case)]
     #[inline(never)]
     fn insert_double___read_from_tree_and_del_root(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         root: &mut [u8; 16],
         lock: &mut [u8; 4],
@@ -1772,16 +2075,21 @@ const _: () = {
         let head = head.as_mut_ptr();
         let root = root.as_mut_ptr();
         let lock = lock.as_mut_ptr();
-        let err = insert_in_tree_and_list(head, root, lock, local_type_id);
+        let err = insert_in_tree_and_list(
+            head.cast(),
+            root.cast(),
+            lock,
+            local_type_id,
+        );
         if err != 0 {
             return err.cast_unsigned();
         }
-        let err = read_from_tree(root, lock, true);
+        let err = read_from_tree(root.cast(), lock, true);
         if err < 0 {
             return err.cast_unsigned();
         }
         let list_data = err;
-        let err = read_from_tree(root, lock, true);
+        let err = read_from_tree(root.cast(), lock, true);
         if err < 0 {
             return err.cast_unsigned();
         }
@@ -1791,6 +2099,7 @@ const _: () = {
     #[allow(non_snake_case)]
     #[inline(never)]
     fn insert_double___read_from_list_and_del_head(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         root: &mut [u8; 16],
         lock: &mut [u8; 4],
@@ -1799,16 +2108,21 @@ const _: () = {
         let head = head.as_mut_ptr();
         let root = root.as_mut_ptr();
         let lock = lock.as_mut_ptr();
-        let err = insert_in_tree_and_list(head, root, lock, local_type_id);
+        let err = insert_in_tree_and_list(
+            head.cast(),
+            root.cast(),
+            lock,
+            local_type_id,
+        );
         if err != 0 {
             return err.cast_unsigned();
         }
-        let err = read_from_list(head, lock, true);
+        let err = read_from_list(head.cast(), lock, true);
         if err < 0 {
             return err.cast_unsigned();
         }
         let list_data = err;
-        let err = read_from_list(head, lock, true);
+        let err = read_from_list(head.cast(), lock, true);
         if err < 0 {
             return err.cast_unsigned();
         }
@@ -1821,7 +2135,7 @@ const _: () = {
             #[allow(non_snake_case)]
             #[inline(never)]
             fn $name(
-                stashed_nodes: *const u8,
+                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
                 root: &mut [u8; 16],
                 lock: &mut [u8; 4],
                 local_type_id: u64,
@@ -1829,22 +2143,21 @@ const _: () = {
                 let root = root.as_mut_ptr();
                 let lock = lock.as_mut_ptr();
                 let err = stash_map_insert_tree(
-                    stashed_nodes,
                     0,
                     42,
-                    root,
+                    root.cast(),
                     lock,
                     local_type_id,
                 );
                 if err != 0 {
                     return err.cast_unsigned();
                 }
-                let err = read_from_tree(root, lock, $rem_tree);
+                let err = read_from_tree(root.cast(), lock, $rem_tree);
                 if err < 0 {
                     return err.cast_unsigned();
                 }
                 let tree_data = err;
-                let err = read_from_unstash(stashed_nodes, 0);
+                let err = read_from_unstash(0);
                 if err < 0 {
                     return err.cast_unsigned();
                 }
@@ -1888,8 +2201,20 @@ const _: () = {
 /// `__success __retval(0)` (nine times): the kernel loads the nine
 /// programs.
 const _: () = {
+    /// `struct node_data` (`progs/refcounted_kptr.c`, 80 bytes): `key` 0,
+    /// `list_data` 8, `r` 16, `l` 48, `ref` 72.
+    #[repr(C)]
+    struct NodeData {
+        key: i64,
+        list_data: i64,
+        r: BpfRbNode,
+        l: BpfListNode,
+        r#ref: BpfRefcount,
+    }
+
     #[inline(never)]
     fn list_empty_test(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -1902,12 +2227,14 @@ const _: () = {
             return i64::from(-1_i32).cast_unsigned();
         }
         bpf_spin_unlock(lock);
-        let node_new = bpf_obj_new(local_type_id);
+        let node_new = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if node_new.is_null() {
             return i64::from(-2_i32).cast_unsigned();
         }
         bpf_spin_lock(lock);
-        bpf_list_push_front(head, node_new.wrapping_add(48));
+        raw::bpf_list_push_front(head, node_new.wrapping_add(48));
         if bpf_list_empty(head) != 0 {
             bpf_spin_unlock(lock);
             return i64::from(-3_i32).cast_unsigned();
@@ -1918,6 +2245,7 @@ const _: () = {
 
     #[inline(never)]
     fn list_is_edge_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -1925,13 +2253,13 @@ const _: () = {
         let head = head.as_mut_ptr();
         let lock = lock.as_mut_ptr();
         let mut err: i32 = 0;
-        let node_last = add_in_list(head, lock, local_type_id);
+        let node_last = add_in_list(head.cast(), lock, local_type_id);
         if node_last.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let node_first = add_in_list(head, lock, local_type_id);
+        let node_first = add_in_list(head.cast(), lock, local_type_id);
         if node_first.is_null() {
-            bpf_obj_drop(node_last);
+            bpf_obj_drop(Referenced::from_raw(node_last.cast()));
             return i64::from(-2_i32).cast_unsigned();
         }
         bpf_spin_lock(lock);
@@ -1945,13 +2273,14 @@ const _: () = {
             }
         }
         bpf_spin_unlock(lock);
-        bpf_obj_drop(node_first);
-        bpf_obj_drop(node_last);
+        bpf_obj_drop(Referenced::from_raw(node_first.cast()));
+        bpf_obj_drop(Referenced::from_raw(node_last.cast()));
         i64::from(err).cast_unsigned()
     }
 
     #[inline(never)]
     fn list_is_edge_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -1959,19 +2288,19 @@ const _: () = {
         let head = head.as_mut_ptr();
         let lock = lock.as_mut_ptr();
         let mut err: i64 = 0;
-        let a = add_in_list(head, lock, local_type_id);
+        let a = add_in_list(head.cast(), lock, local_type_id);
         if a.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let b = add_in_list(head, lock, local_type_id);
+        let b = add_in_list(head.cast(), lock, local_type_id);
         if b.is_null() {
-            bpf_obj_drop(a);
+            bpf_obj_drop(Referenced::from_raw(a.cast()));
             return i64::from(-2_i32).cast_unsigned();
         }
         bpf_spin_lock(lock);
         'out_unlock: {
-            let front = bpf_list_front(head);
-            let back = bpf_list_back(head);
+            let front = raw::bpf_list_front(head);
+            let back = raw::bpf_list_back(head);
             if front.is_null() || back.is_null() {
                 err = -3;
                 break 'out_unlock;
@@ -1989,13 +2318,14 @@ const _: () = {
             }
         }
         bpf_spin_unlock(lock);
-        bpf_obj_drop(a);
-        bpf_obj_drop(b);
+        bpf_obj_drop(Referenced::from_raw(a.cast()));
+        bpf_obj_drop(Referenced::from_raw(b.cast()));
         err.cast_unsigned()
     }
 
     #[inline(never)]
     fn list_is_edge_test3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -2003,15 +2333,15 @@ const _: () = {
         let head = head.as_mut_ptr();
         let lock = lock.as_mut_ptr();
         let mut err: i64 = 0;
-        let tmp = add_in_list(head, lock, local_type_id);
+        let tmp = add_in_list(head.cast(), lock, local_type_id);
         if tmp.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
         bpf_spin_lock(lock);
-        let node = bpf_list_front(head);
+        let node = raw::bpf_list_front(head);
         if node.is_null() {
             bpf_spin_unlock(lock);
-            bpf_obj_drop(tmp);
+            bpf_obj_drop(Referenced::from_raw(tmp.cast()));
             return i64::from(-2_i32).cast_unsigned();
         }
         if !(bpf_list_is_first(head, node) != 0)
@@ -2020,12 +2350,13 @@ const _: () = {
             err = -3;
         }
         bpf_spin_unlock(lock);
-        bpf_obj_drop(tmp);
+        bpf_obj_drop(Referenced::from_raw(tmp.cast()));
         err.cast_unsigned()
     }
 
     #[inline(never)]
     fn list_del_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -2033,36 +2364,46 @@ const _: () = {
         let head = head.as_mut_ptr();
         let lock = lock.as_mut_ptr();
         let mut err: i32 = 0;
-        let node_last = add_in_list(head, lock, local_type_id);
+        let node_last = add_in_list(head.cast(), lock, local_type_id);
         if node_last.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
-        let node_first = add_in_list(head, lock, local_type_id);
+        let node_first = add_in_list(head.cast(), lock, local_type_id);
         if node_first.is_null() {
-            bpf_obj_drop(node_last);
+            bpf_obj_drop(Referenced::from_raw(node_last.cast()));
             return i64::from(-2_i32).cast_unsigned();
         }
         bpf_spin_lock(lock);
-        let bpf_node_last = bpf_list_del(head, node_last.wrapping_add(48));
-        let bpf_node_first = bpf_list_del(head, node_first.wrapping_add(48));
+        let bpf_node_last = raw::bpf_list_del(head, node_last.wrapping_add(48))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
+        let bpf_node_first =
+            raw::bpf_list_del(head, node_first.wrapping_add(48))
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
         bpf_spin_unlock(lock);
         if bpf_node_first.is_null() {
             err = -3;
         } else {
-            bpf_obj_drop(bpf_node_first.wrapping_sub(48));
+            bpf_obj_drop(Referenced::from_raw(
+                bpf_node_first.wrapping_sub(48).cast(),
+            ));
         }
         if bpf_node_last.is_null() {
             err = -4;
         } else {
-            bpf_obj_drop(bpf_node_last.wrapping_sub(48));
+            bpf_obj_drop(Referenced::from_raw(
+                bpf_node_last.wrapping_sub(48).cast(),
+            ));
         }
-        bpf_obj_drop(node_first);
-        bpf_obj_drop(node_last);
+        bpf_obj_drop(Referenced::from_raw(node_first.cast()));
+        bpf_obj_drop(Referenced::from_raw(node_last.cast()));
         i64::from(err).cast_unsigned()
     }
 
     #[inline(never)]
     fn list_del_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         root: &mut [u8; 16],
         lock: &mut [u8; 4],
@@ -2071,42 +2412,55 @@ const _: () = {
         let head = head.as_mut_ptr();
         let root = root.as_mut_ptr();
         let lock = lock.as_mut_ptr();
-        let err = insert_in_tree_and_list(head, root, lock, local_type_id);
+        let err = insert_in_tree_and_list(
+            head.cast(),
+            root.cast(),
+            lock,
+            local_type_id,
+        );
         if err != 0 {
             return err.cast_unsigned();
         }
         bpf_spin_lock(lock);
-        let rb = bpf_rbtree_first(root);
+        let rb = raw::bpf_rbtree_first(root);
         if rb.is_null() {
             bpf_spin_unlock(lock);
             return (-4_i64).cast_unsigned();
         }
-        let rb = bpf_rbtree_remove(root, rb);
+        let rb = raw::bpf_rbtree_remove(root, rb)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if rb.is_null() {
             bpf_spin_unlock(lock);
             return (-5_i64).cast_unsigned();
         }
         let n = rb.wrapping_sub(16);
-        let l = bpf_list_del(head, n.wrapping_add(48));
+        let l = raw::bpf_list_del(head, n.wrapping_add(48))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(lock);
-        bpf_obj_drop(n);
+        bpf_obj_drop(Referenced::from_raw(n.cast()));
         if l.is_null() {
             return (-6_i64).cast_unsigned();
         }
-        bpf_obj_drop(l.wrapping_sub(48));
+        bpf_obj_drop(Referenced::from_raw(l.wrapping_sub(48).cast()));
         0
     }
 
     #[inline(never)]
     fn list_del_test3(
-        head: &mut [u8; 16],
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        head: &mut BpfListHead<
+            NodeData,
+            { core::mem::offset_of!(NodeData, l) },
+        >,
         lock: &mut [u8; 4],
         local_type_id: u64,
     ) -> u64 {
-        let head = head.as_mut_ptr();
+        let head = ptr::from_mut(head);
         let lock = lock.as_mut_ptr();
         let err: i64;
-        let tmp = add_in_list(head, lock, local_type_id);
+        let tmp = add_in_list(head.cast(), lock, local_type_id);
         if tmp.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
@@ -2120,20 +2474,21 @@ const _: () = {
             }
             let l = bpf_list_del(head, bpf_node);
             bpf_spin_unlock(lock);
-            if l.is_null() {
+            let Some(l) = l else {
                 err = -3;
                 break 'fail;
-            }
-            bpf_obj_drop(l.wrapping_sub(48));
-            bpf_obj_drop(tmp);
+            };
+            bpf_obj_drop(l.cast());
+            bpf_obj_drop(Referenced::from_raw(tmp.cast()));
             return 0;
         }
-        bpf_obj_drop(tmp);
+        bpf_obj_drop(Referenced::from_raw(tmp.cast()));
         err.cast_unsigned()
     }
 
     #[inline(never)]
     fn list_add_test1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -2141,12 +2496,14 @@ const _: () = {
         let head = head.as_mut_ptr();
         let lock = lock.as_mut_ptr();
         let mut err: i64;
-        let node_first = add_in_list(head, lock, local_type_id);
+        let node_first = add_in_list(head.cast(), lock, local_type_id);
         if node_first.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
         'fail: {
-            let new_node = bpf_obj_new(local_type_id);
+            let new_node = bpf_obj_new(local_type_id)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
             if new_node.is_null() {
                 err = -2;
                 break 'fail;
@@ -2165,12 +2522,13 @@ const _: () = {
                 err = -3;
             }
         }
-        bpf_obj_drop(node_first);
+        bpf_obj_drop(Referenced::from_raw(node_first.cast()));
         err.cast_unsigned()
     }
 
     #[inline(never)]
     fn list_add_test2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -2178,21 +2536,23 @@ const _: () = {
         let head = head.as_mut_ptr();
         let lock = lock.as_mut_ptr();
         let mut err: i64;
-        let tmp = add_in_list(head, lock, local_type_id);
+        let tmp = add_in_list(head.cast(), lock, local_type_id);
         if tmp.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
         'fail: {
-            let new_node = bpf_obj_new(local_type_id);
+            let new_node = bpf_obj_new(local_type_id)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
             if new_node.is_null() {
                 err = -2;
                 break 'fail;
             }
             bpf_spin_lock(lock);
-            let bpf_node = bpf_list_front(head);
+            let bpf_node = raw::bpf_list_front(head);
             if bpf_node.is_null() {
                 bpf_spin_unlock(lock);
-                bpf_obj_drop(new_node);
+                bpf_obj_drop(Referenced::from_raw(new_node.cast()));
                 err = -3;
                 break 'fail;
             }
@@ -2205,7 +2565,7 @@ const _: () = {
                 err = -4;
             }
         }
-        bpf_obj_drop(tmp);
+        bpf_obj_drop(Referenced::from_raw(tmp.cast()));
         err.cast_unsigned()
     }
 
@@ -2235,19 +2595,22 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn list_push_back_uninit_head(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         st: Option<&mut [u8; 24]>,
         local_type_id: u64,
     ) -> u64 {
         let Some(st) = st else {
             return i64::from(-1_i32).cast_unsigned();
         };
-        let node = bpf_obj_new(local_type_id);
+        let node = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if node.is_null() {
             return i64::from(-1_i32).cast_unsigned();
         }
         let st = st.as_mut_ptr();
         bpf_spin_lock(st);
-        let ret = low32(bpf_list_push_back(
+        let ret = low32(raw::bpf_list_push_back(
             st.wrapping_add(8),
             node.wrapping_add(48),
         ))
@@ -2258,34 +2621,44 @@ const _: () = {
 
     #[inline(never)]
     fn list_del_without_lock_fail(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         local_type_id: u64,
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return (-1_i64).cast_unsigned();
         }
-        let l = bpf_list_del(head.as_mut_ptr(), n.wrapping_add(48));
-        bpf_obj_drop(n);
+        let l = raw::bpf_list_del(head.as_mut_ptr(), n.wrapping_add(48))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
+        bpf_obj_drop(Referenced::from_raw(n.cast()));
         if l.is_null() {
             return (-2_i64).cast_unsigned();
         }
-        bpf_obj_drop(l.wrapping_sub(48));
+        bpf_obj_drop(Referenced::from_raw(l.wrapping_sub(48).cast()));
         0
     }
 
     #[inline(never)]
     fn list_add_without_lock_fail(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         local_type_id: u64,
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return (-1_i64).cast_unsigned();
         }
-        let prev = bpf_obj_new(local_type_id);
+        let prev = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if prev.is_null() {
-            bpf_obj_drop(n);
+            bpf_obj_drop(Referenced::from_raw(n.cast()));
             return (-1_i64).cast_unsigned();
         }
         let err = low32(bpf_list_add(
@@ -2294,7 +2667,7 @@ const _: () = {
             prev.wrapping_add(48),
         ))
         .cast_signed();
-        bpf_obj_drop(prev);
+        bpf_obj_drop(Referenced::from_raw(prev.cast()));
         if err != 0 {
             return (-2_i64).cast_unsigned();
         }
@@ -2314,16 +2687,16 @@ const _: () = {
 /// where the lookup fails (1), and the answer of the swap dropped where the
 /// slot held a node (2).
 #[inline(always)]
-fn stash_map_empty_xchg(stashed_nodes: *const u8, n: *mut u8, idx: i32) -> i64 {
-    let mapval =
-        bpf_map_lookup_elem(stashed_nodes.cast(), ptr::from_ref(&idx).cast());
+fn stash_map_empty_xchg(n: *mut u8, idx: i32) -> i64 {
+    let stashed_nodes = &raw const STASHED_NODES;
+    let mapval = bpf_map_lookup_elem(stashed_nodes, ptr::from_ref(&idx).cast());
     if mapval.is_null() {
-        bpf_obj_drop(n);
+        bpf_obj_drop(Referenced::from_raw(n.cast()));
         return 1;
     }
-    let n = bpf_kptr_xchg(mapval, n);
+    let n = raw::bpf_kptr_xchg(mapval, n);
     if !n.is_null() {
-        bpf_obj_drop(n);
+        bpf_obj_drop(Referenced::from_raw(n.cast()));
         return 2;
     }
     0
@@ -2356,19 +2729,23 @@ fn insert_in_list(
     local_type_id: u64,
     r#ref: &mut u64,
 ) -> i32 {
-    let node_new = bpf_obj_new(local_type_id);
+    let node_new = bpf_obj_new(local_type_id)
+        .map_or(ptr::null_mut(), Referenced::into_raw)
+        .cast::<u8>();
     if node_new.is_null() {
         return -1;
     }
-    let node_ref = bpf_refcount_acquire(node_new);
-    let node_old = bpf_kptr_xchg(node, node_new);
+    let node_ref = bpf_refcount_acquire(node_new)
+        .map_or(ptr::null_mut(), Referenced::into_raw)
+        .cast::<u8>();
+    let node_old = raw::bpf_kptr_xchg(node, node_new);
     if !node_old.is_null() {
-        bpf_obj_drop(node_old);
-        bpf_obj_drop(node_ref);
+        bpf_obj_drop(Referenced::from_raw(node_old.cast()));
+        bpf_obj_drop(Referenced::from_raw(node_ref.cast()));
         return -2;
     }
     bpf_spin_lock(lock);
-    bpf_list_push_front(head, node_ref.wrapping_add(48));
+    raw::bpf_list_push_front(head, node_ref.wrapping_add(48));
     *r#ref = address(node_ref.wrapping_add(72));
     bpf_spin_unlock(lock);
     probe_read_refcount(r#ref)
@@ -2392,68 +2769,98 @@ fn insert_in_list(
 /// "sys_getpgid")` with `__success` (six times) and the success the loader
 /// takes by default (six times): the kernel loads the twelve programs.
 const _: () = {
-    static STASHED_NODES: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0);
+    /// `struct node_data` (`progs/refcounted_kptr.c`, 80 bytes): `key` 0,
+    /// `list_data` 8, `r` 16, `l` 48, `ref` 72.
+    #[repr(C)]
+    struct NodeData {
+        key: i64,
+        list_data: i64,
+        r: BpfRbNode,
+        l: BpfListNode,
+        r#ref: BpfRefcount,
+    }
+
+    /// `struct map_value` (`progs/refcounted_kptr.c`, 8 bytes): `node` 0.
+    #[repr(C)]
+    struct MapValue {
+        node: Kptr<NodeData>,
+    }
 
     static PERCPU_HASH: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 8, 1, 0);
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 8, 1, 0).value::<MapValue>();
 
     #[inline(never)]
     fn rbtree_refcounted_node_ref_escapes(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         alock: &mut [u8; 4],
         aroot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
         bpf_spin_lock(alock.as_mut_ptr());
-        bpf_rbtree_add(aroot.as_mut_ptr(), n.wrapping_add(16), less_a);
-        let m = bpf_refcount_acquire(n);
+        raw::bpf_rbtree_add(aroot.as_mut_ptr(), n.wrapping_add(16), less_a);
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(alock.as_mut_ptr());
         if m.is_null() {
             return 2;
         }
         store64(m, 0, 2);
-        bpf_obj_drop(m);
+        bpf_obj_drop(Referenced::from_raw(m.cast()));
         0
     }
 
     #[inline(never)]
     fn rbtree_refcounted_node_ref_escapes_owning_input(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         local_type_id: u64,
         alock: &mut [u8; 4],
         aroot: &mut [u8; 16],
     ) -> u64 {
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
-        let m = bpf_refcount_acquire(n);
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         store64(m, 0, 2);
         bpf_spin_lock(alock.as_mut_ptr());
-        bpf_rbtree_add(aroot.as_mut_ptr(), n.wrapping_add(16), less_a);
+        raw::bpf_rbtree_add(aroot.as_mut_ptr(), n.wrapping_add(16), less_a);
         bpf_spin_unlock(alock.as_mut_ptr());
-        bpf_obj_drop(m);
+        bpf_obj_drop(Referenced::from_raw(m.cast()));
         0
     }
 
     #[inline(never)]
-    fn refcount_acquire_owning_input_no_null_check(local_type_id: u64) -> u64 {
-        let n = bpf_obj_new(local_type_id);
-        if n.is_null() {
+    fn refcount_acquire_owning_input_no_null_check(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let Some(n) = bpf_obj_new(local_type_id) else {
             return 1;
-        }
-        let m = bpf_refcount_acquire(n);
-        bpf_obj_drop(m);
+        };
+        let m = bpf_refcount_acquire(n.as_ptr().cast_mut())
+            .map_or(ptr::null_mut(), Referenced::into_raw);
+        bpf_obj_drop(Referenced::from_raw(m));
         bpf_obj_drop(n);
         0
     }
 
     #[inline(never)]
     fn refcount_acquire_rcu_map_kptr_null_checked(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         mapval: Option<&mut [u8; 8]>,
     ) -> u64 {
+        sleepable();
         let Some(mapval) = mapval else {
             return 1;
         };
@@ -2465,26 +2872,32 @@ const _: () = {
         }
         let m = bpf_refcount_acquire(n);
         bpf_rcu_read_unlock();
-        if m.is_null() {
+        let Some(m) = m else {
             return 3;
-        }
+        };
         bpf_obj_drop(m);
         0
     }
 
     #[inline(never)]
-    fn rbtree_wrong_owner_remove_fail_a1(local_type_id: u64) -> u64 {
-        let stashed_nodes = &raw const STASHED_NODES;
-        let n = bpf_obj_new(local_type_id);
+    fn rbtree_wrong_owner_remove_fail_a1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        local_type_id: u64,
+    ) -> u64 {
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 1;
         }
-        let m = bpf_refcount_acquire(n);
-        if stash_map_empty_xchg(stashed_nodes.cast(), n, 0) != 0 {
-            bpf_obj_drop(m);
+        let m = bpf_refcount_acquire(n)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
+        if stash_map_empty_xchg(n, 0) != 0 {
+            bpf_obj_drop(Referenced::from_raw(m.cast()));
             return 2;
         }
-        if stash_map_empty_xchg(stashed_nodes.cast(), m, 1) != 0 {
+        if stash_map_empty_xchg(m, 1) != 0 {
             return 3;
         }
         0
@@ -2492,6 +2905,7 @@ const _: () = {
 
     #[inline(never)]
     fn rbtree_wrong_owner_remove_fail_b(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         mapval: Option<&mut [u8; 8]>,
         block: &mut [u8; 4],
         broot: &mut [u8; 16],
@@ -2499,18 +2913,19 @@ const _: () = {
         let Some(mapval) = mapval else {
             return 1;
         };
-        let n = bpf_kptr_xchg(mapval.as_mut_ptr(), ptr::null_mut());
+        let n = raw::bpf_kptr_xchg(mapval.as_mut_ptr(), ptr::null_mut());
         if n.is_null() {
             return 2;
         }
         bpf_spin_lock(block.as_mut_ptr());
-        bpf_rbtree_add(broot.as_mut_ptr(), n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(broot.as_mut_ptr(), n.wrapping_add(16), less);
         bpf_spin_unlock(block.as_mut_ptr());
         0
     }
 
     #[inline(never)]
     fn rbtree_wrong_owner_remove_fail_a2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         mapval: Option<&mut [u8; 8]>,
         lock: &mut [u8; 4],
         root: &mut [u8; 16],
@@ -2519,16 +2934,18 @@ const _: () = {
         let Some(mapval) = mapval else {
             return 1;
         };
-        let m = bpf_kptr_xchg(mapval.as_mut_ptr(), ptr::null_mut());
+        let m = raw::bpf_kptr_xchg(mapval.as_mut_ptr(), ptr::null_mut());
         if m.is_null() {
             return 2;
         }
         bpf_spin_lock(lock.as_mut_ptr());
-        bpf_list_push_back(head.as_mut_ptr(), m.wrapping_add(48));
-        let res = bpf_rbtree_remove(root.as_mut_ptr(), m.wrapping_add(16));
+        raw::bpf_list_push_back(head.as_mut_ptr(), m.wrapping_add(48));
+        let res = raw::bpf_rbtree_remove(root.as_mut_ptr(), m.wrapping_add(16))
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         bpf_spin_unlock(lock.as_mut_ptr());
         if !res.is_null() {
-            bpf_obj_drop(res.wrapping_sub(16));
+            bpf_obj_drop(Referenced::from_raw(res.wrapping_sub(16).cast()));
             return 3;
         }
         0
@@ -2536,25 +2953,34 @@ const _: () = {
 
     #[inline(never)]
     fn rbtree_sleepable_rcu(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         local_type_id: u64,
         lock: &mut [u8; 4],
         root: &mut [u8; 16],
     ) -> u64 {
         let mut m = ptr::null_mut();
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 0;
         }
         let root = root.as_mut_ptr();
         bpf_rcu_read_lock();
         bpf_spin_lock(lock.as_mut_ptr());
-        bpf_rbtree_add(root, n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(root, n.wrapping_add(16), less);
         'err_out: {
-            let rb = bpf_rbtree_first(root);
+            let rb = raw::bpf_rbtree_first(root);
             if rb.is_null() {
                 break 'err_out;
             }
-            let rb = bpf_rbtree_remove(root, rb);
+            let rb = raw::bpf_rbtree_remove(root, rb)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
             if rb.is_null() {
                 break 'err_out;
             }
@@ -2563,31 +2989,40 @@ const _: () = {
         bpf_spin_unlock(lock.as_mut_ptr());
         bpf_rcu_read_unlock();
         if !m.is_null() {
-            bpf_obj_drop(m);
+            bpf_obj_drop(Referenced::from_raw(m.cast()));
         }
         0
     }
 
     #[inline(never)]
     fn rbtree_sleepable_rcu_no_explicit_rcu_lock(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         local_type_id: u64,
         lock: &mut [u8; 4],
         root: &mut [u8; 16],
     ) -> u64 {
         let mut m = ptr::null_mut();
-        let n = bpf_obj_new(local_type_id);
+        let n = bpf_obj_new(local_type_id)
+            .map_or(ptr::null_mut(), Referenced::into_raw)
+            .cast::<u8>();
         if n.is_null() {
             return 0;
         }
         let root = root.as_mut_ptr();
         bpf_spin_lock(lock.as_mut_ptr());
-        bpf_rbtree_add(root, n.wrapping_add(16), less);
+        raw::bpf_rbtree_add(root, n.wrapping_add(16), less);
         'err_out: {
-            let rb = bpf_rbtree_first(root);
+            let rb = raw::bpf_rbtree_first(root);
             if rb.is_null() {
                 break 'err_out;
             }
-            let rb = bpf_rbtree_remove(root, rb);
+            let rb = raw::bpf_rbtree_remove(root, rb)
+                .map_or(ptr::null_mut(), Referenced::into_raw)
+                .cast::<u8>();
             if rb.is_null() {
                 break 'err_out;
             }
@@ -2595,13 +3030,14 @@ const _: () = {
         }
         bpf_spin_unlock(lock.as_mut_ptr());
         if !m.is_null() {
-            bpf_obj_drop(m);
+            bpf_obj_drop(Referenced::from_raw(m.cast()));
         }
         0
     }
 
     #[inline(never)]
     fn percpu_hash_refcount_leak(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         head: &mut [u8; 16],
         lock: &mut [u8; 4],
         local_type_id: u64,
@@ -2628,7 +3064,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn clear_percpu_hash_kptr(r#ref: &u64) -> u64 {
+    fn clear_percpu_hash_kptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        r#ref: &u64,
+    ) -> u64 {
+        sleepable();
         let percpu_hash = &raw const PERCPU_HASH;
         let key: i32 = 0;
         let v = bpf_map_lookup_percpu_elem(
@@ -2639,16 +3079,19 @@ const _: () = {
         if v.is_null() {
             return 0;
         }
-        let n = bpf_kptr_xchg(v, ptr::null_mut());
+        let n = raw::bpf_kptr_xchg(v, ptr::null_mut());
         if n.is_null() {
             return 0;
         }
-        bpf_obj_drop(n);
+        bpf_obj_drop(Referenced::from_raw(n.cast()));
         i64::from(probe_read_refcount(r#ref)).cast_unsigned()
     }
 
     #[inline(never)]
-    fn check_percpu_hash_refcount(r#ref: &u64) -> u64 {
+    fn check_percpu_hash_refcount(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        r#ref: &u64,
+    ) -> u64 {
         i64::from(probe_read_refcount(r#ref)).cast_unsigned()
     }
 
@@ -2694,28 +3137,45 @@ const _: () = {
 /// (`DEFINE_MAP_OF_MAP`, `max_entries` 1, a 4-byte key and value) read as
 /// statics of the block whose inner map is the map their `values` names.
 const _: () = {
+    /// `struct map_value` (`progs/map_kptr.c:15`): the untrusted kptr
+    /// `unref_ptr` 0 and the referenced kptr `ref_ptr` 8.
+    #[repr(C)]
+    struct MapValue {
+        unref_ptr: KptrUntrusted<kernel::ProgTestRefKfunc>,
+        ref_ptr: Kptr<kernel::ProgTestRefKfunc>,
+    }
+
     static CGRP_LS_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_CGRP_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_CGRP_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
     static TASK_LS_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
     static INODE_LS_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_INODE_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_INODE_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
     static SK_LS_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
-    static HASH_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 4, 16, 1, 0);
+        BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
+    static HASH_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 16, 1, 0).value::<MapValue>();
     static HASH_MALLOC_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 16, 1, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 16, 1, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
     static LRU_HASH_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_LRU_HASH, 4, 16, 1, 0);
+        BpfMap::new(BPF_MAP_TYPE_LRU_HASH, 4, 16, 1, 0).value::<MapValue>();
     static PCPU_HASH_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 16, 1, 0);
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 16, 1, 0).value::<MapValue>();
     static PCPU_HASH_MALLOC_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 16, 1, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 16, 1, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
     static LRU_PCPU_HASH_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_LRU_PERCPU_HASH, 4, 16, 1, 0);
-    static ARRAY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0);
+        BpfMap::new(BPF_MAP_TYPE_LRU_PERCPU_HASH, 4, 16, 1, 0)
+            .value::<MapValue>();
+    static ARRAY_MAP: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0).value::<MapValue>();
     static PCPU_ARRAY_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 16, 1, 0);
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 16, 1, 0).value::<MapValue>();
     static ARRAY_OF_ARRAY_MAPS: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 1, 0).inner(&ARRAY_MAP);
     static ARRAY_OF_HASH_MAPS: BpfMap =
@@ -2782,31 +3242,29 @@ const _: () = {
         if p.is_null() {
             return;
         }
-        bpf_kfunc_call_test_ref(p);
+        bpf_kfunc_call_test_ref(kernel_object(p.cast()));
         if sum_over_100(p) {
             return;
         }
-        let p = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
-        if p.is_null() {
+        let Some(p) = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), None) else {
             return;
-        }
-        bpf_kfunc_call_test_ref(p);
-        if sum_over_100(p) {
+        };
+        bpf_kfunc_call_test_ref(&p);
+        if sum_over_100(p.as_ptr().cast()) {
             bpf_kfunc_call_test_release(p);
             return;
         }
-        store64(v, 0, address(p));
+        store64(v, 0, address(p.as_ptr()));
         bpf_kfunc_call_test_release(p);
         let mut arg: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
             return;
-        }
-        let p = bpf_kptr_xchg(v.wrapping_add(8), p);
-        if p.is_null() {
+        };
+        let Some(p) = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), Some(p))
+        else {
             return;
-        }
-        if sum_over_100(p) {
+        };
+        if sum_over_100(p.as_ptr().cast()) {
             bpf_kfunc_call_test_release(p);
             return;
         }
@@ -2843,7 +3301,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_map_kptr(pcpu_array_map: *const u8) -> u64 {
+    fn test_map_kptr(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let pcpu_array_map = &raw const PCPU_ARRAY_MAP;
         let array_map = &raw const ARRAY_MAP;
         let hash_map = &raw const HASH_MAP;
         let hash_malloc_map = &raw const HASH_MALLOC_MAP;
@@ -2870,11 +3329,16 @@ const _: () = {
         >,
     ) -> u64 {
         let cgrp_ls_map = &raw const CGRP_LS_MAP;
-        let cgrp: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+        let cgrp = trusted_argument::<kernel::Cgroup>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
-        let v = bpf_cgrp_storage_get(cgrp_ls_map, cgrp, ptr::null_mut(), 1);
+        );
+        let v = bpf_cgrp_storage_get(
+            cgrp_ls_map,
+            Some(cgrp.get()),
+            ptr::null_mut(),
+            1,
+        );
         if !v.is_null() {
             test_kptr(v);
         }
@@ -2882,7 +3346,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_task_map_kptr() -> u64 {
+    fn test_task_map_kptr(
+        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+    ) -> u64 {
         let task_ls_map = &raw const TASK_LS_MAP;
         let task = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(task_ls_map, task, ptr::null_mut(), 1);
@@ -2897,10 +3363,12 @@ const _: () = {
         context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
     ) -> u64 {
         let inode_ls_map = &raw const INODE_LS_MAP;
-        let inode: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let inode: *const u8 = trusted_argument::<kernel::Inode>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr()
+        .cast::<u8>();
         let v = bpf_inode_storage_get(inode_ls_map, inode, ptr::null_mut(), 1);
         if !v.is_null() {
             test_kptr(v);
@@ -2909,7 +3377,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_sk_map_kptr(sk: *const u8) -> u64 {
+    fn test_sk_map_kptr(context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let sk = kernel_pointer::<SockCommon>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            168,
+        ));
         let sk_ls_map = &raw const SK_LS_MAP;
         if sk.is_null() {
             return 0;
@@ -2937,7 +3409,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_map_in_map_kptr() -> u64 {
+    fn test_map_in_map_kptr(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let array_of_array_maps = &raw const ARRAY_OF_ARRAY_MAPS;
         let array_of_hash_maps = &raw const ARRAY_OF_HASH_MAPS;
         let array_of_hash_malloc_maps = &raw const ARRAY_OF_HASH_MALLOC_MAPS;
@@ -2971,49 +3443,49 @@ const _: () = {
     fn test_map_kptr_ref_pre(v: *mut u8, r#ref: &mut i32) -> i32 {
         let mut arg: u64 = 0;
         let ret;
-        let mut p = bpf_kfunc_call_test_acquire(&raw mut arg);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
             return 1;
-        }
+        };
         *r#ref += 1;
-        let p_st = probe_ptr(p, 16);
-        'end: {
+        let p_st = probe_ptr(p.as_ptr().cast(), 16);
+        let p = 'end: {
             if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
                 ret = 2;
-                break 'end;
+                break 'end p;
             }
-            p = bpf_kptr_xchg(v.wrapping_add(8), p);
-            if !p.is_null() {
+            if let Some(p) =
+                bpf_kptr_xchg(member!(v, MapValue, ref_ptr), Some(p))
+            {
                 ret = 3;
-                break 'end;
+                break 'end p;
             }
             if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
                 return 4;
             }
-            p = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
-            if p.is_null() {
+            let Some(p) = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), None)
+            else {
                 return 5;
-            }
+            };
             bpf_kfunc_call_test_release(p);
             *r#ref -= 1;
             if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
                 return 6;
             }
-            p = bpf_kfunc_call_test_acquire(&raw mut arg);
-            if p.is_null() {
+            let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
                 return 7;
-            }
+            };
             *r#ref += 1;
-            p = bpf_kptr_xchg(v.wrapping_add(8), p);
-            if !p.is_null() {
+            if let Some(p) =
+                bpf_kptr_xchg(member!(v, MapValue, ref_ptr), Some(p))
+            {
                 ret = 8;
-                break 'end;
+                break 'end p;
             }
             if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
                 return 9;
             }
             return 0;
-        }
+        };
         *r#ref -= 1;
         bpf_kfunc_call_test_release(p);
         ret
@@ -3025,16 +3497,14 @@ const _: () = {
         if p_st.is_null() || low32(probe32(p_st, 24)).cast_signed() != *r#ref {
             return 1;
         }
-        let p = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
-        if p.is_null() {
+        let Some(p) = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), None) else {
             return 2;
-        }
+        };
         if low32(probe32(p_st, 24)).cast_signed() != *r#ref {
             bpf_kfunc_call_test_release(p);
             return 3;
         }
-        let p = bpf_kptr_xchg(v.wrapping_add(8), p);
-        if !p.is_null() {
+        if let Some(p) = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), Some(p)) {
             bpf_kfunc_call_test_release(p);
             return 4;
         }
@@ -3060,7 +3530,11 @@ const _: () = {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn test_map_kptr_ref1(pcpu_array_map: *const u8, r#ref: &mut i32) -> u64 {
+    fn test_map_kptr_ref1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        r#ref: &mut i32,
+    ) -> u64 {
+        let pcpu_array_map = &raw const PCPU_ARRAY_MAP;
         let array_map = &raw const ARRAY_MAP;
         let hash_map = &raw const HASH_MAP;
         let hash_malloc_map = &raw const HASH_MALLOC_MAP;
@@ -3111,7 +3585,11 @@ const _: () = {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn test_map_kptr_ref2(pcpu_array_map: *const u8, r#ref: &i32) -> u64 {
+    fn test_map_kptr_ref2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        r#ref: &i32,
+    ) -> u64 {
+        let pcpu_array_map = &raw const PCPU_ARRAY_MAP;
         let array_map = &raw const ARRAY_MAP;
         let hash_map = &raw const HASH_MAP;
         let hash_malloc_map = &raw const HASH_MALLOC_MAP;
@@ -3128,14 +3606,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_map_kptr_ref3(r#ref: &mut i32) -> u64 {
+    fn test_map_kptr_ref3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        r#ref: &mut i32,
+    ) -> u64 {
         let mut sp: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut sp);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut sp) else {
             return 1;
-        }
+        };
         *r#ref += 1;
-        if low32(load32(p, 24)).cast_signed() != *r#ref {
+        if p.cnt != *r#ref {
             bpf_kfunc_call_test_release(p);
             return 2;
         }
@@ -3147,32 +3627,34 @@ const _: () = {
     #[inline(always)]
     fn read_ref_count(num_of_refs: &mut i32) -> i32 {
         let mut arg: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
             return 1;
-        }
-        *num_of_refs = low32(load32(p, 24)).cast_signed();
+        };
+        *num_of_refs = p.cnt;
         bpf_kfunc_call_test_release(p);
         0
     }
 
     #[inline(never)]
-    fn count_ref(num_of_refs: &mut i32) -> u64 {
+    fn count_ref(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        num_of_refs: &mut i32,
+    ) -> u64 {
+        sleepable();
         i64::from(read_ref_count(num_of_refs)).cast_unsigned()
     }
 
     #[inline(always)]
     fn stash_ref_ptr(v: *mut u8) -> i32 {
         let mut arg: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
             return 1;
-        }
-        let old = bpf_kptr_xchg(v.wrapping_add(8), p);
-        if !old.is_null() {
+        };
+        let old = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), Some(p));
+        if let Some(old) = old {
             bpf_kfunc_call_test_release(old);
-            let old = bpf_kptr_xchg(v.wrapping_add(8), ptr::null_mut());
-            if !old.is_null() {
+            let old = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), None);
+            if let Some(old) = old {
                 bpf_kfunc_call_test_release(old);
             }
             return 2;
@@ -3190,11 +3672,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_array_map_update_kptr(num_of_refs: &mut i32) -> u64 {
+    fn test_array_map_update_kptr(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        num_of_refs: &mut i32,
+    ) -> u64 {
+        sleepable();
         let array_map = &raw const ARRAY_MAP;
         let init = [0_u8; 16];
         let key: i32 = 0;
-        let v = lookup(array_map);
+        let v = lookup(&ARRAY_MAP);
         if v.is_null() {
             return 1;
         }
@@ -3221,16 +3707,21 @@ const _: () = {
     }
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro hash_update_kptr($($name:ident;)+) {
+    macro hash_update_kptr($($name:ident: $map:ident;)+) {
         $(
             #[inline(never)]
-            fn $name(map: *const u8, num_of_refs: &mut i32) -> u64 {
+            fn $name(
+                _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+                num_of_refs: &mut i32,
+            ) -> u64 {
+                sleepable();
+                let map = &raw const $map;
                 let init = [0_u8; 16];
                 let key: i32 = 0;
-                if bpf_map_update_elem(map.cast(), (&raw const key).cast(), init.as_ptr(), 1).cast_signed() != 0 {
+                if bpf_map_update_elem(map, (&raw const key).cast(), init.as_ptr(), 1).cast_signed() != 0 {
                     return 1;
                 }
-                let v = lookup(map.cast());
+                let v = lookup(map);
                 if v.is_null() {
                     return 2;
                 }
@@ -3242,7 +3733,7 @@ const _: () = {
                 if ret != 0 {
                     return i64::from(ret).cast_unsigned();
                 }
-                if bpf_map_update_elem(map.cast(), (&raw const key).cast(), init.as_ptr(), 2).cast_signed() != 0 {
+                if bpf_map_update_elem(map, (&raw const key).cast(), init.as_ptr(), 2).cast_signed() != 0 {
                     return 4;
                 }
                 i64::from(check_refs(3, num_of_refs)).cast_unsigned()
@@ -3251,12 +3742,16 @@ const _: () = {
     }
 
     hash_update_kptr! {
-        test_hash_map_update_kptr;
-        test_hash_malloc_map_update_kptr;
+        test_hash_map_update_kptr: HASH_MAP;
+        test_hash_malloc_map_update_kptr: HASH_MALLOC_MAP;
     }
 
     #[inline(never)]
-    fn test_ls_map_kptr_ref1(r#ref: &mut i32) -> u64 {
+    fn test_ls_map_kptr_ref1(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        r#ref: &mut i32,
+    ) -> u64 {
+        sleepable();
         let task_ls_map = &raw const TASK_LS_MAP;
         let current = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(task_ls_map, current, ptr::null_mut(), 0);
@@ -3271,7 +3766,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_ls_map_kptr_ref2(r#ref: &i32) -> u64 {
+    fn test_ls_map_kptr_ref2(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        r#ref: &i32,
+    ) -> u64 {
+        sleepable();
         let task_ls_map = &raw const TASK_LS_MAP;
         let current = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(task_ls_map, current, ptr::null_mut(), 0);
@@ -3282,7 +3781,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_ls_map_kptr_ref_del() -> u64 {
+    fn test_ls_map_kptr_ref_del(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         let task_ls_map = &raw const TASK_LS_MAP;
         let current = bpf_get_current_task_btf();
         let v = bpf_task_storage_get(task_ls_map, current, ptr::null_mut(), 0);
@@ -3340,7 +3842,63 @@ const _: () = {
 /// `data` 42. `prog_tests/local_kptr_stash.c` states `ASSERT_OK_PTR(skel,
 /// "local_kptr_stash__open_and_load")`: the kernel loads the seven programs.
 const _: () = {
-    static SOME_NODES: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 40, 2, 0);
+    /// `struct plain_local` (`progs/local_kptr_stash.c`, 16 bytes): `key` 0,
+    /// `data` 8.
+    #[repr(C)]
+    struct PlainLocal {
+        key: i64,
+        data: i64,
+    }
+
+    /// `struct node_data` (`progs/local_kptr_stash.c`, 56 bytes): `key` 0,
+    /// `data` 8, `stashed_in_local_kptr` 16, `node` 24.
+    #[repr(C)]
+    struct NodeData {
+        key: i64,
+        data: i64,
+        stashed_in_local_kptr: Kptr<PlainLocal>,
+        node: BpfRbNode,
+    }
+
+    /// `struct local_with_root` (`progs/local_kptr_stash.c`, 32 bytes): `key`
+    /// 0, `l` 8, `r` 16.
+    #[repr(C)]
+    struct LocalWithRoot {
+        key: i64,
+        l: BpfSpinLock,
+        r: BpfRbRoot<NodeData, { core::mem::offset_of!(NodeData, node) }>,
+    }
+
+    /// `struct map_value` (`progs/local_kptr_stash.c`, 40 bytes): `not_kptr` 0,
+    /// `val` 8, `node` 16, `plain` 24, `local_root` 32.
+    #[repr(C)]
+    struct MapValue {
+        not_kptr: u64,
+        val: Kptr<kernel::ProgTestRefKfunc>,
+        node: Kptr<NodeData>,
+        plain: Kptr<PlainLocal>,
+        local_root: Kptr<LocalWithRoot>,
+    }
+
+    /// `struct refcounted_node` (`progs/local_kptr_stash.c`, 48 bytes):
+    /// `data` 0, `rb_node` 8, `refcount` 40.
+    #[repr(C)]
+    struct RefcountedNode {
+        data: i64,
+        rb_node: BpfRbNode,
+        refcount: BpfRefcount,
+    }
+
+    /// `struct stash` (`progs/local_kptr_stash.c`, 16 bytes): `l` 0,
+    /// `stashed` 8, the value of `refcounted_node_stash`.
+    #[repr(C)]
+    struct Stash {
+        l: BpfSpinLock,
+        stashed: Kptr<RefcountedNode>,
+    }
+
+    static SOME_NODES: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 40, 2, 0).value::<MapValue>();
 
     extern "C" fn less(a: *mut u8, b: *const u8) -> bool {
         let node_a = a.wrapping_sub(24);
@@ -3350,7 +3908,7 @@ const _: () = {
 
     #[inline(never)]
     fn create_and_stash(
-        some_nodes: *const BpfMap,
+        some_nodes: &'static BpfMap,
         idx: i32,
         val: i32,
         plain_local_id: u64,
@@ -3360,33 +3918,43 @@ const _: () = {
         if mapval.is_null() {
             return 1;
         }
-        let inner_local_kptr = bpf_obj_new(plain_local_id);
-        if inner_local_kptr.is_null() {
+        let Some(inner_local_kptr) = bpf_obj_new(plain_local_id) else {
             return 2;
-        }
-        let res = bpf_obj_new(node_data_id);
-        if res.is_null() {
-            bpf_obj_drop(inner_local_kptr);
+        };
+        let inner_local_kptr = inner_local_kptr.cast::<PlainLocal>();
+        let Some(res) = bpf_obj_new(node_data_id) else {
+            bpf_obj_drop(inner_local_kptr.cast());
             return 3;
-        }
-        store64(res, 0, i64::from(val).cast_unsigned());
-        let inner_local_kptr =
-            bpf_kptr_xchg(res.wrapping_add(16), inner_local_kptr);
-        if !inner_local_kptr.is_null() {
-            bpf_obj_drop(inner_local_kptr);
-            bpf_obj_drop(res);
+        };
+        let res = res.cast::<NodeData>();
+        store64(
+            res.as_ptr().cast_mut().cast(),
+            0,
+            i64::from(val).cast_unsigned(),
+        );
+        let inner_local_kptr = bpf_kptr_xchg(
+            member!(res.as_ptr().cast_mut(), NodeData, stashed_in_local_kptr),
+            Some(inner_local_kptr),
+        );
+        if let Some(inner_local_kptr) = inner_local_kptr {
+            bpf_obj_drop(inner_local_kptr.cast());
+            bpf_obj_drop(res.cast());
             return 4;
         }
-        let res = bpf_kptr_xchg(mapval.wrapping_add(16), res);
-        if !res.is_null() {
-            bpf_obj_drop(res);
+        let res = bpf_kptr_xchg(member!(mapval, MapValue, node), Some(res));
+        if let Some(res) = res {
+            bpf_obj_drop(res.cast());
         }
         0
     }
 
     #[inline(never)]
-    fn stash_rb_nodes(plain_local_id: u64, node_data_id: u64) -> u64 {
-        let some_nodes = &raw const SOME_NODES;
+    fn stash_rb_nodes(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        plain_local_id: u64,
+        node_data_id: u64,
+    ) -> u64 {
+        let some_nodes = &SOME_NODES;
         let ret =
             create_and_stash(some_nodes, 0, 41, plain_local_id, node_data_id);
         if ret != 0 {
@@ -3403,26 +3971,31 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stash_plain(mapval: Option<&mut [u8; 40]>, plain_local_id: u64) -> u64 {
+    fn stash_plain(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        mapval: Option<&mut MapValue>,
+        plain_local_id: u64,
+    ) -> u64 {
         let _idx: i32 = 0;
         let Some(mapval) = mapval else {
             return 1;
         };
-        let res = bpf_obj_new(plain_local_id);
-        if res.is_null() {
+        let Some(res) = bpf_obj_new(plain_local_id) else {
             return 1;
-        }
-        store64(res, 0, 41);
-        let res = bpf_kptr_xchg(mapval.as_mut_ptr().wrapping_add(24), res);
-        if !res.is_null() {
-            bpf_obj_drop(res);
+        };
+        let res = res.cast::<PlainLocal>();
+        store64(res.as_ptr().cast_mut().cast(), 0, 41);
+        let res = bpf_kptr_xchg(&raw mut mapval.plain, Some(res));
+        if let Some(res) = res {
+            bpf_obj_drop(res.cast());
         }
         0
     }
 
     #[inline(never)]
     fn stash_local_with_root(
-        mapval: Option<&mut [u8; 40]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        mapval: Option<&mut MapValue>,
         local_with_root_id: u64,
         node_data_id: u64,
     ) -> u64 {
@@ -3430,83 +4003,102 @@ const _: () = {
         let Some(mapval) = mapval else {
             return 1;
         };
-        let res = bpf_obj_new(local_with_root_id);
-        if res.is_null() {
+        let Some(res) = bpf_obj_new(local_with_root_id) else {
             return 2;
-        }
-        store64(res, 0, 41);
-        let n = bpf_obj_new(node_data_id);
-        if n.is_null() {
-            bpf_obj_drop(res);
+        };
+        let res = res.cast::<LocalWithRoot>();
+        store64(res.as_ptr().cast_mut().cast(), 0, 41);
+        let Some(n) = bpf_obj_new(node_data_id) else {
+            bpf_obj_drop(res.cast());
             return 3;
-        }
-        bpf_spin_lock(res.wrapping_add(8));
-        bpf_rbtree_add(res.wrapping_add(16), n.wrapping_add(24), less);
-        bpf_spin_unlock(res.wrapping_add(8));
-        let res = bpf_kptr_xchg(mapval.as_mut_ptr().wrapping_add(32), res);
-        if !res.is_null() {
-            bpf_obj_drop(res);
+        };
+        let n = n.cast::<NodeData>();
+        bpf_spin_lock(
+            member!(res.as_ptr().cast_mut(), LocalWithRoot, l).cast(),
+        );
+        bpf_rbtree_add(
+            member!(res.as_ptr().cast_mut(), LocalWithRoot, r),
+            n,
+            less,
+        );
+        bpf_spin_unlock(
+            member!(res.as_ptr().cast_mut(), LocalWithRoot, l).cast(),
+        );
+        let res = bpf_kptr_xchg(&raw mut mapval.local_root, Some(res));
+        if let Some(res) = res {
+            bpf_obj_drop(res.cast());
             return 4;
         }
         0
     }
 
     #[inline(never)]
-    fn unstash_rb_node(mapval: Option<&mut [u8; 40]>) -> u64 {
-        let mut inner_local_kptr: *mut u8 = ptr::null_mut();
+    fn unstash_rb_node(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        mapval: Option<&mut MapValue>,
+    ) -> u64 {
+        let inner_local_kptr: Option<Referenced<'static, PlainLocal>> = None;
         let _key: i32 = 1;
         let Some(mapval) = mapval else {
             return 1;
         };
-        let res = bpf_kptr_xchg(
-            mapval.as_mut_ptr().wrapping_add(16),
-            ptr::null_mut(),
-        );
-        if !res.is_null() {
-            inner_local_kptr =
-                bpf_kptr_xchg(res.wrapping_add(16), inner_local_kptr);
-            if inner_local_kptr.is_null() {
-                bpf_obj_drop(res);
+        let res = bpf_kptr_xchg(&raw mut mapval.node, None);
+        if let Some(res) = res {
+            let inner_local_kptr = bpf_kptr_xchg(
+                member!(
+                    res.as_ptr().cast_mut(),
+                    NodeData,
+                    stashed_in_local_kptr
+                ),
+                inner_local_kptr,
+            );
+            let Some(inner_local_kptr) = inner_local_kptr else {
+                bpf_obj_drop(res.cast());
                 return 1;
-            }
-            bpf_obj_drop(inner_local_kptr);
-            let retval = load64(res, 0);
-            bpf_obj_drop(res);
+            };
+            bpf_obj_drop(inner_local_kptr.cast());
+            let retval = res.key.cast_unsigned();
+            bpf_obj_drop(res.cast());
             return retval;
         }
         1
     }
 
     #[inline(never)]
-    fn stash_test_ref_kfunc(mapval: Option<&mut [u8; 40]>) -> u64 {
+    fn stash_test_ref_kfunc(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        mapval: Option<&mut MapValue>,
+    ) -> u64 {
         let _key: i32 = 0;
         let Some(mapval) = mapval else {
             return 1;
         };
-        let res =
-            bpf_kptr_xchg(mapval.as_mut_ptr().wrapping_add(8), ptr::null_mut());
-        if !res.is_null() {
+        let res = bpf_kptr_xchg(&raw mut mapval.val, None);
+        if let Some(res) = res {
             bpf_kfunc_call_test_release(res);
         }
         0
     }
 
     #[inline(never)]
-    fn refcount_acquire_without_unstash(s: Option<&mut [u8; 16]>) -> u64 {
+    fn refcount_acquire_without_unstash(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        s: Option<&mut Stash>,
+    ) -> u64 {
         let Some(s) = s else {
             return 1;
         };
-        if load_kptr(s.as_ptr(), 8).is_null() {
+        let s = ptr::from_mut(s).cast::<u8>();
+        if load_kptr(s, 8).is_null() {
             return 2;
         }
-        let p = bpf_refcount_acquire(load_kptr(s.as_ptr(), 8));
-        if p.is_null() {
+        let Some(p) = bpf_refcount_acquire(load_kptr(s, 8)) else {
             return 3;
-        }
-        let ret: i32 = if load_kptr(s.as_ptr(), 8).is_null() {
+        };
+        let ret: i32 = if load_kptr(s, 8).is_null() {
             -1
         } else {
-            low32(load64(load_kptr(s.as_ptr(), 8), 0)).cast_signed()
+            low32(load64(load_kptr(s, 8), 0)).cast_signed()
         };
         bpf_obj_drop(p);
         i64::from(ret).cast_unsigned()
@@ -3514,21 +4106,22 @@ const _: () = {
 
     #[inline(never)]
     fn stash_refcounted_node(
-        s: Option<&mut [u8; 16]>,
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        s: Option<&mut Stash>,
         refcounted_node_id: u64,
     ) -> u64 {
         let _key: i32 = 0;
         let Some(s) = s else {
             return 1;
         };
-        let p = bpf_obj_new(refcounted_node_id);
-        if p.is_null() {
+        let Some(p) = bpf_obj_new(refcounted_node_id) else {
             return 2;
-        }
-        store64(p, 0, 42);
-        let p = bpf_kptr_xchg(s.as_mut_ptr().wrapping_add(8), p);
-        if !p.is_null() {
-            bpf_obj_drop(p);
+        };
+        let p = p.cast::<RefcountedNode>();
+        store64(p.as_ptr().cast_mut().cast(), 0, 42);
+        let p = bpf_kptr_xchg(&raw mut s.stashed, Some(p));
+        if let Some(p) = p {
+            bpf_obj_drop(p.cast());
             return 3;
         }
         0
@@ -3554,10 +4147,16 @@ const _: () = {
 /// on `kptr_xchg_inline__open_and_load()`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn kptr_xchg_inline(ptr: &mut [u8; 8]) -> u64 {
-        let r0 = bpf_kptr_xchg(ptr.as_mut_ptr(), core::ptr::null_mut());
+    fn kptr_xchg_inline(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        ptr: &mut [u8; 8],
+    ) -> u64 {
+        let r0 = raw::bpf_kptr_xchg(ptr.as_mut_ptr(), core::ptr::null_mut());
         if !r0.is_null() {
-            bpf_obj_drop_impl(r0, core::ptr::null_mut());
+            bpf_obj_drop_impl(
+                Referenced::from_raw(r0.cast()),
+                core::ptr::null_mut(),
+            );
         }
         0
     }
@@ -3600,7 +4199,7 @@ macro bpf_for($i:ident in $start:expr, $end:expr => $body:block) {{
 /// into the 16 slots of a frame array, deletes the element and fills each
 /// through the static `fill_percpu_kptr`; `map_put`, `htab_map_free` and
 /// `sk_map_free` (`fentry/bpf_map_put` and two `fexit` programs) record the
-/// map of `target_map_id` (`id` 92 of `struct bpf_map`) and its free; and
+/// map of `target_map_id` (`id` 84 of `struct bpf_map`) and its free; and
 /// `count_ref` reads `cnt` (24) of an acquired object into `num_of_refs`.
 /// `prog_tests/map_kptr_race.c` states `ASSERT_OK_PTR(skel, "open_and_load")`
 /// on `map_kptr_race__open_and_load()` (`nr_cpus` 0) and `ASSERT_OK(ret,
@@ -3608,29 +4207,40 @@ macro bpf_for($i:ident in $start:expr, $end:expr => $body:block) {{
 /// `libbpf_num_possible_cpus()` capped at 16, which the body takes as
 /// `nr_cpus.clamp(0, 16)`: the kernel loads the seven programs.
 const _: () = {
+    /// `struct map_value` (`progs/map_kptr_race.c`, 8 bytes): `ref_ptr` 0.
+    #[repr(C)]
+    struct MapValue {
+        ref_ptr: Kptr<kernel::ProgTestRefKfunc>,
+    }
+
     static RACE_HASH_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_HASH, 4, 8, 1, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
     static RACE_PERCPU_HASH_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 8, 1, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_PERCPU_HASH, 4, 8, 1, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
     static RACE_SK_LS_MAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 8, 0, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 8, 0, BPF_F_NO_PREALLOC)
+            .value::<MapValue>();
 
     #[inline(always)]
     fn stash_acquired(v: *mut u8) -> bool {
         let mut arg: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
             return false;
-        }
-        let old = bpf_kptr_xchg(v, p);
-        if !old.is_null() {
+        };
+        let old = bpf_kptr_xchg(member!(v, MapValue, ref_ptr), Some(p));
+        if let Some(old) = old {
             bpf_kfunc_call_test_release(old);
         }
         true
     }
 
     #[inline(never)]
-    fn test_htab_leak(v: Option<&mut [u8; 8]>) -> u64 {
+    fn test_htab_leak(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        v: Option<&mut [u8; 8]>,
+    ) -> u64 {
         let race_hash_map = &raw const RACE_HASH_MAP;
         let val = [0_u8; 8];
         let key: i32 = 0;
@@ -3667,7 +4277,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_percpu_htab_leak(nr_cpus: i32) -> u64 {
+    fn test_percpu_htab_leak(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        nr_cpus: i32,
+    ) -> u64 {
         let race_percpu_hash_map = &raw const RACE_PERCPU_HASH_MAP;
         let nr_cpus = nr_cpus.clamp(0, 16);
         let mut arr: [*mut u8; 16] = [ptr::null_mut(); 16];
@@ -3719,10 +4332,12 @@ const _: () = {
         sk_ls_leak_done: &mut i32,
     ) -> u64 {
         let race_sk_ls_map = &raw const RACE_SK_LS_MAP;
-        let sk: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let sk: *const u8 = trusted_argument::<kernel::Sock>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr()
+        .cast::<u8>();
         let newstate = low32(load64(ptr::from_ref(context).cast::<u8>(), 16))
             .cast_signed();
         if newstate != 2 {
@@ -3749,12 +4364,21 @@ const _: () = {
 
     #[inline(never)]
     fn map_put(
-        map: *const u8,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         target_map_id: &i32,
         target_map_ptr: &mut i64,
     ) -> u64 {
+        let map = kernel_pointer::<kernel::BpfMap>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         if *target_map_id != 0
-            && low32(probe32(map, 92)) == target_map_id.cast_unsigned()
+            && low32(probe32(map, field!(BpfMap, id).cast_signed()))
+                == target_map_id.cast_unsigned()
         {
             *target_map_ptr = address(map).cast_signed();
         }
@@ -3763,10 +4387,18 @@ const _: () = {
 
     #[inline(never)]
     fn htab_map_free(
-        map: *const u8,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FEXIT,
+        >,
         target_map_ptr: &i64,
         map_freed: &mut i32,
     ) -> u64 {
+        let map = kernel_pointer::<kernel::BpfMap>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         if *target_map_ptr != 0 && address(map).cast_signed() == *target_map_ptr
         {
             *map_freed = 1;
@@ -3776,10 +4408,18 @@ const _: () = {
 
     #[inline(never)]
     fn sk_map_free(
-        map: *const u8,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FEXIT,
+        >,
         target_map_ptr: &i64,
         map_freed: &mut i32,
     ) -> u64 {
+        let map = kernel_pointer::<kernel::BpfMap>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         if *target_map_ptr != 0 && address(map).cast_signed() == *target_map_ptr
         {
             *map_freed = 1;
@@ -3788,13 +4428,15 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn count_ref(num_of_refs: &mut i32) -> u64 {
+    fn count_ref(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        num_of_refs: &mut i32,
+    ) -> u64 {
         let mut arg: u64 = 0;
-        let p = bpf_kfunc_call_test_acquire(&raw mut arg);
-        if p.is_null() {
+        let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
             return 1;
-        }
-        *num_of_refs = low32(load32(p, 24)).cast_signed();
+        };
+        *num_of_refs = p.cnt;
         bpf_kfunc_call_test_release(p);
         0
     }
@@ -3831,33 +4473,64 @@ const _: () = {
 /// programs. `test_percpu_array` (`?fentry`) stays outside every load of the
 /// selftests.
 const _: () = {
+    /// `struct val_t` (`progs/percpu_alloc_array.c`, 24 bytes): `b` 0, `c`
+    /// 8, `d` 16.
+    #[repr(C)]
+    struct ValT {
+        b: i64,
+        c: i64,
+        d: i64,
+    }
+
+    /// `struct elem` (`progs/percpu_alloc_array.c`, 16 bytes): `sum` 0 and
+    /// the per-CPU kptr `pc` 8, the value BTF of `array`.
+    #[repr(C)]
+    struct Elem {
+        sum: i64,
+        pc: PercpuKptr<ValT>,
+    }
+
     static PERCPU_CGROUP_STORAGE: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_PERCPU_CGROUP_STORAGE, 16, 4, 0, 0);
 
     #[inline(never)]
-    fn test_array_map_1(e: Option<&mut [u8; 16]>, val_t_id: u64) -> u64 {
+    fn test_array_map_1(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        e: Option<&mut Elem>,
+        val_t_id: u64,
+    ) -> u64 {
         let _index: i32 = 0;
         let Some(e) = e else {
             return 0;
         };
-        let p = bpf_percpu_obj_new(val_t_id);
-        if p.is_null() {
+        let Some(p) = bpf_percpu_obj_new(val_t_id) else {
             return 0;
-        }
-        let p = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), p);
-        if !p.is_null() {
-            bpf_percpu_obj_drop(p);
+        };
+        let p = bpf_kptr_xchg(&raw mut e.pc, Some(p.cast()));
+        if let Some(p) = p {
+            bpf_percpu_obj_drop(p.cast());
         }
         0
     }
 
     #[inline(never)]
-    fn test_array_map_2(e: Option<&mut [u8; 16]>) -> u64 {
+    fn test_array_map_2(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        e: Option<&mut Elem>,
+    ) -> u64 {
         let _index: i32 = 0;
         let Some(e) = e else {
             return 0;
         };
-        let p = load_kptr(e.as_ptr(), 8);
+        let p = load_kptr(ptr::from_ref(e).cast(), 8);
         if p.is_null() {
             return 0;
         }
@@ -3890,9 +4563,14 @@ const _: () = {
 
     #[inline(never)]
     fn test_array_map_3(
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         pid_tgid: u64,
         my_pid: &i32,
-        e: Option<&mut [u8; 16]>,
+        e: Option<&mut Elem>,
         nr_cpus: i32,
         cpu0_field_d: &mut i32,
         sum_field_c: &mut i32,
@@ -3904,7 +4582,7 @@ const _: () = {
         let Some(e) = e else {
             return 0;
         };
-        let p = load_kptr(e.as_ptr(), 8);
+        let p = load_kptr(ptr::from_ref(e).cast(), 8);
         if p.is_null() {
             return 0;
         }
@@ -3913,14 +4591,21 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_array_map_4(e: Option<&mut [u8; 16]>) -> u64 {
+    fn test_array_map_4(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        e: Option<&mut Elem>,
+    ) -> u64 {
         let _index: i32 = 0;
         let Some(e) = e else {
             return 0;
         };
-        let p = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), ptr::null_mut());
-        if !p.is_null() {
-            bpf_percpu_obj_drop(p);
+        let p = bpf_kptr_xchg(&raw mut e.pc, None);
+        if let Some(p) = p {
+            bpf_percpu_obj_drop(p.cast());
         }
         0
     }
@@ -3928,9 +4613,14 @@ const _: () = {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn test_array_map_10(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         pid_tgid: u64,
         my_pid: &i32,
-        e: Option<&mut [u8; 16]>,
+        e: Option<&mut Elem>,
         val_t_id: u64,
         nr_cpus: i32,
         cpu0_field_d: &mut i32,
@@ -3945,15 +4635,17 @@ const _: () = {
         };
         bpf_rcu_read_lock();
         'out: {
-            let mut p = load_kptr(e.as_ptr(), 8);
+            let mut p = load_kptr(ptr::from_ref(e).cast(), 8);
             if p.is_null() {
-                p = bpf_percpu_obj_new(val_t_id);
+                p = bpf_percpu_obj_new(val_t_id)
+                    .map_or(ptr::null_mut(), Referenced::into_raw)
+                    .cast::<u8>();
                 if p.is_null() {
                     break 'out;
                 }
-                let p1 = bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), p);
+                let p1 = raw::bpf_kptr_xchg((&raw mut e.pc).cast(), p);
                 if !p1.is_null() {
-                    bpf_percpu_obj_drop(p1);
+                    bpf_percpu_obj_drop(Referenced::from_raw(p1.cast()));
                 }
             }
             let v = bpf_this_cpu_ptr(p);
@@ -3967,19 +4659,21 @@ const _: () = {
             store64(v, 8, 1);
             store64(v, 16, 2);
             let p1 =
-                bpf_kptr_xchg(e.as_mut_ptr().wrapping_add(8), ptr::null_mut());
+                raw::bpf_kptr_xchg((&raw mut e.pc).cast(), ptr::null_mut());
             if p1.is_null() {
                 break 'out;
             }
             summarize(p, nr_cpus, cpu0_field_d, sum_field_c);
-            bpf_percpu_obj_drop(p1);
+            bpf_percpu_obj_drop(Referenced::from_raw(p1.cast()));
         }
         bpf_rcu_read_unlock();
         0
     }
 
     #[inline(never)]
-    fn cgroup_egress() -> u64 {
+    fn cgroup_egress(
+        _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_EGRESS>,
+    ) -> u64 {
         let percpu_cgroup_storage = &raw const PERCPU_CGROUP_STORAGE;
         let val = bpf_get_local_storage(percpu_cgroup_storage, 0);
         store32(val, 0, 1);
@@ -3999,8 +4693,8 @@ const _: () = {
 
 /// `progs/percpu_alloc_cgrp_local_storage.c:21` to `:107`, the `fentry`
 /// programs over the cgroup storage `cgrp` (16-byte `struct elem`, `pc` 8)
-/// of `task->cgroups->dfl_cgrp` (`cgroups` 3984 of `struct task_struct`, a
-/// raw pointer argument, `dfl_cgrp` 136 of `struct css_set`):
+/// of `task->cgroups->dfl_cgrp` (`cgroups` 2768 of `struct task_struct`, a
+/// raw pointer argument, `dfl_cgrp` 128 of `struct css_set`):
 /// `test_cgrp_local_storage_1` stashes a new per-CPU `struct val_t` into
 /// `pc` of the storage it creates, `test_cgrp_local_storage_2` stores `c =
 /// 1` and `d = 2` into the CPU 0 copy, and `test_cgrp_local_storage_3` sums
@@ -4009,48 +4703,69 @@ const _: () = {
 /// `ASSERT_OK(err, "percpu_alloc_cgrp_local_storage__load")`: the kernel
 /// loads the three programs.
 const _: () = {
+    /// `struct val_t` (`progs/percpu_alloc_cgrp_local_storage.c:3`, 24
+    /// bytes): `b` 0, `c` 8, `d` 16.
+    #[repr(C)]
+    struct ValT {
+        b: i64,
+        c: i64,
+        d: i64,
+    }
+
+    /// `struct elem` (`progs/percpu_alloc_cgrp_local_storage.c:7`, 16 bytes):
+    /// `sum` 0 and the percpu kptr `pc` 8, the value BTF of `cgrp`.
+    #[repr(C)]
+    struct Elem {
+        sum: i64,
+        pc: PercpuKptr<ValT>,
+    }
+
     static CGRP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_CGRP_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_CGRP_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC)
+            .value::<Elem>();
 
     #[inline(always)]
-    fn probe_ptr(pointer: *const u8, off: isize) -> *mut u8 {
-        ptr::with_exposed_provenance_mut(offset(probe64(pointer, off)))
+    fn dfl_cgrp(task: &kernel::TaskStruct) -> Option<&kernel::Cgroup> {
+        let cgroups = rcu_pointer::<kernel::CssSet>(task.cgroups);
+        Some(rcu_pointer::<kernel::Cgroup>(cgroups.dfl_cgrp).get())
     }
 
     #[inline(never)]
-    fn test_cgrp_local_storage_1(cgroups: *const u8, val_t_id: u64) -> u64 {
-        let cgrp = &raw const CGRP;
-        let _task = bpf_get_current_task_btf();
-        let e = bpf_cgrp_storage_get(
-            cgrp,
-            probe_ptr(cgroups, 136),
-            ptr::null_mut(),
+    fn test_cgrp_local_storage_1(
+        _context: &BpfRawTracepointArgs<
             1,
-        );
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        val_t_id: u64,
+    ) -> u64 {
+        let cgrp = &raw const CGRP;
+        let task = bpf_get_current_task_btf();
+        let e = bpf_cgrp_storage_get(cgrp, dfl_cgrp(task), ptr::null_mut(), 1);
         if e.is_null() {
             return 0;
         }
-        let p = bpf_percpu_obj_new(val_t_id);
-        if p.is_null() {
+        let Some(p) = bpf_percpu_obj_new(val_t_id) else {
             return 0;
-        }
-        let p = bpf_kptr_xchg(e.wrapping_add(8), p);
-        if !p.is_null() {
-            bpf_percpu_obj_drop(p);
+        };
+        let p = bpf_kptr_xchg(member!(e, Elem, pc), Some(p.cast()));
+        if let Some(p) = p {
+            bpf_percpu_obj_drop(p.cast());
         }
         0
     }
 
     #[inline(never)]
-    fn test_cgrp_local_storage_2(cgroups: *const u8) -> u64 {
+    fn test_cgrp_local_storage_2(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
         let cgrp = &raw const CGRP;
-        let _task = bpf_get_current_task_btf();
-        let e = bpf_cgrp_storage_get(
-            cgrp,
-            probe_ptr(cgroups, 136),
-            ptr::null_mut(),
-            0,
-        );
+        let task = bpf_get_current_task_btf();
+        let e = bpf_cgrp_storage_get(cgrp, dfl_cgrp(task), ptr::null_mut(), 0);
         if e.is_null() {
             return 0;
         }
@@ -4070,9 +4785,13 @@ const _: () = {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn test_cgrp_local_storage_3(
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         pid_tgid: u64,
         my_pid: &i32,
-        cgroups: *const u8,
         nr_cpus: i32,
         cpu0_field_d: &mut i32,
         sum_field_c: &mut i32,
@@ -4081,13 +4800,8 @@ const _: () = {
         if pid_tgid >> 32 != i64::from(*my_pid).cast_unsigned() {
             return 0;
         }
-        let _task = bpf_get_current_task_btf();
-        let e = bpf_cgrp_storage_get(
-            cgrp,
-            probe_ptr(cgroups, 136),
-            ptr::null_mut(),
-            0,
-        );
+        let task = bpf_get_current_task_btf();
+        let e = bpf_cgrp_storage_get(cgrp, dfl_cgrp(task), ptr::null_mut(), 0);
         if e.is_null() {
             return 0;
         }
@@ -4119,7 +4833,7 @@ const _: () = {
 /// program that, for the task of the `.bss` `target_pid`, looks up the task
 /// storage `datamap` (24-byte `struct value_type`: the `__uptr` `udata` 0,
 /// the `__kptr` `cgrp` 8, `nested.udata` 16) of
-/// `bpf_task_from_pid(parent_pid)`, returns `cgrp->level` (216 of `struct
+/// `bpf_task_from_pid(parent_pid)`, returns `cgrp->level` (256 of `struct
 /// cgroup`) of the cgroup it exchanges out of `cgrp`, and otherwise stores
 /// `MAGIC_VALUE + a + b` (`0xabcd1234`; `a` 0, `b` 4, `result` 8,
 /// `nested_result` 12 of `struct user_data`) into `result` of `udata` where it
@@ -4128,36 +4842,65 @@ const _: () = {
 /// "skel_open_and_load")` on `task_ls_uptr__open_and_load()`: the kernel loads
 /// the program.
 const _: () = {
+    /// `struct user_data` (`uptr_test_common.h`, 16 bytes): `a` 0, `b` 4,
+    /// `result` 8, `nested_result` 12.
+    #[repr(C)]
+    struct UserData {
+        a: i32,
+        b: i32,
+        result: i32,
+        nested_result: i32,
+    }
+
+    /// `struct nested_udata` (`uptr_test_common.h`, 8 bytes): the uptr
+    /// `udata` 0.
+    #[repr(C)]
+    struct NestedUdata {
+        udata: Uptr<UserData>,
+    }
+
+    /// `struct value_type` (`uptr_test_common.h`, 24 bytes): the uptr `udata`
+    /// 0, the referenced kptr `cgrp` 8 and `nested` 16, the value BTF of
+    /// `datamap`.
+    #[repr(C)]
+    struct ValueType {
+        udata: Uptr<UserData>,
+        cgrp: Kptr<kernel::Cgroup>,
+        nested: NestedUdata,
+    }
+
     static DATAMAP: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 24, 0, BPF_F_NO_PREALLOC);
+        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 24, 0, BPF_F_NO_PREALLOC)
+            .value::<ValueType>();
 
     #[inline(never)]
-    fn on_enter(target_pid: &i32, parent_pid: &i32) -> u64 {
+    fn on_enter(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        target_pid: &i32,
+        parent_pid: &i32,
+    ) -> u64 {
         let datamap = &raw const DATAMAP;
         let task = bpf_get_current_task_btf();
         if task.pid != *target_pid {
             return 0;
         }
-        let data_task =
-            bpf_task_from_pid(i64::from(*parent_pid).cast_unsigned());
-        if data_task.is_null() {
+        let Some(data_task) =
+            bpf_task_from_pid(i64::from(*parent_pid).cast_unsigned())
+        else {
             return 0;
-        }
-        // SAFETY: `data_task` names the task `bpf_task_from_pid` answers,
-        // past its null check, a reference the program holds.
-        let ptr = bpf_task_storage_get(
-            datamap,
-            unsafe { &*data_task },
-            ptr::null_mut(),
-            0,
-        );
+        };
+        let ptr = bpf_task_storage_get(datamap, &data_task, ptr::null_mut(), 0);
         bpf_task_release(data_task);
         if ptr.is_null() {
             return 0;
         }
-        let cgrp = bpf_kptr_xchg(ptr.wrapping_add(8), ptr::null_mut());
-        if !cgrp.is_null() {
-            let lvl = low32(load32(cgrp, 216)).cast_signed();
+        let cgrp = bpf_kptr_xchg(member!(ptr, ValueType, cgrp), None);
+        if let Some(cgrp) = cgrp {
+            let lvl = low32(load32(cgrp.as_ptr().cast(), 216)).cast_signed();
             bpf_cgroup_release(cgrp);
             return i64::from(lvl).cast_unsigned();
         }
@@ -4191,7 +4934,7 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
 
     #[inline(never)]
-    fn not_used() -> u64 {
+    fn not_used(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
         let datamap = &raw const DATAMAP;
         let task = bpf_get_current_task_btf();
         let ptr = bpf_task_storage_get(datamap, task, ptr::null_mut(), 0);
@@ -4220,7 +4963,7 @@ const _: () = {
 /// `unlink_hook` (`lsm/inode_unlink`) returns 0 for a pid other than
 /// `monitored_pid`, sets `task_storage_result` to -1, takes the storage of
 /// `task_storage_map` for `bpf_get_current_task_btf()` (non-null for the
-/// kernel), compares its `exec_inode` with `victim->d_inode` (48 of `struct
+/// kernel), compares its `exec_inode` with `victim->d_inode` (`struct
 /// dentry`), takes the storage of `task_storage_map2` with
 /// `BPF_LOCAL_STORAGE_GET_F_CREATE` (1), returns 0 at null, at a nonzero
 /// `value` and where either `bpf_task_storage_delete` fails, and otherwise
@@ -4231,17 +4974,20 @@ const _: () = {
 /// `inode_storage_result` to -1 where `value` differs from
 /// `DUMMY_STORAGE_VALUE` (`0xdeadbeef`) and to 0 where
 /// `bpf_inode_storage_delete` succeeds; `socket_bind` (`lsm.s/socket_bind`)
-/// returns 0 for another pid or a null `sock->sk` (24 of `struct socket`),
+/// returns 0 for another pid or a null `sock->sk` (`struct socket`),
 /// takes the storage of `sk_storage_map`, sets `sk_storage_result` to -1,
 /// returns 0 where `value` differs from the dummy, creates the storage of
 /// `sk_storage_map2`, deletes both and clears the result; `socket_post_create`
 /// (`lsm.s/socket_post_create`) creates the storage of `sk_storage_map` and
 /// stores the dummy into `value`; `exec` (`lsm.s/bprm_committed_creds`, a
-/// `void` hook) creates the task storage, stores `bprm->file->f_inode` (64
-/// of `struct linux_binprm`, 32 of `struct file`) into `exec_inode`, creates
-/// the inode storage of that inode and stores the dummy into `value`. The
-/// fields stand at the offsets of the x86-64 kernel BTF, each load a probe
-/// load; the hooks return inside their `[-4095, 0]`. `inode_rename` takes
+/// `void` hook) creates the task storage, stores `bprm->file->f_inode`
+/// (`struct linux_binprm`, `struct file`) into `exec_inode`, creates the inode
+/// storage of that inode and stores the dummy into `value`. Each field load
+/// reaches its field by name, a probe load; the hooks return inside their
+/// `[-4095, 0]`. `unlink_hook` takes the 2 arguments of `inode_unlink` and
+/// the return slot as its context (`victim` at 8), `socket_bind` the 3
+/// arguments of `socket_bind` and the return slot (`sock` at 0), `exec` the
+/// one argument of `bprm_committed_creds`, and `inode_rename` takes
 /// the 5 arguments of `inode_rename(struct inode *old_dir, struct dentry
 /// *old_dentry, struct inode *new_dir, struct dentry *new_dentry, unsigned
 /// int flags)` and the return slot as its context (`old_dentry` at 8,
@@ -4292,12 +5038,12 @@ const _: () = {
     /// A load of `size` bytes at `base + off` through a BTF pointer, the
     /// probe load the kernel translates it to.
     #[inline(always)]
-    fn btf_load(base: *const u8, off: usize, size: u32) -> u64 {
+    fn btf_load<T>(base: *const T, off: usize, size: u32) -> u64 {
         let mut value: u64 = 0;
         bpf_probe_read_kernel(
             (&raw mut value).cast(),
             u64::from(size),
-            base.wrapping_add(off),
+            field_of(base, off),
         );
         value
     }
@@ -4309,11 +5055,15 @@ const _: () = {
 
     #[inline(never)]
     fn unlink_hook(
-        _dir: *const u8,
-        victim: *const u8,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         bss: &mut Bss,
         pid_tgid: u64,
     ) -> u64 {
+        let victim = trusted_argument::<kernel::Dentry>(
+            ptr::from_ref(context).cast::<u8>(),
+            1,
+        )
+        .as_ptr();
         let maps = &Maps {
             inode_storage_map: &raw const INODE_STORAGE_MAP,
             sk_storage_map: &raw const SK_STORAGE_MAP,
@@ -4336,7 +5086,8 @@ const _: () = {
         if storage.is_null() {
             return bounded(0, -4095, 0);
         }
-        let is_self_unlink = load64(storage, 0) == btf_load(victim, 48, 8);
+        let is_self_unlink =
+            load64(storage, 0) == btf_load(victim, field!(Dentry, d_inode), 8);
         let storage = bpf_task_storage_get(
             maps.task_storage_map2,
             task,
@@ -4367,8 +5118,10 @@ const _: () = {
         bss: &mut Bss,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let old_dentry = btf_pointer(load64(context, 8));
-        let new_dentry = btf_pointer(load64(context, 24));
+        let old_dentry =
+            trusted_argument::<kernel::Dentry>(context, 1).as_ptr();
+        let new_dentry =
+            trusted_argument::<kernel::Dentry>(context, 3).as_ptr();
         let maps = &Maps {
             inode_storage_map: &raw const INODE_STORAGE_MAP,
             sk_storage_map: &raw const SK_STORAGE_MAP,
@@ -4378,13 +5131,13 @@ const _: () = {
         };
         bpf_inode_storage_get(
             maps.inode_storage_map,
-            btf_pointer(btf_load(new_dentry, 48, 8)),
+            btf_pointer(btf_load(new_dentry, field!(Dentry, d_inode), 8)),
             ptr::null_mut(),
             1,
         );
         let storage = bpf_inode_storage_get(
             maps.inode_storage_map,
-            btf_pointer(btf_load(old_dentry, 48, 8)),
+            btf_pointer(btf_load(old_dentry, field!(Dentry, d_inode), 8)),
             ptr::null_mut(),
             0,
         );
@@ -4396,7 +5149,7 @@ const _: () = {
         }
         let err = bpf_inode_storage_delete(
             maps.inode_storage_map,
-            btf_pointer(btf_load(old_dentry, 48, 8)),
+            btf_pointer(btf_load(old_dentry, field!(Dentry, d_inode), 8)),
         )
         .cast_signed();
         if err == 0 {
@@ -4407,12 +5160,15 @@ const _: () = {
 
     #[inline(never)]
     fn socket_bind(
-        sock: *const u8,
-        _address: *const u8,
-        _addrlen: i32,
+        context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         bss: &mut Bss,
         pid_tgid: u64,
     ) -> u64 {
+        let sock = trusted_argument::<kernel::Socket>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .as_ptr();
         let maps = &Maps {
             inode_storage_map: &raw const INODE_STORAGE_MAP,
             sk_storage_map: &raw const SK_STORAGE_MAP,
@@ -4421,7 +5177,7 @@ const _: () = {
             task_storage_map2: &raw const TASK_STORAGE_MAP2,
         };
         let pid = low32(pid_tgid >> 32);
-        let sk = btf_pointer(btf_load(sock, 24, 8));
+        let sk = btf_pointer(btf_load(sock, field!(Socket, sk), 8));
         if pid != bss.monitored_pid || sk.is_null() {
             return bounded(0, -4095, 0);
         }
@@ -4467,7 +5223,11 @@ const _: () = {
         bss: &Bss,
         pid_tgid: u64,
     ) -> u64 {
-        let sock = btf_pointer(load64(ptr::from_ref(context).cast::<u8>(), 0));
+        let sock = trusted_argument::<kernel::Socket>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .as_ptr();
         let maps = &Maps {
             inode_storage_map: &raw const INODE_STORAGE_MAP,
             sk_storage_map: &raw const SK_STORAGE_MAP,
@@ -4476,7 +5236,7 @@ const _: () = {
             task_storage_map2: &raw const TASK_STORAGE_MAP2,
         };
         let pid = low32(pid_tgid >> 32);
-        let sk = btf_pointer(btf_load(sock, 24, 8));
+        let sk = btf_pointer(btf_load(sock, field!(Socket, sk), 8));
         if pid != bss.monitored_pid || sk.is_null() {
             return bounded(0, -4095, 0);
         }
@@ -4494,7 +5254,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn exec(bprm: *const u8, bss: &Bss, pid_tgid: u64) -> u64 {
+    fn exec(
+        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        bss: &Bss,
+        pid_tgid: u64,
+    ) -> u64 {
+        let bprm = trusted_argument::<kernel::LinuxBinprm>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .as_ptr();
         let maps = &Maps {
             inode_storage_map: &raw const INODE_STORAGE_MAP,
             sk_storage_map: &raw const SK_STORAGE_MAP,
@@ -4513,13 +5282,21 @@ const _: () = {
             1,
         );
         if !storage.is_null() {
-            let file = btf_pointer(btf_load(bprm, 64, 8));
-            store64(storage, 0, btf_load(file, 32, 8));
+            let file = kernel_pointer::<kernel::File>(btf_load(
+                bprm,
+                field!(LinuxBinprm, file),
+                8,
+            ));
+            store64(storage, 0, btf_load(file, field!(File, f_inode), 8));
         }
-        let file = btf_pointer(btf_load(bprm, 64, 8));
+        let file = kernel_pointer::<kernel::File>(btf_load(
+            bprm,
+            field!(LinuxBinprm, file),
+            8,
+        ));
         let storage = bpf_inode_storage_get(
             maps.inode_storage_map,
-            btf_pointer(btf_load(file, 32, 8)),
+            btf_pointer(btf_load(file, field!(File, f_inode), 8)),
             ptr::null_mut(),
             1,
         );
@@ -4593,6 +5370,11 @@ const _: () = {
 
     #[inline(never)]
     fn on_enter(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         _regs: *const u8,
         _id: i64,
         target_pid: &i32,
@@ -4620,6 +5402,11 @@ const _: () = {
 
     #[inline(never)]
     fn on_exit(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
         _regs: *const u8,
         _id: i64,
         target_pid: &i32,
@@ -4672,7 +5459,12 @@ const _: () = {
 
     #[inline(never)]
     fn trace_exit_creds(
-        task: &TaskStruct,
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        task: &kernel::TaskStruct,
         run_count: &mut i32,
         valid_ptr_count: &mut i32,
         null_ptr_count: &mut i32,
@@ -4692,7 +5484,15 @@ const _: () = {
 
     const _: () = {
         #[inline(never)]
-        fn on_update(test_pid: &i32, nr_del_errs: &mut i32) -> u64 {
+        fn on_update(
+            _context: &BpfRawTracepointArgs<
+                5,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_FENTRY,
+            >,
+            test_pid: &i32,
+            nr_del_errs: &mut i32,
+        ) -> u64 {
             let map_a = &raw const MAP_A;
             let map_b = &raw const MAP_B;
             let task = bpf_get_current_task_btf();
@@ -4716,7 +5516,16 @@ const _: () = {
         }
 
         #[inline(never)]
-        fn on_enter(_regs: *const u8, _id: i64, test_pid: &i32) -> u64 {
+        fn on_enter(
+            _context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
+            _regs: *const u8,
+            _id: i64,
+            test_pid: &i32,
+        ) -> u64 {
             let map_a = &raw const MAP_A;
             let map_b = &raw const MAP_B;
             let task = bpf_get_current_task_btf();
@@ -4776,27 +5585,28 @@ const _: () = {
 /// bpf_sock_addr`) are `AF_INET6` (10), `ctx->sk` (64) stands non-null and
 /// `bpf_skc_to_tcp_sock` answers a socket, then creates the 16-byte `struct
 /// socket_cookie` of `socket_cookies` (`BPF_MAP_TYPE_CGRP_STORAGE`) for the
-/// cgroup at `sk_cgrp_data.cgroup` of the socket (696 of `struct sock` on
-/// the x86-64 kernel BTF), stores 0xF into `cookie_value` (8) and the
-/// socket cookie into `cookie_key` (0); `update_cookie_sockops` (`sockops`)
-/// does so for `family` 10 and `op` (20, 0 of the 224-byte `struct
-/// bpf_sock_ops`) `BPF_SOCK_OPS_TCP_CONNECT_CB` (3), `sk` at 184, without
-/// creating the storage, and ors `local_port << 8` (68) into `cookie_value`
-/// where the key matches; `update_cookie_tracing`
+/// cgroup at `sk_cgrp_data.cgroup` of the socket (`struct sock`, reached
+/// through `inet_conn.icsk_inet.sk` of `struct tcp_sock`), stores 0xF into
+/// `cookie_value` (8) and the socket cookie into `cookie_key` (0);
+/// `update_cookie_sockops` (`sockops`) does so for `family` 10 and `op` (20, 0
+/// of the 224-byte `struct bpf_sock_ops`) `BPF_SOCK_OPS_TCP_CONNECT_CB` (3),
+/// `sk` at 184, without creating the storage, and ors `local_port << 8` (68)
+/// into `cookie_value` where the key matches; `update_cookie_tracing`
 /// (`fexit/inet_stream_connect`) returns 0 where `uaddr->sa_family` differs
-/// from 10, and ors 0xF0 into the storage of the cgroup of `sock->sk` (24
-/// of `struct socket`) where its key equals the cookie of that socket; each
-/// returns 1, 1 and 0. The recursion and `tp_btf` objects take the cgroup
-/// `bpf_task_get_cgroup1(task, target_hid)` acquires (released past use,
-/// returning 0 at null) where the global `is_cgroup1` holds, and
-/// `task->cgroups->dfl_cgrp` (3984 of `struct task_struct`, 136 of `struct
-/// css_set`) otherwise; `on_update` (`fentry/bpf_local_storage_update`) adds
-/// 1 to the `long` storages of `map_a` and `map_b`, and `on_enter`
-/// (`tp_btf/sys_enter`) stores 200 and 100 into them, creating each; the
-/// `tp_btf` object's `on_enter`, for the task of `target_pid`, creates the
-/// storage of `map_a`, deletes it, returns where a plain lookup still
-/// answers it, creates it again, adds 1 to `enter_cnt` and stores
-/// `MAGIC_VALUE + enter_cnt` (`0xabcd1234`), and its `on_exit` adds 1 to
+/// from 10, and ors 0xF0 into the storage of the cgroup of `sock->sk`
+/// (`struct socket`) where its key equals the cookie of that socket; each
+/// returns 1, 1 and 0. `update_cookie_tracing` takes the 4 arguments of
+/// `inet_stream_connect` and its `int` return slot as its context. The
+/// recursion and `tp_btf` objects take the cgroup `bpf_task_get_cgroup1(task,
+/// target_hid)` acquires (released past use, returning 0 at null) where the
+/// global `is_cgroup1` holds, and `task->cgroups->dfl_cgrp` (`struct
+/// task_struct`, `struct css_set`) otherwise; `on_update`
+/// (`fentry/bpf_local_storage_update`) adds 1 to the `long` storages of `map_a`
+/// and `map_b`, and `on_enter` (`tp_btf/sys_enter`) stores 200 and 100 into
+/// them, creating each; the `tp_btf` object's `on_enter`, for the task of
+/// `target_pid`, creates the storage of `map_a`, deletes it, returns where a
+/// plain lookup still answers it, creates it again, adds 1 to `enter_cnt` and
+/// stores `MAGIC_VALUE + enter_cnt` (`0xabcd1234`), and its `on_exit` adds 1 to
 /// `exit_cnt` and to `mismatch_cnt` where the storage differs from
 /// `MAGIC_VALUE + exit_cnt`. `prog_tests/cgrp_local_storage.c` states
 /// `ASSERT_OK_PTR(skel, ...)` on `cgrp_ls_attach_cgroup__open_and_load`,
@@ -4813,12 +5623,12 @@ const _: () = {
     use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
     #[inline(always)]
-    fn btf_load(base: *const u8, off: usize, size: u32) -> u64 {
+    fn btf_load<T>(base: *const T, off: usize, size: u32) -> u64 {
         let mut value: u64 = 0;
         bpf_probe_read_kernel(
             (&raw mut value).cast(),
             u64::from(size),
-            base.wrapping_add(off),
+            field_of(base, off),
         );
         value
     }
@@ -4858,7 +5668,11 @@ const _: () = {
         }
         let p = bpf_cgrp_storage_get(
             socket_cookies,
-            btf_pointer(btf_load(tcp_sk, 696, 8)),
+            nullable_object(kernel_pointer::<kernel::Cgroup>(btf_load(
+                tcp_sk.cast::<kernel::TcpSock>(),
+                field!(TcpSock, inet_conn.icsk_inet.sk.sk_cgrp_data.cgroup),
+                8,
+            ))),
             ptr::null_mut(),
             1,
         );
@@ -4890,7 +5704,11 @@ const _: () = {
         }
         let p = bpf_cgrp_storage_get(
             socket_cookies,
-            btf_pointer(btf_load(tcp_sk, 696, 8)),
+            nullable_object(kernel_pointer::<kernel::Cgroup>(btf_load(
+                tcp_sk.cast::<kernel::TcpSock>(),
+                field!(TcpSock, inet_conn.icsk_inet.sk.sk_cgrp_data.cgroup),
+                8,
+            ))),
             ptr::null_mut(),
             0,
         );
@@ -4906,19 +5724,31 @@ const _: () = {
 
     #[inline(never)]
     fn update_cookie_tracing(
-        sock: *const u8,
-        uaddr: *const u8,
-        _addr_len: i32,
-        _flags: i32,
+        context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FEXIT,
+        >,
     ) -> u64 {
         let socket_cookies = &raw const SOCKET_COOKIES;
-        if btf_load(uaddr, 0, 2) != 10 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let sock = kernel_pointer::<kernel::Socket>(load64(context, 0));
+        let uaddr = kernel_pointer::<kernel::Sockaddr>(load64(context, 8));
+        if btf_load(uaddr, field!(Sockaddr, sa_family), 2) != 10 {
             return 0;
         }
-        let sk = btf_pointer(btf_load(sock, 24, 8));
+        let sk = kernel_pointer::<kernel::Sock>(btf_load(
+            sock,
+            field!(Socket, sk),
+            8,
+        ));
         let p = bpf_cgrp_storage_get(
             socket_cookies,
-            btf_pointer(btf_load(sk, 696, 8)),
+            nullable_object(kernel_pointer::<kernel::Cgroup>(btf_load(
+                sk,
+                field!(Sock, sk_cgrp_data.cgroup),
+                8,
+            ))),
             ptr::null_mut(),
             0,
         );
@@ -4926,7 +5756,11 @@ const _: () = {
             return 0;
         }
         if load64(p, 0)
-            != bpf_get_socket_cookie(btf_pointer(btf_load(sock, 24, 8)))
+            != bpf_get_socket_cookie(btf_pointer(btf_load(
+                sock,
+                field!(Socket, sk),
+                8,
+            )))
         {
             return 0;
         }
@@ -4939,15 +5773,17 @@ const _: () = {
     const _: () = {
         #[inline(always)]
         fn __on_update(
-            cgrp: *mut u8,
-            map_a: *const BpfMap,
-            map_b: *const BpfMap,
+            cgrp: &kernel::Cgroup,
+            map_a: &'static BpfMap,
+            map_b: &'static BpfMap,
         ) {
-            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            let ptr =
+                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
             if !ptr.is_null() {
                 store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
             }
-            let ptr = bpf_cgrp_storage_get(map_b, cgrp, ptr::null_mut(), 1);
+            let ptr =
+                bpf_cgrp_storage_get(map_b, Some(cgrp), ptr::null_mut(), 1);
             if !ptr.is_null() {
                 store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
             }
@@ -4955,15 +5791,17 @@ const _: () = {
 
         #[inline(always)]
         fn __on_enter(
-            cgrp: *mut u8,
-            map_a: *const BpfMap,
-            map_b: *const BpfMap,
+            cgrp: &kernel::Cgroup,
+            map_a: &'static BpfMap,
+            map_b: &'static BpfMap,
         ) {
-            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            let ptr =
+                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
             if !ptr.is_null() {
                 store64(ptr, 0, 200);
             }
-            let ptr = bpf_cgrp_storage_get(map_b, cgrp, ptr::null_mut(), 1);
+            let ptr =
+                bpf_cgrp_storage_get(map_b, Some(cgrp), ptr::null_mut(), 1);
             if !ptr.is_null() {
                 store64(ptr, 0, 100);
             }
@@ -4971,54 +5809,68 @@ const _: () = {
 
         #[inline(never)]
         fn on_update(
+            _context: &BpfRawTracepointArgs<
+                5,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_FENTRY,
+            >,
             target_hid: &i32,
             is_cgroup1: &bool,
-            cgroups: *const u8,
         ) -> u64 {
-            let map_a = &raw const MAP_A;
-            let map_b = &raw const MAP_B;
             let task = bpf_get_current_task_btf();
             if *is_cgroup1 {
-                let cgrp = bpf_task_get_cgroup1(
+                let Some(cgrp) = bpf_task_get_cgroup1(
                     task,
                     i64::from(*target_hid).cast_unsigned(),
-                );
-                if cgrp.is_null() {
+                ) else {
                     return 0;
-                }
-                __on_update(cgrp, map_a, map_b);
+                };
+                __on_update(&cgrp, &MAP_A, &MAP_B);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
-            __on_update(btf_pointer(btf_load(cgroups, 136, 8)), map_a, map_b);
+            __on_update(
+                rcu_pointer::<kernel::Cgroup>(
+                    rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
+                )
+                .get(),
+                &MAP_A,
+                &MAP_B,
+            );
             0
         }
 
         #[inline(never)]
         #[allow(clippy::too_many_arguments)]
         fn on_enter(
-            _regs: *const u8,
-            _id: i64,
+            _context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
             target_hid: &i32,
             is_cgroup1: &bool,
-            cgroups: *const u8,
         ) -> u64 {
-            let map_a = &raw const MAP_A;
-            let map_b = &raw const MAP_B;
             let task = bpf_get_current_task_btf();
             if *is_cgroup1 {
-                let cgrp = bpf_task_get_cgroup1(
+                let Some(cgrp) = bpf_task_get_cgroup1(
                     task,
                     i64::from(*target_hid).cast_unsigned(),
-                );
-                if cgrp.is_null() {
+                ) else {
                     return 0;
-                }
-                __on_enter(cgrp, map_a, map_b);
+                };
+                __on_enter(&cgrp, &MAP_A, &MAP_B);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
-            __on_enter(btf_pointer(btf_load(cgroups, 136, 8)), map_a, map_b);
+            __on_enter(
+                rcu_pointer::<kernel::Cgroup>(
+                    rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
+                )
+                .get(),
+                &MAP_A,
+                &MAP_B,
+            );
             0
         }
 
@@ -5037,20 +5889,27 @@ const _: () = {
         }
 
         #[inline(always)]
-        fn __on_enter(cgrp: *mut u8, map_a: *const BpfMap, bss: &mut Bss) {
-            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+        fn __on_enter(
+            cgrp: &kernel::Cgroup,
+            map_a: &'static BpfMap,
+            bss: &mut Bss,
+        ) {
+            let ptr =
+                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
             if ptr.is_null() {
                 return;
             }
-            let err = low32(bpf_cgrp_storage_delete(map_a, cgrp));
+            let err = low32(bpf_cgrp_storage_delete(map_a, Some(cgrp)));
             if err != 0 {
                 return;
             }
-            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 0);
+            let ptr =
+                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 0);
             if !ptr.is_null() {
                 return;
             }
-            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+            let ptr =
+                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
             if ptr.is_null() {
                 return;
             }
@@ -5065,8 +5924,13 @@ const _: () = {
         }
 
         #[inline(always)]
-        fn __on_exit(cgrp: *mut u8, map_a: *const BpfMap, bss: &mut Bss) {
-            let ptr = bpf_cgrp_storage_get(map_a, cgrp, ptr::null_mut(), 1);
+        fn __on_exit(
+            cgrp: &kernel::Cgroup,
+            map_a: &'static BpfMap,
+            bss: &mut Bss,
+        ) {
+            let ptr =
+                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
             if ptr.is_null() {
                 return;
             }
@@ -5080,57 +5944,73 @@ const _: () = {
 
         #[inline(never)]
         fn on_enter(
-            _regs: *const u8,
-            _id: i64,
+            _context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
             bss: &mut Bss,
-            cgroups: *const u8,
         ) -> u64 {
-            let map_a = &raw const MAP_A;
+            let map_a = &MAP_A;
             let task = bpf_get_current_task_btf();
             if task.pid != bss.target_pid {
                 return 0;
             }
             if bss.is_cgroup1 {
-                let cgrp = bpf_task_get_cgroup1(
+                let Some(cgrp) = bpf_task_get_cgroup1(
                     task,
                     i64::from(bss.target_hid).cast_unsigned(),
-                );
-                if cgrp.is_null() {
+                ) else {
                     return 0;
-                }
-                __on_enter(cgrp, map_a, bss);
+                };
+                __on_enter(&cgrp, map_a, bss);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
-            __on_enter(btf_pointer(btf_load(cgroups, 136, 8)), map_a, bss);
+            __on_enter(
+                rcu_pointer::<kernel::Cgroup>(
+                    rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
+                )
+                .get(),
+                map_a,
+                bss,
+            );
             0
         }
 
         #[inline(never)]
         fn on_exit(
-            _regs: *const u8,
-            _id: i64,
+            _context: &BpfRawTracepointArgs<
+                2,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_RAW_TP,
+            >,
             bss: &mut Bss,
-            cgroups: *const u8,
         ) -> u64 {
-            let map_a = &raw const MAP_A;
+            let map_a = &MAP_A;
             let task = bpf_get_current_task_btf();
             if task.pid != bss.target_pid {
                 return 0;
             }
             if bss.is_cgroup1 {
-                let cgrp = bpf_task_get_cgroup1(
+                let Some(cgrp) = bpf_task_get_cgroup1(
                     task,
                     i64::from(bss.target_hid).cast_unsigned(),
-                );
-                if cgrp.is_null() {
+                ) else {
                     return 0;
-                }
-                __on_exit(cgrp, map_a, bss);
+                };
+                __on_exit(&cgrp, map_a, bss);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
-            __on_exit(btf_pointer(btf_load(cgroups, 136, 8)), map_a, bss);
+            __on_exit(
+                rcu_pointer::<kernel::Cgroup>(
+                    rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
+                )
+                .get(),
+                map_a,
+                bss,
+            );
             0
         }
 
@@ -5143,9 +6023,9 @@ const _: () = {
 /// `progs/local_storage_rcu_tasks_trace_bench.c:24` to `:67` and
 /// `progs/rcu_tasks_trace_gp.c:9`: `bpf_sk_storage_free`
 /// (`fexit/bpf_sk_storage_free`) returns 0 where its `sk` differs from the
-/// global `sk_ptr` or `sk_cookie` (88 of `struct sock`, `skc_cookie` of
-/// `struct sock_common`) from `cookie`, and otherwise adds 1 to
-/// `cookie_found` and stores `sk_omem_alloc` (376) into `omem`;
+/// global `sk_ptr` or `sk_cookie` (`skc_cookie` of the `struct sock_common`
+/// of `struct sock`) from `cookie`, and otherwise adds 1 to `cookie_found`
+/// and stores `sk_omem_alloc` into `omem`;
 /// `inet6_sock_destruct` (`fentry`) returns 0 for a zero `cookie` or another
 /// socket cookie, and adds 1 to `cookie_found` and stores `sk` into `sk_ptr`
 /// where the `int` storage of `sk_storage` holds `0xdeadbeef`;
@@ -5154,7 +6034,7 @@ const _: () = {
 /// `child` with `BPF_LOCAL_STORAGE_GET_F_CREATE` (1) and adds 1 to
 /// `create_cnts` or `create_errs`; `socket_post_create`
 /// (`lsm.s/socket_post_create`) does so with the socket storage of
-/// `sk_storage_map` for `sock->sk` (24 of `struct socket`) for the pid of
+/// `sk_storage_map` for `sock->sk` (`struct socket`) for the pid of
 /// `bench_pid` and a non-null socket; `get_local` (`fentry/sys_getpgid`)
 /// creates the `int` task storage of `task_storage` from the frame `idx = 0`,
 /// stores 3, deletes it and adds 1 to `hits`; `pregp_step` stores
@@ -5163,14 +6043,22 @@ const _: () = {
 /// and otherwise adds the elapsed time to `gp_times` and 1 to `gp_hits`,
 /// clears `current_gp_start` and sets `postgp_seen`; `call_rcu_tasks_trace`
 /// (`syscall`) returns `bpf_kfunc_call_test_call_rcu_tasks_trace(&done)`.
-/// The fields stand at the offsets of the x86-64 kernel BTF, each load a
-/// probe load. `prog_tests/sk_storage_omem_uncharge.c` and
-/// `prog_tests/map_kptr.c` state `ASSERT_OK_PTR(skel, ...)` on
+/// The configured 7.3 tree defines neither `rcu_tasks_trace_pregp_step` nor
+/// `rcu_tasks_trace_postgp` (`kernel/rcu/tasks.h`), so libbpf ends
+/// `local_storage_rcu_tasks_trace_bench__open_and_load` at the attach targets
+/// of `pregp_step` and `postgp` before the object reaches the kernel, and
+/// `get_local`, `pregp_step` and `postgp` read as bodies of [`ended`]
+/// alone.
+/// Each field load reaches its field by name, a probe load;
+/// `bpf_sk_storage_free` and `inet6_sock_destruct` take the one `sk` argument
+/// of their target as their context. `prog_tests/sk_storage_omem_uncharge.c`
+/// and `prog_tests/map_kptr.c` state `ASSERT_OK_PTR(skel, ...)` on
 /// `sk_storage_omem_uncharge__open_and_load` and
 /// `rcu_tasks_trace_gp__open_and_load`, and
 /// `benchs/bench_local_storage_create.c` and `benchs/
 /// bench_local_storage_rcu_tasks_trace.c` call `exit(1)` past a
-/// failing `__open_and_load`: the kernel loads the eight programs. The
+/// failing `__open_and_load`: the kernel loads the five programs of the
+/// other objects. The
 /// `socket_post_create` of `bench_local_storage_create.c` takes the 5
 /// arguments of its hook and the return slot as its context (`sock` at 0).
 const _: () = {
@@ -5180,18 +6068,16 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 64, 0, BPF_F_NO_PREALLOC);
     static SK_STORAGE_MAP: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 64, 0, BPF_F_NO_PREALLOC);
-    static TASK_STORAGE: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_TASK_STORAGE, 4, 4, 0, BPF_F_NO_PREALLOC);
 
     use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
     #[inline(always)]
-    fn btf_load(base: *const u8, off: usize, size: u32) -> u64 {
+    fn btf_load<T>(base: *const T, off: usize, size: u32) -> u64 {
         let mut value: u64 = 0;
         bpf_probe_read_kernel(
             (&raw mut value).cast(),
             u64::from(size),
-            base.wrapping_add(off),
+            field_of(base, off),
         );
         value
     }
@@ -5205,32 +6091,50 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_sk_storage_free(
-        sk: *const u8,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FEXIT,
+        >,
         sk_ptr: &u64,
         cookie: &u64,
         cookie_found: &mut i32,
         omem: &mut u32,
     ) -> u64 {
+        let sk = kernel_pointer::<kernel::Sock>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         if *sk_ptr != address(sk) {
             return 0;
         }
-        if btf_load(sk, 88, 8) != *cookie {
+        if btf_load(sk, field!(Sock, __sk_common.skc_cookie), 8) != *cookie {
             return 0;
         }
         *cookie_found = cookie_found.wrapping_add(1);
-        *omem = low32(btf_load(sk, 376, 4));
+        *omem = low32(btf_load(sk, field!(Sock, sk_omem_alloc), 4));
         0
     }
 
     #[inline(never)]
     fn inet6_sock_destruct(
-        sk: *const u8,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
         sk_ptr: &mut u64,
         cookie: &u64,
         cookie_found: &mut i32,
     ) -> u64 {
         let sk_storage = &raw const SK_STORAGE;
-        if *cookie == 0 || btf_load(sk, 88, 8) != *cookie {
+        let sk = kernel_pointer::<kernel::Sock>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
+        if *cookie == 0
+            || btf_load(sk, field!(Sock, __sk_common.skc_cookie), 8) != *cookie
+        {
             return 0;
         }
         let value =
@@ -5246,8 +6150,13 @@ const _: () = {
 
     #[inline(never)]
     fn sched_process_fork(
-        parent: &TaskStruct,
-        child: &TaskStruct,
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_RAW_TP,
+        >,
+        parent: &kernel::TaskStruct,
+        child: &kernel::TaskStruct,
         bench_pid: &u32,
         create_cnts: &mut i64,
         create_errs: &mut i64,
@@ -5274,13 +6183,14 @@ const _: () = {
         create_errs: &mut i64,
         pid_tgid: u64,
     ) -> u64 {
-        let sock: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let sock = trusted_argument::<kernel::Socket>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr();
         let sk_storage_map = &raw const SK_STORAGE_MAP;
         let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(btf_load(sock, 24, 8)));
+            kernel_pointer(btf_load(sock, field!(Socket, sk), 8));
         let pid = low32(pid_tgid >> 32);
         if pid != *bench_pid || sk.is_null() {
             return bounded(0, -4095, 0);
@@ -5297,54 +6207,45 @@ const _: () = {
 
     holds!(sched_process_fork, socket_post_create => [LinuxSafe, XDP]);
 
-    #[repr(C)]
-    struct Bss {
-        hits: i64,
-        gp_hits: i64,
-        gp_times: i64,
-        current_gp_start: i64,
-        unexpected: i64,
-        postgp_seen: bool,
+    #[inline(never)]
+    fn get_local(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        ended()
     }
 
     #[inline(never)]
-    fn get_local(_ctx: *const u8, bss: &mut Bss) -> u64 {
-        let task_storage = &raw const TASK_STORAGE;
-        let mut idx: i32 = 0;
-        let task = bpf_get_current_task_btf();
-        let s =
-            bpf_task_storage_get(task_storage, task, (&raw mut idx).cast(), 1);
-        if s.is_null() {
-            return 0;
-        }
-        store32(s, 0, 3);
-        bpf_task_storage_delete(task_storage, task);
-        sync_add(&mut bss.hits, 1);
-        0
+    fn pregp_step(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        ended()
     }
 
     #[inline(never)]
-    fn pregp_step(_ctx: *const u8, bss: &mut Bss, now: u64) -> u64 {
-        bss.current_gp_start = now.cast_signed();
-        0
+    fn postgp(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+    ) -> u64 {
+        ended()
     }
 
     #[inline(never)]
-    fn postgp(_ctx: *const u8, bss: &mut Bss, now: u64) -> u64 {
-        if bss.current_gp_start == 0 && bss.postgp_seen {
-            sync_add(&mut bss.unexpected, 1);
-            return 0;
-        }
-        let elapsed = now.cast_signed().wrapping_sub(bss.current_gp_start);
-        sync_add(&mut bss.gp_times, elapsed);
-        sync_add(&mut bss.gp_hits, 1);
-        bss.current_gp_start = 0;
-        bss.postgp_seen = true;
-        0
-    }
-
-    #[inline(never)]
-    fn call_rcu_tasks_trace(_ctx: *const u8, done: &mut i32) -> u64 {
+    fn call_rcu_tasks_trace(
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        done: &mut i32,
+    ) -> u64 {
+        sleepable();
         i64::from(
             low32(bpf_kfunc_call_test_call_rcu_tasks_trace(ptr::from_mut(
                 done,
@@ -5354,7 +6255,8 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(get_local, pregp_step, postgp, call_rcu_tasks_trace => [LinuxSafe, XDP]);
+    holds!(call_rcu_tasks_trace => [LinuxSafe, XDP]);
+    breaks!(get_local, pregp_step, postgp => [LinuxSafe, XDP]);
 };
 
 /// `progs/preempted_bpf_ma_op.c:29` to `:106`: the `bpf_loop` callbacks
@@ -5375,7 +6277,22 @@ const _: () = {
 /// `prog_tests/preempted_bpf_ma_op.c` states `ASSERT_OK_PTR(skel,
 /// "open_and_load")`: the kernel loads the four programs.
 const _: () = {
-    static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2048, 0);
+    /// `struct bin_data` (`progs/preempted_bpf_ma_op.c`, 260 bytes): `data` 0,
+    /// `lock` 256.
+    #[repr(C)]
+    struct BinData {
+        data: [u8; 256],
+        lock: BpfSpinLock,
+    }
+
+    /// `struct map_value` (`progs/preempted_bpf_ma_op.c`, 8 bytes): `data` 0.
+    #[repr(C)]
+    struct MapValue {
+        data: Kptr<BinData>,
+    }
+
+    static ARRAY: BpfMap =
+        BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2048, 0).value::<MapValue>();
     static mut BIN_DATA_ID: u64 = 0;
     static mut NOMEM_ERR: bool = false;
 
@@ -5385,9 +6302,9 @@ const _: () = {
         if value.is_null() {
             return 1;
         }
-        let old = bpf_kptr_xchg(value, ptr::null_mut());
-        if !old.is_null() {
-            bpf_obj_drop(old);
+        let old = bpf_kptr_xchg(member!(value, MapValue, data), None);
+        if let Some(old) = old {
+            bpf_obj_drop(old.cast());
         }
         store32(from, 0, load32(from, 0).wrapping_add(1));
         0
@@ -5401,15 +6318,16 @@ const _: () = {
         }
         // SAFETY: the loader writes the local type id before the run, and
         // the program reads it alone.
-        let new = bpf_obj_new(unsafe { *(&raw const BIN_DATA_ID) });
-        if new.is_null() {
+        let Some(new) = bpf_obj_new(unsafe { *(&raw const BIN_DATA_ID) })
+        else {
             // SAFETY: the program writes the global `nomem_err` alone.
             unsafe { *(&raw mut NOMEM_ERR) = true };
             return 1;
-        }
-        let old = bpf_kptr_xchg(value, new);
-        if !old.is_null() {
-            bpf_obj_drop(old);
+        };
+        let old =
+            bpf_kptr_xchg(member!(value, MapValue, data), Some(new.cast()));
+        if let Some(old) = old {
+            bpf_obj_drop(old.cast());
         }
         store32(from, 0, load32(from, 0).wrapping_add(1));
         0
@@ -5424,25 +6342,59 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test0(_a: i32) -> u64 {
+    fn test0(
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        _a: i32,
+    ) -> u64 {
         del_then_add_array(0);
         0
     }
 
     #[inline(never)]
-    fn test1(_a: i32, _b: u64) -> u64 {
+    fn test1(
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        _a: i32,
+        _b: u64,
+    ) -> u64 {
         del_then_add_array(512);
         0
     }
 
     #[inline(never)]
-    fn test2(_a: i8, _b: i32, _c: u64) -> u64 {
+    fn test2(
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        _a: i8,
+        _b: i32,
+        _c: u64,
+    ) -> u64 {
         del_then_add_array(1024);
         0
     }
 
     #[inline(never)]
-    fn test3(_a: *const u8, _b: i8, _c: i32, _d: u64) -> u64 {
+    fn test3(
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_FENTRY,
+        >,
+        _a: *const u8,
+        _b: i8,
+        _c: i32,
+        _d: u64,
+    ) -> u64 {
         del_then_add_array(1536);
         0
     }
@@ -5453,17 +6405,16 @@ const _: () = {
 /// `progs/bpf_ma_ttrace.c:24`, `check_ttrace`: the `syscall` program casts
 /// the address of `htab` to `struct bpf_htab` through `bpf_core_cast`
 /// (`bpf_rdonly_cast` with the kernel type id the loader writes, read
-/// through probe loads), reads `ma.cache` (304) through `BPF_CORE_READ`,
+/// through probe loads), reads `ma.cache` through `BPF_CORE_READ`,
 /// zeroes the globals `nr_caches`, `in_progress` and `not_freed`, and for
 /// each `cpu` of `bpf_for(cpu, 0, nr_cpus)` returns -1 where
 /// `bpf_probe_read_kernel` of the per-CPU offset at `&__per_cpu_offset +
 /// cpu` (the typeless ksym, an argument of the body) fails, casts `cache +
 /// off` to `struct bpf_mem_cache`, and adds 1 to `nr_caches` for a nonzero
-/// `unit_size` (64), to `in_progress` for a nonzero
-/// `call_rcu_ttrace_in_progress` (216) and to `not_freed` where
-/// `free_by_rcu_ttrace.first` (184) or `waiting_for_gp_ttrace.first` (192)
-/// stands non-null; it returns 0. The fields stand at the offsets of the
-/// x86-64 kernel BTF. `prog_tests/bpf_ma_ttrace.c` states
+/// `unit_size`, to `in_progress` for a nonzero `call_rcu_ttrace_in_progress`
+/// and to `not_freed` where `free_by_rcu_ttrace.first` or
+/// `waiting_for_gp_ttrace.first` stands non-null; it returns 0. Each field
+/// load reaches its field by name. `prog_tests/bpf_ma_ttrace.c` states
 /// `ASSERT_OK_PTR(skel, "open_and_load")`: the kernel loads the program.
 const _: () = {
     static HTAB: BpfMap =
@@ -5480,27 +6431,29 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn probe_load(base: *const u8, off: usize, size: u32) -> u64 {
+    fn probe_load<T>(base: *const T, off: usize, size: u32) -> u64 {
         let mut value: u64 = 0;
         bpf_probe_read_kernel(
             (&raw mut value).cast(),
             u64::from(size),
-            base.wrapping_add(off),
+            field_of(base, off),
         );
         value
     }
 
     #[inline(never)]
     fn check_ttrace(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         per_cpu_offset: *const u8,
         bpf_htab_id: u32,
         bpf_mem_cache_id: u32,
         bss: &mut Bss,
     ) -> u64 {
+        sleepable();
         let htab = &raw const HTAB;
-        let h = bpf_rdonly_cast(htab.cast(), u64::from(bpf_htab_id));
-        let cache = probe_load(h, 304, 8);
+        let h = bpf_rdonly_cast(htab.cast(), u64::from(bpf_htab_id))
+            .cast::<kernel::BpfHtab>();
+        let cache = probe_load(h, field!(BpfHtab, ma.cache), 8);
         let offsets = per_cpu_offset;
         let mut off: u64 = 0;
         bss.nr_caches = 0;
@@ -5531,14 +6484,27 @@ const _: () = {
             let c = bpf_rdonly_cast(
                 ptr::with_exposed_provenance(offset(cache.wrapping_add(off))),
                 u64::from(bpf_mem_cache_id),
-            );
-            if probe_load(c, 64, 4) != 0 {
+            )
+            .cast::<kernel::BpfMemCache>();
+            if probe_load(c, field!(BpfMemCache, unit_size), 4) != 0 {
                 bss.nr_caches = bss.nr_caches.wrapping_add(1);
             }
-            if probe_load(c, 216, 4) != 0 {
+            if probe_load(
+                c,
+                field!(BpfMemCache, call_rcu_ttrace_in_progress),
+                4,
+            ) != 0
+            {
                 bss.in_progress = bss.in_progress.wrapping_add(1);
             }
-            if probe_load(c, 184, 8) != 0 || probe_load(c, 192, 8) != 0 {
+            if probe_load(c, field!(BpfMemCache, free_by_rcu_ttrace.first), 8)
+                != 0
+                || probe_load(
+                    c,
+                    field!(BpfMemCache, waiting_for_gp_ttrace.first),
+                    8,
+                ) != 0
+            {
                 bss.not_freed = bss.not_freed.wrapping_add(1);
             }
         }
@@ -5551,221 +6517,349 @@ const _: () = {
 
 /// `progs/test_bpf_ma.c:10` to `:285`: four `?fentry` programs on
 /// `sys_nanosleep`, each returning 0 for a thread whose low 32 bits of
-/// `bpf_get_current_pid_tgid()` stand apart from the global `pid`:
-/// `test_batch_alloc_free` and `test_free_through_map_free`, which for each
-/// of the eleven sizes `data_sizes` (16 to 4096) take the `batch` (128, 64
-/// for 512, 32 for 1024, 16 for 2048, 8 for 4096) keys of `array_<size>`
-/// (array of 128 values holding a kptr at 0), allocate an object of the BTF
-/// id `data_btf_ids[idx]` (the `const volatile` the loader writes) through
-/// `bpf_obj_new_impl`, exchange it into the kptr and set `err` to 1, 2 or 3
-/// and return at a null value, a null object or an old object it drops; the
-/// first then exchanges each object out again and drops it (`err` 4 and 5);
-/// and `test_batch_percpu_alloc_free` and `test_percpu_free_through_map_free`,
-/// which do the same with the nine per-CPU sizes (8 to 512) through
-/// `bpf_percpu_obj_new_impl` and `bpf_percpu_obj_drop`, skipping a null
-/// object or a null old object. "batch_alloc_free" to
-/// "percpu_free_through_map_free" of `prog_tests/test_bpf_ma.c` state
-/// `ASSERT_OK(err, "load")` on `test_bpf_ma__load` with each program
-/// autoloaded: the kernel loads the four programs.
+/// `bpf_get_current_pid_tgid()` stand apart from the global `pid`.
+/// `DEFINE_ARRAY_WITH_KPTR(_size)` instantiates, for each of the eleven sizes
+/// of `data_sizes` (16 to 4096), the object `struct bin_data_<size>` (`char
+/// data[_size - sizeof(void *)]`), the value `struct map_value_<size>` (the
+/// referenced kptr `data` at 0) and the map `array_<size>` (array of 128 of
+/// them under an `int` key), and `DEFINE_ARRAY_WITH_PERCPU_KPTR(_size)`, for
+/// each of the nine sizes of `percpu_data_sizes` (8 to 512), the object
+/// `struct percpu_bin_data_<size>` (`char data[_size]`), the value `struct
+/// map_value_percpu_<size>` (the per-CPU kptr `data` at 0) and the map
+/// `array_percpu_<size>`. `CALL_BATCH_ALLOC`, `CALL_BATCH_ALLOC_FREE`,
+/// `CALL_BATCH_PERCPU_ALLOC` and `CALL_BATCH_PERCPU_ALLOC_FREE` inline the
+/// `static __always_inline` functions `batch_alloc`, `batch_free`,
+/// `batch_percpu_alloc` and `batch_percpu_free` once per size, each copy
+/// naming its own map through its `ld_imm64` (`&array_<size>`), so each size
+/// reads as its own map static and its own pair of functions.
+/// `test_batch_alloc_free` and `test_free_through_map_free` take, for each
+/// size, the `batch` (128, 64 for 512, 32 for 1024, 16 for 2048, 8 for 4096)
+/// keys of the map, allocate an object of the BTF id `data_btf_ids[idx]` (the
+/// `const volatile` the loader writes) through `bpf_obj_new_impl`, exchange
+/// it into the kptr and set `err` to 1, 2 or 3 and return at a null value, a
+/// null object or an old object it drops; the first then exchanges each
+/// object out again and drops it (`err` 4 and 5).
+/// `test_batch_percpu_alloc_free` and `test_percpu_free_through_map_free` do
+/// the same with the nine per-CPU sizes through `bpf_percpu_obj_new_impl` and
+/// `bpf_percpu_obj_drop`, skipping a null object or a null old object. Each
+/// object stays in one register from the allocation to the exchange or the
+/// drop, so each reads as the owned [`Referenced`] object of its size.
+/// "batch_alloc_free" to "percpu_free_through_map_free" of
+/// `prog_tests/test_bpf_ma.c` state `ASSERT_OK(err, "load")` on
+/// `test_bpf_ma__load` with each program autoloaded: the kernel loads the four
+/// programs.
 const _: () = {
-    const BATCH: [u32; 11] = [128, 128, 128, 128, 128, 128, 128, 64, 32, 16, 8];
-    const PERCPU_BATCH: [u32; 9] = [128, 128, 128, 128, 128, 128, 128, 128, 64];
+    #[rustc_macro_transparency = "semiopaque"]
+    macro array_with_kptr($(
+        $size:literal: $data:ident, $value:ident, $array:ident, $alloc:ident,
+        $free:ident;
+    )+) {
+        $(
+            #[repr(C)]
+            struct $data {
+                data: [u8; $size - 8],
+            }
 
-    #[inline(always)]
-    fn batch_alloc(
-        map: *const BpfMap,
-        batch: u32,
-        idx: usize,
-        data_btf_ids: &[u32; 11],
-        err: &mut i32,
-    ) {
-        let mut i: u32 = 0;
-        while i < batch {
-            let key = i;
-            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
-            if value.is_null() {
-                *err = 1;
-                return;
+            #[repr(C)]
+            struct $value {
+                data: Kptr<$data>,
             }
-            let new =
-                bpf_obj_new_impl(u64::from(data_btf_ids[idx]), ptr::null_mut());
-            if new.is_null() {
-                *err = 2;
-                return;
+
+            static $array: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 128, 0)
+                .value::<$value>();
+
+            #[inline(always)]
+            fn $alloc(
+                batch: u32,
+                idx: usize,
+                data_btf_ids: &[u32; 11],
+                err: &mut i32,
+            ) {
+                let map = &raw const $array;
+                let mut i: u32 = 0;
+                while i < batch {
+                    let key = i;
+                    let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+                    if value.is_null() {
+                        *err = 1;
+                        return;
+                    }
+                    let Some(new) = bpf_obj_new_impl(
+                        u64::from(data_btf_ids[idx]),
+                        ptr::null_mut(),
+                    ) else {
+                        *err = 2;
+                        return;
+                    };
+                    let old = bpf_kptr_xchg(
+                        member!(value, $value, data),
+                        Some(new.cast::<$data>()),
+                    );
+                    if let Some(old) = old {
+                        bpf_obj_drop(old.cast());
+                        *err = 3;
+                        return;
+                    }
+                    i += 1;
+                }
             }
-            let old = bpf_kptr_xchg(value, new);
-            if !old.is_null() {
-                bpf_obj_drop(old);
-                *err = 3;
-                return;
+
+            #[inline(always)]
+            fn $free(batch: u32, err: &mut i32) {
+                let map = &raw const $array;
+                let mut i: u32 = 0;
+                while i < batch {
+                    let key = i;
+                    let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+                    if value.is_null() {
+                        *err = 4;
+                        return;
+                    }
+                    let Some(old) =
+                        bpf_kptr_xchg(member!(value, $value, data), None)
+                    else {
+                        *err = 5;
+                        return;
+                    };
+                    bpf_obj_drop(old.cast());
+                    i += 1;
+                }
             }
-            i += 1;
-        }
+        )+
     }
 
-    #[inline(always)]
-    fn batch_free(map: *const BpfMap, batch: u32, err: &mut i32) {
-        let mut i: u32 = 0;
-        while i < batch {
-            let key = i;
-            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
-            if value.is_null() {
-                *err = 4;
-                return;
+    #[rustc_macro_transparency = "semiopaque"]
+    macro array_with_percpu_kptr($(
+        $size:literal: $data:ident, $value:ident, $array:ident, $alloc:ident,
+        $free:ident;
+    )+) {
+        $(
+            #[repr(C)]
+            struct $data {
+                data: [u8; $size],
             }
-            let old = bpf_kptr_xchg(value, ptr::null_mut());
-            if old.is_null() {
-                *err = 5;
-                return;
+
+            #[repr(C)]
+            struct $value {
+                data: PercpuKptr<$data>,
             }
-            bpf_obj_drop(old);
-            i += 1;
-        }
+
+            static $array: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 128, 0)
+                .value::<$value>();
+
+            #[inline(always)]
+            fn $alloc(
+                batch: u32,
+                idx: usize,
+                percpu_data_btf_ids: &[u32; 11],
+                err: &mut i32,
+            ) {
+                let map = &raw const $array;
+                let mut i: u32 = 0;
+                while i < batch {
+                    let key = i;
+                    i += 1;
+                    let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+                    if value.is_null() {
+                        *err = 1;
+                        return;
+                    }
+                    let Some(new) = bpf_percpu_obj_new_impl(
+                        u64::from(percpu_data_btf_ids[idx]),
+                        ptr::null_mut(),
+                    ) else {
+                        continue;
+                    };
+                    let old = bpf_kptr_xchg(
+                        member!(value, $value, data),
+                        Some(new.cast::<$data>()),
+                    );
+                    if let Some(old) = old {
+                        bpf_percpu_obj_drop(old.cast());
+                        *err = 2;
+                        return;
+                    }
+                }
+            }
+
+            #[inline(always)]
+            fn $free(batch: u32, err: &mut i32) {
+                let map = &raw const $array;
+                let mut i: u32 = 0;
+                while i < batch {
+                    let key = i;
+                    i += 1;
+                    let value = bpf_map_lookup_elem(map, (&raw const key).cast());
+                    if value.is_null() {
+                        *err = 3;
+                        return;
+                    }
+                    let Some(old) =
+                        bpf_kptr_xchg(member!(value, $value, data), None)
+                    else {
+                        continue;
+                    };
+                    bpf_percpu_obj_drop(old.cast());
+                }
+            }
+        )+
     }
 
-    #[inline(always)]
-    fn batch_percpu_alloc(
-        map: *const BpfMap,
-        batch: u32,
-        idx: usize,
-        percpu_data_btf_ids: &[u32; 11],
-        err: &mut i32,
-    ) {
-        let mut i: u32 = 0;
-        while i < batch {
-            let key = i;
-            i += 1;
-            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
-            if value.is_null() {
-                *err = 1;
-                return;
-            }
-            let new = bpf_percpu_obj_new_impl(
-                u64::from(percpu_data_btf_ids[idx]),
-                ptr::null_mut(),
-            );
-            if new.is_null() {
-                continue;
-            }
-            let old = bpf_kptr_xchg(value, new);
-            if !old.is_null() {
-                bpf_percpu_obj_drop(old);
-                *err = 2;
-                return;
-            }
-        }
-    }
+    array_with_kptr!(
+        16: BinData16, MapValue16, ARRAY_16, batch_alloc_16, batch_free_16;
+        32: BinData32, MapValue32, ARRAY_32, batch_alloc_32, batch_free_32;
+        64: BinData64, MapValue64, ARRAY_64, batch_alloc_64, batch_free_64;
+        96: BinData96, MapValue96, ARRAY_96, batch_alloc_96, batch_free_96;
+        128: BinData128, MapValue128, ARRAY_128, batch_alloc_128,
+            batch_free_128;
+        192: BinData192, MapValue192, ARRAY_192, batch_alloc_192,
+            batch_free_192;
+        256: BinData256, MapValue256, ARRAY_256, batch_alloc_256,
+            batch_free_256;
+        512: BinData512, MapValue512, ARRAY_512, batch_alloc_512,
+            batch_free_512;
+        1024: BinData1024, MapValue1024, ARRAY_1024, batch_alloc_1024,
+            batch_free_1024;
+        2048: BinData2048, MapValue2048, ARRAY_2048, batch_alloc_2048,
+            batch_free_2048;
+        4096: BinData4096, MapValue4096, ARRAY_4096, batch_alloc_4096,
+            batch_free_4096;
+    );
 
-    #[inline(always)]
-    fn batch_percpu_free(map: *const BpfMap, batch: u32, err: &mut i32) {
-        let mut i: u32 = 0;
-        while i < batch {
-            let key = i;
-            i += 1;
-            let value = bpf_map_lookup_elem(map, (&raw const key).cast());
-            if value.is_null() {
-                *err = 3;
-                return;
-            }
-            let old = bpf_kptr_xchg(value, ptr::null_mut());
-            if old.is_null() {
-                continue;
-            }
-            bpf_percpu_obj_drop(old);
-        }
-    }
+    array_with_percpu_kptr!(
+        8: PercpuBinData8, MapValuePercpu8, ARRAY_PERCPU_8,
+            batch_percpu_alloc_8, batch_percpu_free_8;
+        16: PercpuBinData16, MapValuePercpu16, ARRAY_PERCPU_16,
+            batch_percpu_alloc_16, batch_percpu_free_16;
+        32: PercpuBinData32, MapValuePercpu32, ARRAY_PERCPU_32,
+            batch_percpu_alloc_32, batch_percpu_free_32;
+        64: PercpuBinData64, MapValuePercpu64, ARRAY_PERCPU_64,
+            batch_percpu_alloc_64, batch_percpu_free_64;
+        96: PercpuBinData96, MapValuePercpu96, ARRAY_PERCPU_96,
+            batch_percpu_alloc_96, batch_percpu_free_96;
+        128: PercpuBinData128, MapValuePercpu128, ARRAY_PERCPU_128,
+            batch_percpu_alloc_128, batch_percpu_free_128;
+        192: PercpuBinData192, MapValuePercpu192, ARRAY_PERCPU_192,
+            batch_percpu_alloc_192, batch_percpu_free_192;
+        256: PercpuBinData256, MapValuePercpu256, ARRAY_PERCPU_256,
+            batch_percpu_alloc_256, batch_percpu_free_256;
+        512: PercpuBinData512, MapValuePercpu512, ARRAY_PERCPU_512,
+            batch_percpu_alloc_512, batch_percpu_free_512;
+    );
 
     #[inline(never)]
     fn test_batch_alloc_free(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         pid_tgid: u64,
         pid: &u32,
-        arrays: &[*const u8; 11],
         data_btf_ids: &[u32; 11],
         err: &mut i32,
     ) -> u64 {
         if low32(pid_tgid) != *pid {
             return 0;
         }
-        let mut idx = 0;
-        while idx < 11 {
-            batch_alloc(arrays[idx].cast(), BATCH[idx], idx, data_btf_ids, err);
-            batch_free(arrays[idx].cast(), BATCH[idx], err);
-            idx += 1;
-        }
+        batch_alloc_16(128, 0, data_btf_ids, err);
+        batch_free_16(128, err);
+        batch_alloc_32(128, 1, data_btf_ids, err);
+        batch_free_32(128, err);
+        batch_alloc_64(128, 2, data_btf_ids, err);
+        batch_free_64(128, err);
+        batch_alloc_96(128, 3, data_btf_ids, err);
+        batch_free_96(128, err);
+        batch_alloc_128(128, 4, data_btf_ids, err);
+        batch_free_128(128, err);
+        batch_alloc_192(128, 5, data_btf_ids, err);
+        batch_free_192(128, err);
+        batch_alloc_256(128, 6, data_btf_ids, err);
+        batch_free_256(128, err);
+        batch_alloc_512(64, 7, data_btf_ids, err);
+        batch_free_512(64, err);
+        batch_alloc_1024(32, 8, data_btf_ids, err);
+        batch_free_1024(32, err);
+        batch_alloc_2048(16, 9, data_btf_ids, err);
+        batch_free_2048(16, err);
+        batch_alloc_4096(8, 10, data_btf_ids, err);
+        batch_free_4096(8, err);
         0
     }
 
     #[inline(never)]
     fn test_free_through_map_free(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         pid_tgid: u64,
         pid: &u32,
-        arrays: &[*const u8; 11],
         data_btf_ids: &[u32; 11],
         err: &mut i32,
     ) -> u64 {
         if low32(pid_tgid) != *pid {
             return 0;
         }
-        let mut idx = 0;
-        while idx < 11 {
-            batch_alloc(arrays[idx].cast(), BATCH[idx], idx, data_btf_ids, err);
-            idx += 1;
-        }
+        batch_alloc_16(128, 0, data_btf_ids, err);
+        batch_alloc_32(128, 1, data_btf_ids, err);
+        batch_alloc_64(128, 2, data_btf_ids, err);
+        batch_alloc_96(128, 3, data_btf_ids, err);
+        batch_alloc_128(128, 4, data_btf_ids, err);
+        batch_alloc_192(128, 5, data_btf_ids, err);
+        batch_alloc_256(128, 6, data_btf_ids, err);
+        batch_alloc_512(64, 7, data_btf_ids, err);
+        batch_alloc_1024(32, 8, data_btf_ids, err);
+        batch_alloc_2048(16, 9, data_btf_ids, err);
+        batch_alloc_4096(8, 10, data_btf_ids, err);
         0
     }
 
     #[inline(never)]
     fn test_batch_percpu_alloc_free(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         pid_tgid: u64,
         pid: &u32,
-        arrays: &[*const u8; 9],
         percpu_data_btf_ids: &[u32; 11],
         err: &mut i32,
     ) -> u64 {
         if low32(pid_tgid) != *pid {
             return 0;
         }
-        let mut idx = 0;
-        while idx < 9 {
-            batch_percpu_alloc(
-                arrays[idx].cast(),
-                PERCPU_BATCH[idx],
-                idx,
-                percpu_data_btf_ids,
-                err,
-            );
-            batch_percpu_free(arrays[idx].cast(), PERCPU_BATCH[idx], err);
-            idx += 1;
-        }
+        batch_percpu_alloc_8(128, 0, percpu_data_btf_ids, err);
+        batch_percpu_free_8(128, err);
+        batch_percpu_alloc_16(128, 1, percpu_data_btf_ids, err);
+        batch_percpu_free_16(128, err);
+        batch_percpu_alloc_32(128, 2, percpu_data_btf_ids, err);
+        batch_percpu_free_32(128, err);
+        batch_percpu_alloc_64(128, 3, percpu_data_btf_ids, err);
+        batch_percpu_free_64(128, err);
+        batch_percpu_alloc_96(128, 4, percpu_data_btf_ids, err);
+        batch_percpu_free_96(128, err);
+        batch_percpu_alloc_128(128, 5, percpu_data_btf_ids, err);
+        batch_percpu_free_128(128, err);
+        batch_percpu_alloc_192(128, 6, percpu_data_btf_ids, err);
+        batch_percpu_free_192(128, err);
+        batch_percpu_alloc_256(128, 7, percpu_data_btf_ids, err);
+        batch_percpu_free_256(128, err);
+        batch_percpu_alloc_512(64, 8, percpu_data_btf_ids, err);
+        batch_percpu_free_512(64, err);
         0
     }
 
     #[inline(never)]
     fn test_percpu_free_through_map_free(
-        _ctx: *const u8,
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         pid_tgid: u64,
         pid: &u32,
-        arrays: &[*const u8; 9],
         percpu_data_btf_ids: &[u32; 11],
         err: &mut i32,
     ) -> u64 {
         if low32(pid_tgid) != *pid {
             return 0;
         }
-        let mut idx = 0;
-        while idx < 9 {
-            batch_percpu_alloc(
-                arrays[idx].cast(),
-                PERCPU_BATCH[idx],
-                idx,
-                percpu_data_btf_ids,
-                err,
-            );
-            idx += 1;
-        }
+        batch_percpu_alloc_8(128, 0, percpu_data_btf_ids, err);
+        batch_percpu_alloc_16(128, 1, percpu_data_btf_ids, err);
+        batch_percpu_alloc_32(128, 2, percpu_data_btf_ids, err);
+        batch_percpu_alloc_64(128, 3, percpu_data_btf_ids, err);
+        batch_percpu_alloc_96(128, 4, percpu_data_btf_ids, err);
+        batch_percpu_alloc_128(128, 5, percpu_data_btf_ids, err);
+        batch_percpu_alloc_192(128, 6, percpu_data_btf_ids, err);
+        batch_percpu_alloc_256(128, 7, percpu_data_btf_ids, err);
+        batch_percpu_alloc_512(64, 8, percpu_data_btf_ids, err);
         0
     }
 
@@ -5886,11 +6980,12 @@ const _: () = {
 
     #[inline(never)]
     fn task_main(
-        _ctx: *const u8,
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         test_value0: &mut i32,
         test_value1: &mut i32,
         test_value2: &mut [u64; 4],
     ) -> u64 {
+        sleepable();
         let tld_data_map = &raw const TLD_DATA_MAP;
         let tld_key_map = &raw const TLD_KEY_MAP;
         let task = bpf_get_current_task_btf();

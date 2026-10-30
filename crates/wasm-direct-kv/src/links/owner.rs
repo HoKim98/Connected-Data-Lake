@@ -6,7 +6,7 @@ use serde_json::json;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::{AsRawFd, OwnedFd, RawFd},
+    fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
     futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
     pipe::{TypedRx, TypedTx},
     result::Result,
@@ -23,7 +23,7 @@ use super::{
 
 struct Command {
     request: Client,
-    reply: OwnedFd,
+    reply: RawFd,
 }
 
 type Work = Pin<Box<dyn Future<Output = ()>>>;
@@ -62,12 +62,24 @@ async fn bind() -> Result<Listener> {
 async fn connection(socket: OwnedFd, queue: TypedTx<Command, RawFd>) {
     match transport::recv(socket.as_raw_fd()).await {
         Ok(request) => {
-            let _ = queue
+            // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+            // 가능하고, 예외는 없다."
+            // Retain ownership until submission completes. A closed queue
+            // returns the descriptor to this async receiver for eDMA close.
+            let submitted = queue
                 .send(Command {
                     request,
-                    reply: socket,
+                    reply: socket.as_raw_fd(),
                 })
                 .await;
+            match submitted {
+                Ok(()) => {
+                    let _ = socket.into_raw_fd();
+                }
+                Err(_) => {
+                    let _ = socket.close().await;
+                }
+            }
         }
         Err(_) => {
             let _ = socket.close().await;
@@ -155,13 +167,21 @@ async fn serve(
 ) -> Result<()> {
     loop {
         let Command { request, reply } = requests.next().await?;
-        let now = transport::now().await?;
-        let answer = apply(&config, client, request, now).await;
+        // SAFETY: The receiver submitted this open descriptor and released
+        // its owner after the queue accepted the command.
+        let reply = unsafe { OwnedFd::from_raw_fd(reply)? };
+        // 교시: "모든 기능이 바로 수행되고"
+        // Each request retains its socket through the application result;
+        // the resident queue continues accepting subsequent requests.
+        let answer = async {
+            let now = transport::now().await?;
+            apply(&config, client, request, now).await
+        }
+        .await;
         if let Ok(answer) = &answer {
             let _ = transport::send(reply.as_raw_fd(), answer).await;
         }
         let _ = reply.close().await;
-        answer?;
     }
 }
 

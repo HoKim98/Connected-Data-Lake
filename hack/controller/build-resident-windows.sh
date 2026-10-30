@@ -61,5 +61,5 @@ exec docker run --rm --name data-pond-resident-shared-build \
     --env CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=/usr/bin/lld-link-21 \
     --env "RUSTFLAGS=--cfg=tokio_unstable -Zexport-executable-symbols -Znext-solver=globally -Zembed-metadata=yes -Lnative=$CDL_SDK/msvc/lib/x64 -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/um/x64 -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/ucrt/x64" \
     "$CDL_IMAGE" -c \
-    'exec /home/h/.rustup/toolchains/nightly-2026-10-08-x86_64-unknown-linux-gnu/bin/cargo build -j1 -Zbuild-std=std,panic_abort --release --locked --target x86_64-pc-windows-msvc -p wasm-direct-controller --lib --bin wasm-direct-controller --features accounts,lifecycle,filesystem,desktop,inventory,vpn,relay,wasm-direct-core/ring --target-dir "$1"' \
+    'exec /home/h/.rustup/toolchains/nightly-2026-10-08-x86_64-unknown-linux-gnu/bin/cargo build -j1 -Zbuild-std=std,panic_abort --release --locked --target x86_64-pc-windows-msvc -p wasm-direct-controller --lib --bin wasm-direct-controller --features accounts,lifecycle,filesystem,desktop,inventory,vpn,relay,routing,wasm-direct-core/ring --target-dir "$1"' \
     sh "$CDL_OUTPUT"

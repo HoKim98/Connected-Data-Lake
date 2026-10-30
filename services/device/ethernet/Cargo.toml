@@ -1,0 +1,13 @@
+[package]
+name = "wasm-direct-service-device-ethernet"
+authors = { workspace = true }
+description = "Kernel-admitted Ethernet descriptor and completion transitions"
+edition = { workspace = true }
+license = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+wasm-direct-service-device-smartssd = { path = "../smartssd", features = ["kernel"] }

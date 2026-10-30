@@ -122,7 +122,10 @@ async fn listen(handle: HANDLE) -> core::result::Result<Connection, String> {
             return Err(format!("connect output pipe: Windows error {error}"));
         }
     }
-    Ok(Connection { event: owned, operation })
+    Ok(Connection {
+        event: owned,
+        operation,
+    })
 }
 
 impl Connection {

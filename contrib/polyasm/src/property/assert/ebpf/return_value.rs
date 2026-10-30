@@ -76,13 +76,23 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_invalid_return_code_test4() -> u64 {
+    fn with_invalid_return_code_test4(
+        _context: &BpfSock<
+            BPF_PROG_TYPE_CGROUP_SOCK,
+            BPF_CGROUP_INET_SOCK_CREATE,
+        >,
+    ) -> u64 {
         let r0: u64 = 1;
         bounded(r0, 0, 1)
     }
 
     #[inline(never)]
-    fn with_invalid_return_code_test5() -> u64 {
+    fn with_invalid_return_code_test5(
+        _context: &BpfSock<
+            BPF_PROG_TYPE_CGROUP_SOCK,
+            BPF_CGROUP_INET_SOCK_CREATE,
+        >,
+    ) -> u64 {
         let r0: u64 = 2;
         bounded(r0, 0, 1)
     }
@@ -143,19 +153,25 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn with_valid_return_code_test2() -> u64 {
+    fn with_valid_return_code_test2(
+        _context: &BpfNfCtx<BPF_PROG_TYPE_NETFILTER, BPF_NETFILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         bounded(r0, 0, 1)
     }
 
     #[inline(never)]
-    fn with_valid_return_code_test3() -> u64 {
+    fn with_valid_return_code_test3(
+        _context: &BpfNfCtx<BPF_PROG_TYPE_NETFILTER, BPF_NETFILTER>,
+    ) -> u64 {
         let r0: u64 = 1;
         bounded(r0, 0, 1)
     }
 
     #[inline(never)]
-    fn with_invalid_return_code_test4() -> u64 {
+    fn with_invalid_return_code_test4(
+        _context: &BpfNfCtx<BPF_PROG_TYPE_NETFILTER, BPF_NETFILTER>,
+    ) -> u64 {
         let r0: u64 = 2;
         bounded(r0, 0, 1)
     }
@@ -186,7 +202,9 @@ const _: () = {
 /// the other four.
 const _: () = {
     #[inline(never)]
-    fn lsm_cgroup_set_retval_zero_valid() -> u64 {
+    fn lsm_cgroup_set_retval_zero_valid(
+        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+    ) -> u64 {
         let r1: u64 = 0;
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -196,7 +214,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lsm_cgroup_set_retval_negative_valid() -> u64 {
+    fn lsm_cgroup_set_retval_negative_valid(
+        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+    ) -> u64 {
         let r1: u64 = (-12_i64).cast_unsigned();
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -206,7 +226,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lsm_cgroup_set_retval_negative_invalid() -> u64 {
+    fn lsm_cgroup_set_retval_negative_invalid(
+        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+    ) -> u64 {
         let r1: u64 = (-4096_i64).cast_unsigned();
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -216,7 +238,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn lsm_cgroup_set_retval_positive_invalid() -> u64 {
+    fn lsm_cgroup_set_retval_positive_invalid(
+        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+    ) -> u64 {
         let r1: u64 = 1;
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -226,7 +250,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgroup_dev_set_retval_0() -> u64 {
+    fn cgroup_dev_set_retval_0(
+        _context: &BpfCgroupDevCtx<
+            BPF_PROG_TYPE_CGROUP_DEVICE,
+            BPF_CGROUP_DEVICE,
+        >,
+    ) -> u64 {
         let r1: u64 = 0;
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -236,7 +265,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgroup_dev_set_retval_neg_maxerrno() -> u64 {
+    fn cgroup_dev_set_retval_neg_maxerrno(
+        _context: &BpfCgroupDevCtx<
+            BPF_PROG_TYPE_CGROUP_DEVICE,
+            BPF_CGROUP_DEVICE,
+        >,
+    ) -> u64 {
         let r1: u64 = (-4095_i64).cast_unsigned();
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -246,7 +280,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgroup_dev_set_retval_1() -> u64 {
+    fn cgroup_dev_set_retval_1(
+        _context: &BpfCgroupDevCtx<
+            BPF_PROG_TYPE_CGROUP_DEVICE,
+            BPF_CGROUP_DEVICE,
+        >,
+    ) -> u64 {
         let r1: u64 = 1;
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -256,7 +295,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cgroup_dev_set_retval_neg_4096() -> u64 {
+    fn cgroup_dev_set_retval_neg_4096(
+        _context: &BpfCgroupDevCtx<
+            BPF_PROG_TYPE_CGROUP_DEVICE,
+            BPF_CGROUP_DEVICE,
+        >,
+    ) -> u64 {
         let r1: u64 = (-4096_i64).cast_unsigned();
         bpf_set_retval(
             i64::from(low32(bounded32(r1, -4095, 0)).cast_signed())
@@ -290,7 +334,14 @@ const _: () = {
 /// the kernel ends the load on the second path.
 const _: () = {
     #[inline(never)]
-    fn cgroup_dev_set_retval_pruning_bypass(first: u64, second: u64) -> u64 {
+    fn cgroup_dev_set_retval_pruning_bypass(
+        _context: &BpfCgroupDevCtx<
+            BPF_PROG_TYPE_CGROUP_DEVICE,
+            BPF_CGROUP_DEVICE,
+        >,
+        first: u64,
+        second: u64,
+    ) -> u64 {
         let mut r0 = first;
         if r0 != 0 {
             r0 = second;
@@ -319,7 +370,11 @@ const _: () = {
 /// kernel ends the load at the exit.
 const _: () = {
     #[inline(never)]
-    fn nonvoid_socket_clone(_newsk: *const u8, _req: *const u8) -> u64 {
+    fn nonvoid_socket_clone(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+        _newsk: *const u8,
+        _req: *const u8,
+    ) -> u64 {
         bounded(0, 1, 1)
     }
 

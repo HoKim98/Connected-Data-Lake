@@ -13,3 +13,7 @@ pub(super) const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const MOUNTED: &str = "mounted";
 pub(super) const UNMOUNTED: &str = "unmounted";
 pub(super) const STOP: &[u8] = b"stop\n";
+#[cfg(windows)]
+pub(super) const TEMPORARY_PREFIX: &str = "DataPond-Mount-";
+#[cfg(windows)]
+pub(super) const STOP_FILE: &str = "control.stop";

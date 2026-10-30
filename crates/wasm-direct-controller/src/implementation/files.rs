@@ -63,13 +63,18 @@ pub(crate) fn request(
 impl Context {
     async fn settings(self, native: Native) -> Result<Settings> {
         let filesystem = native.store(None).await?;
+        // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+        // 로그 파일은 하나 뿐이다."
+        let diagnostics = platform::Diagnostics::remote(self.listen);
+        let mut processes = crate::process::Processes::default();
+        processes.set_diagnostics(Some(diagnostics.clone()));
         Ok(Settings {
-            processes: crate::process::Processes::default(),
+            processes,
             #[cfg(all(windows, feature = "inventory"))]
             probes: None,
             // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
             // 로그 파일은 하나 뿐이다."
-            diagnostics: Some(platform::Diagnostics::remote(self.listen)),
+            diagnostics: Some(diagnostics),
             logging: platform::DiagnosticOptions::default(),
             #[cfg(feature = "desktop")]
             clipboard: None,
@@ -103,69 +108,84 @@ pub fn wasm_direct_controller_files(
 ) -> crate::engine::Answer<'static> {
     Box::pin(async move {
         let request: Request = serde_json::from_slice(&request)?;
-        let settings =
+        let mut settings =
             request.context.settings(Native::borrowed(native)?).await?;
-        // 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
-        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-        // Workspace records use the same retained native I/O owner and its
-        // selected DLL. The original workspace queue keeps no new requests.
-        #[cfg(feature = "filesystem")]
-        let workspace =
-            request.operation["operation"] == crate::workspace::OPERATION;
-        #[cfg(not(feature = "filesystem"))]
-        let workspace = false;
-        let reply = if workspace {
-            #[derive(Deserialize)]
-            struct Workspace {
-                path: String,
-                method: String,
-                body: Vec<u8>,
-            }
-            let workspace: Workspace =
-                serde_json::from_value(request.operation)?;
-            Reply {
-                metadata: crate::workspace::dispatch(
-                    &settings,
-                    &request.user,
-                    &workspace.path,
-                    &workspace.method,
-                    &workspace.body,
-                )
-                .await?,
-                data: Vec::new(),
-            }
-        } else {
-            match request.location {
-                Some(location) => {
-                    crate::files::execute_binary(
-                        &settings,
-                        &request.user,
-                        &request.document,
-                        &location,
-                        &request.operation,
-                        &data,
-                    )
-                    .await?
+        // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+        // wasm-direct-core task spawn + pipe2 로"
+        // This generation owns its request signal through network completion
+        // and closes its queue before the retained implementation returns.
+        let (shutdown, shutdown_work) = crate::shutdown::Signal::open().await?;
+        settings.shutdown = shutdown;
+        let result: Result<Vec<u8>> = async {
+            // 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
+            // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+            // Workspace records use the same retained native I/O owner and its
+            // selected DLL. The original workspace queue keeps no new requests.
+            #[cfg(feature = "filesystem")]
+            let workspace =
+                request.operation["operation"] == crate::workspace::OPERATION;
+            #[cfg(not(feature = "filesystem"))]
+            let workspace = false;
+            let reply = if workspace {
+                #[derive(Deserialize)]
+                struct Workspace {
+                    path: String,
+                    method: String,
+                    body: Vec<u8>,
                 }
-                None => Reply {
-                    metadata: crate::files::execute(
+                let workspace: Workspace =
+                    serde_json::from_value(request.operation)?;
+                Reply {
+                    metadata: crate::workspace::dispatch(
                         &settings,
                         &request.user,
-                        &request.document,
-                        &request.operation,
+                        &workspace.path,
+                        &workspace.method,
+                        &workspace.body,
                     )
                     .await?,
                     data: Vec::new(),
-                },
-            }
-        };
-        let metadata = serde_json::to_vec(&reply.metadata)?;
-        let mut bytes = Vec::with_capacity(
-            consts::FRAME_HEADER + metadata.len() + reply.data.len(),
-        );
-        bytes.extend_from_slice(&(metadata.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&metadata);
-        bytes.extend_from_slice(&reply.data);
+                }
+            } else {
+                match request.location {
+                    Some(location) => {
+                        crate::files::execute_binary(
+                            &settings,
+                            &request.user,
+                            &request.document,
+                            &location,
+                            &request.operation,
+                            &data,
+                        )
+                        .await?
+                    }
+                    None => Reply {
+                        metadata: crate::files::execute(
+                            &settings,
+                            &request.user,
+                            &request.document,
+                            &request.operation,
+                        )
+                        .await?,
+                        data: Vec::new(),
+                    },
+                }
+            };
+            let metadata = serde_json::to_vec(&reply.metadata)?;
+            let mut bytes = Vec::with_capacity(
+                consts::FRAME_HEADER + metadata.len() + reply.data.len(),
+            );
+            bytes.extend_from_slice(&(metadata.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(&metadata);
+            bytes.extend_from_slice(&reply.data);
+            Ok(bytes)
+        }
+        .await;
+        let closed = settings.shutdown.close().await;
+        let completed = shutdown_work.await;
+        let bytes = result?;
+        closed?;
+        completed?;
         Ok(bytes)
     })
 }

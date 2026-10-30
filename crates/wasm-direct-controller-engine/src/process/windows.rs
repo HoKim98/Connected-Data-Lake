@@ -1,6 +1,8 @@
 //! One invocation owns a batch; the resident owns each native process handle.
 
-use super::{Batch, Exit, Request, Run, consts, output::Output, owner};
+use super::{
+    Batch, Completion, Exit, Request, Run, consts, output::Output, owner,
+};
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{future::poll_fn, pin::Pin, task::Poll, time::Duration};
 use wasm_direct_core::{builtins, path::PathBuf, result::Result};
@@ -49,7 +51,7 @@ pub(crate) async fn execute(request: Request) -> Result<Vec<u8>> {
         }
         Request::Release(process) => {
             builtins::process::release(process).await?;
-            Ok(serde_json::to_vec(&())?)
+            Ok(serde_json::to_vec(&Completion::default())?)
         }
     }
 }

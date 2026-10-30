@@ -70,6 +70,13 @@
 //! `tests/errors/err-too-many-instructions.data`, the 21 files of
 //! `tests/elf` over the ELF object of `test_framework/test_elf.py`, and
 //! `custom_tests/srcs/ubpf_test_custom_local_function_stack_size_unaligned.cc`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use super::*;
 
@@ -87,24 +94,32 @@ use super::*;
 /// two programs and ends the load of the last two.
 const _: () = {
     #[inline(never)]
-    fn obj_name_check_bpf_prog_name_0() -> u64 {
+    fn obj_name_check_bpf_prog_name_0(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn obj_name_check_bpf_prog_name_1() -> u64 {
+    fn obj_name_check_bpf_prog_name_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn obj_name_check_bpf_prog_name_2() -> u64 {
+    fn obj_name_check_bpf_prog_name_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn obj_name_check_bpf_prog_name_3() -> u64 {
+    fn obj_name_check_bpf_prog_name_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended()
     }
 
@@ -126,7 +141,9 @@ const _: () = {
 /// `ASSERT_GE(prog_fd, 0, "bpf_prog_load")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn bpf_attr_size_prog_info_tail_zero() -> u64 {
+    fn bpf_attr_size_prog_info_tail_zero(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
@@ -142,10 +159,10 @@ const _: () = {
 /// "test-run load")`: the kernel loads both programs.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro moves($($name:ident),+ $(,)?) {
+    macro moves($($name:ident: $context:ty),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_context: &$context) -> u64 {
                 rept!([0 1 1 1 1 1 1 1 1 1 1 1] let _r0: u64 = 0;);
                 let r0: u64 = 0;
                 r0
@@ -155,7 +172,10 @@ const _: () = {
         holds!($($name),+ => [LinuxSafe, XDP]);
     }
 
-    moves!(signal_pending_socket_filter, signal_pending_flow_dissector);
+    moves!(
+        signal_pending_socket_filter: SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        signal_pending_flow_dissector: SkBuff<BPF_PROG_TYPE_FLOW_DISSECTOR>,
+    );
 };
 
 /// `prog_tests/log_buf.c:131` to `:183`, `bpf_prog_load_log_buf`: the
@@ -168,19 +188,25 @@ const _: () = {
 /// two programs and ends the load of the third.
 const _: () = {
     #[inline(never)]
-    fn log_buf_bpf_prog_load_log_buf_good_fd1() -> u64 {
+    fn log_buf_bpf_prog_load_log_buf_good_fd1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn log_buf_bpf_prog_load_log_buf_good_fd2() -> u64 {
+    fn log_buf_bpf_prog_load_log_buf_good_fd2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn log_buf_bpf_prog_load_log_buf_bad_fd() -> u64 {
+    fn log_buf_bpf_prog_load_log_buf_bad_fd(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -207,15 +233,19 @@ const _: () = {
 
     #[inline(never)]
     fn log_buf_obj_load_log_buf_good_prog(
-        context: *const u8,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         a: &mut [u8; 16],
     ) -> u64 {
+        let context = core::ptr::from_ref(context).cast::<u8>();
         store32(a.as_mut_ptr(), 0, address(context));
         load32(a.as_ptr(), 4)
     }
 
     #[inline(never)]
-    fn log_buf_obj_load_log_buf_bad_prog(a: &[u8; 16]) -> u64 {
+    fn log_buf_obj_load_log_buf_bad_prog(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        a: &[u8; 16],
+    ) -> u64 {
         load32(a.as_ptr(), OFF * 4)
     }
 
@@ -253,10 +283,14 @@ const _: () = {
     const OFF: isize = 4000;
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro admitted($($name:ident),+ $(,)?) {
+    macro admitted($($name:ident @ $n:literal),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name(context: *const u8, a: &mut [u8; 16]) -> u64 {
+            fn $name(
+                context: &BpfRawTracepointArgs<$n, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                a: &mut [u8; 16],
+            ) -> u64 {
+                let context = core::ptr::from_ref(context).cast::<u8>();
                 store32(a.as_mut_ptr(), 0, address(context));
                 load32(a.as_ptr(), 4)
             }
@@ -267,7 +301,9 @@ const _: () = {
     macro short_log($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            ) -> u64 {
                 ended()
             }
         )+
@@ -277,7 +313,10 @@ const _: () = {
     macro bad_prog($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name(a: &[u8; 16]) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+                a: &[u8; 16],
+            ) -> u64 {
                 load32(a.as_ptr(), OFF * 4)
             }
         )+
@@ -287,7 +326,9 @@ const _: () = {
     macro unrelocated($($name:ident),+ $(,)?) {
         $(
             #[inline(never)]
-            fn $name(_context: *const u8) -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+            ) -> u64 {
                 let _r1: u64 = 0;
                 ended()
             }
@@ -295,22 +336,22 @@ const _: () = {
     }
 
     admitted!(
-        verifier_log_good_prog_level1_good_prog,
-        verifier_log_good_prog_level1_log_prog,
-        verifier_log_good_prog_level1_prog_load_res_fixed,
-        verifier_log_good_prog_level1_prog_load_res_fixed_null,
-        verifier_log_good_prog_level1_prog_load_res_rolling,
-        verifier_log_good_prog_level1_prog_load_res_rolling_null,
-        verifier_log_good_prog_level1_prog_load_res_just_right_fixed,
-        verifier_log_good_prog_level1_prog_load_res_just_right_rolling,
-        verifier_log_good_prog_level2_good_prog,
-        verifier_log_good_prog_level2_log_prog,
-        verifier_log_good_prog_level2_prog_load_res_fixed,
-        verifier_log_good_prog_level2_prog_load_res_fixed_null,
-        verifier_log_good_prog_level2_prog_load_res_rolling,
-        verifier_log_good_prog_level2_prog_load_res_rolling_null,
-        verifier_log_good_prog_level2_prog_load_res_just_right_fixed,
-        verifier_log_good_prog_level2_prog_load_res_just_right_rolling,
+        verifier_log_good_prog_level1_good_prog @ 2,
+        verifier_log_good_prog_level1_log_prog @ 12,
+        verifier_log_good_prog_level1_prog_load_res_fixed @ 12,
+        verifier_log_good_prog_level1_prog_load_res_fixed_null @ 12,
+        verifier_log_good_prog_level1_prog_load_res_rolling @ 12,
+        verifier_log_good_prog_level1_prog_load_res_rolling_null @ 12,
+        verifier_log_good_prog_level1_prog_load_res_just_right_fixed @ 12,
+        verifier_log_good_prog_level1_prog_load_res_just_right_rolling @ 12,
+        verifier_log_good_prog_level2_good_prog @ 2,
+        verifier_log_good_prog_level2_log_prog @ 12,
+        verifier_log_good_prog_level2_prog_load_res_fixed @ 12,
+        verifier_log_good_prog_level2_prog_load_res_fixed_null @ 12,
+        verifier_log_good_prog_level2_prog_load_res_rolling @ 12,
+        verifier_log_good_prog_level2_prog_load_res_rolling_null @ 12,
+        verifier_log_good_prog_level2_prog_load_res_just_right_fixed @ 12,
+        verifier_log_good_prog_level2_prog_load_res_just_right_rolling @ 12,
     );
     short_log!(
         verifier_log_good_prog_level1_log_roll,
@@ -426,7 +467,7 @@ const _: () = {
 /// the load of the other three.
 const _: () = {
     #[inline(never)]
-    fn token_prog_token_token() -> u64 {
+    fn token_prog_token_token(_context: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
         let _r0 = bpf_jiffies64();
         let _r0 = bpf_get_current_task();
         let r0: u64 = 0;
@@ -434,17 +475,23 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn token_prog_token_no_token_caps() -> u64 {
+    fn token_prog_token_no_token_caps(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn token_prog_token_no_caps_token() -> u64 {
+    fn token_prog_token_no_caps_token(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn token_prog_token_no_caps_no_token() -> u64 {
+    fn token_prog_token_no_caps_no_token(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
+    ) -> u64 {
         ended()
     }
 
@@ -466,7 +513,9 @@ const _: () = {
 /// "prog_load_fails")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn unpriv_bpf_disabled_unpriv_bpf_disabled_negative() -> u64 {
+    fn unpriv_bpf_disabled_unpriv_bpf_disabled_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         ended()
     }
 
@@ -496,28 +545,43 @@ const _: () = {
 /// program and ends the load of the other four.
 const _: () = {
     #[inline(never)]
-    fn signed_loader_signed_no_fd_array_signed() -> u64 {
+    fn signed_loader_signed_no_fd_array_signed(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         let r0: u64 = 0;
         r0
     }
 
     #[inline(never)]
-    fn signed_loader_signed_no_fd_array_tampered() -> u64 {
+    fn signed_loader_signed_no_fd_array_tampered(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
     #[inline(never)]
-    fn signed_loader_signed_map_by_fd_rejected() -> u64 {
+    fn signed_loader_signed_map_by_fd_rejected(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
     #[inline(never)]
-    fn signed_loader_signed_sparse_fd_array_rejected() -> u64 {
+    fn signed_loader_signed_sparse_fd_array_rejected(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
     #[inline(never)]
-    fn signed_loader_signed_module_kfunc_rejected() -> u64 {
+    fn signed_loader_signed_module_kfunc_rejected(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+    ) -> u64 {
+        sleepable();
         ended()
     }
 
@@ -542,20 +606,30 @@ const _: () = {
 /// on `test_custom_sec_handlers__load`: the kernel loads the six programs.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro called($($name:ident),+) {
+    macro called($($name:ident: $context:ty),+) {
         $(
             #[inline(never)]
-            fn $name(_ctx: *const u8, called: &mut bool) -> u64 {
+            fn $name(_ctx: &$context, called: &mut bool) -> u64 {
                 *called = true;
                 0
             }
         )+
     }
 
-    called!(abc1, abc2, custom1, custom2, kprobe1);
+    called!(
+        abc1: BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        abc2: BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
+        custom1: TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        custom2: TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
+        kprobe1: TraceEntry<BPF_PROG_TYPE_TRACEPOINT>
+    );
 
     #[inline(never)]
-    fn xyz(_ctx: *const u8, xyz_called: &mut bool) -> u64 {
+    fn xyz(
+        _ctx: &Syscall<BPF_PROG_TYPE_SYSCALL>,
+        xyz_called: &mut bool,
+    ) -> u64 {
+        sleepable();
         let mut whatever = core::mem::MaybeUninit::<i32>::uninit();
         bpf_copy_from_user(whatever.as_mut_ptr().cast(), 4, core::ptr::null());
         *xyz_called = true;
@@ -574,7 +648,12 @@ const _: () = {
 /// programs, each exit inside `[-4095, 0]`.
 const _: () = {
     #[inline(never)]
-    fn token_capable(my_pid: &i32, reject_capable: &i32, pid_tgid: u64) -> u64 {
+    fn token_capable(
+        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        my_pid: &i32,
+        reject_capable: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
         if *my_pid == 0 || i64::from(*my_pid).cast_unsigned() != pid_tgid >> 32
         {
             return bounded(0, -4095, 0);
@@ -586,7 +665,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn token_cmd(my_pid: &i32, reject_cmd: &i32, pid_tgid: u64) -> u64 {
+    fn token_cmd(
+        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        my_pid: &i32,
+        reject_cmd: &i32,
+        pid_tgid: u64,
+    ) -> u64 {
         if *my_pid == 0 || i64::from(*my_pid).cast_unsigned() != pid_tgid >> 32
         {
             return bounded(0, -4095, 0);
@@ -623,7 +707,7 @@ const _: () = {
     macro xdp_drop($($name:ident),+) {
         $(
             #[inline(never)]
-            fn $name(_xdp: *const u8) -> u64 {
+            fn $name(_xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
                 1
             }
         )+
@@ -635,7 +719,7 @@ const _: () = {
     macro capability_ended($($name:ident),+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(_xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
                 ended()
             }
         )+
@@ -663,7 +747,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn obj_priv_prog_kallsyms_token_kallsyms_load(_xdp: *const u8) -> u64 {
+    fn obj_priv_prog_kallsyms_token_kallsyms_load(
+        _xdp: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         u64::from(token_ksym_subprog().cast_unsigned())
     }
 
@@ -698,7 +784,9 @@ const _: () = {
     macro token_ended($($name:ident),+) {
         $(
             #[inline(never)]
-            fn $name() -> u64 {
+            fn $name(
+                _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
+            ) -> u64 {
                 ended()
             }
         )+
@@ -748,6 +836,7 @@ const _: () = {
             fn $test_sleepable(
                 _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
             ) -> u64 {
+                sleepable();
                 0
             }
 
@@ -793,12 +882,13 @@ const _: () = {
 
     #[inline(never)]
     fn sys_nanosleep_enter(
-        ctx: *const u8,
+        ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         test_pid: &i32,
         perfbuf_val: &u32,
         ringbuf_val: &u32,
         pid_tgid: u64,
     ) -> u64 {
+        let ctx = core::ptr::from_ref(ctx).cast::<u8>();
         let perfbuf = &raw const PERFBUF;
         let ringbuf = &raw const RINGBUF;
         let cur_pid = low32(pid_tgid >> 32).cast_signed();
@@ -841,9 +931,14 @@ const _: () = {
     static DATA_INPUT: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn check_access(map: *const u8, fmode: u32) -> u64 {
+    fn check_access(
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+    ) -> u64 {
         let data_input = &raw const DATA_INPUT;
-        if !core::ptr::eq(map, data_input.cast()) {
+        let ctx = core::ptr::from_ref(context).cast::<u8>();
+        let map = kernel_pointer::<kernel::BpfMap>(load64(ctx, 0));
+        let fmode = low32(load32(ctx, 8));
+        if !core::ptr::eq(map.cast::<u8>(), data_input.cast()) {
             return bounded(0, -4095, 0);
         }
         if fmode & 0x2 != 0 {
@@ -993,6 +1088,8 @@ const _: () = {
 /// and `ASSERT_GT(ctx.prog_fd, 0)` with `"processed"` at the start of the
 /// log: the kernel loads the three programs.
 const _: () = {
+    static MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1024, 0);
+
     #[inline(always)]
     fn btf_load() -> i64 {
         let mut raw_btf = [0_u32; 6 + 8 + 1];
@@ -1021,7 +1118,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_prog(ctx: &mut [u8; 32], insns: &mut [u64; 7]) -> u64 {
+    fn load_prog(
+        ctx: &mut Syscall<BPF_PROG_TYPE_SYSCALL>,
+        insns: &mut [u64; 7],
+    ) -> u64 {
+        sleepable();
         let license = *b"GPL\0";
         let mut map_create_attr = [0_u64; 18];
         let mut map_update_attr = [0_u64; 18];
@@ -1032,7 +1133,7 @@ const _: () = {
         if ret <= 0 {
             return ret.cast_unsigned();
         }
-        let ctx = ctx.as_mut_ptr();
+        let ctx = core::ptr::from_mut(ctx).cast::<u8>();
         store32(ctx, 24, ret.cast_unsigned());
         let create = map_create_attr.as_mut_ptr().cast::<u8>();
         store32(create, 0, 1);
@@ -1074,9 +1175,11 @@ const _: () = {
 
     #[inline(never)]
     fn update_outer_map(
+        _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         attr: Option<&mut [u8; 144]>,
         outer_map_id: u32,
     ) -> u64 {
+        sleepable();
         let zero: i32 = 0;
         let mut ret: u64 = 0;
         let mut outer_fd: i64 = -1;
@@ -1127,7 +1230,8 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn load_prog_insns(_ctx: *const u8, map: *const BpfMap) -> u64 {
+    fn load_prog_insns(_ctx: &XdpMd<BPF_PROG_TYPE_XDP>) -> u64 {
+        let map = &raw const MAP;
         let slot: u64 = 0;
         bpf_map_lookup_elem(map, (&raw const slot).cast());
         0
@@ -1150,17 +1254,21 @@ const _: () = {
 /// bodies of [`ended`] alone.
 const _: () = {
     #[inline(never)]
-    fn func() -> u64 {
+    fn func(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         0
     }
 
     #[inline(never)]
-    fn func_xdp_load_failure() -> u64 {
+    fn func_xdp_load_failure(
+        _context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+    ) -> u64 {
         ended()
     }
 
     #[inline(never)]
-    fn func_tc_offloads_failure() -> u64 {
+    fn func_tc_offloads_failure(
+        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+    ) -> u64 {
         ended()
     }
 
@@ -1185,7 +1293,7 @@ const _: () = {
     static ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 2, 0);
 
     #[inline(never)]
-    fn func() -> u64 {
+    fn func(_context: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>) -> u64 {
         let htab = &raw const HTAB;
         let array = &raw const ARRAY;
         let key64: u64 = 0;
@@ -1219,11 +1327,20 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn unload_reload_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0;
+        r0
+    }
+
+    #[inline(never)]
     fn reload() -> u64 {
         ended()
     }
 
-    holds!(unload_reload => [EBPF, LinuxSafe, XDP]);
+    holds!(unload_reload => [EBPF]);
+    holds!(unload_reload_kernel => [LinuxSafe, XDP]);
     breaks!(reload => [EBPF]);
 };
 
@@ -1255,7 +1372,25 @@ const _: () = {
         ended()
     }
 
-    breaks!(err_too_many_instructions => [EBPF, LinuxSafe, XDP]);
+    #[inline(never)]
+    fn err_too_many_instructions_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut _r1: u64;
+        twice! { twice! { twice! { twice! {
+        twice! { twice! { twice! { twice! {
+        twice! { twice! { twice! { twice! {
+        twice! { twice! { twice! { twice! {
+            _r1 = 0;
+        } } } }
+        } } } }
+        } } } }
+        } } } }
+        ended()
+    }
+
+    breaks!(err_too_many_instructions => [EBPF]);
+    breaks!(err_too_many_instructions_kernel => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/elf/ok.data` and the 20 other files of `tests/elf`: the

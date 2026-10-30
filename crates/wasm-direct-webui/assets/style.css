@@ -263,6 +263,8 @@ main{width:100%;max-width:1840px;margin:0 auto;padding:24px 32px 32px;flex:1;tex
 .quiet-empty{padding:22px 0;font-size:12px}
 .table-wrap{overflow:auto;scrollbar-width:thin}
 table{width:100%;border-collapse:collapse;font-size:12px;text-align:center;table-layout:fixed}
+/* 교시: "나열형은 Flex 정렬 혹은 좌측 정렬한다." */
+.routing-table{min-width:760px;table-layout:auto}.routing-table th,.routing-table td{text-align:left}.routing-table td{overflow-wrap:anywhere}.routing-table th:last-child,.routing-table td:last-child{width:110px}.routing-table .actions{flex-wrap:nowrap;justify-content:flex-start}
 th{padding:13px 22px;background:var(--surface-muted);border-bottom:1px solid var(--border);font-weight:500;color:var(--muted);font-size:11px;white-space:nowrap}
 td{padding:18px 22px;border-bottom:1px solid var(--border);color:var(--muted);vertical-align:middle}
 tr:last-child td{border-bottom:0}

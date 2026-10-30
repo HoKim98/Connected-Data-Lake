@@ -8,4 +8,5 @@ pub(super) const FILESYSTEM: &[&str] =
     &["mount", "umount", "files", "filesystem-queues"];
 pub(super) const DESKTOP: &[&str] = &["remote-control"];
 pub(super) const VPN: &[&str] = &["vpn"];
+pub(super) const ROUTING: &[&str] = &["routing"];
 pub(super) const MODEC: &[&str] = &["modec"];

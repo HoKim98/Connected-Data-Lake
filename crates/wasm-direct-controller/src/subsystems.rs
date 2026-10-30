@@ -23,6 +23,8 @@ pub enum Subsystem {
     Desktop,
     #[cfg(feature = "vpn")]
     Vpn,
+    #[cfg(all(windows, feature = "routing"))]
+    Routing,
     // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
     #[cfg(feature = "relay")]
     Relay,
@@ -68,6 +70,17 @@ impl Subsystems {
 
     selected!(modec, "modec", Modec);
 
+    pub fn routing(&self) -> bool {
+        #[cfg(all(windows, feature = "routing"))]
+        {
+            self.selected.contains(&Subsystem::Routing)
+        }
+        #[cfg(not(all(windows, feature = "routing")))]
+        {
+            false
+        }
+    }
+
     pub fn new(selected: Vec<Subsystem>) -> Self {
         Self { selected }
     }
@@ -85,6 +98,7 @@ impl Subsystems {
             (self.filesystem(), consts::FILESYSTEM),
             (self.desktop(), consts::DESKTOP),
             (self.vpn(), consts::VPN),
+            (self.routing(), consts::ROUTING),
             (self.modec(), consts::MODEC),
         ]
         .into_iter()

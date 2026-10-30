@@ -70,6 +70,11 @@ impl State {
         call: Call,
     ) -> Result<Value> {
         match call {
+            #[cfg(all(windows, feature = "routing"))]
+            Call::Routing { method, body } => {
+                self.routing.as_ref().ok_or(ErrorKind::NotFound)?
+                    .request(&method, &body).await
+            }
             Call::Workspace { path, method, body } => {
                 self.workspace.execute(user, &path, &method, &body).await
             }

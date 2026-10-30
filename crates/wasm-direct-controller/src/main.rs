@@ -4,7 +4,7 @@
 extern crate alloc;
 
 #[cfg(feature = "host")]
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 #[cfg(feature = "host")]
 use clap::{Parser, Subcommand};
 #[cfg(feature = "host")]
@@ -163,7 +163,10 @@ fn main() -> Result<()> {
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
     // 예외는 없다."
     // Activation, configuration and the resident share one runtime lifetime.
-    options.runtime.clone().try_block_on(run(options))
+    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
+    // 제어가 즉각 가능하게 한다."
+    // The resident future lives on the heap while its runtime polls it.
+    options.runtime.clone().try_block_on(Box::pin(run(options)))
 }
 
 #[cfg(feature = "host")]
@@ -343,12 +346,12 @@ async fn run(options: Options) -> Result<()> {
             platform::logs(&settings.state.to_string_lossy())?;
             // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
             // 환경에서는 트레이 아이콘을 가져야 한다."
-            wasm_direct_controller::serve(
+            Box::pin(wasm_direct_controller::serve(
                 options.runtime,
                 settings,
                 #[cfg(windows)]
                 listener,
-            )
+            ))
             .await
         }
         #[cfg(feature = "modec")]

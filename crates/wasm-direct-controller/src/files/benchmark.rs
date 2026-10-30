@@ -250,7 +250,7 @@ pub(super) async fn execute(
         .or_else(|| request["location"].as_str())
         .ok_or(ErrorKind::InvalidInput)?;
     let location = locations(settings, document, Some(location_id))
-        .await
+        .await?
         .into_iter()
         .next()
         .ok_or(ErrorKind::NotFound)?;

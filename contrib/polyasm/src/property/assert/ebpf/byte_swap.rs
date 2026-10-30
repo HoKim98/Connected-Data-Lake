@@ -15,6 +15,13 @@
 //!
 //! The family gathers, below `3rd/ubpf/tests/errors`, the byte swap of the
 //! uBPF suite: `err-endian-size.data`.
+//!
+//! A program of the suite the kernel judges too reads twice, as the module
+//! doc of the eBPF checks states: the uBPF reading under the name of the
+//! program carries the eBPF verdict, and the kernel reading under the same
+//! name plus `_kernel` opens with the `struct __sk_buff` of
+//! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
+//! Kernel Safe and Express Data Path verdicts.
 
 use super::*;
 
@@ -26,14 +33,16 @@ use super::*;
 /// the program for it.
 const _: () = {
     #[inline(never)]
-    fn bswap_16() -> u64 {
+    fn bswap_16(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0xff23;
         r0 = u64::from(low16(r0).swap_bytes());
         r0
     }
 
     #[inline(never)]
-    fn bswap_16_unprivileged() -> u64 {
+    fn bswap_16_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0xff23;
         r0 = u64::from(low16(r0).swap_bytes());
@@ -51,14 +60,16 @@ const _: () = {
 /// the program for it.
 const _: () = {
     #[inline(never)]
-    fn bswap_32() -> u64 {
+    fn bswap_32(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0xff23;
         r0 = u64::from(low32(r0).swap_bytes());
         r0
     }
 
     #[inline(never)]
-    fn bswap_32_unprivileged() -> u64 {
+    fn bswap_32_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0xff23;
         r0 = u64::from(low32(r0).swap_bytes());
@@ -77,14 +88,16 @@ const _: () = {
 /// the program for it.
 const _: () = {
     #[inline(never)]
-    fn bswap_64() -> u64 {
+    fn bswap_64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         let mut r0: u64 = 0xff12ff34ff56ff78;
         r0 = r0.swap_bytes();
         r0
     }
 
     #[inline(never)]
-    fn bswap_64_unprivileged() -> u64 {
+    fn bswap_64_unprivileged(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         unprivileged();
         let mut r0: u64 = 0xff12ff34ff56ff78;
         r0 = r0.swap_bytes();
@@ -107,7 +120,10 @@ const _: () = {
 /// the mask `0x3f00`.
 const _: () = {
     #[inline(never)]
-    fn bswap16_range(random: u64) -> u64 {
+    fn bswap16_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low16(r0).swap_bytes());
@@ -119,7 +135,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bswap32_range(random: u64) -> u64 {
+    fn bswap32_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low32(r0).swap_bytes());
@@ -131,7 +150,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bswap64_range(random: u64) -> u64 {
+    fn bswap64_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = r0.swap_bytes();
@@ -143,7 +165,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be16_range(random: u64) -> u64 {
+    fn be16_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low16(r0).swap_bytes());
@@ -155,7 +180,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be32_range(random: u64) -> u64 {
+    fn be32_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low32(r0).swap_bytes());
@@ -167,7 +195,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn be64_range(random: u64) -> u64 {
+    fn be64_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = r0.swap_bytes();
@@ -179,7 +210,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn le16_range(random: u64) -> u64 {
+    fn le16_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low16(r0));
@@ -191,7 +225,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn le32_range(random: u64) -> u64 {
+    fn le32_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         r0 = u64::from(low32(r0));
@@ -203,7 +240,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn le64_range(random: u64) -> u64 {
+    fn le64_range(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        random: u64,
+    ) -> u64 {
         let mut r0 = random;
         r0 &= 0x3f00;
         let r2: u64 = 0x3f00;
@@ -235,7 +275,10 @@ const _: () = {
 /// allowed")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn bswap_reset_reg_id(time: u64) -> u64 {
+    fn bswap_reset_reg_id(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        time: u64,
+    ) -> u64 {
         let mut bytes = [0_u8; 512];
         let frame = &mut bytes;
         let r10: u64 = 512;
@@ -261,7 +304,7 @@ const _: () = {
 /// `__success`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn dummy_test() -> u64 {
+    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         0
     }
 
@@ -275,7 +318,9 @@ const _: () = {
 /// load.
 const _: () = {
     #[inline(never)]
-    fn invalid_64_bit_bpf_end_with_bpf_to_be() -> u64 {
+    fn invalid_64_bit_bpf_end_with_bpf_to_be(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
         let _w0: u32 = 0;
         ended()
     }
@@ -295,6 +340,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn sys_enter(
+        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         in16: &u16,
         in32: &u32,
         in64: &u64,
@@ -330,5 +376,13 @@ const _: () = {
         ended()
     }
 
-    breaks!(err_endian_size => [EBPF, LinuxSafe, XDP]);
+    #[inline(never)]
+    fn err_endian_size_kernel(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        ended()
+    }
+
+    breaks!(err_endian_size => [EBPF]);
+    breaks!(err_endian_size_kernel => [LinuxSafe, XDP]);
 };

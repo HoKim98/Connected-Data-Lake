@@ -9,10 +9,22 @@ use wasm_direct_core::{
 };
 
 use crate::engine::{Bootstrap, Failure, Outcome, RequestId};
-use crate::{Envelope, Partition, Request, consts};
+use crate::{Envelope, Partition, Position, Replica, Request, consts};
+
+// 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Catalog {
+    pub(crate) bootstrap: Bootstrap,
+    pub(crate) committed: Position,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) enum Packet {
+    Catalog {
+        member: Replica,
+        recovering: bool,
+        after: Option<u64>,
+    },
     Peer {
         bootstrap: Bootstrap,
         envelope: Envelope,
@@ -26,6 +38,10 @@ pub(crate) enum Packet {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) enum Response {
+    Catalog {
+        entries: Vec<Catalog>,
+        next: Option<u64>,
+    },
     Peer(Envelope),
     Result(Outcome),
     Redirect(Option<SocketAddr>),

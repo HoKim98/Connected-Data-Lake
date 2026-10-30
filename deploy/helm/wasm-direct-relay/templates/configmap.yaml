@@ -27,6 +27,8 @@ data:
     {{ $name }}-peers
     --raft-peer-port
     {{ .Values.cluster.peerPort }}
+    --raft-ready-port
+    {{ .Values.cluster.readyPort }}
     --raft-queue-capacity
     {{ .Values.cluster.queueCapacity }}
     --raft-frame-bytes

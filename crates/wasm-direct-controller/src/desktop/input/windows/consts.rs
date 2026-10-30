@@ -25,3 +25,4 @@ pub(super) const GESTURE_BUTTON_DOWN: u16 = 0x155;
 pub(super) const WHEEL_DELTA: i32 = 120;
 pub(super) const CLIPBOARD_CLASS: &str = "STATIC\0";
 pub(super) const FUNCTION_KEYS: u16 = 24;
+pub(super) const POINTER_POSITION_MAX: i32 = 65535;

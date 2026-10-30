@@ -42,7 +42,7 @@
       Executable="wasm-direct-controller.exe"
       uap10:RuntimeBehavior="packagedClassicApp"
       uap10:TrustLevel="mediumIL"
-      uap10:Parameters="--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay activate">
+      uap10:Parameters="--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay,routing activate">
       <uap:VisualElements
         DisplayName="Data Pond"
         Description="Control your files, devices and remote desktops from the console."
@@ -55,7 +55,7 @@
           Category="windows.startupTask"
           Executable="wasm-direct-controller.exe"
           EntryPoint="Windows.FullTrustApplication"
-          uap10:Parameters="--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay daemon">
+          uap10:Parameters="--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay,routing daemon">
           <desktop:StartupTask
             TaskId="DataPond"
             Enabled="true"

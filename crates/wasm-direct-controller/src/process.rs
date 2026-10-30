@@ -1,10 +1,15 @@
 //! Native handles retain their eDMA owner across implementation changes.
 
 #[cfg(windows)]
-use alloc::{string::ToString, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 use core::fmt;
 #[cfg(windows)]
-use wasm_direct_controller_engine::process::{Batch, Exit, Request};
+use wasm_direct_controller_engine::process::{
+    Batch, Completion, Exit, Request,
+};
 #[cfg(not(windows))]
 use wasm_direct_core::builtins;
 use wasm_direct_core::result::Result;
@@ -13,6 +18,8 @@ use wasm_direct_core::result::Result;
 // 끊기지 않게 하는 것을 포함한다."
 #[derive(Clone, Default)]
 pub struct Processes {
+    #[cfg(windows)]
+    diagnostics: Option<crate::platform::Diagnostics>,
     #[cfg(all(windows, feature = "lifecycle"))]
     updates: Option<crate::update::Updates>,
 }
@@ -24,6 +31,16 @@ impl fmt::Debug for Processes {
 }
 
 impl Processes {
+    // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+    // 로그 파일은 하나 뿐이다."
+    #[cfg(windows)]
+    pub(crate) fn set_diagnostics(
+        &mut self,
+        diagnostics: Option<crate::platform::Diagnostics>,
+    ) {
+        self.diagnostics = diagnostics;
+    }
+
     #[cfg(all(windows, feature = "lifecycle", feature = "relay"))]
     pub(crate) async fn generations(
         &self,
@@ -127,7 +144,28 @@ impl Processes {
     pub(crate) async fn release(&self, process: u64) -> Result<()> {
         #[cfg(windows)]
         {
-            self.call(Request::Release(process)).await
+            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+            let completion: Completion =
+                self.call(Request::Release(process)).await?;
+            if completion.code != 0 {
+                if let Some(diagnostics) = &self.diagnostics {
+                    diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            format_args!(
+                                "process exits {}: {}",
+                                completion.code,
+                                String::from_utf8_lossy(&completion.error)
+                            ),
+                        )
+                        .await?;
+                }
+                return Err(
+                    wasm_direct_core::error::ErrorKind::ConnectionAborted
+                        .into(),
+                );
+            }
+            Ok(())
         }
         #[cfg(not(windows))]
         builtins::process::release(process).await

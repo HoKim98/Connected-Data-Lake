@@ -83,6 +83,19 @@ pub struct Live {
     pub control: String,
 }
 
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+// 파일밖에 없어야 한다."
+#[cfg(windows)]
+pub(crate) fn directory(settings: &Settings, id: &str) -> Result<PathBuf> {
+    let root = settings
+        .environment
+        .temporary
+        .as_deref()
+        .ok_or(ErrorKind::NotFound)?;
+    Ok(PathBuf::try_from(root)?
+        .join(&format!("{}{id}", consts::TEMPORARY_PREFIX)))
+}
+
 pub fn validate_target(target: &str) -> Result<()> {
     // 교시: "std crate 는 그 어떤 경우에도 절대 사용할 수 없다."
     if target.contains('\0')
@@ -178,12 +191,21 @@ async fn start_with(
             &request.target,
         ],
     );
+    #[cfg(windows)]
+    let cache = directory(settings, &id)?;
+    #[cfg(not(windows))]
+    let cache = native_path(&settings.state.join("runtime/mounts").join(&id))?;
+    builtins::fs::mkdir(&cache, consts::CACHE_PERMISSIONS, true).await?;
+    #[cfg(not(windows))]
     builtins::fs::mkdir(
         &native_path(&settings.state.join("proc"))?,
         consts::DIRECTORY_PERMISSIONS,
         true,
     )
     .await?;
+    #[cfg(windows)]
+    let control = cache.join(consts::STOP_FILE).to_string();
+    #[cfg(not(windows))]
     let control = settings
         .state
         .join("proc")
@@ -236,11 +258,8 @@ async fn start_with(
         },
     )
     .await?;
-    let cache = settings.state.join("runtime/mounts").join(&id);
-    builtins::fs::mkdir(&native_path(&cache)?, consts::CACHE_PERMISSIONS, true)
-        .await?;
     let mut args = vec![
-        format!("--root={}", cache.to_string_lossy()),
+        format!("--root={}", cache.to_string()),
         format!("--mountpoint={}", request.target),
         format!("--control={control}"),
         format!("--remote-config={connection_file}"),
@@ -270,8 +289,8 @@ async fn start_with(
     // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
     // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
     // 파일밖에 없어야 한다."
-    // A driver reports its failure through its exit status and the mount
-    // cache error file; standard streams go to the null device.
+    // The process owner retains stderr in memory and publishes failures to
+    // the controller's existing lifecycle log when the driver exits.
     let process = settings
         .processes
         .spawn(&program, &argv, &settings.state.to_string_lossy(), "", "")
@@ -279,6 +298,8 @@ async fn start_with(
     let process = match process {
         Ok(process) => process,
         Err(error) => {
+            #[cfg(windows)]
+            let _ = crate::files::remove_tree(cache.clone()).await;
             if junction {
                 let _ = builtins::fs::mkdir(
                     &target,
@@ -319,6 +340,8 @@ async fn start_with(
     if let Err(error) = answer {
         let _ = settings.processes.terminate(process).await;
         let _ = settings.processes.release(process).await;
+        #[cfg(windows)]
+        let _ = crate::files::remove_tree(cache).await;
         if junction {
             let _ = builtins::fs::mkdir(
                 &target,
@@ -448,8 +471,19 @@ pub async fn release(
     live: &mut Live,
     process: u64,
 ) -> Result<()> {
-    settings.processes.release(process).await?;
+    let released = settings.processes.release(process).await;
     live.process = None;
+    #[cfg(windows)]
+    {
+        let removed =
+            crate::files::remove_tree(directory(settings, &live.record.id)?)
+                .await;
+        released?;
+        return removed;
+    }
+    #[cfg(not(windows))]
+    released?;
+    #[cfg(not(windows))]
     match builtins::fs::unlink(&PathBuf::try_from(live.control.as_str())?).await
     {
         Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),

@@ -24,6 +24,8 @@ test = false
 
 [features]
 default = []
+# 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core task spawn + pipe2"
+memory = ["wasm-direct-core/runtime"]
 # `clap`: the command-line options a host process names the default root of
 # `store::attached_or_default` with (`store::StoreBuilder`).
 clap = ["dep:clap", "store"]
