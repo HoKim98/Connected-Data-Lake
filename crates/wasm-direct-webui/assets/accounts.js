@@ -1,15 +1,22 @@
 // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
 // "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
 export class AccountWorkspace {
-  constructor({escape, icon}) {
+  constructor({escape, icon, request}) {
     this.escape = escape;
     this.icon = icon;
+    this.request = request;
     this.providers = [];
     this.links = [];
     this.shares = new Map();
   }
 
   async json(url, method = "GET", body, token = "") {
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+    const pending = this.request?.(url, method, body, token);
+    if (pending) return pending.catch(error => {
+      error.authorization = token || body?.accessToken;
+      throw error;
+    });
     const response = await fetch(url, {
       method,
       headers: {"Content-Type": "application/json", ...(token ? {Authorization: `Bearer ${token}`} : {})},
@@ -33,7 +40,9 @@ export class AccountWorkspace {
   }
 
   signedIn(session) {
-    return !!session?.provider && session.provider.providerId === this.invitation?.provider.providerId;
+    // 교시: "계정연동 초대링크로 접속했을 때, 이미 같은 계정 공급자의 로그인이 되어있으면 로그인 창을 띄우지 않고 홈 화면으로 이동한다."
+    const provider = this.invitation?.provider;
+    return !!provider && session?.provider?.issuer === provider.issuer && session.provider.clientId === provider.clientId;
   }
 
   // 교시: "그러면 드디어 콘솔창에서 로그인창이 뜬다. 로컬 컨트롤러 여부와 상관없이."
@@ -91,14 +100,26 @@ export class AccountWorkspace {
 
   // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
   // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포 시의 환경변수로 강제하는 하드리밋으로 구분한다."
-  async share(origin, id, form) {
+  async share(origin, id, form, destination = "/") {
     const lifetime = form.get("ttlSeconds").trim();
     // 교시: "익명링크: 다른 URL 로 리디렉션."
-    const input = {destination: `${location.origin}/?invite={key}`,
+    // 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다."
+    const address = new URL(destination, location.origin);
+    address.searchParams.set("invite", "{key}");
+    const input = {destination: address.href.replace("%7Bkey%7D", "{key}"),
       ...(lifetime ? {ttlSeconds: Number(lifetime)} : {})};
     const link = await this.json(`${origin}/v1/accounts/providers/${encodeURIComponent(id)}/share`, "POST", input);
-    this.shares.set(id, link);
+    this.shares.set(JSON.stringify([id, destination]), {...link, lifetime});
     return link;
+  }
+
+  // 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록 구현한다."
+  shareView(destination = "/") {
+    const {escape, icon} = this;
+    return this.providers.map(provider => {
+      const key = JSON.stringify([provider.providerId, destination]), invitation = this.shares.get(key);
+      return `<article class="account-card"><div class="account-card-title">${icon("shield-check")}<strong>${escape(new URL(provider.issuer).hostname)}</strong></div><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><form id="account-share-${escape(provider.providerId)}" class="account-share-form" data-provider="${escape(provider.providerId)}" data-destination="${escape(destination)}"><label>Link lifetime (seconds)<input type="number" name="ttlSeconds" min="1" step="1" value="${escape(invitation?.lifetime || "")}" placeholder="Deployment limit"></label><button class="button small" type="submit">Share invitation</button></form>${invitation ? `<div class="account-invitation"><input aria-label="Invitation link" readonly value="${escape(invitation.url)}"><button class="button icon-button" data-action="account-copy" data-id="${escape(key)}" aria-label="Copy invitation">${icon("copy")}</button></div>` : ""}</article>`;
+    }).join("");
   }
 
   invitationView() {
@@ -110,12 +131,10 @@ export class AccountWorkspace {
   // 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다."
   view(local, session) {
     const {escape, icon} = this;
-    const providers = this.providers.map(provider => {
-      const invitation = this.shares.get(provider.providerId);
-      return `<article class="account-card"><div class="account-card-title">${icon("shield-check")}<strong>${escape(new URL(provider.issuer).hostname)}</strong></div><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><form id="account-share-${escape(provider.providerId)}" class="account-share-form" data-provider="${escape(provider.providerId)}"><label>Link lifetime (seconds)<input type="number" name="ttlSeconds" min="1" step="1" placeholder="Deployment limit"></label><button class="button small" type="submit">Share invitation</button></form>${invitation ? `<div class="account-invitation"><input aria-label="Invitation link" readonly value="${escape(invitation.url)}"><button class="button icon-button" data-action="account-copy" data-id="${escape(provider.providerId)}" aria-label="Copy invitation">${icon("copy")}</button></div>` : ""}</article>`;
-    }).join("");
+    const providers = this.shareView();
     const connected = this.links.length ? this.links : session?.provider ? [{provider: session.provider, user: session.user}] : [];
-    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p></article>`).join("");
+    // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." "두 관계는 다대다 관계이자 독립이다."
+    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p></article>`).join("");
     return `<div class="account-sections">${local ? `<section class="panel"><div class="panel-head"><h2>Account providers</h2></div><div class="panel-body"><div class="account-grid">${providers}</div><form id="account-provider-form" class="account-provider-form"><label>Issuer URL<input type="url" name="issuer" required placeholder="https://accounts.example.com/realms/team" autocomplete="url"></label><label>Client ID<input name="clientId" required autocomplete="off"></label><label>Audience<input name="audience" autocomplete="off" placeholder="Optional"></label><button class="button primary" type="submit">Add provider</button></form></div></section>` : ""}<section class="panel"><div class="panel-head"><h2>Linked accounts</h2></div><div class="panel-body">${links ? `<div class="account-grid">${links}</div>` : `<p>Open a shared account invitation to connect an account.</p>`}</div></section></div>`;
   }
 }

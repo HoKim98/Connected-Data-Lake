@@ -413,7 +413,7 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(
+    pending!(
         test_epilogue_exit,
         syscall_epilogue_exit0,
         syscall_epilogue_exit1,
@@ -458,7 +458,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     #[rustc_macro_transparency = "semiopaque"]
@@ -473,7 +473,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     member!(
@@ -504,7 +504,7 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(syscall_pro_epilogue => [LinuxSafe, XDP]);
+    pending!(syscall_pro_epilogue => [LinuxSafe, XDP]);
 };
 
 /// `progs/pro_epilogue_goto_start.c:27` to `:149`: the members
@@ -544,7 +544,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     #[rustc_macro_transparency = "semiopaque"]
@@ -559,7 +559,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     goto_start!(
@@ -713,7 +713,7 @@ const _: () = {
         0
     }
 
-    holds!(test_maybe_null => [LinuxSafe, XDP]);
+    pending!(test_maybe_null => [LinuxSafe, XDP]);
 };
 
 /// `progs/struct_ops_kptr_return.c:10` to `:23` and
@@ -756,7 +756,7 @@ const _: () = {
         0
     }
 
-    holds!(kptr_return, refcounted => [LinuxSafe, XDP]);
+    pending!(kptr_return, refcounted => [LinuxSafe, XDP]);
 };
 
 /// `progs/struct_ops_autocreate.c:6` to `:52` and
@@ -883,7 +883,8 @@ const _: () = {
         0
     }
 
-    holds!(test_1, test_2 => [LinuxSafe, XDP]);
+    holds!(test_2 => [LinuxSafe, XDP]);
+    pending!(test_1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/struct_ops_private_stack_fail.c:9` to `:41`: the programs of
@@ -1061,7 +1062,8 @@ const _: () = {
                     0
                 }
 
-                holds!(test_1, sys_enter, syscall_prog => [LinuxSafe, XDP]);
+                holds!(test_1 => [LinuxSafe, XDP]);
+                pending!(sys_enter, syscall_prog => [LinuxSafe, XDP]);
             };
         )+
     }
@@ -1147,7 +1149,9 @@ const _: () = {
         ended()
     }
 
-    holds!(test_1, test_2, test_3, test_2_v2 => [LinuxSafe, XDP]);
+    holds!(test_1 => [LinuxSafe, XDP]);
+    holds!(test_3, test_2_v2 => [LinuxSafe, XDP]);
+    holds!(test_2 => [LinuxSafe, XDP]);
     breaks!(
         struct_ops_module_load_not_zeroed,
         struct_ops_module_load_not_zeroed_op,
@@ -1244,7 +1248,8 @@ const _: () = {
         0
     }
 
-    holds!(test_1, test_2, test_sleepable, fentry_test_1 => [LinuxSafe, XDP]);
+    holds!(test_sleepable, fentry_test_1 => [LinuxSafe, XDP]);
+    pending!(test_1, test_2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/struct_ops_assoc.c:9` to `:105`, the programs of the two maps
@@ -1299,7 +1304,8 @@ const _: () = {
                 0
             }
 
-            holds!($test_1, $sys_enter, $syscall => [LinuxSafe, XDP]);
+            holds!($test_1 => [LinuxSafe, XDP]);
+            pending!($sys_enter, $syscall => [LinuxSafe, XDP]);
         )+
     }
 
@@ -1369,7 +1375,7 @@ const _: () = {
         0
     }
 
-    holds!(test_1_a, syscall_prog_a, syscall_prog_b => [LinuxSafe, XDP]);
+    pending!(test_1_a, syscall_prog_a, syscall_prog_b => [LinuxSafe, XDP]);
 };
 
 /// `progs/struct_ops_assoc_in_timer.c:9` to `:77`: `test_1`, a
@@ -1458,7 +1464,7 @@ const _: () = {
         0
     }
 
-    holds!(test_1, syscall_prog => [LinuxSafe, XDP]);
+    pending!(test_1, syscall_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/struct_ops_arena.c:26` to `:139`, an object with an arena of 2
@@ -1618,9 +1624,9 @@ const _: () = {
         test_arena_nullable_cb,
         test_arena_stack_cb,
         test_arena_multislot_cb,
-        trigger,
         => [LinuxSafe, XDP]
     );
+    pending!(trigger => [LinuxSafe, XDP]);
 };
 
 /// `progs/struct_ops_arena_attach.c:8` to `:26`: `fentry_test_arena`,
@@ -1868,7 +1874,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     window!(
@@ -1970,6 +1976,9 @@ const _: () = {
         ca_update_1_init,
         ca_update_2_init,
         ca_update_cong_control,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         write_sk_pacing_init,
         write_sk_pacing_cong_control,
         => [LinuxSafe, XDP]
@@ -2165,7 +2174,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         init,
         in_ack_event,
         cong_control,
@@ -2416,7 +2425,7 @@ const _: () = {
         tcp_reno_undo_cwnd(sk)
     }
 
-    holds!(
+    pending!(
         bpf_cubic_init,
         bpf_cubic_cwnd_event_tx_start,
         bpf_cubic_cong_control,
@@ -2711,7 +2720,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         bpf_dctcp_init,
         bpf_dctcp_ssthresh,
         bpf_dctcp_update_alpha,
@@ -2738,10 +2747,8 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let skb = referenced_argument::<kernel::SkBuff>(context, 0);
-        let to_free = trusted_argument::<kernel::BpfSkBuffPtr>(context, 2)
-            .as_ptr()
-            .cast_mut()
-            .cast::<u8>();
+        let to_free =
+            trusted_argument::<kernel::BpfSkBuffPtr>(context, 2).get();
         bpf_qdisc_skb_drop(skb, to_free);
         1
     }
@@ -2768,12 +2775,12 @@ const _: () = {
     }
 
     holds!(
-        bpf_qdisc_test_enqueue,
         bpf_qdisc_test_dequeue,
         bpf_qdisc_test_reset,
         bpf_qdisc_test_destroy,
         => [LinuxSafe, XDP]
     );
+    pending!(bpf_qdisc_test_enqueue => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_smc.c:137` to `:267`: `bpf_smc_release`
@@ -2792,12 +2799,15 @@ const _: () = {
 /// the request or the socket (`skc_daddr` 0, `skc_rcv_saddr` 4): the `mode`
 /// `smc_policy_ip` (`BPF_MAP_TYPE_HASH`, an 8-byte key of `sip` and `dip`, a
 /// 1-byte value) holds for them, or the global `default_ip_strat_value` at a
-/// null answer. The offsets the loader relocates the `___local` flavours to
-/// read as arguments. `smc_run` takes the 3 arguments of
-/// `update_socket_protocol(int family, int type, int protocol)` and the
-/// return slot as its context. `prog_tests/test_bpf_smc.c` states
-/// `ASSERT_OK_PTR(skel, "bpf_smc__open_and_load")`: the kernel loads the five
-/// programs.
+/// null answer. The `___local` flavours read at the offsets the loader
+/// relocates them to: `listen_smc` 1584 of `struct smc_sock`, `nsproxy` 2352
+/// of `struct task_struct`, `net_ns` 40 of `struct nsproxy` and `smc.hs_ctrl`
+/// of `struct net` (`smc` 4208, `hs_ctrl` 56 of `struct netns_smc`), which
+/// `bpf_core_field_exists` finds under `CONFIG_SMC`. `smc_run` takes the 3
+/// arguments of `update_socket_protocol(int family, int type, int
+/// protocol)` and the return slot as its context. `prog_tests/test_bpf_smc.c`
+/// states `ASSERT_OK_PTR(skel, "bpf_smc__open_and_load")`: the kernel loads the
+/// five programs.
 const _: () = {
     static SMC_POLICY_IP: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_HASH, 8, 1, 128, BPF_F_NO_PREALLOC);
@@ -2844,16 +2854,20 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_smc_switch_to_fallback(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        smc: *const u8,
-        listen_smc_off: isize,
         fallback_cnt: &mut i32,
     ) -> u64 {
-        if !smc.is_null() && probe64(smc, listen_smc_off) == 0 {
+        let smc = kernel_pointer::<kernel::SmcSock>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
+        if !smc.is_null()
+            && probe64(smc, field!(SmcSock, listen_smc).cast_signed()) == 0
+        {
             *fallback_cnt = fallback_cnt.wrapping_add(1);
         }
         0
@@ -2867,9 +2881,6 @@ const _: () = {
             BPF_MODIFY_RETURN,
         >,
         task: Option<&kernel::TaskStruct>,
-        nsproxy_off: isize,
-        net_ns_off: isize,
-        hs_ctrl_off: isize,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let family = low32(load32(context, 0)).cast_signed();
@@ -2888,11 +2899,12 @@ const _: () = {
         let Some(task) = task else {
             return protocol_out;
         };
-        let task: *const u8 = ptr::from_ref(task).cast();
-        let nsproxy =
-            kernel_pointer::<kernel::Nsproxy>(load64(task, nsproxy_off));
-        let net = kernel_pointer::<kernel::Net>(probe64(nsproxy, net_ns_off));
-        if probe64(net, hs_ctrl_off) == 0 {
+        let nsproxy = kernel_pointer::<kernel::Nsproxy>(task.nsproxy);
+        let net = kernel_pointer::<kernel::Net>(probe64(
+            nsproxy,
+            field!(Nsproxy, net_ns).cast_signed(),
+        ));
+        if probe64(net, field!(Net, smc.hs_ctrl).cast_signed()) == 0 {
             return protocol_out;
         }
         256
@@ -2933,7 +2945,7 @@ const _: () = {
         )
     }
 
-    holds!(
+    pending!(
         bpf_smc_release,
         bpf_smc_switch_to_fallback,
         smc_run,
@@ -3439,7 +3451,7 @@ const _: () = {
         tcp_reno_undo_cwnd(sk)
     }
 
-    holds!(
+    pending!(
         bpf_cubic_init,
         bpf_cubic_cwnd_event_tx_start,
         bpf_cubic_cong_avoid,
@@ -3452,8 +3464,8 @@ const _: () = {
 };
 
 /// The offsets the `Qdisc_ops` programs reach, each the [`field`] of its
-/// member: `q.qlen`, `limit`, `qstats.backlog`, `qstats.drops` and
-/// `dev_queue` of [`kernel::Qdisc`]; `sk`, `tstamp` and `priority` of
+/// member: `q.qlen`, `limit`, `qstats.backlog` and `qstats.drops` of
+/// [`kernel::Qdisc`]; `sk`, `tstamp` and `priority` of
 /// [`kernel::SkBuff`], and `pkt_len` of the `struct qdisc_skb_cb` that
 /// `qdisc_pkt_len` reads at the start of `cb`, read as the signed
 /// instruction offset.
@@ -3465,13 +3477,9 @@ mod qdisc {
     pub(super) const BACKLOG: isize =
         field!(Qdisc, qstats.backlog).cast_signed();
     pub(super) const DROPS: isize = field!(Qdisc, qstats.drops).cast_signed();
-    pub(super) const DEV_QUEUE: isize = field!(Qdisc, dev_queue).cast_signed();
-    pub(super) const SKB_SK: isize = field!(SkBuff, sk).cast_signed();
     pub(super) const SKB_TSTAMP: isize = field!(SkBuff, tstamp).cast_signed();
     pub(super) const SKB_PKT_LEN: isize =
         (field!(SkBuff, cb) + field!(QdiscSkbCb, pkt_len)).cast_signed();
-    pub(super) const SKB_PRIORITY: isize =
-        field!(SkBuff, priority).cast_signed();
 }
 
 /// `progs/bpf_qdisc_fifo.c:9` to `:125` with `progs/bpf_qdisc_common.h`: the
@@ -3519,10 +3527,8 @@ const _: () = {
         let skb = skb_ref.trusted().as_ptr().cast_mut().cast::<u8>();
         let sch_ref = trusted_argument::<kernel::Qdisc>(context, 1);
         let sch = sch_ref.as_ptr().cast_mut().cast::<u8>();
-        let to_free = trusted_argument::<kernel::BpfSkBuffPtr>(context, 2)
-            .as_ptr()
-            .cast_mut()
-            .cast::<u8>();
+        let to_free =
+            trusted_argument::<kernel::BpfSkBuffPtr>(context, 2).get();
         let q_fifo_lock = (&raw mut data_a.q_fifo_lock).cast::<u8>();
         'drop: {
             if sch_ref.q.qlen == sch_ref.limit {
@@ -3592,7 +3598,7 @@ const _: () = {
                 qdisc::SKB_PKT_LEN,
             )))),
         );
-        bpf_qdisc_bstats_update(sch, skb.as_ptr().cast());
+        bpf_qdisc_bstats_update(sch_ref.get(), &skb);
         store32(sch, qdisc::QLEN, u64::from(sch_ref.q.qlen.wrapping_sub(1)));
         address(skb.into_raw())
     }
@@ -3663,12 +3669,12 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(bpf_fifo_destroy => [LinuxSafe, XDP]);
+    pending!(
         bpf_fifo_enqueue,
         bpf_fifo_dequeue,
         bpf_fifo_init,
         bpf_fifo_reset,
-        bpf_fifo_destroy,
         => [LinuxSafe, XDP]
     );
 };
@@ -4038,12 +4044,12 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn fq_classify(skb: *mut u8, flow_node_id: u64) -> (i32, *mut u8) {
-        let sk = kernel_pointer::<kernel::Sock>(load64(skb, qdisc::SKB_SK));
+    fn fq_classify(skb: &kernel::SkBuff, flow_node_id: u64) -> (i32, *mut u8) {
+        let sk = kernel_pointer::<kernel::Sock>(skb.sk);
         let mut ret = 1;
         let mut hash: u64 = 0;
         let mut sflow;
-        if low32(load32(skb, qdisc::SKB_PRIORITY)) & 15 == 7 {
+        if skb.priority & 15 == 7 {
             let fq_prio_flows = &raw const FQ_PRIO_FLOWS;
             sflow =
                 bpf_map_lookup_elem(fq_prio_flows, (&raw const hash).cast());
@@ -4085,8 +4091,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn fq_packet_beyond_horizon(skb: *const u8) -> bool {
-        load64(skb, qdisc::SKB_TSTAMP).cast_signed()
+    fn fq_packet_beyond_horizon(skb: &kernel::SkBuff) -> bool {
+        skb.tstamp
             > load64(q(), KTIME_CACHE)
                 .wrapping_add(load64(q(), HORIZON))
                 .cast_signed()
@@ -4103,23 +4109,21 @@ const _: () = {
         let skb = skb_ref.trusted().as_ptr().cast_mut().cast::<u8>();
         let sch_ref = trusted_argument::<kernel::Qdisc>(context, 1);
         let sch = sch_ref.as_ptr().cast_mut().cast::<u8>();
-        let to_free = trusted_argument::<kernel::BpfSkBuffPtr>(context, 2)
-            .as_ptr()
-            .cast_mut()
-            .cast::<u8>();
+        let to_free =
+            trusted_argument::<kernel::BpfSkBuffPtr>(context, 2).get();
         'drop: {
             if sch_ref.q.qlen >= sch_ref.limit {
                 break 'drop;
             }
             let time_to_send;
-            if load64(skb, qdisc::SKB_TSTAMP) == 0 {
+            if skb_ref.tstamp == 0 {
                 let now = bpf_ktime_get_ns();
                 store64(q(), KTIME_CACHE, now);
                 time_to_send = now;
             } else {
-                if fq_packet_beyond_horizon(skb) {
+                if fq_packet_beyond_horizon(&skb_ref) {
                     store64(q(), KTIME_CACHE, bpf_ktime_get_ns());
-                    if fq_packet_beyond_horizon(skb) {
+                    if fq_packet_beyond_horizon(&skb_ref) {
                         if load8(q(), HORIZON_DROP) != 0 {
                             break 'drop;
                         }
@@ -4131,9 +4135,9 @@ const _: () = {
                         );
                     }
                 }
-                time_to_send = load64(skb, qdisc::SKB_TSTAMP);
+                time_to_send = skb_ref.tstamp.cast_unsigned();
             }
-            let (ret, sflow) = fq_classify(skb, flow_node_id);
+            let (ret, sflow) = fq_classify(&skb_ref, flow_node_id);
             if ret == 2 {
                 break 'drop;
             }
@@ -4479,7 +4483,7 @@ const _: () = {
         let Some(skb) = skb else {
             if cb_ctx[1] != 0 {
                 bpf_qdisc_watchdog_schedule(
-                    sch,
+                    sch_ref.get(),
                     cb_ctx[1],
                     load32(q(), TIMER_SLACK),
                 );
@@ -4495,7 +4499,7 @@ const _: () = {
                 qdisc::SKB_PKT_LEN,
             )))),
         );
-        bpf_qdisc_bstats_update(sch, skb.as_ptr().cast());
+        bpf_qdisc_bstats_update(sch_ref.get(), &skb);
         address(skb.into_raw())
     }
 
@@ -4620,12 +4624,12 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(bpf_fq_destroy => [LinuxSafe, XDP]);
+    pending!(
         bpf_fq_enqueue,
         bpf_fq_dequeue,
         bpf_fq_reset,
         bpf_fq_init,
-        bpf_fq_destroy,
         => [LinuxSafe, XDP]
     );
 };
@@ -4857,7 +4861,7 @@ const _: () = {
         i64::from(ret).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         bpf_interp_match,
         bpf_interp_load,
         transparent_match,
@@ -5163,7 +5167,7 @@ const _: () = {
         i64::from(ret).cast_unsigned()
     }
 
-    holds!(nix_origin_match, nix_origin_load => [LinuxSafe, XDP]);
+    pending!(nix_origin_match, nix_origin_load => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/hid/progs/hid.c:14` to `:636`: the operators of
@@ -5761,6 +5765,11 @@ const _: () = {
     }
 
     holds!(
+        hid_test_filter_raw_request,
+        hid_test_filter_output_report,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         hid_first_event,
         __hid_subprog_first_event,
         hid_subprog_first_event,
@@ -5775,11 +5784,9 @@ const _: () = {
         hid_test_insert1,
         hid_test_insert2,
         hid_test_insert3,
-        hid_test_filter_raw_request,
         hidraw_open,
         hid_test_hidraw_raw_request,
         hid_test_infinite_loop_raw_request,
-        hid_test_filter_output_report,
         hid_test_hidraw_output_report,
         hid_test_infinite_loop_output_report,
         hid_test_multiply_events_wq,

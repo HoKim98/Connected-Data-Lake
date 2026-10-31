@@ -34,6 +34,8 @@ mod queue;
 mod roots;
 mod work;
 mod worker;
+#[cfg(windows)]
+pub(crate) use consts::UNMOUNT;
 pub(crate) use queue::Queue;
 pub use roots::Roots;
 pub(crate) use worker::Operations;
@@ -173,8 +175,13 @@ async fn locations(
         if scope.is_some_and(|scope| scope != resource.id) {
             continue;
         }
+        // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼
+        // 구성해야 한다."
+        // A mounted Windows subdirectory does not replace its volume's root.
         let mount = document.mounts.values().find(|mount| {
-            mount.resource == resource.id && mount.state == "mounted"
+            mount.resource == resource.id
+                && mount.state == "mounted"
+                && (cfg!(not(windows)) || mount.path.is_empty())
         });
         // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼
         // 구성해야 한다." Explicit mounts keep their own browsing root.
@@ -186,17 +193,18 @@ async fn locations(
         }
         let virtual_filesystem =
             resource.kind == ResourceKind::WasmDirectFs && mount.is_none();
-        // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
-        // Browse the registered source while its drive projection is mounted.
-        // The source retains native link metadata for rename and deletion.
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // Browser I/O follows the mounted drive. Its WebSocket queue retains
+        // the source root independently across implementation generations.
         #[cfg(windows)]
-        let root = if virtual_filesystem {
-            resource.details["root"].as_str()
-        } else {
-            resource.details["mountPoint"]
-                .as_str()
-                .or_else(|| mount.map(|mount| mount.target.as_str()))
-        };
+        let root = mount.map(|mount| mount.target.as_str()).or_else(|| {
+            if virtual_filesystem {
+                resource.details["root"].as_str()
+            } else {
+                resource.details["mountPoint"].as_str()
+            }
+        });
         #[cfg(not(windows))]
         let root = mount.map(|mount| mount.target.as_str()).or_else(|| {
             if virtual_filesystem {
@@ -948,6 +956,29 @@ pub async fn execute(
     document: &Document,
     request: &Value,
 ) -> Result<Value> {
+    // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
+    // The dedicated file task can await native ejection while the resident
+    // continues serving the volume's FS-over-WebSocket requests.
+    #[cfg(windows)]
+    if request["operation"] == UNMOUNT {
+        let id = input(request, "id")?;
+        if let Some(record) = document.mounts.get(id) {
+            crate::mount::stop_volume(settings, &record.target).await?;
+            let mut record = record.clone();
+            record.state = UNMOUNTED.into();
+            record.error = None;
+            return Ok(serde_json::to_value(record)?);
+        }
+        let resource = document.resources.get(id).ok_or(ErrorKind::NotFound)?;
+        if resource.details["filesystem"].as_str() != Some("wasm-direct-fs") {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let target = resource.details["mountPoint"]
+            .as_str()
+            .ok_or(ErrorKind::NotFound)?;
+        crate::mount::stop_volume(settings, target).await?;
+        return Ok(json!({"target":target,"state":UNMOUNTED}));
+    }
     let bytes = if request["operation"] == "write" {
         let encoded = input(request, "contents")?;
         if encoded.len() > ENCODED_PART {
@@ -1023,6 +1054,13 @@ pub(crate) async fn open_queue(
                 .unwrap_or(false);
         }
     }
+    location_queue(settings, source).await
+}
+
+async fn location_queue(
+    settings: &Settings,
+    source: Location,
+) -> Result<Queue> {
     let store = if source.virtual_filesystem {
         Some(virtual_store(settings, &source).await?)
     } else {
@@ -1040,7 +1078,16 @@ pub async fn execute_binary(
     bytes: &[u8],
 ) -> Result<wasm_direct_fs_websocket::Reply> {
     if request.get("command").is_some() {
-        let queue = open_queue(settings, user, document, location).await?;
+        // 교시: "마운트 시 드라이브 심볼 \"D:\" 등은 내 입장에서 편리하게
+        // 사용할 수 있는 형태를 의미한다."
+        // Browser commands enter the mounted drive; only a native mount's
+        // source queue bypasses its own projection.
+        let source = locations(settings, document, Some(location))
+            .await?
+            .into_iter()
+            .find(|source| source.id == location)
+            .ok_or(ErrorKind::NotFound)?;
+        let queue = location_queue(settings, source).await?;
         let result = queue.execute(request, bytes).await;
         let flushed = queue.close().await;
         let reply = result?;

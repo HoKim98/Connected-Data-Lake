@@ -208,19 +208,19 @@ async fn apply(
                     Mutation { now, link },
                 )
                 .await?;
-                if answer.status == 409 {
+                if answer.status == consts::HTTP_CONFLICT {
                     continue;
                 }
-                if answer.status != 200 {
+                if answer.status != consts::HTTP_OK {
                     return Ok(answer);
                 }
                 break (key, expires_at);
             };
             Ok(Answer::new(
-                201,
+                consts::HTTP_CREATED,
                 json!({
-                    "url":format!("{}/{}", config.public_origin, key),
-                    "key":key,"expiresAt":expires_at,
+                    (consts::FIELD_URL): format!("{}/{}", config.public_origin, key),
+                    (consts::FIELD_KEY): key, (consts::FIELD_EXPIRY): expires_at,
                 }),
             ))
         }

@@ -51,7 +51,8 @@ pub async fn client(request: Client) -> Result<Answer> {
     let result = async {
         send(socket.as_raw_fd(), &request).await?;
         recv(socket.as_raw_fd()).await
-    }.await;
+    }
+    .await;
     let _ = socket.close().await;
     result
 }

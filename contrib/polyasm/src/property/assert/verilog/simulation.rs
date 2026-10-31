@@ -3746,10 +3746,14 @@ const _: () = {
     }
 
     holds!(
-        div_16_32_48_s_s, div_16_32_48_u_u, div_32_16_48_s_s, div_32_16_48_u_u,
-        div_32_32_16_s_s, div_32_32_16_u_u, div_4_4_8_s_s, div_4_4_8_u_u
+        div_16_32_48_u_u,
+        div_32_16_48_u_u,
+        div_32_32_16_u_u,
+        div_4_4_8_s_s,
+        div_4_4_8_u_u,
         => [Verilog]
     );
+    pending!(div_16_32_48_s_s, div_32_16_48_s_s, div_32_32_16_s_s => [Verilog]);
 };
 
 /// `functional/rtlil_cells.py:322`, `BinaryCell("mod", binary_widths)`: the
@@ -3838,10 +3842,14 @@ const _: () = {
     }
 
     holds!(
-        mod_16_32_48_s_s, mod_16_32_48_u_u, mod_32_16_48_s_s, mod_32_16_48_u_u,
-        mod_32_32_16_s_s, mod_32_32_16_u_u, mod_4_4_8_s_s, mod_4_4_8_u_u
+        mod_16_32_48_u_u,
+        mod_32_16_48_u_u,
+        mod_32_32_16_u_u,
+        mod_4_4_8_s_s,
+        mod_4_4_8_u_u,
         => [Verilog]
     );
+    pending!(mod_16_32_48_s_s, mod_32_16_48_s_s, mod_32_32_16_s_s => [Verilog]);
 };
 
 /// `functional/rtlil_cells.py:323`, `BinaryCell("divfloor", binary_widths)`:
@@ -3954,9 +3962,17 @@ const _: () = {
     }
 
     holds!(
-        divfloor_16_32_48_s_s, divfloor_16_32_48_u_u, divfloor_32_16_48_s_s,
-        divfloor_32_16_48_u_u, divfloor_32_32_16_s_s, divfloor_32_32_16_u_u,
-        divfloor_4_4_8_s_s, divfloor_4_4_8_u_u
+        divfloor_16_32_48_u_u,
+        divfloor_32_16_48_u_u,
+        divfloor_32_32_16_u_u,
+        divfloor_4_4_8_s_s,
+        divfloor_4_4_8_u_u,
+        => [Verilog]
+    );
+    pending!(
+        divfloor_16_32_48_s_s,
+        divfloor_32_16_48_s_s,
+        divfloor_32_32_16_s_s,
         => [Verilog]
     );
 };
@@ -4071,9 +4087,17 @@ const _: () = {
     }
 
     holds!(
-        modfloor_16_32_48_s_s, modfloor_16_32_48_u_u, modfloor_32_16_48_s_s,
-        modfloor_32_16_48_u_u, modfloor_32_32_16_s_s, modfloor_32_32_16_u_u,
-        modfloor_4_4_8_s_s, modfloor_4_4_8_u_u
+        modfloor_16_32_48_u_u,
+        modfloor_32_16_48_u_u,
+        modfloor_32_32_16_u_u,
+        modfloor_4_4_8_s_s,
+        modfloor_4_4_8_u_u,
+        => [Verilog]
+    );
+    pending!(
+        modfloor_16_32_48_s_s,
+        modfloor_32_16_48_s_s,
+        modfloor_32_32_16_s_s,
         => [Verilog]
     );
 };

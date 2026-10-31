@@ -268,7 +268,8 @@ pub(super) async fn run(
                     let entry = entries.entry(user.sub.clone()).or_default();
                     answer(reply, entry.document.clone()).await;
                     // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
-                    if !token.is_empty()
+                    if state.settings.subsystems.relay()
+                        && !token.is_empty()
                         && entry.work.is_none()
                         && closing.is_none()
                     {

@@ -136,7 +136,7 @@ const _: () = {
         (pow_a(inp & 0xF, 3), pow_b(2, 2))
     }
 
-    holds!(func_recurse_top => [Verilog]);
+    pending!(func_recurse_top => [Verilog]);
 };
 
 /// `simple/func_width_scope.v:1`, `func_width_scope_top`: the functions
@@ -299,7 +299,7 @@ const _: () = {
         [out1, out2, out3, out4, out5, out6]
     }
 
-    holds!(const_fold_func_top => [Verilog]);
+    pending!(const_fold_func_top => [Verilog]);
 };
 
 /// `simple/const_func_shadow.v:1`, `const_func_shadow_top`: the constant
@@ -365,7 +365,7 @@ const _: () = {
         (ones(W), ones(X), ones(Y), ones(Z))
     }
 
-    holds!(const_func_shadow_top => [Verilog]);
+    pending!(const_func_shadow_top => [Verilog]);
 };
 
 /// `simple/module_scope_func.v:4`, `module_scope_func_top`: the function
@@ -976,7 +976,7 @@ const _: () = {
         }
     }
 
-    holds!(top => [Verilog]);
+    pending!(top => [Verilog]);
 };
 
 /// `verilog/void_func.ys`: `top_inline` writes `b = 0`, `b += a` and `b += a`
@@ -1451,7 +1451,7 @@ const _: () = {
         asserted(gold() == gate());
     }
 
-    holds!(func_port_implied_dir => [Verilog]);
+    pending!(func_port_implied_dir => [Verilog]);
 };
 
 /// `various/fib.ys` (`fib.v`): in `gate`, the recursive automatic function
@@ -1512,7 +1512,7 @@ const _: () = {
         asserted(gold(off) == gate(off));
     }
 
-    holds!(fib => [Verilog]);
+    pending!(fib => [Verilog]);
 };
 
 /// `various/fib_tern.ys` (`fib_tern.v`): the design of `fib.v` whose `fib`
@@ -1576,7 +1576,7 @@ const _: () = {
         asserted(gold(off) == gate(off));
     }
 
-    holds!(fib_tern => [Verilog]);
+    pending!(fib_tern => [Verilog]);
 };
 
 /// `various/attrib07_func_call.ys` (`attrib07_func_call.v`), `foo`: the

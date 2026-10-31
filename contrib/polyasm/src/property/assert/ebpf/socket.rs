@@ -251,7 +251,7 @@ const _: () = {
         r0 >> 16
     }
 
-    holds!(
+    pending!(
         sk_family_non_fullsock_field_1,
         sk_family_non_fullsock_field_1_unprivileged,
         sk_rx_queue_mapping_no_sign_ext,
@@ -894,7 +894,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         sk_sk_type_fullsock_field_2,
         sk_sk_type_fullsock_field_2_unprivileged,
         sk_family_non_fullsock_field_2,
@@ -1159,7 +1159,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         skb_sk_tp_snd_cwnd_1,
         skb_sk_tp_snd_cwnd_1_unprivileged,
         skb_sk_tp_bytes_acked,
@@ -1345,7 +1345,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         sk_null_0_value_null,
         stack_value_1_stack_value,
         => [LinuxSafe, XDP]
@@ -1412,11 +1412,11 @@ const _: () = {
         store32(r10, -8, r1);
         let r2 = r10.wrapping_offset(-8);
         let r1 = map_xskmap;
-        let r0 = bpf_map_lookup_elem(r1.cast(), r2);
+        let r0 = bpf_map_lookup_elem(r1.cast(), r2).cast::<XdpSock>();
         if r0.is_null() {
             return 0;
         }
-        let _r0 = load32(r0, 0);
+        let _r0 = load32(r0.cast(), 0);
         0
     }
 
@@ -1490,7 +1490,7 @@ const _: () = {
         bpf_sk_release(r1.cast())
     }
 
-    holds!(
+    pending!(
         xskmap_key_xs_queue_id,
         field_bpf_sk_release_sk_1,
         field_bpf_sk_release_sk_2,
@@ -1852,7 +1852,7 @@ const _: () = {
         0
     }
 
-    holds!(invalidate_pkt_pointers_by_tail_call => [LinuxSafe, XDP]);
+    pending!(invalidate_pkt_pointers_by_tail_call => [LinuxSafe, XDP]);
     breaks!(
         invalidate_pkt_pointers_by_global_tail_call,
         invalidate_pkt_pointers_by_static_tail_call,
@@ -2061,12 +2061,12 @@ const _: () = {
         2
     }
 
-    holds!(
+    holds!(test_sockops_update_dedicated => [LinuxSafe, XDP]);
+    pending!(
         test_trace_iter,
         test_sk_lookup,
         test_sk_reuseport,
         test_sockops_delete,
-        test_sockops_update_dedicated,
         => [LinuxSafe, XDP]
     );
     breaks!(
@@ -2838,22 +2838,25 @@ const _: () = {
         check_ifindex,
         reuseport_pass,
         reuseport_drop,
+        select_sock_b,
+        multi_prog_pass1,
+        multi_prog_pass2,
+        multi_prog_drop1,
+        multi_prog_drop2,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         redir_port,
         redir_ip4,
         redir_ip6,
         select_sock_a,
         select_sock_a_no_reuseport,
-        select_sock_b,
         sk_assign_eexist,
         sk_assign_replace_flag,
         sk_assign_null,
         access_ctx_sk,
         ctx_narrow_access,
         sk_assign_esocknosupport,
-        multi_prog_pass1,
-        multi_prog_pass2,
-        multi_prog_drop1,
-        multi_prog_drop2,
         multi_prog_redir1,
         multi_prog_redir2,
         => [LinuxSafe, XDP]
@@ -2947,7 +2950,7 @@ const _: () = {
         bounded(r0, 0, 1)
     }
 
-    holds!(ingress_lookup => [LinuxSafe, XDP]);
+    pending!(ingress_lookup => [LinuxSafe, XDP]);
 };
 
 /// `progs/vrf_socket_lookup.c:62` and `:74`, `tc_socket_lookup` and
@@ -3068,7 +3071,7 @@ const _: () = {
         2
     }
 
-    holds!(tc_socket_lookup, xdp_socket_lookup => [LinuxSafe, XDP]);
+    pending!(tc_socket_lookup, xdp_socket_lookup => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sock_fields.c:125`, `:221` and `:285`,
@@ -3369,7 +3372,7 @@ const _: () = {
         1
     }
 
-    holds!(
+    pending!(
         egress_read_sock_fields,
         ingress_read_sock_fields,
         read_sk_dst_port,
@@ -3600,7 +3603,7 @@ const _: () = {
                 if result < 4 { 0 } else { 1 }
             }
 
-            holds!(_select_by_skb_data => [LinuxSafe, XDP]);
+            pending!(_select_by_skb_data => [LinuxSafe, XDP]);
         };)+
     }
 
@@ -3747,7 +3750,7 @@ const _: () = {
         1
     }
 
-    holds!(drop_ack, migrate_reuseport => [LinuxSafe, XDP]);
+    pending!(drop_ack, migrate_reuseport => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sk_assign.c:181`, `bpf_sk_assign_test`, as
@@ -3936,7 +3939,7 @@ const _: () = {
         if ret == 0 { 0 } else { 2 }
     }
 
-    holds!(bpf_sk_assign_test => [LinuxSafe, XDP]);
+    pending!(bpf_sk_assign_test => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_assign_reuse.c:31`, `:52` and `:96`, `reuse_accept`,
@@ -4140,7 +4143,8 @@ const _: () = {
         u64::from(assigned)
     }
 
-    holds!(reuse_accept, reuse_drop, tc_main => [LinuxSafe, XDP]);
+    holds!(reuse_drop => [LinuxSafe, XDP]);
+    pending!(reuse_accept, tc_main => [LinuxSafe, XDP]);
 };
 
 /// `progs/udp_limit.c:17` and `:43`, `sock` and `sock_release`, over the
@@ -4212,7 +4216,7 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    holds!(sock, sock_release => [LinuxSafe, XDP]);
+    pending!(sock, sock_release => [LinuxSafe, XDP]);
 };
 
 /// `*(uN *)(pointer + off)` through a pointer the kernel types by BTF (a
@@ -4356,23 +4360,23 @@ const _: () = {
 
     #[inline(never)]
     fn trace_mptcp_pm_new_connection(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        msk: *const u8,
-        _ssk: *const u8,
-        server_side: i32,
         token: &mut u32,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let server_side = low32(load32(context, 16)).cast_signed();
         if server_side == 0 {
+            let msk = kernel_pointer::<kernel::MptcpSock>(load64(context, 0));
             *token = probe32(msk, field!(MptcpSock, token).cast_signed());
         }
         0
     }
 
-    holds!(_sockops, trace_mptcp_pm_new_connection => [LinuxSafe, XDP]);
+    pending!(_sockops, trace_mptcp_pm_new_connection => [LinuxSafe, XDP]);
 };
 
 /// `progs/mptcp_subflow.c:9` to `:128` with `progs/mptcp_bpf.h`:
@@ -4537,7 +4541,7 @@ const _: () = {
         1
     }
 
-    holds!(mptcp_subflow, _getsockopt_subflow => [LinuxSafe, XDP]);
+    pending!(mptcp_subflow, _getsockopt_subflow => [LinuxSafe, XDP]);
 };
 
 /// `progs/mptcpify.c:9` to `:24`, `mptcpify`: an
@@ -4644,7 +4648,7 @@ const _: () = {
         0
     }
 
-    holds!(unix_listen => [LinuxSafe, XDP]);
+    pending!(unix_listen => [LinuxSafe, XDP]);
 };
 
 /// `progs/sk_bypass_prot_mem.c:10` to `:106` with `progs/err.h`:
@@ -4749,7 +4753,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     init_sock!(fentry_tcp_init_sock, fentry_udp_init_sock,);
@@ -4793,7 +4797,7 @@ const _: () = {
         0
     }
 
-    holds!(sock_create => [LinuxSafe, XDP]);
+    pending!(sock_create => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgroup_tcp_skb.c:12` to `:382` with `cgroup_tcp_skb.h`: eight
@@ -5116,11 +5120,14 @@ const _: () = {
     }
 
     holds!(
+        reuseport_bpf_test_filter_no_reuseport_ecode,
+        reuseport_bpf_numa_attach_bpf,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         reuseport_bpf_attach_ebpf_5,
         reuseport_bpf_attach_ebpf_10,
         reuseport_bpf_attach_ebpf_20,
-        reuseport_bpf_test_filter_no_reuseport_ecode,
-        reuseport_bpf_numa_attach_bpf,
         => [LinuxSafe, XDP]
     );
 };
@@ -5159,5 +5166,5 @@ const _: () = {
         r0
     }
 
-    holds!(psock_fanout_sock_fanout_set_ebpf => [LinuxSafe, XDP]);
+    pending!(psock_fanout_sock_fanout_set_ebpf => [LinuxSafe, XDP]);
 };

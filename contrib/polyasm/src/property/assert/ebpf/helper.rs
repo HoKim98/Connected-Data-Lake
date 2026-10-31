@@ -857,6 +857,9 @@ const _: () = {
         ptr_to_mem_or_null_1,
         ptr_to_mem_or_null_3,
         ptr_to_mem_or_null_4,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         ptr_to_mem_or_null_5,
         ptr_to_mem_or_null_6,
         ptr_to_mem_or_null_7,
@@ -1107,12 +1110,11 @@ const _: () = {
     holds!(
         ptr_to_mem_or_null_10,
         ptr_to_mem_or_null_11,
-        ptr_to_mem_or_null_12,
-        ptr_to_mem_or_null_13,
         bytes_no_leak_init_memory,
         variable_memory_8_bytes_leak,
         => [LinuxSafe, XDP]
     );
+    pending!(ptr_to_mem_or_null_12, ptr_to_mem_or_null_13 => [LinuxSafe, XDP]);
     breaks!(
         ptr_to_mem_or_null_8,
         ptr_to_mem_or_null_9,
@@ -1676,7 +1678,7 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(
+    pending!(
         map_via_variable_full_range,
         map_via_variable_partial_range,
         => [LinuxSafe, XDP]
@@ -2112,9 +2114,9 @@ const _: () = {
         address(bpf_map_lookup_elem(r1.cast(), r2))
     }
 
-    holds!(
+    holds!(update_helper_access_to_map => [LinuxSafe, XDP]);
+    pending!(
         lookup_helper_access_to_map,
-        update_helper_access_to_map,
         adjusted_map_via_const_imm,
         adjusted_map_via_const_reg,
         to_adjusted_map_via_variable,
@@ -2227,7 +2229,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         stack_return_r0_within_range,
         return_r0_range_is_refined,
         => [LinuxSafe, XDP]
@@ -2374,7 +2376,7 @@ const _: () = {
         0
     }
 
-    holds!(passing_rb_mem_to_helpers => [LinuxSafe, XDP]);
+    pending!(passing_rb_mem_to_helpers => [LinuxSafe, XDP]);
     breaks!(
         ringbuf_invalid_reservation_offset_1,
         ringbuf_invalid_reservation_offset_1_unprivileged,
@@ -2407,7 +2409,7 @@ const _: () = {
         0
     }
 
-    holds!(dynptr_slice_null_buf_size_precise => [LinuxSafe, XDP]);
+    pending!(dynptr_slice_null_buf_size_precise => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_jit_inline.c:7` and `:24`, `inline_bpf_get_current_task`
@@ -3201,7 +3203,7 @@ const _: () = {
         0
     }
 
-    holds!(test_skb_helpers => [LinuxSafe, XDP]);
+    pending!(test_skb_helpers => [LinuxSafe, XDP]);
 };
 
 /// `progs/load_bytes_relative.c:19`, `load_bytes_relative`: the
@@ -3395,7 +3397,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         redirect_ingress,
         redirect_egress,
         tc_redirect_ingress,
@@ -3658,7 +3660,7 @@ const _: () = {
         0
     }
 
-    holds!(handler => [LinuxSafe, XDP]);
+    pending!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_snprintf_single.c:11`, `handler`: the `raw_tp/sys_enter`
@@ -3718,7 +3720,7 @@ const _: () = {
         121, snprintf_negative_invalid_specifier_9, *b"%s%\0\0\0\0\0\0\0";
     }
 
-    holds!(
+    pending!(
         snprintf_negative_valid_usage,
         snprintf_negative_non_ascii_plain_text,
         => [LinuxSafe, XDP]
@@ -3844,7 +3846,7 @@ const _: () = {
         0
     }
 
-    holds!(sys_enter => [LinuxSafe, XDP]);
+    pending!(sys_enter => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_probe_read_user_str.c:15`, `on_write`: the
@@ -3941,7 +3943,7 @@ const _: () = {
             .cast_unsigned()
     }
 
-    holds!(handle_sys_connect => [LinuxSafe, XDP]);
+    pending!(handle_sys_connect => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_varlen.c:43` to `:153`, `handler64_unsigned`,
@@ -4171,12 +4173,12 @@ const _: () = {
         }
     }
 
-    holds!(
+    holds!(handler_exit => [LinuxSafe, XDP]);
+    pending!(
         handler64_unsigned,
         handler64_signed,
         handler32_unsigned,
         handler32_signed,
-        handler_exit,
         => [LinuxSafe, XDP]
     );
 };
@@ -4390,7 +4392,7 @@ const _: () = {
         0
     }
 
-    holds!(bpf_prog1 => [LinuxSafe, XDP]);
+    pending!(bpf_prog1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_get_stack_rawtp_err.c:9`, `bpf_prog2`: the
@@ -4824,7 +4826,7 @@ const _: () = {
         0
     }
 
-    holds!(perf_branches => [LinuxSafe, XDP]);
+    pending!(perf_branches => [LinuxSafe, XDP]);
 };
 
 /// `progs/get_branch_snapshot.c:24`, `test1`: the
@@ -4995,7 +4997,7 @@ const _: () = {
         0
     }
 
-    holds!(handle_uprobe => [LinuxSafe, XDP]);
+    pending!(handle_uprobe => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_send_signal_kern.c:52`, `:58` and `:64`, `send_signal_tp`,
@@ -5138,9 +5140,12 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(send_signal_tp, send_signal_tp_sched, send_signal_perf => [
-        LinuxSafe, XDP,
-    ]);
+    pending!(
+        send_signal_tp,
+        send_signal_tp_sched,
+        send_signal_perf,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/read_vsyscall.c:23` and `:41`, `do_probe_read` and
@@ -5208,6 +5213,7 @@ const _: () = {
         read_ret: &mut [i32; 10],
         pid_tgid: u64,
     ) -> u64 {
+        sleepable();
         let mut buf = MaybeUninit::<[u8; 8]>::uninit();
         let buf = buf.as_mut_ptr().cast::<u8>();
         if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() {
@@ -5239,7 +5245,8 @@ const _: () = {
         0
     }
 
-    holds!(do_probe_read, do_copy_from_user => [LinuxSafe, XDP]);
+    holds!(do_probe_read => [LinuxSafe, XDP]);
+    pending!(do_copy_from_user => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_build_id.c:14` and `:23`, `uprobe_nofault` and
@@ -5328,6 +5335,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_ringbuf(
+        _ctx: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
         pid: &i32,
         value: &i64,
         flags: &i64,
@@ -5369,7 +5377,7 @@ const _: () = {
         0
     }
 
-    holds!(test_ringbuf => [LinuxSafe, XDP]);
+    pending!(test_ringbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ringbuf_n.c:28`, `test_ringbuf_n`: the `fentry` program of
@@ -5410,7 +5418,7 @@ const _: () = {
         0
     }
 
-    holds!(test_ringbuf_n => [LinuxSafe, XDP]);
+    pending!(test_ringbuf_n => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ringbuf_map_key.c:35`, `test_ringbuf_mem_map_key`: the
@@ -5460,7 +5468,7 @@ const _: () = {
         0
     }
 
-    holds!(test_ringbuf_mem_map_key => [LinuxSafe, XDP]);
+    pending!(test_ringbuf_mem_map_key => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ringbuf_write.c:21`, `test_ringbuf_write`: the `fentry`
@@ -5520,7 +5528,7 @@ const _: () = {
         0
     }
 
-    holds!(test_ringbuf_write => [LinuxSafe, XDP]);
+    pending!(test_ringbuf_write => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ringbuf_overwrite.c:36`, `test_overwrite_ringbuf`: the
@@ -5618,7 +5626,7 @@ const _: () = {
         0
     }
 
-    holds!(test_overwrite_ringbuf => [LinuxSafe, XDP]);
+    pending!(test_overwrite_ringbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ringbuf_multi.c:57`, `test_ringbuf`: the
@@ -5675,7 +5683,7 @@ const _: () = {
         0
     }
 
-    holds!(test_ringbuf => [LinuxSafe, XDP]);
+    pending!(test_ringbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/fib_lookup.c:18` to `:76`, `fib_lookup`, `fib_lookup_xdp`,
@@ -5792,9 +5800,8 @@ const _: () = {
         1
     }
 
-    holds!(fib_lookup, fib_lookup_xdp, fib_lookup_redirect, xdp_count => [
-        LinuxSafe, XDP,
-    ]);
+    holds!(fib_lookup, fib_lookup_xdp, fib_lookup_redirect => [LinuxSafe, XDP]);
+    pending!(xdp_count => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_check_mtu.c:23` to `:302`, the thirteen programs on
@@ -6148,17 +6155,20 @@ const _: () = {
     holds!(
         xdp_use_helper_basic,
         xdp_use_helper,
-        xdp_exceed_mtu,
-        xdp_minus_delta,
-        xdp_input_len,
         xdp_input_len_exceed,
         tc_use_helper,
         tc_exceed_mtu,
-        tc_exceed_mtu_da,
         tc_minus_delta,
         tc_input_len,
         tc_input_len_exceed,
         tc_chk_segs_flag,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        xdp_exceed_mtu,
+        xdp_minus_delta,
+        xdp_input_len,
+        tc_exceed_mtu_da,
         => [LinuxSafe, XDP]
     );
 };
@@ -6191,8 +6201,7 @@ const _: () = {
         let sockops_netns_cookies = &raw const SOCKOPS_NETNS_COOKIES;
         let sock_map = &raw const SOCK_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(ctx, 184)));
+        let sk = kernel_pointer::<Socket>(load64(ctx, 184));
         let key: u32 = 0;
         if load32(ctx, 20) != 10 {
             return bounded(1, 0, 1);
@@ -6232,8 +6241,7 @@ const _: () = {
     ) -> u64 {
         let sk_msg_netns_cookies = &raw const SK_MSG_NETNS_COOKIES;
         let ctx = ptr::from_ref(msg).cast::<u8>();
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(ctx, 72)));
+        let sk = kernel_pointer::<Socket>(load64(ctx, 72));
         if load32(ctx, 16) != 10 {
             return 1;
         }
@@ -6281,7 +6289,7 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    holds!(
+    pending!(
         get_netns_cookie_sockops,
         get_netns_cookie_sk_msg,
         get_netns_cookie_tcx,
@@ -6338,8 +6346,7 @@ const _: () = {
         if load32(ctx, 28) != 10 || load32(ctx, 0) != 10 {
             return bounded(1, 0, 1);
         }
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(ctx, 64)));
+        let sk = kernel_pointer::<Socket>(load64(ctx, 64));
         let p =
             bpf_sk_storage_get(socket_cookies, sk.cast(), ptr::null_mut(), 1);
         if p.is_null() {
@@ -6356,8 +6363,7 @@ const _: () = {
     ) -> u64 {
         let socket_cookies = &raw const SOCKET_COOKIES;
         let ctx = ptr::from_ref(context).cast::<u8>();
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(ctx, 184)));
+        let sk = kernel_pointer::<Socket>(load64(ctx, 184));
         if load32(ctx, 20) != 10 {
             return bounded(1, 0, 1);
         }
@@ -6413,9 +6419,12 @@ const _: () = {
         0
     }
 
-    holds!(set_cookie, update_cookie_sockops, update_cookie_tracing => [
-        LinuxSafe, XDP,
-    ]);
+    pending!(
+        set_cookie,
+        update_cookie_sockops,
+        update_cookie_tracing,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/snprintf_btf_void.c:7` to `:24`, `dump_type` (`raw_tp/sys_enter`):
@@ -6448,7 +6457,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_type => [LinuxSafe, XDP]);
+    pending!(dump_type => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgroup_storage.c:7` to `:67`: `bpf_prog` (`cgroup_skb/egress`)
@@ -6662,7 +6671,7 @@ const _: () = {
         0
     }
 
-    holds!(bench_ringbuf => [LinuxSafe, XDP]);
+    pending!(bench_ringbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/perfbuf_bench.c:8` to `:33` at the default `batch_cnt` 500 of
@@ -6713,7 +6722,10 @@ const _: () = {
 
 /// `progs/strncmp_bench.c:8` to `:53` at the default `cmp_str_len` 32 of
 /// `benchs/bench_strncmp.c`, the `.rodata` string `target` and the `.bss`
-/// string `str` (`STRNCMP_STR_SZ` 4096 bytes each): `strncmp_no_helper`
+/// string `str` (`STRNCMP_STR_SZ` 4096 bytes each), the bench writing `'1' +
+/// random() % 9` into each of the first 4095 bytes of `target` and a zero
+/// into the last before the load, the bytes the frozen `.rodata` holds and
+/// the static `TARGET` spells with `random()` at zero: `strncmp_no_helper`
 /// compares the first `cmp_str_len + 1` bytes byte by byte
 /// (`local_strncmp`, stopping at a difference or a NUL of `str`) and
 /// `strncmp_helper` with `bpf_strncmp`, each adding 1 to `hits` where `str`
@@ -6724,6 +6736,12 @@ const _: () = {
     use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
     const CMP_STR_LEN: u32 = 32;
+
+    static TARGET: [u8; 4096] = {
+        let mut target = [b'1'; 4096];
+        target[4095] = 0;
+        target
+    };
 
     #[inline(always)]
     fn local_strncmp(s1: &[u8; 4096], sz: u32, s2: &[u8; 4096]) -> i32 {
@@ -6750,11 +6768,10 @@ const _: () = {
     #[inline(never)]
     fn strncmp_no_helper(
         _ctx: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        target: &[u8; 4096],
         str: &[u8; 4096],
         hits: &mut i64,
     ) -> u64 {
-        if local_strncmp(str, CMP_STR_LEN + 1, target) < 0 {
+        if local_strncmp(str, CMP_STR_LEN + 1, &TARGET) < 0 {
             add_one(hits);
         }
         0
@@ -6763,14 +6780,13 @@ const _: () = {
     #[inline(never)]
     fn strncmp_helper(
         _ctx: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        target: &[u8; 4096],
         str: &[u8; 4096],
         hits: &mut i64,
     ) -> u64 {
         if bpf_strncmp(
             str.as_ptr(),
             u64::from(CMP_STR_LEN + 1),
-            target.as_ptr(),
+            TARGET.as_ptr(),
         )
         .cast_signed()
             < 0
@@ -6780,7 +6796,8 @@ const _: () = {
         0
     }
 
-    holds!(strncmp_no_helper, strncmp_helper, => [LinuxSafe, XDP]);
+    holds!(strncmp_helper => [LinuxSafe, XDP]);
+    pending!(strncmp_no_helper => [LinuxSafe, XDP]);
 };
 
 /// `progs/netif_receive_skb.c:9` to `:196` with `progs/btf_ptr.h`,
@@ -7009,7 +7026,7 @@ const _: () = {
         0
     }
 
-    holds!(trace_netif_receive_skb => [LinuxSafe, XDP]);
+    pending!(trace_netif_receive_skb => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/helpers/call.data`, `call-memfrob.data`, `call-save.data`

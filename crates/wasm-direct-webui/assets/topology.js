@@ -107,13 +107,12 @@ export class Topology {
     this.state.expanded ??= new Set();
     this.data=compact?data:fold(data,this.state.expanded);
     this.abort=new AbortController();
-    const bounds=svg.getBoundingClientRect();
-    this.aspect=bounds.width/Math.max(1,bounds.height);
-    this.layout=arrange(this.data,compact,this.aspect);
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+    this.layout=arrange(this.data,compact);
     this.nodes=new Map();this.edges=[];
     this.render();this.bind();
-    this.resize=new ResizeObserver(()=>this.resizeView());this.resize.observe(svg);
-    this.resizeView();
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+    this.resize=new ResizeObserver(([entry])=>this.resizeView(entry.contentRect));this.resize.observe(svg);
   }
   element(name,attributes,parent=this.svg) {
     const element=document.createElementNS(namespace,name);
@@ -122,7 +121,6 @@ export class Topology {
   }
   render() {
     const {positions,regions}=this.layout;
-    this.labels=[];
     this.layer=this.element("g",{class:"graph-layer"});
     if (!this.compact) for (const region of regions) {
       this.element("rect",{class:"graph-region",x:region.x,y:region.y,width:region.width,height:region.height,rx:24},this.layer);
@@ -145,10 +143,11 @@ export class Topology {
       const glyph=this.element("svg",{x:-p.width/2+(this.compact?8:19),y:this.compact?-6:-9,width:this.compact?12:18,height:this.compact?12:18,class:"icon","aria-hidden":true},node);
       this.element("use",{href:`#cdl-icon-${symbol(vertex)}`},glyph);
       this.element("circle",{class:"graph-status",cx:p.width/2-(this.compact?8:15),cy:0,r:this.compact?3:4},node);
-      const label=this.element("text",{class:"graph-title",x:0,y:major?-3:-2,"text-anchor":"middle"},node);
       const available=p.width-(this.compact?48:108),content=title(vertex);
+      // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+      const label=document.createElement("div");label.className="graph-title";
       label.textContent=content;
-      this.labels.push({label,available,content});
+      this.element("foreignObject",{x:-available/2,y:major?-17:-16,width:available,height:20},node).append(label);
       const caption=vertex.members?`${vertex.members.length}`:vertex.kind==="workspace"?`${nodeCount} node${nodeCount===1?"":"s"}`:vertex.kind==="machine"?`${platformName(vertex.platform)}, ${p.count ?? 0}`:names[vertex.kind] || categories[vertex.kind] || "Linked resource";
       this.element("text",{class:"graph-caption",x:0,y:major?16:14,"text-anchor":"middle"},node).textContent=caption;
       this.element("title",{},node).textContent=`${content}, ${caption}, ${stateName(color)}`;
@@ -160,29 +159,13 @@ export class Topology {
       });
       this.nodes.set(vertex.id,node);
     }
-    this.fitLabels();
-    if(document.fonts.status!=="loaded")document.fonts.ready.then(()=>{if(this.svg.isConnected&&!this.abort.signal.aborted)this.fitLabels();});
     const search=this.svg.closest(".topology-panel")?.querySelector("[data-graph-search]");
     if(search)search.value=this.state.query || "";
     this.search(this.state.query || "",false);
     this.highlight(this.nodes.has(this.state.selected)?this.state.selected:undefined);
   }
-  fitLabels() {
-    // Write all labels before measuring the rendered font. Each search step
-    // then needs one layout pass instead of a pass for every node and letter.
-    for(const {label,content}of this.labels)label.textContent=content;
-    const trimmed=this.labels.filter(({label,available})=>label.getComputedTextLength()>available).map(item=>({...item,low:0,high:item.content.length}));
-    let pending=trimmed;
-    while(pending.length) {
-      for(const item of pending){item.mid=Math.ceil((item.low+item.high)/2);item.label.textContent=item.content.slice(0,item.mid)+"…";}
-      const widths=pending.map(item=>item.label.getComputedTextLength());
-      pending.forEach((item,index)=>{if(widths[index]<=item.available)item.low=item.mid;else item.high=item.mid-1;});
-      pending=pending.filter(item=>item.low<item.high);
-    }
-    for(const item of trimmed)item.label.textContent=item.content.slice(0,item.low)+"…";
-  }
-  resizeView() {
-    const rect=this.svg.getBoundingClientRect();if(!rect.width || !rect.height)return;
+  resizeView(rect=this.svg.getBoundingClientRect()) {
+    if(!rect.width || !rect.height)return;
     this.width=rect.width;this.height=rect.height;
     this.aspect=this.width/this.height;
     this.svg.setAttribute("viewBox",`0 0 ${this.width} ${this.height}`);

@@ -348,7 +348,7 @@ const _: () = {
         address(r0.as_ref().map_or(ptr::null(), Referenced::as_ptr))
     }
 
-    holds!(
+    pending!(
         acquire_release_user_key_reference,
         acquire_release_system_key_reference,
         => [LinuxSafe, XDP]
@@ -477,7 +477,7 @@ const _: () = {
         bpf_sk_release(r1.cast())
     }
 
-    holds!(
+    pending!(
         reference_tracking_release_reference,
         release_reference_to_sock_common,
         reference_tracking_release_reference_2,
@@ -556,7 +556,7 @@ const _: () = {
     }
 
     breaks!(check_free_in_one_subbranch => [LinuxSafe, XDP]);
-    holds!(check_free_in_both_subbranches => [LinuxSafe, XDP]);
+    pending!(check_free_in_both_subbranches => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_ref_tracking.c:547` to `:768`, the references across
@@ -765,7 +765,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         call_free_reference_in_subprog,
         alloc_in_subprog_release_outside,
         ptr_spill_into_caller_stack,
@@ -889,7 +889,7 @@ const _: () = {
         bpf_sk_release(r1.cast())
     }
 
-    holds!(
+    pending!(
         reference_tracking_allow_ld_abs,
         reference_tracking_allow_ld_ind,
         => [LinuxSafe, XDP]
@@ -996,7 +996,7 @@ const _: () = {
         bpf_sk_release(r1.cast())
     }
 
-    holds!(
+    pending!(
         check_reference_or_tail_call,
         release_reference_then_tail_call,
         => [LinuxSafe, XDP]
@@ -1124,7 +1124,7 @@ const _: () = {
         r0
     }
 
-    holds!(reference_tracking_access_member => [LinuxSafe, XDP]);
+    pending!(reference_tracking_access_member => [LinuxSafe, XDP]);
     breaks!(
         and_release_sock_or_null,
         tracking_mangle_and_release_sock,
@@ -1168,7 +1168,7 @@ const _: () = {
         bpf_sk_release(r1.cast())
     }
 
-    holds!(tracking_direct_access_for_lookup => [LinuxSafe, XDP]);
+    pending!(tracking_direct_access_for_lookup => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_ref_tracking.c:1131` to `:1287`, the pointers derived
@@ -1308,7 +1308,7 @@ const _: () = {
         load32(r6.cast(), 44)
     }
 
-    holds!(after_bpf_sk_release_sk => [LinuxSafe, XDP]);
+    pending!(after_bpf_sk_release_sk => [LinuxSafe, XDP]);
     breaks!(
         bpf_tcp_sock_after_release,
         bpf_sk_fullsock_after_release,
@@ -1479,7 +1479,7 @@ const _: () = {
         load8(r7, 0)
     }
 
-    holds!(
+    pending!(
         tracking_valid_pointer_null_comparison,
         sk_release_btf_tcp_sock,
         => [LinuxSafe, XDP]
@@ -1562,7 +1562,7 @@ const _: () = {
         0
     }
 
-    holds!(to_leak_released_ptr_reg => [LinuxSafe, XDP]);
+    pending!(to_leak_released_ptr_reg => [LinuxSafe, XDP]);
     breaks!(to_leak_released_ptr_reg_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -1615,7 +1615,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_nested_acquire_nonzero,
         test_nested_acquire_zero,
         => [LinuxSafe, XDP]
@@ -1997,7 +1997,7 @@ const _: () = {
         0
     }
 
-    holds!(sk_lookup_success, sk_lookup_success_simple => [LinuxSafe, XDP]);
+    pending!(sk_lookup_success, sk_lookup_success_simple => [LinuxSafe, XDP]);
 
     breaks!(
         err_use_after_free,

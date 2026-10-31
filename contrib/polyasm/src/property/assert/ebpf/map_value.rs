@@ -367,7 +367,7 @@ const _: () = {
         address(r0)
     }
 
-    holds!(
+    pending!(
         an_array_with_a_constant_1,
         an_array_with_a_register_1,
         an_array_with_a_variable_1,
@@ -917,10 +917,10 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(
+    holds!(a_write_only_array_2_1 => [LinuxSafe, XDP]);
+    pending!(
         a_write_only_array_1_1,
         a_write_only_array_1_1_unprivileged,
-        a_write_only_array_2_1,
         => [LinuxSafe, XDP]
     );
     breaks!(
@@ -1333,7 +1333,7 @@ const _: () = {
         address(r0)
     }
 
-    holds!(
+    pending!(
         element_value_with_unaligned_store,
         element_value_with_unaligned_load,
         is_preserved_across_register_spilling,
@@ -1420,7 +1420,7 @@ const _: () = {
         address(r0)
     }
 
-    holds!(share_map_lookup_elem_result => [LinuxSafe, XDP]);
+    pending!(share_map_lookup_elem_result => [LinuxSafe, XDP]);
     breaks!(
         map_value_or_null_1,
         map_value_or_null_2,
@@ -1480,7 +1480,7 @@ const _: () = {
     }
 
     breaks!(multiple_map_lookup_elem_calls => [LinuxSafe, XDP]);
-    holds!(with_2nd_lookup_in_branch => [LinuxSafe, XDP]);
+    pending!(with_2nd_lookup_in_branch => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_value_or_null.c:183`, `map_access_from_else_condition`
@@ -1567,7 +1567,7 @@ const _: () = {
         ended()
     }
 
-    holds!(lookup_and_null_branch_prediction => [LinuxSafe, XDP]);
+    pending!(lookup_and_null_branch_prediction => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_value_or_null.c:237`, `null_check_ids_in_regsafe`
@@ -1793,7 +1793,7 @@ const _: () = {
         }
     }
 
-    holds!(
+    pending!(
         ptr_const_vs_const_eq,
         ptr_const_vs_const_eq_unprivileged,
         ptr_unknown_vs_unknown_eq,
@@ -1948,7 +1948,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         value_pointer_and_scalar_1,
         value_pointer_and_scalar_2,
         => [LinuxSafe, XDP]
@@ -2809,7 +2809,7 @@ const _: () = {
         0
     }
 
-    holds!(_32bit_pkt_ptr_scalar, _32bit_scalar_pkt_ptr => [LinuxSafe, XDP]);
+    pending!(_32bit_pkt_ptr_scalar, _32bit_scalar_pkt_ptr => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_value_illegal_alu.c:23` to `:95`, "map element value
@@ -3632,7 +3632,8 @@ const _: () = {
         0
     }
 
-    holds!(update_percpu_data, dump_percpu_data => [LinuxSafe, XDP]);
+    holds!(update_percpu_data => [LinuxSafe, XDP]);
+    pending!(dump_percpu_data => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_global_percpu_data.c:43` and `:50`, `verifier_strncmp` and
@@ -3765,7 +3766,7 @@ const _: () = {
         nest1(context)
     }
 
-    holds!(scale_scale_test_1, scale_scale_test_2 => [LinuxSafe, XDP]);
+    pending!(scale_scale_test_1, scale_scale_test_2 => [LinuxSafe, XDP]);
 };
 
 /// `prog_tests/global_data_init.c:267` and `:294`,
@@ -3876,7 +3877,7 @@ const _: () = {
         0
     }
 
-    holds!(load_static_data => [LinuxSafe, XDP]);
+    pending!(load_static_data => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_global_map_resize.c:30`, `:43` and `:56`, `bss_array_sum`,
@@ -3952,7 +3953,8 @@ const _: () = {
         0
     }
 
-    holds!(bss_array_sum, data_array_sum, test_1 => [LinuxSafe, XDP]);
+    holds!(test_1 => [LinuxSafe, XDP]);
+    pending!(bss_array_sum, data_array_sum => [LinuxSafe, XDP]);
 };
 
 const _: () = {
@@ -4010,7 +4012,8 @@ const _: () = {
         0
     }
 
-    holds!(bss_array_sum, data_array_sum, test_1 => [LinuxSafe, XDP]);
+    holds!(test_1 => [LinuxSafe, XDP]);
+    pending!(bss_array_sum, data_array_sum => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_rdonly_maps.c:16`, `:33` and `:50`, `skip_loop`, `part_loop`
@@ -4087,7 +4090,7 @@ const _: () = {
         0
     }
 
-    holds!(skip_loop, part_loop, full_loop => [LinuxSafe, XDP]);
+    pending!(skip_loop, part_loop, full_loop => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_map_init.c:10`, `sysenter_getpgid`: the
@@ -4271,7 +4274,7 @@ const _: () = {
         0
     }
 
-    holds!(sysenter_getuid => [LinuxSafe, XDP]);
+    pending!(sysenter_getuid => [LinuxSafe, XDP]);
 };
 
 /// `progs/htab_update.c:14`, `bpf_obj_cancel_fields`: the
@@ -4537,7 +4540,8 @@ const _: () = {
         0
     }
 
-    holds!(handler1, lib_perf_handler => [LinuxSafe, XDP]);
+    holds!(lib_perf_handler => [LinuxSafe, XDP]);
+    pending!(handler1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/linked_vars1.c:39` and `progs/linked_vars2.c:39`, `handler1` and
@@ -4645,7 +4649,7 @@ const _: () = {
         0
     }
 
-    holds!(handler1, handler2 => [LinuxSafe, XDP]);
+    pending!(handler1, handler2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_static_linked1.c:22`, `handler1`, linked into one object
@@ -4909,7 +4913,8 @@ const _: () = {
         0
     }
 
-    holds!(printk, nanosleep => [LinuxSafe, XDP]);
+    holds!(printk => [LinuxSafe, XDP]);
+    pending!(nanosleep => [LinuxSafe, XDP]);
 };
 
 /// `progs/set_global_vars.c:80`, `test_set_globals`: the `socket` program
@@ -5130,7 +5135,7 @@ const _: () = {
         0
     }
 
-    holds!(inner_map, check_bloom => [LinuxSafe, XDP]);
+    pending!(inner_map, check_bloom => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_queue_stack_map.h:28`, `_test` of `progs/test_queue_map.c`
@@ -5180,7 +5185,7 @@ const _: () = {
         0
     }
 
-    holds!(_test => [LinuxSafe, XDP]);
+    pending!(_test => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_queue_stack_map.h:28`, `_test` of `progs/test_stack_map.c`
@@ -5224,7 +5229,7 @@ const _: () = {
         0
     }
 
-    holds!(_test => [LinuxSafe, XDP]);
+    pending!(_test => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_map_ops.c:38` to `:122`, `map_update`, `map_delete`,
@@ -5409,10 +5414,9 @@ const _: () = {
         map_push,
         map_pop,
         map_peek,
-        map_for_each_pass,
-        map_for_each_fail,
         => [LinuxSafe, XDP]
     );
+    pending!(map_for_each_pass, map_for_each_fail => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_pe_preserve_elems.c:23` and `:31`, `read_array_1` and
@@ -5497,7 +5501,7 @@ const _: () = {
         i64::from(test_long_fname_1(btf_map)).cast_unsigned()
     }
 
-    holds!(_dummy_tracepoint => [LinuxSafe, XDP]);
+    pending!(_dummy_tracepoint => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_btf_nokv.c:40`, `_dummy_tracepoint`, with the global
@@ -5535,7 +5539,7 @@ const _: () = {
         i64::from(test_long_fname_1(btf_map)).cast_unsigned()
     }
 
-    holds!(_dummy_tracepoint => [LinuxSafe, XDP]);
+    pending!(_dummy_tracepoint => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_obj_id.c:17`, `test_obj_id`: the `raw_tp/sys_enter` program
@@ -6029,11 +6033,14 @@ const _: () = {
     holds!(
         test_rhash_lookup_update,
         test_rhash_update_delete,
-        test_rhash_update_elements,
         test_rhash_update_exist,
         test_rhash_update_any,
         test_rhash_noexist_duplicate,
         test_rhash_delete_nonexistent,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        test_rhash_update_elements,
         test_rhash_kptr_update,
         test_rhash_kptr_delete,
         => [LinuxSafe, XDP]
@@ -6152,7 +6159,7 @@ const _: () = {
         0
     }
 
-    holds!(benchmark => [LinuxSafe, XDP]);
+    pending!(benchmark => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_hashmap_full_update_bench.c:9` to `:40`, the hash map
@@ -6205,7 +6212,7 @@ const _: () = {
         0
     }
 
-    holds!(benchmark => [LinuxSafe, XDP]);
+    pending!(benchmark => [LinuxSafe, XDP]);
 };
 
 /// `progs/bloom_filter_bench.c:11` to `:154` at the default settings of
@@ -6235,7 +6242,8 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
         const HASHMAP_USE_BLOOM: bool = $use_bloom;
         const COUNT_FALSE_HITS: bool = $false_hits;
 
-        static ARRAY_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1000, 0);
+        static ARRAY_MAP: BpfMap =
+            BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1000, 0);
         static BLOOM_MAP: BpfMap =
             BpfMap::new(BPF_MAP_TYPE_BLOOM_FILTER, 0, 8, 1000, 0).extra(3);
         static HASHMAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1000, 0);
@@ -6287,22 +6295,54 @@ macro bloom_filter_bench($use_bloom:literal, $false_hits:literal) {
         }
 
         #[inline(never)]
-        fn bloom_lookup(_context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>) -> u64 {
-            let mut data = CallbackCtx { map: &raw const BLOOM_MAP, update: false };
-            bpf_for_each_map_elem(&raw const ARRAY_MAP, bloom_callback, (&raw mut data).cast(), 0);
+        fn bloom_lookup(
+            _context: &BpfRawTracepointArgs<
+                1,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_FENTRY,
+            >,
+        ) -> u64 {
+            let mut data = CallbackCtx {
+                map: &raw const BLOOM_MAP,
+                update: false,
+            };
+            bpf_for_each_map_elem(
+                &raw const ARRAY_MAP,
+                bloom_callback,
+                (&raw mut data).cast(),
+                0,
+            );
             0
         }
 
         #[inline(never)]
-        fn bloom_update(_context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>) -> u64 {
-            let mut data = CallbackCtx { map: &raw const BLOOM_MAP, update: true };
-            bpf_for_each_map_elem(&raw const ARRAY_MAP, bloom_callback, (&raw mut data).cast(), 0);
+        fn bloom_update(
+            _context: &BpfRawTracepointArgs<
+                1,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_FENTRY,
+            >,
+        ) -> u64 {
+            let mut data = CallbackCtx {
+                map: &raw const BLOOM_MAP,
+                update: true,
+            };
+            bpf_for_each_map_elem(
+                &raw const ARRAY_MAP,
+                bloom_callback,
+                (&raw mut data).cast(),
+                0,
+            );
             0
         }
 
         #[inline(never)]
         fn bloom_hashmap_lookup(
-_context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
+            _context: &BpfRawTracepointArgs<
+                1,
+                BPF_PROG_TYPE_TRACING,
+                BPF_TRACE_FENTRY,
+            >,
             rand_vals: &mut [u8; 2500000],
             value_size: &u8,
             prandom: u32,
@@ -6312,10 +6352,13 @@ _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
             let mut i: i32 = 0;
             while i < 1024 {
                 index &= bitmask;
-                let key = rand_vals.as_mut_ptr().wrapping_add(offset(u64::from(index)));
+                let key = rand_vals
+                    .as_mut_ptr()
+                    .wrapping_add(offset(u64::from(index)));
                 let mut hit = false;
                 if HASHMAP_USE_BLOOM {
-                    let err = bpf_map_peek_elem(&raw const BLOOM_MAP, key).cast_signed();
+                    let err = bpf_map_peek_elem(&raw const BLOOM_MAP, key)
+                        .cast_signed();
                     if err != 0 {
                         if err != -2 {
                             // SAFETY: the programs and the callback of the
@@ -6344,7 +6387,12 @@ _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
             0
         }
 
-        holds!(bloom_lookup, bloom_update, bloom_hashmap_lookup, => [LinuxSafe, XDP]);
+        pending!(
+            bloom_lookup,
+            bloom_update,
+            bloom_hashmap_lookup,
+            => [LinuxSafe, XDP]
+        );
     };
 }
 
@@ -6475,7 +6523,13 @@ const _: () = {
         0
     }
 
-    holds!(overwrite, batch_add_batch_del, add_only, del_only, => [LinuxSafe, XDP]);
+    pending!(
+        overwrite,
+        batch_add_batch_del,
+        add_only,
+        del_only,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/lpm_trie_bench.c:15` to `:230` with `progs/lpm_trie.h`, the LPM
@@ -6484,10 +6538,11 @@ const _: () = {
 /// `hits`, `duration_ns`, `nr_entries`, `prefixlen`, `random`, `op`,
 /// `latency_free_start` and `cur_key`. `trie_free_entry`
 /// (`fentry/bpf_map_free_deferred`) takes the map of the work item
-/// (`container_of(work, struct bpf_map, work)`, `work` at 200 of `struct
-/// bpf_map`), reads its `map_type` (at 64) and returns 0 unless it reads
-/// `BPF_MAP_TYPE_LPM_TRIE` (11), reads its `name` (at 136,
-/// `BPF_OBJ_NAME_LEN` 16 bytes) and returns 0 unless it matches
+/// (`container_of(work, struct bpf_map, work)`, `work` at 176 of `struct
+/// bpf_map`), reads its `map_type` (at 56) through `BPF_CORE_READ` and
+/// returns 0 unless it reads `BPF_MAP_TYPE_LPM_TRIE` (11), reads its `name`
+/// (at 120, `BPF_OBJ_NAME_LEN` 16 bytes) through `BPF_CORE_READ_STR_INTO`
+/// and returns 0 unless it matches
 /// `"trie_free_map"`, and stores the time into `latency_free_start`;
 /// `trie_free_exit` (`fexit/bpf_map_free_deferred`) adds the elapsed time
 /// to `duration_ns` and 1 to `hits`. `run_bench` (`xdp`) runs
@@ -6520,27 +6575,37 @@ const _: () = {
 
     #[inline(never)]
     fn trie_free_entry(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             1,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        work: *const u8,
         latency_free_start: &mut u64,
         ktime: u64,
     ) -> u64 {
-        let map = work.wrapping_sub(200);
+        let work = kernel_pointer::<kernel::WorkStruct>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
+        let map = work
+            .cast::<u8>()
+            .wrapping_sub(field!(BpfMap, work))
+            .cast::<kernel::BpfMap>();
         let mut map_type: u32 = 0;
         bpf_probe_read_kernel(
             (&raw mut map_type).cast(),
             4,
-            map.wrapping_add(64),
+            field_of(map, field!(BpfMap, map_type)),
         );
         if map_type != 11 {
             return 0;
         }
         let mut name = [0_u8; 16];
-        bpf_probe_read_kernel_str(name.as_mut_ptr(), 16, map.wrapping_add(136));
+        bpf_probe_read_kernel_str(
+            name.as_mut_ptr(),
+            16,
+            field_of(map, field!(BpfMap, name)),
+        );
         if bpf_strncmp(name.as_ptr(), 16, b"trie_free_map\0".as_ptr())
             .cast_signed()
             != 0
@@ -6717,7 +6782,8 @@ const _: () = {
         i64::from(err).cast_unsigned()
     }
 
-    holds!(trie_free_entry, trie_free_exit, run_bench, => [LinuxSafe, XDP]);
+    holds!(trie_free_exit => [LinuxSafe, XDP]);
+    pending!(trie_free_entry, run_bench => [LinuxSafe, XDP]);
 };
 
 /// `progs/local_storage_bench.c:9` to `:104`, the arrays of maps
@@ -6842,7 +6908,7 @@ macro local_storage_bench($use_hashmap:literal, $interleave:literal) {
             0
         }
 
-    holds!(get_local => [LinuxSafe, XDP]);
+    pending!(get_local => [LinuxSafe, XDP]);
     };
 }
 

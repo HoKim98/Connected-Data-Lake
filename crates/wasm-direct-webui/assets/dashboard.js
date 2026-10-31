@@ -5,12 +5,13 @@ export const widgets = {
   memory:{name:"Memory",icon:"memory-stick",description:"Memory in use and total capacity",w:3,h:3},
   storage:{name:"Storage",icon:"hard-drive",description:"Usage and remaining space",w:3,h:3},
   traffic:{name:"Traffic",icon:"network",description:"Network receive and send usage",w:3,h:3},
-  resources:{name:"Resource summary",icon:"server",description:"Nodes, filesystems, networks and labs",w:12,h:2},
+  resources:{name:"Resource summary",icon:"server",description:"Nodes, filesystems, networks and remote desktops",w:12,h:2},
   topology:{name:"Connection map",icon:"network",description:"Graph of devices and resources",w:6,h:7},
   attention:{name:"Attention",icon:"bell",description:"Connections and free space to check",w:3,h:7},
   volumes:{name:"Free storage",icon:"hard-drive",description:"Available capacity per filesystem",w:4,h:7},
-  desktops:{name:"Remote labs",icon:"monitor",description:"Device state and remote screens",w:5,h:7},
-  security:{name:"Access",icon:"shield-check",description:"Access of devices linked to the account",w:3,h:7},
+  desktops:{name:"Remote desktop",icon:"monitor",description:"Device state and remote screens",w:5,h:7},
+  // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다." "오직 로컬 컨트롤러 제어만 가능하다."
+  security:{name:"Account",icon:"user",description:"Identity source and connected devices",w:3,h:7},
 };
 const copy=value=>structuredClone(value);
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,Math.round(value)));
@@ -49,7 +50,11 @@ export class DashboardStudio {
   }
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   seed(value) {if(value && (!this.loaded || value.state.revision>=this.state.revision)){this.state=value.state;this.templates=value.templates;this.loaded=true;}}
-  async load() {this.seed(await this.request("/api/dashboards"));}
+  // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
+  load() {
+    this.loading ??= this.request("/api/dashboards").then(value=>this.seed(value)).finally(()=>this.loading=undefined);
+    return this.loading;
+  }
   page(id) {return this.draft?.id===id?this.draft:this.state.pages.find(page=>page.id===id);}
   button(action,label,id="",variant="") {return `<button class="button ${variant}" data-action="dashboard-${action}" data-id="${this.escape(id)}"${this.saving?" disabled":""}>${label}</button>`;}
   preview(page) {

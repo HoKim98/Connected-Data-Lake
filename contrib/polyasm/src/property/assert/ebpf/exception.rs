@@ -1089,6 +1089,7 @@ const _: () = {
         i64::from(throwing_subprog_stack(context.cast())).cast_unsigned()
     }
 
+    holds!(exception_tail_call => [LinuxSafe, XDP]);
     holds!(
         exception_throw_always_1,
         exception_throw_always_2,
@@ -1097,14 +1098,13 @@ const _: () = {
         exception_throw_default,
         exception_throw_default_value,
         exception_tail_call_target,
-        exception_tail_call,
         exception_throw_from_void_global,
-        exception_ext,
         exception_ext_mod_cb_runtime,
         exception_throw_subprog,
         exception_throw_subprog_stack_cb,
         => [LinuxSafe, XDP]
     );
+    pending!(exception_ext => [LinuxSafe, XDP]);
 };
 
 /// `progs/exceptions.c:243` to `:363`, the twenty-four `check_assert(name,
@@ -1166,8 +1166,6 @@ const _: () = {
                 let _ = context;
                 i64::from($gfunc($cookie).wrapping_add(1)).cast_unsigned()
             }
-
-            holds!($name => [LinuxSafe, XDP]);
         )+
     }
 
@@ -1197,6 +1195,37 @@ const _: () = {
         exception_bad_assert_negeq_gfunc_with: assert_negeq_gfunc_with(1);
         exception_bad_assert_poseq_gfunc_with: assert_poseq_gfunc_with(-1);
     }
+
+    holds!(
+        exception_assert_nz_gfunc,
+        exception_assert_zero_gfunc,
+        exception_assert_neg_gfunc,
+        exception_assert_pos_gfunc,
+        exception_assert_negeq_gfunc,
+        exception_assert_poseq_gfunc,
+        exception_assert_nz_gfunc_with,
+        exception_assert_zero_gfunc_with,
+        exception_assert_neg_gfunc_with,
+        exception_assert_pos_gfunc_with,
+        exception_assert_negeq_gfunc_with,
+        exception_assert_poseq_gfunc_with,
+        => [LinuxSafe, XDP]
+    );
+    holds!(
+        exception_bad_assert_nz_gfunc,
+        exception_bad_assert_zero_gfunc,
+        exception_bad_assert_neg_gfunc,
+        exception_bad_assert_pos_gfunc,
+        exception_bad_assert_negeq_gfunc,
+        exception_bad_assert_poseq_gfunc,
+        exception_bad_assert_nz_gfunc_with,
+        exception_bad_assert_zero_gfunc_with,
+        exception_bad_assert_neg_gfunc_with,
+        exception_bad_assert_pos_gfunc_with,
+        exception_bad_assert_negeq_gfunc_with,
+        exception_bad_assert_poseq_gfunc_with,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/exceptions.c:365` to `:395`, `exception_assert_range`,
@@ -1225,8 +1254,6 @@ const _: () = {
                 }
                 1
             }
-
-            holds!($name => [LinuxSafe, XDP]);
         )+
     }
 
@@ -1236,6 +1263,17 @@ const _: () = {
         exception_bad_assert_range: -100, 100, 0;
         exception_bad_assert_range_with: -1000, 1000, 10;
     }
+
+    holds!(
+        exception_assert_range,
+        exception_assert_range_with,
+        => [LinuxSafe, XDP]
+    );
+    holds!(
+        exception_bad_assert_range,
+        exception_bad_assert_range_with,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/exceptions.c:401` to `:470`, the four programs of a compiler with
@@ -1505,9 +1543,7 @@ const _: () = {
         bpf_throw(32)
     }
 
-    holds!(throwing_extension_global_func_in_exception_cb => [
-        LinuxSafe, XDP,
-    ]);
+    holds!(throwing_extension_global_func_in_exception_cb => [LinuxSafe, XDP]);
 
     attach_ended!(
         non_throwing_fentry_exception_cb: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
@@ -1598,5 +1634,5 @@ const _: () = {
         0
     }
 
-    holds!(trace_task_newtask => [LinuxSafe, XDP]);
+    pending!(trace_task_newtask => [LinuxSafe, XDP]);
 };

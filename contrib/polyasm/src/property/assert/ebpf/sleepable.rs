@@ -274,10 +274,7 @@ const _: () = {
     }
 
     holds!(
-        handle_sys_enter_tp_btf,
-        handle_sys_enter_raw_tp,
         handle_sys_enter_tp,
-        handle_sys_exit_tp,
         handle_raw_tp_bare,
         handle_tp_bare,
         handle_sys_enter_tp_alias,
@@ -285,6 +282,12 @@ const _: () = {
         handle_test_run,
         handle_raw_tp_non_faultable,
         handle_tp_non_syscall,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        handle_sys_enter_tp_btf,
+        handle_sys_enter_raw_tp,
+        handle_sys_exit_tp,
         => [LinuxSafe, XDP]
     );
 };

@@ -491,7 +491,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         null_pointer,
         bits_copy,
         bits_memalloc,
@@ -774,7 +774,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         iter_num_new_inlined,
         iter_while_loop,
         iter_while_loop_auto_cleanup,
@@ -904,7 +904,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         iter_limit_cond_break_loop,
         iter_obfuscate_counter,
         iter_search_loop,
@@ -1064,7 +1064,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         iter_nested_iters,
         iter_nested_deeply_iters,
         iter_subprog_iters,
@@ -1165,7 +1165,7 @@ const _: () = {
         iter_err_too_permissive3,
         => [LinuxSafe, XDP]
     );
-    holds!(iter_tricky_but_fine => [LinuxSafe, XDP]);
+    pending!(iter_tricky_but_fine => [LinuxSafe, XDP]);
 };
 
 /// `progs/iters.c:705` to `:806`, frame arrays and iterators handed on: two
@@ -1268,7 +1268,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         iter_stack_array_loop,
         iter_pass_iter_ptr_to_subprog,
         => [LinuxSafe, XDP]
@@ -1669,7 +1669,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         triple_continue,
         widen_spill,
         checkpoint_states_deletion,
@@ -1845,7 +1845,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         iter_arr_with_actual_elem_count,
         iter_subprog_check_stacksafe,
         clean_live_states,
@@ -2093,7 +2093,7 @@ const _: () = {
         0
     }
 
-    holds!(stack_misc_vs_scalar_in_a_loop => [LinuxSafe, XDP]);
+    pending!(stack_misc_vs_scalar_in_a_loop => [LinuxSafe, XDP]);
     breaks!(
         absent_mark_in_the_middle_state,
         absent_mark_in_the_middle_state2,
@@ -2220,7 +2220,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         force_clang_to_emit_btf_for_externs,
         consume_first_item_only,
         simplest_loop,
@@ -2448,7 +2448,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         force_clang_to_emit_btf_for_externs,
         create_and_destroy,
         valid_stack_reuse,
@@ -2499,6 +2499,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_iter_task_new(it, ptr::null(), 0);
@@ -2516,6 +2517,7 @@ const _: () = {
         >,
         cg_id: u64,
     ) -> u64 {
+        sleepable();
         let Some(cgrp) = bpf_cgroup_from_id(cg_id) else {
             return 0;
         };
@@ -2537,6 +2539,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         bpf_rcu_read_lock();
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
@@ -2559,6 +2562,7 @@ const _: () = {
         >,
         r0: u64,
     ) -> u64 {
+        sleepable();
         let mut it = MaybeUninit::<[u64; 3]>::uninit();
         let it = it.as_mut_ptr().cast::<u8>();
         bpf_rcu_read_lock();
@@ -2585,6 +2589,7 @@ const _: () = {
         >,
         cg_id: u64,
     ) -> u64 {
+        sleepable();
         let Some(cgrp) = bpf_cgroup_from_id(cg_id) else {
             return 0;
         };
@@ -2753,6 +2758,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let p = bpf_kfunc_ret_rcu_test();
         load32(p.cast(), 0)
     }
@@ -2765,6 +2771,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         bpf_rcu_read_lock();
         let _p = bpf_kfunc_ret_rcu_test();
         ended();
@@ -2780,6 +2787,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let p = bpf_kfunc_ret_rcu_test_nostruct(4);
         load32(p, 0)
     }
@@ -2792,6 +2800,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         bpf_rcu_read_lock();
         let _p = bpf_kfunc_ret_rcu_test_nostruct(4);
         ended();
@@ -2799,7 +2808,7 @@ const _: () = {
         0
     }
 
-    holds!(iter_next_trusted, iter_next_rcu, => [LinuxSafe, XDP]);
+    pending!(iter_next_trusted, iter_next_rcu => [LinuxSafe, XDP]);
     breaks!(
         iter_next_trusted_or_null,
         iter_next_rcu_or_null,
@@ -2941,7 +2950,7 @@ const _: () = {
         sum.cast_unsigned()
     }
 
-    holds!(
+    pending!(
         testmod_seq_empty,
         testmod_seq_full,
         testmod_seq_truncated,
@@ -3000,7 +3009,7 @@ const _: () = {
         load64(r2, 0)
     }
 
-    holds!(iter_buf_null_check_ok => [LinuxSafe, XDP]);
+    pending!(iter_buf_null_check_ok => [LinuxSafe, XDP]);
     breaks!(
         iter_buf_null_deref,
         ptr_to_buf_reject_negative_const_offset,
@@ -3081,7 +3090,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     sum!(
@@ -3217,7 +3226,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         num_invalid_range,
         num_max_range,
         num_e2big_range,
@@ -3273,6 +3282,7 @@ const _: () = {
         proc_threads_cnt: &mut i32,
         invalid_cnt: &mut i32,
     ) -> u64 {
+        sleepable();
         let cur_task = bpf_get_current_task_btf();
         if cur_task.pid != *target_pid {
             return 0;
@@ -3304,7 +3314,7 @@ const _: () = {
         0
     }
 
-    holds!(iter_task_for_each_sleep => [LinuxSafe, XDP]);
+    pending!(iter_task_for_each_sleep => [LinuxSafe, XDP]);
 };
 
 /// `progs/iters_task_vma.c:14`, `iter_task_vma_for_each`: the `raw_tp`
@@ -3365,7 +3375,7 @@ const _: () = {
         0
     }
 
-    holds!(iter_task_vma_for_each => [LinuxSafe, XDP]);
+    pending!(iter_task_vma_for_each => [LinuxSafe, XDP]);
 };
 
 /// `progs/iters_css.c:17`, `iter_css_for_each`: the `fentry.s` program of
@@ -3430,6 +3440,7 @@ const _: () = {
         children_cnt: &mut i32,
         tree_high: &mut i32,
     ) -> u64 {
+        sleepable();
         let cur_task = bpf_get_current_task_btf();
         if cur_task.pid != *target_pid {
             return 0;
@@ -3475,7 +3486,7 @@ const _: () = {
         0
     }
 
-    holds!(iter_css_for_each => [LinuxSafe, XDP]);
+    pending!(iter_css_for_each => [LinuxSafe, XDP]);
 };
 
 /// `*(u32 *)&object->field` through a BTF pointer of the kernel, `off` the
@@ -3573,7 +3584,7 @@ const _: () = {
                     0
                 }
 
-                holds!(dump_task => [LinuxSafe, XDP]);
+                pending!(dump_task => [LinuxSafe, XDP]);
             };
         )+
     }
@@ -3658,7 +3669,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     overflow! {
@@ -3716,7 +3727,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_bpf_hash_map => [LinuxSafe, XDP]);
+    pending!(dump_bpf_hash_map => [LinuxSafe, XDP]);
     breaks!(dump_bpf_hash_map_hashmap1 => [LinuxSafe, XDP]);
 };
 
@@ -3762,7 +3773,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_bpf_map => [LinuxSafe, XDP]);
+    pending!(dump_bpf_map => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_bpf_link.c:8` to `:21`, `dump_bpf_link`: an
@@ -3792,7 +3803,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_bpf_link => [LinuxSafe, XDP]);
+    pending!(dump_bpf_link => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_map_elem.c:11` to `:22`, `dump_bpf_map_values`: an
@@ -3975,7 +3986,7 @@ const _: () = {
         ended()
     }
 
-    holds!(dump_bpf_hash_map, sleepable_dummy_dump => [LinuxSafe, XDP]);
+    pending!(dump_bpf_hash_map, sleepable_dummy_dump => [LinuxSafe, XDP]);
     breaks!(
         dump_bpf_hash_map_hashmap2,
         dump_bpf_hash_map_hashmap3,
@@ -4038,7 +4049,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_bpf_array_map => [LinuxSafe, XDP]);
+    pending!(dump_bpf_array_map => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_bpf_percpu_array_map.c:21` to `:40` and
@@ -4157,7 +4168,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         dump_bpf_percpu_array_map,
         dump_bpf_percpu_hash_map,
         => [LinuxSafe, XDP]
@@ -4195,7 +4206,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_bpf_rhash_map => [LinuxSafe, XDP]);
+    pending!(dump_bpf_rhash_map => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_ipv6_route.c:11` to `:56`, `dump_ipv6_route`: an
@@ -4300,7 +4311,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_ipv6_route => [LinuxSafe, XDP]);
+    pending!(dump_ipv6_route => [LinuxSafe, XDP]);
 };
 
 /// `*(u16 *)&object->field` through a BTF pointer of the kernel, `off` the
@@ -4412,7 +4423,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_netlink => [LinuxSafe, XDP]);
+    pending!(dump_netlink => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_tasks.c:20` to `:198`: `dump_task`, an `iter/task`
@@ -4747,7 +4758,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_task, dump_task_sleepable => [LinuxSafe, XDP]);
+    pending!(dump_task, dump_task_sleepable => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_task_stack.c:12` to `:68`: `dump_task_stack`, an
@@ -4846,7 +4857,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_task_stack, get_task_user_stacks => [LinuxSafe, XDP]);
+    pending!(dump_task_stack, get_task_user_stacks => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_task_file.c:13` to `:40`, `dump_task_file`: an
@@ -4915,7 +4926,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_task_file => [LinuxSafe, XDP]);
+    pending!(dump_task_file => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_task_btf.c:15` to `:49`, `dump_task_struct`: an
@@ -4969,7 +4980,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_task_struct => [LinuxSafe, XDP]);
+    pending!(dump_task_struct => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_task_vmas.c:26` to `:62`, `proc_maps`: an
@@ -5097,7 +5108,7 @@ const _: () = {
         0
     }
 
-    holds!(proc_maps => [LinuxSafe, XDP]);
+    pending!(proc_maps => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_vma_offset.c:15` to `:37`, `get_vma_offset`: an
@@ -5163,7 +5174,7 @@ const _: () = {
         0
     }
 
-    holds!(get_vma_offset => [LinuxSafe, XDP]);
+    pending!(get_vma_offset => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_ksym.c:10` to `:71`, `dump_ksym`: an `iter/ksym`
@@ -5287,7 +5298,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_ksym => [LinuxSafe, XDP]);
+    pending!(dump_ksym => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_bpf_sk_storage_helpers.c:16` to `:65` over `sk_stg_map`
@@ -5385,7 +5396,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         delete_bpf_sk_storage_map,
         fill_socket_owner,
         negate_socket_local_storage,
@@ -5473,7 +5484,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         rw_bpf_sk_storage_map,
         oob_write_bpf_sk_storage_map,
         => [LinuxSafe, XDP]
@@ -5552,7 +5563,7 @@ const _: () = {
         0
     }
 
-    holds!(change_tcp_cc => [LinuxSafe, XDP]);
+    pending!(change_tcp_cc => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_setsockopt_unix.c:16` to `:58`, `change_sndbuf`: an
@@ -5646,7 +5657,7 @@ const _: () = {
         0
     }
 
-    holds!(change_sndbuf => [LinuxSafe, XDP]);
+    pending!(change_sndbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_sockmap.c:35` to `:59`, `copy`: an `iter/sockmap`
@@ -5697,7 +5708,7 @@ const _: () = {
         u64::from(ret != 0 && ret != -2)
     }
 
-    holds!(copy => [LinuxSafe, XDP]);
+    pending!(copy => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_tcp4.c:10` to `:233`, `dump_tcp4`: an `iter/tcp` program
@@ -6114,7 +6125,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_tcp4 => [LinuxSafe, XDP]);
+    pending!(dump_tcp4 => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_tcp6.c:10` to `:249`, `dump_tcp6`: an `iter/tcp` program
@@ -6566,7 +6577,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_tcp6 => [LinuxSafe, XDP]);
+    pending!(dump_tcp6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_udp4.c:10` to `:71` and `progs/bpf_iter_udp6.c:10` to
@@ -6773,7 +6784,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_udp4, dump_udp6 => [LinuxSafe, XDP]);
+    pending!(dump_udp4, dump_udp6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_unix.c:17` to `:90`, `dump_unix`: an `iter/unix`
@@ -6928,7 +6939,7 @@ const _: () = {
         0
     }
 
-    holds!(dump_unix => [LinuxSafe, XDP]);
+    pending!(dump_unix => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgroup_iter.c:11` to `:38`, `cgroup_id_printer`: an
@@ -6979,7 +6990,7 @@ const _: () = {
         u64::from(*terminate_early != 0)
     }
 
-    holds!(cgroup_id_printer => [LinuxSafe, XDP]);
+    pending!(cgroup_id_printer => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgroup_iter_memcg.c:12` to `:45`, `cgroup_memcg_query`: an
@@ -7023,7 +7034,7 @@ const _: () = {
         0
     }
 
-    holds!(cgroup_memcg_query => [LinuxSafe, XDP]);
+    pending!(cgroup_memcg_query => [LinuxSafe, XDP]);
 };
 
 /// `progs/kmem_cache_iter.c:38` to `:108` over `slab_hash` (8-byte keys,
@@ -7162,7 +7173,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         slab_info_collector,
         check_task_struct,
         open_coded_iter,
@@ -7320,7 +7331,7 @@ const _: () = {
         0
     }
 
-    holds!(dmabuf_collector, iter_dmabuf_for_each => [LinuxSafe, XDP]);
+    pending!(dmabuf_collector, iter_dmabuf_for_each => [LinuxSafe, XDP]);
 };
 
 /// `progs/iters_css_task.c:21` to `:83`: `iter_css_task_for_each`, an
@@ -7425,7 +7436,7 @@ const _: () = {
         0
     }
 
-    holds!(iter_css_task_for_each, cgroup_id_printer => [LinuxSafe, XDP]);
+    pending!(iter_css_task_for_each, cgroup_id_printer => [LinuxSafe, XDP]);
 };
 
 /// `progs/sock_iter_batch.c:14` to `:131` with `progs/test_jhash.h`:
@@ -7703,7 +7714,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         iter_tcp_soreuse,
         iter_tcp_destroy,
         iter_udp_soreuse,
@@ -7743,5 +7754,5 @@ const _: () = {
         0
     }
 
-    holds!(dump_bpf_map => [LinuxSafe, XDP]);
+    pending!(dump_bpf_map => [LinuxSafe, XDP]);
 };

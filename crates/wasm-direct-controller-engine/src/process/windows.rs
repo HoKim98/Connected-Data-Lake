@@ -5,7 +5,7 @@ use super::{
 };
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{future::poll_fn, pin::Pin, task::Poll, time::Duration};
-use wasm_direct_core::{builtins, path::PathBuf, result::Result};
+use wasm_direct_core::{builtins, result::Result};
 
 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
 // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
@@ -99,6 +99,13 @@ async fn run_one(run: &Run, batch: &Batch) -> Exit {
         return exit;
     };
     let arguments = run.job.args.iter().map(String::as_str).collect::<Vec<_>>();
+    // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+    // 파일밖에 없어야 한다."
+    // eDMA pipes own child output. The resolved executable supplies an
+    // existing working directory without a separate output directory.
+    let directory = program
+        .rfind(['/', '\\'])
+        .map_or("", |separator| &program[..=separator]);
     let start = now_ms().await;
     let stdout = match Output::open().await {
         Ok(output) => output,
@@ -120,7 +127,7 @@ async fn run_one(run: &Run, batch: &Batch) -> Exit {
     let process = match builtins::process::spawn(
         program,
         &arguments,
-        &batch.directory,
+        directory,
         &stdout.path,
         &stderr.path,
     )
@@ -195,12 +202,6 @@ async fn run_one(run: &Run, batch: &Batch) -> Exit {
 }
 
 async fn run(batch: Batch) -> Result<Vec<Exit>> {
-    builtins::fs::mkdir(
-        &PathBuf::try_from(batch.directory.as_str())?,
-        consts::DIRECTORY_MODE,
-        true,
-    )
-    .await?;
     let mut exits: Vec<Option<Exit>> =
         batch.jobs.iter().map(|_| None).collect();
     let mut running: Vec<(usize, Pin<Box<dyn Future<Output = Exit> + '_>>)> =

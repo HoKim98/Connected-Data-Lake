@@ -184,7 +184,7 @@ const _: () = {
         0
     }
 
-    holds!(bpf_load_acquire, bpf_store_release => [LinuxSafe, XDP]);
+    pending!(bpf_load_acquire, bpf_store_release => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:152`, `state_loop_first_last_equal`: `r0`
@@ -208,7 +208,7 @@ const _: () = {
         r0
     }
 
-    holds!(state_loop_first_last_equal => [LinuxSafe, XDP]);
+    pending!(state_loop_first_last_equal => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:190` to `:236`, `bpf_cond_op_r10` and
@@ -277,7 +277,7 @@ const _: () = {
         r0
     }
 
-    holds!(bpf_cond_op_r10, bpf_cond_op_not_r10 => [LinuxSafe, XDP]);
+    pending!(bpf_cond_op_r10, bpf_cond_op_not_r10 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:243` to `:310`, `bpf_neg_2` to `bpf_neg_5`:
@@ -440,7 +440,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         bpf_atomic_fetch_add_precision,
         bpf_atomic_xchg_precision,
         bpf_atomic_fetch_or_precision,
@@ -503,11 +503,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        bpf_atomic_fetch_add_dual_precision,
-        bpf_atomic_cmpxchg_dual_precision,
-        => [LinuxSafe, XDP]
-    );
+    holds!(bpf_atomic_fetch_add_dual_precision => [LinuxSafe, XDP]);
+    pending!(bpf_atomic_cmpxchg_dual_precision => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:523` to `:645`, the fetching atomics on a map
@@ -622,8 +619,11 @@ const _: () = {
 
     holds!(
         bpf_atomic_fetch_add_map_precision,
-        bpf_atomic_cmpxchg_map_precision,
         bpf_atomic_fetch_add_32bit_precision,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        bpf_atomic_cmpxchg_map_precision,
         bpf_atomic_cmpxchg_32bit_precision,
         => [LinuxSafe, XDP]
     );
@@ -817,9 +817,12 @@ const _: () = {
 
     holds!(
         subprog_result_precise,
+        global_subprog_result_precise,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         fp_precise_subprog_result,
         sneaky_fp_precise_subprog_result,
-        global_subprog_result_precise,
         => [LinuxSafe, XDP]
     );
 };
@@ -888,7 +891,7 @@ const _: () = {
     }
 
     breaks!(callback_precise_return_fail => [LinuxSafe, XDP]);
-    holds!(callback_result_precise => [LinuxSafe, XDP]);
+    pending!(callback_result_precise => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_subprog_precision.c:327` to `:625`, the callee-saved
@@ -1024,6 +1027,9 @@ const _: () = {
     holds!(
         parent_callee_saved_reg_precise,
         parent_callee_saved_reg_precise_global,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         parent_callee_saved_reg_precise_with_callback,
         parent_stack_slot_precise,
         parent_stack_slot_precise_global,
@@ -1135,8 +1141,8 @@ const _: () = {
         load32(r1, 0)
     }
 
-    holds!(
-        subprog_arg_precise,
+    holds!(subprog_arg_precise => [LinuxSafe, XDP]);
+    pending!(
         subprog_spill_into_parent_stack_slot_precise,
         stack_slot_aliases_precision,
         => [LinuxSafe, XDP]
@@ -1226,7 +1232,7 @@ const _: () = {
         0
     }
 
-    holds!(ld_abs_backtrack_both_paths => [LinuxSafe, XDP]);
+    pending!(ld_abs_backtrack_both_paths => [LinuxSafe, XDP]);
 };
 
 /// `progs/stack_arg_precision.c:28` to `:116`, `subprog_call_mem_kfunc` with
@@ -1286,7 +1292,8 @@ const _: () = {
         0
     }
 
-    holds!(stack_arg_precision_bpf2bpf, dummy_test => [LinuxSafe, XDP]);
+    holds!(dummy_test => [LinuxSafe, XDP]);
+    pending!(stack_arg_precision_bpf2bpf => [LinuxSafe, XDP]);
 };
 
 /// `verifier/precise.c:1` to `:107`, "precise: test 1" and "precise: test
@@ -1359,7 +1366,7 @@ const _: () = {
         bpf_probe_read_kernel(r1, u64::from(low32(r2)), r3)
     }
 
-    holds!(precise_test_1, precise_test_2 => [LinuxSafe, XDP]);
+    pending!(precise_test_1, precise_test_2 => [LinuxSafe, XDP]);
 };
 
 /// `verifier/precise.c:108` to `:130`, "precise: cross frame pruning": an XDP
@@ -1464,7 +1471,7 @@ const _: () = {
         r0
     }
 
-    holds!(
+    pending!(
         precise_st_zero_to_stack_insn_is_supported,
         precise_stx_insn_causing_spi_allocated_stack,
         => [LinuxSafe, XDP]

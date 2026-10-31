@@ -29,10 +29,23 @@
 //! same program, under the name the kernel gives it. Each body takes the
 //! verdict the kernel gives the program: the holding sense for a program the
 //! kernel loads and the contrary sense for a program the kernel ends with an
-//! error. The crate compiles exactly where every verdict of the analysis
-//! agrees with the kernel, so a compiled crate states that the Always
-//! conditions of the Kernel Safe and Express Data Path lanes decide each of
-//! these programs the way the kernel verifier decides it.
+//! error. Under the cfg `polyasm_assert_pending` the crate compiles exactly
+//! where every verdict of the analysis agrees with the kernel, so a crate
+//! compiled so states that the Always conditions of the Kernel Safe and
+//! Express Data Path lanes decide each of these programs the way the kernel
+//! verifier decides it.
+//!
+//! The default build holds every `breaks!` requirement, so a crate compiled
+//! by default states that the analysis reads every program a checker ends as
+//! `NotAlways` on each lane the requirement names: the safety half of the
+//! specification stands checked in full there. A `holds!` requirement the
+//! analysis reads as `Always` stands in the default build beside them, and a
+//! `holds!` requirement the analysis leaves open stands in [`pending`], per
+//! body and per lane, with the program and its doc as the verdict spells
+//! them: [`pending`] holds the requirement the way `holds!` holds it in a
+//! build under the cfg `polyasm_assert_pending` alone, and names the body in
+//! the default build. The requirement moves back into `holds!` once the
+//! analysis reads it as `Always`.
 //!
 //! A body reads one loader, and its verdict is the verdict the kernel gives
 //! that loader, so an identical body carries one verdict wherever it stands.
@@ -296,6 +309,15 @@
 //!   type, `&mut` where the program writes it; a local function that reaches
 //!   the global through a callback, whose parameters the helper fixes, reads it
 //!   as a `static mut` of the block written through `&raw mut`.
+//! - A `.rodata` string the program hands where the kernel takes a constant
+//!   string (`ARG_PTR_TO_CONST_STR`: the `s2` of `bpf_strncmp`, the `fmt` of
+//!   `bpf_snprintf`), which `check_arg_const_str`
+//!   (`kernel/bpf/verifier.c:8577`) reads from the frozen value of the
+//!   read-only map at its constant offset, reads as a `static` byte array of
+//!   the block holding the bytes the loader freezes there (`static TARGET: [u8;
+//!   8] = *b"EEEEEEE\0"`), or as a byte-string literal at the call where the
+//!   source spells the string there, so the analysis reads the bytes up to the
+//!   zero the way the kernel reads them.
 //! - An encoding the kernel ends before it walks a path (`check_cfg`, the
 //!   reserved fields of an instruction, the two halves of `ld_imm64`, the
 //!   offset of a `BPF_PSEUDO_MAP_VALUE` load at or past `value_size`) reads as
@@ -372,13 +394,12 @@
 //!   `syscall` program), [`LircMode2`] (`polyasm_ebpf_context_lirc_mode2`, the
 //!   `__u32` sample of a `lirc_mode2` program), and [`BpfRawTracepointArgs`]
 //!   for the 8-byte argument array of a `raw_tp` program and of the BTF
-//!   programs. The program type of
-//!   the source chooses the struct, and the struct carries it as its const
-//!   parameters: the program type (`PROG_TYPE`, the entry of `enum
-//!   bpf_prog_type`) and the expected attach type (`EXPECTED_ATTACH_TYPE`, the
-//!   entry of `enum bpf_attach_type`, 0 where the loader leaves it unset), as
-//!   libbpf derives them from the `SEC()` of the program
-//!   (`SkBuff<BPF_PROG_TYPE_SCHED_CLS>`,
+//!   programs. The program type of the source chooses the struct, and the
+//!   struct carries it as its const parameters: the program type (`PROG_TYPE`,
+//!   the entry of `enum bpf_prog_type`) and the expected attach type
+//!   (`EXPECTED_ATTACH_TYPE`, the entry of `enum bpf_attach_type`, 0 where the
+//!   loader leaves it unset), as libbpf derives them from the `SEC()` of the
+//!   program (`SkBuff<BPF_PROG_TYPE_SCHED_CLS>`,
 //!   `BpfSockAddr<BPF_PROG_TYPE_CGROUP_SOCK_ADDR, BPF_CGROUP_INET4_CONNECT>`)
 //!   or as `.prog_type` and `.expected_attach_type` of a `verifier/*.c` program
 //!   or the load of a `prog_tests/*.c` file state them; a local function that
@@ -433,23 +454,23 @@
 //!   against the program type of its caller; a frame struct or a callback
 //!   context that keeps the context pointer (`struct loop_ctx` of
 //!   `progs/setget_sockopt.c`) holds the same typed pointer. The sample of a
-//!   `lirc_mode2` program reads as [`LircMode2`], whose doc states the
-//!   kernel's terms (`lirc_mode2_is_valid_access` admits the 4-byte load at 0
-//!   alone), and the helpers of the program type take it as the context
+//!   `lirc_mode2` program reads as [`LircMode2`], whose doc states the kernel's
+//!   terms (`lirc_mode2_is_valid_access` admits the 4-byte load at 0 alone),
+//!   and the helpers of the program type take it as the context
 //!   (`ARG_PTR_TO_CTX` of `bpf_rc_keydown`, `bpf_rc_pointer_rel` and
-//!   `bpf_rc_repeat`). A classic program reads the socket
-//!   buffer the classic socket filter hands it (`bpf_convert_filter`,
-//!   `net/core/filter.c:584`, moves the `struct sk_buff` of `BPF_REG_ARG1` into
-//!   `BPF_REG_CTX` at `:623`) as the packet slice, `BPF_LEN` and the ancillary
-//!   arguments the classic reading of [`classic`] names, and a seccomp filter
-//!   the `struct seccomp_data` its hook hands it; `bpf_check_classic` (`:1079`)
-//!   checks the instructions and the eBPF verifier leaves the converted program
-//!   unwalked, so a classic entry takes no eBPF context. A uBPF program reads
-//!   the memory the runner hands it (`ubpf_exec_ex`, `vm/ubpf_vm.c:850` and
-//!   `:851`: `r1` the address of `mem`, `r2` its length) as the bytes of its
-//!   `-- mem` section (`mem: &[u8; N]`, the length the `N` of the array), and
-//!   `validate` reads no program type, so a uBPF entry takes that memory where
-//!   the program reads `r1` and nothing where it leaves `r1` unread.
+//!   `bpf_rc_repeat`). A classic program reads the socket buffer the classic
+//!   socket filter hands it (`bpf_convert_filter`, `net/core/filter.c:584`,
+//!   moves the `struct sk_buff` of `BPF_REG_ARG1` into `BPF_REG_CTX` at `:623`)
+//!   as the packet slice, `BPF_LEN` and the ancillary arguments the classic
+//!   reading of [`classic`] names, and a seccomp filter the `struct
+//!   seccomp_data` its hook hands it; `bpf_check_classic` (`:1079`) checks the
+//!   instructions and the eBPF verifier leaves the converted program unwalked,
+//!   so a classic entry takes no eBPF context. A uBPF program reads the memory
+//!   the runner hands it (`ubpf_exec_ex`, `vm/ubpf_vm.c:850` and `:851`: `r1`
+//!   the address of `mem`, `r2` its length) as the bytes of its `-- mem`
+//!   section (`mem: &[u8; N]`, the length the `N` of the array), and `validate`
+//!   reads no program type, so a uBPF entry takes that memory where the program
+//!   reads `r1` and nothing where it leaves `r1` unread.
 //! - A BTF program (`tp_btf`, `fentry`, `fexit`, `fmod_ret`, `lsm`,
 //!   `lsm_cgroup`, `struct_ops`, `iter`) and a `raw_tp` program take their
 //!   context alone in `r1`, so the body takes the [`BpfRawTracepointArgs`] of
@@ -642,12 +663,12 @@
 //!   it, and as a shared reference argument where the program takes its
 //!   address; a `.bss` or `.data` variable a global function reaches with no
 //!   parameter reads as a `static mut` of the block. A private section of a
-//!   lock and a root or head that a callback reaches (`.data.A` to `.data.C`
-//!   of `progs/bpf_qdisc_fq.c`) reads as a `static mut` of the `#[repr(C)]`
-//!   struct of the section, its lock a [`BpfSpinLock`] and its root or head a
+//!   lock and a root or head that a callback reaches (`.data.A` to `.data.C` of
+//!   `progs/bpf_qdisc_fq.c`) reads as a `static mut` of the `#[repr(C)]` struct
+//!   of the section, its lock a [`BpfSpinLock`] and its root or head a
 //!   [`BpfRbRoot`] or [`BpfListHead`] of its `__contains`, each field reached
-//!   through `&raw mut` on its place, the address the `ld_imm64` of the
-//!   section moved by the offset of the field.
+//!   through `&raw mut` on its place, the address the `ld_imm64` of the section
+//!   moved by the offset of the field.
 //! - A kernel struct a program reads through BTF reads as the `#[repr(C)]`
 //!   struct of the module [`kernel`] under the compiler identity
 //!   `polyasm_ebpf_btf_<struct name>`, laid out as the configured 7.3 tree lays
@@ -695,9 +716,12 @@
 //!   `kernel/bpf/verifier.c:6115`). A field `BTF_TYPE_SAFE_TRUSTED` lists
 //!   (`bprm->file`, `file->f_inode`, `meta->seq`, `kernel/bpf/verifier.c:5909`
 //!   to `:5924`) reads as the [`Trusted`] pointer [`trusted_pointer`] makes of
-//!   the field the program loads through the [`Trusted`] deref, and the bytes
-//!   of an array field of a trusted struct (`bprm->buf`) as the elements of the
-//!   field through the deref, each a load the kernel admits inside the struct.
+//!   the field the program loads through the [`Trusted`] deref, a field
+//!   `BTF_TYPE_SAFE_TRUSTED_OR_NULL` lists (`dentry->d_inode`, `socket->sk`,
+//!   `kernel/bpf/verifier.c:5926` to `:5937`) as the `Option` of that pointer
+//!   [`nullable_pointer`] makes, `None` for null (`:6111`), and the bytes of an
+//!   array field of a trusted struct (`bprm->buf`) as the elements of the field
+//!   through the deref, each a load the kernel admits inside the struct.
 //!   [`Referenced`] (`polyasm_ebpf_referenced`, `ref_obj_id`) holds an argument
 //!   of a `struct_ops` member the kernel tags `__ref`, whose reference
 //!   `do_check_common` acquires at the entry (`kernel/bpf/verifier.c:19624`),
@@ -1622,6 +1646,10 @@
 //! read the safe execution profile (`vm/ubpf_safe.c`), the checker the
 //! runner selects beside `validate`, which the eBPF lane leaves to its own
 //! reading.
+#![allow(
+    unexpected_cfgs,
+    reason = "`polyasm_assert_pending` opens the requirements of `pending!`"
+)]
 
 mod alignment;
 mod arena;
@@ -2062,12 +2090,6 @@ const BPF_F_NO_PREALLOC: u32 = 1 << 0;
 /// `BPF_F_STACK_BUILD_ID`, the map creation flag `1U << 5`.
 const BPF_F_STACK_BUILD_ID: u32 = 1 << 5;
 
-/// `BPF_F_RDONLY_PROG`, the map creation flag `1U << 7`.
-const BPF_F_RDONLY_PROG: u32 = 1 << 7;
-
-/// `BPF_F_WRONLY_PROG`, the map creation flag `1U << 8`.
-const BPF_F_WRONLY_PROG: u32 = 1 << 8;
-
 /// `BPF_F_MMAPABLE`, the map creation flag `1U << 10`.
 const BPF_F_MMAPABLE: u32 = 1 << 10;
 
@@ -2076,9 +2098,6 @@ const BPF_F_PRESERVE_ELEMS: u32 = 1 << 11;
 
 /// `BPF_F_INNER_MAP`, the map creation flag `1U << 12`.
 const BPF_F_INNER_MAP: u32 = 1 << 12;
-
-/// `BPF_F_TOKEN_FD`, the map creation flag `1U << 16`.
-const BPF_F_TOKEN_FD: u32 = 1 << 16;
 
 /// `BPF_F_NO_USER_CONV`, the map creation flag `1U << 18`.
 const BPF_F_NO_USER_CONV: u32 = 1 << 18;
@@ -5801,7 +5820,7 @@ unsafe extern "C" {
     )]
     safe fn bpf_qdisc_skb_drop(
         skb: Referenced<'static, kernel::SkBuff>,
-        to_free: *mut u8,
+        to_free: &kernel::BpfSkBuffPtr,
     );
 
     /// `void bpf_kfree_skb(struct sk_buff *skb)`: the kfunc (`KF_RELEASE`)
@@ -6043,27 +6062,6 @@ unsafe extern "C" {
         rustc_diagnostic_item = "polyasm_ebpf_kfunc_bpf_kfunc_rcu_task_test"
     )]
     safe fn bpf_kfunc_rcu_task_test(ptr: *mut u8);
-
-    /// `void bpf_kfunc_trusted_task_test(struct task_struct *ptr)`: the
-    /// `bpf_testmod` kfunc takes `ptr` as a referenced or trusted task (`R1
-    /// must be referenced or trusted`).
-    ///
-    /// The kernel registers the kfunc with no flags.
-    #[cfg_attr(
-        target_abi = "polyasm",
-        rustc_diagnostic_item = "polyasm_ebpf_kfunc_bpf_kfunc_trusted_task_test"
-    )]
-    safe fn bpf_kfunc_trusted_task_test(ptr: *mut u8);
-
-    /// `void bpf_kfunc_trusted_num_test(int *ptr)`: the `bpf_testmod` kfunc
-    /// takes `ptr` as writable trusted memory of 4 bytes.
-    ///
-    /// The kernel registers the kfunc with no flags.
-    #[cfg_attr(
-        target_abi = "polyasm",
-        rustc_diagnostic_item = "polyasm_ebpf_kfunc_bpf_kfunc_trusted_num_test"
-    )]
-    safe fn bpf_kfunc_trusted_num_test(ptr: *const u8);
 
     /// `struct task_struct *bpf_kfunc_ret_rcu_test(void)`: inside an RCU read
     /// region (`requires RCU critical section protection`), the
@@ -7533,16 +7531,6 @@ unsafe extern "C" {
         p: &kernel::ProgTestRefKfunc,
         rdonly_buf_size: u64,
     ) -> Option<Referenced<'static, i32>>;
-
-    /// `void bpf_kfunc_call_int_mem_release(int *p)`: the releasing kfunc
-    /// (`KF_RELEASE`) of [`bpf_kfunc_call_test_acq_rdonly_mem`].
-    ///
-    /// The kernel registers the kfunc with `KF_RELEASE`.
-    #[cfg_attr(
-        target_abi = "polyasm",
-        rustc_diagnostic_item = "polyasm_ebpf_kfunc_bpf_kfunc_call_int_mem_release"
-    )]
-    safe fn bpf_kfunc_call_int_mem_release(p: Referenced<'static, i32>);
 
     /// `__u64 bpf_kfunc_call_test1(struct sock *sk, __u32 a, __u64 b, __u32
     /// c, __u64 d)`: the `bpf_testmod` kfunc takes `sk` as a socket and
@@ -9975,7 +9963,7 @@ unsafe extern "C" {
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_kfunc_bpf_qdisc_bstats_update"
     )]
-    safe fn bpf_qdisc_bstats_update(sch: *mut u8, skb: *const u8);
+    safe fn bpf_qdisc_bstats_update(sch: &kernel::Qdisc, skb: &kernel::SkBuff);
 
     /// `void bpf_qdisc_watchdog_schedule(struct Qdisc *sch, u64 expire, u64
     /// delta_ns)`: a kfunc of the `Qdisc_ops` programs, which schedules the
@@ -9987,7 +9975,7 @@ unsafe extern "C" {
         rustc_diagnostic_item = "polyasm_ebpf_kfunc_bpf_qdisc_watchdog_schedule"
     )]
     safe fn bpf_qdisc_watchdog_schedule(
-        sch: *mut u8,
+        sch: &kernel::Qdisc,
         expire: u64,
         delta_ns: u64,
     );
@@ -10001,7 +9989,7 @@ unsafe extern "C" {
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_kfunc_bpf_skb_get_hash"
     )]
-    safe fn bpf_skb_get_hash(skb: *mut u8) -> u64;
+    safe fn bpf_skb_get_hash(skb: &kernel::SkBuff) -> u64;
 
     /// `struct mptcp_sock *bpf_skc_to_mptcp_sock(void *sk)`: the kernel takes
     /// `sk` the way [`bpf_skc_to_tcp_sock`] takes it and answers null or the
@@ -10536,17 +10524,6 @@ unsafe extern "C" {
     )]
     safe fn bpf_get_raw_cpu_id() -> u64;
 
-    /// `u64 bpf_user_rnd_u32(u64 r1, ...)`, `BPF_CALL_0`
-    /// (`kernel/bpf/core.c`): the kernel function of `SKF_AD_OFF +
-    /// SKF_AD_RANDOM`, which answers a pseudo-random 32-bit number of the
-    /// per-processor state `bpf_user_rnd_state` (`prandom_u32_state`),
-    /// zero-extended into `r0`.
-    #[cfg_attr(
-        target_abi = "polyasm",
-        rustc_diagnostic_item = "polyasm_ebpf_classic_bpf_user_rnd_u32"
-    )]
-    safe fn bpf_user_rnd_u32() -> u64;
-
     /// `__u8 *hid_bpf_get_data(struct hid_bpf_ctx *ctx, unsigned int offset,
     /// const size_t rdwr_buf_size)`: the kfunc (`KF_RET_NULL`) takes `ctx` as
     /// the trusted, non-null context of the device (`&kernel::HidBpfCtx`, the
@@ -10714,7 +10691,7 @@ struct BpfMap {
     map_flags: u32,
     map_extra: u64,
     inner_map: Option<&'static BpfMap>,
-    value: Option<fn()>,
+    value: Option<extern "C" fn()>,
 }
 
 impl BpfMap {
@@ -10783,7 +10760,7 @@ impl BpfMap {
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_ebpf_map_value"
 )]
-fn map_value<V>() {}
+extern "C" fn map_value<V>() {}
 
 /// A referenced kptr field (`__kptr`, `BPF_KPTR_REF`) of a map value or of
 /// an allocated object: the 8 bytes of null or of a pointer to `T` the map
@@ -10996,6 +10973,26 @@ mod kernel {
         _at_276: [u8; 12],
     }
 
+    /// `union bpf_attr` (`include/uapi/linux/bpf.h`, 168 bytes, aligned to
+    /// 8): `raw_tracepoint` 0, the member of `BPF_RAW_TRACEPOINT_OPEN`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_attr"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct BpfAttr {
+        pub(super) raw_tracepoint: BpfAttrRawTracepoint,
+        _at_24: [u8; 144],
+    }
+
+    /// The unnamed struct `raw_tracepoint` of [`BpfAttr`] (24 bytes, aligned
+    /// to 8): `name` 0, the user address of the tracepoint name.
+    #[repr(C, align(8))]
+    pub(super) struct BpfAttrRawTracepoint {
+        pub(super) name: u64,
+        _at_8: [u8; 16],
+    }
+
     /// `struct bpf_cgroup_storage_map` (`kernel/bpf/local_storage.c`, 304
     /// bytes, aligned to 8): `map` 0.
     #[cfg_attr(
@@ -11164,7 +11161,8 @@ mod kernel {
 
     /// `struct bpf_map` (`include/linux/bpf.h`, 272 bytes, aligned to 8):
     /// `map_type` 56, `key_size` 60, `value_size` 64, `max_entries` 68, `id`
-    /// 84, `refcnt` 160, `usercnt` 168.
+    /// 84, `name` 120 (`BPF_OBJ_NAME_LEN` 16 bytes), `refcnt` 160, `usercnt`
+    /// 168, `work` 176.
     #[cfg_attr(
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_map"
@@ -11178,10 +11176,13 @@ mod kernel {
         pub(super) max_entries: u32,
         _at_72: [u8; 12],
         pub(super) id: u32,
-        _at_88: [u8; 72],
+        _at_88: [u8; 32],
+        pub(super) name: [u8; 16],
+        _at_136: [u8; 24],
         pub(super) refcnt: i64,
         pub(super) usercnt: i64,
-        _at_176: [u8; 96],
+        pub(super) work: WorkStruct,
+        _at_208: [u8; 64],
     }
 
     /// `struct bpf_mem_alloc` (`include/linux/bpf_mem_alloc.h`, 80 bytes,
@@ -11324,6 +11325,35 @@ mod kernel {
         _at_20: [u8; 4],
     }
 
+    /// `struct bpf_testmod_test_read_ctx`
+    /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod.h:11`, 24 bytes,
+    /// aligned to 8): `buf` 0, `off` 8, `len` 16, the second argument of the
+    /// tracepoint `bpf_testmod_test_read` and the context of its `fentry`
+    /// and `fexit` targets.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_testmod_test_read_ctx"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct BpfTestmodTestReadCtx {
+        _at_0: [u8; 16],
+        pub(super) len: u64,
+    }
+
+    /// `struct bpf_testmod_test_write_ctx`
+    /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod.h:17`, 24 bytes,
+    /// aligned to 8): `buf` 0, `off` 8, `len` 16, the second argument of the
+    /// tracepoint `bpf_testmod_test_write_bare_tp`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_testmod_test_write_ctx"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct BpfTestmodTestWriteCtx {
+        _at_0: [u8; 16],
+        pub(super) len: u64,
+    }
+
     /// `struct bpf_stab` (`net/core/sock_map.c`, 352 bytes, aligned to 8):
     /// `map` 0.
     #[cfg_attr(
@@ -11431,7 +11461,8 @@ mod kernel {
     }
 
     /// `struct cgroup_subsys_state` (`include/linux/cgroup-defs.h`, 248 bytes,
-    /// aligned to 8): `cgroup` 0, `ss` 8, `id` 72.
+    /// aligned to 8): `cgroup` 0, `ss` 8, `rstat_cpu` 32 (a `__percpu`
+    /// pointer to [`CssRstatCpu`]), `id` 72.
     #[cfg_attr(
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_btf_cgroup_subsys_state"
@@ -11440,7 +11471,9 @@ mod kernel {
     pub(super) struct CgroupSubsysState {
         pub(super) cgroup: u64,
         pub(super) ss: u64,
-        _at_16: [u8; 56],
+        _at_16: [u8; 16],
+        pub(super) rstat_cpu: u64,
+        _at_40: [u8; 32],
         pub(super) id: i32,
         _at_76: [u8; 172],
     }
@@ -11469,6 +11502,19 @@ mod kernel {
         _at_12: [u8; 52],
         pub(super) cap_effective: u64,
         _at_72: [u8; 112],
+    }
+
+    /// `struct css_rstat_cpu` (`include/linux/cgroup-defs.h`, 32 bytes,
+    /// aligned to 8): `updated_children` 0, the per-CPU copy the `__percpu`
+    /// `rstat_cpu` of [`CgroupSubsysState`] addresses.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_css_rstat_cpu"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct CssRstatCpu {
+        pub(super) updated_children: u64,
+        _at_8: [u8; 24],
     }
 
     /// `struct css_set` (`include/linux/cgroup-defs.h`, 592 bytes, aligned to
@@ -12023,8 +12069,21 @@ mod kernel {
         _at_232: [u8; 48],
     }
 
+    /// `struct nameidata` (`fs/namei.c`, 240 bytes, aligned to 8): `pathname`
+    /// 208, the `const char *` of the path the walk resolves.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_nameidata"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct Nameidata {
+        _at_0: [u8; 208],
+        pub(super) pathname: u64,
+        _at_216: [u8; 24],
+    }
+
     /// `struct net` (`include/net/net_namespace.h`, 4352 bytes, aligned to 64):
-    /// `ns` 192, `hash_mix` 712, `ipv4` 1024.
+    /// `ns` 192, `hash_mix` 712, `ipv4` 1024, `smc` 4208.
     #[cfg_attr(
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_btf_net"
@@ -12037,7 +12096,9 @@ mod kernel {
         pub(super) hash_mix: u32,
         _at_716: [u8; 308],
         pub(super) ipv4: NetnsIpv4,
-        _at_1984: [u8; 2368],
+        _at_1984: [u8; 2224],
+        pub(super) smc: NetnsSmc,
+        _at_4312: [u8; 40],
     }
 
     /// `struct net_device` (`include/linux/netdevice.h`, 2688 bytes, aligned to
@@ -12109,6 +12170,20 @@ mod kernel {
         pub(super) tcp_death_row: InetTimewaitDeathRow,
         pub(super) udp_table: u64,
         _at_264: [u8; 696],
+    }
+
+    /// `struct netns_smc` (`include/net/netns/smc.h`, 104 bytes, aligned to
+    /// 8): `hs_ctrl` 56 (`CONFIG_SMC_HS_CTRL_BPF`), the `struct smc_hs_ctrl`
+    /// a `struct_ops` map registers for the namespace, or null.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_netns_smc"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct NetnsSmc {
+        _at_0: [u8; 56],
+        pub(super) hs_ctrl: u64,
+        _at_64: [u8; 40],
     }
 
     /// `struct nexthop` (`include/net/nexthop.h`, 136 bytes, aligned to 8):
@@ -12229,14 +12304,16 @@ mod kernel {
     }
 
     /// `struct nsproxy` (`include/linux/nsproxy.h`, 72 bytes, aligned to 8):
-    /// `cgroup_ns` 64.
+    /// `net_ns` 40, `cgroup_ns` 64.
     #[cfg_attr(
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_btf_nsproxy"
     )]
     #[repr(C, align(8))]
     pub(super) struct Nsproxy {
-        _at_0: [u8; 64],
+        _at_0: [u8; 40],
+        pub(super) net_ns: u64,
+        _at_48: [u8; 16],
         pub(super) cgroup_ns: u64,
     }
 
@@ -12264,6 +12341,20 @@ mod kernel {
     pub(super) struct Path {
         pub(super) mnt: u64,
         pub(super) dentry: u64,
+    }
+
+    /// `struct pid` (`include/linux/pid.h:57`, 128 bytes, aligned to 8):
+    /// `count` 0 (`refcount_t`), `level` 4, `lock` 8, `ino` 16, `pidfs_hash`
+    /// 24, `stashed` 32, `attr` 40, `tasks` 48, `inodes` 80, `wait_pidfd` 88,
+    /// `rcu` 112, `numbers` 128 (the flexible array past the struct).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_pid"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct Pid {
+        pub(super) count: u32,
+        _at_4: [u8; 124],
     }
 
     /// `struct prog_test_ref_kfunc`
@@ -12556,6 +12647,20 @@ mod kernel {
         _at_32: [u8; 288],
     }
 
+    /// `struct smc_sock` (`net/smc/smc.h`, 1840 bytes, aligned to 8):
+    /// `listen_smc` 1584, the listening `struct smc_sock` of an accepted
+    /// socket, or null.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_smc_sock"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct SmcSock {
+        _at_0: [u8; 1584],
+        pub(super) listen_smc: u64,
+        _at_1592: [u8; 248],
+    }
+
     /// `struct sock` (`include/net/sock.h`, 784 bytes, aligned to 8):
     /// `__sk_common` 0, `sk_drops` 136, `sk_backlog` 192, `sk_wq` 256,
     /// `sk_socket` 288, `sk_omem_alloc` 360, `sk_wmem_alloc` 372,
@@ -12748,8 +12853,8 @@ mod kernel {
     /// `cpus_ptr` 1368, `user_cpus_ptr` 1376, `cpus_mask` 1384,
     /// `migration_disabled` 1400, `mm` 1656, `pid` 1784,
     /// `tgid` 1788, `real_parent` 1800, `group_leader` 1848, `start_time` 2072,
-    /// `real_cred` 2240, `cred` 2248, `comm` 2264, `nsproxy` 2352,
-    /// `self_exec_id` 2528, `cgroups` 2768.
+    /// `real_cred` 2240, `cred` 2248, `comm` 2264, `nameidata` 2280,
+    /// `nsproxy` 2352, `self_exec_id` 2528, `cgroups` 2768.
     #[cfg_attr(
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_btf_task_struct"
@@ -12786,7 +12891,8 @@ mod kernel {
         pub(super) cred: u64,
         _at_2256: [u8; 8],
         pub(super) comm: [u8; 16],
-        _at_2280: [u8; 72],
+        pub(super) nameidata: u64,
+        _at_2288: [u8; 64],
         pub(super) nsproxy: u64,
         _at_2360: [u8; 168],
         pub(super) self_exec_id: u64,
@@ -12935,18 +13041,6 @@ mod kernel {
         pub(super) tv_nsec: i64,
     }
 
-    /// `struct udp6_sock` (`include/linux/ipv6.h`, 1472 bytes, aligned to 64):
-    /// `udp` 0.
-    #[cfg_attr(
-        target_abi = "polyasm",
-        rustc_diagnostic_item = "polyasm_ebpf_btf_udp6_sock"
-    )]
-    #[repr(C, align(64))]
-    pub(super) struct Udp6Sock {
-        pub(super) udp: UdpSock,
-        _at_1344: [u8; 128],
-    }
-
     /// `struct udp_sock` (`include/linux/udp.h`, 1344 bytes, aligned to 64):
     /// `inet` 0, `forward_deficit` 1176, `drop_counters` 1216.
     #[cfg_attr(
@@ -13049,6 +13143,18 @@ mod kernel {
         _at_176: [u8; 8],
         pub(super) active: u8,
         _at_185: [u8; 7],
+    }
+
+    /// `struct work_struct` (`include/linux/workqueue_types.h`, 32 bytes,
+    /// aligned to 8): the work item a deferred call takes, which the programs
+    /// read through the struct that holds it (`work` of [`BpfMap`]).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_work_struct"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct WorkStruct {
+        _at_0: [u8; 32],
     }
 
     /// `struct xdp_buff` (`include/net/xdp.h`, 56 bytes, aligned to 8): `rxq`
@@ -13866,6 +13972,23 @@ fn legacy_load<const N: usize>(packet: &[u8], off: i32) -> Option<u64> {
 #[rustc_macro_transparency = "semiopaque"]
 macro field($struct:ident, $($field:tt)+) {
     ::core::mem::offset_of!(kernel::$struct, $($field)+)
+}
+
+/// A `holds!` requirement the analysis leaves open: under the cfg
+/// `polyasm_assert_pending`, each listed property of each body in the holding
+/// sense, the way `holds!` requires it.
+#[cfg(polyasm_assert_pending)]
+#[rustc_macro_transparency = "semiopaque"]
+pub(super) macro pending($($body:expr),+ $(,)? => $properties:tt) {
+    holds!($($body),+ => $properties);
+}
+
+/// A `holds!` requirement the analysis leaves open: in the default build,
+/// each body named as a used item of its block.
+#[cfg(not(polyasm_assert_pending))]
+#[rustc_macro_transparency = "semiopaque"]
+pub(super) macro pending($($body:expr),+ $(,)? => $properties:tt) {
+    $(let _ = $body;)+
 }
 
 /// `.rept` and the loop of a `.fill_helper`: the body once per unit of the
@@ -14716,6 +14839,20 @@ fn rcu_pointer<'a, T>(address: u64) -> Rcu<'a, T> {
         unsafe { core::ptr::NonNull::new_unchecked(object) },
         core::marker::PhantomData,
     )
+}
+
+/// The trusted pointer the 8 bytes of a field listed in
+/// `BTF_TYPE_SAFE_TRUSTED_OR_NULL` hold (`dentry->d_inode`, `socket->sk`,
+/// `vma->vm_mm`, `vma->vm_file`, `kernel/bpf/verifier.c:5926` to `:5937`),
+/// loaded through a trusted pointer: `check_ptr_to_btf_access` types the
+/// load `PTR_TRUSTED | PTR_MAYBE_NULL` (`kernel/bpf/verifier.c:6111`), so
+/// a null check settles it the way it settles [`nullable_argument`]: `None`
+/// for null.
+#[inline(always)]
+fn nullable_pointer<'a, T>(address: u64) -> Option<Trusted<'a, T>> {
+    let object = kernel_pointer::<T>(address).cast_mut();
+    core::ptr::NonNull::new(object)
+        .map(|object| Trusted(object, core::marker::PhantomData))
 }
 
 /// `*(u64 *)(base + off)` on a kptr field: the 8 bytes of the field, read

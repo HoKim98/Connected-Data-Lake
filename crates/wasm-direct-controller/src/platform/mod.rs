@@ -1,6 +1,7 @@
 #[cfg(windows)]
 pub mod activation;
 mod consts;
+pub use consts::{ARCH, OS};
 mod diagnostics;
 pub(crate) use diagnostics::{DIAGNOSTIC_PATH, DiagnosticRecord};
 pub use diagnostics::{DiagnosticLevel, DiagnosticOptions, Diagnostics};
@@ -46,35 +47,13 @@ pub fn native_path(path: &std::path::Path) -> Result<PathBuf> {
     PathBuf::try_from(&*value)
 }
 
-pub const OS: &str = if cfg!(target_os = "windows") {
-    "windows"
-} else if cfg!(target_os = "macos") {
-    "macos"
-} else {
-    "linux"
-};
-
 // 교시: "추가 교시하기 전까지 WSL 는 컨트롤러 관여 금지다."
 pub fn default_listen() -> core::net::SocketAddr {
     (core::net::Ipv4Addr::LOCALHOST, crate::consts::LISTEN_PORT).into()
 }
 
-pub const ARCH: &str = if cfg!(target_arch = "x86_64") {
-    "x86_64"
-} else if cfg!(target_arch = "aarch64") {
-    "aarch64"
-} else if cfg!(target_arch = "x86") {
-    "x86"
-} else if cfg!(target_arch = "arm") {
-    "arm"
-} else {
-    "unknown"
-};
-
 #[cfg(unix)]
 pub(crate) type EnvironmentUnit = u8;
-#[cfg(windows)]
-pub(crate) type EnvironmentUnit = u16;
 
 #[cfg(unix)]
 pub(crate) fn environment(
@@ -92,34 +71,11 @@ pub(crate) fn environment(
     )
 }
 
-#[cfg(windows)]
-pub(crate) fn environment(
-    name: &core::ffi::CStr,
-) -> Option<Vec<EnvironmentUnit>> {
-    use windows_sys::Win32::System::Environment::GetEnvironmentVariableW;
-
-    let name = name.to_str().ok()?;
-    let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    let mut value = [0u16; 32768];
-    // SAFETY: both UTF-16 buffers remain live for the synchronous call.
-    let count = unsafe {
-        GetEnvironmentVariableW(
-            name.as_ptr(),
-            value.as_mut_ptr(),
-            value.len() as u32,
-        )
-    } as usize;
-    if count == 0 || count >= value.len() {
-        return None;
-    }
-    Some(value[..count].to_vec())
-}
-
+// 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
+// Windows inputs are provided by the parsed Environment value.
+#[cfg(unix)]
 pub(crate) fn variable(name: &core::ffi::CStr) -> Option<String> {
     let value = environment(name)?;
-    #[cfg(windows)]
-    let value = String::from_utf16(&value).ok()?;
-    #[cfg(unix)]
     let value = String::from_utf8(value).ok()?;
     (!value.is_empty()).then_some(value)
 }
@@ -318,7 +274,7 @@ pub async fn open(settings: &Settings, url: &str) -> Result<()> {
     let handle =
         process::spawn(&program, &arguments, directory, "", "").await?;
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-    // 예외는 없다."
+    // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
     // Keep the app activation alive until Windows has dispatched the URL.
     #[cfg(windows)]
     {

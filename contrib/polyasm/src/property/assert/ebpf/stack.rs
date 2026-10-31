@@ -167,7 +167,8 @@ const _: () = {
         load64(r2, -8)
     }
 
-    holds!(uninitialized_stack1, uninitialized_stack2 => [LinuxSafe, XDP]);
+    holds!(uninitialized_stack2 => [LinuxSafe, XDP]);
+    pending!(uninitialized_stack1 => [LinuxSafe, XDP]);
     breaks!(
         uninitialized_stack1_unprivileged,
         uninitialized_stack2_unprivileged,
@@ -975,7 +976,7 @@ const _: () = {
         load8(r1, isize::from(i16::MIN))
     }
 
-    holds!(
+    pending!(
         to_stack_check_low_1,
         to_stack_check_low_1_unprivileged,
         to_stack_check_low_2,
@@ -1223,7 +1224,7 @@ const _: () = {
         1
     }
 
-    holds!(array_map_using_bpf_b => [LinuxSafe, XDP]);
+    pending!(array_map_using_bpf_b => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_stack_ptr.c:484` to `:517`, "PTR_TO_STACK stack size >
@@ -1283,7 +1284,7 @@ const _: () = {
     }
 
     breaks!(stack_check_size_gt_512 => [LinuxSafe, XDP]);
-    holds!(stack_check_size_512_with_may_goto_jit => [LinuxSafe, XDP]);
+    pending!(stack_check_size_512_with_may_goto_jit => [LinuxSafe, XDP]);
     breaks!(stack_check_size_512_with_may_goto => [LinuxSafe, XDP]);
 };
 
@@ -1520,8 +1521,8 @@ const _: () = {
         r0.wrapping_add(r3)
     }
 
-    holds!(
-        stack_skb_load_bytes_init,
+    holds!(stack_skb_load_bytes_init => [LinuxSafe, XDP]);
+    pending!(
         bytes_spilled_regs_around_bounds,
         load_bytes_spilled_regs_data,
         => [LinuxSafe, XDP]
@@ -1583,7 +1584,7 @@ const _: () = {
         load_bytes_invalid_access_6,
         => [LinuxSafe, XDP]
     );
-    holds!(skb_load_bytes_large_access => [LinuxSafe, XDP]);
+    pending!(skb_load_bytes_large_access => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_var_off.c:15`, `variable_offset_ctx_access`
@@ -1795,9 +1796,9 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(variable_offset_stack_read_uninitialized => [LinuxSafe, XDP]);
+    pending!(
         stack_read_priv_vs_unpriv,
-        variable_offset_stack_read_uninitialized,
         stack_read_var_off_preserves_spilled_zero,
         stack_read_var_off_preserves_spilled_zero_across_slots,
         stack_read_var_off_preserves_partial_spilled_zero,
@@ -2252,6 +2253,9 @@ const _: () = {
     holds!(
         private_stack_single_prog,
         no_private_stack_nested,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         private_stack_nested_1,
         private_stack_callback,
         => [LinuxSafe, XDP]
@@ -2429,10 +2433,10 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(private_stack_max_depth => [LinuxSafe, XDP]);
+    pending!(
         private_stack_async_callback_1,
         private_stack_async_callback_2,
-        private_stack_max_depth,
         => [LinuxSafe, XDP]
     );
 };

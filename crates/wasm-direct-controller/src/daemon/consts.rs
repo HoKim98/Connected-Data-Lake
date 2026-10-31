@@ -1,4 +1,5 @@
-// 교시: "모든 상수값 crate별 consts.rs, gated subsystem은 mod별 consts.rs."
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다.
+// 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
 pub(super) const REQUESTS: i32 = 32;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const TICK: core::time::Duration =
@@ -20,6 +21,8 @@ pub(super) mod dispatch {
     pub(crate) const LOGOUT: &str = "/v1/logout";
     #[cfg(feature = "filesystem")]
     pub(crate) const FILES: &str = "/v1/files";
+    #[cfg(feature = "filesystem")]
+    pub(crate) const UNMOUNT: &str = "/v1/umount";
     #[cfg(feature = "desktop")]
     pub(crate) const FILE_DRAG: &str = "/v1/files/drag";
 }

@@ -2,6 +2,10 @@
 // 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
 use core::time::Duration;
 
+#[cfg(windows)]
+pub(crate) const UNMOUNT: &str = "unmount";
+#[cfg(windows)]
+pub(super) const UNMOUNTED: &str = "unmounted";
 pub(super) const PART: usize = 1 << 20;
 pub(super) const ENCODED_PART: usize = PART.div_ceil(3) * 4;
 pub(super) const PAGE_ENTRIES: usize = 1000;

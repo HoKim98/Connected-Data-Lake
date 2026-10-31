@@ -262,7 +262,9 @@ impl Owner {
 
     // 교시: "마운트 해제 등 관리는 모두 이 대시보드에서 할 수 있어야 한다."
     async fn unmount(&mut self, user: &User, id: &str) -> Result<Value> {
-        self.state.files()?.drain().await?;
+        // The selected mount owns its pending writes. A browser request can
+        // be waiting on this volume, so draining every browser operation here
+        // would prevent that same volume from receiving its stop request.
         let key = (user.sub.clone(), id.to_string());
         // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든
         // 명령어로든 언마운트가능한 상태로 하라."
@@ -376,7 +378,6 @@ impl Owner {
     async fn close(&mut self) -> Result<()> {
         // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
         // 제거되도록 하라."
-        self.state.files()?.drain().await?;
         let mounts = core::mem::take(&mut self.mounts);
         let mut result = Ok(());
         for ((owner, _), mut live) in mounts {

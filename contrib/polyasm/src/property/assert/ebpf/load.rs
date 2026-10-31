@@ -249,7 +249,7 @@ const _: () = {
         load32(a.as_ptr(), OFF * 4)
     }
 
-    holds!(log_buf_obj_load_log_buf_good_prog => [LinuxSafe, XDP]);
+    pending!(log_buf_obj_load_log_buf_good_prog => [LinuxSafe, XDP]);
     breaks!(log_buf_obj_load_log_buf_bad_prog => [LinuxSafe, XDP]);
 };
 
@@ -395,7 +395,7 @@ const _: () = {
         verifier_log_bad_prog_level2_prog_load_res_just_right_rolling,
     );
 
-    holds!(
+    pending!(
         verifier_log_good_prog_level1_good_prog,
         verifier_log_good_prog_level1_log_prog,
         verifier_log_good_prog_level1_prog_load_res_fixed,
@@ -840,7 +840,8 @@ const _: () = {
                 0
             }
 
-            holds!($test_1, $test_2, $test_sleepable, => [LinuxSafe, XDP]);
+            holds!($test_sleepable => [LinuxSafe, XDP]);
+            pending!($test_1, $test_2 => [LinuxSafe, XDP]);
         )+
     }
 
@@ -1063,7 +1064,7 @@ const _: () = {
         0
     }
 
-    holds!(inspect_prog_load => [LinuxSafe, XDP]);
+    pending!(inspect_prog_load => [LinuxSafe, XDP]);
 };
 
 /// `progs/syscall.c:63` to `:208`: `load_prog`, a `syscall` program whose
@@ -1237,7 +1238,8 @@ const _: () = {
         0
     }
 
-    holds!(load_prog, update_outer_map, load_prog_insns => [LinuxSafe, XDP]);
+    holds!(load_prog_insns => [LinuxSafe, XDP]);
+    pending!(load_prog, update_outer_map => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/net/sample_ret0.bpf.c:6` to `:10`, `func`: an

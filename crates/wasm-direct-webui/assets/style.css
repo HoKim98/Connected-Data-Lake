@@ -1,8 +1,16 @@
 @font-face{font-family:Pretendard;src:url('/assets/PretendardVariable.woff2') format('woff2');font-weight:100 900;font-display:swap}
+/* 교시: "영어 사용을 원칙으로 한다." */
+/* 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" */
+@font-face{font-family:Pretendard;src:url('/assets/PretendardVariable.subset.86.woff2') format('woff2');font-weight:100 900;font-display:swap;unicode-range:U+3C-3D,U+2026,U+24D2}
+@font-face{font-family:Pretendard;src:url('/assets/PretendardVariable.subset.87.woff2') format('woff2');font-weight:100 900;font-display:swap;unicode-range:U+23,U+25,U+5F,U+A9}
+@font-face{font-family:Pretendard;src:url('/assets/PretendardVariable.subset.88.woff2') format('woff2');font-weight:100 900;font-display:swap;unicode-range:U+26,U+2B,U+3E,U+40,U+7E}
+@font-face{font-family:Pretendard;src:url('/assets/PretendardVariable.subset.91.woff2') format('woff2');font-weight:100 900;font-display:swap;unicode-range:U+20-22,U+27-2A,U+2C-39,U+3A-3B,U+3F,U+41-4E,U+4F-5D,U+61-7B,U+7D,U+A0-A1,U+AB,U+AD-AE,U+B7,U+BB,U+BF,U+2013-2014,U+201C-201D,U+2122}
 @font-face{font-family:'Fira Code';src:url('/assets/FiraCode-Regular.woff2') format('woff2');font-weight:400;font-display:swap}
 
 /* 교시: "화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." */
 .account-sections{display:flex;flex-direction:column;gap:24px;width:100%;text-align:left}
+/* 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다." */
+.account-sections input{text-align:left}
 .account-sections .panel-head{justify-content:flex-start;text-align:left}
 .account-grid{display:flex;flex-wrap:wrap;align-items:stretch;justify-content:flex-start;gap:16px;width:100%}
 .account-card{flex:1 1 280px;min-width:0;padding:18px;border:1px solid var(--border);border-radius:var(--radius);overflow-wrap:anywhere}
@@ -221,7 +229,8 @@ main{width:100%;max-width:1840px;margin:0 auto;padding:24px 32px 32px;flex:1;tex
 .overview-network{grid-column:1/7;grid-row:3/5;display:flex;flex-direction:column;min-height:340px;max-height:390px}
 .overview-attention{grid-column:7/10;grid-row:3/5;min-height:340px;max-height:390px}
 .overview-storage{grid-column:10/13;grid-row:3/5;min-height:340px;max-height:390px}
-.network-preview{flex:1;min-height:0;padding:5px 16px}
+/* 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" */
+.network-preview{flex:1;min-height:0;padding:5px 16px;contain:layout style}
 .network-preview .topology{height:100%;width:100%;min-height:245px}
 .graph-legend{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;padding:10px 16px 15px;color:var(--muted);font-size:10px}
 .topology-stage{height:calc(100vh - 285px);min-height:450px;background:radial-gradient(var(--border) .65px,transparent .65px);background-size:15px 15px}
@@ -301,8 +310,9 @@ label input,label select,label textarea{width:100%}
 .device-card .device-updated{margin-top:19px;font-size:10px;color:var(--muted)}
 .detail-panel{position:fixed;inset:68px 0 0 auto;width:420px;max-width:100%;z-index:25;background:var(--surface);border-left:1px solid var(--border);box-shadow:-12px 0 35px var(--shadow);display:flex;flex-direction:column}
 /* 교시: "우측 패널의 등장과 퇴장에 항상 애니메이션이 있어야 한다." */
-.detail-panel{transform:translateX(0);opacity:1;visibility:visible;transition:transform 160ms cubic-bezier(.2,.7,.2,1),opacity 160ms,visibility 0s}
-.detail-panel[hidden]{display:flex!important;transform:translateX(100%);opacity:0;visibility:hidden;pointer-events:none;transition:transform 160ms cubic-bezier(.2,.7,.2,1),opacity 160ms,visibility 0s linear 160ms}
+/* 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?" */
+.detail-panel{--panel-motion:80ms;transform:translateX(0);opacity:1;visibility:visible;transition:transform var(--panel-motion) cubic-bezier(.2,.7,.2,1),opacity var(--panel-motion),visibility 0s}
+.detail-panel[hidden]{display:flex!important;transform:translateX(100%);opacity:0;visibility:hidden;pointer-events:none;transition:transform var(--panel-motion) cubic-bezier(.2,.7,.2,1),opacity var(--panel-motion),visibility 0s linear var(--panel-motion)}
 .detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:73px;padding:20px 25px;border-bottom:1px solid var(--border);flex-shrink:0}
 .detail-head h2{font-size:16px;overflow-wrap:anywhere}
 .detail-body{padding:24px;overflow:auto;scrollbar-gutter:stable both-edges;overscroll-behavior:contain;flex:1}
@@ -387,12 +397,6 @@ main:has(>.login-panel){display:flex;align-items:center;justify-content:center}
 .file-row .icon{color:var(--accent)}
 .file-row>span{flex:1;overflow:hidden;text-overflow:ellipsis}
 .file-row small{color:var(--muted)}
-.history-context{display:flex;align-items:center;gap:10px;font-size:11px;color:var(--amber);padding:12px 16px;background:var(--amber-soft);border:1px solid var(--amber-line);border-radius:8px;margin-bottom:16px}
-.history-list{display:grid;gap:12px}
-.history-item{display:flex;align-items:center;gap:15px;padding:17px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--muted);text-align:center}
-.history-item .icon{color:var(--accent)}
-.history-item span{display:grid;gap:7px;font-size:12px}
-.history-item small{font-size:10px;color:var(--muted)}
 dialog{background:var(--surface);border:1px solid var(--border);border-radius:15px;padding:28px;width:500px;max-width:calc(100% - 32px);max-height:90vh;box-shadow:0 25px 90px var(--shadow-strong);color:var(--text)}
 dialog::backdrop{background:var(--backdrop);backdrop-filter:blur(2px)}
 dialog h2{margin-bottom:10px;font-size:18px;text-align:center}
@@ -565,7 +569,8 @@ h1{font-size:24px}
 .graph-node .icon{color:var(--muted)}
 .graph-node.major .graph-node-symbol{fill:var(--accent-soft)}
 .graph-node.major .icon{color:var(--accent)}
-.graph-node .graph-title{font-family:Pretendard,sans-serif;font-size:12px;font-weight:570;fill:var(--text);pointer-events:none}
+/* 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" */
+.graph-node .graph-title{font-family:Pretendard,sans-serif;font-size:12px;font-weight:570;color:var(--text);line-height:20px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .graph-node.major .graph-title{font-size:14px;font-weight:650}
 .graph-node .graph-caption{font-family:Pretendard,sans-serif;font-size:10px;fill:var(--muted);pointer-events:none}
 .graph-node .graph-status{fill:var(--green);stroke:var(--surface);stroke-width:2}
@@ -726,6 +731,11 @@ input[type=checkbox],input[type=radio]{width:16px;height:16px;min-height:0;flex-
 .file-table .inventory-spacer>td{padding:0;border:0;background:transparent}
 .sort-button{border:0;background:transparent;justify-content:flex-start;padding:8px;font-size:12px;gap:12px;color:var(--muted)}
 .sort-button>span{color:var(--muted)}
+/* 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" */
+.sort-symbol{display:inline-grid;width:14px;height:14px}
+.sort-symbol>.icon{grid-area:1/1;width:14px;height:14px;transform:rotate(-90deg)}
+.sort-symbol.descending>.icon,.sort-symbol>.icon+.icon{transform:rotate(90deg)}
+.file-name>.file-emoji,.file-preview>.file-hero-emoji{font-family:'Segoe UI Emoji','Apple Color Emoji','Noto Color Emoji',sans-serif}
 .file-name{font-size:14px;gap:12px;min-height:24px;min-width:0}
 .file-name>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-emoji{width:28px;flex-shrink:0;font-size:22px;line-height:1.2;text-align:center}
@@ -782,14 +792,15 @@ input[type=checkbox],input[type=radio]{width:16px;height:16px;min-height:0;flex-
 #dashboard-menu .insert-after::after{bottom:-2px}
 .dashboard-layout{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:repeat(var(--dashboard-rows,12),minmax(0,1fr));gap:18px;flex:1;min-height:0}
 .dashboard-widget{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;border-radius:var(--radius)}
-.dashboard-widget-content{height:100%;min-height:0;min-width:0;container-type:inline-size}
+.dashboard-widget-content{height:100%;min-height:0;min-width:0}
+/* 교시: "모든 기능이 바로 수행되고" */
+.dashboard-widget:is(.widget-cpu,.widget-memory,.widget-storage,.widget-traffic)>.dashboard-widget-content{container-type:inline-size}
 .dashboard-widget-content>.panel,.dashboard-widget-content>.gauge-card{height:100%;margin:0;min-height:0}
 .dashboard-widget-content>.panel{display:flex;flex-direction:column;overflow:hidden}
 .dashboard-widget .panel-head{flex-shrink:0;padding:16px 20px;min-height:58px}
 .dashboard-widget .panel-head h2{overflow-wrap:anywhere;min-width:0}
 .dashboard-widget .panel-head>.button{flex-shrink:0}
 .dashboard-widget .attention-list,.dashboard-widget .storage-summary,.widget-device-list{flex:1;min-height:0;overflow:auto;scrollbar-width:thin}
-.dashboard-widget .storage-summary-row{content-visibility:auto;contain-intrinsic-block-size:auto 70px}
 .dashboard-widget .attention-item{content-visibility:auto;contain-intrinsic-block-size:auto 40px}
 .widget-device-row{content-visibility:auto;contain-intrinsic-block-size:auto 44px}
 .dashboard-widget .attention-item>.icon{width:14px;height:14px;flex-shrink:0;margin-top:4px}
@@ -889,6 +900,8 @@ input[type=checkbox],input[type=radio]{width:16px;height:16px;min-height:0;flex-
   .dashboard-widget .gauge-heading h2{font-size:11px}
 }
 @media(min-width:761px){
+  /* 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" */
+  .dashboard-widget{contain:size layout style}
   .overview-main.dashboard-overflow{height:auto;min-height:calc(100dvh - 68px)}
   .dashboard-overflow .dashboard-layout{flex:none;height:calc(max(500px,100dvh - 218px)*var(--dashboard-scale))}
 }
@@ -939,6 +952,10 @@ input[type=checkbox],input[type=radio]{width:16px;height:16px;min-height:0;flex-
 .icon-sprite{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}
 
 .file-text-preview{margin:0;padding:20px;width:100%;height:100%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;box-sizing:border-box;font:13px/1.7 Pretendard,Inter,sans-serif;color:inherit;user-select:text}.folder-choice>span:has(strong){display:grid;gap:5px;min-width:0}.folder-choice strong{font-size:13px;font-weight:550;overflow-wrap:anywhere}.folder-choice small{font-size:11px;color:var(--muted)}
+/* 교시: 예를 들어, "C:" 를 "D:" 로 마운트한다면, "D:" 가 편집기에서 보여야 하는 식이다. */
+.file-text-editor{display:flex;flex-direction:column;align-items:stretch;gap:8px;width:100%;height:100%;padding:8px;box-sizing:border-box}
+.file-text-editor textarea{flex:1;min-height:0;border:0;background:transparent;resize:none;font-family:'Fira Code',monospace}
+.file-text-editor button{align-self:flex-end;flex:none}
 
 .modec-form-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
 .modec-form input:not([type=checkbox]){height:44px;box-sizing:border-box}

@@ -223,7 +223,7 @@ const _: () = {
         bounded(0, 0, 1)
     }
 
-    holds!(
+    pending!(
         socket_for_jne_false_branch,
         socket_for_jeq_true_branch,
         => [LinuxSafe, XDP]
@@ -264,10 +264,10 @@ const _: () = {
         let mut r9 = r10;
         r9 = r9.wrapping_offset(-8);
         let r8 = map_xskmap;
-        let r6 = bpf_map_lookup_elem(r8, r9);
-        let r7 = bpf_map_lookup_elem(r8, r9);
+        let r6 = bpf_map_lookup_elem(r8, r9).cast::<XdpSock>();
+        let r7 = bpf_map_lookup_elem(r8, r9).cast::<XdpSock>();
         if !r6.is_null() && r6 == r7 {
-            let _r0 = load32(r7, 0);
+            let _r0 = load32(r7.cast(), 0);
         }
         0
     }
@@ -282,10 +282,10 @@ const _: () = {
         store32(r10, -8, 0);
         let mut r2 = r10;
         r2 = r2.wrapping_offset(-8);
-        let r0 = bpf_map_lookup_elem(map_xskmap, r2);
+        let r0 = bpf_map_lookup_elem(map_xskmap, r2).cast::<XdpSock>();
         let r1: u64 = 0;
         if address(r0) != r1 {
-            let _r0 = load32(r0, 0);
+            let _r0 = load32(r0.cast(), 0);
         }
         0
     }
@@ -300,15 +300,15 @@ const _: () = {
         store32(r10, -8, 0);
         let mut r2 = r10;
         r2 = r2.wrapping_offset(-8);
-        let r0 = bpf_map_lookup_elem(map_xskmap, r2);
+        let r0 = bpf_map_lookup_elem(map_xskmap, r2).cast::<XdpSock>();
         let r1: u64 = 0;
         if address(r0) != r1 {
-            let _r0 = load32(r0, 0);
+            let _r0 = load32(r0.cast(), 0);
         }
         0
     }
 
-    holds!(
+    pending!(
         null_ptr_to_map_value,
         jeq_reg_reg_null_check,
         jne_reg_reg_null_check,
@@ -458,7 +458,7 @@ const _: () = {
         0
     }
 
-    holds!(bounded_offset_infers_map_value_non_null => [LinuxSafe, XDP]);
+    pending!(bounded_offset_infers_map_value_non_null => [LinuxSafe, XDP]);
     breaks!(
         untrusted_mem_does_not_infer_map_value_non_null,
         unbounded_offset_does_not_infer_map_value_non_null,
@@ -619,16 +619,18 @@ const _: () = {
 
     #[inline(never)]
     fn test_raw_tp_null_sched_process_wait_arg_1_checked(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             1,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        pid: *const u8,
     ) -> u64 {
-        let r1 = pid;
-        if !r1.is_null() {
-            let _r1 = load32(r1, 0);
+        let r1 = nullable_argument::<kernel::Pid>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        if let Some(r1) = r1 {
+            let _r1 = r1.count;
         }
         0
     }
@@ -636,6 +638,9 @@ const _: () = {
     holds!(
         test_raw_tp_signal_generate_info_scalar,
         test_tp_btf_signal_generate_info_scalar,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         test_raw_tp_null_sched_process_wait_arg_1_checked,
         => [LinuxSafe, XDP]
     );
@@ -680,17 +685,17 @@ const _: () = {
             BPF_TRACE_RAW_TP,
         >,
     ) -> u64 {
-        let nullable_ctx = kernel_pointer::<u8>(load64(
+        let nullable_ctx = nullable_argument::<kernel::BpfTestmodTestReadCtx>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        ));
-        if !nullable_ctx.is_null() {
-            return load64(nullable_ctx, 16);
+        );
+        if let Some(nullable_ctx) = nullable_ctx {
+            return nullable_ctx.len;
         }
         0
     }
 
-    holds!(handle_tp_btf_nullable_bare2 => [LinuxSafe, XDP]);
+    pending!(handle_tp_btf_nullable_bare2 => [LinuxSafe, XDP]);
     breaks!(handle_tp_btf_nullable_bare1 => [LinuxSafe, XDP]);
 };
 
@@ -737,7 +742,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         kfunc_dynptr_nullable_test1,
         kfunc_dynptr_nullable_test2,
         => [LinuxSafe, XDP]

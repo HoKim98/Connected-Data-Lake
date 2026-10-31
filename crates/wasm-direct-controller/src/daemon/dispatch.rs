@@ -158,7 +158,7 @@ impl Host for Local<'_> {
                     let subject = user.sub;
                     state.ledger.read(move |ledger| Ok(json!({
                         "document":document,
-                        "registered":ledger.relay_bindings.contains_key(&subject),
+                        "registered":ledger.relay_registered(&subject),
                         "linked":ledger.cloud_links.contains_key(&subject),
                     }))).await?
                 }
@@ -166,7 +166,7 @@ impl Host for Local<'_> {
                     let registered = state
                         .ledger
                         .read(move |ledger| {
-                            Ok(ledger.relay_bindings.contains_key(&user.sub))
+                            Ok(ledger.relay_registered(&user.sub))
                         })
                         .await?;
                     if !registered {
@@ -286,7 +286,8 @@ pub fn wasm_direct_controller_dispatch(
         {
             let mut value = call(host, Call::Info).await?;
             value["controller"] = json!(true);
-            value["version"] = json!(env!("CARGO_PKG_VERSION"));
+            // 교시: "이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다."
+            value["version"] = super::release_version(&value["release"]);
             value["platform"] = json!(crate::platform::OS);
             value["arch"] = json!(crate::platform::ARCH);
             value["controllerId"] = json!(request.controller);
@@ -312,6 +313,26 @@ async fn route(
     request: Request,
     user: User,
 ) -> Result<Value> {
+    // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
+    // 언마운트가능한 상태로 하라."
+    // The file owner submits the driver's native ejection command. The
+    // resident mount owner observes its exit and releases the mount record.
+    #[cfg(all(windows, feature = "filesystem"))]
+    if request.method == consts::POST && request.path == consts::UNMOUNT {
+        let mut operation: Value = serde_json::from_slice(&request.body)?;
+        operation["operation"] = crate::files::UNMOUNT.into();
+        return call(
+            host,
+            Call::Execute {
+                user,
+                path: consts::FILES.into(),
+                method: consts::POST.into(),
+                token: request.token,
+                body: serde_json::to_vec(&operation)?,
+            },
+        )
+        .await;
+    }
     // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
     // wasm-direct-core task spawn + pipe2 로"
     // The resident I/O queue serializes workspace records and selects the
@@ -367,17 +388,30 @@ async fn route(
     if request.path == crate::accounts::PATH
         || request.path.starts_with(crate::accounts::PREFIX)
     {
-        return call(
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+        let share = crate::accounts::is_share(&request.path, &request.method);
+        let method = if share {
+            crate::accounts::PREPARE_SHARE.into()
+        } else {
+            request.method
+        };
+        let value = call(
             host,
             Call::Accounts {
                 user,
                 local: request.local,
                 path: request.path,
-                method: request.method,
+                method,
                 body: request.body,
             },
         )
-        .await;
+        .await?;
+        return if share {
+            crate::accounts::publish(value).await
+        } else {
+            Ok(value)
+        };
     }
     #[cfg(feature = "relay")]
     if request.method == consts::GET

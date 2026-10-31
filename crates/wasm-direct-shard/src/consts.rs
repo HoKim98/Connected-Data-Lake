@@ -10,6 +10,15 @@ pub const MIX_SHIFT_LAST: u32 = 31;
 // Discovery returns the replication owner's listener in each product guest.
 pub const PEER_PORT: u16 = 17948;
 pub const REPLICAS: usize = 3;
+pub const GROUP: &str = "shard";
+pub const ARG_DISCOVERY: &str = "shard-discovery";
+pub const ARG_MEMBER: &str = "shard-member";
+pub const ARG_PEER_PORT: &str = "shard-peer-port";
+pub const ARG_REPLICAS: &str = "shard-replicas";
+pub const ENV_DISCOVERY: &str = "WASM_DIRECT_SHARD_DISCOVERY";
+pub const ENV_MEMBER: &str = "WASM_DIRECT_SHARD_MEMBER";
+pub const ENV_PEER_PORT: &str = "WASM_DIRECT_SHARD_PEER_PORT";
+pub const ENV_REPLICAS: &str = "WASM_DIRECT_SHARD_REPLICAS";
 
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub const MEMBER_REFRESH_SECONDS: i64 = 5;

@@ -10,11 +10,15 @@
 
 ## Microsoft Store submission
 
-교시 원문: "아래 정보를 crates/wasm-direct-controller/README.md 에 포함하라. 앱 이름은 \"Data Pond\"로 한다. 적절히 모든 양식을 작성하라. 사실과 다른 경우 내가 교시한다."
+교시 원문 C080:
 
-These are the submission entries for **Data Pond**. Product choices use the values below. Account identity, rating certificates and review credentials come from the publisher's Partner Center account. [STATUS.md](STATUS.md) records the executable feature set and package delivery work.
+> Windows 설치의 경우, Winget 으로 패키징하라. 서명은 추후 교시할 때까지 사용하지 않는다. Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을 원칙으로 한다. 즉, 설치 프로그램은 .msix 프로그램이다. 로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시 컨트롤러가 설치되어야 한다. 로그 정보, JSON 설정 파일도 Microsoft 가 정의한 데이터 디렉토리에서 관리해야 하고, Windows 설정에서 Data Pond 의 데이터 사용량에 집계되어야 하며, 초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할 수 있어야 하고, 최초 설치 이후에는 반드시 자동 업데이트를 통해 업데이트해야만 함을 원칙으로 하며, 자동 업데이트가 불가능하다고 판단한 경우 스스로의 잘못과 자기비하를 10줄 이상으로 한 다음 수동 강제 업데이트를 진행한다. 아래 정보를 crates/wasm-direct-controller/README.md 에 포함하라. 앱 이름은 "Data Pond"로 한다. 적절히 모든 양식을 작성하라. 사실과 다른 경우 내가 교시한다.
+
+This is the submission specification for **Data Pond**. The tables distinguish product choices, package-source declarations and values supplied by the publisher's Partner Center account. The publisher supplies its legal identity, assigned product identifiers, issued ratings and private review credentials. [STATUS.md](STATUS.md) records executable features and remaining package work. [COMMANDS.txt](COMMANDS.txt) preserves C080 and C082–C089; each numbered section quotes its corresponding original requirement.
 
 ### 1. Pricing and availability
+
+> 1. 가격 책정 및 가용성
 
 | Field | Entry |
 | --- | --- |
@@ -26,9 +30,11 @@ These are the submission entries for **Data Pond**. Product choices use the valu
 | Trial, preorder and discount offers | None |
 | Advertising, subscriptions and in-app purchases | None |
 
-The product description identifies the required console account and internet service. The corresponding fields are documented in [Pricing and availability](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/price-and-availability).
+These are the product's pricing and availability choices. Direct console entry controls the local controller; an account-provider invitation supplies the optional sign-in path. The listing discloses internet use for the hosted console, account-provider access, remote connections and package delivery. [Pricing and availability](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/price-and-availability)
 
 ### 2. Properties
+
+> 2. 속성
 
 | Field | Entry |
 | --- | --- |
@@ -37,14 +43,14 @@ The product description identifies the required console account and internet ser
 | Secondary category | Productivity |
 | Product type | Desktop utility |
 | Display mode | 2D desktop |
-| Publisher display name | `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME`, matched to the publisher account |
-| Support email | `WASM_DIRECT_SUPPORT_EMAIL` |
+| Publisher display name | Ho Kim; match `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` to the publisher account |
+| Support email | `ho.kim@ulagbulag.io`, matching the repository author contact |
 | Website | `https://console.mobilex.kr` |
 | Package distribution | `https://get.mobilex.kr` |
-| Privacy policy | `https://console.mobilex.kr/assets/privacy.html` |
+| Privacy policy | Publisher-supplied HTTPS policy URL describing the submitted package's data use; enter the live published address in Partner Center |
 | Personal information | Account identity, email, device UUID, resource inventory and connection metadata; files, screen, audio and clipboard content used by the requested operation |
-| Account requirement | A console account associated with the controller |
-| Network requirement | Internet access for sign-in, remote connections and release discovery |
+| Account entry | Direct console entry uses the local controller. An anonymous OIDC-provider invitation supplies sign-in for account-linked access. |
+| Network requirement | Internet access for the hosted console, OIDC-provider sign-in, remote connections and release discovery |
 | Device family | Windows desktop PC |
 | Minimum operating system | Windows 11 x64, build `10.0.22000.0` |
 | Input | Keyboard and mouse |
@@ -55,26 +61,30 @@ Partner Center accepts a primary category, an optional secondary category and su
 
 ### 3. Age ratings
 
+> 3. 연령별 등급
+
 | Questionnaire subject | Entry |
 | --- | --- |
 | App category | Utility / productivity |
 | Publisher-provided violence, sexual content, profanity, drugs and gambling | None |
 | Purchases, paid random items and advertising | None |
 | Public chat, social feeds and user posts | None in the submitted feature set |
-| User-provided content | The signed-in user's files and connected desktop |
+| User-provided content | Files and desktops of devices the user operates |
 | Internet content | Desktop control can expose a browser and other user applications; disclose that access when the question includes indirect browsing |
 | Geographic location sharing | None |
 | Personal information | Account and device identifiers; see the privacy policy |
-| Rating contact | `WASM_DIRECT_SUPPORT_EMAIL` |
+| Rating contact | Ho Kim, `ho.kim@ulagbulag.io` |
 | IARC rating ID and regional certificates | Values issued for this product by IARC |
 
 Enter these product facts into the questionnaire, then use its issued regional ratings. IARC derives the classifications from the submitted answers. [Age ratings](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/age-ratings)
 
 ### 4. Packages
 
+> 4. 패키지
+
 | Field | Entry |
 | --- | --- |
-| Store package | MSIX built from [AppxManifest.xml](../../deploy/controller/windows/msix/AppxManifest.xml) |
+| Store package format | MSIX, retaining [AppxManifest.xml](../../deploy/controller/windows/msix/AppxManifest.xml) as the source template and applying the assigned Store identity to the submission artifact |
 | WinGet distribution | Rust EXE containing the MSIX, described by the WinGet manifest and REST catalog |
 | Display name / application ID | `Data Pond` / `DataPond` |
 | Device family / architecture | `Windows.Desktop` / `x64` |
@@ -84,15 +94,16 @@ Enter these product facts into the questionnaire, then use its issued regional r
 | Runtime / trust declaration | `packagedClassicApp` / `mediumIL` |
 | Restricted capabilities | `allowElevation`, `runFullTrust`, `unvirtualizedResources` |
 | Startup task | `DataPond`, in the signed-in user's session |
-| Package identity | `WASM_DIRECT_MSIX_IDENTITY` |
-| Publisher identity | `WASM_DIRECT_MSIX_PUBLISHER` |
+| Development package identity / family | `HoKim.DataPond.Local` / `HoKim.DataPond.Local_mdmymqgspe4ht`, from the unsigned release metadata |
+| Store package identity | Partner Center's assigned value, supplied as `WASM_DIRECT_MSIX_IDENTITY` |
+| Publisher identity | Partner Center's assigned publisher value, supplied as `WASM_DIRECT_MSIX_PUBLISHER` |
 | Publisher display name | `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` |
 | Store identity and Product ID | Exact values from Partner Center product identity |
 | Version | Four-part numeric package version from the release input; Store revision component `0` |
 | WinGet identifier / source | `HoKim.DataPond` / `DataPond` at `https://get.mobilex.kr/winget` |
 | WinGet installer declaration | `exe`, `elevationRequired`, silent argument `--silent` |
 | Installer payload | Controller, engine DLL, runtime libraries, WinFsp and WinSpd installers, configuration defaults and component licenses |
-| Application data | Microsoft-managed per-user `LocalCacheFolder`, containing `config.json` and `logs` |
+| Application data | Microsoft-managed per-user `LocalCacheFolder`, containing `config.json` and `logs`; Settings data accounting and Reset have their own executable status |
 | App symbols | Data Pond artwork with transparent backgrounds |
 
 | Public package name | Download URL |
@@ -111,6 +122,8 @@ The Store submission must disclose its driver dependencies and privileged capabi
 
 ### 5. Microsoft Store listing
 
+> 5. Microsoft Store 목록
+
 **Language:** English (`en-US`)
 
 **Product name:** Data Pond
@@ -119,11 +132,13 @@ The Store submission must disclose its driver dependencies and privileged capabi
 
 **Description:**
 
-Data Pond connects your Windows PC to your account at console.mobilex.kr. Sign-in requires internet access. Virtual drive mounting uses the included WinFsp and WinSpd driver dependencies.
+Data Pond connects your Windows PC to console.mobilex.kr for local device control. The hosted console uses internet access. Virtual drive mounting uses the included WinFsp and WinSpd driver dependencies.
 
 Browse your files and folders, upload and download content, and view connected devices in one place. Mount a directory or filesystem as a Windows drive and use its files in your desktop applications. Resource information updates automatically as the controller discovers your PC.
 
-Use the Filesystem page for both folder access and drive mounting. The console provides a shared view of your connected resources with light and dark themes.
+Use the Filesystems page for both folder access and drive mounting. The console provides a shared view of your connected resources with light and dark themes.
+
+Optional account-linked access starts with an invitation from an OpenID Connect provider registered by a controller owner. Open that invitation to reach its sign-in page. Your local controller remains the preferred connection.
 
 **Features:**
 
@@ -132,13 +147,13 @@ Use the Filesystem page for both folder access and drive mounting. The console p
 - View discovered devices, resources and connection state.
 - Use a shared console with light and dark themes.
 
-**Release notes:** Windows filesystem access, drive mounting and automatic device discovery through the Data Pond console.
+**What's new:** Leave this field empty for the initial submission. Subsequent submissions describe changes in the submitted package.
 
 **Search terms:** file manager, virtual drive, device management, network, filesystem, data, Data Pond
 
 **Copyright and license:** Ho Kim. GPL-3.0-or-later WITH Classpath-exception-2.0. Bundled components retain their own copyright notices and licenses.
 
-**Additional terms:** Use Data Pond with devices and data you own or administer. Installing the controller enables the associated console account to operate that device. The repository and bundled component licenses govern redistribution.
+**Additional terms:** Use Data Pond with devices and data you own or administer. Installing the controller enables console control of that device. An accepted account-provider invitation associates account access with the controller. The repository and bundled component licenses govern redistribution.
 
 The listing describes the Windows features exercised in [STATUS.md](STATUS.md). [Store listing fields](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/add-and-edit-store-listing-info)
 
@@ -156,19 +171,21 @@ The submission uses screenshots of actual product operation. [Screenshot and ima
 
 ### 6. Submission options
 
+> 6. 제출 옵션
+
 | Field | Entry |
 | --- | --- |
 | Publication | Publish upon certification |
-| Submission notifications | Publisher account owner and `WASM_DIRECT_SUPPORT_EMAIL` |
-| Review account | A dedicated console account provided in private certification notes |
+| Submission notifications | Publisher account owner and `ho.kim@ulagbulag.io` |
+| Review account | Dedicated OIDC-provider credentials and an invitation supplied privately for the optional account-linked flow |
 | Review device | Windows 11 x64 with the submitted package and its bundled drivers |
 | Credential storage | Partner Center's private submission fields |
 
 **Notes for certification:**
 
-> Data Pond is a Windows device and filesystem administration application controlled through https://console.mobilex.kr. Use the dedicated review credentials supplied with this submission.
+> Data Pond is a Windows device and filesystem administration application controlled through https://console.mobilex.kr. Opening that address uses the controller installed on the same PC. Account-linked access starts from the OIDC-provider invitation supplied privately with the review credentials.
 >
-> Install the submitted package and sign in to the console on the same PC. Open Filesystem, select a filesystem or directory, and use Mount. Open the resulting drive in a Windows application and read and write a sample file. Use the console to upload, download and preview that file. Remove the sample and disconnect the created mount.
+> Install the submitted package and open the console on the same PC. Open Filesystems, select a filesystem or directory, and use Mount. Open the resulting drive in a Windows application and read and write a sample file. Use the console to upload, download and preview that file. Remove the sample and disconnect the created mount. Exercise the optional account-linked flow through the supplied invitation and inspect User settings for its account relation.
 >
 > The package declares runFullTrust for native Win32 operations, allowElevation for privileged operations, and unvirtualizedResources for direct filesystem and registry access. Its startup task belongs to the signed-in desktop session. The controller's intended tray menu is Open, About, Stop.
 >
@@ -180,6 +197,8 @@ These notes accompany the package selected for submission. [Submission options](
 
 ### 7. Publisher identity and submission assets
 
+> 7. 기타 Windows Store App 등록에 필요한 정보 일체
+
 | Field | Entry or authoritative source |
 | --- | --- |
 | Product name reservation | Reserve Data Pond in the publisher's Partner Center account |
@@ -189,14 +208,30 @@ These notes accompany the package selected for submission. [Submission options](
 | Regional trader disclosures | Publisher's actual legal and trader information |
 | Product identity | Product ID, package name, publisher and package family name assigned to the product |
 | Store URL | `https://apps.microsoft.com/detail/<ProductId>` using the assigned Product ID |
-| Privacy policy | [Published policy](https://console.mobilex.kr/assets/privacy.html), maintained in [privacy.html](../wasm-direct-webui/assets/privacy.html) |
+| Privacy policy | Publisher-supplied live HTTPS URL matching the personal-data disclosures in section 2 |
 | License materials | Repository LICENSE and bundled dependency notices |
 | Encryption disclosures | TLS, account authentication and VPN cryptography used by the submitted package |
 | Rating materials | Issued IARC ID and regional classification data |
 | Driver materials | Exact driver versions and certification records for the submitted package |
-| Review access | Dedicated account, available console service and concrete filesystem instructions |
+| Review access | Local controller, available console service, sample files, and a private OIDC invitation with dedicated credentials for account-linked access |
 
 The submission inputs above preserve the publisher's actual legal identity and Microsoft-issued identifiers. Package execution, deployment and Store publication have separate entries in [STATUS.md](STATUS.md) and [TODO.md](TODO.md).
+
+### 8. WinGet distribution and the MSIX lifecycle
+
+> 8. winget 패키지는 MSIX 파일을 패키지 형태로 제공하는 것이다. MSIX 파일이 권한이 너무 막대하기 때문에, Windows Store 의 심사를 통과하기가 매우 어렵고 자동 업데이트 지원은 사실상 불가능하기 때문이다.
+
+The quoted requirement supplies the product's distribution choice. Data Pond retains MSIX generation and uses a WinGet manifest whose installer type is `exe`. That Rust installer contains the unsigned MSIX and driver installers, deploys the package through Windows package APIs, and activates Data Pond. The `.winget` download contains the manifest; the `.exe` carries the installer; the `.msix` carries the Windows application package. Windows owns package registration and removal. The Windows installation page presents the WinGet command.
+
+The relevant Store constraints concern this package's privileged capabilities, external drivers and controller-managed executable rollout. The publisher must disclose those behaviors and choose a compliant submission route. Store policy provides a Store-managed update route for Store-ingested packages; a published application's eligibility and certification depend on the submitted package. The quoted product rationale therefore remains separate from Microsoft's platform capabilities and certification outcome. [Microsoft Store policies](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies)
+
+Data Pond's requested WinGet channel uses get.mobilex.kr release metadata and controller-managed continuous rollout. Store submission inputs retain the assigned identity and the applicable Store update path. Automatic rollout, Settings Reset and clean-machine package execution keep their individual completion states in [STATUS.md](STATUS.md).
+
+### Console and account-provider entry
+
+Direct entry at `https://console.mobilex.kr` selects the local controller and exposes local resource control. An owner registers an OpenID Connect provider in User settings and shares its anonymous `https://go.mobilex.kr/<key>` invitation. Opening that invitation exposes the provider's sign-in entry. The account relation belongs to the controller and appears in User settings.
+
+After account sign-in, the local controller remains preferred. The requested controller-free path selects a live account-matching relay registration, then presents installation guidance when that account has no available controller. Desktop and bulk resource traffic use the receiving local controller and its direct or VPN data path. Each invitation, remote-selection and relay behavior has a separate completion state in [STATUS.md](STATUS.md); the Store description includes the exercised feature set of its selected package.
 
 ## Windows package runtime
 
@@ -354,24 +389,25 @@ Filesystem queues observe service shutdown, sibling queue closure and lease
 expiry during connection, authentication and transfer. They cancel pending core
 requests and close their sockets without waiting for the peer to close first.
 
-The dashboard and controller validate Keycloak RS256 access tokens against
-the configured issuer, client and JWKS. One logical
-`polylogy.yaml` in the local `wasm-direct-fs` store atomically publishes all
-local users' documents by subject. Existing YAML state is imported on first
-start; native driver packages and command journals also use that store. The document
-contains the normalized Polylogy graph, sorted resources, explicitly
-namespaced Kubernetes registrations and actual mount records.
+The accounts subsystem supplies local control and optional OIDC account
+relations. User settings stores provider registrations and account links through
+the controller's `/v1/accounts` API. Invitation entry selects the provider's
+authorization flow, and its successful account binding belongs to that local
+controller. Each provider supplies its issuer, client and signing keys.
 
-Signing in registers this controller with the gateway. An outbound authenticated
-report channel publishes versioned snapshots and receives ordered commands, so
-another signed-in desktop can manage it without a direct connection to its
-loopback hook. Its random credential remains in the local filesystem store;
-only its hash reaches the gateway. Completed operations are journaled before
-acknowledgment, and an operation interrupted by a restart is reported as
-uncertain instead of being repeated. Disconnecting retains remote history.
-Revoking a controller removes its authority while preserving its reports.
-An authentication rejection applies to the local binding that sent the report.
-A successful re-registration remains connected when an older report fails.
+The resident stores its identity, selected account, provider relations and
+applicable connection settings in the single `config.json` document. Its owner
+task serializes access through the existing core queues and enforces the 4 KiB
+configuration limit. Discovery, mounts, desktop sessions and resource state
+belong to their resident subsystem owners. The installed release catalog supplies
+driver and package metadata.
+
+The relay subsystem registers controller connections in account token/key
+namespaces. Console requests prefer the local HTTP controller; account-linked
+remote selection uses a matching live relay registration for control and
+rendezvous. Resource transfers and desktop data remain controller work. The
+individual account, relay and VPN paths retain their executable state in
+[STATUS.md](STATUS.md).
 
 Each daemon owns one telemetry sampler. Concurrent reports reuse its latest
 reading; CPU and network rates use a monotonic sampling interval. Interface
@@ -389,43 +425,38 @@ deadlines and polling interval; completion includes child and output cleanup.
 The tray uses the application's own connected-node icon. Its menu opens the
 dashboard, displays About information and exits the daemon.
 
-```sh
-cargo build -p wasm-direct-controller -p wasm-direct-fs-driver
-wasm-direct-controller --config /absolute/path/config.yaml
-wasm-direct-controller --config /absolute/path/config.yaml login
-```
-
+Users install the Windows package through WinGet and open the console. The
+package supplies startup arguments, configuration defaults and its release
+catalog. Build and package inputs belong to the scripts under `hack/controller`.
 Configuration uses the shared camelCase schema in
-[`wasm-direct-console`](../wasm-direct-console/src/config.rs). Supply
-`consoleOrigin`, HTTPS `issuer` and `clientId` externally. The client
-defaults to `kubernetes`; Kubernetes registrations default to namespace
-`default`. Native driver releases require kind, platform, architecture,
-version, HTTPS URL, SHA-256 and format (`binary` or `msi`).
+[`wasm-direct-console`](../wasm-direct-console/src/config.rs), extended by the
+resident's controller state. Native driver catalog entries identify the kind,
+platform, architecture, version, HTTPS URL, SHA-256 and package format.
 
-The hook binds `127.0.0.1:17832` by default. It verifies the exact Host and
-dashboard Origin; protected operations require a bearer token. Public
-`GET /healthz` and `/v1/info` expose availability and capabilities only.
+The local HTTP endpoint binds `127.0.0.1:17832` by default. With the accounts
+subsystem enabled, direct local control uses the resident local identity.
+Account-linked requests carry the provider's bearer token. `GET /healthz` and
+`/v1/info` expose controller availability, enabled capabilities and release
+metadata.
 
 | Operation | Hook |
 | --- | --- |
-| Bind/unbind signed-in user | `POST /v1/login`, `/v1/logout` |
-| View/import/register/remove resources | `GET/PUT/POST/DELETE /v1/resources` |
-| Rescan local and registered resources | `POST /v1/discover` |
-| List kubeconfig contexts | `GET /v1/contexts` |
-| Register context and namespace | `POST /v1/clusters` |
+| Read account providers and links | `GET /v1/accounts` |
+| Register an OIDC provider | `POST /v1/accounts/providers` |
+| Share a provider invitation | `POST /v1/accounts/providers/{id}/share` |
+| Bind an invited account | `POST /v1/accounts/links` |
+| Read automatically discovered resources | `GET /v1/resources`, `/v1/local` |
 | Mount/unmount | `POST /v1/mount`, `/v1/umount` |
-| Refresh verified driver releases | `POST /v1/drivers/update` |
-| List explicitly shared roots | `GET /v1/shares` |
+| Read filesystem roots | `GET /v1/shares` |
 | Request a relative local file | `POST /v1/files` |
 | Inspect monitors, audio sources and encoders | `GET /v1/desktop` |
 | Start/stop an authenticated desktop session | `POST /v1/desktop/sessions`, `DELETE /v1/desktop/sessions/{id}` |
-| Start authenticated filesystem queues | `POST /v1/files/start` |
+| Start filesystem queues | `POST /v1/files/sessions` |
 | Inspect the account connection and report progress | `GET /v1/status` |
 
-Expose a folder with `--share-root /absolute/path`. Browser file operations use
-the selected filesystem's scoped root. Large transfers use binary
-FS-over-WebSocket queues with 1 MiB parts; their journals and contents live in
-wasm-direct-fs. Directory listings apply the selected name, size, modified-time
+Browser file operations use the selected automatically discovered filesystem
+root. Large transfers use binary FS-over-WebSocket queues through the local
+controller. Directory listings apply the selected name, size, modified-time
 or file-type order to the entire directory before returning a page; folders
 remain first. Tree copies, archive operations and deletion backups retain empty
 directories alongside file contents through the existing eDMA file operations.

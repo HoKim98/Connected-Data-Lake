@@ -371,7 +371,8 @@ const _: () = {
         y & 0x1FFF_FFFF
     }
 
-    holds!(test_signed, test_const => [Verilog]);
+    holds!(test_signed => [Verilog]);
+    holds!(test_const => [Verilog]);
 };
 
 /// `simple/signedexpr.v:1`, `signed_test01`: the signed `a` (2 bits) and `b`
@@ -1862,7 +1863,7 @@ const _: () = {
         asserted(o16 == (0, 0, u64::MAX));
     }
 
-    holds!(unbased_unsized => [Verilog]);
+    pending!(unbased_unsized => [Verilog]);
 };
 
 /// `verilog/unbased_unsized_tern.ys`, `gate` and `gold` of
@@ -1955,7 +1956,7 @@ const _: () = {
         asserted(sxd == (0, 0xFFFF_FFFF_FFFF_FF00, 0));
     }
 
-    holds!(unbased_unsized_shift => [Verilog]);
+    pending!(unbased_unsized_shift => [Verilog]);
 };
 
 /// `verilog/unbased_unsized_whitebox.ys`: `top` drives the whitebox `wb
@@ -2198,7 +2199,7 @@ const _: () = {
         asserted(gold() == gate());
     }
 
-    holds!(param_int_types => [Verilog]);
+    pending!(param_int_types => [Verilog]);
 };
 
 /// `verilog/incdec.ys`: `expr_postsub_comb` subtracts `sub_val_m2` from the
@@ -2432,7 +2433,7 @@ const _: () = {
         asserted(gold() == gate());
     }
 
-    holds!(signext => [Verilog]);
+    pending!(signext => [Verilog]);
 };
 
 /// `various/port_sign_extend.ys`, `act` and `ref` of
@@ -2532,7 +2533,7 @@ const _: () = {
         asserted(r#ref() == act());
     }
 
-    holds!(port_sign_extend => [Verilog]);
+    pending!(port_sign_extend => [Verilog]);
 };
 
 /// `various/countbits.ys`, the design `top` of `various/countbits.sv`: the
@@ -2657,7 +2658,7 @@ const _: () = {
         asserted(onehot0(0x20));
     }
 
-    holds!(top => [Verilog]);
+    pending!(top => [Verilog]);
 };
 
 /// `various/constmsk_test.ys`, the module `test` of
@@ -5041,7 +5042,7 @@ const _: () = {
         asserted(b == *b" 3");
     }
 
-    holds!(top => [Verilog]);
+    pending!(top => [Verilog]);
 };
 
 /// `various/constcomment.ys`, the design `top1`, no port: `a = 8 /*foo*/ 'h

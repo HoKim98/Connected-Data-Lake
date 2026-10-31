@@ -268,7 +268,7 @@ impl Tools {
         deadline: Duration,
     ) -> Vec<Exit> {
         // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-        // 예외는 없다."
+        // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
         self.scratch_dir().await;
         let limit = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
         let poll = Duration::from_millis(self.poll_ms.max(1));

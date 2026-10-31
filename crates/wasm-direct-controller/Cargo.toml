@@ -33,7 +33,6 @@ accounts = [
     "wasm-direct-console/oidc",
 ]
 desktop = [
-    "wasm-direct-controller-engine/desktop",
     "dep:libloading",
     "dep:polyasm-format",
     "dep:polytime-backend-interpret",
@@ -41,16 +40,17 @@ desktop = [
     "dep:wasm-direct-fs-driver",
     "dep:wasm-direct-fs-websocket",
     "host",
+    "wasm-direct-controller-engine/desktop",
 ]
 desktop-trace = ["desktop"]
 filesystem = [
-    "wasm-direct-controller-engine/filesystem",
     "dep:polyasm-format",
     "dep:polytime-backend-interpret",
     "dep:polytime-core",
     "dep:wasm-direct-fs-driver",
     "dep:wasm-direct-fs-websocket",
     "host",
+    "wasm-direct-controller-engine/filesystem",
 ]
 host = [
     "dep:anyhow",

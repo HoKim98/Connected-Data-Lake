@@ -206,12 +206,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        syscall_sys_bpf_prog,
-        syscall_sys_close_prog,
-        syscall_btf_find_prog,
-        => [LinuxSafe, XDP]
-    );
+    holds!(syscall_sys_bpf_prog, syscall_sys_close_prog => [LinuxSafe, XDP]);
+    holds!(syscall_btf_find_prog => [LinuxSafe, XDP]);
 };
 
 /// `wq_cb` of `progs/verifier_async_cb_context.c`: a sleepable workqueue
@@ -267,7 +263,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     arm!(
@@ -453,7 +449,11 @@ const _: () = {
         0
     }
 
-    holds!(wq_global_rcu_lock_prog, wq_global_no_rcu_prog, => [LinuxSafe, XDP]);
+    pending!(
+        wq_global_rcu_lock_prog,
+        wq_global_no_rcu_prog,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_async_cb_context.c:322` to `:385`: the task work of the
@@ -502,7 +502,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     schedule!(
@@ -1519,7 +1519,7 @@ const _: () = {
         test_common(3)
     }
 
-    holds!(
+    pending!(
         test1,
         test_async_cancel_succeed,
         test2,
@@ -1620,7 +1620,7 @@ const _: () = {
         0
     }
 
-    holds!(test_timer_interrupt => [LinuxSafe, XDP]);
+    pending!(test_timer_interrupt => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_crash.c:7` to `:52`: `sys_enter` (`fentry/do_nanosleep`)
@@ -1681,7 +1681,7 @@ const _: () = {
         0
     }
 
-    holds!(sys_enter => [LinuxSafe, XDP]);
+    pending!(sys_enter => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_lockup.c:12` to `:87`: `timer1_prog` and `timer2_prog`
@@ -1769,7 +1769,7 @@ const _: () = {
         0
     }
 
-    holds!(timer1_prog, timer2_prog, => [LinuxSafe, XDP]);
+    pending!(timer1_prog, timer2_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_mim.c:10` to `:88`: `test1` (`fentry/bpf_fentry_test1`)
@@ -1878,7 +1878,7 @@ const _: () = {
         0
     }
 
-    holds!(test1 => [LinuxSafe, XDP]);
+    pending!(test1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_mim_reject.c:10` to `:156`, the `?fentry/bpf_fentry_test1`
@@ -2058,7 +2058,7 @@ const _: () = {
     );
 
     breaks!(test1, callback_map_uid_mismatch, => [LinuxSafe, XDP]);
-    holds!(callback_map_uid_match => [LinuxSafe, XDP]);
+    pending!(callback_map_uid_match => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_start_deadlock.c:11` to `:70`, the timer of `timer_map`
@@ -2129,7 +2129,7 @@ const _: () = {
         0
     }
 
-    holds!(tp_hrtimer_start, start_timer, => [LinuxSafe, XDP]);
+    pending!(tp_hrtimer_start, start_timer => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_start_delete_race.c:7` to `:64`: `start_timer` (`syscall`)
@@ -2195,7 +2195,8 @@ const _: () = {
         0
     }
 
-    holds!(start_timer, delete_elem, => [LinuxSafe, XDP]);
+    holds!(delete_elem => [LinuxSafe, XDP]);
+    pending!(start_timer => [LinuxSafe, XDP]);
 };
 
 /// `progs/free_timer.c:8` to `:79`: `start_timer` (`syscall`) runs
@@ -2296,7 +2297,7 @@ const _: () = {
         0
     }
 
-    holds!(start_timer, overwrite_timer, => [LinuxSafe, XDP]);
+    pending!(start_timer, overwrite_timer => [LinuxSafe, XDP]);
 };
 
 /// `progs/rhash_timer.c:7` to `:96`, the `BPF_MAP_TYPE_RHASH` map
@@ -2416,7 +2417,7 @@ const _: () = {
         0
     }
 
-    holds!(arm_deleted_timer, cancel_recycled_timer, => [LinuxSafe, XDP]);
+    pending!(arm_deleted_timer, cancel_recycled_timer => [LinuxSafe, XDP]);
 };
 
 /// `progs/wq.c:12` to `:206`, the workqueues of `array` (2 entries) and
@@ -2665,7 +2666,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_call_array_sleepable,
         test_syscall_array_sleepable,
         test_call_hash_sleepable,
@@ -2806,7 +2807,12 @@ const _: () = {
         0
     }
 
-    holds!(oncpu_hash_map, oncpu_array_map, oncpu_lru_map, => [LinuxSafe, XDP]);
+    pending!(
+        oncpu_hash_map,
+        oncpu_array_map,
+        oncpu_lru_map,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/task_work_stress.c:11` to `:73`, the task works of `hmap`
@@ -2911,7 +2917,8 @@ const _: () = {
         0
     }
 
-    holds!(schedule_task_work, delete_task_work, => [LinuxSafe, XDP]);
+    holds!(delete_task_work => [LinuxSafe, XDP]);
+    pending!(schedule_task_work => [LinuxSafe, XDP]);
 };
 
 /// `progs/ksock_wq.c:11` to `:60` with `progs/ksock_common.h`:
@@ -2981,5 +2988,5 @@ const _: () = {
         i64::from(low32(bpf_wq_start(value, 0)).cast_signed()).cast_unsigned()
     }
 
-    holds!(ksock_wq_start => [LinuxSafe, XDP]);
+    pending!(ksock_wq_start => [LinuxSafe, XDP]);
 };

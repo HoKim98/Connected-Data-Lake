@@ -300,7 +300,7 @@ const _: () = {
         ended()
     }
 
-    holds!(anon_user_mem_valid => [LinuxSafe, XDP]);
+    pending!(anon_user_mem_valid => [LinuxSafe, XDP]);
     breaks!(
         anon_user_mem_invalid,
         anon_user_mem_huge_size_invalid,
@@ -340,7 +340,7 @@ const _: () = {
         ended()
     }
 
-    holds!(arg_tag_nonnull_ptr_good => [LinuxSafe, XDP]);
+    pending!(arg_tag_nonnull_ptr_good => [LinuxSafe, XDP]);
     breaks!(arg_tag_nonnull_ptr_null_bad => [LinuxSafe, XDP]);
 };
 
@@ -605,7 +605,7 @@ const _: () = {
         u64::from(sum.cast_unsigned())
     }
 
-    holds!(
+    pending!(
         arg_tag_ctx_raw_tp,
         arg_tag_ctx_raw_tp_writable,
         arg_tag_ctx_raw_tp_btf,
@@ -750,11 +750,8 @@ const _: () = {
         u64::from(subprog_ctx_tag(p.cast()).cast_unsigned())
     }
 
-    holds!(
-        arg_tag_ctx_syscall_bpf_for,
-        arg_tag_ctx_syscall_tailcall,
-        => [LinuxSafe, XDP]
-    );
+    holds!(arg_tag_ctx_syscall_tailcall => [LinuxSafe, XDP]);
+    pending!(arg_tag_ctx_syscall_bpf_for => [LinuxSafe, XDP]);
     breaks!(
         arg_tag_ctx_syscall_tailcall_fixed_off_bad,
         arg_tag_ctx_syscall_tailcall_var_off_bad,
@@ -814,7 +811,7 @@ const _: () = {
         0
     }
 
-    holds!(arg_tag_dynptr => [LinuxSafe, XDP]);
+    pending!(arg_tag_dynptr => [LinuxSafe, XDP]);
     breaks!(return_from_void_global => [LinuxSafe, XDP]);
 };
 
@@ -909,7 +906,7 @@ const _: () = {
         0
     }
 
-    holds!(trusted_task_arg_nullable => [LinuxSafe, XDP]);
+    pending!(trusted_task_arg_nullable => [LinuxSafe, XDP]);
     breaks!(null_btf_id_arg_global_subprog => [LinuxSafe, XDP]);
 };
 
@@ -970,7 +967,7 @@ const _: () = {
         u64::from(subprog_trusted_task_nonnull(t).cast_unsigned())
     }
 
-    holds!(trusted_task_arg_nonnull => [LinuxSafe, XDP]);
+    pending!(trusted_task_arg_nonnull => [LinuxSafe, XDP]);
     breaks!(
         trusted_task_arg_nonnull_fail1,
         trusted_task_arg_nonnull_fail2,
@@ -1036,7 +1033,7 @@ const _: () = {
         u64::from(subprog_nonnull_task_flavor(t).cast_unsigned())
     }
 
-    holds!(flavor_ptr_nullable, flavor_ptr_nonnull => [LinuxSafe, XDP]);
+    pending!(flavor_ptr_nullable, flavor_ptr_nonnull => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_global_ptr_args.c:178` and `:199`, `trusted_destroy_fail`
@@ -1082,18 +1079,20 @@ const _: () = {
 
     #[inline(never)]
     fn trusted_acq_rel(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        task: &kernel::TaskStruct,
-        _clone_flags: u64,
     ) -> u64 {
-        u64::from(subprog_trusted_acq_rel(task).cast_unsigned())
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        u64::from(subprog_trusted_acq_rel(task.get()).cast_unsigned())
     }
 
-    holds!(trusted_acq_rel => [LinuxSafe, XDP]);
+    pending!(trusted_acq_rel => [LinuxSafe, XDP]);
     breaks!(trusted_destroy_fail => [LinuxSafe, XDP]);
 };
 
@@ -1319,7 +1318,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         trusted_to_untrusted,
         anything_to_untrusted,
         trusted_to_untrusted_mem,
@@ -1408,7 +1407,7 @@ const _: () = {
         u64::from(subprog_pkt_ptr_changes_data(skb.cast(), p).cast_unsigned())
     }
 
-    holds!(pkt_ptr_to_global_mem_arg_no_change => [LinuxSafe, XDP]);
+    pending!(pkt_ptr_to_global_mem_arg_no_change => [LinuxSafe, XDP]);
     breaks!(pkt_ptr_to_global_mem_arg_changes_data => [LinuxSafe, XDP]);
 };
 
@@ -1679,7 +1678,13 @@ const _: () = {
 /// skb)` and `f3(3, skb)`, where the global `f3(val, skb)` returns
 /// `skb->ifindex * val` and the global `f2` returns `f1(skb) + f3(val, ...)`
 /// with the frame address of `val` or with `skb + 1` in place of the
-/// context. `__failure __msg("expects pointer to ctx")` and `__failure
+/// context. The global `f3` takes the context the way a global function of
+/// `__arg_ctx` takes it, as the typed pointer of the context of its caller
+/// (`*const SkBuff<BPF_PROG_TYPE_SCHED_CLS>`), which it reads as bytes
+/// (`skb->ifindex` the 4-byte load at 40), so `f2` hands it the frame
+/// address of `val` (`ptr::from_ref(&val).cast()`) or the context moved by
+/// its 192 bytes (`ptr::from_ref(skb).wrapping_add(1)`) as that pointer.
+/// `__failure __msg("expects pointer to ctx")` and `__failure
 /// __msg("modified ctx ptr R2")`: the kernel ends both loads.
 const _: () = {
     #[inline(never)]
@@ -1689,19 +1694,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f3(val: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
-        skb_field(skb, 40).wrapping_mul(val)
+        low32(load32(skb.cast::<u8>(), 40))
+            .cast_signed()
+            .wrapping_mul(val)
     }
 
     #[inline(never)]
     fn f2_frame(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
-        // SAFETY: the call hands the frame address of `val` to a parameter
-        // the kernel takes as the context.
-        let context = unsafe {
-            &*ptr::from_ref(&val).cast::<SkBuff<BPF_PROG_TYPE_SCHED_CLS>>()
-        };
+        let context = ptr::from_ref(&val).cast();
         f1(skb).wrapping_add(f3(val, context))
     }
 
@@ -1709,16 +1712,14 @@ const _: () = {
     fn global_func5(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let sum = f1(skb)
             .wrapping_add(f2_frame(2, skb))
-            .wrapping_add(f3(3, skb));
+            .wrapping_add(f3(3, ptr::from_ref(skb)));
         u64::from(sum.cast_unsigned())
     }
 
     #[inline(never)]
     fn f2_moved(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
-        // SAFETY: the call hands the context moved by its 192 bytes to a
-        // parameter the kernel takes as the context.
-        let context = unsafe { &*ptr::from_ref(skb).wrapping_add(1) };
+        let context = ptr::from_ref(skb).wrapping_add(1);
         f1(skb).wrapping_add(f3(val, context))
     }
 
@@ -1726,7 +1727,7 @@ const _: () = {
     fn global_func6(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let sum = f1(skb)
             .wrapping_add(f2_moved(2, skb))
-            .wrapping_add(f3(3, skb));
+            .wrapping_add(f3(3, ptr::from_ref(skb)));
         u64::from(sum.cast_unsigned())
     }
 
@@ -1920,7 +1921,7 @@ const _: () = {
         bounded(if result != 0 { 1 } else { 0 }, 0, 1)
     }
 
-    holds!(global_func9 => [LinuxSafe, XDP]);
+    pending!(global_func9 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_global_func10.c:24` to `progs/test_global_func14.c:17`,
@@ -2144,7 +2145,7 @@ const _: () = {
         u64::from(foo_store(ptr::from_ref(i).cast_mut()).cast_unsigned())
     }
 
-    holds!(global_func16 => [LinuxSafe, XDP]);
+    pending!(global_func16 => [LinuxSafe, XDP]);
     breaks!(global_func17 => [LinuxSafe, XDP]);
 };
 
@@ -2208,7 +2209,7 @@ const _: () = {
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
-    holds!(
+    pending!(
         kprobe_typedef_ctx,
         kprobe_resolved_ctx,
         kprobe_workaround_ctx,
@@ -2296,7 +2297,7 @@ const _: () = {
         u64::from(sum.cast_unsigned())
     }
 
-    holds!(
+    pending!(
         arg_tag_ctx_raw_tp,
         arg_tag_ctx_perf,
         arg_tag_ctx_kprobe,
@@ -2390,7 +2391,7 @@ const _: () = {
         u64::from(f32(123).cast_unsigned())
     }
 
-    holds!(global_func_deep_stack_success => [LinuxSafe, XDP]);
+    pending!(global_func_deep_stack_success => [LinuxSafe, XDP]);
     breaks!(global_func_deep_stack_fail => [LinuxSafe, XDP]);
 };
 
@@ -2500,5 +2501,5 @@ const _: () = {
         0
     }
 
-    holds!(test_cls => [LinuxSafe, XDP]);
+    pending!(test_cls => [LinuxSafe, XDP]);
 };

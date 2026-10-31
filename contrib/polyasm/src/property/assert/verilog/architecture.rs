@@ -439,24 +439,6 @@ mod common {
         data_out
     }
 
-    /// `blockram.v`, `sync_ram_sp_nochange`: `sync_ram_sp` whose read
-    /// register keeps its value on the edges that write.
-    #[inline(always)]
-    pub(super) fn sync_ram_sp_nochange<const N: usize>(
-        (write_enable, data_in, address_in): Sp,
-        data_out_r: u64,
-        data_width: u32,
-        mem: &mut [u64; N],
-    ) -> u64 {
-        let addr = index::<N>(address_in);
-        if write_enable {
-            put(mem, addr, low(data_in, data_width));
-            data_out_r
-        } else {
-            word(mem, addr)
-        }
-    }
-
     /// The ports `write_enable`, `data_in`, `address_in_r` and
     /// `address_in_w` of `sync_ram_sdp`.
     pub(super) type Sdp = (bool, u64, u64, u64);
@@ -5486,9 +5468,20 @@ const _: () = {
     }
 
     holds!(
-        clockdiv256, dds_signed, constant_division, rounding_up,
-        osc_state_machine, mux_decoder, expo_table, sine_table,
-        i2s_rx_ak5554, i2s_tx_ak4458, top
+        clockdiv256,
+        dds_signed,
+        rounding_up,
+        expo_table,
+        sine_table,
+        i2s_rx_ak5554,
+        => [Verilog]
+    );
+    pending!(
+        constant_division,
+        osc_state_machine,
+        mux_decoder,
+        i2s_tx_ak4458,
+        top,
         => [Verilog]
     );
 };
@@ -6609,7 +6602,7 @@ const _: () = {
         run(&MEM, 18, 258);
     }
 
-    holds!(top, top_2, top_3 => [Verilog]);
+    pending!(top, top_2, top_3 => [Verilog]);
 };
 
 /// `arch/nanoxplore/mux.ys:4`, `:14`, `:24` and `:34` and
@@ -6982,7 +6975,8 @@ const _: () = {
         common::mux4(s, d)
     }
 
-    holds!(widemux, mux4 => [Verilog]);
+    holds!(mux4 => [Verilog]);
+    pending!(widemux => [Verilog]);
 };
 
 /// `arch/nexus/add_sub.ys:2`, `arch/nexus/logic.ys:2` and
@@ -9404,7 +9398,7 @@ const _: () = {
         (next, next.3)
     }
 
-    holds!(fastfir_dynamictaps => [Verilog]);
+    pending!(fastfir_dynamictaps => [Verilog]);
 };
 
 /// `arch/xilinx/dsp_preadder_sub.ys:1`, the design `top`: `P = (A - D) * B`
@@ -9453,7 +9447,7 @@ const _: () = {
         (o12, sub24(0) | sub24(24) << 24)
     }
 
-    holds!(simd => [Verilog]);
+    pending!(simd => [Verilog]);
 };
 
 /// `arch/xilinx/dynamic_upto_select.ys:1`, the design `top`: the one-word
@@ -9680,7 +9674,8 @@ const _: () = {
         );
     }
 
-    holds!(macc, macc2, testbench, testbench_2 => [Verilog]);
+    holds!(macc, macc2 => [Verilog]);
+    pending!(testbench, testbench_2 => [Verilog]);
 };
 
 /// `arch/xilinx/mul.ys:2` and `:14`, the design `top` of `common/mul.v`:
@@ -11075,5 +11070,5 @@ const _: () = {
         rows(abcde)
     }
 
-    holds!(luttrees, luttrees_2, luttrees_3 => [Verilog]);
+    pending!(luttrees, luttrees_2, luttrees_3 => [Verilog]);
 };

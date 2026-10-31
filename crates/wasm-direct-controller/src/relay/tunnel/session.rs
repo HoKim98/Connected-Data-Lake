@@ -1,17 +1,13 @@
 //! The native relay owner submits each reverse stream to the local controller.
 
 use alloc::{collections::BTreeMap, format, sync::Arc, vec::Vec};
-use core::{
-    future::Future,
-    net::SocketAddr,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use core::{future::Future, net::SocketAddr};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::{AsRawFd, RawFd},
+    fd::AsRawFd,
     futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
-    pipe::{TypedPipe2, TypedRx, TypedTx},
+    pipe::{TypedRx, TypedTx},
     result::Result,
 };
 use wasm_direct_tls::websocket::{Client, Sender};
@@ -35,15 +31,15 @@ enum Command {
 
 #[derive(Clone)]
 pub struct Link {
-    queue: TypedTx<Command, RawFd>,
-    live: Arc<AtomicBool>,
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    // The sender remains owned until every link ends. Closing its receiver
+    // publishes completion without a shared liveness flag or a reused handle.
+    queue: Arc<TypedTx<Command>>,
 }
 
 impl Link {
     async fn send(&self, command: Command) -> Result<()> {
-        if !self.live.load(Ordering::Acquire) {
-            return Err(ErrorKind::BrokenPipe.into());
-        }
         self.queue.send(command).await
     }
 
@@ -269,22 +265,22 @@ async fn forward(
 }
 
 pub struct Session {
-    commands: TypedPipe2<Command>,
-    live: Arc<AtomicBool>,
+    incoming: TypedRx<Command>,
+    outgoing: Arc<TypedTx<Command>>,
 }
 
 impl Session {
     pub async fn open() -> Result<Self> {
+        let commands = builtins::pipe::pipe2(consts::COMMANDS).await?;
         Ok(Self {
-            commands: builtins::pipe::pipe2(consts::COMMANDS).await?,
-            live: Arc::new(AtomicBool::new(true)),
+            incoming: commands.rx,
+            outgoing: Arc::new(commands.tx),
         })
     }
 
     pub fn link(&self) -> Link {
         Link {
-            queue: self.commands.tx.detach(),
-            live: self.live.clone(),
+            queue: self.outgoing.clone(),
         }
     }
 
@@ -300,8 +296,8 @@ impl Session {
         let mut receiver = client.take_receiver()?;
         let sender = client.sender();
         let link = self.link();
-        let incoming = self.commands.rx.detach();
-        let queue = self.commands.tx.detach();
+        let incoming = self.incoming.detach();
+        let queue = self.outgoing.clone();
         let mut streams = BTreeMap::<u64, Stream>::new();
         let mut workers = FuturesUnordered::new();
         let receiving = async {
@@ -492,7 +488,6 @@ impl Session {
                 Ok(())
             }
             .await;
-            self.live.store(false, Ordering::Release);
             closed.await;
             let _ = socket.close().await;
             for (_, stream) in streams {
@@ -505,13 +500,34 @@ impl Session {
                 }
                 command.set(incoming.next().fuse());
             }
-            let _ = self.commands.tx.close().await;
-            while let Ok(other) = command.as_mut().await {
-                discard(other).await;
-                command.set(incoming.next().fuse());
+            // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+            // Settle admitted stream replies while their completion pipes
+            // finish. Only public Stop/Retire submissions can outlive them.
+            while !workers.is_empty() {
+                futures::select! {
+                    value = command => {
+                        if let Ok(value) = value {
+                            discard(value).await;
+                        }
+                        command.set(incoming.next().fuse());
+                    },
+                    _ = workers.next().fuse() => {},
+                }
             }
-            while workers.next().await.is_some() {}
-            let _ = self.commands.rx.close().await;
+            // Consume the final FIFO barrier before closing the receiver so
+            // every owned frame and the pending receive have settled.
+            let finished = queue.send(Command::End);
+            let drained = async {
+                loop {
+                    match command.as_mut().await {
+                        Ok(Command::End) | Err(_) => break,
+                        Ok(value) => discard(value).await,
+                    }
+                    command.set(incoming.next().fuse());
+                }
+            };
+            let _ = futures::join!(finished, drained);
+            let _ = self.incoming.close().await;
             result
         };
         let (received, served) = futures::join!(receiving, serving);

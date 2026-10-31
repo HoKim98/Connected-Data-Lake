@@ -35,18 +35,29 @@ impl Signal {
     pub(super) async fn open(
         #[cfg(windows)] processes: crate::process::Processes,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(CONTROL_REQUESTS).await?;
-        let signal = Self {
-            commands: commands.tx.detach(),
-        };
-        Ok((
-            signal,
-            spawn_local(run(
+        let started = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        let work = spawn_local(async move {
+            let commands = match builtins::pipe::pipe2(CONTROL_REQUESTS).await {
+                Ok(commands) => commands,
+                Err(error) => {
+                    complete(started.tx, Err(error)).await;
+                    return Ok(());
+                }
+            };
+            complete(started.tx, Ok(commands.tx.detach())).await;
+            run(
                 commands,
                 #[cfg(windows)]
                 processes,
-            )),
-        ))
+            )
+            .await
+        });
+        let answer = started.rx.next().await;
+        let closed = started.rx.close().await;
+        let commands = answer??;
+        closed?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(

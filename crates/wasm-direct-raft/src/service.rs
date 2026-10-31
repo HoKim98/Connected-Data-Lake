@@ -51,49 +51,49 @@ pub struct Partition {
 // 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
 #[derive(Clone)]
 #[cfg_attr(feature = "clap", derive(clap::Args))]
-#[cfg_attr(feature = "clap", group(id = "raft"))]
+#[cfg_attr(feature = "clap", group(id = consts::GROUP))]
 pub struct Config {
     #[cfg_attr(
         feature = "clap",
         arg(
-            id = "raft-discovery",
-            long = "raft-discovery",
-            env = "WASM_DIRECT_RAFT_DISCOVERY"
+            id = consts::ARG_DISCOVERY,
+            long = consts::ARG_DISCOVERY,
+            env = consts::ENV_DISCOVERY
         )
     )]
     pub discovery: String,
     #[cfg_attr(
         feature = "clap",
         arg(
-            id = "raft-member",
-            long = "raft-member",
-            env = "WASM_DIRECT_RAFT_MEMBER"
+            id = consts::ARG_MEMBER,
+            long = consts::ARG_MEMBER,
+            env = consts::ENV_MEMBER
         )
     )]
     pub member: String,
-    #[cfg_attr(feature = "clap", arg(id = "raft-peer-port", long = "raft-peer-port", env = "WASM_DIRECT_RAFT_PEER_PORT", default_value_t = consts::PEER_PORT))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_PEER_PORT, long = consts::ARG_PEER_PORT, env = consts::ENV_PEER_PORT, default_value_t = consts::PEER_PORT))]
     pub peer_port: u16,
-    #[cfg_attr(feature = "clap", arg(id = "raft-ready-port", long = "raft-ready-port", env = "WASM_DIRECT_RAFT_READY_PORT", default_value_t = consts::READY_PORT))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_READY_PORT, long = consts::ARG_READY_PORT, env = consts::ENV_READY_PORT, default_value_t = consts::READY_PORT))]
     pub ready_port: u16,
-    #[cfg_attr(feature = "clap", arg(id = "raft-queue-capacity", long = "raft-queue-capacity", env = "WASM_DIRECT_RAFT_QUEUE_CAPACITY", default_value_t = consts::QUEUE_CAPACITY))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_QUEUE_CAPACITY, long = consts::ARG_QUEUE_CAPACITY, env = consts::ENV_QUEUE_CAPACITY, default_value_t = consts::QUEUE_CAPACITY))]
     pub queue_capacity: i32,
-    #[cfg_attr(feature = "clap", arg(id = "raft-frame-bytes", long = "raft-frame-bytes", env = "WASM_DIRECT_RAFT_FRAME_BYTES", default_value_t = consts::FRAME_BYTES))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_FRAME_BYTES, long = consts::ARG_FRAME_BYTES, env = consts::ENV_FRAME_BYTES, default_value_t = consts::FRAME_BYTES))]
     pub frame_bytes: usize,
-    #[cfg_attr(feature = "clap", arg(id = "raft-storage", long = "raft-storage", env = "WASM_DIRECT_RAFT_STORAGE", default_value = consts::JOURNAL_ROOT))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_STORAGE, long = consts::ARG_STORAGE, env = consts::ENV_STORAGE, default_value = consts::JOURNAL_ROOT))]
     pub storage: String,
-    #[cfg_attr(feature = "clap", arg(id = "raft-tick-milliseconds", long = "raft-tick-milliseconds", env = "WASM_DIRECT_RAFT_TICK_MILLISECONDS", default_value_t = consts::TICK_MILLISECONDS))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_TICK_MILLISECONDS, long = consts::ARG_TICK_MILLISECONDS, env = consts::ENV_TICK_MILLISECONDS, default_value_t = consts::TICK_MILLISECONDS))]
     pub tick_milliseconds: u64,
-    #[cfg_attr(feature = "clap", arg(id = "raft-heartbeat-ticks", long = "raft-heartbeat-ticks", env = "WASM_DIRECT_RAFT_HEARTBEAT_TICKS", default_value_t = consts::HEARTBEAT_TICKS))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_HEARTBEAT_TICKS, long = consts::ARG_HEARTBEAT_TICKS, env = consts::ENV_HEARTBEAT_TICKS, default_value_t = consts::HEARTBEAT_TICKS))]
     pub heartbeat_ticks: u64,
-    #[cfg_attr(feature = "clap", arg(id = "raft-election-ticks", long = "raft-election-ticks", env = "WASM_DIRECT_RAFT_ELECTION_TICKS", default_value_t = consts::ELECTION_TICKS))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_ELECTION_TICKS, long = consts::ARG_ELECTION_TICKS, env = consts::ENV_ELECTION_TICKS, default_value_t = consts::ELECTION_TICKS))]
     pub election_ticks: u64,
-    #[cfg_attr(feature = "clap", arg(id = "raft-election-jitter-ticks", long = "raft-election-jitter-ticks", env = "WASM_DIRECT_RAFT_ELECTION_JITTER_TICKS", default_value_t = consts::ELECTION_JITTER_TICKS))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_ELECTION_JITTER_TICKS, long = consts::ARG_ELECTION_JITTER_TICKS, env = consts::ENV_ELECTION_JITTER_TICKS, default_value_t = consts::ELECTION_JITTER_TICKS))]
     pub election_jitter_ticks: u64,
-    #[cfg_attr(feature = "clap", arg(id = "raft-request-ticks", long = "raft-request-ticks", env = "WASM_DIRECT_RAFT_REQUEST_TICKS", default_value_t = consts::REQUEST_TICKS))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_REQUEST_TICKS, long = consts::ARG_REQUEST_TICKS, env = consts::ENV_REQUEST_TICKS, default_value_t = consts::REQUEST_TICKS))]
     pub request_ticks: u64,
-    #[cfg_attr(feature = "clap", arg(id = "raft-placement-ticks", long = "raft-placement-ticks", env = "WASM_DIRECT_RAFT_PLACEMENT_TICKS", default_value_t = consts::PLACEMENT_TICKS))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_PLACEMENT_TICKS, long = consts::ARG_PLACEMENT_TICKS, env = consts::ENV_PLACEMENT_TICKS, default_value_t = consts::PLACEMENT_TICKS))]
     pub placement_ticks: u64,
-    #[cfg_attr(feature = "clap", arg(id = "raft-snapshot-bytes", long = "raft-snapshot-bytes", env = "WASM_DIRECT_RAFT_SNAPSHOT_BYTES", default_value_t = consts::SNAPSHOT_BYTES))]
+    #[cfg_attr(feature = "clap", arg(id = consts::ARG_SNAPSHOT_BYTES, long = consts::ARG_SNAPSHOT_BYTES, env = consts::ENV_SNAPSHOT_BYTES, default_value_t = consts::SNAPSHOT_BYTES))]
     pub snapshot_bytes: usize,
 }
 

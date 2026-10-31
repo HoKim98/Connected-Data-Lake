@@ -28,6 +28,8 @@ use wasm_direct_fs::Filesystem;
 
 type Reply<T> = TypedTx<Result<T>>;
 
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
 #[derive(Clone)]
 pub struct Owner {
     commands: TypedTx<Command, RawFd>,

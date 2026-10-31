@@ -9,7 +9,7 @@ use wasm_direct_core::{
     fd::{AsRawFd, OwnedFd, RawFd},
     future::{DynFuture, LocalJoinHandle, spawn_local},
     futures::{self, FutureExt},
-    pipe::{TypedRx, TypedTx},
+    pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
 use wasm_direct_http::{HttpServer, StaticHttpRouter};
@@ -19,7 +19,7 @@ use self::consts::{COMMANDS, REPLIES};
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
 pub(crate) struct Connections {
-    commands: TypedTx<Command>,
+    commands: TypedTx<Command, RawFd>,
     ended: TypedRx<Result<()>>,
     finished: TypedRx<Result<()>>,
 }
@@ -45,41 +45,43 @@ impl Connections {
     where
         F: Future<Output = Result<HttpServer<StaticHttpRouter>>> + 'static,
     {
-        let commands = builtins::pipe::pipe2(COMMANDS).await?;
         let ended = builtins::pipe::pipe2(REPLIES).await?;
         let finished = builtins::pipe::pipe2(REPLIES).await?;
         let started = builtins::pipe::pipe2(REPLIES).await?;
-        let completions = commands.tx.detach();
         // 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는
         // wasm-direct-core 의 eDMA 체계를 따르라."
         // Accept submission and completion belong to this same core task.
         // Constructing the server here keeps its multishot CQ with its owner.
         let work = spawn_local(async move {
-            let server = match server.await {
-                Ok(server) => server,
+            // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+            // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+            // This task retains both SQ endpoints from creation to close.
+            let commands = match builtins::pipe::pipe2(COMMANDS).await {
+                Ok(commands) => commands,
                 Err(error) => {
                     complete(started.tx, Err(error)).await;
                     return Ok(());
                 }
             };
-            complete(started.tx, Ok(())).await;
-            run(
-                server,
-                once,
-                completions,
-                commands.rx,
-                ended.tx,
-                finished.tx,
-            )
-            .await
+            let server = match server.await {
+                Ok(server) => server,
+                Err(error) => {
+                    let read = commands.rx.close().await;
+                    let write = commands.tx.close().await;
+                    complete(started.tx, Err(error)).await;
+                    return read.and(write);
+                }
+            };
+            complete(started.tx, Ok(commands.tx.detach())).await;
+            run(server, once, commands, ended.tx, finished.tx).await
         });
         let answer = started.rx.next().await;
         let closed = started.rx.close().await;
-        answer??;
+        let commands = answer??;
         closed?;
         Ok((
             Self {
-                commands: commands.tx,
+                commands,
                 ended: ended.rx,
                 finished: finished.rx,
             },
@@ -108,14 +110,16 @@ impl Connections {
     pub(crate) async fn close(self) -> Result<()> {
         let sent = self.commands.send(Command::Close).await;
         let answer = self.finished.next().await;
-        let commands = self.commands.close().await;
         let ended = self.ended.close().await;
         let finished = self.finished.close().await;
-        sent.and(answer?).and(commands).and(ended).and(finished)
+        sent.and(answer?).and(ended).and(finished)
     }
 }
 
-async fn complete(reply: TypedTx<Result<()>>, value: Result<()>) {
+async fn complete<T: Send + Unpin>(
+    reply: TypedTx<Result<T>>,
+    value: Result<T>,
+) {
     let _ = reply.send(value).await;
     let _ = reply.close().await;
 }
@@ -123,8 +127,7 @@ async fn complete(reply: TypedTx<Result<()>>, value: Result<()>) {
 async fn run(
     server: HttpServer<StaticHttpRouter>,
     once: bool,
-    completions: TypedTx<Command, RawFd>,
-    commands: TypedRx<Command>,
+    commands: TypedPipe2<Command>,
     ended: TypedTx<Result<()>>,
     finished: TypedTx<Result<()>>,
 ) -> Result<()> {
@@ -132,8 +135,9 @@ async fn run(
     let mut ended = Some(ended);
     let mut workers = BTreeMap::<RawFd, Worker>::new();
     let mut answer = Ok(());
+    let completions = commands.tx.detach();
     {
-        let command = commands.next().fuse();
+        let command = commands.rx.next().fuse();
         futures::pin_mut!(command);
         loop {
             let event = {
@@ -160,7 +164,7 @@ async fn run(
                         complete(ended, Ok(())).await;
                     }
                     complete(reply, closed).await;
-                    command.set(commands.next().fuse());
+                    command.set(commands.rx.next().fuse());
                 }
                 Event::Command(Ok(Command::Close)) => break,
                 Event::Command(Ok(Command::Completed(fd))) => {
@@ -169,7 +173,7 @@ async fn run(
                         answer =
                             answer.and(completed).and(socket.close().await);
                     }
-                    command.set(commands.next().fuse());
+                    command.set(commands.rx.next().fuse());
                 }
                 Event::Command(Err(error)) => {
                     answer = Err(error);
@@ -219,7 +223,7 @@ async fn run(
         shutdown(*fd);
     }
     while !workers.is_empty() {
-        match commands.next().await {
+        match commands.rx.next().await {
             Ok(Command::Completed(fd)) => {
                 if let Some(work) = workers.remove(&fd) {
                     let (socket, completed) = work.await;
@@ -238,7 +242,9 @@ async fn run(
         let (socket, completed) = work.await;
         answer = answer.and(completed).and(socket.close().await);
     }
-    let answer = answer.and(commands.close().await);
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    let answer = answer.and(read).and(write);
     complete(finished, answer).await;
     Ok(())
 }

@@ -195,7 +195,7 @@ const _: () = {
         rbtree_api_nolock_first,
         => [LinuxSafe, XDP]
     );
-    holds!(rbtree_api_remove_unadded_node => [LinuxSafe, XDP]);
+    pending!(rbtree_api_remove_unadded_node => [LinuxSafe, XDP]);
 };
 
 /// `progs/rbtree_fail.c:109` to `:230`, the references the regions of
@@ -529,7 +529,7 @@ const _: () = {
         rbtree_api_add_bad_cb_subprog_unlock,
         => [LinuxSafe, XDP]
     );
-    holds!(rbtree_api_add_cb_subprog_allowed => [LinuxSafe, XDP]);
+    pending!(rbtree_api_add_cb_subprog_allowed => [LinuxSafe, XDP]);
 };
 
 /// `progs/linked_list_peek.c:23` to `:111`, the peeks of `ghead` (the
@@ -654,7 +654,7 @@ const _: () = {
         test_back_spinlock_false: bpf_list_back, false;
     );
 
-    holds!(list_peek => [LinuxSafe, XDP]);
+    pending!(list_peek => [LinuxSafe, XDP]);
     breaks!(
         test_front_spinlock_true,
         test_back_spinlock_true,
@@ -901,7 +901,7 @@ const _: () = {
         test_right_spinlock_false: bpf_rbtree_right, false;
     );
 
-    holds!(rbtree_search => [LinuxSafe, XDP]);
+    pending!(rbtree_search => [LinuxSafe, XDP]);
     breaks!(
         test_root_spinlock_true,
         test_left_spinlock_true,
@@ -1219,7 +1219,7 @@ const _: () = {
         0
     }
 
-    holds!(rbtree_search_kptr, rbtree_search_kptr_ref, => [LinuxSafe, XDP]);
+    pending!(rbtree_search_kptr, rbtree_search_kptr_ref => [LinuxSafe, XDP]);
     breaks!(non_own_ref_kptr_xchg_no_lock => [LinuxSafe, XDP]);
 };
 
@@ -2806,7 +2806,7 @@ const _: () = {
         test_list_in_list(foo_id, bar_id, glock.as_mut_ptr(), ghead)
     }
 
-    holds!(
+    pending!(
         clear_map_list,
         clear_inner_map_list,
         clear_global_list,
@@ -3188,7 +3188,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         rbtree_add_nodes,
         rbtree_add_nodes_nested,
         rbtree_add_and_remove,

@@ -28,7 +28,8 @@ pub struct Loaded {
 pub(crate) struct Account {
     #[serde(skip_serializing_if = "disabled")]
     pub cloud: bool,
-    #[cfg(feature = "relay")]
+    // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+    // Stored credentials survive builds that leave their network owner out.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub relay: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -43,6 +44,11 @@ pub(crate) struct Resident {
     #[cfg(feature = "accounts")]
     #[serde(skip_serializing_if = "accounts_empty")]
     pub federation: wasm_direct_console::oidc::Accounts,
+    // 교시: "각 에이전트가 절대 충돌할 일이 없도록 구현할 수 있다."
+    // An inactive subsystem retains its saved values without opening an owner.
+    #[cfg(not(feature = "accounts"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub federation: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub identity: Option<crate::relay::Identity>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,6 +58,9 @@ pub(crate) struct Resident {
     #[cfg(feature = "vpn")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vpn: Option<crate::vpn::Stored>,
+    #[cfg(not(feature = "vpn"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vpn: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize)]

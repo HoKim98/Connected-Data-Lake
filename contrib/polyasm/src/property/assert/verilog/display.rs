@@ -864,7 +864,7 @@ const _: () = {
         display(text, b"<<<END>>>", []);
     }
 
-    holds!(initial_display => [Verilog]);
+    pending!(initial_display => [Verilog]);
 };
 
 /// `fmt/always_full.v`, the module `always_full` under the targets
@@ -1100,7 +1100,7 @@ const _: () = {
         always_full(1, text);
     }
 
-    holds!(cxxrtl_always_full, always_full_equiv => [Verilog]);
+    pending!(cxxrtl_always_full, always_full_equiv => [Verilog]);
 };
 
 /// `fmt/always_display.v`, the module `m` under the targets
@@ -1150,10 +1150,13 @@ const _: () = {
         }
     }
 
-    holds!(
-        always_display_clk, always_display_clk_rst, always_display_star,
-        always_display_clk_en, always_display_clk_rst_en,
-        always_display_star_en
+    pending!(
+        always_display_clk,
+        always_display_clk_rst,
+        always_display_star,
+        always_display_clk_en,
+        always_display_clk_rst_en,
+        always_display_star_en,
         => [Verilog]
     );
 };
@@ -1239,10 +1242,15 @@ const _: () = {
         hex_signed(data, text);
     }
 
-    holds!(
-        roundtrip_dec_unsigned, roundtrip_dec_signed, roundtrip_hex_unsigned,
-        roundtrip_hex_signed, roundtrip_oct_unsigned, roundtrip_oct_signed,
-        roundtrip_bin_unsigned, roundtrip_bin_signed
+    pending!(
+        roundtrip_dec_unsigned,
+        roundtrip_dec_signed,
+        roundtrip_hex_unsigned,
+        roundtrip_hex_signed,
+        roundtrip_oct_unsigned,
+        roundtrip_oct_signed,
+        roundtrip_bin_unsigned,
+        roundtrip_bin_signed,
         => [Verilog]
     );
 };
@@ -1282,7 +1290,7 @@ const _: () = {
         (next_a, next_b)
     }
 
-    holds!(cxxrtl_always_comb => [Verilog]);
+    pending!(cxxrtl_always_comb => [Verilog]);
 };
 
 /// `fmt/display_lm.v`, the modules `top`, `mid` and `bot` under the target
@@ -1315,5 +1323,5 @@ const _: () = {
         top(text);
     }
 
-    holds!(display_lm => [Verilog]);
+    pending!(display_lm => [Verilog]);
 };

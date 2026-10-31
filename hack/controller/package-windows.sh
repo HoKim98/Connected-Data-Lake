@@ -96,10 +96,16 @@ mapped_file() {
         "$(wslpath -w "$CDL_STAGING/$2")" "$2" >> "$CDL_MAPPING"
 }
 
-jq -e 'type == "object"' "$CDL_SOURCE/configuration.json" >/dev/null
-[ "$(wc -c < "$CDL_SOURCE/configuration.json")" -le 4096 ] \
+# 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
+# Windows reads the installed driver catalog separately from user settings.
+jq -ce 'if type == "object" then del(.drivers)
+    else error("Expected a controller configuration object") end' \
+    "$CDL_SOURCE/configuration.json" > "$CDL_STAGING/configuration.json"
+[ "$(wc -c < "$CDL_STAGING/configuration.json")" -le 4096 ] \
     || fail 'Controller configuration exceeds 4 KiB.'
-mapped_file "$CDL_SOURCE/configuration.json" configuration.json
+printf '"%s" "%s"\r\n' \
+    "$(wslpath -w "$CDL_STAGING/configuration.json")" configuration.json \
+    >> "$CDL_MAPPING"
 mapped_file "$CDL_SOURCE/manifest.json" manifest.json
 for CDL_KIND in \
     wasm-direct-controller wasm-direct-controller-engine \
@@ -140,7 +146,7 @@ done
 for CDL_LIBRARY in "$CDL_CRT"/*.dll; do
     mapped_file "$CDL_LIBRARY" "$(basename -- "$CDL_LIBRARY")"
 done
-# 교시: "데이터 공간에는 최대 1개까지의 dll 이 존재할 수 있고"
+# 교시: "데이터 공간에는 최대 1개까지의 dll (즉 컨트롤러 dll) 이 존재할 수 있고"
 # The shared eDMA runtime is an installed dependency beside the controller;
 # it occupies no writable application data and no desktop runtime directory.
 if [ -n "$CDL_CONTROLLER_RUNTIME" ]; then

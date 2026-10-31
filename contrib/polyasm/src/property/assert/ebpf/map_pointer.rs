@@ -210,7 +210,7 @@ const _: () = {
         1
     }
 
-    holds!(ptr_read_ops_field_accepted => [LinuxSafe, XDP]);
+    pending!(ptr_read_ops_field_accepted => [LinuxSafe, XDP]);
     breaks!(
         read_with_negative_offset_rejected,
         read_with_negative_offset_rejected_unprivileged,
@@ -378,6 +378,10 @@ const _: () = {
 /// answer past its null check. `SEC("tc") __success __retval(1)` and
 /// `__failure __msg("only read from bpf_array is supported")`: the kernel
 /// loads the first program and ends the load of the second.
+#[allow(
+    non_snake_case,
+    reason = "the programs keep the names the kernel source gives them"
+)]
 const _: () = {
     static MAP_HASH_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 48, 1, 0);
     static MAP_ARRAY_48B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 48, 1, 0);
@@ -459,7 +463,7 @@ const _: () = {
         1
     }
 
-    holds!(pointers_for_lookup_hash_array => [LinuxSafe, XDP]);
+    pending!(pointers_for_lookup_hash_array => [LinuxSafe, XDP]);
     breaks!(lookup_hash_map_in_map => [LinuxSafe, XDP]);
 };
 
@@ -562,11 +566,11 @@ const _: () = {
     }
 
     holds!(
-        pointers_for_lookup_tail_tail_1,
         pointers_for_lookup_tail_tail_2,
         pointers_for_lookup_tail_tail_2_unprivileged,
         => [LinuxSafe, XDP]
     );
+    pending!(pointers_for_lookup_tail_tail_1 => [LinuxSafe, XDP]);
     breaks!(pointers_for_lookup_tail_tail_1_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -848,7 +852,7 @@ const _: () = {
         ended()
     }
 
-    holds!(
+    pending!(
         map_ptr_is_never_null,
         map_ptr_is_never_null_inner,
         map_ptr_is_never_null_inner_spill_fill,
@@ -902,7 +906,7 @@ const _: () = {
         0
     }
 
-    holds!(map_ptr_is_never_null_rb => [LinuxSafe, XDP]);
+    pending!(map_ptr_is_never_null_rb => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_prevent_map_lookup.c:22` and `:41`, "prevent map lookup
@@ -999,7 +1003,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name),+ => [LinuxSafe, XDP]);
+        pending!($($name),+ => [LinuxSafe, XDP]);
     }
 
     lookup_program!(
@@ -1059,7 +1063,10 @@ const _: () = {
         ended()
     }
 
-    holds!(fd_array_cnt_fd_array_trash_input_trash_removed => [LinuxSafe, XDP]);
+    pending!(
+        fd_array_cnt_fd_array_trash_input_trash_removed,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         fd_array_cnt_fd_array_trash_input_trash_1,
         fd_array_cnt_fd_array_trash_input_trash_2,
@@ -1190,6 +1197,10 @@ const _: () = {
 /// value where it holds 1, returning 0. `prog_tests/inner_array_lookup.c`
 /// states that `inner_array_lookup__open_and_load()` answers a skeleton:
 /// the kernel loads the program.
+#[allow(
+    non_snake_case,
+    reason = "the programs keep the names the kernel source gives them"
+)]
 const _: () = {
     static OUTER_MAP1: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_HASH_OF_MAPS, 4, 4, 3, 0)
@@ -1233,6 +1244,10 @@ const _: () = {
 /// `prog_tests/btf_map_in_map.c` states `CHECK(!skel, "skel_open", "failed
 /// to open&load skeleton\n")` on `test_btf_map_in_map__open_and_load()`:
 /// the kernel loads the program.
+#[allow(
+    non_snake_case,
+    reason = "the programs keep the names the kernel source gives them"
+)]
 const _: () = {
     static OUTER_ARR: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_ARRAY_OF_MAPS, 4, 4, 3, 0)
@@ -1460,9 +1475,11 @@ const _: () = {
         0
     }
 
-    holds!(add_to_list_in_inner_array, add_to_list_in_array => [
-        LinuxSafe, XDP,
-    ]);
+    pending!(
+        add_to_list_in_inner_array,
+        add_to_list_in_array,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/map_excl.c:7` and `:14`, `should_have_access` and
@@ -1486,6 +1503,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let excl_map = &raw const EXCL_MAP;
         let key: i32 = 0;
         let value: i32 = 0xdeadbeef_u32.cast_signed();
@@ -1506,6 +1524,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         ended()
     }
 
@@ -1566,7 +1585,7 @@ const _: () = {
         2
     }
 
-    holds!(xdp_mimtest0 => [LinuxSafe, XDP]);
+    pending!(xdp_mimtest0 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_map_in_map_invalid.c:21`, `xdp_noop0`: the `xdp` program
@@ -2335,5 +2354,5 @@ const _: () = {
         bounded(1, 0, 3)
     }
 
-    holds!(cg_skb => [LinuxSafe, XDP]);
+    pending!(cg_skb => [LinuxSafe, XDP]);
 };

@@ -1,4 +1,5 @@
-// 교시: "모든 상수값 crate별 consts.rs, gated subsystem은 mod별 consts.rs."
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다.
+// 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
 pub const NAME: &str = "wasm-direct-controller";
 // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
 // 파일밖에 없어야 한다. JSON 설정 파일은 4KiB 를 초과할 수 없다."
@@ -11,6 +12,7 @@ pub const CONFIG_MANIFEST: &str = "manifest.json";
 pub const STATE_MACOS: &str = "Library/Application Support";
 pub const STATE_UNIX: &str = ".local/state";
 pub const DATA: &str = "data";
+#[cfg(not(windows))]
 pub const PROC: &str = "proc";
 pub const LISTEN_PORT: u16 = 17832;
 pub const LISTEN_BACKLOG: i32 = 128;
@@ -32,13 +34,14 @@ pub const ENV_STATE: &str = "WASM_DIRECT_CONTROLLER_STATE";
 pub const ENV_LISTEN: &str = "WASM_DIRECT_CONTROLLER_LISTEN";
 pub const ENV_SUBSYSTEMS: &str = "WASM_DIRECT_CONTROLLER_SUBSYSTEMS";
 pub const ENV_TOKEN: &str = "WASM_DIRECT_TOKEN";
-// 교시: "Program Files\wasm-direct\Data Pond"
+// 교시: "Windows 에서 컨트롤러는 Program Files/wasm-direct/Data Pond 에
+// 설치된다."
 pub const STATE_WINDOWS: &str = r"wasm-direct\Data Pond";
 pub const ENV_HOME: &str = "HOME";
 pub const ENV_STATE_HOME: &str = "XDG_STATE_HOME";
 pub const ENV_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 pub const ENV_PATH: &str = "PATH";
-#[cfg(all(windows, feature = "lifecycle"))]
+#[cfg(windows)]
 pub const ENV_TEMP: &str = "TEMP";
 pub const ENV_SESSION: &str = "SESSIONNAME";
 pub const ENV_DISPLAY: &str = "DISPLAY";

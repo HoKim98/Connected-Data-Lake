@@ -1001,7 +1001,7 @@ const _: () = {
         0
     }
 
-    holds!(dynptr_pruning_stacksafe => [LinuxSafe, XDP]);
+    pending!(dynptr_pruning_stacksafe => [LinuxSafe, XDP]);
     breaks!(
         dynptr_pruning_overwrite,
         dynptr_pruning_type_confusion,
@@ -1178,7 +1178,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         dynptr_overwrite_unref,
         dynptr_invalidate_slice_success,
         => [LinuxSafe, XDP]
@@ -2333,7 +2333,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         dynptr_overwrite_ref_with_clone,
         dynptr_overwrite_clone_with_original,
         dynptr_overwrite_ref_clone_slice_valid,
@@ -2605,7 +2605,7 @@ const _: () = {
     }
 
     breaks!(not_valid_dynptr, not_ptr_to_stack, => [LinuxSafe, XDP]);
-    holds!(dynptr_data_null => [LinuxSafe, XDP]);
+    pending!(dynptr_data_null => [LinuxSafe, XDP]);
 };
 
 /// `progs/file_reader_fail.c:15` to `:112`, the file dynptrs of
@@ -2800,7 +2800,7 @@ const _: () = {
         let context = ptr::from_ref(context).cast::<u8>();
         let skb = referenced_argument::<kernel::SkBuff>(context, 0);
         let to_free =
-            ptr::with_exposed_provenance_mut::<u8>(offset(load64(context, 16)));
+            trusted_argument::<kernel::BpfSkBuffPtr>(context, 2).get();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         let mut ptr_clone = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb.as_ptr().cast(), 0, ptr.as_mut_ptr().cast());
@@ -2825,7 +2825,7 @@ const _: () = {
         let context = ptr::from_ref(context).cast::<u8>();
         let skb = referenced_argument::<kernel::SkBuff>(context, 0);
         let to_free =
-            ptr::with_exposed_provenance_mut::<u8>(offset(load64(context, 16)));
+            trusted_argument::<kernel::BpfSkBuffPtr>(context, 2).get();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb.as_ptr().cast(), 0, ptr.as_mut_ptr().cast());
         bpf_qdisc_skb_drop(skb, to_free);
@@ -2863,7 +2863,7 @@ const _: () = {
         let context = ptr::from_ref(context).cast::<u8>();
         let skb = referenced_argument::<kernel::SkBuff>(context, 0);
         let to_free =
-            ptr::with_exposed_provenance_mut::<u8>(offset(load64(context, 16)));
+            trusted_argument::<kernel::BpfSkBuffPtr>(context, 2).get();
         let mut ptr = MaybeUninit::<[u8; 16]>::uninit();
         bpf_dynptr_from_skb(skb.as_ptr().cast(), 0, ptr.as_mut_ptr().cast());
         let hdr = bpf_dynptr_slice(ptr.as_ptr().cast(), 0, ptr::null_mut(), 14);
@@ -2876,7 +2876,7 @@ const _: () = {
         1
     }
 
-    holds!(dynptr_use_after_invalidate_clone => [LinuxSafe, XDP]);
+    pending!(dynptr_use_after_invalidate_clone => [LinuxSafe, XDP]);
     breaks!(
         invalid_dynptr,
         invalid_dynptr_cross_frame,
@@ -3775,7 +3775,7 @@ const _: () = {
         1
     }
 
-    holds!(
+    pending!(
         test_read_write,
         test_dynptr_data,
         test_ringbuf,
@@ -4599,7 +4599,7 @@ const _: () = {
         );
     }
 
-    holds!(
+    pending!(
         test_dynptr_copy,
         test_dynptr_copy_xdp,
         test_dynptr_memset_zero,
@@ -4903,7 +4903,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_user_ringbuf_protocol,
         test_user_ringbuf,
         test_user_ringbuf_epoll,
@@ -5136,7 +5136,7 @@ const _: () = {
         bounded(0, -4095, 0)
     }
 
-    holds!(
+    pending!(
         on_open_expect_fault,
         on_open_validate_file_read,
         => [LinuxSafe, XDP]

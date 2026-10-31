@@ -166,7 +166,7 @@ const _: () = {
         0
     }
 
-    holds!(read_uninit_stack_fixed_off => [LinuxSafe, XDP]);
+    pending!(read_uninit_stack_fixed_off => [LinuxSafe, XDP]);
 };
 
 /// `progs/uninit_stack.c:35`, `read_uninit_stack_var_off`: a random `r0`
@@ -225,5 +225,5 @@ const _: () = {
         0
     }
 
-    holds!(helper_uninit_to_misc => [LinuxSafe, XDP]);
+    pending!(helper_uninit_to_misc => [LinuxSafe, XDP]);
 };

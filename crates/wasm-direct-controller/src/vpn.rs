@@ -47,7 +47,7 @@ pub struct Descriptor {
 struct Active {
     tunnel: Tunnel,
     #[cfg(windows)]
-    _icon: icon::Registration,
+    icon: icon::Registration,
     descriptor: Descriptor,
     options: Options,
     connections: BTreeMap<String, Connection>,
@@ -57,6 +57,17 @@ struct Active {
 }
 
 impl Active {
+    // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+    // 제거되도록 하라."
+    async fn close(self) -> Result<()> {
+        let closed = self.tunnel.close().await;
+        #[cfg(windows)]
+        let removed = self.icon.close().await;
+        #[cfg(not(windows))]
+        let removed = Ok(());
+        closed.and(removed)
+    }
+
     // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
     async fn configure(&self, preferences: Preferences) -> Result<()> {
         self.tunnel.configure(preferences.mtu).await?;
@@ -668,6 +679,18 @@ impl Owner {
     }
 
     async fn run(mut self) -> Result<()> {
+        // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+        // 가능하고, 예외는 없다."
+        let result = self.serve().await;
+        let stopped = match self.active.take() {
+            Some(active) => active.close().await,
+            None => Ok(()),
+        };
+        let closed = self.requests.close().await;
+        result.and(stopped).and(closed)
+    }
+
+    async fn serve(&mut self) -> Result<()> {
         loop {
             let command = match self.pending.pop_front() {
                 Some(command) => command,
@@ -700,11 +723,11 @@ impl Owner {
                 }
                 Request::Close => {
                     let result = match self.active.take() {
-                        Some(active) => active.tunnel.close().await,
+                        Some(active) => active.close().await,
                         None => Ok(()),
                     };
                     Self::reply(reply, result.map(|_| Value::Null)).await;
-                    return self.requests.close().await;
+                    return Ok(());
                 }
                 request => self.observe_request(request, true),
             };
@@ -1009,7 +1032,13 @@ impl Owner {
         private_key.fill(0);
         let tunnel = tunnel?;
         #[cfg(windows)]
-        let icon = icon::Registration::install(settings, &id).await?;
+        let icon = match icon::Registration::install(settings, &id).await {
+            Ok(icon) => icon,
+            Err(error) => {
+                let _ = tunnel.close().await;
+                return Err(error);
+            }
+        };
         let mut endpoints = Vec::new();
         if let Some(observation) = observation {
             endpoints.push(observation.endpoint.to_string())
@@ -1035,11 +1064,10 @@ impl Owner {
             endpoints,
             peer: endpoint,
         };
-        let result = serde_json::to_value(&descriptor)?;
         self.active = Some(Active {
             tunnel,
             #[cfg(windows)]
-            _icon: icon,
+            icon,
             descriptor,
             options,
             connections: BTreeMap::new(),
@@ -1047,7 +1075,9 @@ impl Owner {
             #[cfg(windows)]
             learned: BTreeMap::new(),
         });
-        Ok(result)
+        Ok(serde_json::to_value(
+            &self.active.as_ref().unwrap().descriptor,
+        )?)
     }
 
     // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해

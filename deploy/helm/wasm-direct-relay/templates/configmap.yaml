@@ -33,4 +33,12 @@ data:
     {{ .Values.cluster.queueCapacity }}
     --raft-frame-bytes
     {{ .Values.cluster.frameBytes | int64 }}
+    --raft-tick-milliseconds
+    {{ .Values.cluster.tickMilliseconds | int64 }}
+    --raft-heartbeat-ticks
+    {{ .Values.cluster.heartbeatTicks | int64 }}
+    --raft-election-ticks
+    {{ .Values.cluster.electionTicks | int64 }}
+    --raft-election-jitter-ticks
+    {{ .Values.cluster.electionJitterTicks | int64 }}
 {{- end }}

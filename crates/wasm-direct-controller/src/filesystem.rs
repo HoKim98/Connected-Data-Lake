@@ -140,11 +140,21 @@ struct Owner {
 
 impl Backend {
     async fn open(mut owner: Owner) -> Result<Self> {
-        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
-        let backend = Self {
-            requests: requests.tx.detach(),
-        };
+        let started = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         spawn_local(async move {
+            // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를
+            // 가지는 서브시스템이기도 하다."
+            let requests = match builtins::pipe::pipe2(REQUEST_DEPTH).await {
+                Ok(requests) => requests,
+                Err(error) => {
+                    let _ = started.tx.send(Err(error)).await;
+                    let _ = started.tx.close().await;
+                    let _ = owner.close().await;
+                    return;
+                }
+            };
+            let _ = started.tx.send(Ok(requests.tx.detach())).await;
+            let _ = started.tx.close().await;
             // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
             let complete = loop {
                 match requests.rx.next().await {
@@ -165,7 +175,11 @@ impl Backend {
                 let _ = complete.close().await;
             }
         });
-        Ok(backend)
+        let answer = started.rx.next().await;
+        let closed = started.rx.close().await;
+        let requests = answer??;
+        closed?;
+        Ok(Self { requests })
     }
 
     async fn close(&self) -> Result<()> {

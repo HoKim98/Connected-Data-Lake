@@ -14,7 +14,6 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     fd::{AsRawFd, RawFd},
-    future::spawn_local,
     futures::{StreamExt, stream::FuturesUnordered},
     result::Result,
 };
@@ -165,7 +164,9 @@ async fn probe(endpoint: &Endpoint, timeout: u64) -> Result<Option<String>> {
         }
         let endpoint = endpoint.clone();
         let address = address.clone();
-        probes.push(spawn_local(async move {
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        // Each probe retains its I/O and reports through its completion pipe.
+        probes.push(crate::task::run(async move {
             let url = format!("{address}/peer/{}", endpoint.instance);
             let deadline = Deadline {
                 at: crate::tool::now_ms().await.saturating_add(timeout),
@@ -207,19 +208,22 @@ async fn probe(endpoint: &Endpoint, timeout: u64) -> Result<Option<String>> {
                 )
                 .await;
             }
-            match response {
+            Ok(match response {
                 Ok(Some(response)) if response.status == 200 => {
-                    let value: serde_json::Value =
-                        serde_json::from_slice(&response.body).ok()?;
-                    (value["controller"] == endpoint.controller
-                        && value["instance"] == endpoint.instance)
-                        .then_some(address)
+                    serde_json::from_slice::<serde_json::Value>(&response.body)
+                        .ok()
+                        .and_then(|value| {
+                            (value["controller"] == endpoint.controller
+                                && value["instance"] == endpoint.instance)
+                                .then_some(address)
+                        })
                 }
                 _ => None,
-            }
+            })
         }));
     }
     while let Some(result) = probes.next().await {
+        let result = result?;
         if result.is_some() {
             return Ok(result);
         }

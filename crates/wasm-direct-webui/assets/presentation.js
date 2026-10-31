@@ -112,15 +112,21 @@ export function capacity(total, available, label = "Available") {
   return `<div class="capacity ${known ? "" : "unknown"}"><div class="capacity-label"><span>${escape(label)}</span><strong>${known ? bytes(free) : ""}</strong></div><meter min="0" max="100" value="${used ?? 0}" low="75" high="90" optimum="0" aria-label="${known ? `${bytes(total)} total, ${bytes(free)} available` : ""}"></meter><div class="capacity-total">${known ? `${bytes(total)} total, ${Math.round(used)}% used` : ""}</div></div>`;
 }
 
-// One physical or shared volume can have many bind mount observations.
-export function volumes(disks = []) {
+// 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+// 교시: "별칭이나 human-readable UI/UX 등 표현법과는 구분하라."
+export function volumes(disks = [], mounts = {}) {
   const found = new Map();
+  const path=value=>/^[a-z]:[\\/]?$/i.test(value || "")?value.slice(0,2).toUpperCase():value;
+  const mounted=new Map(Object.values(mounts).filter(mount=>mount.state==="mounted").map(mount=>[path(mount.target),mount]));
   const rank = disk => /\/(?:kubelet|containerd|docker)\//.test(disk.mountPoint || "") ? 100000 + disk.mountPoint.length : (disk.mountPoint || "").length;
   for (const disk of disks) {
     if (!disk.totalBytes || !Number.isFinite(disk.availableBytes) || /^(overlay|squashfs|iso9660|tmpfs|devtmpfs|nsfs|proc|sysfs|cgroup2?|efivarfs|autofs|securityfs|debugfs|tracefs|configfs|hugetlbfs|mqueue|fusectl|rpc_pipefs|binfmt_misc|bpf|pstore)$/.test(disk.filesystem)) continue;
-    const key = `${disk.filesystem}:${disk.name || disk.mountPoint}`;
+    const mount=mounted.get(path(disk.mountPoint)),uuid=mount?.resource || disk.nativeId;
+    const source=mount && disks.find(disk=>disk.nativeId===uuid);
+    const volume={...disk,uuid,mounted:!!mount,...(source?{name:source.name,filesystem:source.filesystem}:{})};
+    const key = uuid || `${disk.filesystem}:${disk.name || disk.mountPoint}`;
     const previous = found.get(key);
-    if (!previous || rank(disk) < rank(previous)) found.set(key, disk);
+    if (!previous || volume.mounted&&!previous.mounted || volume.mounted===previous.mounted&&rank(volume)<rank(previous)) found.set(key, volume);
   }
   return [...found.values()];
 }
@@ -188,9 +194,9 @@ export function inventoryCounts(records, resources) {
   }
   for (const record of records) {
     nodes.add(nodeNames.get(record.info.name.toLowerCase()) || `device:${record.info.platform}:${record.info.machine}:${record.info.name}`);
-    for (const disk of volumes(record.telemetry?.disks)) {
+    for (const disk of volumes(record.telemetry?.disks,record.snapshot?.mounts)) {
       const shared = /^(ceph|nfs4?|cifs|smbfs)$/.test(disk.filesystem);
-      filesystems.add(`${shared ? "shared" : record.info.id}:${disk.filesystem}:${disk.name || disk.mountPoint}`);
+      filesystems.add(disk.uuid || `${shared ? "shared" : record.info.id}:${disk.filesystem}:${disk.name || disk.mountPoint}`);
     }
     const registrations = new Map();
     for (const resource of Object.values(record.snapshot?.resources || {})) {
@@ -217,7 +223,7 @@ export function aggregate(records, now = Date.now() / 1000) {
     if (!previous || (record.telemetry?.sampledAt || 0) > (previous.telemetry?.sampledAt || 0)) machines.set(key, record);
   }
   const result = {hosts:machines.size, reporting:0, cores:0, busyCores:0, memory:0, freeMemory:0, storage:0, freeStorage:0, received:0, transmitted:0, networkCapacity:0, measuredTraffic:0, interfaces:0, sessions:0, sampledAt:0, disks:[]};
-  const sharedVolumes=new Set();
+  const storageVolumes=new Map();
   for (const record of machines.values()) {
     const sample = record.telemetry;
     if (!sample || record.stopped || record.revoked || now - record.lastSeen > 90 || now - sample.sampledAt > 90) continue;
@@ -232,20 +238,12 @@ export function aggregate(records, now = Date.now() / 1000) {
       result.freeMemory += Math.max(0,Math.min(sample.totalMemoryBytes, sample.availableMemoryBytes));
     }
     result.sessions += sample.desktopSessions || 0;
-    const seen = new Set();
-    for (const disk of volumes(sample.disks)) {
-      // A bind mount can repeat one volume. Count its device once per host.
-      const key = disk.name || disk.mountPoint;
-      if (seen.has(key) || !disk.totalBytes || !Number.isFinite(disk.availableBytes) || /^(overlay|squashfs|iso9660|tmpfs|devtmpfs|nsfs|proc|sysfs|cgroup2?|efivarfs|autofs|securityfs|debugfs|tracefs|configfs|hugetlbfs|mqueue|fusectl|rpc_pipefs|binfmt_misc|bpf|pstore)$/.test(disk.filesystem)) continue;
-      seen.add(key);
-      if(/^(ceph|nfs4?|cifs|smbfs)$/.test(disk.filesystem)) {
-        const shared=`${disk.filesystem}:${disk.name}`;
-        if(sharedVolumes.has(shared))continue;
-        sharedVolumes.add(shared);
-      }
-      result.storage += disk.totalBytes;
-      result.freeStorage += Math.min(disk.totalBytes, disk.availableBytes);
-      result.disks.push({...disk, controller:record.info.id, host:deviceName(record)});
+    // 교시: "애초에 모든 리소스는 로컬/원격을 구분할 필요조차 없다."
+    for (const disk of volumes(sample.disks,record.snapshot?.mounts)) {
+      const shared=/^(ceph|nfs4?|cifs|smbfs)$/.test(disk.filesystem);
+      const key=disk.uuid || `${shared?"shared":record.info.id}:${disk.filesystem}:${disk.name || disk.mountPoint}`;
+      const previous=storageVolumes.get(key);
+      if(!previous || disk.mounted&&!previous.mounted)storageVolumes.set(key,{...disk,controller:record.info.id,host:deviceName(record)});
     }
     for (const network of sample.networks || []) {
       if(!Number.isFinite(network.receivedBytesPerSecond) || !Number.isFinite(network.transmittedBytesPerSecond))continue;
@@ -264,6 +262,8 @@ export function aggregate(records, now = Date.now() / 1000) {
       }
     }
   }
+  result.disks=[...storageVolumes.values()];
+  for(const disk of result.disks){result.storage+=disk.totalBytes;result.freeStorage+=Math.min(disk.totalBytes,disk.availableBytes);}
   result.cpuPercent = percent(result.busyCores, result.cores);
   result.memoryPercent = percent(result.memory - result.freeMemory, result.memory);
   result.storagePercent = percent(result.storage - result.freeStorage, result.storage);

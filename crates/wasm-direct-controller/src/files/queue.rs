@@ -3,7 +3,7 @@
 use super::{Location, native_path};
 mod consts;
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use consts::*;
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -46,12 +46,6 @@ struct Owner {
     source: Location,
     store: Option<wasm_direct_fs::Filesystem>,
     root: PathBuf,
-    dirty: BTreeMap<(u64, u128), Written>,
-}
-
-struct Written {
-    file: File,
-    dirty: bool,
 }
 
 impl Queue {
@@ -64,7 +58,6 @@ impl Queue {
             root: native_path(&source.root)?,
             source,
             store,
-            dirty: BTreeMap::new(),
         };
         let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
         spawn_local(async move {
@@ -81,15 +74,13 @@ impl Queue {
                         let _ = completion.close().await;
                     }
                     Request::Close { completion } => {
-                        let result = owner.flush().await;
                         let closed = requests.rx.close().await;
-                        let _ = completion.send(result.and(closed)).await;
+                        let _ = completion.send(closed).await;
                         let _ = completion.close().await;
                         return;
                     }
                 }
             }
-            let _ = owner.flush().await;
             let _ = requests.rx.close().await;
         });
         Ok(Self {
@@ -141,51 +132,6 @@ impl Owner {
     // resolve its relative names and links under the installed controller.
     fn path(&self, path: &str) -> Result<PathBuf> {
         Ok(self.root.join(super::name(path)?))
-    }
-
-    async fn writer(&mut self, path: &PathBuf) -> Result<&mut Written> {
-        // Native file identity survives aliases and renames. This task is
-        // the sole owner of the retained descriptors and their writes.
-        #[cfg(windows)]
-        {
-            let identity = identity_at(path).await?;
-            if self.dirty.contains_key(&identity) {
-                return Ok(self.dirty.get_mut(&identity).unwrap());
-            }
-        }
-        let file =
-            File::open(path, FileOptions::default().read_write()).await?;
-        let identity = match identity(file.as_raw_fd()) {
-            Ok(identity) => identity,
-            Err(error) => {
-                let _ = file.close().await;
-                return Err(error);
-            }
-        };
-        if self.dirty.contains_key(&identity) {
-            file.close().await?;
-        } else {
-            self.dirty.insert(identity, Written { file, dirty: false });
-        }
-        Ok(self.dirty.get_mut(&identity).unwrap())
-    }
-
-    async fn flush(&mut self) -> Result<()> {
-        let mut result = Ok(());
-        for (identity, mut written) in core::mem::take(&mut self.dirty) {
-            if written.dirty {
-                if let Err(error) = written.file.flush().await {
-                    self.dirty.insert(identity, written);
-                    result = Err(error);
-                    continue;
-                }
-                written.dirty = false;
-            }
-            if let Err(error) = written.file.close().await {
-                result = Err(error);
-            }
-        }
-        result
     }
 
     // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
@@ -374,14 +320,20 @@ impl Owner {
                 length,
             } => {
                 let path = self.path(&path)?;
-                let held = self.writer(&path).await?;
-                held.dirty = true;
-                let file = &held.file;
+                // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가
+                // 잘 작동되는지 검증해야 하며"
+                // Each write owns its native handle through flush and close.
+                // Projected drives require no separate file-ID capability.
+                let file =
+                    File::open(&path, FileOptions::default().read_write())
+                        .await?;
                 let result = async {
                     // The queue task owns append offsets and constrained
                     // writes.
+                    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
+                    // 통해서만 가능하고, 예외는 없다."
                     let size = if options.append || options.constrained {
-                        metadata(file, &path).await?.size
+                        file.metadata.size
                     } else {
                         0
                     };
@@ -407,23 +359,26 @@ impl Owner {
                     if let Some(length) = length {
                         resize(file.as_raw_fd(), length)?;
                     }
-                    Ok::<_, Error>(count)
+                    let stat = metadata(&path).await?;
+                    Ok::<_, Error>(serde_json::to_value(WriteResult {
+                        written: count as usize,
+                        metadata: Metadata {
+                            directory: false,
+                            size: stat.size,
+                            created_ms: 0,
+                            modified_ms: stat.last_modified()?.as_millisecond(),
+                            #[cfg(windows)]
+                            reparse_tag: None,
+                        },
+                    })?)
                 }
                 .await;
-                let count = result?;
-                // 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
-                let stat = metadata(file, &path).await?;
-                serde_json::to_value(WriteResult {
-                    written: count as usize,
-                    metadata: Metadata {
-                        directory: false,
-                        size: stat.size,
-                        created_ms: 0,
-                        modified_ms: stat.last_modified()?.as_millisecond(),
-                        #[cfg(windows)]
-                        reparse_tag: None,
-                    },
-                })?
+                let flushed = file.flush().await;
+                let closed = file.close().await;
+                let result = result?;
+                flushed?;
+                closed?;
+                result
             }
             Command::Mkdir { path } => {
                 let path = self.path(&path)?;
@@ -445,10 +400,8 @@ impl Owner {
                 builtins::fs::rename(&from, &to).await?;
                 Value::Null
             }
-            Command::Sync => {
-                self.flush().await?;
-                Value::Null
-            }
+            // Every completed write has already flushed its native handle.
+            Command::Sync => Value::Null,
         };
         Ok(Reply {
             metadata,
@@ -457,114 +410,14 @@ impl Owner {
     }
 }
 
-// 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
-// core::edma::windows::fs::metadata_handle reads the retained file directly.
-// The write completion must describe that file even if its name changed.
-async fn metadata(file: &File, path: &PathBuf) -> Result<FileMetadata> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Storage::FileSystem::*;
-
-        let _ = path;
-        let handle = core::ptr::without_provenance_mut(
-            file.as_raw_fd().cast_unsigned() as usize,
-        );
-        let mut stat =
-            core::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-        // SAFETY: the caller retains this file and the output has its ABI.
-        if unsafe { GetFileInformationByHandle(handle, stat.as_mut_ptr()) } == 0
-        {
-            return Err(Error::last_os_error());
-        }
-        Ok(unsafe { stat.assume_init_ref() }.into())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = file;
-        builtins::fs::statx(path).await
-    }
-}
-
-// 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
-// Copy the metadata-only open used by platform::path::windows. No data
-// access is requested while locating an already-owned native writer.
-#[cfg(windows)]
-async fn identity_at(path: &PathBuf) -> Result<(u64, u128)> {
-    use wasm_direct_core::fd::{FromRawFd, OwnedFd};
-    use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*};
-
-    let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
-    // SAFETY: the terminated path remains live through CreateFileW.
-    let handle = unsafe {
-        CreateFileW(
-            path.as_ptr(),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            core::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
-            core::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(Error::last_os_error());
-    }
-    let fd = i32::try_from(handle.addr())
-        .map_err(|_| ErrorKind::InvalidInput.into())
-        .and_then(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-    let fd = match fd {
-        Ok(fd) => fd,
-        Err(error) => {
-            unsafe { CloseHandle(handle) };
-            return Err(error);
-        }
-    };
-    let result = identity(fd.as_raw_fd());
-    let closed = fd.close().await;
-    let identity = result?;
-    closed?;
-    Ok(identity)
-}
-
-// 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
-// Descriptor deduplication uses the native file identity, so renamed files
-// retain the same pending durability operation.
-fn identity(fd: RawFd) -> Result<(u64, u128)> {
-    #[cfg(unix)]
-    {
-        let mut stat = core::mem::MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: this descriptor is owned until its flush completes.
-        if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
-            return Err(Error::last_os_error());
-        }
-        let stat = unsafe { stat.assume_init() };
-        Ok((stat.st_dev as u64, stat.st_ino as u128))
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Storage::FileSystem::*;
-        let handle =
-            core::ptr::without_provenance_mut(fd.cast_unsigned() as usize);
-        let mut information = core::mem::MaybeUninit::<FILE_ID_INFO>::uninit();
-        // SAFETY: the native file remains open and the output has the exact
-        // FILE_ID_INFO ABI required by GetFileInformationByHandleEx.
-        if unsafe {
-            GetFileInformationByHandleEx(
-                handle,
-                FileIdInfo,
-                information.as_mut_ptr().cast(),
-                size_of::<FILE_ID_INFO>() as u32,
-            )
-        } == 0
-        {
-            return Err(Error::last_os_error());
-        }
-        let information = unsafe { information.assume_init() };
-        Ok((
-            information.VolumeSerialNumber,
-            u128::from_le_bytes(information.FileId.Identifier),
-        ))
-    }
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+// 예외는 없다."
+// Opening through eDMA follows the same link target as the completed write.
+async fn metadata(path: &PathBuf) -> Result<FileMetadata> {
+    let file = File::open(path, FileOptions::default().read_only()).await?;
+    let metadata = file.metadata;
+    file.close().await?;
+    Ok(metadata)
 }
 
 #[cfg(feature = "lifecycle-trace")]

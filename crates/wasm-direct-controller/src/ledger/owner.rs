@@ -24,6 +24,8 @@ enum Command {
     Close(TypedTx<Result<()>>),
 }
 
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
 #[derive(Clone)]
 pub(crate) struct Owner {
     commands: TypedTx<Command, RawFd>,

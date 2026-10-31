@@ -283,11 +283,7 @@ pub fn wasm_direct_controller_relay<'a>(
     mut stop: Stop<'a>,
 ) -> Answer<'a> {
     Box::pin(async move {
-        call(
-            host,
-            Call::Diagnostic("starting generic relay connection".into()),
-        )
-        .await?;
+        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
         let context: Context =
             serde_json::from_slice(&call(host, Call::Context).await?)?;
         #[cfg(feature = "accounts")]

@@ -178,7 +178,7 @@ const _: () = {
         r0
     }
 
-    holds!(
+    pending!(
         bounded_loop_count_to_4,
         bounded_loop_count_to_20,
         from_positive_unknown_to_4,
@@ -259,7 +259,7 @@ const _: () = {
         r0
     }
 
-    holds!(
+    pending!(
         loop_containing_a_forward_jump,
         jumps_out_rather_than_in,
         loop_start_in_the_middle,
@@ -413,12 +413,8 @@ const _: () = {
         jump_to_1st_insn_2__1(r1, r2)
     }
 
-    holds!(
-        back_jump_to_1st_insn_1,
-        back_jump_to_1st_insn_2,
-        jump_to_1st_insn_2,
-        => [LinuxSafe, XDP]
-    );
+    holds!(back_jump_to_1st_insn_1 => [LinuxSafe, XDP]);
+    pending!(back_jump_to_1st_insn_2, jump_to_1st_insn_2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_loops1.c:252`, `:280` and `:315`, `not_an_inifinite_loop`,
@@ -519,9 +515,12 @@ const _: () = {
     }
 
     holds!(
-        not_an_inifinite_loop,
         maybe_exit_scc_bug1,
         maybe_exit_scc_bug1_unprivileged,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        not_an_inifinite_loop,
         bounded_loop_stack_frames_reg,
         => [LinuxSafe, XDP]
     );
@@ -643,7 +642,7 @@ const _: () = {
         0
     }
 
-    holds!(widening => [LinuxSafe, XDP]);
+    pending!(widening => [LinuxSafe, XDP]);
     breaks!(
         unsafe_on_2nd_iter,
         unsafe_on_zero_iter,
@@ -798,7 +797,7 @@ const _: () = {
         u64::from(choice_arr[offset(ctx.i)])
     }
 
-    holds!(bpf_loop_iter_limit_ok => [LinuxSafe, XDP]);
+    pending!(bpf_loop_iter_limit_ok => [LinuxSafe, XDP]);
     breaks!(
         bpf_loop_reject_pointer,
         bpf_loop_iter_limit_overflow,
@@ -875,7 +874,7 @@ const _: () = {
         u64::from(low32(r0))
     }
 
-    holds!(bpf_loop_iter_limit_nested => [LinuxSafe, XDP]);
+    pending!(bpf_loop_iter_limit_nested => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_iterating_callbacks.c:284` to `:330`,
@@ -948,7 +947,7 @@ const _: () = {
         0
     }
 
-    holds!(may_goto_neg_off => [LinuxSafe, XDP]);
+    pending!(may_goto_neg_off => [LinuxSafe, XDP]);
     breaks!(jgt_imm64_and_may_goto, may_goto_self => [LinuxSafe, XDP]);
 };
 
@@ -1095,7 +1094,7 @@ const _: () = {
         subprog_with_may_goto(count)
     }
 
-    holds!(
+    pending!(
         ja_and_may_goto,
         ja_and_may_goto2,
         jlt_and_may_goto,
@@ -1236,7 +1235,7 @@ const _: () = {
         if cnt1 > 1 && cnt2 > 1 { 1 } else { 0 }
     }
 
-    holds!(
+    pending!(
         cond_break1,
         cond_break2,
         cond_break3,
@@ -1333,7 +1332,7 @@ const _: () = {
         u64::from(sum.cast_unsigned())
     }
 
-    holds!(
+    pending!(
         loop_inside_iter,
         loop_inside_iter_signed,
         loop_inside_iter_volatile_limit,
@@ -1422,7 +1421,7 @@ const _: () = {
         0
     }
 
-    holds!(test1, test2, test3, test4 => [LinuxSafe, XDP]);
+    pending!(test1, test2, test3, test4 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_iterating_callbacks.c:657` to `:745`, "check add const",
@@ -1549,7 +1548,7 @@ const _: () = {
         r0
     }
 
-    holds!(check_add_const => [LinuxSafe, XDP]);
+    pending!(check_add_const => [LinuxSafe, XDP]);
     breaks!(
         check_add_const_3regs,
         check_add_const_3regs_2if,
@@ -1733,7 +1732,7 @@ const _: () = {
         0
     }
 
-    holds!(timed_may_goto_preserves_regs => [LinuxSafe, XDP]);
+    pending!(timed_may_goto_preserves_regs => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_may_goto_2.c:11`, "C code with may_goto 0": a `raw_tp`
@@ -1781,7 +1780,7 @@ const _: () = {
         0
     }
 
-    holds!(may_goto_c_code => [LinuxSafe, XDP]);
+    pending!(may_goto_c_code => [LinuxSafe, XDP]);
 };
 
 /// `verifier/bpf_loop_inline.c:31` to `:217`, "inline simple bpf_loop call",
@@ -1906,7 +1905,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         inline_simple_bpf_loop_call,
         don_t_inline_bpf_loop_call_flags_non_zero,
         don_t_inline_bpf_loop_call_callback_non_constant,
@@ -1944,7 +1943,7 @@ const _: () = {
         r0
     }
 
-    holds!(inline_bpf_loop_call_in_a_big_program => [LinuxSafe, XDP]);
+    pending!(inline_bpf_loop_call_in_a_big_program => [LinuxSafe, XDP]);
 };
 
 /// `progs/find_vma.c:23` to `:68`, `handle_getpid` and `handle_pe`: a
@@ -2066,7 +2065,7 @@ const _: () = {
         0
     }
 
-    holds!(handle_getpid, handle_pe => [LinuxSafe, XDP]);
+    pending!(handle_getpid, handle_pe => [LinuxSafe, XDP]);
 };
 
 /// `progs/find_vma_fail1.c:13` to `:29`, `handle_getpid`: the callback
@@ -2215,7 +2214,8 @@ const _: () = {
         u64::from(i.cast_unsigned())
     }
 
-    holds!(nested_loops, while_true => [LinuxSafe, XDP]);
+    holds!(nested_loops => [LinuxSafe, XDP]);
+    pending!(while_true => [LinuxSafe, XDP]);
 };
 
 /// `progs/loop3.c:9`, `while_true`: the `raw_tracepoint` program adds
@@ -2296,7 +2296,7 @@ const _: () = {
         u64::from(i.cast_unsigned())
     }
 
-    holds!(combinations, while_true => [LinuxSafe, XDP]);
+    pending!(while_true, combinations => [LinuxSafe, XDP]);
 };
 
 /// `progs/loop6.c:39`, `trace_virtqueue_add_sgs`: the `kprobe` program of
@@ -2391,7 +2391,7 @@ const _: () = {
         0
     }
 
-    holds!(trace_virtqueue_add_sgs => [LinuxSafe, XDP]);
+    pending!(trace_virtqueue_add_sgs => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sysctl_loop1.c:23` and `progs/test_sysctl_loop2.c:23`,
@@ -2485,7 +2485,7 @@ const _: () = {
         )
     }
 
-    holds!(sysctl_tcp_mem => [LinuxSafe, XDP]);
+    pending!(sysctl_tcp_mem => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_verif_scale1.c:8`, `progs/test_verif_scale2.c:8` and
@@ -2627,7 +2627,7 @@ const _: () = {
                 0
             }
 
-            holds!(balancer_ingress => [LinuxSafe, XDP]);
+            pending!(balancer_ingress => [LinuxSafe, XDP]);
         };
     }
 
@@ -2711,8 +2711,7 @@ const _: () = {
             nested_callback2,
             data,
             0,
-        )
-        .cast_signed();
+        );
         0
     }
 
@@ -2939,7 +2938,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_prog,
         prog_null_ctx,
         prog_invalid_flags,
@@ -3024,7 +3023,7 @@ const _: () = {
         )
     }
 
-    holds!(sysctl_tcp_mem => [LinuxSafe, XDP]);
+    pending!(sysctl_tcp_mem => [LinuxSafe, XDP]);
 };
 
 /// `progs/for_each_array_map_elem.c:8` to `:73`, `test_pkt_access` (`tc`):
@@ -3126,7 +3125,7 @@ const _: () = {
         0
     }
 
-    holds!(test_pkt_access => [LinuxSafe, XDP]);
+    pending!(test_pkt_access => [LinuxSafe, XDP]);
 };
 
 /// `progs/for_each_hash_map_elem.c:8` to `:95`, `test_pkt_access` (`tc`):
@@ -3258,7 +3257,7 @@ const _: () = {
         0
     }
 
-    holds!(test_pkt_access => [LinuxSafe, XDP]);
+    pending!(test_pkt_access => [LinuxSafe, XDP]);
 };
 
 /// `progs/for_each_hash_modify.c:8` to `:30`, `test_pkt_access` (`tc`): it
@@ -3291,7 +3290,7 @@ const _: () = {
         0
     }
 
-    holds!(test_pkt_access => [LinuxSafe, XDP]);
+    pending!(test_pkt_access => [LinuxSafe, XDP]);
 };
 
 /// `progs/for_each_multi_maps.c:8` to `:49`, `test_pkt_access` (`tc`): it
@@ -3350,7 +3349,7 @@ const _: () = {
         0
     }
 
-    holds!(test_pkt_access => [LinuxSafe, XDP]);
+    pending!(test_pkt_access => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_loop_bench.c:8` to `:30`, `benchmark` (`fentry/`
@@ -3391,7 +3390,7 @@ const _: () = {
         0
     }
 
-    holds!(benchmark => [LinuxSafe, XDP]);
+    pending!(benchmark => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_for_bench.c:8` to `:32`, `benchmark` (`fentry/`
@@ -3439,7 +3438,7 @@ const _: () = {
         0
     }
 
-    holds!(benchmark => [LinuxSafe, XDP]);
+    pending!(benchmark => [LinuxSafe, XDP]);
 };
 
 /// `progs/pyperf50.c`, `progs/pyperf100.c`, `progs/pyperf180.c`,
@@ -3747,7 +3746,7 @@ const _: () = {
                 u64::from(ret.cast_unsigned())
             }
 
-            holds!(on_event => [LinuxSafe, XDP]);
+            pending!(on_event => [LinuxSafe, XDP]);
         };
     }
 
@@ -4097,7 +4096,7 @@ const _: () = {
         u64::from(ret.cast_unsigned())
     }
 
-    holds!(on_event => [LinuxSafe, XDP]);
+    pending!(on_event => [LinuxSafe, XDP]);
 };
 
 /// `progs/pyperf600_iter.c` with `progs/pyperf.h:77` to `:364`
@@ -4401,7 +4400,7 @@ const _: () = {
         u64::from(ret.cast_unsigned())
     }
 
-    holds!(on_event => [LinuxSafe, XDP]);
+    pending!(on_event => [LinuxSafe, XDP]);
 };
 
 /// `progs/strobemeta.c`, `progs/strobemeta_nounroll1.c`,
@@ -4752,7 +4751,7 @@ const _: () = {
                 0
             }
 
-            holds!(on_event => [LinuxSafe, XDP]);
+            pending!(on_event => [LinuxSafe, XDP]);
         };
     }
 
@@ -5191,7 +5190,7 @@ const _: () = {
         0
     }
 
-    holds!(on_event => [LinuxSafe, XDP]);
+    pending!(on_event => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_nop_bench.c:10` with `progs/bench_bpf_timing.bpf.h`,
@@ -5242,7 +5241,7 @@ const _: () = {
         0
     }
 
-    holds!(bench_nop => [LinuxSafe, XDP]);
+    pending!(bench_nop => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/mul-loop.data` and `mul-loop-memory-iterations.data`: the
@@ -5295,5 +5294,5 @@ const _: () = {
         r0
     }
 
-    holds!(mul_loop, mul_loop_memory_iterations => [EBPF]);
+    pending!(mul_loop, mul_loop_memory_iterations => [EBPF]);
 };

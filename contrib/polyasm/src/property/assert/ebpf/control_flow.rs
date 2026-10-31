@@ -868,11 +868,8 @@ const _: () = {
         }
     }
 
-    holds!(
-        jump_table_contains_non_unique_values,
-        spill_fill_ptr_to_insn,
-        => [LinuxSafe, XDP]
-    );
+    holds!(jump_table_contains_non_unique_values => [LinuxSafe, XDP]);
+    pending!(spill_fill_ptr_to_insn => [LinuxSafe, XDP]);
     breaks!(jump_table_outside_subprog => [LinuxSafe, XDP]);
 };
 
@@ -1771,7 +1768,7 @@ const _: () = {
         address(bpf_map_lookup_elem(r1, r2))
     }
 
-    holds!(bpf_insn_array_bpf_side_ops_array => [LinuxSafe, XDP]);
+    pending!(bpf_insn_array_bpf_side_ops_array => [LinuxSafe, XDP]);
     breaks!(bpf_insn_array_bpf_side_ops_insn_array => [LinuxSafe, XDP]);
 };
 

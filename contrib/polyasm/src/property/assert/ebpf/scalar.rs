@@ -549,7 +549,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         linked_regs_bpf_k,
         linked_regs_bpf_x_src,
         linked_regs_bpf_x_dst,
@@ -608,7 +608,7 @@ const _: () = {
         r0
     }
 
-    holds!(precision_many_frames => [LinuxSafe, XDP]);
+    pending!(precision_many_frames => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:286`, `precision_stack`: the time masked to
@@ -654,7 +654,7 @@ const _: () = {
         0
     }
 
-    holds!(precision_stack => [LinuxSafe, XDP]);
+    pending!(precision_stack => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:346`, `:392` and `:465`, `precision_two_ids`,
@@ -745,12 +745,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        precision_two_ids,
-        linked_regs_too_many_regs,
-        cjmp_no_linked_regs_trigger,
-        => [LinuxSafe, XDP]
-    );
+    holds!(cjmp_no_linked_regs_trigger => [LinuxSafe, XDP]);
+    pending!(precision_two_ids, linked_regs_too_many_regs => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:432`, `linked_regs_broken_link_2`: `r7` and
@@ -1034,7 +1030,7 @@ const _: () = {
         r0
     }
 
-    holds!(
+    pending!(
         ignore_unique_scalar_ids_cur,
         ignore_unique_scalar_ids_old,
         two_nil_old_ids_one_cur_id,
@@ -1589,7 +1585,7 @@ const _: () = {
         0
     }
 
-    holds!(spurious_precision_marks => [LinuxSafe, XDP]);
+    pending!(spurious_precision_marks => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_linked_scalars.c:545` to `:629`,

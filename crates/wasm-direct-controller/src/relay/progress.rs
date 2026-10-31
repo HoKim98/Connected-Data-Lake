@@ -58,9 +58,11 @@ impl Progress {
             status: status.tx.detach(),
             reports: reports.tx.detach(),
         };
-        let statuses = spawn_local(run_status(status));
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        // Both owners deliver completion through eDMA before their joins.
+        let statuses = crate::task::run(run_status(status));
         let reporting =
-            spawn_local(run_reports(settings, progress.clone(), reports));
+            crate::task::run(run_reports(settings, progress.clone(), reports));
         let work = spawn_local(async move {
             let (statuses, reporting) =
                 wasm_direct_core::futures::future::join(statuses, reporting)

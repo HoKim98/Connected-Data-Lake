@@ -1,4 +1,24 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+pub const OS: &str = if cfg!(target_os = "windows") {
+    "windows"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "linux"
+};
+
+pub const ARCH: &str = if cfg!(target_arch = "x86_64") {
+    "x86_64"
+} else if cfg!(target_arch = "aarch64") {
+    "aarch64"
+} else if cfg!(target_arch = "x86") {
+    "x86"
+} else if cfg!(target_arch = "arm") {
+    "arm"
+} else {
+    "unknown"
+};
+
 #[cfg(unix)]
 pub(super) const OWNER_PERMISSIONS: u32 = 0o700;
 #[cfg(unix)]

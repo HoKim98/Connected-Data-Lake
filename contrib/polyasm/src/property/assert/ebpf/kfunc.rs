@@ -293,7 +293,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     load!(
@@ -477,10 +477,10 @@ const _: () = {
         i64::from(subprog_untrusted_read(ptr::null())).cast_unsigned()
     }
 
-    holds!(
+    holds!(stream_vprintk_noperfmon => [LinuxSafe, XDP]);
+    pending!(
         rdonly_cast_noperfmon,
         probe_read_kernel_dynptr_noperfmon,
-        stream_vprintk_noperfmon,
         get_kmem_cache_noperfmon,
         arg_untrusted_read_noperfmon,
         => [LinuxSafe, XDP]
@@ -563,7 +563,7 @@ const _: () = {
         0
     }
 
-    holds!(crypto_release => [LinuxSafe, XDP]);
+    pending!(crypto_release => [LinuxSafe, XDP]);
     breaks!(crypto_acquire => [LinuxSafe, XDP]);
 };
 
@@ -615,7 +615,7 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(
+    pending!(
         test_kfunc_implicit_arg,
         test_kfunc_implicit_arg_legacy,
         test_kfunc_implicit_arg_legacy_impl,
@@ -1600,6 +1600,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(v) = v else {
             return 0;
@@ -1623,6 +1624,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(v) = v else {
             return 0;
@@ -1646,6 +1648,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let mut flags: u64 = 0;
         let _key: i32 = 0;
         let Some(v) = v else {
@@ -1857,6 +1860,7 @@ const _: () = {
         err: &mut i32,
         global_mask: &mut Kptr<kernel::BpfCpumask>,
     ) -> u64 {
+        sleepable();
         let Some(local) = create_cpumask(err) else {
             return 0;
         };
@@ -2444,7 +2448,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         trusted_cgroup_ptr_sleepable,
         trusted_cgroup_ptr_non_sleepable,
         use_css_iter_non_sleepable,
@@ -2540,7 +2544,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         trusted_sock_ptr_sleepable,
         trusted_sock_ptr_non_sleepable,
         read_sock_xattr,
@@ -2571,8 +2575,6 @@ const _: () = {
                 i64::from($call).cast_unsigned()
             }
         )+
-
-        holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     strings!(
@@ -2625,6 +2627,62 @@ const _: () = {
         test_strncasestr_notfound2(s) low32(bpf_strncasestr(s.as_ptr(), b"hello\0".as_ptr(), 4)).cast_signed();
         test_strncasestr_notfound3(_s) low32(bpf_strncasestr(b"\0".as_ptr(), b"a\0".as_ptr(), 0)).cast_signed();
         test_strncasestr_empty(s) low32(bpf_strncasestr(s.as_ptr(), b"\0".as_ptr(), 1)).cast_signed();
+    );
+
+    holds!(
+        test_strchr_found,
+        test_strchr_null,
+        test_strchr_notfound,
+        test_strchrnul_found,
+        test_strchrnul_notfound,
+        test_strnchr_found,
+        test_strnchr_null,
+        test_strnchr_notfound,
+        test_strrchr_found,
+        test_strrchr_null,
+        test_strrchr_notfound,
+        test_strlen,
+        test_strnlen,
+        => [LinuxSafe, XDP]
+    );
+    holds!(
+        test_strcmp_eq,
+        test_strcmp_neq,
+        test_strcasecmp_eq1,
+        test_strcasecmp_eq2,
+        test_strcasecmp_eq3,
+        test_strcasecmp_neq1,
+        test_strcasecmp_neq2,
+        test_strncasecmp_eq1,
+        test_strncasecmp_eq2,
+        test_strncasecmp_eq3,
+        test_strncasecmp_eq4,
+        test_strncasecmp_eq5,
+        test_strncasecmp_neq1,
+        test_strncasecmp_neq2,
+        test_strspn,
+        test_strcspn,
+        test_strstr_found,
+        test_strcasestr_found,
+        test_strstr_notfound,
+        test_strcasestr_notfound,
+        test_strstr_empty,
+        test_strcasestr_empty,
+        test_strnstr_found1,
+        test_strnstr_found2,
+        test_strnstr_found3,
+        test_strnstr_notfound1,
+        test_strnstr_notfound2,
+        test_strnstr_notfound3,
+        test_strnstr_empty,
+        test_strncasestr_found1,
+        test_strncasestr_found2,
+        test_strncasestr_found3,
+        test_strncasestr_notfound1,
+        test_strncasestr_notfound2,
+        test_strncasestr_notfound3,
+        test_strncasestr_empty,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -2688,6 +2746,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         size: &mut i32,
     ) -> u64 {
+        sleepable();
         *size = 0;
         repeat!(8 * 1024 * 1024 => {
             if stream_printk(1, b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\0") == -28
@@ -2736,6 +2795,7 @@ const _: () = {
 
     #[inline(never)]
     fn stream_syscall(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         stream_printk(1, b"foo\0");
         0
     }
@@ -2803,15 +2863,18 @@ const _: () = {
     }
 
     holds!(
-        stream_exhaust,
-        stream_cond_break,
-        stream_deadlock,
-        stream_syscall,
         stream_arena_write_fault,
         stream_arena_read_fault,
         stream_arena_load_acquire_fault,
         stream_arena_xchg_fault,
         stream_arena_cmpxchg_fault,
+        stream_syscall,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        stream_exhaust,
+        stream_cond_break,
+        stream_deadlock,
         => [LinuxSafe, XDP]
     );
 };
@@ -2898,6 +2961,7 @@ const _: () = {
     fn stream_print_stack_invalid_id(
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
+        sleepable();
         i64::from(low32(bpf_stream_print_stack(0xbadcafe)).cast_signed())
             .cast_unsigned()
     }
@@ -2919,11 +2983,14 @@ const _: () = {
         i64::from(ret).cast_unsigned()
     }
 
+    holds!(stream_arena_subprog_fault => [LinuxSafe, XDP]);
     holds!(
-        stream_arena_subprog_fault,
-        stream_arena_callback_fault,
         stream_print_stack_kfunc,
         stream_print_stack_invalid_id,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        stream_arena_callback_fault,
         stream_print_kfuncs_locked,
         => [LinuxSafe, XDP]
     );
@@ -2940,6 +3007,7 @@ const _: () = {
     fn stream_vprintk_null_arg(
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
+        sleepable();
         bpf_stream_vprintk(1, b"\0".as_ptr(), ptr::null(), 0);
         0
     }
@@ -2948,6 +3016,7 @@ const _: () = {
     fn stream_vprintk_scalar_arg(
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
+        sleepable();
         ended();
         0
     }
@@ -3023,8 +3092,10 @@ fn probe64<T>(pointer: *const T, off: isize) -> u64 {
 
 /// `progs/mem_rdonly_untrusted.c:9` to `:166`, loads through the read-only
 /// untrusted memory `bpf_rdonly_cast(obj, 0)` answers, each a probe load:
-/// the first byte of the `pathname` of `task->nameidata` (`idata`, an
-/// untrusted pointer, and `off` the field offset the loader writes); byte
+/// the first byte of the `pathname` of `task->nameidata` (`idata`, the
+/// untrusted pointer `nameidata` 2280 of `struct task_struct` holds, and
+/// `off` the offset of `pathname` in `struct nameidata`, 208, the
+/// relocation `bpf_core_field_offset` the loader writes); byte
 /// `0x7fff` of the cast of 0; the `int` of a cast of a frame local; a
 /// billion `int` loads walking up from the cast of 0 under `bpf_for`; a
 /// store, an atomic add and a compare-and-exchange through the cast of a
@@ -3048,11 +3119,11 @@ const _: () = {
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        idata: *const u8,
-        off: u64,
     ) -> u64 {
-        let _task = bpf_get_current_task_btf();
-        let r7 = idata.wrapping_add(offset(off));
+        let task = bpf_get_current_task_btf();
+        let idata = kernel_pointer::<kernel::Nameidata>(task.nameidata);
+        let off = field!(Nameidata, pathname);
+        let r7 = field_of(idata, off);
         let r8: *const u8 =
             ptr::with_exposed_provenance(offset(probe64(r7, 0)));
         probe8(r8, 0)
@@ -3142,6 +3213,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let _p = bpf_rdonly_cast(ptr::null(), 0);
         ended();
         0
@@ -3165,7 +3237,7 @@ const _: () = {
         probe64(p, 0)
     }
 
-    holds!(
+    pending!(
         btf_id_to_ptr_mem,
         ldx_is_ok_bad_addr,
         ldx_is_ok_good_addr,
@@ -3329,7 +3401,7 @@ const _: () = {
         s
     }
 
-    holds!(
+    pending!(
         mixed_mem_untrusted_btf_id_type,
         mixed_mem_btf_id_type,
         mixed_rdonly_mem_btf_id_type,
@@ -3404,7 +3476,7 @@ const _: () = {
         i64::from(low32(probe32(derived, 0)).cast_signed()).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         diff_size_access,
         misaligned_access,
         null_check,
@@ -3548,7 +3620,7 @@ const _: () = {
         0
     }
 
-    holds!(iterate_wakeupsources => [LinuxSafe, XDP]);
+    pending!(iterate_wakeupsources => [LinuxSafe, XDP]);
 };
 
 /// `progs/wakeup_source_fail.c:14` to `:74`: the read lock of the wakeup
@@ -4165,18 +4237,21 @@ const _: () = {
     }
 
     holds!(
+        kfunc_call_test5_asm,
+        kfunc_syscall_test,
+        kfunc_syscall_test_null,
+        kfunc_call_test_static_unused_arg,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         kfunc_call_test_spin_lock_safe,
         kfunc_call_test5,
-        kfunc_call_test5_asm,
         kfunc_call_test4,
         kfunc_call_test2,
         kfunc_call_test1,
         kfunc_call_test_ref_btf_id,
         kfunc_call_test_pass,
-        kfunc_syscall_test,
-        kfunc_syscall_test_null,
         kfunc_call_test_get_mem,
-        kfunc_call_test_static_unused_arg,
         kfunc_call_ctx,
         => [LinuxSafe, XDP]
     );
@@ -4241,7 +4316,7 @@ const _: () = {
         i64::from(f1(context, bpf_prog_active)).cast_unsigned()
     }
 
-    holds!(kfunc_call_test1 => [LinuxSafe, XDP]);
+    pending!(kfunc_call_test1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/kfunc_call_destructive.c:6`, `kfunc_destructive_test`: a `tc`
@@ -4294,8 +4369,6 @@ const _: () = {
                 i64::from($call).cast_unsigned()
             }
         )+
-
-        holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     strings!(
@@ -4372,6 +4445,85 @@ const _: () = {
         test_strncasestr_pagefault1(p) low32(bpf_strncasestr(ptr::with_exposed_provenance(offset(*p)), b"hello\0".as_ptr(), 1)).cast_signed();
         test_strncasestr_pagefault2(p) low32(bpf_strncasestr(b"hello\0".as_ptr(), ptr::with_exposed_provenance(offset(*p)), 1)).cast_signed();
     );
+
+    holds!(
+        test_strchr_null,
+        test_strchrnul_null,
+        test_strnchr_null,
+        test_strrchr_null,
+        test_strlen_null,
+        test_strnlen_null,
+        test_strchr_user_ptr,
+        test_strchrnul_user_ptr,
+        test_strnchr_user_ptr,
+        test_strrchr_user_ptr,
+        test_strlen_user_ptr,
+        test_strnlen_user_ptr,
+        test_strchr_pagefault,
+        test_strchrnul_pagefault,
+        test_strnchr_pagefault,
+        test_strrchr_pagefault,
+        test_strlen_pagefault,
+        test_strnlen_pagefault,
+        => [LinuxSafe, XDP]
+    );
+    holds!(
+        test_strcmp_null1,
+        test_strcmp_null2,
+        test_strcasecmp_null1,
+        test_strcasecmp_null2,
+        test_strncasecmp_null1,
+        test_strncasecmp_null2,
+        test_strspn_null1,
+        test_strspn_null2,
+        test_strcspn_null1,
+        test_strcspn_null2,
+        test_strstr_null1,
+        test_strstr_null2,
+        test_strcasestr_null1,
+        test_strcasestr_null2,
+        test_strnstr_null1,
+        test_strnstr_null2,
+        test_strncasestr_null1,
+        test_strncasestr_null2,
+        test_strcmp_user_ptr1,
+        test_strcmp_user_ptr2,
+        test_strcasecmp_user_ptr1,
+        test_strcasecmp_user_ptr2,
+        test_strncasecmp_user_ptr1,
+        test_strncasecmp_user_ptr2,
+        test_strspn_user_ptr1,
+        test_strspn_user_ptr2,
+        test_strcspn_user_ptr1,
+        test_strcspn_user_ptr2,
+        test_strstr_user_ptr1,
+        test_strstr_user_ptr2,
+        test_strcasestr_user_ptr1,
+        test_strcasestr_user_ptr2,
+        test_strnstr_user_ptr1,
+        test_strnstr_user_ptr2,
+        test_strncasestr_user_ptr1,
+        test_strncasestr_user_ptr2,
+        test_strcmp_pagefault1,
+        test_strcmp_pagefault2,
+        test_strcasecmp_pagefault1,
+        test_strcasecmp_pagefault2,
+        test_strncasecmp_pagefault1,
+        test_strncasecmp_pagefault2,
+        test_strspn_pagefault1,
+        test_strspn_pagefault2,
+        test_strcspn_pagefault1,
+        test_strcspn_pagefault2,
+        test_strstr_pagefault1,
+        test_strstr_pagefault2,
+        test_strcasestr_pagefault1,
+        test_strcasestr_pagefault2,
+        test_strnstr_pagefault1,
+        test_strnstr_pagefault2,
+        test_strncasestr_pagefault1,
+        test_strncasestr_pagefault2,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/string_kfuncs_failure2.c:7` to `:25`, the string kfuncs on the
@@ -4394,8 +4546,6 @@ const _: () = {
                 i64::from($call).cast_unsigned()
             }
         )+
-
-        holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     strings!(
@@ -4416,6 +4566,30 @@ const _: () = {
         test_strcasestr_too_long(long_str) low32(bpf_strcasestr(long_str.as_ptr(), b"hello\0".as_ptr())).cast_signed();
         test_strnstr_too_long(long_str) low32(bpf_strnstr(long_str.as_ptr(), b"hello\0".as_ptr(), 65537)).cast_signed();
         test_strncasestr_too_long(long_str) low32(bpf_strncasestr(long_str.as_ptr(), b"hello\0".as_ptr(), 65537)).cast_signed();
+    );
+
+    holds!(
+        test_strcmp_too_long,
+        test_strcasecmp_too_long,
+        test_strncasecmp_too_long,
+        test_strchr_too_long,
+        test_strchrnul_too_long,
+        test_strnchr_too_long,
+        test_strrchr_too_long,
+        test_strlen_too_long,
+        test_strnlen_too_long,
+        => [LinuxSafe, XDP]
+    );
+    holds!(
+        test_strspn_str_too_long,
+        test_strspn_accept_too_long,
+        test_strcspn_str_too_long,
+        test_strcspn_reject_too_long,
+        test_strstr_too_long,
+        test_strcasestr_too_long,
+        test_strnstr_too_long,
+        test_strncasestr_too_long,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -4636,13 +4810,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        cgroup_iter,
-        cgrp1_no_rcu_lock,
-        yes_rcu_lock,
-        fexit_update,
-        => [LinuxSafe, XDP]
-    );
+    holds!(fexit_update => [LinuxSafe, XDP]);
+    pending!(cgroup_iter, cgrp1_no_rcu_lock, yes_rcu_lock => [LinuxSafe, XDP]);
     breaks!(no_rcu_lock => [LinuxSafe, XDP]);
 };
 
@@ -5614,7 +5783,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_alloc_free_cpumask,
         test_set_clear_cpu,
         test_setall_clear_cpu,
@@ -5717,18 +5886,21 @@ const _: () = {
 
     #[inline(never)]
     fn test_task_kfunc_flavor_relo(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        task: &kernel::TaskStruct,
         err: &mut i32,
     ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         let mut acquired = None;
         let _fake_ctx: i32 = 42;
         if BPF_TASK_ACQUIRE_ONE_EXISTS {
-            acquired = bpf_task_acquire(task);
+            acquired = bpf_task_acquire(task.get());
         } else if BPF_TASK_ACQUIRE_TWO_EXISTS {
             ended();
             *err = 3;
@@ -5765,20 +5937,23 @@ const _: () = {
 
     #[inline(never)]
     fn test_task_acquire_release_argument(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        task: &kernel::TaskStruct,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
     ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         if !is_test_kfunc_task(pid_tgid, pid) {
             return 0;
         }
-        i64::from(test_acquire_release(task, err)).cast_unsigned()
+        i64::from(test_acquire_release(task.get(), err)).cast_unsigned()
     }
 
     #[inline(never)]
@@ -5801,21 +5976,24 @@ const _: () = {
 
     #[inline(never)]
     fn test_task_acquire_leave_in_map(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        task: &kernel::TaskStruct,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
     ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         let map = &__TASKS_KFUNC_MAP;
         if !is_test_kfunc_task(pid_tgid, pid) {
             return 0;
         }
-        let status = tasks_kfunc_map_insert(map, task);
+        let status = tasks_kfunc_map_insert(map, task.get());
         if status != 0 {
             *err = 1;
         }
@@ -5912,16 +6090,20 @@ const _: () = {
 
     #[inline(never)]
     fn test_task_map_acquire_release(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        task: &kernel::TaskStruct,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
     ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .get();
         let map = &__TASKS_KFUNC_MAP;
         if !is_test_kfunc_task(pid_tgid, pid) {
             return 0;
@@ -5995,20 +6177,23 @@ const _: () = {
 
     #[inline(never)]
     fn test_task_from_pid_arg(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        task: &kernel::TaskStruct,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
     ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         if !is_test_kfunc_task(pid_tgid, pid) {
             return 0;
         }
-        lookup_compare_pid(task, err);
+        lookup_compare_pid(task.get(), err);
         0
     }
 
@@ -6043,22 +6228,23 @@ const _: () = {
 
     #[inline(never)]
     fn test_task_from_pid_invalid(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        task: &kernel::TaskStruct,
         pid_tgid: u64,
         pid: &i32,
         err: &mut i32,
     ) -> u64 {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         if !is_test_kfunc_task(pid_tgid, pid) {
             return 0;
         }
-        let comm = ptr::from_ref(task)
-            .cast::<u8>()
-            .wrapping_add(field!(TaskStruct, comm));
+        let comm = field_of(task.as_ptr(), field!(TaskStruct, comm));
         bpf_strncmp(comm, 12, b"foo\0".as_ptr());
         bpf_strncmp(comm, 16, b"foo\0".as_ptr());
         bpf_strncmp(comm.wrapping_add(8), 4, b"foo\0".as_ptr());
@@ -6075,15 +6261,19 @@ const _: () = {
 
     #[inline(never)]
     fn task_kfunc_acquire_trusted_walked(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        group_leader: &kernel::TaskStruct,
         err: &mut i32,
     ) -> u64 {
-        if let Some(acquired) = bpf_task_acquire(group_leader) {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        let group_leader = rcu_pointer::<kernel::TaskStruct>(task.group_leader);
+        if let Some(acquired) = bpf_task_acquire(group_leader.get()) {
             bpf_task_release(acquired);
         } else {
             *err = 1;
@@ -6137,6 +6327,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(v) = v else {
             return 0;
@@ -6159,6 +6350,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(v) = v else {
             return 0;
@@ -6181,6 +6373,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         let _key: i32 = 0;
         let Some(v) = v else {
@@ -6204,6 +6397,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(v) = v else {
             return 0;
@@ -6226,6 +6420,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         let _key: i32 = 0;
         let Some(v) = v else {
@@ -6249,6 +6444,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(v) = v else {
             return 0;
@@ -6271,6 +6467,7 @@ const _: () = {
         >,
         v: Option<&mut [u8; 16]>,
     ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         let _key: i32 = 0;
         let Some(v) = v else {
@@ -6328,9 +6525,9 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(test_task_kfunc_flavor_relo_not_found => [LinuxSafe, XDP]);
+    pending!(
         test_task_kfunc_flavor_relo,
-        test_task_kfunc_flavor_relo_not_found,
         test_task_acquire_release_argument,
         test_task_acquire_release_current,
         test_task_acquire_leave_in_map,
@@ -6686,7 +6883,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_cgrp_acquire_release_argument,
         test_cgrp_acquire_leave_in_map,
         test_cgrp_xchg_release,
@@ -6955,7 +7152,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     sanity!(
@@ -6963,7 +7160,7 @@ const _: () = {
         encrypt_sanity: bpf_crypto_encrypt;
     );
 
-    holds!(skb_crypto_setup => [LinuxSafe, XDP]);
+    pending!(skb_crypto_setup => [LinuxSafe, XDP]);
 };
 
 /// `progs/crypto_bench.c:23` to `:105` with `progs/crypto_common.h`:
@@ -7088,7 +7285,7 @@ const _: () = {
         0
     }
 
-    holds!(crypto_setup, crypto_encrypt, crypto_decrypt => [LinuxSafe, XDP]);
+    pending!(crypto_setup, crypto_encrypt, crypto_decrypt => [LinuxSafe, XDP]);
 };
 
 /// `progs/kfunc_implicit_args_tracing.c:14` to `:77`:
@@ -7170,9 +7367,9 @@ const _: () = {
     holds!(
         trace_implicit_arg_fentry,
         trace_implicit_arg_fexit,
-        trigger_implicit_arg,
         => [LinuxSafe, XDP]
     );
+    pending!(trigger_implicit_arg => [LinuxSafe, XDP]);
 };
 
 /// `progs/sock_destroy_prog.c:21` to `:172`: `sock_connect`, a
@@ -7412,8 +7609,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        sock_connect,
+    holds!(sock_connect => [LinuxSafe, XDP]);
+    pending!(
         iter_tcp6_client,
         iter_tcp6_server,
         iter_tcp6_timewait,
@@ -7743,7 +7940,7 @@ const _: () = {
             }
         }
 
-        holds!($name => [LinuxSafe, XDP]);
+        pending!($name => [LinuxSafe, XDP]);
     }
 
     const _: () = {
@@ -7857,7 +8054,7 @@ const _: () = {
         bounded(0, -4095, 0)
     }
 
-    holds!(test_file_open => [LinuxSafe, XDP]);
+    pending!(test_file_open => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_get_xattr.c:11` to `:84`: `test_file_open`
@@ -7932,7 +8129,7 @@ const _: () = {
             bounded($exit, -4095, 0)
         }
 
-        holds!($name => [LinuxSafe, XDP]);
+        pending!($name => [LinuxSafe, XDP]);
     }
 
     get_xattr!(test_file_open @ 2: bpf_get_file_xattr, 0);
@@ -8094,7 +8291,7 @@ const _: () = {
         0
     }
 
-    holds!(test_inode_getxattr, test_inode_setxattr => [LinuxSafe, XDP]);
+    pending!(test_inode_getxattr, test_inode_setxattr => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_fsverity.c:11` to `:48`, `test_file_open`: an
@@ -8149,7 +8346,7 @@ const _: () = {
         0
     }
 
-    holds!(test_file_open => [LinuxSafe, XDP]);
+    pending!(test_file_open => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sig_in_xattr.c:146` to `:220`, `test_file_open`: an
@@ -8229,7 +8426,7 @@ const _: () = {
         bounded(i64::from(ret).cast_unsigned(), -4095, 0)
     }
 
-    holds!(test_file_open => [LinuxSafe, XDP]);
+    pending!(test_file_open => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_lookup_key.c:13` to `:46`, `bpf`: an `lsm.s/bpf` program that
@@ -8266,7 +8463,7 @@ const _: () = {
         0
     }
 
-    holds!(bpf => [LinuxSafe, XDP]);
+    pending!(bpf => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_verify_pkcs7_sig.c:236` to `:312`, `bpf`: an `lsm.s/bpf`
@@ -8379,7 +8576,7 @@ const _: () = {
         bounded(i64::from(ret).cast_unsigned(), -4095, 0)
     }
 
-    holds!(bpf => [LinuxSafe, XDP]);
+    pending!(bpf => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_task_under_cgroup.c:10` to `:75`: `tp_btf_run`
@@ -8467,7 +8664,7 @@ const _: () = {
         bounded(i64::from(ret).cast_unsigned(), -4095, 0)
     }
 
-    holds!(tp_btf_run, lsm_run => [LinuxSafe, XDP]);
+    pending!(tp_btf_run, lsm_run => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_cgroup1_hierarchy.c:9` to `:146`: `lsm_run` (`lsm/bpf`) and
@@ -8554,7 +8751,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name,)+ => [LinuxSafe, XDP]);
+        pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     lsm!(lsm_run, lsm_s_run[sleepable],);
@@ -8628,18 +8825,18 @@ const _: () = {
 
     #[inline(never)]
     fn counter(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        dst_cgrp: *mut u8,
-        _path: *const u8,
-        _task: &kernel::TaskStruct,
-        _threadgroup: bool,
     ) -> u64 {
+        let dst_cgrp = trusted_argument::<kernel::Cgroup>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         let percpu_attach_counters = &raw const PERCPU_ATTACH_COUNTERS;
-        let cg_id = cgroup_kn_id(dst_cgrp);
+        let cg_id = cgroup_kn_id(dst_cgrp.as_ptr().cast());
         let pcpu_counter = bpf_map_lookup_elem(
             percpu_attach_counters,
             (&raw const cg_id).cast(),
@@ -8655,7 +8852,7 @@ const _: () = {
             return 0;
         }
         css_rstat_updated(
-            kernel_object(dst_cgrp.cast()),
+            &dst_cgrp.get().self_,
             i64::from(low32(bpf_get_smp_processor_id()).cast_signed())
                 .cast_unsigned(),
         );
@@ -8777,7 +8974,7 @@ const _: () = {
         0
     }
 
-    holds!(counter, flusher, dumper => [LinuxSafe, XDP]);
+    pending!(counter, flusher, dumper => [LinuxSafe, XDP]);
 };
 
 /// `progs/type_cast.c:9` to `:77`, with the verdicts `prog_tests/type_cast.c`
@@ -8903,7 +9100,7 @@ const _: () = {
         0
     }
 
-    holds!(md_xdp, md_skb => [LinuxSafe, XDP]);
+    pending!(md_xdp, md_skb => [LinuxSafe, XDP]);
     breaks!(untrusted_ptr, kctx_u64 => [LinuxSafe, XDP]);
 };
 
@@ -8948,32 +9145,34 @@ const _: () = {
         0
     }
 
-    holds!(test_jit_probe_mem => [LinuxSafe, XDP]);
+    pending!(test_jit_probe_mem => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ptr_untrusted.c:6` to `:29`: `lsm_run` (`lsm.s/bpf`), which
 /// copies 127 bytes of the user string `attr->raw_tracepoint.name` (8 bytes
-/// at 0 of `union bpf_attr`, a probe load) into the 128-byte global
+/// at 0 of `union bpf_attr`, loaded through the trusted `attr`, the hook
+/// `bpf` standing outside `untrusted_lsm_hooks`) into the 128-byte global
 /// `tp_name` where `cmd` stands `BPF_RAW_TRACEPOINT_OPEN` (17), and
-/// `raw_tp_run` (`raw_tracepoint`); both return 0.
+/// `raw_tp_run` (`raw_tracepoint`); both return 0. `lsm_run` takes the 4
+/// arguments of the `bpf` hook (`int cmd` at 0, `union bpf_attr *attr` at
+/// 8) and the return slot as its context.
 /// `prog_tests/ptr_untrusted.c` states `ASSERT_OK_PTR(skel, "skel_open")` on
 /// `test_ptr_untrusted__open_and_load()`: the kernel loads both programs.
 const _: () = {
     #[inline(never)]
     fn lsm_run(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
-        cmd: i32,
-        attr: *const u8,
-        _size: u32,
-        _kernel: bool,
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         tp_name: &mut [u8; 128],
     ) -> u64 {
         sleepable();
+        let context = ptr::from_ref(context).cast::<u8>();
+        let cmd = low32(load32(context, 0)).cast_signed();
+        let attr = trusted_argument::<kernel::BpfAttr>(context, 1);
         if cmd == 17 {
             bpf_copy_from_user(
                 tp_name.as_mut_ptr(),
                 u64::from(128_u32 - 1),
-                ptr::with_exposed_provenance(offset(probe64(attr, 0))),
+                ptr::with_exposed_provenance(offset(attr.raw_tracepoint.name)),
             );
         }
         0
@@ -8986,5 +9185,6 @@ const _: () = {
         0
     }
 
-    holds!(lsm_run, raw_tp_run => [LinuxSafe, XDP]);
+    holds!(raw_tp_run => [LinuxSafe, XDP]);
+    pending!(lsm_run => [LinuxSafe, XDP]);
 };

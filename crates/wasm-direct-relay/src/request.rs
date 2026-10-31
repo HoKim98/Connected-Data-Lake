@@ -20,17 +20,17 @@ enum Route {
     Forward(String, String),
 }
 
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 fn token(handle: &HttpHandle, maximum: usize) -> Option<String> {
-    let mut values = handle
-        .headers()
-        .into_iter()
-        .filter(|header| header.name.eq_ignore_ascii_case("Authorization"));
+    let mut values = handle.headers().into_iter().filter(|header| {
+        header.name.eq_ignore_ascii_case(consts::AUTHORIZATION)
+    });
     let value = core::str::from_utf8(values.next()?.value).ok()?;
     if values.next().is_some() {
         return None;
     }
     let (scheme, token) = value.split_once(' ')?;
-    (scheme.eq_ignore_ascii_case("Bearer")
+    (scheme.eq_ignore_ascii_case(consts::BEARER)
         && !token.is_empty()
         && token.len() <= maximum)
         .then(|| token.into())
@@ -41,10 +41,14 @@ fn key(value: &str, maximum: usize) -> Result<String> {
     let mut input = value.bytes();
     while let Some(byte) = input.next() {
         let byte = if byte == b'%' {
-            let high = input.next().and_then(|b| char::from(b).to_digit(16));
-            let low = input.next().and_then(|b| char::from(b).to_digit(16));
+            let high = input
+                .next()
+                .and_then(|b| char::from(b).to_digit(consts::HEX_RADIX));
+            let low = input
+                .next()
+                .and_then(|b| char::from(b).to_digit(consts::HEX_RADIX));
             u8::try_from(
-                high.ok_or(ErrorKind::InvalidInput)? * 16
+                high.ok_or(ErrorKind::InvalidInput)? * consts::HEX_RADIX
                     + low.ok_or(ErrorKind::InvalidInput)?,
             )
             .map_err(|_| ErrorKind::InvalidInput)?
@@ -64,11 +68,11 @@ fn key(value: &str, maximum: usize) -> Result<String> {
 
 fn route(handle: &HttpHandle, maximum: usize) -> Result<Option<Route>> {
     let path = handle.path();
-    if path == consts::LIST && handle.method().to_string() == "GET" {
+    if path == consts::LIST && handle.method().to_string() == consts::GET {
         return Ok(Some(Route::List));
     }
     if let Some(value) = path.strip_prefix(consts::LOCAL) {
-        if value.contains('/') || handle.method().to_string() != "GET" {
+        if value.contains('/') || handle.method().to_string() != consts::GET {
             return Ok(None);
         }
         return Ok(Some(Route::Register(key(value, maximum)?)));
@@ -87,11 +91,11 @@ fn route(handle: &HttpHandle, maximum: usize) -> Result<Option<Route>> {
 
 pub async fn reply(handle: HttpHandle, status: u16, body: &[u8]) -> Result<()> {
     let mut response = handle.response(status).await?;
-    response.append_header("Content-Type", "application/json");
-    response.append_header("Cache-Control", "no-store");
-    response.append_header("Connection", "close");
+    response.append_header(consts::CONTENT_TYPE, consts::JSON);
+    response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
+    response.append_header(consts::CONNECTION, consts::CONNECTION_CLOSE);
     if status == consts::HTTP_UNAUTHORIZED {
-        response.append_header("WWW-Authenticate", "Bearer");
+        response.append_header(consts::AUTHENTICATE, consts::BEARER);
     }
     response.body(body).await?;
     Ok(())
@@ -106,18 +110,21 @@ pub async fn handle(handle: HttpHandle) -> Result<()> {
         return reply(
             handle,
             consts::HTTP_UNAUTHORIZED,
-            b"{\"error\":\"bearer_required\"}",
+            consts::BEARER_REQUIRED,
         )
         .await;
     };
     let route = match route(&handle, config.max_key_bytes) {
         Ok(Some(route)) => route,
-        Ok(None) => return reply(handle, consts::HTTP_NOT_FOUND, b"{}").await,
+        Ok(None) => {
+            return reply(handle, consts::HTTP_NOT_FOUND, consts::EMPTY_REPLY)
+                .await;
+        }
         Err(_) => {
             return reply(
                 handle,
                 consts::HTTP_BAD_REQUEST,
-                b"{\"error\":\"key_required\"}",
+                consts::KEY_REQUIRED,
             )
             .await;
         }
@@ -170,31 +177,35 @@ async fn dispatch(
             }
             Route::Forward(key, target) => {
                 let websocket =
-                    handle.get_header_first("Upgrade").is_some_and(|value| {
-                        value.eq_ignore_ascii_case("websocket")
-                    });
+                    handle.get_header_first(consts::UPGRADE).is_some_and(
+                        |value| value.eq_ignore_ascii_case(consts::WEBSOCKET),
+                    );
                 let chunked = handle
-                    .get_header_first("Transfer-Encoding")
+                    .get_header_first(consts::TRANSFER_ENCODING)
                     .is_some_and(|value| {
-                        value
-                            .split(',')
-                            .any(|v| v.trim().eq_ignore_ascii_case("chunked"))
+                        value.split(',').any(|v| {
+                            v.trim().eq_ignore_ascii_case(consts::CHUNKED)
+                        })
                     });
-                let mut head =
-                    format!("{} {target} HTTP/1.1\r\n", handle.method())
-                        .into_bytes();
+                let mut head = format!(
+                    "{} {target} {}{}",
+                    handle.method(),
+                    consts::HTTP_VERSION,
+                    consts::LINE_END
+                )
+                .into_bytes();
                 for header in handle.headers() {
-                    if !header.name.eq_ignore_ascii_case("Connection") {
+                    if !header.name.eq_ignore_ascii_case(consts::CONNECTION) {
                         head.extend_from_slice(header.name.as_bytes());
-                        head.extend_from_slice(b": ");
+                        head.extend_from_slice(consts::HEADER_SEPARATOR);
                         head.extend_from_slice(header.value);
-                        head.extend_from_slice(b"\r\n");
+                        head.extend_from_slice(consts::LINE_END.as_bytes());
                     }
                 }
                 head.extend_from_slice(if websocket {
-                    b"Connection: Upgrade\r\n\r\n"
+                    consts::UPGRADE_END
                 } else {
-                    b"Connection: close\r\n\r\n"
+                    consts::CLOSE_END
                 });
                 wire::send(
                     fd,
@@ -209,23 +220,24 @@ async fn dispatch(
                 .await?;
                 let status: u16 = wire::recv(fd).await?;
                 if status != consts::HTTP_OK {
-                    return reply(handle, status, b"{}").await;
+                    return reply(handle, status, consts::EMPTY_REPLY).await;
                 }
                 let chunks = handle.byte_chunks();
                 futures::pin_mut!(chunks);
                 while let Some(chunk) = chunks.try_next().await? {
                     if chunked {
                         let mut bytes =
-                            format!("{:x}\r\n", chunk.len()).into_bytes();
+                            format!("{:x}{}", chunk.len(), consts::LINE_END)
+                                .into_bytes();
                         bytes.extend_from_slice(&chunk);
-                        bytes.extend_from_slice(b"\r\n");
+                        bytes.extend_from_slice(consts::LINE_END.as_bytes());
                         wire::send_bytes(fd, &bytes).await?;
                     } else {
                         wire::send_bytes(fd, &chunk).await?;
                     }
                 }
                 if chunked {
-                    wire::send_bytes(fd, b"0\r\n\r\n").await?;
+                    wire::send_bytes(fd, consts::CHUNK_END).await?;
                 }
                 if websocket {
                     // The native endpoint's HTTP upgrade travels through DATA.

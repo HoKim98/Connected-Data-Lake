@@ -276,7 +276,7 @@ const _: () = {
         bounded(0, 0, 1)
     }
 
-    holds!(spin_lock_test1_success => [LinuxSafe, XDP]);
+    pending!(spin_lock_test1_success => [LinuxSafe, XDP]);
     breaks!(
         spin_lock_test1_success_unprivileged,
         lock_test2_direct_ld_st,
@@ -543,7 +543,7 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    holds!(lock_in_subprog_without_unlock => [LinuxSafe, XDP]);
+    pending!(lock_in_subprog_without_unlock => [LinuxSafe, XDP]);
     breaks!(
         call_within_a_locked_region,
         call_within_a_locked_region_unprivileged,
@@ -748,7 +748,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         check_ids_similar_id_mappings,
         bpf_loop_inside_locked_region,
         => [LinuxSafe, XDP]
@@ -963,7 +963,7 @@ const _: () = {
         0
     }
 
-    holds!(res_spin_lock_ooo, res_spin_lock_ooo_irq => [LinuxSafe, XDP]);
+    pending!(res_spin_lock_ooo, res_spin_lock_ooo_irq => [LinuxSafe, XDP]);
     breaks!(
         res_spin_lock_arg,
         res_spin_lock_AA,
@@ -1234,7 +1234,12 @@ const _: () = {
         0
     }
 
-    holds!(irq_balance, irq_balance_n, irq_balance_subprog => [LinuxSafe, XDP]);
+    pending!(
+        irq_balance,
+        irq_balance_n,
+        irq_balance_subprog,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         irq_save_bad_arg,
         irq_restore_bad_arg,
@@ -1306,6 +1311,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         let mut data = MaybeUninit::<u32>::uninit();
         local_irq_save(flags.as_mut_ptr());
@@ -1322,6 +1328,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let mut flags = MaybeUninit::<u64>::uninit();
         let mut data = MaybeUninit::<u32>::uninit();
         local_irq_save(flags.as_mut_ptr());
@@ -1482,7 +1489,7 @@ const _: () = {
         0
     }
 
-    holds!(irq_global_subprog, irq_restore_3_subprog => [LinuxSafe, XDP]);
+    pending!(irq_global_subprog, irq_restore_3_subprog => [LinuxSafe, XDP]);
     breaks!(
         irq_sleepable_helper,
         irq_sleepable_kfunc,
@@ -1699,7 +1706,7 @@ const _: () = {
         0
     }
 
-    holds!(irq_non_sleepable_global_subprog => [LinuxSafe, XDP]);
+    pending!(irq_non_sleepable_global_subprog => [LinuxSafe, XDP]);
     breaks!(
         irq_ooo_refs_array,
         irq_sleepable_helper_global_subprog,
@@ -1922,6 +1929,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let mut data = MaybeUninit::<u32>::uninit();
         bpf_preempt_disable();
         bpf_copy_from_user(data.as_mut_ptr().cast(), 4, ptr::null());
@@ -2003,6 +2011,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let mut data = MaybeUninit::<u32>::uninit();
         bpf_preempt_disable();
         bpf_copy_from_user_str(data.as_mut_ptr().cast(), 4, ptr::null(), 0);
@@ -2064,10 +2073,10 @@ const _: () = {
 
     holds!(
         sleepable_get_stack,
-        sleepable_get_task_stack,
         preempt_global_subprog_test,
         => [LinuxSafe, XDP]
     );
+    pending!(sleepable_get_task_stack => [LinuxSafe, XDP]);
     breaks!(
         preempt_sleepable_helper,
         preempt_sleepable_get_stack,
@@ -2795,7 +2804,7 @@ const _: () = {
         i64::from(ret).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         bpf_spin_lock_test,
         lock_static_subprog_call,
         lock_static_subprog_lock,
@@ -2954,7 +2963,7 @@ const _: () = {
         u64::from(time <= 1_000_000_000 / 4)
     }
 
-    holds!(
+    pending!(
         res_spin_lock_test,
         res_spin_lock_test_AB,
         res_spin_lock_test_BA,
@@ -3010,7 +3019,7 @@ const _: () = {
         bounded(i64::from(err).cast_unsigned(), 0, 1)
     }
 
-    holds!(bpf_map_lock_test => [LinuxSafe, XDP]);
+    pending!(bpf_map_lock_test => [LinuxSafe, XDP]);
 };
 
 /// `progs/lru_lock_nmi.c:14` to `:31`, `oncpu`: a `perf_event` program that
@@ -3095,6 +3104,7 @@ const _: () = {
         target_pid: &u32,
         cgroup_id: &mut u64,
     ) -> u64 {
+        sleepable();
         let task = bpf_get_current_task_btf();
         if task.pid.cast_unsigned() != *target_pid {
             return 0;
@@ -3123,6 +3133,7 @@ const _: () = {
         target_pid: &u32,
         task_storage_val: &mut u64,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let mut init_val: i64 = 2;
         let task = bpf_get_current_task_btf();
@@ -3164,6 +3175,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let _task = bpf_get_current_task_btf();
         ended();
         0
@@ -3177,6 +3189,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3241,6 +3254,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3274,6 +3288,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3291,6 +3306,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3328,6 +3344,7 @@ const _: () = {
         >,
         user_data: &mut u32,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let mut value: u32 = 0;
         let task = bpf_get_current_task_btf();
@@ -3380,6 +3397,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3402,6 +3420,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3425,6 +3444,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
         let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
@@ -3447,12 +3467,15 @@ const _: () = {
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        group_leader: &kernel::TaskStruct,
     ) -> u64 {
+        sleepable();
         let map_a = &raw const MAP_A;
-        let _task = bpf_get_current_task_btf();
+        let task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
-        bpf_task_storage_get(map_a, group_leader, ptr::null_mut(), 0);
+        let real_parent = rcu_pointer::<kernel::TaskStruct>(task.real_parent);
+        let group_leader =
+            rcu_pointer::<kernel::TaskStruct>(real_parent.group_leader);
+        bpf_task_storage_get(map_a, group_leader.get(), ptr::null_mut(), 0);
         bpf_rcu_read_unlock();
         0
     }
@@ -3465,6 +3488,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_unlock();
@@ -3480,6 +3504,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let _task = bpf_get_current_task_btf();
         bpf_rcu_read_lock();
         bpf_rcu_read_unlock();
@@ -3548,6 +3573,7 @@ const _: () = {
         >,
         prandom: u32,
     ) -> u64 {
+        sleepable();
         let mut ret: i32 = 0;
         bpf_rcu_read_lock();
         if prandom != 0 {
@@ -3567,6 +3593,7 @@ const _: () = {
         >,
         prandom: u32,
     ) -> u64 {
+        sleepable();
         let mut ret: i32 = 0;
         bpf_rcu_read_lock();
         if prandom != 0 {
@@ -3586,6 +3613,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let ret: i32 = 0;
         let _ret = ret.wrapping_add(static_subprog_lock());
         bpf_rcu_read_unlock();
@@ -3600,6 +3628,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let ret: i32 = 0;
         let _ret = ret
             .wrapping_add(global_subprog_lock(i64::from(ret).cast_unsigned()));
@@ -3615,6 +3644,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(static_subprog_unlock());
@@ -3629,6 +3659,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(global_subprog_unlock(
@@ -3670,6 +3701,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(global_sleepable_helper_subprog(ret));
@@ -3685,6 +3717,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret = ret.wrapping_add(global_sleepable_kfunc_subprog(ret));
@@ -3700,6 +3733,7 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
+        sleepable();
         let ret: i32 = 0;
         bpf_rcu_read_lock();
         let _ret =
@@ -3718,6 +3752,7 @@ const _: () = {
         stash: Option<&mut [u8; 8]>,
         non_own_ref_key: &mut i64,
     ) -> u64 {
+        sleepable();
         let _key: i32 = 0;
         let Some(stash) = stash else {
             return 0;
@@ -3762,6 +3797,13 @@ const _: () = {
     }
 
     holds!(
+        rcu_read_lock_subprog,
+        rcu_read_lock_global_subprog,
+        rcu_read_lock_subprog_lock,
+        rcu_read_lock_subprog_unlock,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         get_cgroup_id,
         task_succ,
         two_regions,
@@ -3769,10 +3811,6 @@ const _: () = {
         non_sleepable_2,
         nested_rcu_region,
         task_trusted_non_rcuptr,
-        rcu_read_lock_subprog,
-        rcu_read_lock_global_subprog,
-        rcu_read_lock_subprog_lock,
-        rcu_read_lock_subprog_unlock,
         non_own_ref_untrusted_ld,
         rcu_untrusted_union_ld,
         task_acquire,

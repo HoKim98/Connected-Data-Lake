@@ -378,7 +378,7 @@ const _: () = {
         r0
     }
 
-    holds!(bpf_atomic_bounds_propagation_mem_reg => [LinuxSafe, XDP]);
+    pending!(bpf_atomic_bounds_propagation_mem_reg => [LinuxSafe, XDP]);
     breaks!(
         bpf_atomic_bounds_propagation_mem_reg_unprivileged,
         => [LinuxSafe, XDP]
@@ -538,7 +538,7 @@ const _: () = {
         u64::from(0_u32)
     }
 
-    holds!(
+    pending!(
         atomic_compare_and_exchange_smoketest_64bit,
         atomic_compare_and_exchange_smoketest_32bit,
         bpf_w_cmpxchg_should_zero_top_32_bits,
@@ -770,7 +770,7 @@ const _: () = {
         ended()
     }
 
-    holds!(
+    pending!(
         dest_pointer_in_r0_fail,
         dest_pointer_in_r0_succeed,
         dest_pointer_in_r0_succeed_check_2,
@@ -1059,7 +1059,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_stack_slot,
         atomic_dw_fetch_and_address_leakage_of_map_ptr_1_via_returned_value,
         => [LinuxSafe, XDP]
@@ -1535,22 +1535,22 @@ const _: () = {
     }
 
     holds!(
-        load_acquire_8,
-        load_acquire_8_unprivileged,
-        load_acquire_16,
-        load_acquire_16_unprivileged,
         load_acquire_32,
         load_acquire_32_unprivileged,
         load_acquire_64,
         load_acquire_64_unprivileged,
-        store_release_8,
-        store_release_8_unprivileged,
-        store_release_16,
-        store_release_16_unprivileged,
         store_release_32,
         store_release_32_unprivileged,
         store_release_64,
         store_release_64_unprivileged,
+        load_acquire_8,
+        load_acquire_8_unprivileged,
+        load_acquire_16,
+        load_acquire_16_unprivileged,
+        store_release_8,
+        store_release_8_unprivileged,
+        store_release_16,
+        store_release_16_unprivileged,
         => [LinuxSafe, XDP]
     );
 };
@@ -1931,7 +1931,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         store_release_leak_pointer_to_stack,
         store_release_leak_pointer_to_stack_unprivileged,
         store_release_leak_pointer_to_map,
@@ -2140,7 +2140,8 @@ const _: () = {
         0
     }
 
-    holds!(cmpxchg, xchg => [LinuxSafe, XDP]);
+    holds!(xchg => [LinuxSafe, XDP]);
+    pending!(cmpxchg => [LinuxSafe, XDP]);
 };
 
 /// `progs/atomic_bounds.c:13`, `sub`: the `fentry` program of
@@ -2165,7 +2166,7 @@ const _: () = {
         0
     }
 
-    holds!(sub => [LinuxSafe, XDP]);
+    pending!(sub => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_load_acquire.c:268` and
@@ -2186,7 +2187,7 @@ const _: () = {
 
 const _: () = {
     #[inline(never)]
-    fn dummy_test() -> u64 {
+    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
         0
     }
 

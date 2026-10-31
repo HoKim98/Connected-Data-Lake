@@ -24,7 +24,8 @@ struct Options {
     runtime: RuntimeBuilder,
     #[command(flatten)]
     environment: platform::Environment,
-    // 교시: "Clap CLI+환경변수로 특정 subsystem만 명시 활성화"
+    // 교시: "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로 특정
+    // 서브시스템만 활성화하는 방식"
     #[arg(long = "subsystem", env = consts::ENV_SUBSYSTEMS, value_delimiter = ',')]
     subsystems: Vec<Subsystem>,
     #[arg(long, env = consts::ENV_CONFIG)]
@@ -138,7 +139,8 @@ fn default_state(environment: &platform::Environment) -> Result<PathBuf> {
 #[cfg(feature = "host")]
 fn main() -> Result<()> {
     let options = Options::parse();
-    // 교시: "선택 없으면 HTTP·인증·저장·조사까지 I/O 없이 대기"
+    // 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
+    // 아무것도 하지 않고 무한히 대기만 하는 상태가 된다."
     if options.subsystems.is_empty() {
         let resident = match &options.command {
             None | Some(Command::Daemon) => true,
@@ -161,7 +163,7 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     let _host = platform::Host::open()?;
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-    // 예외는 없다."
+    // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
     // Activation, configuration and the resident share one runtime lifetime.
     // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
     // 제어가 즉각 가능하게 한다."

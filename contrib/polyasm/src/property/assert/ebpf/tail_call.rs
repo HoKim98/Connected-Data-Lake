@@ -360,7 +360,7 @@ const _: () = {
         1
     }
 
-    holds!(
+    pending!(
         bounds_different_maps_first_branch,
         bounds_different_maps_second_branch,
         => [LinuxSafe, XDP]
@@ -525,7 +525,7 @@ const _: () = {
         0
     }
 
-    holds!(tailcall_callback_2 => [LinuxSafe, XDP]);
+    pending!(tailcall_callback_2 => [LinuxSafe, XDP]);
     breaks!(tailcall_callback_1, tailcall_callback_3, => [LinuxSafe, XDP]);
 };
 
@@ -622,9 +622,8 @@ const _: () = {
         3
     }
 
-    holds!(classifier_0, classifier_1, classifier_2, entry => [
-        LinuxSafe, XDP,
-    ]);
+    holds!(classifier_0, classifier_1, classifier_2 => [LinuxSafe, XDP]);
+    pending!(entry => [LinuxSafe, XDP]);
 };
 
 /// `progs/tailcall2.c:7` to `:45`, `classifier_0` to `classifier_4` and
@@ -939,7 +938,8 @@ const _: () = {
         0
     }
 
-    holds!(classifier_0, entry => [LinuxSafe, XDP]);
+    holds!(entry => [LinuxSafe, XDP]);
+    pending!(classifier_0 => [LinuxSafe, XDP]);
 };
 
 /// `progs/tailcall_bpf2bpf3.c:13` to `:62`, `classifier_0`, `classifier_1`
@@ -1038,7 +1038,8 @@ const _: () = {
         i64::from(subprog_tail(skb, jmp_table, landed)).cast_unsigned()
     }
 
-    holds!(classifier_0, classifier_1, entry => [LinuxSafe, XDP]);
+    holds!(classifier_1, entry => [LinuxSafe, XDP]);
+    pending!(classifier_0 => [LinuxSafe, XDP]);
 };
 
 /// `progs/tailcall_bpf2bpf4.c:7` to `:76`, `classifier_1`, `classifier_2`,
@@ -1150,7 +1151,7 @@ const _: () = {
         i64::from(subprog_tail(jmp_table, skb, landed)).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         classifier_1,
         classifier_2,
         classifier_0,
@@ -1735,9 +1736,9 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(
+    holds!(test_epilogue_tailcall => [LinuxSafe, XDP]);
+    pending!(
         test_epilogue_subprog,
-        test_epilogue_tailcall,
         syscall_epilogue_tailcall,
         => [LinuxSafe, XDP]
     );

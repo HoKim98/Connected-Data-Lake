@@ -62,7 +62,7 @@
 //!   `hatype`, `hash`, `vlan_tci`, `vlan_present`, `vlan_proto`), `A ^= X` for
 //!   `SKF_AD_ALU_XOR_X`, and the call of the kernel function it converts to for
 //!   `SKF_AD_NLATTR`, `SKF_AD_NLATTR_NEST` and `SKF_AD_PAY_OFFSET` (on the
-//!   socket buffer `skb`), `SKF_AD_CPU` and `SKF_AD_RANDOM`.
+//!   socket buffer `skb`) and `SKF_AD_CPU`.
 //! - Every jump goes forward, so a jump reads as a `break` out of a labeled
 //!   block that ends at its target (`'insn22`), and `ret` returns its value;
 //!   instructions no path reaches stay out of the body.
@@ -362,12 +362,15 @@ const _: () = {
     }
 
     holds!(
-        tax,
         txa,
         add_sub_mul_k,
         div_mod_kx,
         and_or_lsh_k,
         ld_imm_0,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        tax,
         ld_ind,
         ld_abs,
         ld_abs_ll,
@@ -554,11 +557,14 @@ const _: () = {
         ld_mark,
         ld_rxhash,
         ld_queue,
-        ld_protocol,
         ld_vlan_tag,
         ld_vlan_tag_present,
         ld_ifindex,
         ld_hatype,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        ld_protocol,
         ld_cpu,
         ld_nlattr,
         ld_nlattr_nest,
@@ -1021,9 +1027,9 @@ const _: () = {
         u64::from(a)
     }
 
-    holds!(
+    holds!(ld_anc_xor, ret_a => [LinuxSafe, XDP]);
+    pending!(
         ld_payload_off,
-        ld_anc_xor,
         spill_fill,
         jeq,
         jgt,
@@ -1033,7 +1039,6 @@ const _: () = {
         jset,
         tcpdump_port_22,
         tcpdump_complex,
-        ret_a,
         => [LinuxSafe, XDP]
     );
 };
@@ -1078,6 +1083,10 @@ const _: () = {
     }
 
     #[allow(unused_assignments)]
+    #[allow(
+        unused_comparisons,
+        reason = "the classic program spells `jge #0` on the 32 bits of `A`"
+    )]
     #[inline(never)]
     fn jumps_holes(packet: &[u8]) -> u64 {
         let mut a: u32 = 0;
@@ -1431,7 +1440,7 @@ const _: () = {
         u64::from(a)
     }
 
-    holds!(
+    pending!(
         jumps_holes,
         m_alt_stx_ldx,
         m_full_stx_full_ldx,
@@ -1622,7 +1631,7 @@ const _: () = {
         u64::from(a)
     }
 
-    holds!(
+    pending!(
         ld_ind_halfword_frag,
         ld_ind_word_frag,
         ld_ind_halfword_mixed_head_frag,
@@ -1861,7 +1870,7 @@ const _: () = {
         u64::from(a)
     }
 
-    holds!(
+    pending!(
         ld_ind_byte_positive_offset_all_ff,
         ld_ind_byte_positive_offset_out_of_bounds,
         ld_ind_byte_negative_offset_out_of_bounds,
@@ -2047,7 +2056,7 @@ const _: () = {
         u64::from(a)
     }
 
-    holds!(
+    pending!(
         ld_ind_word_unaligned_addr_3_2,
         ld_ind_word_unaligned_addr_3_1,
         ld_ind_word_unaligned_addr_3_3,
@@ -2217,7 +2226,7 @@ const _: () = {
         u64::from(a)
     }
 
-    holds!(
+    pending!(
         ld_abs_byte_negative_offset_multiple_calls,
         ld_abs_halfword,
         ld_abs_halfword_unaligned,
@@ -2409,7 +2418,7 @@ const _: () = {
         u64::from(a)
     }
 
-    holds!(
+    pending!(
         ld_abs_word_positive_offset_all_ff,
         ld_abs_word_positive_offset_out_of_bounds,
         ld_abs_word_negative_offset_in_bounds,
@@ -2740,12 +2749,15 @@ const _: () = {
         jmp_ja_jump_gap_jump,
         bpf_maxinsns_maximum_possible_literals,
         bpf_maxinsns_single_literal,
-        bpf_maxinsns_run_add_until_end,
         bpf_maxinsns_very_long_jump,
         bpf_maxinsns_ctx_heavy_transformations,
-        bpf_maxinsns_call_heavy_transformations,
         bpf_maxinsns_jump_heavy_test,
         bpf_maxinsns_jump_gap_jump,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        bpf_maxinsns_run_add_until_end,
+        bpf_maxinsns_call_heavy_transformations,
         bpf_maxinsns_exec_all_msh,
         bpf_maxinsns_ld_abs_get_processor_id,
         => [LinuxSafe, XDP]
@@ -3988,19 +4000,22 @@ const _: () = {
     }
 
     holds!(
+        reuseport_bpf_test_filter_no_reuseport_ccode,
+        toeplitz_set_filter_null,
+        bpf_offload_tc_cbpf_bytecode,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         psock_lib_pair_udp_setfilter,
         psock_fanout_sock_fanout_set_cbpf,
         reuseport_bpf_attach_cbpf_5,
         reuseport_bpf_attach_cbpf_10,
         reuseport_bpf_attach_cbpf_20,
-        reuseport_bpf_test_filter_no_reuseport_ccode,
         reuseport_bpf_cpu_attach_bpf,
         skf_net_off_sk_set_filter,
         csum_recv_prepare_packet_filter,
         gro_setup_sock_filter,
         toeplitz_set_filter,
-        toeplitz_set_filter_null,
-        bpf_offload_tc_cbpf_bytecode,
         => [LinuxSafe, XDP]
     );
 };

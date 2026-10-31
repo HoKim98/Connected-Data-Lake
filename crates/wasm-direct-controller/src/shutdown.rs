@@ -175,15 +175,6 @@ impl Signal {
     ) {
         self.legacy.store(value, order);
     }
-
-    #[cfg(windows)]
-    pub(crate) fn request_native(&self) -> core::result::Result<(), u32> {
-        windows::request(
-            self.commands.ok_or(
-                windows_sys::Win32::Foundation::ERROR_PIPE_NOT_CONNECTED,
-            )?,
-        )
-    }
 }
 
 // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"

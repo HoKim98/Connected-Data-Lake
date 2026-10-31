@@ -71,6 +71,14 @@ data:
     {{ $kv.cluster.queueCapacity }}
     --raft-frame-bytes
     {{ $kv.cluster.frameBytes | int64 }}
+    --raft-tick-milliseconds
+    {{ $kv.cluster.tickMilliseconds | int64 }}
+    --raft-heartbeat-ticks
+    {{ $kv.cluster.heartbeatTicks | int64 }}
+    --raft-election-ticks
+    {{ $kv.cluster.electionTicks | int64 }}
+    --raft-election-jitter-ticks
+    {{ $kv.cluster.electionJitterTicks | int64 }}
 {{- if and $kv.persistence.enabled (not $kv.persistence.existingClaim) }}
 ---
 # 교시: "필요 시 단일 공유 PVC 를 사용할 수 있다."
@@ -100,8 +108,9 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+      # 교시: "고가용성(샤딩)과 견고성(RAFT)"
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $name }}
@@ -114,6 +123,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      terminationGracePeriodSeconds: {{ $kv.termination.graceSeconds }}
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -161,6 +171,11 @@ spec:
           env:
             - name: LD_LIBRARY_PATH
               value: /opt/wasm-direct/lib
+          # 교시: "고가용성(샤딩)과 견고성(RAFT)"
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ $kv.termination.drainSeconds }}
           ports:
             - name: http
               containerPort: 9000

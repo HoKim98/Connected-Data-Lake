@@ -25,7 +25,7 @@ use wasm_direct_core::{
         future::{Either, FusedFuture, select},
         stream::FuturesUnordered,
     },
-    pipe::{TypedRx, TypedTx},
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
 use wasm_direct_fs_websocket::{
@@ -55,7 +55,6 @@ struct Catalog {
 
 pub(super) struct Sessions {
     catalog: Catalog,
-    _commands: TypedTx<Command>,
     _work: LocalJoinHandle<Result<()>>,
     operations: Rc<crate::files::Operations>,
     runtime: wasm_direct_core::RuntimeBuilder,
@@ -77,7 +76,6 @@ struct Access {
     queues: u16,
     depth: u16,
     bytes: u32,
-    expires: i64,
     mount_secret: Option<String>,
     namespace: Option<Namespace>,
 }
@@ -106,14 +104,27 @@ impl Sessions {
         operations: Rc<crate::files::Operations>,
         runtime: wasm_direct_core::RuntimeBuilder,
     ) -> Result<Self> {
-        let commands = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
-        let catalog = Catalog {
-            commands: commands.tx.detach(),
-        };
-        let work = spawn_local(run(commands.rx));
+        let started = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        // The same owner keeps both SQ endpoints through stream completion.
+        let work = spawn_local(async move {
+            let commands = match builtins::pipe::pipe2(REQUEST_DEPTH).await {
+                Ok(commands) => commands,
+                Err(error) => {
+                    complete(started.tx, Err(error)).await;
+                    return Ok(());
+                }
+            };
+            complete(started.tx, Ok(commands.tx.detach())).await;
+            run(commands).await
+        });
+        let answer = started.rx.next().await;
+        let closed = started.rx.close().await;
+        let commands = answer??;
+        closed?;
+        let catalog = Catalog { commands };
         Ok(Self {
             catalog,
-            _commands: commands.tx,
             _work: work,
             operations,
             runtime,
@@ -302,12 +313,11 @@ impl Sessions {
         let mut random = [0u8; SECRET_BYTES];
         builtins::clock::fill_random(&mut random).await?;
         let id = wasm_direct_fs::hex(&random);
-        let now = builtins::clock::wall_clock_now().await?.as_second();
-        let expires = if mounted {
-            i64::MAX
-        } else {
-            now + SESSION_SECONDS
-        };
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // An attached queue belongs to its connection until that connection
+        // closes. Only an unattached session has an attachment deadline.
+        let expires = SESSION_EXPIRES;
         let mount_secret = if mounted {
             builtins::clock::fill_random(&mut random).await?;
             Some(wasm_direct_fs::hex(&random))
@@ -333,7 +343,6 @@ impl Sessions {
                 queues,
                 depth,
                 bytes,
-                expires,
                 mount_secret: mount_secret.clone(),
                 namespace: namespace.clone(),
             },
@@ -517,11 +526,11 @@ impl Access {
     }
 }
 
-type Deadline = Pin<Box<dyn Future<Output = (String, bool)>>>;
+type Deadline = Pin<Box<dyn Future<Output = String>>>;
 
 enum Event {
     Command(Result<Command>),
-    Deadline(String, bool),
+    Deadline(String),
 }
 
 async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
@@ -533,13 +542,13 @@ async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
 // wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이
 // 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
 // 식으로 작업 큐를 구성해 처리해야 한다."
-async fn run(commands: TypedRx<Command>) -> Result<()> {
+async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut sessions = BTreeMap::<String, Session>::new();
     let mut deadlines = FuturesUnordered::<Deadline>::new();
     let mut closing = None;
     let answer = {
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-        let command = commands.next().fuse();
+        let command = commands.rx.next().fuse();
         futures::pin_mut!(command);
         loop {
             let event = {
@@ -554,31 +563,20 @@ async fn run(commands: TypedRx<Command>) -> Result<()> {
                 futures::pin_mut!(deadline);
                 futures::select! {
                     value = command => Event::Command(value),
-                    (id, expired) = deadline => Event::Deadline(id, expired),
+                    id = deadline => Event::Deadline(id),
                 }
             };
             match event {
                 Event::Command(Ok(Command::Insert(session, reply))) => {
                     let id = session.access.id.clone();
-                    let expires = session.access.expires;
                     sessions.insert(id.clone(), session);
-                    let first = id.clone();
                     deadlines.push(Box::pin(async move {
                         let _ = builtins::time::sleep(Duration::from_secs(
                             ATTACH_SECONDS as u64,
                         ))
                         .await;
-                        (first, false)
+                        id
                     }));
-                    if expires != i64::MAX {
-                        deadlines.push(Box::pin(async move {
-                            let _ = builtins::time::sleep(Duration::from_secs(
-                                SESSION_SECONDS as u64,
-                            ))
-                            .await;
-                            (id, true)
-                        }));
-                    }
                     complete(reply, Ok(())).await;
                 }
                 Event::Command(Ok(Command::Attach(id, fd, reply))) => {
@@ -635,10 +633,11 @@ async fn run(commands: TypedRx<Command>) -> Result<()> {
                     }
                 }
                 Event::Command(Err(error)) => break Err(error),
-                Event::Deadline(id, expired) => {
-                    if sessions.get(&id).is_some_and(|session| {
-                        expired || session.attached.is_empty()
-                    }) {
+                Event::Deadline(id) => {
+                    if sessions
+                        .get(&id)
+                        .is_some_and(|session| session.attached.is_empty())
+                    {
                         let _ = end(&mut sessions, &id, None).await;
                     }
                 }
@@ -647,11 +646,13 @@ async fn run(commands: TypedRx<Command>) -> Result<()> {
                 break Ok(());
             }
             if command.is_terminated() {
-                command.set(commands.next().fuse());
+                command.set(commands.rx.next().fuse());
             }
         }
     };
-    let closed = commands.close().await;
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    let closed = read.and(write);
     if let Some(reply) = closing {
         complete(reply, answer.and(closed)).await;
         Ok(())

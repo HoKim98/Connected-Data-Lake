@@ -21,7 +21,7 @@ use wasm_direct_core::{
     fd::{AsRawFd, RawFd},
     future::{LocalJoinHandle, spawn_local},
     futures::future::{Either, select},
-    pipe::{TypedRx, TypedTx},
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
@@ -72,19 +72,31 @@ enum Command {
 // One task owns the session catalog, socket membership and frame handoffs.
 // Each stream owns its submitted buffers until both directions finish.
 pub struct Sessions {
-    commands: TypedTx<Command>,
+    commands: TypedTx<Command, RawFd>,
 }
 
 impl Sessions {
     pub(crate) async fn open() -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(HTTP_REQUESTS).await?;
-        let work = spawn_local(run(commands.rx));
-        Ok((
-            Self {
-                commands: commands.tx,
-            },
-            work,
-        ))
+        let started = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+        // The session task creates, receives and closes both SQ endpoints.
+        let work = spawn_local(async move {
+            let commands = match builtins::pipe::pipe2(HTTP_REQUESTS).await {
+                Ok(commands) => commands,
+                Err(error) => {
+                    complete(started.tx, Err(error)).await?;
+                    return Ok(());
+                }
+            };
+            complete(started.tx, Ok(commands.tx.detach())).await?;
+            run(commands).await
+        });
+        let answer = started.rx.next().await;
+        let closed = started.rx.close().await;
+        let commands = answer??;
+        closed?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -474,11 +486,11 @@ async fn complete<T: Send + Unpin>(
     answer.and(closed)
 }
 
-async fn run(commands: TypedRx<Command>) -> Result<()> {
+async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut active = BTreeMap::<String, Session>::new();
     let mut closing = false;
     let answer = loop {
-        let command = match commands.next().await {
+        let command = match commands.rx.next().await {
             Ok(command) => command,
             Err(error) => break Err(error),
         };
@@ -598,6 +610,7 @@ async fn run(commands: TypedRx<Command>) -> Result<()> {
     for session in active.values_mut() {
         session.close().await;
     }
-    let closed = commands.close().await;
-    answer.and(closed)
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    answer.and(read).and(write)
 }

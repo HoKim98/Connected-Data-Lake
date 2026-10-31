@@ -11,7 +11,10 @@ pub struct Position {
 
 impl Position {
     pub fn at_least(self, other: Self) -> bool {
-        (self.term, self.index) >= (other.term, other.index)
+        // 교시: "견고성(RAFT)"
+        // Compare the scalar term before the index in the guest call path.
+        self.term > other.term
+            || (self.term == other.term && self.index >= other.index)
     }
 }
 

@@ -57,10 +57,6 @@ export class DirectoryCatalog {
     }).finally(()=>{if(this.queries.get(key)===query)this.queries.delete(key);});
     this.queries.set(key,query);return query;
   }
-  warm(location,path,order) {
-    if(!location || this.queries.size>=2)return;
-    this.read(location,path,false,order).catch(()=>{});
-  }
   invalidate(location) {
     for(const map of [this.entries,this.queries])for(const key of map.keys()){
       const [controller,id]=JSON.parse(key);
@@ -97,12 +93,6 @@ export class PreviewCatalog {
       return value;
     }).finally(()=>{if(current())this.queries.delete(key);});
     return query.promise;
-  }
-  warm(location,path,entry) {
-    // An intent read fits one data completion. Explicit previews retain the
-    // full preview limit, without speculative multi-chunk transfers.
-    if(this.queries.size>=2 || entry.size>MAX_DATA)return;
-    this.read(location,path,entry).catch(()=>{});
   }
   invalidate(location) {
     for(const key of new Set([...this.entries.keys(),...this.queries.keys()])){

@@ -19,7 +19,7 @@ pub(super) const IPV4_BITS: u8 = 32;
 
 // 교시: "VPN 장치 아이콘에도 드라이브와 같은 조치를 한다."
 #[cfg(windows)]
-pub(super) const ICON_DIRECTORY: &str = "icons";
+pub(super) const ICON_DIRECTORY: &str = "data-pond-vpn";
 #[cfg(windows)]
 pub(super) const ICON_EXTENSION: &str = "ico";
 #[cfg(windows)]

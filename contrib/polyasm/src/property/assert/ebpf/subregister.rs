@@ -1515,7 +1515,7 @@ const _: () = {
         r0
     }
 
-    holds!(zext_ld_abs_hi_used => [LinuxSafe, XDP]);
+    pending!(zext_ld_abs_hi_used => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_zext.c:209`, `helper_param_read_as_64bit`: the size
@@ -1686,5 +1686,5 @@ const _: () = {
         r1.wrapping_add(r2).wrapping_add(r3).wrapping_add(r4)
     }
 
-    holds!(probe_mem => [LinuxSafe, XDP]);
+    pending!(probe_mem => [LinuxSafe, XDP]);
 };

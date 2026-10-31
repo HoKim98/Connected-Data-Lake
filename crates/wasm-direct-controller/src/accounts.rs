@@ -25,7 +25,7 @@ use wasm_direct_core::{
 
 #[cfg(feature = "relay")]
 pub(crate) use consts::RELAY;
-pub(crate) use consts::{PATH, PREFIX};
+pub(crate) use consts::{PATH, PREFIX, PREPARE_SHARE};
 
 #[derive(Clone)]
 pub(crate) struct Accounts {
@@ -76,12 +76,85 @@ struct Owner<P = configuration::Owner> {
 
 // 교시: "TTL 은 발급자가 옵션값으로 매번 지정하는 소프트리밋과 배포 시의
 // 환경변수로 강제하는 하드리밋으로 구분한다."
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Share {
     // 교시: "익명링크: 다른 URL 로 리디렉션."
     destination: String,
     ttl_seconds: Option<u64>,
+}
+
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Publication {
+    origin: String,
+    provider: Provider,
+    share: Share,
+}
+
+struct Publish {
+    publication: Publication,
+    complete: TypedTx<Result<Value>>,
+}
+
+pub(crate) fn is_share(path: &str, method: &str) -> bool {
+    method == consts::POST && share_id(path).is_some()
+}
+
+fn share_id(path: &str) -> Option<&str> {
+    path.strip_prefix(consts::PROVIDER)
+        .and_then(|value| value.strip_suffix(consts::SHARE))
+}
+
+impl Publication {
+    async fn execute(self) -> Result<Value> {
+        oidc::share(
+            &self.origin,
+            &self.share.destination,
+            &self.provider,
+            self.share.ttl_seconds,
+        )
+        .await
+    }
+}
+
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// The account owner has returned its provider snapshot before this task
+// waits for the link service. Account reads keep their own live queue.
+pub(crate) async fn publish(value: Value) -> Result<Value> {
+    let publication = serde_json::from_value(value)?;
+    let commands = builtins::pipe::pipe2::<Publish>(consts::REPLIES).await?;
+    let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let work = spawn_local(async move {
+        let result = async {
+            let request = commands.rx.next().await?;
+            let value = request.publication.execute().await;
+            answer(request.complete, value).await;
+            Ok(())
+        }
+        .await;
+        result.and(commands.rx.close().await)
+    });
+    let sent = commands
+        .tx
+        .send(Publish {
+            publication,
+            complete: reply.tx,
+        })
+        .await;
+    let value = match sent {
+        Ok(()) => reply.rx.next().await,
+        Err(error) => Err(error),
+    };
+    let read = reply.rx.close().await;
+    let write = commands.tx.close().await;
+    let complete = work.await;
+    let value = value??;
+    read?;
+    write?;
+    complete?;
+    Ok(value)
 }
 
 #[cfg(feature = "relay")]
@@ -149,15 +222,23 @@ impl Accounts {
         method: &str,
         body: &[u8],
     ) -> Result<Value> {
-        self.submit(|reply| Command::Request {
-            local,
-            user: user.clone(),
-            path: path.into(),
-            method: method.into(),
-            body: body.into(),
-            reply,
-        })
-        .await?
+        let share = is_share(path, method);
+        let method = if share { PREPARE_SHARE } else { method };
+        let value = self
+            .submit(|reply| Command::Request {
+                local,
+                user: user.clone(),
+                path: path.into(),
+                method: method.into(),
+                body: body.into(),
+                reply,
+            })
+            .await??;
+        if share {
+            publish(value).await
+        } else {
+            Ok(value)
+        }
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
@@ -413,10 +494,8 @@ impl<P: Preferences> Owner<P> {
                 .await?;
             return Ok(json!({"provider":provider,"metadata":metadata}));
         }
-        if method == "POST"
-            && let Some(id) = path
-                .strip_prefix(consts::PROVIDER)
-                .and_then(|value| value.strip_suffix(consts::SHARE))
+        if matches!(method, consts::POST | PREPARE_SHARE)
+            && let Some(id) = share_id(path)
         {
             let input: Share = serde_json::from_slice(body)?;
             let id = id.to_string();
@@ -436,13 +515,18 @@ impl<P: Preferences> Owner<P> {
                         .ok_or_else(|| ErrorKind::NotFound.into())
                 })
                 .await?;
-            return oidc::share(
-                &self.origin,
-                &input.destination,
-                &provider,
-                input.ttl_seconds,
-            )
-            .await;
+            let publication = Publication {
+                origin: self.origin.clone(),
+                provider,
+                share: input,
+            };
+            // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+            // Preparation releases this state owner before publication I/O.
+            return if method == PREPARE_SHARE {
+                Ok(serde_json::to_value(publication)?)
+            } else {
+                publication.execute().await
+            };
         }
         if path == consts::LINKS && method == "POST" {
             let input: Value = serde_json::from_slice(body)?;

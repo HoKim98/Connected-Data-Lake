@@ -8,9 +8,10 @@ use core::{
     ffi::c_void,
     ptr::{null, null_mut},
 };
+use std::path::PathBuf;
 use wasm_direct_core::{
     builtins,
-    error::Error,
+    error::{Error, ErrorKind},
     fs::{File, FileOptions},
     result::Result,
 };
@@ -22,7 +23,6 @@ use windows_sys::Win32::{
         SetupInstallFromInfSectionW, SetupOpenInfFileW,
     },
     Foundation::INVALID_HANDLE_VALUE,
-    Storage::FileSystem::DeleteFileW,
     UI::Shell::{
         SHCNE_ASSOCCHANGED, SHCNF_FLUSHNOWAIT, SHCNF_IDLIST, SHChangeNotify,
         SIID_NETWORKCONNECT,
@@ -30,7 +30,8 @@ use windows_sys::Win32::{
 };
 
 pub(super) struct Registration {
-    path: Vec<u16>,
+    directory: PathBuf,
+    path: PathBuf,
 }
 
 // 교시: "VPN 장치 아이콘에도 드라이브와 같은 조치를 한다."
@@ -43,52 +44,73 @@ struct Installation {
 
 impl Registration {
     pub(super) async fn install(settings: &Settings, id: &str) -> Result<Self> {
-        let directory = settings.state.join(ICON_DIRECTORY);
+        // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은
+        // 로그 파일밖에 없어야 한다."
+        // Adapter artwork lives with its owner in temporary storage.
+        let directory = PathBuf::from(
+            settings
+                .environment
+                .temporary
+                .as_deref()
+                .ok_or(ErrorKind::NotFound)?,
+        )
+        .join(format!("{ICON_DIRECTORY}-{id}"));
         builtins::fs::mkdir(&native_path(&directory)?, 0o755, true).await?;
         let path = directory.join(format!("{id}.{ICON_EXTENSION}"));
-        let registration = Self {
-            path: path
-                .to_string_lossy()
-                .encode_utf16()
-                .chain(Some(0))
-                .collect(),
-        };
+        let registration = Self { directory, path };
+        if let Err(error) = registration.apply(id).await {
+            let _ = registration.close().await;
+            return Err(error);
+        }
+        Ok(registration)
+    }
+
+    async fn apply(&self, id: &str) -> Result<()> {
+        let path = &self.path;
         let bytes =
             wasm_direct_fs_driver::shell_icon::file(SIID_NETWORKCONNECT)?;
         let file = File::open(
-            &native_path(&path)?,
+            &native_path(path)?,
             FileOptions::default().create().write_only(),
         )
         .await?;
         let written = file.write_all(bytes).await;
-        file.close().await?;
+        let closed = file.close().await;
         written?;
+        closed?;
         let inf_path = path.with_extension(ICON_INF_EXTENSION);
-        let mut installation = Installation {
-            path: inf_path
-                .to_string_lossy()
+        let contents = {
+            let value =
+                path.to_string_lossy().replace('/', "\\").replace('%', "%%");
+            format!("{ICON_INF_HEADER}{value}{ICON_INF_END}")
                 .encode_utf16()
-                .chain(Some(0))
-                .collect(),
-            inf: INVALID_HANDLE_VALUE,
-            devices: INVALID_HANDLE_VALUE as HDEVINFO,
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
         };
-        let value =
-            path.to_string_lossy().replace('/', "\\").replace('%', "%%");
-        let contents = format!("{ICON_INF_HEADER}{value}{ICON_INF_END}")
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
-        let file = File::open(
-            &native_path(&inf_path)?,
-            FileOptions::default().create().write_only(),
-        )
-        .await?;
-        let written = file.write_all(contents).await;
-        file.close().await?;
-        written?;
-        installation.apply(id)?;
-        drop(installation);
+        let applied = async {
+            let file = File::open(
+                &native_path(&inf_path)?,
+                FileOptions::default().create().write_only(),
+            )
+            .await?;
+            let written = file.write_all(contents).await;
+            let closed = file.close().await;
+            written?;
+            closed?;
+            let mut installation = Installation {
+                path: inf_path
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect(),
+                inf: INVALID_HANDLE_VALUE,
+                devices: INVALID_HANDLE_VALUE as HDEVINFO,
+            };
+            installation.apply(id)
+        }
+        .await;
+        let removed = unlink(&inf_path).await;
+        applied.and(removed)?;
         // SAFETY: Shell receives a notification with no borrowed pointers.
         unsafe {
             SHChangeNotify(
@@ -98,7 +120,22 @@ impl Registration {
                 null(),
             );
         }
-        Ok(registration)
+        Ok(())
+    }
+
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+    // 예외는 없다."
+    pub(super) async fn close(self) -> Result<()> {
+        let removed = unlink(&self.path).await;
+        let closed = builtins::fs::rmdir(&native_path(&self.directory)?).await;
+        removed.and(closed)
+    }
+}
+
+async fn unlink(path: &PathBuf) -> Result<()> {
+    match builtins::fs::unlink(&native_path(path)?).await {
+        Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -168,8 +205,8 @@ impl Drop for Installation {
     fn drop(&mut self) {
         // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
         // 제거되도록 하라."
-        // The property installation has no retained setup file or handle.
-        // SAFETY: release only handles and the file owned by this setup.
+        // The async owner removes the setup file after these handles close.
+        // SAFETY: release only handles owned by this setup.
         unsafe {
             if self.devices != INVALID_HANDLE_VALUE as HDEVINFO {
                 SetupDiDestroyDeviceInfoList(self.devices);
@@ -177,16 +214,6 @@ impl Drop for Installation {
             if self.inf != INVALID_HANDLE_VALUE {
                 SetupCloseInfFile(self.inf);
             }
-            DeleteFileW(self.path.as_ptr());
         }
-    }
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
-        // 제거되도록 하라."
-        // SAFETY: the tunnel is removed before its owner drops this artwork.
-        unsafe { DeleteFileW(self.path.as_ptr()) };
     }
 }

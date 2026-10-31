@@ -235,10 +235,16 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         let source = admission;
                         admission = (admission + 1) % consts::ADMISSION_SOURCES;
                         let ready = match source {
-                            0 => tick.as_mut().poll(cx).map(Ready::Tick),
-                            1 => probe.as_mut().poll(cx).map(Ready::Probe),
-                            2 => accepted.as_mut().poll(cx).map(Ready::Socket),
-                            3 => submitted
+                            consts::ADMISSION_TICK => {
+                                tick.as_mut().poll(cx).map(Ready::Tick)
+                            }
+                            consts::ADMISSION_PROBE => {
+                                probe.as_mut().poll(cx).map(Ready::Probe)
+                            }
+                            consts::ADMISSION_SOCKET => {
+                                accepted.as_mut().poll(cx).map(Ready::Socket)
+                            }
+                            consts::ADMISSION_SUBMISSION => submitted
                                 .as_mut()
                                 .poll(cx)
                                 .map(Ready::Submission),
@@ -540,7 +546,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 record.merge(core::slice::from_ref(&local))?;
                 let mut node =
                     Node::new(local.id, record, election(&self.config).await?)?;
-                node.recovering = true;
+                // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
+                // 구조다." An initial voter can elect the first leader when the
+                // discovered partition has no committed prefix to recover.
+                node.recovering = entry.committed.index > consts::INITIAL_INDEX;
                 node.dirty = true;
                 self.nodes.insert(id, node);
             }
@@ -558,19 +567,21 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 && previous.is_none_or(|position| {
                     entry.committed.index > position.index
                 })
+                && node.record.bootstrap.configuration
+                    != entry.bootstrap.configuration
             {
                 node.record.bootstrap.configuration =
                     entry.bootstrap.configuration;
+                node.dirty = true;
             }
-            node.record.merge(&entry.bootstrap.replicas)?;
-            node.dirty = true;
+            node.dirty |= node.record.merge(&entry.bootstrap.replicas)?;
             let operation = node.record.operation();
             let partition = self.placement.locate(&operation).await?;
             if partition.id != id {
                 return Err(ErrorKind::InvalidData.into());
             }
             let node = self.nodes.get_mut(&id).ok_or(ErrorKind::NotFound)?;
-            node.record.merge(&partition.replicas)?;
+            node.dirty |= node.record.merge(&partition.replicas)?;
             node.desired = partition.replicas;
         }
         Ok(())
@@ -635,6 +646,12 @@ impl<A: Application, P: Placement> Owner<A, P> {
             let mut node =
                 Node::new(id, record, election(&self.config).await?)?;
             node.dirty = true;
+            // 교시: "모든 기능이 바로 수행되고"
+            // A newly discovered partition starts its first election with
+            // the request. Its term and vote still reach storage before RPC.
+            if node.record.configuration()?.contains(node.id) {
+                node.campaign()?;
+            }
             self.nodes.insert(partition.id, node);
         }
         Ok(())
@@ -686,11 +703,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     let node =
                         self.nodes.get_mut(&id).ok_or(ErrorKind::NotFound)?;
                     if node.desired != partition.replicas {
-                        node.record.merge(&partition.replicas)?;
+                        node.dirty |= node.record.merge(&partition.replicas)?;
                         node.desired = partition.replicas;
                         node.id =
                             local_id(&node.record.bootstrap, self.endpoint);
-                        node.dirty = true;
                     }
                 }
             }
@@ -784,14 +800,14 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             Outcome::Failure(Failure::InvalidData),
                         );
                     }
-                    Err(error) => {
-                        // A lost answer can follow a committed mutation. The
-                        // caller receives that outcome uncertainty directly.
-                        let pending = self.pending.remove(index);
-                        self.respond(
-                            pending.reply,
-                            Outcome::Failure(Failure::capture(&error)),
-                        );
+                    Err(_) => {
+                        // 교시: "견고성(RAFT)"
+                        // Keep the submitted identity across leader changes.
+                        // A committed completion settles the repeated request
+                        // without applying its mutation or expiry twice.
+                        let pending = &mut self.pending[index];
+                        pending.forwarding = false;
+                        pending.redirect = None;
                     }
                 }
                 Ok(())
@@ -900,9 +916,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
         {
             return Err(ErrorKind::InvalidData.into());
         }
-        node.record.merge(&bootstrap.replicas)?;
+        node.dirty |= node.record.merge(&bootstrap.replicas)?;
         node.id = id;
-        node.dirty = true;
         let reply = node
             .handle(
                 envelope.from,
@@ -964,30 +979,26 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                     self.application.read(operation).await
                                 }
                                 Request::Commit(operation) => {
-                                    let result =
-                                        self.application.apply(operation).await;
-                                    if result.is_ok() {
-                                        let snapshot =
-                                            self.application.snapshot().await?;
-                                        if snapshot.len()
-                                            > self.config.snapshot_bytes
-                                        {
-                                            self.application
-                                                .restore(previous)
-                                                .await?;
-                                            Err(ErrorKind::InvalidInput.into())
-                                        } else {
-                                            node.record.snapshot.application =
-                                                snapshot;
-                                            result
-                                        }
-                                    } else {
-                                        self.application
-                                            .restore(previous)
-                                            .await?;
-                                        result
-                                    }
+                                    self.application.apply(operation).await
                                 }
+                            };
+                            // 교시: "견고성(RAFT)과 휘발성 등이 보장되어야
+                            // 한다." Committed reads can retire expired
+                            // application values. Catch-up retains that same
+                            // applied state.
+                            let result = if result.is_ok() {
+                                let snapshot =
+                                    self.application.snapshot().await?;
+                                if snapshot.len() > self.config.snapshot_bytes {
+                                    self.application.restore(previous).await?;
+                                    Err(ErrorKind::InvalidInput.into())
+                                } else {
+                                    node.record.snapshot.application = snapshot;
+                                    result
+                                }
+                            } else {
+                                self.application.restore(previous).await?;
+                                result
                             };
                             node.record.snapshot.completed.push(Completion {
                                 id,

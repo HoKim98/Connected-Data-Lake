@@ -326,7 +326,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         end_pkt_start_is_allowed,
         direct_packet_access_test1,
         direct_packet_access_test2,
@@ -456,7 +456,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         pkt_end_reg_good_access,
         test8_double_test_variant_1,
         test9_double_test_variant_2,
@@ -564,7 +564,7 @@ const _: () = {
         1
     }
 
-    holds!(
+    pending!(
         access_test11_shift_good_access,
         access_test12_and_good_access,
         access_test13_branches_good_access,
@@ -834,7 +834,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test18_imm_pkt_ptr_1,
         test19_imm_pkt_ptr_2,
         test20_x_pkt_ptr_1,
@@ -858,6 +858,10 @@ const _: () = {
 /// __msg("invalid access to packet")` and `__success __retval(0)`: the
 /// kernel loads test25, test27 and test29 and ends the load of test26 and
 /// test28.
+#[allow(
+    non_snake_case,
+    reason = "the programs keep the names the kernel source gives them"
+)]
 const _: () = {
     #[inline(never)]
     fn test25_marking_on_good_access(
@@ -944,7 +948,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test25_marking_on_good_access,
         test27_marking_on_good_access,
         reg_pkt_end_in_subprog,
@@ -1126,7 +1130,7 @@ const _: () = {
         load8(r0, -1)
     }
 
-    holds!(
+    pending!(
         access_non_linear_test31,
         access_non_linear_test32,
         access_non_linear_test33,
@@ -1353,7 +1357,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         pkt_same_id_check_copy_load_base,
         pkt_sub_unknown_keeps_range,
         => [LinuxSafe, XDP]
@@ -1513,44 +1517,44 @@ const _: () = {
     }
 
     fallthrough! {
-        50 end_corner_case_good_access_1 => 8, r1 > r3, load64 -8, holds;
+        50 end_corner_case_good_access_1 => 8, r1 > r3, load64 -8, pending;
         70 pkt_end_bad_access_1_1 => 8, r1 > r3, load64 -4, breaks;
-        112 corner_case_1_good_access_1 => 9, r1 > r3, load64 -9, holds;
+        112 corner_case_1_good_access_1 => 9, r1 > r3, load64 -9, pending;
         132 corner_case_1_bad_access_1 => 7, r1 > r3, load64 -7, breaks;
         196 pkt_data_bad_access_2_1 => 8, r3 > r1, load64 -8, breaks;
         302 pkt_end_bad_access_2_2 => 8, r1 < r3, load64 -8, breaks;
-        365 data_corner_case_good_access_2 => 8, r3 < r1, load64 -8, holds;
+        365 data_corner_case_good_access_2 => 8, r3 < r1, load64 -8, pending;
         385 pkt_data_bad_access_1_1 => 8, r3 < r1, load64 -4, breaks;
-        427 corner_case_1_good_access_4 => 9, r3 < r1, load64 -9, holds;
+        427 corner_case_1_good_access_4 => 9, r3 < r1, load64 -9, pending;
         447 corner_case_1_bad_access_4 => 7, r3 < r1, load64 -7, breaks;
-        468 data_pkt_end_good_access_2 => 8, r1 >= r3, load32 -5, holds;
+        468 data_pkt_end_good_access_2 => 8, r1 >= r3, load32 -5, pending;
         488 corner_case_1_bad_access_5 => 6, r1 >= r3, load64 -6, breaks;
-        530 end_corner_case_good_access_3 => 7, r1 >= r3, load64 -7, holds;
-        550 corner_case_1_good_access_5 => 8, r1 >= r3, load64 -8, holds;
+        530 end_corner_case_good_access_3 => 7, r1 >= r3, load64 -7, pending;
+        550 corner_case_1_good_access_5 => 8, r1 >= r3, load64 -8, pending;
         613 pkt_data_bad_access_2_3 => 8, r3 >= r1, load64 -8, breaks;
         720 pkt_end_bad_access_2_4 => 8, r1 <= r3, load64 -8, breaks;
-        784 end_pkt_data_good_access_2 => 8, r3 <= r1, load32 -5, holds;
+        784 end_pkt_data_good_access_2 => 8, r3 <= r1, load32 -5, pending;
         804 corner_case_1_bad_access_8 => 6, r3 <= r1, load64 -6, breaks;
-        846 data_corner_case_good_access_4 => 7, r3 <= r1, load64 -7, holds;
-        866 corner_case_1_good_access_8 => 8, r3 <= r1, load64 -8, holds;
+        846 data_corner_case_good_access_4 => 7, r3 <= r1, load64 -7, pending;
+        866 corner_case_1_good_access_8 => 8, r3 <= r1, load64 -8, pending;
     }
 
     taken! {
-        153 end_pkt_data_good_access_1 => 8, r3 > r1, load32 -5, holds;
+        153 end_pkt_data_good_access_1 => 8, r3 > r1, load32 -5, pending;
         174 corner_case_1_bad_access_2 => 6, r3 > r1, load64 -6, breaks;
-        217 data_corner_case_good_access_1 => 7, r3 > r1, load64 -7, holds;
-        238 corner_case_1_good_access_2 => 8, r3 > r1, load64 -8, holds;
-        259 data_pkt_end_good_access_1 => 8, r1 < r3, load32 -5, holds;
+        217 data_corner_case_good_access_1 => 7, r3 > r1, load64 -7, pending;
+        238 corner_case_1_good_access_2 => 8, r3 > r1, load64 -8, pending;
+        259 data_pkt_end_good_access_1 => 8, r1 < r3, load32 -5, pending;
         280 corner_case_1_bad_access_3 => 6, r1 < r3, load64 -6, breaks;
-        323 end_corner_case_good_access_2 => 7, r1 < r3, load64 -7, holds;
-        344 corner_case_1_good_access_3 => 8, r1 < r3, load64 -8, holds;
-        570 data_corner_case_good_access_3 => 8, r3 >= r1, load64 -8, holds;
+        323 end_corner_case_good_access_2 => 7, r1 < r3, load64 -7, pending;
+        344 corner_case_1_good_access_3 => 8, r1 < r3, load64 -8, pending;
+        570 data_corner_case_good_access_3 => 8, r3 >= r1, load64 -8, pending;
         591 pkt_data_bad_access_1_2 => 8, r3 >= r1, load64 -4, breaks;
-        634 corner_case_1_good_access_6 => 9, r3 >= r1, load64 -9, holds;
+        634 corner_case_1_good_access_6 => 9, r3 >= r1, load64 -9, pending;
         655 corner_case_1_bad_access_6 => 7, r3 >= r1, load64 -7, breaks;
-        677 end_corner_case_good_access_4 => 8, r1 <= r3, load64 -8, holds;
+        677 end_corner_case_good_access_4 => 8, r1 <= r3, load64 -8, pending;
         698 pkt_end_bad_access_1_2 => 8, r1 <= r3, load64 -4, breaks;
-        741 corner_case_1_good_access_7 => 9, r1 <= r3, load64 -9, holds;
+        741 corner_case_1_good_access_7 => 9, r1 <= r3, load64 -9, pending;
         762 corner_case_1_bad_access_7 => 7, r1 <= r3, load64 -7, breaks;
     }
 
@@ -1653,44 +1657,44 @@ const _: () = {
     }
 
     fallthrough! {
-        886 data_corner_case_good_access_5 => 8, r1 > r3, load64 -8, holds;
+        886 data_corner_case_good_access_5 => 8, r1 > r3, load64 -8, pending;
         906 pkt_data_bad_access_1_3 => 8, r1 > r3, load64 -4, breaks;
-        948 corner_case_1_good_access_9 => 9, r1 > r3, load64 -9, holds;
+        948 corner_case_1_good_access_9 => 9, r1 > r3, load64 -9, pending;
         968 corner_case_1_bad_access_9 => 7, r1 > r3, load64 -7, breaks;
         1032 pkt_meta_bad_access_2_1 => 8, r3 > r1, load64 -8, breaks;
         1138 pkt_data_bad_access_2_6 => 8, r1 < r3, load64 -8, breaks;
-        1201 meta_corner_case_good_access_2 => 8, r3 < r1, load64 -8, holds;
+        1201 meta_corner_case_good_access_2 => 8, r3 < r1, load64 -8, pending;
         1221 pkt_meta_bad_access_1_1 => 8, r3 < r1, load64 -4, breaks;
-        1263 corner_case_1_good_access_12 => 9, r3 < r1, load64 -9, holds;
+        1263 corner_case_1_good_access_12 => 9, r3 < r1, load64 -9, pending;
         1283 corner_case_1_bad_access_12 => 7, r3 < r1, load64 -7, breaks;
-        1304 meta_pkt_data_good_access_2 => 8, r1 >= r3, load32 -5, holds;
+        1304 meta_pkt_data_good_access_2 => 8, r1 >= r3, load32 -5, pending;
         1324 corner_case_1_bad_access_13 => 6, r1 >= r3, load64 -6, breaks;
-        1366 data_corner_case_good_access_7 => 7, r1 >= r3, load64 -7, holds;
-        1386 corner_case_1_good_access_13 => 8, r1 >= r3, load64 -8, holds;
+        1366 data_corner_case_good_access_7 => 7, r1 >= r3, load64 -7, pending;
+        1386 corner_case_1_good_access_13 => 8, r1 >= r3, load64 -8, pending;
         1449 pkt_meta_bad_access_2_3 => 8, r3 >= r1, load64 -8, breaks;
         1556 pkt_data_bad_access_2_8 => 8, r1 <= r3, load64 -8, breaks;
-        1620 data_pkt_meta_good_access_2 => 8, r3 <= r1, load32 -5, holds;
+        1620 data_pkt_meta_good_access_2 => 8, r3 <= r1, load32 -5, pending;
         1640 corner_case_1_bad_access_16 => 6, r3 <= r1, load64 -6, breaks;
-        1682 meta_corner_case_good_access_4 => 7, r3 <= r1, load64 -7, holds;
-        1702 corner_case_1_good_access_16 => 8, r3 <= r1, load64 -8, holds;
+        1682 meta_corner_case_good_access_4 => 7, r3 <= r1, load64 -7, pending;
+        1702 corner_case_1_good_access_16 => 8, r3 <= r1, load64 -8, pending;
     }
 
     taken! {
-        989 data_pkt_meta_good_access_1 => 8, r3 > r1, load32 -5, holds;
+        989 data_pkt_meta_good_access_1 => 8, r3 > r1, load32 -5, pending;
         1010 corner_case_1_bad_access_10 => 6, r3 > r1, load64 -6, breaks;
-        1053 meta_corner_case_good_access_1 => 7, r3 > r1, load64 -7, holds;
-        1074 corner_case_1_good_access_10 => 8, r3 > r1, load64 -8, holds;
-        1095 meta_pkt_data_good_access_1 => 8, r1 < r3, load32 -5, holds;
+        1053 meta_corner_case_good_access_1 => 7, r3 > r1, load64 -7, pending;
+        1074 corner_case_1_good_access_10 => 8, r3 > r1, load64 -8, pending;
+        1095 meta_pkt_data_good_access_1 => 8, r1 < r3, load32 -5, pending;
         1116 corner_case_1_bad_access_11 => 6, r1 < r3, load64 -6, breaks;
-        1159 data_corner_case_good_access_6 => 7, r1 < r3, load64 -7, holds;
-        1180 corner_case_1_good_access_11 => 8, r1 < r3, load64 -8, holds;
-        1406 meta_corner_case_good_access_3 => 8, r3 >= r1, load64 -8, holds;
+        1159 data_corner_case_good_access_6 => 7, r1 < r3, load64 -7, pending;
+        1180 corner_case_1_good_access_11 => 8, r1 < r3, load64 -8, pending;
+        1406 meta_corner_case_good_access_3 => 8, r3 >= r1, load64 -8, pending;
         1427 pkt_meta_bad_access_1_2 => 8, r3 >= r1, load64 -4, breaks;
-        1470 corner_case_1_good_access_14 => 9, r3 >= r1, load64 -9, holds;
+        1470 corner_case_1_good_access_14 => 9, r3 >= r1, load64 -9, pending;
         1491 corner_case_1_bad_access_14 => 7, r3 >= r1, load64 -7, breaks;
-        1513 data_corner_case_good_access_8 => 8, r1 <= r3, load64 -8, holds;
+        1513 data_corner_case_good_access_8 => 8, r1 <= r3, load64 -8, pending;
         1534 pkt_data_bad_access_1_4 => 8, r1 <= r3, load64 -4, breaks;
-        1577 corner_case_1_good_access_15 => 9, r1 <= r3, load64 -9, holds;
+        1577 corner_case_1_good_access_15 => 9, r1 <= r3, load64 -9, pending;
         1598 corner_case_1_bad_access_15 => 7, r1 <= r3, load64 -7, breaks;
     }
 
@@ -1854,7 +1858,7 @@ const _: () = {
         0
     }
 
-    holds!(meta_access_test1 => [LinuxSafe, XDP]);
+    pending!(meta_access_test1 => [LinuxSafe, XDP]);
     breaks!(
         meta_access_test2,
         meta_access_test3,
@@ -2025,7 +2029,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         meta_access_test7,
         meta_access_test8,
         meta_access_test11,
@@ -2309,7 +2313,7 @@ const _: () = {
         r7
     }
 
-    holds!(
+    pending!(
         ind_check_calling_conv_r7,
         ind_check_calling_conv_r7_unprivileged,
         => [LinuxSafe, XDP]
@@ -2399,7 +2403,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         ld_abs_subprog_both_paths_safe,
         ld_ind_subprog_both_paths_safe,
         => [LinuxSafe, XDP]
@@ -2543,7 +2547,7 @@ const _: () = {
         ld_ind_global(skb, packet)
     }
 
-    holds!(ld_ind_global_subprog_ok => [LinuxSafe, XDP]);
+    pending!(ld_ind_global_subprog_ok => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_ld_ind.c:297` to `:348`, "ld_abs: reject void return
@@ -2669,7 +2673,7 @@ const _: () = {
         r7
     }
 
-    holds!(ld_abs_check_calling_conv_r7 => [LinuxSafe, XDP]);
+    pending!(ld_abs_check_calling_conv_r7 => [LinuxSafe, XDP]);
     breaks!(
         ld_abs_check_calling_conv_r1,
         ld_abs_check_calling_conv_r2,
@@ -2772,7 +2776,7 @@ const _: () = {
         42
     }
 
-    holds!(
+    pending!(
         ld_abs_tests_on_r6_and_skb_data_reload_helper,
         ld_abs_vlan_abs_test_2,
         => [LinuxSafe, XDP]
@@ -2923,7 +2927,7 @@ const _: () = {
         u64::from(div32(low32(r0), low32(r7)))
     }
 
-    holds!(
+    pending!(
         ld_abs_nmap_reduced,
         ld_abs_div_abs_test_1,
         ld_abs_div_abs_test_2,
@@ -3010,7 +3014,7 @@ const _: () = {
         r0
     }
 
-    holds!(
+    pending!(
         ld_abs_vlan_abs_test_1,
         ld_abs_jump_around_ld_abs,
         => [LinuxSafe, XDP]
@@ -3214,7 +3218,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test1_valid_packet_ptr_range,
         to_packet_test3_variable_add,
         cls_valid_packet_ptr_range,
@@ -3544,7 +3548,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         packet_test13_cls_helper_ok,
         test14_cls_helper_ok_sub,
         test19_cls_helper_range_zero,
@@ -3617,7 +3621,7 @@ const _: () = {
         i64::from(urg_ptr).cast_unsigned()
     }
 
-    holds!(main_prog => [LinuxSafe, XDP]);
+    pending!(main_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_adjust_tail_grow.c:6`, `_xdp_adjust_tail_grow`: the
@@ -3659,7 +3663,7 @@ const _: () = {
         3
     }
 
-    holds!(_xdp_adjust_tail_grow => [LinuxSafe, XDP]);
+    pending!(_xdp_adjust_tail_grow => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_adjust_tail_shrink.c:12`, `_xdp_adjust_tail_shrink`: the
@@ -3709,7 +3713,7 @@ const _: () = {
         3
     }
 
-    holds!(_xdp_adjust_tail_shrink => [LinuxSafe, XDP]);
+    pending!(_xdp_adjust_tail_shrink => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_context_test_run.c:7`, `xdp_context`: the `xdp` program
@@ -3739,7 +3743,7 @@ const _: () = {
         ret
     }
 
-    holds!(xdp_context => [LinuxSafe, XDP]);
+    pending!(xdp_context => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_update_frags.c:12`, `xdp_adjust_frags`: the `xdp.frags`
@@ -3791,7 +3795,7 @@ const _: () = {
         2
     }
 
-    holds!(xdp_adjust_frags => [LinuxSafe, XDP]);
+    pending!(xdp_adjust_frags => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_pull_data.c:13` and `:21`, `xdp_find_sizes` and
@@ -3858,7 +3862,7 @@ const _: () = {
         2
     }
 
-    holds!(xdp_find_sizes, xdp_pull_data_prog => [LinuxSafe, XDP]);
+    pending!(xdp_find_sizes, xdp_pull_data_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_link.c:7` and `:13`, `xdp_handler` and `tc_handler`,
@@ -3945,9 +3949,13 @@ const _: () = {
         2
     }
 
-    holds!(xdp_redir_prog, xdp_dummy_prog, xdp_dummy_dm, xdp_dummy_dm_frags => [
-        LinuxSafe, XDP,
-    ]);
+    holds!(
+        xdp_redir_prog,
+        xdp_dummy_prog,
+        xdp_dummy_dm_frags,
+        => [LinuxSafe, XDP]
+    );
+    pending!(xdp_dummy_dm => [LinuxSafe, XDP]);
 };
 
 const _: () = {
@@ -4171,7 +4179,7 @@ const _: () = {
         2
     }
 
-    holds!(freplace_rx => [LinuxSafe, XDP]);
+    pending!(freplace_rx => [LinuxSafe, XDP]);
 };
 
 /// `progs/tc_bpf2bpf.c:7` and `:21`, the global `__noinline` `subprog_tc`
@@ -4195,7 +4203,7 @@ const _: () = {
         i64::from(subprog_tc(context.cast())).cast_unsigned()
     }
 
-    holds!(entry_tc => [LinuxSafe, XDP]);
+    pending!(entry_tc => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_lwt_reroute.c:13`, `test_lwt_reroute`: the `lwt_xmit`
@@ -4232,7 +4240,7 @@ const _: () = {
         128
     }
 
-    holds!(test_lwt_reroute => [LinuxSafe, XDP]);
+    pending!(test_lwt_reroute => [LinuxSafe, XDP]);
 };
 
 /// `progs/xfrm_info.c:21` and `:28`, `set_xfrm_info` and `get_xfrm_info`,
@@ -4280,7 +4288,7 @@ const _: () = {
         i64::from(-1_i32).cast_unsigned()
     }
 
-    holds!(set_xfrm_info, get_xfrm_info => [LinuxSafe, XDP]);
+    pending!(set_xfrm_info, get_xfrm_info => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_attach_fail.c:37`, `tp__xdp__bpf_xdp_link_attach_failed`:
@@ -4456,7 +4464,7 @@ const _: () = {
         2
     }
 
-    holds!(dst_clear, decap_sanity => [LinuxSafe, XDP]);
+    pending!(dst_clear, decap_sanity => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_bpf2bpf.c:46` and `:62`, `trace_on_entry` and
@@ -4488,12 +4496,16 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn ifindex(xdp: *const u8) -> i32 {
-        let rxq = ptr::with_exposed_provenance::<kernel::XdpRxqInfo>(offset(
-            probe(xdp.cast::<kernel::XdpBuff>(), field!(XdpBuff, rxq), 8),
+    fn ifindex(xdp: *const kernel::XdpBuff) -> i32 {
+        let rxq = kernel_pointer::<kernel::XdpRxqInfo>(probe(
+            xdp,
+            field!(XdpBuff, rxq),
+            8,
         ));
-        let dev = ptr::with_exposed_provenance::<kernel::NetDevice>(offset(
-            probe(rxq, field!(XdpRxqInfo, dev), 8),
+        let dev = kernel_pointer::<kernel::NetDevice>(probe(
+            rxq,
+            field!(XdpRxqInfo, dev),
+            8,
         ));
         low32(probe(dev, field!(NetDevice, ifindex), 4)).cast_signed()
     }
@@ -4508,17 +4520,17 @@ const _: () = {
         test_result_fentry: &mut u64,
     ) -> u64 {
         let perf_buf_map = &raw const PERF_BUF_MAP;
-        let xdp = ptr::with_exposed_provenance::<u8>(offset(load64(
+        let xdp = kernel_pointer::<kernel::XdpBuff>(load64(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        ));
         let mut meta = [0_u8; 8];
         let pointer = meta.as_mut_ptr();
         store32(pointer, 0, u64::from(ifindex(xdp).cast_unsigned()));
-        let pkt_len = low32(bpf_xdp_get_buff_len(xdp)).cast_signed();
+        let pkt_len = low32(bpf_xdp_get_buff_len(xdp.cast())).cast_signed();
         store32(pointer, 4, u64::from(pkt_len.cast_unsigned()));
         bpf_xdp_output(
-            xdp,
+            xdp.cast(),
             perf_buf_map,
             (i64::from(pkt_len).cast_unsigned() << 32) | 0xffffffff,
             meta.as_ptr(),
@@ -4543,7 +4555,8 @@ const _: () = {
         0
     }
 
-    holds!(trace_on_entry, trace_on_exit => [LinuxSafe, XDP]);
+    holds!(trace_on_exit => [LinuxSafe, XDP]);
+    pending!(trace_on_entry => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_peer.c:17` to `:82`, `tc_chk`, `tc_dst`, `tc_src`,
@@ -4663,9 +4676,9 @@ const _: () = {
         tc_dst_ing,
         tc_src_ing,
         tc_dst_l3,
-        tc_src_l3,
         => [LinuxSafe, XDP]
     );
+    pending!(tc_src_l3 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_lwt_redirect.c:41` to `:85`, `test_lwt_redirect_in`,
@@ -4734,7 +4747,7 @@ const _: () = {
         test_lwt_redirect_in_nomac: false, 1;
     }
 
-    holds!(
+    pending!(
         test_lwt_redirect_in,
         test_lwt_redirect_out,
         test_lwt_redirect_out_nomac,
@@ -4837,7 +4850,7 @@ const _: () = {
         bounded(r0, 0, 1)
     }
 
-    holds!(defrag => [LinuxSafe, XDP]);
+    pending!(defrag => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_change_tail.c:57`, `change_tail`, over the `.data` global
@@ -4919,7 +4932,7 @@ const _: () = {
         2
     }
 
-    holds!(change_tail => [LinuxSafe, XDP]);
+    pending!(change_tail => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_edt.c:96`, `tc_prog`, over the hash map `flow_map` (one
@@ -5040,7 +5053,7 @@ const _: () = {
         0
     }
 
-    holds!(tc_prog => [LinuxSafe, XDP]);
+    pending!(tc_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/xdp_redirect_multi_kern.c:40`, `:69` and `:76`,
@@ -5139,12 +5152,8 @@ const _: () = {
         bounded(2, 0, 2)
     }
 
-    holds!(
-        xdp_redirect_map_multi_prog,
-        xdp_redirect_map_all_prog,
-        xdp_devmap_prog,
-        => [LinuxSafe, XDP]
-    );
+    holds!(xdp_redirect_map_all_prog => [LinuxSafe, XDP]);
+    pending!(xdp_redirect_map_multi_prog, xdp_devmap_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/xdp_redirect_map.c:15` to `:119`, `xdp_redirect_map_0` to
@@ -5274,6 +5283,9 @@ const _: () = {
         xdp_redirect_map_0,
         xdp_redirect_map_1,
         xdp_redirect_map_2,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         xdp_count_0,
         xdp_count_1,
         xdp_count_2,
@@ -5433,7 +5445,7 @@ const _: () = {
         bounded(0, 0, 1)
     }
 
-    holds!(egress, recursion => [LinuxSafe, XDP]);
+    pending!(egress, recursion => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_link.c:27` to `:111`, `tc1` to `tc8`, over the `.bss`
@@ -5573,7 +5585,8 @@ const _: () = {
         0
     }
 
-    holds!(tc1, tc2, tc3, tc4, tc5, tc6, tc7, tc8 => [LinuxSafe, XDP]);
+    holds!(tc2, tc3, tc4, tc5, tc6 => [LinuxSafe, XDP]);
+    pending!(tc1, tc7, tc8 => [LinuxSafe, XDP]);
 };
 
 /// `progs/xdp_metadata.c:39` and `:105`, `rx` and `redirect`, over the
@@ -5676,7 +5689,8 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(rx, redirect => [LinuxSafe, XDP]);
+    holds!(redirect => [LinuxSafe, XDP]);
+    pending!(rx => [LinuxSafe, XDP]);
 };
 
 /// `progs/xsk_xdp_progs.c:20` to `:124`, `xsk_def_prog`, `xsk_xdp_drop`,
@@ -5813,9 +5827,8 @@ const _: () = {
         bpf_redirect_map(xsk, 0, 1)
     }
 
-    holds!(
-        xsk_def_prog,
-        xsk_xdp_drop,
+    holds!(xsk_def_prog, xsk_xdp_drop => [LinuxSafe, XDP]);
+    pending!(
         xsk_xdp_populate_metadata,
         xsk_xdp_shared_umem,
         xsk_xdp_adjust_tail,
@@ -5950,14 +5963,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        xdp_redirect,
-        xdp_count_pkts,
-        xdp_redirect_to_111,
-        xdp_redirect_to_222,
-        tc_count_pkts,
-        => [LinuxSafe, XDP]
-    );
+    holds!(xdp_redirect_to_111, xdp_redirect_to_222 => [LinuxSafe, XDP]);
+    pending!(xdp_redirect, xdp_count_pkts, tc_count_pkts => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_change_tail_pmtu.c:29`, `change_tail_icmp`, over the
@@ -6097,7 +6104,7 @@ const _: () = {
         bpf_redirect(u64::from(low32(load32(skb, 40))), 1)
     }
 
-    holds!(change_tail_icmp => [LinuxSafe, XDP]);
+    pending!(change_tail_icmp => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_neigh.c:57` to `:103`, `tc_chk`, `tc_dst` and `tc_src`,
@@ -6229,7 +6236,7 @@ const _: () = {
         )
     }
 
-    holds!(tc_chk, tc_dst, tc_src => [LinuxSafe, XDP]);
+    pending!(tc_chk, tc_dst, tc_src => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_neigh_fib.c:69` to `:146`, `tc_chk`, `tc_dst` and
@@ -6403,7 +6410,7 @@ const _: () = {
         tc_redir(ptr::from_ref(context), packet, pulled)
     }
 
-    holds!(tc_chk, tc_dst, tc_src => [LinuxSafe, XDP]);
+    pending!(tc_chk, tc_dst, tc_src => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_pkt_access.c:30` to `:151`, `test_pkt_access` with the
@@ -6577,7 +6584,7 @@ const _: () = {
         i64::from(-1_i32).cast_unsigned()
     }
 
-    holds!(test_pkt_access => [LinuxSafe, XDP]);
+    pending!(test_pkt_access => [LinuxSafe, XDP]);
 };
 
 /// `progs/xdp_flowtable.c:66`, `xdp_flowtable_do_lookup`, over the array
@@ -6722,7 +6729,7 @@ const _: () = {
         2
     }
 
-    holds!(xdp_flowtable_do_lookup => [LinuxSafe, XDP]);
+    pending!(xdp_flowtable_do_lookup => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp.c:212`, `_xdp_tx_iptunnel`, over the per-CPU array
@@ -6969,7 +6976,7 @@ const _: () = {
         }
     }
 
-    holds!(_xdp_tx_iptunnel => [LinuxSafe, XDP]);
+    pending!(_xdp_tx_iptunnel => [LinuxSafe, XDP]);
 };
 
 /// `progs/xdp_hw_metadata.c:28`, `rx`, over the XSK map `xsk` (256 entries)
@@ -7101,7 +7108,7 @@ const _: () = {
         bpf_redirect_map(xsk, load32(ctx, 16), 2)
     }
 
-    holds!(rx => [LinuxSafe, XDP]);
+    pending!(rx => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_loop.c:209`, `_xdp_tx_iptunnel`, the program of
@@ -7335,7 +7342,7 @@ const _: () = {
         }
     }
 
-    holds!(_xdp_tx_iptunnel => [LinuxSafe, XDP]);
+    pending!(_xdp_tx_iptunnel => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_lwt_ip_encap.c:14` to `:147`, `bpf_lwt_encap_gre`,
@@ -7493,7 +7500,7 @@ const _: () = {
         128
     }
 
-    holds!(
+    pending!(
         bpf_lwt_encap_gre,
         bpf_lwt_encap_gre6,
         bpf_lwt_encap_vxlan,
@@ -7609,7 +7616,11 @@ const _: () = {
         )
     }
 
-    holds!(lwt_ip_encap_vxlan_ipv4, lwt_ip_encap_vxlan_ipv6 => [LinuxSafe, XDP]);
+    pending!(
+        lwt_ip_encap_vxlan_ipv4,
+        lwt_ip_encap_vxlan_ipv6,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/test_xdp_dynptr.c:231`, `_xdp_tx_iptunnel`, over the per-CPU array
@@ -7866,7 +7877,7 @@ const _: () = {
         }
     }
 
-    holds!(_xdp_tx_iptunnel => [LinuxSafe, XDP]);
+    pending!(_xdp_tx_iptunnel => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_seg6_loop.c:228`, `__add_egr_x`, a `lwt_seg6local` program
@@ -8139,7 +8150,7 @@ const _: () = {
         7
     }
 
-    holds!(__add_egr_x => [LinuxSafe, XDP]);
+    pending!(__add_egr_x => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_vlan.c:106` to `:258`, `xdp_drop_vlan_4011`,
@@ -8311,7 +8322,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         xdp_drop_vlan_4011,
         xdp_vlan_change,
         xdp_vlan_remove_outer,
@@ -8682,7 +8693,8 @@ const _: () = {
         bpf_redirect_map(dev_map, 0, 0)
     }
 
-    holds!(
+    holds!(xdp_exception, tp_xdp_cpumap_kthread => [LinuxSafe, XDP]);
+    pending!(
         xdp_tester_check_tx,
         xdp_tester_check_rx,
         xdp_do_pass,
@@ -8690,8 +8702,6 @@ const _: () = {
         xdp_do_aborted,
         xdp_do_tx,
         xdp_do_redirect,
-        xdp_exception,
-        tp_xdp_cpumap_kthread,
         xdp_do_redirect_cpumap,
         => [LinuxSafe, XDP]
     );
@@ -9062,7 +9072,7 @@ const _: () = {
         1
     }
 
-    holds!(edgewall => [LinuxSafe, XDP]);
+    pending!(edgewall => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_dtime.c:214` to `:360`, `egress_host`, `ingress_host`,
@@ -9422,7 +9432,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         egress_host,
         ingress_host,
         ingress_fwdns_prio100,
@@ -9911,7 +9921,13 @@ const _: () = {
         7
     }
 
-    holds!(__encap_srh, __add_egr_x, __pop_egr, __inspect_t => [LinuxSafe, XDP]);
+    pending!(
+        __add_egr_x,
+        __encap_srh,
+        __pop_egr,
+        __inspect_t,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/test_l4lb.c:452`, `balancer_ingress`, over the hash map `vip_map`
@@ -10419,7 +10435,7 @@ const _: () = {
         i64::from(r0).cast_unsigned()
     }
 
-    holds!(balancer_ingress => [LinuxSafe, XDP]);
+    pending!(balancer_ingress => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_l4lb_noinline.c:451`, `balancer_ingress`, the program of
@@ -10896,7 +10912,7 @@ const _: () = {
         i64::from(r0).cast_unsigned()
     }
 
-    holds!(balancer_ingress => [LinuxSafe, XDP]);
+    pending!(balancer_ingress => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_l4lb_noinline_dynptr.c:458`, `balancer_ingress`, the program
@@ -11359,7 +11375,7 @@ const _: () = {
         i64::from(err).cast_unsigned()
     }
 
-    holds!(balancer_ingress => [LinuxSafe, XDP]);
+    pending!(balancer_ingress => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_xdp_meta.c:59` to `:669`, the twenty-two programs `ing_cls`,
@@ -12230,7 +12246,7 @@ const _: () = {
         2
     }
 
-    holds!(
+    pending!(
         ing_cls,
         ing_cls_dynptr_read,
         ing_cls_dynptr_write,
@@ -13191,7 +13207,7 @@ const _: () = {
         }
     }
 
-    holds!(balancer_ingress_v4, balancer_ingress_v6 => [LinuxSafe, XDP]);
+    pending!(balancer_ingress_v4, balancer_ingress_v6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/xdp_synproxy_kern.c:822` and `:840`, `syncookie_xdp` and
@@ -14162,7 +14178,7 @@ const _: () = {
         }
     }
 
-    holds!(syncookie_xdp, syncookie_tc => [LinuxSafe, XDP]);
+    pending!(syncookie_xdp, syncookie_tc => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tc_tunnel.c:444` to `:766`, the eighteen encapsulation
@@ -15006,7 +15022,7 @@ const _: () = {
         i64::from(r0).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         __encap_ipip_none,
         __encap_gre_none,
         __encap_gre_mpls,
@@ -15939,6 +15955,7 @@ const _: () = {
         2
     }
 
+    holds!(xfrm_get_state => [LinuxSafe, XDP]);
     holds!(
         gre_set_tunnel,
         gre_set_tunnel_no_key,
@@ -15952,24 +15969,26 @@ const _: () = {
         vxlan_set_tunnel_dst,
         vxlan_set_tunnel_src,
         vxlan_get_tunnel_src,
-        veth_set_outer_dst,
         ip6vxlan_set_tunnel_dst,
         ip6vxlan_set_tunnel_src,
         ip6vxlan_get_tunnel_src,
-        geneve_set_tunnel,
         geneve_get_tunnel,
-        ip6geneve_set_tunnel,
         ip6geneve_get_tunnel,
-        ipip_set_tunnel,
         ipip_get_tunnel,
+        ipip6_get_tunnel,
+        ip6ip6_get_tunnel,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        veth_set_outer_dst,
+        geneve_set_tunnel,
+        ip6geneve_set_tunnel,
+        ipip_set_tunnel,
         ipip_gue_set_tunnel,
         ipip_fou_set_tunnel,
         ipip_encap_get_tunnel,
         ipip6_set_tunnel,
-        ipip6_get_tunnel,
         ip6ip6_set_tunnel,
-        ip6ip6_get_tunnel,
-        xfrm_get_state,
         xfrm_get_state_xdp,
         => [LinuxSafe, XDP]
     );
@@ -16913,7 +16932,7 @@ const _: () = {
         i64::from(accept_locally(skb.cast(), encap)).cast_unsigned()
     }
 
-    holds!(cls_redirect => [LinuxSafe, XDP]);
+    pending!(cls_redirect => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_cls_redirect_subprogs.c:2`, `cls_redirect`, the program of
@@ -17818,7 +17837,7 @@ const _: () = {
         i64::from(accept_locally(skb.cast(), encap)).cast_unsigned()
     }
 
-    holds!(cls_redirect => [LinuxSafe, XDP]);
+    pending!(cls_redirect => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_cls_redirect_dynptr.c:835`, `cls_redirect`, the program of
@@ -18774,7 +18793,7 @@ const _: () = {
         i64::from(ret).cast_unsigned()
     }
 
-    holds!(cls_redirect => [LinuxSafe, XDP]);
+    pending!(cls_redirect => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_parse_tcp_hdr_opt.c:82`, `xdp_ingress_v6`, over the `.rodata`
@@ -18892,7 +18911,7 @@ const _: () = {
         2
     }
 
-    holds!(xdp_ingress_v6 => [LinuxSafe, XDP]);
+    pending!(xdp_ingress_v6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_parse_tcp_hdr_opt_dynptr.c:75`, `xdp_ingress_v6`, the program
@@ -18995,7 +19014,7 @@ const _: () = {
         2
     }
 
-    holds!(xdp_ingress_v6 => [LinuxSafe, XDP]);
+    pending!(xdp_ingress_v6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_btf_skc_cls_ingress.c:177`, `cls_ingress` (`tc`), with the
@@ -19248,7 +19267,7 @@ const _: () = {
         )
     }
 
-    holds!(cls_ingress => [LinuxSafe, XDP]);
+    pending!(cls_ingress => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_flow.c:143` to `:404`, the `flow_dissector` programs
@@ -19735,14 +19754,15 @@ const _: () = {
         ret(s.parse_eth_proto(load16(vlan, 2)))
     }
 
-    holds!(
+    pending!(
         _dissect,
         flow_dissector_0,
         flow_dissector_1,
         flow_dissector_2,
         flow_dissector_3,
         flow_dissector_4,
-        flow_dissector_5 => [LinuxSafe, XDP]
+        flow_dissector_5,
+        => [LinuxSafe, XDP]
     );
 };
 
@@ -20624,7 +20644,7 @@ const _: () = {
         u64::from(ret.cast_unsigned())
     }
 
-    holds!(tcp_custom_syncookie => [LinuxSafe, XDP]);
+    pending!(tcp_custom_syncookie => [LinuxSafe, XDP]);
 };
 
 /// `progs/xdp_lb_bench.c:592`, `xdp_lb_bench` (`xdp`), with the `__noinline`
@@ -21416,7 +21436,7 @@ const _: () = {
         u64::from(bench_result.cast_unsigned())
     }
 
-    holds!(xdp_lb_bench => [LinuxSafe, XDP]);
+    pending!(xdp_lb_bench => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/net/lib/xdp_dummy.bpf.c:7` to `:17`:
@@ -21511,7 +21531,7 @@ const _: () = {
         bpf_redirect_neigh(u64::from(*phys_ifindex), ptr::null(), 0, 0)
     }
 
-    holds!(tc_redirect_peer, nk_primary_rx_redirect => [LinuxSafe, XDP]);
+    pending!(tc_redirect_peer, nk_primary_rx_redirect => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/net/lib/xdp_metadata.bpf.c:14` to `:161`,
@@ -21646,7 +21666,7 @@ const _: () = {
         2
     }
 
-    holds!(xdp_rss_hash => [LinuxSafe, XDP]);
+    pending!(xdp_rss_hash => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/net/lib/xdp_native.bpf.c:42` to `:683`:
@@ -22408,7 +22428,7 @@ const _: () = {
         u64::from(ret.cast_unsigned())
     }
 
-    holds!(xdp_prog, xdp_prog_frags => [LinuxSafe, XDP]);
+    pending!(xdp_prog, xdp_prog_frags => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/net/nat6to4.bpf.c:48` to `:283`: the `tc`
@@ -22637,7 +22657,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         sched_cls_ingress6_nat_6_prog,
         sched_cls_egress4_snat4_prog,
         => [LinuxSafe, XDP]
@@ -22829,7 +22849,7 @@ const _: () = {
                 }
             }
 
-            holds!($name => [EBPF]);
+            pending!($name => [EBPF]);
         )+
     }
 

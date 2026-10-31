@@ -68,6 +68,15 @@ macro_rules! admits {
     ($plan:ident, $action:ident, $condition:expr) => {{ $condition }};
 }
 
+// 교시: "이때 버전값은 당연하겠지만 콘솔에 하드코딩해선 안 된다."
+// The active package supplies the displayed release after automatic admission.
+fn release_version(release: &Value) -> Value {
+    release["implementationPackageVersion"]
+        .as_str()
+        .and_then(|package| package.split('_').nth(1))
+        .map_or_else(|| release["version"].clone(), Value::from)
+}
+
 struct State {
     settings: Settings,
     #[cfg(feature = "accounts")]
@@ -95,7 +104,7 @@ struct State {
     #[cfg(feature = "filesystem")]
     mounts: Option<mounts::Mounts>,
     identity: relay::Identity,
-    reporting: relay::Progress,
+    reporting: Option<relay::Progress>,
     #[cfg(feature = "inventory")]
     telemetry: Option<crate::telemetry::Sampler>,
     #[cfg(feature = "inventory")]
@@ -110,6 +119,16 @@ struct State {
 }
 
 impl State {
+    // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
+    async fn reporting(&self) -> Result<Value> {
+        match &self.reporting {
+            Some(reporting) => {
+                Ok(serde_json::to_value(reporting.snapshot().await?)?)
+            }
+            None => Ok(Value::Null),
+        }
+    }
+
     #[cfg(feature = "inventory")]
     async fn sample(&self) -> Result<wasm_direct_console::telemetry::Sample> {
         // 교시: "wasm-direct-core task spawn + pipe2 로"
@@ -365,9 +384,7 @@ impl State {
             let subject = user.sub.clone();
             let registered = self
                 .ledger
-                .read(move |ledger| {
-                    Ok(ledger.relay_bindings.contains_key(&subject))
-                })
+                .read(move |ledger| Ok(ledger.relay_registered(&subject)))
                 .await?;
             return Ok(json!({"user":user,"document":document,
                 "controllerId":self.identity.id,"local":local,"remoteRegistered":registered}));
@@ -380,9 +397,7 @@ impl State {
             let subject = user.sub.clone();
             let registered = self
                 .ledger
-                .read(move |ledger| {
-                    Ok(ledger.relay_bindings.contains_key(&subject))
-                })
+                .read(move |ledger| Ok(ledger.relay_registered(&subject)))
                 .await?;
             if !registered {
                 return Err(ErrorKind::NotFound.into());
@@ -729,7 +744,7 @@ impl State {
                 .read(move |ledger| {
                     Ok((
                         if accounts {
-                            ledger.relay_bindings.contains_key(&owner)
+                            ledger.relay_registered(&owner)
                         } else {
                             ledger.cloud_links.contains_key(&owner)
                         },
@@ -741,7 +756,7 @@ impl State {
                 })
                 .await?;
             return Ok(json!({"cloudLinked":linked,"localActive":active,
-                "reporting":self.reporting.snapshot().await?}));
+                "reporting":self.reporting().await?}));
         }
         #[cfg(feature = "desktop")]
         if admits!(plan, Desktop, method == "GET" && path == "/v1/desktop") {
@@ -1117,7 +1132,8 @@ async fn publish_report(
     snapshot: Option<Snapshot>,
     outcomes: Vec<Outcome>,
 ) -> Result<wasm_direct_console::control::Reply> {
-    state.reporting.stage("identity").await?;
+    let reporting = state.reporting.as_ref().ok_or(ErrorKind::NotConnected)?;
+    reporting.stage("identity").await?;
     #[cfg(feature = "inventory")]
     let telemetry = match &state.telemetry {
         Some(_) => state.sample().await?,
@@ -1134,7 +1150,7 @@ async fn publish_report(
             snapshot,
             outcomes,
         },
-        &state.reporting,
+        reporting,
         &telemetry,
     )
     .await?;
@@ -1293,6 +1309,7 @@ fn watch_commands(
 }
 
 async fn bridge(state: Rc<State>) -> Result<()> {
+    let reporting = state.reporting.as_ref().ok_or(ErrorKind::NotConnected)?;
     let mut revisions = BTreeMap::<String, u64>::new();
     let mut pending = BTreeMap::<String, (Outcome, bool)>::new();
     let mut watchers = BTreeMap::<(String, u64), Watching>::new();
@@ -1302,7 +1319,7 @@ async fn bridge(state: Rc<State>) -> Result<()> {
             if state.settings.shutdown.stopped().await? {
                 return Ok(());
             }
-            state.reporting.stage("ledger").await?;
+            reporting.stage("ledger").await?;
             let users = state
                 .ledger
                 .read({
@@ -1443,7 +1460,7 @@ async fn bridge(state: Rc<State>) -> Result<()> {
                         "command {:?}",
                         command.request.operation
                     ));
-                    state.reporting.stage("command").await?;
+                    reporting.stage("command").await?;
                     let outcome =
                         execute_command(&state, &user, &command).await?;
                     let shutdown = command.request.operation
@@ -1682,7 +1699,7 @@ async fn handle_request(
             let release = Value::Null;
             (
                 200,
-                json!({"controller":true,"version":env!("CARGO_PKG_VERSION"),
+                json!({"controller":true,"version":release_version(&release),
             "platform":crate::platform::OS,"arch":crate::platform::ARCH,
             "controllerId":state.identity.id,
             "nativeFileDrag":native_file_drag,
@@ -2009,8 +2026,13 @@ async fn serve_owned(
     } else {
         (None, None)
     };
-    let (reporting, reporting_work) =
-        relay::Progress::open(settings.clone()).await?;
+    // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
+    let (reporting, reporting_work) = if settings.subsystems.relay() {
+        let (reporting, work) = relay::Progress::open(settings.clone()).await?;
+        (Some(reporting), Some(work))
+    } else {
+        (None, None)
+    };
     #[cfg(feature = "relay")]
     let (tunnels, tunnels_work) = if settings.subsystems.relay() {
         let (tunnels, work) = relay::tunnel::Tunnels::open(
@@ -2216,7 +2238,11 @@ async fn serve_owned(
         );
         Ok(server)
     };
-    let reports = crate::task::run(bridge(state.clone()));
+    let reports = if state.settings.subsystems.relay() {
+        futures::future::Either::Left(crate::task::run(bridge(state.clone())))
+    } else {
+        futures::future::Either::Right(core::future::pending::<Result<()>>())
+    };
     let supervision = crate::task::run(supervise(state.clone()));
     let collection = {
         #[cfg(feature = "desktop")]
@@ -2376,15 +2402,21 @@ async fn serve_owned(
         // Each loop owns its submitted eDMA slots. Signal shutdown and settle
         // both works before releasing the ledger, mounts or runtime.
         phase!("reports");
-        if !futures::future::FusedFuture::is_terminated(&reports) {
+        if state.settings.subsystems.relay()
+            && !futures::future::FusedFuture::is_terminated(&reports)
+        {
             let _ = reports.await;
         }
         phase!("enrollments");
         owners_closed = owners_closed.and(state.enrollments.close().await);
         owners_closed = owners_closed.and(enrollment_work.await);
         phase!("reporting");
-        owners_closed = owners_closed.and(state.reporting.close().await);
-        owners_closed = owners_closed.and(reporting_work.await);
+        if let (Some(reporting), Some(work)) =
+            (&state.reporting, reporting_work)
+        {
+            owners_closed = owners_closed.and(reporting.close().await);
+            owners_closed = owners_closed.and(work.await);
+        }
         phase!("wake");
         owners_closed = owners_closed.and(state.wake.close().await);
         owners_closed = owners_closed.and(wake_work.await);

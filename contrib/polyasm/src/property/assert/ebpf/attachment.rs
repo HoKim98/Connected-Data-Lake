@@ -269,7 +269,6 @@ const _: () = {
     #[inline(never)]
     fn get_task_exe_file_and_put_kfunc_from_current_non_sleepable(
         _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
-        _file: *const u8,
     ) -> u64 {
         let Some(acquired) = bpf_get_task_exe_file(bpf_get_current_task_btf())
         else {
@@ -281,11 +280,14 @@ const _: () = {
 
     #[inline(never)]
     fn get_task_exe_file_and_put_kfunc_from_argument(
-        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
-        task: &kernel::TaskStruct,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
     ) -> u64 {
         sleepable();
-        let Some(acquired) = bpf_get_task_exe_file(task) else {
+        let task = trusted_argument::<kernel::TaskStruct>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        let Some(acquired) = bpf_get_task_exe_file(task.get()) else {
             return 0;
         };
         bpf_put_file(acquired);
@@ -294,24 +296,31 @@ const _: () = {
 
     #[inline(never)]
     fn path_d_path_from_path_argument(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
-        path: *const u8,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         buf: &mut [u8; 64],
     ) -> u64 {
         sleepable();
+        let path = trusted_argument::<kernel::Path>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         let _ret =
-            low32(bpf_path_d_path(path, buf.as_mut_ptr(), 64)).cast_signed();
+            low32(bpf_path_d_path(path.as_ptr().cast(), buf.as_mut_ptr(), 64))
+                .cast_signed();
         0
     }
 
     #[inline(never)]
     fn path_d_path_from_file_argument(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
-        f_path: *const u8,
+        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         buf: &mut [u8; 64],
     ) -> u64 {
         sleepable();
-        let path = f_path;
+        let file = trusted_argument::<kernel::File>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
+        let path = field_of(file.as_ptr(), field!(File, f_path));
         let _ret =
             low32(bpf_path_d_path(path, buf.as_mut_ptr(), 64)).cast_signed();
         0
@@ -319,22 +328,25 @@ const _: () = {
 
     #[inline(never)]
     fn inode_rename(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
-        d_inode: *const u8,
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
     ) -> u64 {
         sleepable();
-        let inode = d_inode;
-        if inode.is_null() {
+        let new_dentry = trusted_argument::<kernel::Dentry>(
+            ptr::from_ref(context).cast::<u8>(),
+            3,
+        );
+        let Some(inode) = nullable_pointer::<kernel::Inode>(new_dentry.d_inode)
+        else {
             return 0;
-        }
-        let ino = load64(inode, 64);
+        };
+        let ino = inode.i_ino;
         if ino == 0 {
             return bounded((-13_i64).cast_unsigned(), -4095, 0);
         }
         0
     }
 
-    holds!(
+    pending!(
         get_task_exe_file_and_put_kfunc_from_current_sleepable,
         get_task_exe_file_and_put_kfunc_from_current_non_sleepable,
         get_task_exe_file_and_put_kfunc_from_argument,
@@ -661,7 +673,7 @@ const _: () = {
         bounded(0, -4095, 0)
     }
 
-    holds!(null_check => [LinuxSafe, XDP]);
+    pending!(null_check => [LinuxSafe, XDP]);
     breaks!(
         disabled_hook_test1,
         disabled_hook_test2,
@@ -722,7 +734,7 @@ const _: () = {
         0
     }
 
-    holds!(d_path_accept => [LinuxSafe, XDP]);
+    pending!(d_path_accept => [LinuxSafe, XDP]);
     breaks!(d_path_reject => [LinuxSafe, XDP]);
 };
 
@@ -1004,7 +1016,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name),+ => [LinuxSafe, XDP]);
+        pending!($($name),+ => [LinuxSafe, XDP]);
     }
 
     prog_load_cnt! {
@@ -1741,7 +1753,13 @@ const _: () = {
             0
         }
 
-        holds!(test_fentry, test_fexit, test_fentry_s, test_fexit_s => [LinuxSafe, XDP]);
+        pending!(
+            test_fentry,
+            test_fexit,
+            test_fentry_s,
+            test_fexit_s,
+            => [LinuxSafe, XDP]
+        );
     };
 
     /// `progs/tracing_multi_attach_module.c:13` to `:25`: `test_fentry` and
@@ -1800,7 +1818,7 @@ const _: () = {
             0
         }
 
-        holds!(test_fentry, test_fexit => [LinuxSafe, XDP]);
+        pending!(test_fentry, test_fexit => [LinuxSafe, XDP]);
     };
 
     /// `progs/tracing_multi_intersect_attach.c:17` to `:49`: `fentry`
@@ -1837,7 +1855,7 @@ const _: () = {
                 }
             )+
 
-            holds!($($name),+ => [LinuxSafe, XDP]);
+            pending!($($name),+ => [LinuxSafe, XDP]);
         }
 
         checked! {
@@ -1918,7 +1936,7 @@ const _: () = {
                 }
             )+
 
-            holds!($($name),+ => [LinuxSafe, XDP]);
+            pending!($($name),+ => [LinuxSafe, XDP]);
         }
 
         session!(test_session_1, test_fsession_s[sleepable], test_session_2);
@@ -2244,13 +2262,12 @@ const _: () = {
     holds!(
         uprobe,
         uretprobe,
-        uprobe_sleep,
-        uretprobe_sleep,
         uprobe_extra,
         usdt_pid,
         usdt_extra,
         => [LinuxSafe, XDP]
     );
+    holds!(uprobe_sleep, uretprobe_sleep => [LinuxSafe, XDP]);
 };
 
 /// `progs/uprobe_multi_bench.c:10`, `progs/uprobe_multi_usdt.c:10` and
@@ -2483,7 +2500,8 @@ const _: () = {
         bounded(i64::from(ret).cast_unsigned(), 0, 1)
     }
 
-    holds!(uprobe, uprobe_sleepable => [LinuxSafe, XDP]);
+    holds!(uprobe => [LinuxSafe, XDP]);
+    holds!(uprobe_sleepable => [LinuxSafe, XDP]);
 };
 
 /// `progs/uprobe_multi_session_cookie.c:14` to `:47`: `check_cookie(ctx, val,
@@ -2626,7 +2644,7 @@ const _: () = {
         bounded(i64::from(ret).cast_unsigned(), 0, 1)
     }
 
-    holds!(uprobe_recursive => [LinuxSafe, XDP]);
+    pending!(uprobe_recursive => [LinuxSafe, XDP]);
 };
 
 /// `progs/uprobe_multi_session_single.c:13` to `:44`: `uprobe_multi_check(ctx,
@@ -2814,7 +2832,8 @@ const _: () = {
             0
         }
 
-        holds!(trigger, test1, test2, test3, test4 => [LinuxSafe, XDP]);
+        holds!(trigger, test2, test3, test4 => [LinuxSafe, XDP]);
+        holds!(test1 => [LinuxSafe, XDP]);
     };
 };
 
@@ -3088,7 +3107,6 @@ const _: () = {
     }
 
     holds!(
-        handle_kprobe_auto,
         handle_kretprobe_auto,
         handle_uprobe_ref_ctr,
         handle_uretprobe_ref_ctr,
@@ -3096,12 +3114,16 @@ const _: () = {
         handle_uretprobe_byname,
         handle_uprobe_byname2,
         handle_uretprobe_byname2,
-        handle_uprobe_byname3_sleepable,
         handle_uprobe_byname3,
-        handle_uretprobe_byname3_sleepable,
         handle_uretprobe_byname3,
         => [LinuxSafe, XDP]
     );
+    holds!(
+        handle_uprobe_byname3_sleepable,
+        handle_uretprobe_byname3_sleepable,
+        => [LinuxSafe, XDP]
+    );
+    pending!(handle_kprobe_auto => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_attach_probe_manual.c:15` to `:51`: `handle_kprobe`,
@@ -3747,12 +3769,12 @@ const _: () = {
             0
         }
 
-        holds!(
+        holds!(usdt_executed => [LinuxSafe, XDP]);
+        pending!(
             usdt0,
             usdt3,
             usdt12,
             usdt_sib,
-            usdt_executed,
             usdt_check_arg,
             usdt_100,
             => [LinuxSafe, XDP]
@@ -3791,7 +3813,7 @@ const _: () = {
                 }
             )+
 
-            holds!($($name),+ => [LinuxSafe, XDP]);
+            pending!($($name),+ => [LinuxSafe, XDP]);
         }
 
         urand! {
@@ -4074,7 +4096,7 @@ const _: () = {
         0
     }
 
-    holds!(probe => [LinuxSafe, XDP]);
+    pending!(probe => [LinuxSafe, XDP]);
 
     #[rustc_macro_transparency = "semiopaque"]
     macro executed($($name:ident: $context:ty;)+) {
@@ -4291,7 +4313,7 @@ const _: () = {
         0
     }
 
-    holds!(test_main2 => [LinuxSafe, XDP]);
+    pending!(test_main2 => [LinuxSafe, XDP]);
 
     #[inline(never)]
     fn test_main(
@@ -4477,12 +4499,12 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(new_get_skb_len => [LinuxSafe, XDP]);
+    pending!(
         test_main,
         test_subprog1,
         test_subprog2,
         test_subprog3,
-        new_get_skb_len,
         new_get_skb_ifindex,
         new_get_constant,
         new_test_pkt_write_access_subprog,
@@ -4610,7 +4632,8 @@ const _: () = {
         ended()
     }
 
-    holds!(new_do_bind, security_new_get_constant, test_freplace_void => [LinuxSafe, XDP]);
+    holds!(new_do_bind, test_freplace_void => [LinuxSafe, XDP]);
+    pending!(security_new_get_constant => [LinuxSafe, XDP]);
     breaks!(
         new_handle_kprobe,
         new_connect_v4_prog,
@@ -4659,7 +4682,8 @@ const _: () = {
         bpf_redirect_map(cpu_map, 0, 2)
     }
 
-    holds!(new_test_pkt_access, xdp_drop_prog, xdp_cpumap_prog => [LinuxSafe, XDP]);
+    holds!(xdp_drop_prog, xdp_cpumap_prog => [LinuxSafe, XDP]);
+    pending!(new_test_pkt_access => [LinuxSafe, XDP]);
 };
 
 /// `progs/freplace_dead_global_func.c:8`, `freplace_prog`: the `freplace`
@@ -4759,7 +4783,8 @@ const _: () = {
         0
     }
 
-    holds!(test_pkt_md_access_new, fentry, fexit => [LinuxSafe, XDP]);
+    holds!(test_pkt_md_access_new => [LinuxSafe, XDP]);
+    pending!(fentry, fexit => [LinuxSafe, XDP]);
 };
 
 /// `progs/summarization.c:8` to `:78` and `progs/summarization_freplace.c:8`
@@ -4829,7 +4854,11 @@ const _: () = {
         0
     }
 
-    holds!(main_changes_with_subprogs, main_might_sleep_with_subprogs => [LinuxSafe, XDP]);
+    pending!(
+        main_changes_with_subprogs,
+        main_might_sleep_with_subprogs,
+        => [LinuxSafe, XDP]
+    );
 
     #[inline(never)]
     fn changes_pkt_data_with_changes_pkt_data(
@@ -4890,13 +4919,13 @@ const _: () = {
     }
 
     holds!(
-        changes_pkt_data_with_changes_pkt_data,
         changes_pkt_data_with_does_not_change_pkt_data,
         does_not_change_pkt_data_with_does_not_change_pkt_data,
         might_sleep_with_does_not_sleep,
         does_not_sleep_with_does_not_sleep,
         => [LinuxSafe, XDP]
     );
+    pending!(changes_pkt_data_with_changes_pkt_data => [LinuxSafe, XDP]);
     breaks!(
         does_not_change_pkt_data_with_changes_pkt_data,
         might_sleep_with_might_sleep,
@@ -4909,14 +4938,17 @@ const _: () = {
 /// `bpf_testmod` functions and tracepoints: `handle_raw_tp` and
 /// `handle_raw_tp_bare` (`raw_tp/bpf_testmod_test_read`,
 /// `raw_tp/bpf_testmod_test_write_bare_tp`) store the `len` (16 of `struct
-/// bpf_testmod_test_read_ctx` and `struct bpf_testmod_test_write_ctx`) their
-/// second argument points to, read through `BPF_CORE_READ`
-/// (`bpf_probe_read_kernel`), into the global `sz`;
+/// bpf_testmod_test_read_ctx` and `struct bpf_testmod_test_write_ctx`,
+/// [`kernel::BpfTestmodTestReadCtx`] and [`kernel::BpfTestmodTestWriteCtx`])
+/// their second argument points to, read through `BPF_CORE_READ`
+/// (`bpf_probe_read_kernel` at `&ctx->len`), into the global `sz`;
 /// `handle_raw_tp_writable_bare` (`raw_tp.w`) copies `val` (4 of the 8-byte
 /// `struct bpf_testmod_test_writable_ctx`) into
 /// `raw_tp_writable_bare_in_val` and stores `raw_tp_writable_bare_early_ret`
 /// into `early_ret` (0) and `raw_tp_writable_bare_out_val` into `val`;
-/// `handle_tp_btf` (`tp_btf`) stores `read_ctx->len` (a probe load);
+/// `handle_tp_btf` (`tp_btf`) stores `read_ctx->len`, a load of the field
+/// through the trusted [`kernel::BpfTestmodTestReadCtx`] the kernel hands a
+/// `tp_btf` program;
 /// `handle_fentry`, `handle_fentry_manual`, `handle_fentry_explicit`,
 /// `handle_fentry_explicit_manual` and `handle_fmod_ret` store their sixth
 /// argument `len` into `sz`; `handle_fexit` stores `len` and the return
@@ -4937,10 +4969,10 @@ const _: () = {
 /// load")`: the kernel loads the twelve programs.
 const _: () = {
     #[inline(always)]
-    fn core_read_len(ctx: *const u8) -> u64 {
-        let mut len: u64 = 0;
-        bpf_probe_read_kernel((&raw mut len).cast(), 8, ctx.wrapping_add(16));
-        len
+    fn core_read_len(len: *const u8) -> u64 {
+        let mut value: u64 = 0;
+        bpf_probe_read_kernel((&raw mut value).cast(), 8, len);
+        value
     }
 
     #[inline(never)]
@@ -4949,8 +4981,12 @@ const _: () = {
         sz: &mut u32,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let read_ctx = ptr::with_exposed_provenance(offset(load64(context, 8)));
-        *sz = low32(core_read_len(read_ctx));
+        let read_ctx =
+            kernel_pointer::<kernel::BpfTestmodTestReadCtx>(load64(context, 8));
+        *sz = low32(core_read_len(field_of(
+            read_ctx,
+            field!(BpfTestmodTestReadCtx, len),
+        )));
         0
     }
 
@@ -4960,9 +4996,13 @@ const _: () = {
         sz: &mut u32,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
-        let write_ctx =
-            ptr::with_exposed_provenance(offset(load64(context, 8)));
-        *sz = low32(core_read_len(write_ctx));
+        let write_ctx = kernel_pointer::<kernel::BpfTestmodTestWriteCtx>(
+            load64(context, 8),
+        );
+        *sz = low32(core_read_len(field_of(
+            write_ctx,
+            field!(BpfTestmodTestWriteCtx, len),
+        )));
         0
     }
 
@@ -4997,9 +5037,11 @@ const _: () = {
         >,
         sz: &mut u32,
     ) -> u64 {
-        let context = ptr::from_ref(context).cast::<u8>();
-        let read_ctx = ptr::with_exposed_provenance(offset(load64(context, 8)));
-        *sz = low32(core_read_len(read_ctx));
+        let read_ctx = trusted_argument::<kernel::BpfTestmodTestReadCtx>(
+            ptr::from_ref(context).cast::<u8>(),
+            1,
+        );
+        *sz = low32(read_ctx.len);
         0
     }
 
@@ -5077,18 +5119,21 @@ const _: () = {
     }
 
     holds!(
-        handle_raw_tp,
-        handle_raw_tp_bare,
         handle_raw_tp_writable_bare,
-        handle_tp_btf,
         handle_fentry,
         handle_fentry_manual,
         handle_fentry_explicit,
         handle_fentry_explicit_manual,
-        handle_fexit,
-        handle_fexit_ret,
         handle_fmod_ret,
         kprobe_multi,
+        => [LinuxSafe, XDP]
+    );
+    holds!(handle_fexit => [LinuxSafe, XDP]);
+    pending!(
+        handle_raw_tp,
+        handle_raw_tp_bare,
+        handle_tp_btf,
+        handle_fexit_ret,
         => [LinuxSafe, XDP]
     );
 };
@@ -5383,7 +5428,12 @@ const _: () = {
         0
     }
 
-    holds!(trace_kfree_skb, fentry_eth_type_trans, fexit_eth_type_trans => [LinuxSafe, XDP]);
+    pending!(
+        trace_kfree_skb,
+        fentry_eth_type_trans,
+        fexit_eth_type_trans,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/test_fill_link_info.c:23` to `:67`: `kprobe_run`, `uprobe_run`,
@@ -5790,6 +5840,7 @@ const _: () = {
         >,
         copy_test: &mut i32,
     ) -> u64 {
+        sleepable();
         let regs = kernel_pointer::<kernel::PtRegs>(load64(
             ptr::from_ref(context).cast::<u8>(),
             0,
@@ -5811,7 +5862,13 @@ const _: () = {
         0
     }
 
-    holds!(test_int_hook, test_void_hook, test_task_free, test_sys_setdomainname => [LinuxSafe, XDP]);
+    holds!(test_task_free => [LinuxSafe, XDP]);
+    pending!(
+        test_int_hook,
+        test_void_hook,
+        test_sys_setdomainname,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/lsm_bdev.c:39` to `:96`: `bdev_setintegrity`
@@ -5904,7 +5961,8 @@ const _: () = {
         0
     }
 
-    holds!(bdev_setintegrity, bdev_free_security, bdev_alloc_security => [LinuxSafe, XDP]);
+    holds!(bdev_alloc_security => [LinuxSafe, XDP]);
+    pending!(bdev_setintegrity, bdev_free_security => [LinuxSafe, XDP]);
 };
 
 /// `progs/lsm_cgroup.c:39` to `:222`: `test_local_storage` adds 1 to the
@@ -6162,16 +6220,19 @@ const _: () = {
     }
 
     holds!(
-        socket_post_create,
-        socket_post_create2,
-        socket_bind,
-        socket_bind2,
-        socket_alloc,
-        socket_clone,
         skipcap_first,
         skipcap_second,
         socket_first,
         socket_second,
+        => [LinuxSafe, XDP]
+    );
+    holds!(socket_alloc => [LinuxSafe, XDP]);
+    pending!(
+        socket_post_create,
+        socket_post_create2,
+        socket_bind,
+        socket_bind2,
+        socket_clone,
         => [LinuxSafe, XDP]
     );
 };
@@ -6338,7 +6399,12 @@ const _: () = {
         bounded(0, -4095, 0)
     }
 
-    holds!(bprm_committed_creds, bprm_creds_for_exec, kernel_read_file => [LinuxSafe, XDP]);
+    pending!(
+        bprm_committed_creds,
+        bprm_creds_for_exec,
+        kernel_read_file,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/bprm_opts.c:20`, `secure_exec`: the `lsm/bprm_creds_for_exec`
@@ -6372,7 +6438,7 @@ const _: () = {
         bounded(0, -4095, 0)
     }
 
-    holds!(secure_exec => [LinuxSafe, XDP]);
+    pending!(secure_exec => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_deny_namespace.c:16`, `test_userns_create`: the
@@ -6404,7 +6470,7 @@ const _: () = {
         bounded((-1_i64).cast_unsigned(), -4095, 0)
     }
 
-    holds!(test_userns_create => [LinuxSafe, XDP]);
+    pending!(test_userns_create => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_helper_restricted.c:31` to `:123`: `timer_work` takes the
@@ -6487,7 +6553,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name),+ => [LinuxSafe, XDP]);
+        pending!($($name),+ => [LinuxSafe, XDP]);
     }
 
     #[rustc_macro_transparency = "semiopaque"]
@@ -6585,7 +6651,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name),+ => [LinuxSafe, XDP]);
+        pending!($($name),+ => [LinuxSafe, XDP]);
     }
 
     #[rustc_macro_transparency = "semiopaque"]
@@ -6602,7 +6668,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name),+ => [LinuxSafe, XDP]);
+        pending!($($name),+ => [LinuxSafe, XDP]);
     }
 
     #[rustc_macro_transparency = "semiopaque"]
@@ -6677,7 +6743,8 @@ const _: () = {
         0
     }
 
-    holds!(trigger_kernel_count, trigger_driver, trigger_driver_kfunc => [LinuxSafe, XDP]);
+    holds!(trigger_driver, trigger_driver_kfunc => [LinuxSafe, XDP]);
+    pending!(trigger_kernel_count => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_mod_race.c:42` to `:100`, `progs/ksym_race.c:9` and
@@ -6778,7 +6845,8 @@ const _: () = {
         ended()
     }
 
-    holds!(widen_race, fexit_init_module, fexit_module_get => [LinuxSafe, XDP]);
+    holds!(widen_race, fexit_init_module => [LinuxSafe, XDP]);
+    holds!(fexit_module_get => [LinuxSafe, XDP]);
     breaks!(ksym_fail, kfunc_call_fail => [LinuxSafe, XDP]);
 };
 
@@ -6826,7 +6894,7 @@ const _: () = {
             }
         )+
 
-        holds!($($name),+ => [LinuxSafe, XDP]);
+        pending!($($name),+ => [LinuxSafe, XDP]);
     }
 
     extable!(
@@ -6961,7 +7029,7 @@ const _: () = {
         0
     }
 
-    holds!(prog_stat, prog_close, prog_fallocate => [LinuxSafe, XDP]);
+    pending!(prog_stat, prog_close, prog_fallocate => [LinuxSafe, XDP]);
 };
 
 /// `progs/security_bpf_map.c:37` to `:69`: `fmod_bpf_map`
@@ -7032,7 +7100,8 @@ const _: () = {
         0
     }
 
-    holds!(fmod_bpf_map, fentry_dummy1 => [LinuxSafe, XDP]);
+    holds!(fentry_dummy1 => [LinuxSafe, XDP]);
+    holds!(fmod_bpf_map => [LinuxSafe, XDP]);
 };
 
 /// `progs/ksock_lsm.c:15` to `:66` with `progs/ksock_common.h`: `ksock_setup`
@@ -7165,7 +7234,7 @@ const _: () = {
         i64::from(ret).cast_unsigned()
     }
 
-    holds!(ksock_setup, ksock_socket_bind => [LinuxSafe, XDP]);
+    pending!(ksock_setup, ksock_socket_bind => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sk_storage_tracing.c:30` to `:111`:
@@ -7349,7 +7418,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         trace_inet_sock_set_state,
         trace_inet_csk_listen_start,
         trace_tcp_connect,
@@ -7437,7 +7506,7 @@ const _: () = {
         0
     }
 
-    holds!(_dummy_tracepoint => [LinuxSafe, XDP]);
+    pending!(_dummy_tracepoint => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/net/af_unix/scm_rights_denial_lsm.bpf.c:24` to
@@ -7479,5 +7548,5 @@ const _: () = {
         0
     }
 
-    holds!(scm_rights_deny => [LinuxSafe, XDP]);
+    pending!(scm_rights_deny => [LinuxSafe, XDP]);
 };

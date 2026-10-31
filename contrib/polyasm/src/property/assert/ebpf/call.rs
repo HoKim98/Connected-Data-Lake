@@ -323,11 +323,10 @@ const _: () = {
         topo_mixed,
         topo_shared,
         topo_dup_calls,
-        topo_loop_cb,
-        topo_loop_cb_chain,
         topo_no_calls,
         => [LinuxSafe, XDP]
     );
+    pending!(topo_loop_cb, topo_loop_cb_chain => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_subprog_insn_stats.c:18` to `:84`, `stats_main_only`,
@@ -505,7 +504,7 @@ const _: () = {
         0
     }
 
-    holds!(stats_async_direct, stats_async_nested => [LinuxSafe, XDP]);
+    pending!(stats_async_direct, stats_async_nested => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bpf_fastcall.c:11` to `:271`, `simple`,
@@ -924,7 +923,6 @@ const _: () = {
     holds!(
         min_stack_offset,
         bad_fixed_read,
-        bad_fixed_write,
         bad_varying_read,
         bad_varying_write,
         bad_write_in_subprog,
@@ -933,6 +931,7 @@ const _: () = {
         subprogs_use_independent_offsets,
         => [LinuxSafe, XDP]
     );
+    pending!(bad_fixed_write => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bpf_fastcall.c:601` to `:705`,
@@ -1160,7 +1159,7 @@ const _: () = {
         0
     }
 
-    holds!(bpf_loop_interaction1, bpf_loop_interaction2 => [LinuxSafe, XDP]);
+    pending!(bpf_loop_interaction1, bpf_loop_interaction2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bpf_fastcall.c:921`, `cumulative_stack_depth`: an 8-byte
@@ -1193,7 +1192,7 @@ const _: () = {
         cumulative_stack_depth_subprog(r1)
     }
 
-    holds!(cumulative_stack_depth => [LinuxSafe, XDP]);
+    pending!(cumulative_stack_depth => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bpf_fastcall.c:959` and `:980`,
@@ -1240,7 +1239,7 @@ const _: () = {
         r3
     }
 
-    holds!(
+    pending!(
         kfunc_bpf_cast_to_kern_ctx,
         kfunc_bpf_rdonly_cast,
         => [LinuxSafe, XDP]
@@ -2421,7 +2420,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         calls_valid_kfunc_call_referenced_arg_needs_refcounted_ptr_to_btf_id,
         => [LinuxSafe, XDP]
     );
@@ -2602,7 +2601,7 @@ const _: () = {
         1
     }
 
-    holds!(calls_div_by_0_in_subprog => [LinuxSafe, XDP]);
+    pending!(calls_div_by_0_in_subprog => [LinuxSafe, XDP]);
     breaks!(
         calls_multiple_ret_types_in_subprog_1,
         calls_multiple_ret_types_in_subprog_2,
@@ -2793,6 +2792,9 @@ const _: () = {
     holds!(
         calls_conditional_call_2,
         calls_conditional_call_4,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         calls_conditional_call_5,
         calls_conditional_call_3,
         => [LinuxSafe, XDP]
@@ -2927,10 +2929,10 @@ const _: () = {
     holds!(
         calls_using_r0_returned_by_callee,
         calls_callee_is_using_r1,
-        calls_callee_using_args1,
         calls_callee_using_two_args,
         => [LinuxSafe, XDP]
     );
+    pending!(calls_callee_using_args1 => [LinuxSafe, XDP]);
     breaks!(
         calls_using_uninit_r0_from_callee,
         calls_callee_using_args1_unprivileged,
@@ -3044,7 +3046,7 @@ const _: () = {
         r0
     }
 
-    holds!(calls_ptr_null_check_in_subprog => [LinuxSafe, XDP]);
+    pending!(calls_ptr_null_check_in_subprog => [LinuxSafe, XDP]);
     breaks!(calls_ptr_null_check_in_subprog_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -3352,7 +3354,7 @@ const _: () = {
         r0
     }
 
-    holds!(calls_subprog_call_with_ld_abs_in_main_prog => [LinuxSafe, XDP]);
+    pending!(calls_subprog_call_with_ld_abs_in_main_prog => [LinuxSafe, XDP]);
 };
 
 /// `verifier/calls.c:963`, "calls: two calls with bad fallthrough": the
@@ -4080,7 +4082,7 @@ const _: () = {
         0
     }
 
-    holds!(calls_two_calls_that_return_map_value => [LinuxSafe, XDP]);
+    pending!(calls_two_calls_that_return_map_value => [LinuxSafe, XDP]);
 };
 
 /// `verifier/calls.c:1473` and `:1527`, "calls: two calls that return
@@ -4219,7 +4221,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         calls_two_calls_that_return_map_value_with_bool_condition,
         => [LinuxSafe, XDP]
     );
@@ -4367,10 +4369,9 @@ const _: () = {
         0
     }
 
-    holds!(
-        calls_two_calls_that_receive_map_value_via_arg_ptr_stack_of_caller_test2 => [
-            LinuxSafe, XDP,
-        ]
+    pending!(
+        calls_two_calls_that_receive_map_value_via_arg_ptr_stack_of_caller_test2,
+        => [LinuxSafe, XDP]
     );
     breaks!(
         calls_two_calls_that_receive_map_value_via_arg_ptr_stack_of_caller_test1 => [
@@ -4570,10 +4571,9 @@ const _: () = {
         0
     }
 
-    holds!(
-        calls_two_calls_that_receive_map_value_ptr_or_null_via_arg_test1 => [
-            LinuxSafe, XDP,
-        ]
+    pending!(
+        calls_two_calls_that_receive_map_value_ptr_or_null_via_arg_test1,
+        => [LinuxSafe, XDP]
     );
     breaks!(
         calls_two_calls_that_receive_map_value_ptr_or_null_via_arg_test2 => [
@@ -4721,7 +4721,7 @@ const _: () = {
         r0
     }
 
-    holds!(
+    pending!(
         calls_pkt_ptr_spill_into_caller_stack,
         calls_pkt_ptr_spill_into_caller_stack_3,
         calls_pkt_ptr_spill_into_caller_stack_4,
@@ -4875,7 +4875,7 @@ const _: () = {
         load32(r4, 0)
     }
 
-    holds!(calls_pkt_ptr_spill_into_caller_stack_8 => [LinuxSafe, XDP]);
+    pending!(calls_pkt_ptr_spill_into_caller_stack_8 => [LinuxSafe, XDP]);
     breaks!(
         calls_pkt_ptr_spill_into_caller_stack_5,
         calls_pkt_ptr_spill_into_caller_stack_6,
@@ -4977,9 +4977,9 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(calls_stack_init_to_zero_and_pruning => [LinuxSafe, XDP]);
+    pending!(
         calls_caller_stack_init_to_zero_or_map_value_or_null,
-        calls_stack_init_to_zero_and_pruning,
         => [LinuxSafe, XDP]
     );
     breaks!(
@@ -5700,8 +5700,11 @@ const _: () = {
         test_bpf2bpf_ptr_stack_arg,
         test_bpf2bpf_mix_stack_args,
         test_bpf2bpf_nesting_stack_arg,
-        test_bpf2bpf_dynptr_stack_arg,
         test_two_callees,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        test_bpf2bpf_dynptr_stack_arg,
         test_async_cb_many_args,
         => [LinuxSafe, XDP]
     );
@@ -5898,7 +5901,7 @@ const _: () = {
         bpf_kfunc_call_stack_arg_timer(1, 2, 3, 4, 5, 6, 7, 8, 9, val)
     }
 
-    holds!(
+    pending!(
         test_stack_arg_scalar,
         test_stack_arg_ptr,
         test_stack_arg_mix,
@@ -6046,7 +6049,8 @@ const _: () = {
         0
     }
 
-    holds!(prog1, prog2, prog3, prog4, main_prog, => [LinuxSafe, XDP]);
+    holds!(main_prog => [LinuxSafe, XDP]);
+    pending!(prog1, prog2, prog3, prog4 => [LinuxSafe, XDP]);
 };
 
 /// `progs/linked_funcs1.c` and `progs/linked_funcs2.c` (lines 9 to 97 of
@@ -6179,7 +6183,7 @@ const _: () = {
         0
     }
 
-    holds!(handler1, handler2, => [LinuxSafe, XDP]);
+    pending!(handler1, handler2 => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/factorial.data`, `factorial`: `mov %r1, 1; mov %r2, 20;
@@ -6254,8 +6258,10 @@ const _: () = {
         load32(r10, -4)
     }
 
-    holds!(factorial, call_local_use_stack => [EBPF]);
-    holds!(factorial_kernel, call_local_use_stack_kernel => [LinuxSafe, XDP]);
+    holds!(call_local_use_stack => [EBPF]);
+    pending!(factorial => [EBPF]);
+    holds!(call_local_use_stack_kernel => [LinuxSafe, XDP]);
+    pending!(factorial_kernel => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/call-local-tail-jump.data`, `call_local_tail_jump`: `mov

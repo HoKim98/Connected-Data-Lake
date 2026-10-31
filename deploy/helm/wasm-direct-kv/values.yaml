@@ -3,6 +3,10 @@ enabled: true
 fullnameOverride: ""
 replicaCount: 3
 workers: 4
+# 교시: "고가용성(샤딩)과 견고성(RAFT)"
+termination:
+  graceSeconds: 30
+  drainSeconds: 10
 # 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는 서비스를 그대로 사용할 계획이다."
 publicOrigin: ""
 # 교시: "TTL 값 등도 helm values 로 수정할 수 있게 한다."
@@ -25,6 +29,11 @@ cluster:
   replicas: 3
   queueCapacity: 64
   frameBytes: 16777216
+  # 교시: "TTL 값 등도 helm values 로 수정할 수 있게 한다."
+  tickMilliseconds: 100
+  heartbeatTicks: 2
+  electionTicks: 120
+  electionJitterTicks: 120
 # 교시: "필요 시 단일 공유 PVC 를 사용할 수 있다."
 persistence:
   enabled: false

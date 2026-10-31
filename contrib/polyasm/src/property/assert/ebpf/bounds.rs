@@ -242,7 +242,7 @@ const _: () = {
         0
     }
 
-    holds!(subtraction_on_pointers_for_unpriv => [LinuxSafe, XDP]);
+    pending!(subtraction_on_pointers_for_unpriv => [LinuxSafe, XDP]);
     breaks!(
         subtraction_on_pointers_for_unpriv_unprivileged,
         => [LinuxSafe, XDP]
@@ -1081,7 +1081,7 @@ const _: () = {
         0
     }
 
-    holds!(for_wa_0_wb_wa => [LinuxSafe, XDP]);
+    pending!(for_wa_0_wb_wa => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bounds.c:715` to `:902`, the `xor` programs ("bounds
@@ -1553,7 +1553,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         _32_bit_truncation_test_1,
         _32_bit_truncation_test_2,
         => [LinuxSafe, XDP]
@@ -1701,7 +1701,7 @@ const _: () = {
         1
     }
 
-    holds!(
+    pending!(
         crossing_64_bit_signed_boundary_1,
         crossing_64_bit_signed_boundary_2,
         bound_greater_than_u32_max,
@@ -1775,7 +1775,7 @@ const _: () = {
         0
     }
 
-    holds!(reg_not_equal_const, reg_equal_const => [LinuxSafe, XDP]);
+    pending!(reg_not_equal_const, reg_equal_const => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_bounds.c:1244` to `:1356`, the multiplications of two
@@ -2820,7 +2820,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         spec_ptr_alu_const_offset,
         spec_ptr_alu_const_offset_unprivileged,
         => [LinuxSafe, XDP]

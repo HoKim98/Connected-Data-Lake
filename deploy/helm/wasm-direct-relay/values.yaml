@@ -33,6 +33,11 @@ cluster:
   replicas: 3
   queueCapacity: 64
   frameBytes: 16777216
+  # 교시: "이러한 설정과 임계치 등 일체를 helm values 로 설정한다."
+  tickMilliseconds: 100
+  heartbeatTicks: 2
+  electionTicks: 120
+  electionJitterTicks: 120
 # 교시: "필요 시 단일 공유 PVC 를 사용할 수 있다."
 persistence:
   enabled: false

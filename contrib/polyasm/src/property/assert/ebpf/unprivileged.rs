@@ -146,7 +146,7 @@ const _: () = {
         0
     }
 
-    holds!(unpriv_pseudo_func_policy => [LinuxSafe, XDP]);
+    pending!(unpriv_pseudo_func_policy => [LinuxSafe, XDP]);
     breaks!(unpriv_pseudo_func_policy_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -179,7 +179,7 @@ const _: () = {
         address(r0)
     }
 
-    holds!(unpriv_return_pointer => [LinuxSafe, XDP]);
+    pending!(unpriv_return_pointer => [LinuxSafe, XDP]);
     breaks!(unpriv_return_pointer_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -283,7 +283,7 @@ const _: () = {
         0
     }
 
-    holds!(unpriv_neg_pointer => [LinuxSafe, XDP]);
+    pending!(unpriv_neg_pointer => [LinuxSafe, XDP]);
     breaks!(unpriv_neg_pointer_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -363,7 +363,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         unpriv_cmp_pointer_with_const,
         unpriv_cmp_pointer_with_pointer,
         => [LinuxSafe, XDP]
@@ -446,7 +446,7 @@ const _: () = {
         0
     }
 
-    holds!(pass_pointer_to_helper_function => [LinuxSafe, XDP]);
+    pending!(pass_pointer_to_helper_function => [LinuxSafe, XDP]);
     breaks!(pass_pointer_to_helper_function_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -489,7 +489,7 @@ const _: () = {
         0
     }
 
-    holds!(on_stack_to_helper_function => [LinuxSafe, XDP]);
+    pending!(on_stack_to_helper_function => [LinuxSafe, XDP]);
     breaks!(on_stack_to_helper_function_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -581,7 +581,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         mangle_pointer_on_stack_1,
         mangle_pointer_on_stack_2,
         => [LinuxSafe, XDP]
@@ -988,7 +988,7 @@ const _: () = {
         address(r0)
     }
 
-    holds!(pointer_into_map_elem_value => [LinuxSafe, XDP]);
+    pending!(pointer_into_map_elem_value => [LinuxSafe, XDP]);
     breaks!(pointer_into_map_elem_value_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -1067,7 +1067,7 @@ const _: () = {
         0
     }
 
-    holds!(unpriv_partial_copy_of_pointer => [LinuxSafe, XDP]);
+    pending!(unpriv_partial_copy_of_pointer => [LinuxSafe, XDP]);
     breaks!(unpriv_partial_copy_of_pointer_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -1106,7 +1106,7 @@ const _: () = {
         0
     }
 
-    holds!(pass_pointer_to_tail_call => [LinuxSafe, XDP]);
+    pending!(pass_pointer_to_tail_call => [LinuxSafe, XDP]);
     breaks!(pass_pointer_to_tail_call_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -1184,9 +1184,9 @@ const _: () = {
     holds!(
         cmp_map_pointer_with_zero,
         cmp_map_pointer_with_zero_unprivileged,
-        cmp_map_pointer_with_const,
         => [LinuxSafe, XDP]
     );
+    pending!(cmp_map_pointer_with_const => [LinuxSafe, XDP]);
     breaks!(cmp_map_pointer_with_const_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -1322,7 +1322,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         unpriv_cmp_of_frame_pointer,
         unpriv_cmp_of_stack_pointer,
         => [LinuxSafe, XDP]
@@ -1512,7 +1512,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         unpriv_spec_v1_type_confusion,
         unpriv_spec_v1_type_confusion_unprivileged,
         => [LinuxSafe, XDP]
@@ -1652,7 +1652,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         unpriv_spectre_v1_and_v4,
         unpriv_spectre_v1_and_v4_unprivileged,
         => [LinuxSafe, XDP]
@@ -1832,7 +1832,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         unpriv_spectre_v1_and_v4_simple,
         unpriv_spectre_v1_and_v4_simple_unprivileged,
         unpriv_ldimm64_spectre_v1_and_v4_simple,

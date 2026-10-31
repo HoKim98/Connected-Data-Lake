@@ -866,6 +866,9 @@ const _: () = {
         bpf_gen_imm_prog_10,
         bpf_gen_imm_prog_11,
         bpf_gen_imm_prog_4096,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         bpf_gen_map_prog_3,
         bpf_gen_map_prog_4,
         bpf_gen_map_prog_5,

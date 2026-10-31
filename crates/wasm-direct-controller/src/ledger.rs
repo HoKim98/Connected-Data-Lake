@@ -27,6 +27,19 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+    pub(crate) fn relay_registered(&self, subject: &str) -> bool {
+        #[cfg(feature = "relay")]
+        {
+            self.relay_bindings.contains_key(subject)
+        }
+        #[cfg(not(feature = "relay"))]
+        {
+            let _ = subject;
+            false
+        }
+    }
+
     pub fn activate(&mut self, user: &User) -> bool {
         if self.active.as_ref().is_some_and(|active| {
             active.sub == user.sub
@@ -122,6 +135,14 @@ impl Ledger {
         }
         preferences
             .change(move |state| {
+                // 교시: "각 에이전트가 절대 충돌할 일이 없도록 구현할 수
+                // 있다."
+                #[cfg(not(feature = "relay"))]
+                for (subject, account) in &mut accounts {
+                    if let Some(saved) = state.accounts.get(subject) {
+                        account.relay = saved.relay.clone();
+                    }
+                }
                 state.accounts = accounts;
                 state.active = active;
                 Ok(())

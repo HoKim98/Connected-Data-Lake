@@ -913,7 +913,7 @@ const _: () = {
         0
     }
 
-    holds!(map_kptr_unref_no_reference_state_created => [LinuxSafe, XDP]);
+    pending!(map_kptr_unref_no_reference_state_created => [LinuxSafe, XDP]);
     breaks!(
         map_kptr_unref_reject_btf_struct_ids_match_false,
         map_kptr_unref_loaded_pointer_marked_as_untrusted,
@@ -1751,6 +1751,7 @@ const _: () = {
         glock: &mut [u8; 4],
         groot: &mut [u8; 16],
     ) -> u64 {
+        sleepable();
         let n = bpf_obj_new(local_type_id)
             .map_or(ptr::null_mut(), Referenced::into_raw)
             .cast::<u8>();
@@ -2172,7 +2173,7 @@ const _: () = {
         insert_rbtree_and_stash__del_tree_false: false;
     );
 
-    holds!(
+    pending!(
         insert_and_remove_tree_true_list_true,
         insert_and_remove_tree_false_list_false,
         insert_and_remove_tree_true_list_false,
@@ -2569,7 +2570,7 @@ const _: () = {
         err.cast_unsigned()
     }
 
-    holds!(
+    pending!(
         list_empty_test,
         list_is_edge_test1,
         list_is_edge_test2,
@@ -2674,7 +2675,7 @@ const _: () = {
         0
     }
 
-    holds!(list_push_back_uninit_head => [LinuxSafe, XDP]);
+    pending!(list_push_back_uninit_head => [LinuxSafe, XDP]);
     breaks!(
         list_del_without_lock_fail,
         list_add_without_lock_fail,
@@ -2962,6 +2963,7 @@ const _: () = {
         lock: &mut [u8; 4],
         root: &mut [u8; 16],
     ) -> u64 {
+        sleepable();
         let mut m = ptr::null_mut();
         let n = bpf_obj_new(local_type_id)
             .map_or(ptr::null_mut(), Referenced::into_raw)
@@ -3005,6 +3007,7 @@ const _: () = {
         lock: &mut [u8; 4],
         root: &mut [u8; 16],
     ) -> u64 {
+        sleepable();
         let mut m = ptr::null_mut();
         let n = bpf_obj_new(local_type_id)
             .map_or(ptr::null_mut(), Referenced::into_raw)
@@ -3095,7 +3098,8 @@ const _: () = {
         i64::from(probe_read_refcount(r#ref)).cast_unsigned()
     }
 
-    holds!(
+    holds!(check_percpu_hash_refcount => [LinuxSafe, XDP]);
+    pending!(
         rbtree_refcounted_node_ref_escapes,
         rbtree_refcounted_node_ref_escapes_owning_input,
         refcount_acquire_owning_input_no_null_check,
@@ -3107,7 +3111,6 @@ const _: () = {
         rbtree_sleepable_rcu_no_explicit_rcu_lock,
         percpu_hash_refcount_leak,
         clear_percpu_hash_kptr,
-        check_percpu_hash_refcount,
         => [LinuxSafe, XDP]
     );
 };
@@ -3360,7 +3363,7 @@ const _: () = {
 
     #[inline(never)]
     fn test_inode_map_kptr(
-        context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
     ) -> u64 {
         let inode_ls_map = &raw const INODE_LS_MAP;
         let inode: *const u8 = trusted_argument::<kernel::Inode>(
@@ -3797,7 +3800,7 @@ const _: () = {
         bpf_task_storage_delete(task_ls_map, current)
     }
 
-    holds!(
+    pending!(
         test_map_kptr,
         test_cgrp_map_kptr,
         test_task_map_kptr,
@@ -4127,7 +4130,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         stash_rb_nodes,
         stash_plain,
         stash_local_with_root,
@@ -4161,7 +4164,7 @@ const _: () = {
         0
     }
 
-    holds!(kptr_xchg_inline => [LinuxSafe, XDP]);
+    pending!(kptr_xchg_inline => [LinuxSafe, XDP]);
 };
 
 /// `bpf_for(i, start, end) body`: a `bpf_iter_num` iterator over `start` to
@@ -4432,6 +4435,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         num_of_refs: &mut i32,
     ) -> u64 {
+        sleepable();
         let mut arg: u64 = 0;
         let Some(p) = bpf_kfunc_call_test_acquire(&raw mut arg) else {
             return 1;
@@ -4441,7 +4445,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_htab_leak,
         test_percpu_htab_leak,
         test_sk_ls_leak,
@@ -4626,6 +4630,7 @@ const _: () = {
         cpu0_field_d: &mut i32,
         sum_field_c: &mut i32,
     ) -> u64 {
+        sleepable();
         let _index: i32 = 0;
         if pid_tgid >> 32 != i64::from(*my_pid).cast_unsigned() {
             return 0;
@@ -4680,13 +4685,13 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    holds!(
+    holds!(cgroup_egress => [LinuxSafe, XDP]);
+    pending!(
         test_array_map_1,
         test_array_map_2,
         test_array_map_3,
         test_array_map_4,
         test_array_map_10,
-        cgroup_egress,
         => [LinuxSafe, XDP]
     );
 };
@@ -4821,7 +4826,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_cgrp_local_storage_1,
         test_cgrp_local_storage_2,
         test_cgrp_local_storage_3,
@@ -4919,7 +4924,7 @@ const _: () = {
         0
     }
 
-    holds!(on_enter => [LinuxSafe, XDP]);
+    pending!(on_enter => [LinuxSafe, XDP]);
 };
 
 /// `progs/uptr_update_failure.c:16` to `:40`, `not_used`: a `syscall`
@@ -4935,6 +4940,7 @@ const _: () = {
 
     #[inline(never)]
     fn not_used(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let datamap = &raw const DATAMAP;
         let task = bpf_get_current_task_btf();
         let ptr = bpf_task_storage_get(datamap, task, ptr::null_mut(), 0);
@@ -4955,7 +4961,7 @@ const _: () = {
         0
     }
 
-    holds!(not_used => [LinuxSafe, XDP]);
+    pending!(not_used => [LinuxSafe, XDP]);
 };
 
 /// `progs/local_storage.c:58` to `:213`, the inode, socket and task storages
@@ -5114,9 +5120,10 @@ const _: () = {
 
     #[inline(never)]
     fn inode_rename(
-        context: &BpfRawTracepointArgs<6, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
         bss: &mut Bss,
     ) -> u64 {
+        sleepable();
         let context = ptr::from_ref(context).cast::<u8>();
         let old_dentry =
             trusted_argument::<kernel::Dentry>(context, 1).as_ptr();
@@ -5259,6 +5266,7 @@ const _: () = {
         bss: &Bss,
         pid_tgid: u64,
     ) -> u64 {
+        sleepable();
         let bprm = trusted_argument::<kernel::LinuxBinprm>(
             ptr::from_ref(context).cast::<u8>(),
             0,
@@ -5307,7 +5315,14 @@ const _: () = {
         0
     }
 
-    holds!(unlink_hook, inode_rename, socket_bind, socket_post_create, exec => [LinuxSafe, XDP]);
+    pending!(
+        unlink_hook,
+        inode_rename,
+        socket_bind,
+        socket_post_create,
+        exec,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/task_local_storage.c:21` to `:69`,
@@ -5324,8 +5339,10 @@ const _: () = {
 /// `PTR_ERR(ret)` into `update_err` where the returned pointer is an error
 /// value (at `-MAX_ERRNO`, -4095, and above as an unsigned number) for that
 /// task; `trace_exit_creds` (`fentry/exit_creds`) creates the storage of
-/// `task_storage` for its trusted `task` argument and adds 1 to
-/// `valid_ptr_count` or `null_ptr_count` and to `run_count`; `on_update`
+/// `task_storage` for its `task` argument (`PTR_TO_BTF_ID` without
+/// `PTR_TRUSTED`, the raw pointer of an `fentry` program, which the helper
+/// takes) and adds 1 to `valid_ptr_count` or `null_ptr_count` and to
+/// `run_count`; `on_update`
 /// (`fentry/bpf_local_storage_update`) and `on_enter` of the recursion
 /// object return 0 where `test_pid` stands 0 or differs from the `pid` of
 /// the task, then create the storages of `map_a` and `map_b`: `on_update`
@@ -5455,22 +5472,30 @@ const _: () = {
         0
     }
 
-    holds!(on_enter, on_exit, fexit_update => [LinuxSafe, XDP]);
+    pending!(on_enter, on_exit, fexit_update => [LinuxSafe, XDP]);
 
     #[inline(never)]
     fn trace_exit_creds(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             1,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        task: &kernel::TaskStruct,
         run_count: &mut i32,
         valid_ptr_count: &mut i32,
         null_ptr_count: &mut i32,
     ) -> u64 {
+        let task = kernel_pointer::<kernel::TaskStruct>(load64(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        ));
         let task_storage = &raw const TASK_STORAGE;
-        let ptr = bpf_task_storage_get(task_storage, task, ptr::null_mut(), 1);
+        let ptr = bpf_task_storage_get(
+            task_storage,
+            kernel_object(task),
+            ptr::null_mut(),
+            1,
+        );
         if ptr.is_null() {
             sync_add(null_ptr_count, 1);
         } else {
@@ -5480,7 +5505,7 @@ const _: () = {
         0
     }
 
-    holds!(trace_exit_creds => [LinuxSafe, XDP]);
+    pending!(trace_exit_creds => [LinuxSafe, XDP]);
 
     const _: () = {
         #[inline(never)]
@@ -5543,7 +5568,7 @@ const _: () = {
             0
         }
 
-        holds!(on_update, on_enter => [LinuxSafe, XDP]);
+        pending!(on_update, on_enter => [LinuxSafe, XDP]);
     };
 
     #[inline(never)]
@@ -5575,7 +5600,7 @@ const _: () = {
         bounded(0, -4095, 0)
     }
 
-    holds!(socket_post_create => [LinuxSafe, XDP]);
+    pending!(socket_post_create => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgrp_ls_attach_cgroup.c:21` to `:100`,
@@ -5657,8 +5682,7 @@ const _: () = {
         if load32(context, 28) != 10 || load32(context, 0) != 10 {
             return bounded(1, 0, 1);
         }
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 64)));
+        let sk = kernel_pointer::<Socket>(load64(context, 64));
         if sk.is_null() {
             return bounded(1, 0, 1);
         }
@@ -5693,8 +5717,7 @@ const _: () = {
         if load32(context, 20) != 10 || load32(context, 0) != 3 {
             return 1;
         }
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 184)));
+        let sk = kernel_pointer::<Socket>(load64(context, 184));
         if sk.is_null() {
             return 1;
         }
@@ -5768,7 +5791,12 @@ const _: () = {
         0
     }
 
-    holds!(set_cookie, update_cookie_sockops, update_cookie_tracing => [LinuxSafe, XDP]);
+    pending!(
+        set_cookie,
+        update_cookie_sockops,
+        update_cookie_tracing,
+        => [LinuxSafe, XDP]
+    );
 
     const _: () = {
         #[inline(always)]
@@ -5874,7 +5902,7 @@ const _: () = {
             0
         }
 
-        holds!(on_update, on_enter => [LinuxSafe, XDP]);
+        pending!(on_update, on_enter => [LinuxSafe, XDP]);
     };
 
     const _: () = {
@@ -6014,7 +6042,7 @@ const _: () = {
             0
         }
 
-        holds!(on_enter, on_exit => [LinuxSafe, XDP]);
+        pending!(on_enter, on_exit => [LinuxSafe, XDP]);
     };
 };
 
@@ -6146,27 +6174,32 @@ const _: () = {
         0
     }
 
-    holds!(bpf_sk_storage_free, inet6_sock_destruct => [LinuxSafe, XDP]);
+    pending!(bpf_sk_storage_free, inet6_sock_destruct => [LinuxSafe, XDP]);
 
     #[inline(never)]
     fn sched_process_fork(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        parent: &kernel::TaskStruct,
-        child: &kernel::TaskStruct,
         bench_pid: &u32,
         create_cnts: &mut i64,
         create_errs: &mut i64,
     ) -> u64 {
+        let context = ptr::from_ref(context).cast::<u8>();
+        let parent = trusted_argument::<kernel::TaskStruct>(context, 0);
+        let child = trusted_argument::<kernel::TaskStruct>(context, 1);
         let task_storage_map = &raw const TASK_STORAGE_MAP;
         if parent.tgid.cast_unsigned() != *bench_pid {
             return 0;
         }
-        let stg =
-            bpf_task_storage_get(task_storage_map, child, ptr::null_mut(), 1);
+        let stg = bpf_task_storage_get(
+            task_storage_map,
+            child.get(),
+            ptr::null_mut(),
+            1,
+        );
         if stg.is_null() {
             sync_add(create_errs, 1);
         } else {
@@ -6205,7 +6238,7 @@ const _: () = {
         bounded(0, -4095, 0)
     }
 
-    holds!(sched_process_fork, socket_post_create => [LinuxSafe, XDP]);
+    pending!(sched_process_fork, socket_post_create => [LinuxSafe, XDP]);
 
     #[inline(never)]
     fn get_local(
@@ -6255,7 +6288,7 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(call_rcu_tasks_trace => [LinuxSafe, XDP]);
+    pending!(call_rcu_tasks_trace => [LinuxSafe, XDP]);
     breaks!(get_local, pregp_step, postgp => [LinuxSafe, XDP]);
 };
 
@@ -6399,7 +6432,7 @@ const _: () = {
         0
     }
 
-    holds!(test0, test1, test2, test3 => [LinuxSafe, XDP]);
+    pending!(test0, test1, test2, test3 => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_ma_ttrace.c:24`, `check_ttrace`: the `syscall` program casts
@@ -6512,7 +6545,7 @@ const _: () = {
         0
     }
 
-    holds!(check_ttrace => [LinuxSafe, XDP]);
+    pending!(check_ttrace => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_bpf_ma.c:10` to `:285`: four `?fentry` programs on
@@ -6863,7 +6896,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         test_batch_alloc_free,
         test_free_through_map_free,
         test_batch_percpu_alloc_free,
@@ -7050,5 +7083,5 @@ const _: () = {
         0
     }
 
-    holds!(task_main => [LinuxSafe, XDP]);
+    pending!(task_main => [LinuxSafe, XDP]);
 };

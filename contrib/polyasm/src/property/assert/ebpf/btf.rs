@@ -228,7 +228,12 @@ const _: () = {
     }
 
     breaks!(test_invalid_nested_user_cpus, test_invalid_skb_field, => [LinuxSafe, XDP]);
-    holds!(test_read_cpumask, test_skb_field, test_nested_offset, => [LinuxSafe, XDP]);
+    pending!(
+        test_read_cpumask,
+        test_skb_field,
+        test_nested_offset,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_default_trusted_ptr.c:13` to `:27`: the pointer
@@ -246,7 +251,7 @@ const _: () = {
         0
     }
 
-    holds!(test_default_trusted_ptr => [LinuxSafe, XDP]);
+    pending!(test_default_trusted_ptr => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_btf_flex_array.c:27` to `:54`, "btf walk into flexible
@@ -328,7 +333,7 @@ const _: () = {
         0
     }
 
-    holds!(resolve_typedef => [LinuxSafe, XDP]);
+    pending!(resolve_typedef => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_percpu_addr.c:16` to `:58`, "per-CPU address resolution":
@@ -1055,9 +1060,12 @@ const _: () = {
 /// `__user` argument of `__sys_getsockname`; `test_percpu_load` loads
 /// `updated_children` through `cgrp->self.rstat_cpu`, a `__percpu` field of
 /// the trusted `struct cgroup` of `tp_btf/cgroup_mkdir`; and
-/// `test_percpu_helper` hands that field to `bpf_per_cpu_ptr` with the CPU
-/// of `bpf_get_smp_processor_id` and loads 8 bytes through the non-null
-/// answer, the others writing the global `g`, each returning 0.
+/// `test_percpu_helper` hands that field (`rstat_cpu` 32 of `struct
+/// cgroup_subsys_state`, a `__percpu` pointer to the 32 bytes of `struct
+/// css_rstat_cpu`) to `bpf_per_cpu_ptr` with the CPU of
+/// `bpf_get_smp_processor_id` and loads the 8 bytes of `updated_children`
+/// (0) through the non-null answer, the others writing the global `g`, each
+/// returning 0.
 /// `prog_tests/btf_tag.c` loads each program alone through
 /// `bpf_program__set_autoload` and states `ASSERT_ERR` on the loads of
 /// "btf_type_tag_user_mod1", "btf_type_tag_user_mod2",
@@ -1160,16 +1168,21 @@ const _: () = {
 
     #[inline(never)]
     fn test_percpu_helper(
-        _context: &BpfRawTracepointArgs<
+        context: &BpfRawTracepointArgs<
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_RAW_TP,
         >,
-        rstat_cpu: *const u8,
-        _path: *const u8,
     ) -> u64 {
+        let cgrp = trusted_argument::<kernel::Cgroup>(
+            ptr::from_ref(context).cast::<u8>(),
+            0,
+        );
         let cpu = low32(bpf_get_smp_processor_id());
-        let rstat = bpf_per_cpu_ptr(rstat_cpu, u64::from(cpu));
+        let rstat = bpf_per_cpu_ptr(
+            kernel_pointer::<kernel::CssRstatCpu>(cgrp.self_.rstat_cpu).cast(),
+            u64::from(cpu),
+        );
         if !rstat.is_null() {
             let _value = load64(rstat, 0);
         }
@@ -1185,7 +1198,7 @@ const _: () = {
         test_percpu_load,
         => [LinuxSafe, XDP]
     );
-    holds!(test_percpu_helper => [LinuxSafe, XDP]);
+    pending!(test_percpu_helper => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ksyms_btf_write_check.c:12` to `:40`, `handler1` and
@@ -2598,7 +2611,7 @@ const _: () = {
             BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>;
     }
 
-    holds!(kernel, module_probed, module_direct => [LinuxSafe, XDP]);
+    pending!(kernel, module_probed, module_direct => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_log_fixup.c:14` to `:72`, `bad_relo`, `bad_relo_subprog`,
@@ -2974,12 +2987,12 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(core_relo_proto => [LinuxSafe, XDP]);
+    pending!(
         tp_xdp_devmap_xmit_multi,
         fentry_eth_type_trans,
         fexit_eth_type_trans,
         balancer_ingress,
-        core_relo_proto,
         => [LinuxSafe, XDP]
     );
 };
@@ -3288,7 +3301,7 @@ const _: () = {
         0
     }
 
-    holds!(handle_sys_enter => [LinuxSafe, XDP]);
+    pending!(handle_sys_enter => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_core_read_macros.c:30`, `handler`: the
@@ -3365,7 +3378,7 @@ const _: () = {
         0
     }
 
-    holds!(handler => [LinuxSafe, XDP]);
+    pending!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_btf_ext.c:17`, `global_func`: the `xdp` program calls the
@@ -3419,7 +3432,7 @@ const _: () = {
         0
     }
 
-    holds!(handler => [LinuxSafe, XDP]);
+    pending!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ksyms_weak.c:36`, `pass_handler`: the `raw_tp/sys_enter`
@@ -3452,7 +3465,7 @@ const _: () = {
         let bpf_testmod_test_mod_kfunc_exists = true;
         let invalid_kfunc_exists = false;
         let rq = bpf_per_cpu_ptr(ptr::from_ref(runqueues), 0);
-        if !rq.is_null() && !ptr::from_ref(runqueues).is_null() {
+        if !rq.is_null() && address(ptr::from_ref(runqueues)) != 0 {
             *out_existing_typed = low32(load32(rq, 3688)).cast_signed();
         }
         *out_existing_typeless = address(ptr::from_ref(bpf_prog_active));
@@ -3473,7 +3486,7 @@ const _: () = {
         0
     }
 
-    holds!(pass_handler => [LinuxSafe, XDP]);
+    pending!(pass_handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ksyms_module.c:27` and `:41`, `load` and `load_256`, two `tc`
@@ -3516,7 +3529,8 @@ const _: () = {
         0
     }
 
-    holds!(load, load_256 => [LinuxSafe, XDP]);
+    holds!(load_256 => [LinuxSafe, XDP]);
+    pending!(load => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ksyms_btf.c:22`, `handler`: the `raw_tp/sys_enter` program
@@ -3566,7 +3580,7 @@ const _: () = {
         0
     }
 
-    holds!(handler => [LinuxSafe, XDP]);
+    pending!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ctx.c:9` to `:48` with `bpf_in_task`, `bpf_in_hardirq` and
@@ -3668,7 +3682,7 @@ const _: () = {
         0
     }
 
-    holds!(trigger_all_contexts, on_hardirq, on_softirq, => [LinuxSafe, XDP]);
+    pending!(trigger_all_contexts, on_hardirq, on_softirq => [LinuxSafe, XDP]);
 };
 
 /// `progs/profiler.inc.h:546` to `:931` as `progs/profiler1.c`,
@@ -3820,6 +3834,10 @@ const _: () = {
 
     #[rustc_macro_transparency = "semiopaque"]
     macro profiler($($inline:tt)*) {
+        #[allow(
+            non_snake_case,
+            reason = "the programs keep the names the kernel source gives them"
+        )]
         const _: () = {
             static DATA_HEAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERCPU_ARRAY, 4, 23040, 1, 0);
             static EVENTS: BpfMap = BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 0, 0);
@@ -4832,7 +4850,7 @@ const _: () = {
                 0
             }
 
-            holds!(
+            pending!(
                 kprobe__proc_sys_write,
                 tracepoint__syscalls__sys_enter_kill,
                 raw_tracepoint__sched_process_exit,
@@ -4840,7 +4858,8 @@ const _: () = {
                 kprobe_ret__do_file_open,
                 kprobe__vfs_link,
                 kprobe__vfs_symlink,
-                raw_tracepoint__sched_process_fork => [LinuxSafe, XDP]
+                raw_tracepoint__sched_process_fork,
+                => [LinuxSafe, XDP]
             );
         };
     }

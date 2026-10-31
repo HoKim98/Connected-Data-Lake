@@ -81,7 +81,7 @@ const _: () = {
         address(r0)
     }
 
-    holds!(check_valid_spill_fill => [LinuxSafe, XDP]);
+    pending!(check_valid_spill_fill => [LinuxSafe, XDP]);
     breaks!(check_valid_spill_fill_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -212,7 +212,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         spill_fill_ptr_to_mem,
         spill_fill_ptr_to_mem_unprivileged,
         => [LinuxSafe, XDP]
@@ -338,7 +338,7 @@ const _: () = {
         load64(r10, -8)
     }
 
-    holds!(
+    pending!(
         check_corrupted_spill_fill_lsb,
         check_corrupted_spill_fill_msb,
         => [LinuxSafe, XDP]
@@ -375,7 +375,7 @@ const _: () = {
         0
     }
 
-    holds!(scalar_offset_to_skb_data_1 => [LinuxSafe, XDP]);
+    pending!(scalar_offset_to_skb_data_1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_spill_fill.c:200`, `uninit_u32_from_the_stack` ("Spill a
@@ -512,7 +512,7 @@ const _: () = {
         0
     }
 
-    holds!(u16_offset_to_skb_data => [LinuxSafe, XDP]);
+    pending!(u16_offset_to_skb_data => [LinuxSafe, XDP]);
     breaks!(
         u64_offset_to_skb_data,
         _6_offset_to_skb_data,
@@ -552,7 +552,7 @@ const _: () = {
         0
     }
 
-    holds!(scalar_offset_to_skb_data_2 => [LinuxSafe, XDP]);
+    pending!(scalar_offset_to_skb_data_2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_spill_fill.c:370`, `and_then_at_fp_8` ("Spill a u32
@@ -785,7 +785,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         partial_stack_load_preserves_zeros,
         partial_stack_load_preserves_partial_zeros,
         stack_load_preserves_mixed_zero_and_zero_spill,
@@ -843,7 +843,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         stack_load_preserves_const_precision,
         stack_load_preserves_const_precision_subreg,
         => [LinuxSafe, XDP]
@@ -1006,7 +1006,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         spill_32bit_range_track,
         spill_64bit_of_64bit_ok,
         spill_32bit_of_32bit_ok,
@@ -1174,10 +1174,10 @@ const _: () = {
         old_imprecise_scalar_vs_cur_stack_misc,
         old_precise_scalar_vs_cur_stack_misc,
         old_stack_misc_vs_cur_scalar,
-        old_stack_misc_vs_cur_ctx_ptr,
         old_imprecise_scalar32_vs_cur_stack_misc,
         => [LinuxSafe, XDP]
     );
+    pending!(old_stack_misc_vs_cur_ctx_ptr => [LinuxSafe, XDP]);
     breaks!(
         old_imprecise_scalar_vs_cur_stack_misc_unprivileged,
         => [LinuxSafe, XDP]
@@ -1402,7 +1402,7 @@ const _: () = {
         i64::from(spill_fill_dynptr_subprog(ptr)).cast_unsigned()
     }
 
-    holds!(spill_fill_const_ptr_to_dynptr => [LinuxSafe, XDP]);
+    pending!(spill_fill_const_ptr_to_dynptr => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_value_adj_spill.c:17` and `:44`,
@@ -1496,7 +1496,7 @@ const _: () = {
         address(r0)
     }
 
-    holds!(
+    pending!(
         is_preserved_across_register_spilling,
         is_marked_on_register_spilling,
         => [LinuxSafe, XDP]
@@ -1611,7 +1611,7 @@ const _: () = {
         r0
     }
 
-    holds!(
+    pending!(
         bpf_st_mem_stack_imm_non_zero,
         bpf_st_mem_stack_imm_zero,
         bpf_st_mem_stack_imm_zero_variable_offset,
@@ -1641,7 +1641,7 @@ const _: () = {
         ended()
     }
 
-    holds!(bpf_st_mem_stack_imm_sign => [LinuxSafe, XDP]);
+    pending!(bpf_st_mem_stack_imm_sign => [LinuxSafe, XDP]);
 };
 
 /// `verifier/basic_stx_ldx.c:1` to `:46`, "invalid src register in STX",

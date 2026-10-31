@@ -99,12 +99,12 @@ impl State {
                 let accounts = self.settings.subsystems.accounts();
                 self.ledger.read(move |ledger| {
                     Ok(json!({
-                        "cloudLinked": if accounts { ledger.relay_bindings.contains_key(&subject) } else { ledger.cloud_links.contains_key(&subject) },
+                        "cloudLinked": if accounts { ledger.relay_registered(&subject) } else { ledger.cloud_links.contains_key(&subject) },
                         "localActive": ledger.active.as_ref().is_some_and(|user| user.sub == subject),
                     }))
                 }).await
             }
-            Call::Reporting => Ok(serde_json::to_value(self.reporting.snapshot().await?)?),
+            Call::Reporting => self.reporting().await,
             #[cfg(feature = "modec")]
             Call::Modec { command, refresh, enroll } => {
                 let settings = self.configured(token, refresh).await?;

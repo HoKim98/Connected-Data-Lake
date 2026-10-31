@@ -189,7 +189,8 @@ async fn receive(
         let mut message = Vec::new();
         let mut fragmented = false;
         while live.load(Ordering::Acquire) {
-            let mut head = [0; 2];
+            // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+            let mut head = [0; consts::WS_HEADER_BYTES];
             builtins::socket::recv_buf_exact(fd, &mut head).await?;
             let final_frame = head[0] & consts::WS_FINAL != 0;
             let opcode = head[0] & consts::WS_OPCODE;
@@ -201,7 +202,7 @@ async fn receive(
             let marker = head[1] & consts::WS_LENGTH;
             let length = match marker {
                 consts::WS_EXTENDED => {
-                    let mut bytes = [0; 2];
+                    let mut bytes = [0; consts::WS_EXTENDED_BYTES];
                     builtins::socket::recv_buf_exact(fd, &mut bytes).await?;
                     let length = u16::from_be_bytes(bytes);
                     if length < u16::from(consts::WS_EXTENDED) {
@@ -250,7 +251,7 @@ async fn receive(
                     continue;
                 }
                 consts::WS_BINARY if !fragmented => {}
-                0 if fragmented => {}
+                consts::WS_CONTINUATION if fragmented => {}
                 _ => return Err(ErrorKind::InvalidData.into()),
             }
             message.extend_from_slice(&bytes);

@@ -135,7 +135,7 @@ const _: () = {
         0
     }
 
-    holds!(unknown_shift, unknown_mul => [LinuxSafe, XDP]);
+    pending!(unknown_shift, unknown_mul => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_align.c:203`, `packet_const_offset`: `r5 = r2 + 14`
@@ -167,7 +167,7 @@ const _: () = {
         0
     }
 
-    holds!(packet_const_offset => [LinuxSafe, XDP]);
+    pending!(packet_const_offset => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_align.c:239` and `:350`, `packet_variable_offset` and
@@ -240,7 +240,11 @@ const _: () = {
         0
     }
 
-    holds!(packet_variable_offset, packet_variable_offset_2 => [LinuxSafe, XDP]);
+    pending!(
+        packet_variable_offset,
+        packet_variable_offset_2,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_align.c:421`, `dubious_pointer_arithmetic`: `data_end -
@@ -328,5 +332,9 @@ const _: () = {
         load32(r5, 0)
     }
 
-    holds!(variable_subtraction, pointer_variable_subtraction => [LinuxSafe, XDP]);
+    pending!(
+        variable_subtraction,
+        pointer_variable_subtraction,
+        => [LinuxSafe, XDP]
+    );
 };

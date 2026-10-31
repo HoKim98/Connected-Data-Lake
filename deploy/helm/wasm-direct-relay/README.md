@@ -15,7 +15,7 @@ the `latest` tag.
 | `image.runtime`, `image.guest` | Gateway and guest images |
 | `runtime` | Gateway execution and existing gateway CLI arguments |
 | `relay` | Owner endpoint, session port, token and key bounds |
-| `cluster` | Peer discovery, replication and request queue inputs |
+| `cluster` | Peer discovery, replication, request queues, heartbeat and election intervals |
 | `persistence` | Memory-backed records or one shared PVC |
 | `ingress` | Public hostname, IngressClass and certificate |
 | `resources`, `nodeSelector`, `tolerations`, `affinity` | Pod placement and resources |

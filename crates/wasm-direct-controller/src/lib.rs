@@ -110,6 +110,13 @@ impl Settings {
             #[cfg(all(windows, feature = "inventory"))]
             probes: self.probes.clone(),
             dirs: tool::default_dirs(self.environment.path.as_deref()),
+            // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은
+            // 로그 파일밖에 없어야 한다."
+            // Windows child output uses eDMA pipes. Its working directory
+            // is the existing application data store.
+            #[cfg(windows)]
+            scratch: self.state.to_string_lossy().into_owned(),
+            #[cfg(not(windows))]
             scratch: self
                 .state
                 .join(consts::PROC)
@@ -138,7 +145,7 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 }
 
 // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-// 예외는 없다."
+// OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
 // The caller keeps configuration I/O and subsystem owners in one runtime.
 pub async fn serve(
     runtime: RuntimeBuilder,

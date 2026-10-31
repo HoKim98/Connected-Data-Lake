@@ -67,18 +67,30 @@ impl Sessions {
         let capabilities = super::capture::capabilities(settings).await?;
         #[cfg(not(windows))]
         let _ = settings;
-        let commands = builtins::pipe::pipe2(SESSION_REQUESTS).await?;
-        let sessions = Self {
-            commands: commands.tx.detach(),
-        };
-        Ok((
-            sessions,
-            spawn_local(run(
+        let started = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        let work = spawn_local(async move {
+            let commands = match builtins::pipe::pipe2(SESSION_REQUESTS).await {
+                Ok(commands) => commands,
+                Err(error) => {
+                    complete(started.tx, Err(error)).await;
+                    return Ok(());
+                }
+            };
+            complete(started.tx, Ok(commands.tx.detach())).await;
+            run(
                 commands,
                 #[cfg(windows)]
                 capabilities,
-            )),
-        ))
+            )
+            .await
+        });
+        let answer = started.rx.next().await;
+        let closed = started.rx.close().await;
+        let commands = answer??;
+        closed?;
+        Ok((Self { commands }, work))
     }
 
     pub async fn capabilities(&self, settings: &Settings) -> Result<Value> {
@@ -356,7 +368,7 @@ async fn capture(
     }
     .await;
     if let Err(error) = result {
-        // 교시: "로그 파일은 ... 오류 등 중요 진단 정보만 포함해야 한다."
+        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
         if let Some(diagnostics) = &settings.diagnostics {
             let _ = diagnostics
                 .write(

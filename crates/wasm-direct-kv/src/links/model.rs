@@ -47,7 +47,8 @@ impl Config {
         if self.maximum_ttl_seconds == 0
             || self.capacity == 0
             || self.memory_bytes == 0
-            || self.memory_bytes > consts::FRAME_BYTES / 2
+            || self.memory_bytes
+                > consts::FRAME_BYTES / consts::MEMORY_FRAME_DIVISOR
         {
             return Err(ErrorKind::InvalidInput.into());
         }

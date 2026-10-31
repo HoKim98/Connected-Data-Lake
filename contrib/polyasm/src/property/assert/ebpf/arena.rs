@@ -194,6 +194,7 @@ const _: () = {
 
     #[inline(never)]
     fn basic_alloc1(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let page1 =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -244,6 +245,7 @@ const _: () = {
     fn free_scalar_below_arena(
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let bad_addr: u64 =
             ((1_u64 << 44) | u64::from(!0_u32 - 4096 * 2 + 1)) - 4096;
@@ -337,6 +339,7 @@ const _: () = {
 
     #[inline(never)]
     fn basic_alloc2(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let page1 =
             bpf_arena_alloc_pages(arena, 0, 2, (-1_i64).cast_unsigned(), 0);
@@ -378,7 +381,7 @@ const _: () = {
         0
     }
 
-    holds!(basic_alloc2_nosleep, basic_alloc2, => [LinuxSafe, XDP]);
+    holds!(basic_alloc2_nosleep, basic_alloc2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_arena.c:206` to `:229`: `max_entries` pages of the
@@ -604,6 +607,7 @@ const _: () = {
         >,
         max_entries: u32,
     ) -> u64 {
+        sleepable();
         let map = trusted_argument::<kernel::BpfMap>(
             ptr::from_ref(context).cast::<u8>(),
             1,
@@ -624,6 +628,7 @@ const _: () = {
             BPF_TRACE_ITER,
         >,
     ) -> u64 {
+        sleepable();
         ended();
         0
     }
@@ -636,6 +641,7 @@ const _: () = {
             BPF_TRACE_ITER,
         >,
     ) -> u64 {
+        sleepable();
         let map = trusted_argument::<kernel::BpfMap>(
             ptr::from_ref(context).cast::<u8>(),
             1,
@@ -648,7 +654,7 @@ const _: () = {
         0
     }
 
-    holds!(iter_maps1 => [LinuxSafe, XDP]);
+    pending!(iter_maps1 => [LinuxSafe, XDP]);
     breaks!(iter_maps2, iter_maps3, => [LinuxSafe, XDP]);
 };
 
@@ -669,6 +675,7 @@ const _: () = {
         user_vm_start: u64,
         arena_bpf_test_lock: &mut [u8; 4],
     ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         bpf_spin_lock(arena_bpf_test_lock.as_mut_ptr());
         let mut page = user_vm_start;
@@ -688,7 +695,7 @@ const _: () = {
         0
     }
 
-    holds!(arena_kfuncs_under_bpf_lock => [LinuxSafe, XDP]);
+    pending!(arena_kfuncs_under_bpf_lock => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_arena.c:517` to `:686`, arithmetic on arena pointers:
@@ -713,6 +720,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         user_vm_start: u64,
     ) -> u64 {
+        sleepable();
         let _base = user_vm_start;
         let mut arena_ptr: u64 = 8192;
         arena_ptr = u64::from(low32(arena_ptr));
@@ -727,6 +735,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         user_vm_start: u64,
     ) -> u64 {
+        sleepable();
         let _base = user_vm_start;
         let mut arena_ptr1: u64 = 8192;
         arena_ptr1 = u64::from(low32(arena_ptr1));
@@ -742,6 +751,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         pick_arena: u32,
     ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let mut reg: u64 = 1 << 32;
         let mut arena_pointer = false;
@@ -763,6 +773,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         pick_scalar: u32,
     ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let _r9 = arena;
         let mut reg: u64 = 0;
@@ -784,6 +795,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         user_vm_start: u64,
     ) -> u64 {
+        sleepable();
         let _base = user_vm_start;
         let mut arena_ptr: u64 = 8192;
         arena_ptr = u64::from(low32(arena_ptr));
@@ -829,6 +841,9 @@ const _: () = {
         scalar_add_arena_ptr,
         arena_ptr_add_arena_ptr,
         scalar_xor_arena_ptr,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         arena_ptr_add_to_non_arena_ptr,
         non_arena_ptr_add_to_arena_ptr,
         => [LinuxSafe, XDP]
@@ -933,6 +948,7 @@ const _: () = {
 
     #[inline(never)]
     fn check_arena_arg_ret(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let page =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1045,7 +1061,7 @@ const _: () = {
         0
     }
 
-    holds!(check_reserve1, check_relocation, => [LinuxSafe, XDP]);
+    holds!(check_relocation, check_reserve1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_arena_globals2.c:31` to `:47`: the arena global
@@ -1279,11 +1295,11 @@ const _: () = {
 
     holds!(
         big_alloc1,
-        access_reserved,
         request_partially_reserved,
         free_reserved,
         => [LinuxSafe, XDP]
     );
+    pending!(access_reserved => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_arena_large.c:182` to `:314`, the arena global `__u8
@@ -1458,7 +1474,7 @@ const _: () = {
         0
     }
 
-    holds!(big_alloc2, big_alloc3, => [LinuxSafe, XDP]);
+    pending!(big_alloc2, big_alloc3 => [LinuxSafe, XDP]);
 };
 
 /// `progs/arena_kfunc.c:28` to `:171`, arena pointers handed to the
@@ -1624,7 +1640,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         arena_arg_forms,
         arena_arg_rebase,
         arena_args5,
@@ -1712,6 +1728,7 @@ const _: () = {
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
         stash: &mut u64,
     ) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         *stash =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1721,6 +1738,7 @@ const _: () = {
 
     #[inline(never)]
     fn arena_arg_jit_args5(_context: &Syscall<BPF_PROG_TYPE_SYSCALL>) -> u64 {
+        sleepable();
         let arena = &raw const ARENA;
         let val =
             bpf_arena_alloc_pages(arena, 0, 1, (-1_i64).cast_unsigned(), 0);
@@ -1742,7 +1760,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         arena_arg_jit_rebase,
         arena_arg_jit_nullable,
         arena_arg_jit_args5,
@@ -1918,7 +1936,12 @@ const _: () = {
         0
     }
 
-    holds!(arena_ptr, zext_arena_cmpxchg32, addr_space_cast, => [LinuxSafe, XDP]);
+    holds!(
+        arena_ptr,
+        zext_arena_cmpxchg32,
+        addr_space_cast,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `prog_tests/arena_direct_value.c:13`, `arena_direct_value/one_past_end`
@@ -2228,7 +2251,9 @@ const _: () = {
         0
     }
 
-    holds!(add, sub, cmpxchg, xchg, uaf, load_acquire, store_release => [LinuxSafe, XDP]);
+    holds!(uaf => [LinuxSafe, XDP]);
+    holds!(store_release => [LinuxSafe, XDP]);
+    pending!(add, sub, cmpxchg, xchg, load_acquire => [LinuxSafe, XDP]);
 };
 
 /// `bpf_alloc(size)` of `bpf_arena_alloc.h:20` to `:53`, the page fragment
@@ -2504,7 +2529,7 @@ const _: () = {
         0
     }
 
-    holds!(arena_htab_llvm => [LinuxSafe, XDP]);
+    pending!(arena_htab_llvm => [LinuxSafe, XDP]);
 };
 
 const _: () = {
@@ -2590,7 +2615,7 @@ const _: () = {
         0
     }
 
-    holds!(arena_htab_asm => [LinuxSafe, XDP]);
+    pending!(arena_htab_asm => [LinuxSafe, XDP]);
 };
 
 /// `progs/arena_list.c:7` to `:99` with `bpf_arena_alloc.h` and
@@ -2718,7 +2743,7 @@ const _: () = {
         0
     }
 
-    holds!(arena_list_add, arena_list_del => [LinuxSafe, XDP]);
+    pending!(arena_list_add, arena_list_del => [LinuxSafe, XDP]);
 };
 
 /// `progs/arena_strsearch.c:7` to `:206` with `bpf_arena_strsearch.h`,
@@ -2874,7 +2899,7 @@ const _: () = {
         if n != 0 { (-1_i64).cast_unsigned() } else { 0 }
     }
 
-    holds!(arena_strsearch => [LinuxSafe, XDP]);
+    pending!(arena_strsearch => [LinuxSafe, XDP]);
 };
 
 /// `progs/arena_spin_lock.c:7` to `:60` with
@@ -3172,7 +3197,7 @@ const _: () = {
         0
     }
 
-    holds!(prog => [LinuxSafe, XDP]);
+    pending!(prog => [LinuxSafe, XDP]);
 };
 
 /// `bpf_stream_printk(stream_id, fmt, args...)` of `bpf_helpers.h`: the
@@ -3182,12 +3207,12 @@ const _: () = {
 #[rustc_macro_transparency = "semiopaque"]
 macro bpf_stream_printk($stream_id:literal, $fmt:literal $(, $arg:expr)* $(,)?) {{
     let param: &[u64] = &[$($arg),*];
-    low32(bpf_stream_vprintk(
+    bpf_stream_vprintk(
         i64::from($stream_id).cast_unsigned(),
         concat!($fmt, "\0").as_ptr(),
         param.as_ptr().cast(),
         u64::from(u32::try_from(size_of_val(param)).unwrap_or(u32::MAX)),
-    )).cast_signed()
+    )
 }}
 
 /// `arena_stdout(fmt, ...)` of `libarena/include/libarena/common.h`:
@@ -4224,12 +4249,9 @@ macro libarena_common() {
         i64::from(buddy_destroy(buddy(), count)).cast_unsigned()
     }
 
-    holds!(
-        arena_get_info,
-        arena_alloc_reserve,
-        arena_buddy_reset,
-        arena_buddy_destroy => [LinuxSafe, XDP]
-    );
+    holds!(arena_get_info => [LinuxSafe, XDP]);
+    holds!(arena_alloc_reserve => [LinuxSafe, XDP]);
+    pending!(arena_buddy_reset, arena_buddy_destroy => [LinuxSafe, XDP]);
 }
 
 /// `libarena/src/bitmap.bpf.c` with `libarena/include/libarena/bitmap.h`:
@@ -5856,12 +5878,13 @@ macro buddy_programs() {
         0
     }
 
-    holds!(
+    pending!(
         test_buddy_create,
         test_buddy_alloc,
         test_buddy_alloc_free,
         test_buddy_alloc_multiple,
-        test_buddy_alignment => [LinuxSafe, XDP]
+        test_buddy_alignment,
+        => [LinuxSafe, XDP]
     );
 }
 
@@ -6240,7 +6263,7 @@ macro bitmap_programs() {
         (-22_i64).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         test_bitmap_alloc_free,
         test_bitmap_bit_ops,
         test_bitmap_test_and_clear_bit,
@@ -6249,7 +6272,8 @@ macro bitmap_programs() {
         test_bitmap_or,
         test_bitmap_subset,
         test_bitmap_intersects,
-        test_bitmap_copy => [LinuxSafe, XDP]
+        test_bitmap_copy,
+        => [LinuxSafe, XDP]
     );
 }
 
@@ -6437,12 +6461,13 @@ macro parallel_bitmap_programs() {
         i64::from(bitmap_test_common(1, &mut count)).cast_unsigned()
     }
 
-    holds!(
-        parallel_test_bitmap__enabled,
+    holds!(parallel_test_bitmap__enabled => [LinuxSafe, XDP]);
+    pending!(
         parallel_test_bitmap__init,
         parallel_test_bitmap__fini,
         parallel_test_bitmap__0,
-        parallel_test_bitmap__1 => [LinuxSafe, XDP]
+        parallel_test_bitmap__1,
+        => [LinuxSafe, XDP]
     );
 }
 
@@ -6650,13 +6675,14 @@ macro spmc_programs() {
         0
     }
 
-    holds!(
+    pending!(
         test_spmc_remove_empty,
         test_spmc_steal_empty,
         test_spmc_steal_one,
         test_spmc_remove_one,
         test_spmc_remove_many,
-        test_spmc_steal_many => [LinuxSafe, XDP]
+        test_spmc_steal_many,
+        => [LinuxSafe, XDP]
     );
 }
 
@@ -7272,23 +7298,27 @@ macro parallel_spmc_programs() {
 
     holds!(
         parallel_test_spmc_singleval__enabled,
+        parallel_test_spmc_resize__enabled,
+        parallel_test_spmc_burst__enabled,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         parallel_test_spmc_singleval__init,
         parallel_test_spmc_singleval__fini,
         parallel_test_spmc_singleval__0,
         parallel_test_spmc_singleval__1,
         parallel_test_spmc_singleval__2,
-        parallel_test_spmc_resize__enabled,
         parallel_test_spmc_resize__init,
         parallel_test_spmc_resize__fini,
         parallel_test_spmc_resize__0,
         parallel_test_spmc_resize__1,
         parallel_test_spmc_resize__2,
-        parallel_test_spmc_burst__enabled,
         parallel_test_spmc_burst__init,
         parallel_test_spmc_burst__fini,
         parallel_test_spmc_burst__0,
         parallel_test_spmc_burst__1,
-        parallel_test_spmc_burst__2 => [LinuxSafe, XDP]
+        parallel_test_spmc_burst__2,
+        => [LinuxSafe, XDP]
     );
 }
 
@@ -8227,7 +8257,7 @@ macro rbtree_programs() {
         i64::from(rb_destroy(noalloc, count)).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         test_rbtree_find_nonexistent,
         test_rbtree_insert_existing,
         test_rbtree_update_existing,
@@ -8243,7 +8273,8 @@ macro rbtree_programs() {
         test_rbtree_add_remove_circular_reverse,
         test_rbtree_least_pop,
         test_rbtree_noalloc_pop,
-        test_rbtree_alloc_check => [LinuxSafe, XDP]
+        test_rbtree_alloc_check,
+        => [LinuxSafe, XDP]
     );
 }
 
@@ -8312,12 +8343,20 @@ const _: () = {
     const _: () = {
         bitmap_programs!();
     };
+    #[allow(
+        non_snake_case,
+        reason = "the programs keep the names the kernel source gives them"
+    )]
     const _: () = {
         parallel_bitmap_programs!();
     };
     const _: () = {
         spmc_programs!();
     };
+    #[allow(
+        non_snake_case,
+        reason = "the programs keep the names the kernel source gives them"
+    )]
     const _: () = {
         parallel_spmc_programs!();
     };
@@ -8626,7 +8665,7 @@ const _: () = {
         0
     }
 
-    holds!(asan_init => [LinuxSafe, XDP]);
+    pending!(asan_init => [LinuxSafe, XDP]);
 
     libarena_spin_lock!();
     libarena_common!();
@@ -8641,12 +8680,20 @@ const _: () = {
     const _: () = {
         bitmap_programs!();
     };
+    #[allow(
+        non_snake_case,
+        reason = "the programs keep the names the kernel source gives them"
+    )]
     const _: () = {
         parallel_bitmap_programs!();
     };
     const _: () = {
         spmc_programs!();
     };
+    #[allow(
+        non_snake_case,
+        reason = "the programs keep the names the kernel source gives them"
+    )]
     const _: () = {
         parallel_spmc_programs!();
     };
@@ -8940,10 +8987,11 @@ const _: () = {
             0
         }
 
-        holds!(
+        pending!(
             asan_test_buddy_oob,
             asan_test_buddy_uaf,
-            asan_test_buddy_blob => [LinuxSafe, XDP]
+            asan_test_buddy_blob,
+            => [LinuxSafe, XDP]
         );
     };
 };

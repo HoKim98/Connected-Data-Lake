@@ -156,7 +156,7 @@ impl Tunnels {
                                 if next != generation && closing.is_none() {
                                     generation = next;
                                     // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-                                    // wasm-direct-core task spawn + pipe2 ... 작업 큐를 구성해 처리해야 한다."
+                                    // wasm-direct-core task spawn + pipe2 로"
                                     // Admission stays in this account owner. Each new call keeps its
                                     // predecessor alive until registration acknowledges readiness.
                                     for account in sessions.values_mut() {
@@ -354,8 +354,8 @@ async fn registration(
     #[cfg(feature = "accounts")]
     let provider = if settings.subsystems.accounts() {
         let subject = user.sub.clone();
-        // 교시: "token 이 가지는 의미나 보안, 유효기간 등은 모두 Ops 에서
-        // 관리한다." The retained relay credential remains opaque here;
+        // 교시: "token 의 보안성, TTL 등은 Ops 가 알아서 잘 챙겨야 한다."
+        // The retained relay credential remains opaque here;
         // the local account link supplies its provider association.
         settings
             .preferences

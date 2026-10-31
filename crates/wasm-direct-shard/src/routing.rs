@@ -63,10 +63,12 @@ impl Membership {
     /// Length-prefixed components distinguish every namespace/key partition.
     pub fn owner(&self, namespace: &[u8], key: &[u8]) -> &Member {
         let mut owner = &self.members[0];
-        let mut priority = (score(owner.id, namespace, key), owner.id);
+        let mut priority = score(owner.id, namespace, key);
         for member in &self.members[1..] {
-            let candidate = (score(member.id, namespace, key), member.id);
-            if candidate > priority {
+            let candidate = score(member.id, namespace, key);
+            if candidate > priority
+                || (candidate == priority && member.id > owner.id)
+            {
                 owner = member;
                 priority = candidate;
             }
@@ -80,28 +82,54 @@ impl Membership {
         key: &[u8],
         count: usize,
     ) -> Vec<&Member> {
-        let mut members = self.members.iter().collect::<Vec<_>>();
-        members.sort_by_cached_key(|member| {
-            core::cmp::Reverse((score(member.id, namespace, key), member.id))
-        });
-        members.truncate(count);
-        members
+        // 교시: "token+key 값에 따라 고가용성(샤딩)과 견고성(RAFT)을 보장한다."
+        // Scalar selection retains the same deterministic rendezvous score
+        // and node-ID tie break throughout the guest's lowering path.
+        let mut selected: Vec<&Member> = Vec::new();
+        while selected.len() < count.min(self.members.len()) {
+            let mut owner: Option<&Member> = None;
+            let mut priority = 0;
+            for member in &self.members {
+                if selected.iter().any(|previous| previous.id == member.id) {
+                    continue;
+                }
+                let candidate = score(member.id, namespace, key);
+                if owner.is_none_or(|previous| {
+                    candidate > priority
+                        || (candidate == priority && member.id > previous.id)
+                }) {
+                    owner = Some(member);
+                    priority = candidate;
+                }
+            }
+            selected.push(owner.unwrap());
+        }
+        selected
     }
 }
 
+#[inline(never)]
 pub(crate) fn score(id: NodeId, namespace: &[u8], key: &[u8]) -> u64 {
-    let mut value = consts::SCORE_SEED;
-    for part in [namespace, key, &id.to_le_bytes()] {
-        let length =
-            u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes();
-        for byte in length.iter().chain(part.iter()) {
-            value ^= u64::from(*byte);
-            value = value.wrapping_mul(consts::SCORE_MULTIPLIER);
-        }
-    }
+    let value = component(consts::SCORE_SEED, namespace);
+    let value = component(value, key);
+    let mut value = component(value, &id.to_le_bytes());
     value = (value ^ (value >> consts::MIX_SHIFT_FIRST))
         .wrapping_mul(consts::MIX_FIRST);
     value = (value ^ (value >> consts::MIX_SHIFT_SECOND))
         .wrapping_mul(consts::MIX_SECOND);
     value ^ (value >> consts::MIX_SHIFT_LAST)
+}
+
+#[inline(never)]
+fn component(mut value: u64, bytes: &[u8]) -> u64 {
+    let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes();
+    for byte in length {
+        value ^= u64::from(byte);
+        value = value.wrapping_mul(consts::SCORE_MULTIPLIER);
+    }
+    for byte in bytes {
+        value ^= u64::from(*byte);
+        value = value.wrapping_mul(consts::SCORE_MULTIPLIER);
+    }
+    value
 }

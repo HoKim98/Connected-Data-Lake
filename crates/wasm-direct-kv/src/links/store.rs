@@ -79,9 +79,15 @@ impl Store {
 impl Application for Store {
     async fn read(&mut self, operation: Operation) -> Result<Vec<u8>> {
         let now: u64 = serde_json::from_slice(&operation.payload)?;
+        // 교시: "휘발성 등이 보장되어야 한다."
+        // Every replica retires elapsed links at the submitted clock value.
+        self.expire(now);
         let key = core::str::from_utf8(&operation.key)?;
         let answer = if key.is_empty() {
-            Answer::new(200, json!({"guest":"polyasm32"}))
+            Answer::new(
+                consts::HTTP_OK,
+                json!({(consts::FIELD_GUEST): consts::GUEST}),
+            )
         } else {
             match self
                 .links
@@ -89,8 +95,13 @@ impl Application for Store {
                 .get(key)
                 .filter(|link| link.expires_at > now)
             {
-                Some(link) => Answer::new(200, serde_json::to_value(link)?),
-                None => Answer::new(404, json!({"error":"Link expired"})),
+                Some(link) => {
+                    Answer::new(consts::HTTP_OK, serde_json::to_value(link)?)
+                }
+                None => Answer::new(
+                    consts::HTTP_NOT_FOUND,
+                    json!({(consts::FIELD_ERROR): consts::LINK_EXPIRED}),
+                ),
             }
         };
         Ok(serde_json::to_vec(&answer)?)
@@ -104,21 +115,27 @@ impl Application for Store {
         self.expire(now);
         let answer = if let Some(existing) = self.links.links.get(&key) {
             if existing == &link {
-                Answer::new(200, serde_json::to_value(existing)?)
+                Answer::new(consts::HTTP_OK, serde_json::to_value(existing)?)
             } else {
-                Answer::new(409, json!({"error":"Link key already exists"}))
+                Answer::new(
+                    consts::HTTP_CONFLICT,
+                    json!({(consts::FIELD_ERROR): consts::LINK_CONFLICT}),
+                )
             }
         } else if link.expires_at <= now {
-            Answer::new(200, serde_json::to_value(link)?)
+            Answer::new(consts::HTTP_OK, serde_json::to_value(link)?)
         } else if self.links.links.len() >= self.capacity
             || self.bytes + Self::size(&key, &link) > self.memory_bytes
         {
-            Answer::new(429, json!({"error":"Link capacity reached"}))
+            Answer::new(
+                consts::HTTP_CAPACITY,
+                json!({(consts::FIELD_ERROR): consts::LINK_CAPACITY}),
+            )
         } else {
             let body = serde_json::to_value(&link)?;
             self.bytes += Self::size(&key, &link);
             self.links.links.insert(key, link);
-            Answer::new(200, body)
+            Answer::new(consts::HTTP_OK, body)
         };
         Ok(serde_json::to_vec(&answer)?)
     }

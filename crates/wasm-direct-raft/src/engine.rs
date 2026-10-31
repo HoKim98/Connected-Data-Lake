@@ -196,7 +196,8 @@ impl Record {
             .map(|replica| replica.endpoint)
     }
 
-    pub(crate) fn merge(&mut self, replicas: &[Replica]) -> Result<()> {
+    pub(crate) fn merge(&mut self, replicas: &[Replica]) -> Result<bool> {
+        let mut changed = false;
         for replica in replicas {
             if replica.id == 0 {
                 return Err(ErrorKind::InvalidData.into());
@@ -212,9 +213,10 @@ impl Record {
                 }
             } else {
                 self.bootstrap.replicas.push(replica.clone());
+                changed = true;
             }
         }
-        Ok(())
+        Ok(changed)
     }
 
     pub(crate) fn check(&self) -> Result<()> {
@@ -273,6 +275,7 @@ pub(crate) struct Node {
     pub(crate) desired: Vec<Replica>,
     pub(crate) recovering: bool,
     learners: Vec<Replica>,
+    catch_up: Option<(Vec<NodeId>, Index)>,
     votes: Vec<NodeId>,
     progress: BTreeMap<NodeId, Progress>,
     elapsed: u64,
@@ -306,6 +309,7 @@ impl Node {
             desired,
             recovering: false,
             learners: Vec::new(),
+            catch_up: None,
             votes: Vec::new(),
             progress: BTreeMap::new(),
             elapsed: 0,
@@ -337,7 +341,7 @@ impl Node {
         Ok(())
     }
 
-    fn campaign(&mut self) -> Result<()> {
+    pub(crate) fn campaign(&mut self) -> Result<()> {
         self.record.hard.term = self
             .record
             .hard
@@ -350,6 +354,7 @@ impl Node {
         self.votes = vec![self.id];
         self.elapsed = 0;
         self.receiving = None;
+        self.catch_up = None;
         self.dirty = true;
         self.send_ready = true;
         self.elect()
@@ -378,7 +383,7 @@ impl Node {
         self.votes.clear();
         self.progress.clear();
         self.receiving = None;
-        self.elapsed = 0;
+        self.catch_up = None;
     }
 
     fn append(&mut self, command: Command) -> Result<Index> {
@@ -470,14 +475,30 @@ impl Node {
             let next = membership(&self.desired, Vec::new())?;
             if next.incoming() != configuration.incoming() {
                 // 교시: "견고성(RAFT)"
-                // A new voter first receives every committed value. The old
-                // quorum keeps serving while that learner catches up.
+                // Capture the committed prefix when this target is selected.
+                // Concurrent requests keep using the old quorum while learners
+                // reach that fixed prefix. The joint entry then commits through
+                // both quorums, including every intervening request.
+                let committed = match &self.catch_up {
+                    Some((members, committed))
+                        if members.as_slice() == next.incoming() =>
+                    {
+                        *committed
+                    }
+                    _ => {
+                        let committed = self.record.hard.commit;
+                        self.catch_up =
+                            Some((next.incoming().to_vec(), committed));
+                        committed
+                    }
+                };
                 if next.incoming().iter().any(|id| {
                     !configuration.contains(*id)
                         && *id != self.id
-                        && self.progress.get(id).is_none_or(|progress| {
-                            progress.matched < self.record.hard.commit
-                        })
+                        && self
+                            .progress
+                            .get(id)
+                            .is_none_or(|progress| progress.matched < committed)
                 }) {
                     return Ok(());
                 }
@@ -492,6 +513,9 @@ impl Node {
                     configuration,
                     replicas,
                 })?;
+                self.catch_up = None;
+            } else {
+                self.catch_up = None;
             }
         }
         Ok(())
@@ -546,8 +570,13 @@ impl Node {
 
     pub(crate) fn acknowledge_applied(&mut self) -> Result<()> {
         let configuration = &self.record.bootstrap.configuration;
+        // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+        // A voter introduced by the pending joint configuration can become
+        // leader and must finish committing that configuration. Removal
+        // takes effect after both committed and current memberships exclude it.
         if self.role == Role::Leader
             && !configuration.contains(self.id)
+            && !self.record.configuration()?.contains(self.id)
             && self.record.journal.base().index == self.record.hard.commit
         {
             self.follow(self.record.hard.term, None);
@@ -561,13 +590,12 @@ impl Node {
         replica: Replica,
         recovering: bool,
     ) -> Result<()> {
-        self.record.merge(core::slice::from_ref(&replica))?;
+        self.dirty |= self.record.merge(core::slice::from_ref(&replica))?;
         self.learners.retain(|member| member.id != replica.id);
         if recovering {
             self.learners.push(replica);
             self.send_ready = true;
         }
-        self.dirty = true;
         Ok(())
     }
 
@@ -579,22 +607,13 @@ impl Node {
     ) -> Result<Option<Message>> {
         let term = message_term(&message);
         let configuration = self.record.configuration()?;
-        let leader_configuration = self.quorum()?;
         // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
-        // A returning voter can retain a higher term while catching up as a
-        // learner. Its replication reply advances the leader's term before
-        // the next election and snapshot transfer.
-        let replicated = self.role == Role::Leader
-            && self.progress.contains_key(&from)
-            && matches!(
-                &message,
-                Message::Appended { .. }
-                    | Message::Installed { .. }
-                    | Message::ChunkInstalled { .. }
-            );
-        if term > self.record.hard.term
-            && (leader_configuration.contains(from) || replicated)
-        {
+        // A lagging member accepts a current leader's term and committed
+        // snapshot even when its local membership predates that leader.
+        // Elections and commits retain their configured quorum rules.
+        // An outdated candidate's rejected vote request preserves the local
+        // election deadline so a member with the current log can campaign.
+        if term > self.record.hard.term {
             self.follow(term, None);
         }
         match message {
@@ -606,9 +625,9 @@ impl Node {
                     && self.record.hard.voted_for.is_none_or(|id| id == from)
                     && last.at_least(self.record.journal.last());
                 if granted {
+                    self.dirty |= self.record.hard.voted_for != Some(from);
                     self.record.hard.voted_for = Some(from);
                     self.elapsed = 0;
-                    self.dirty = true;
                 }
                 Ok(Some(Message::Vote {
                     term: self.record.hard.term,
@@ -634,9 +653,7 @@ impl Node {
                 commit,
             } => {
                 let mut accepted = None;
-                if term == self.record.hard.term
-                    && leader_configuration.contains(from)
-                {
+                if term == self.record.hard.term {
                     if self.role != Role::Follower || self.leader != Some(from)
                     {
                         self.follow(term, Some(from));
@@ -658,13 +675,28 @@ impl Node {
                             replicas.extend(next);
                         }
                     }
+                    // 교시: "모든 기능이 바로 수행되고"
+                    // An unchanged heartbeat keeps the durable state already
+                    // acknowledged. Actual entries, votes and commits still
+                    // reach storage before their reply.
+                    let changed = entries.iter().any(|entry| {
+                        self.record
+                            .journal
+                            .entry(entry.position.index)
+                            .is_none_or(|previous| {
+                                previous.position.term != entry.position.term
+                                    || previous.payload != entry.payload
+                            })
+                    });
                     if let Ok(index) =
                         self.record.journal.append(previous, entries, commit)
                     {
-                        self.record.merge(&replicas)?;
+                        self.dirty |= self.record.merge(&replicas)?;
+                        self.dirty |= changed
+                            || self.record.hard.commit
+                                != self.record.journal.committed();
                         self.record.hard.commit =
                             self.record.journal.committed();
-                        self.dirty = true;
                         accepted = Some(index);
                     }
                 }
@@ -805,13 +837,13 @@ impl Node {
         maximum: usize,
     ) -> Result<()> {
         if term != self.record.hard.term
-            || !self.quorum()?.contains(from)
             || last.term > term
             || data.len() > maximum
         {
             return Err(ErrorKind::InvalidData.into());
         }
         self.follow(term, Some(from));
+        self.elapsed = 0;
         if last.index <= self.record.hard.commit {
             return Ok(());
         }
@@ -853,7 +885,7 @@ impl Node {
             next,
             complete,
         };
-        if term != self.record.hard.term || !self.quorum()?.contains(from) {
+        if term != self.record.hard.term {
             return Ok(reply(self.record.hard.term, 0, false));
         }
         if self.role != Role::Follower || self.leader != Some(from) {

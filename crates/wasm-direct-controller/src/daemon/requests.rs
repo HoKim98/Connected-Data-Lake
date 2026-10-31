@@ -5,6 +5,7 @@ use super::State;
 #[cfg(feature = "lifecycle")]
 use super::handoff;
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque, btree_map::Entry},
     rc::Rc,
     string::{String, ToString},
@@ -15,7 +16,7 @@ use wasm_direct_console::User;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    future::{LocalJoinHandle, spawn_local},
+    future::DynFuture,
     futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
     pipe::{TypedRx, TypedTx},
     result::Result,
@@ -91,7 +92,7 @@ pub(super) enum Command {
 
 enum Event {
     Command(Result<Command>),
-    Completed(Completed),
+    Completed(Result<Completed>),
 }
 
 enum Completed {
@@ -282,9 +283,12 @@ pub(super) async fn run(
     state: Rc<State>,
     commands: TypedRx<Command>,
 ) -> Result<()> {
-    let mut workers = FuturesUnordered::<LocalJoinHandle<Completed>>::new();
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    // Active operations wake this owner through completion pipes.
+    let mut workers =
+        FuturesUnordered::<DynFuture<'static, Result<Completed>>>::new();
     let mut pending = Pending::default();
-    let (answer, close) = {
+    let (mut answer, close) = {
         let command = commands.next().fuse();
         futures::pin_mut!(command);
         loop {
@@ -310,11 +314,11 @@ pub(super) async fn run(
                             .await;
                     } else {
                         let state = state.clone();
-                        workers.push(spawn_local(async move {
+                        workers.push(Box::pin(crate::task::run(async move {
                             let answer = operation.run(&state).await;
                             complete(reply, answer).await;
-                            Completed::Direct
-                        }));
+                            Ok(Completed::Direct)
+                        })));
                     }
                     command.set(commands.next().fuse());
                 }
@@ -338,12 +342,14 @@ pub(super) async fn run(
                             Entry::Vacant(entry) => {
                                 entry.insert(alloc::vec![reply]);
                                 let state = state.clone();
-                                workers.push(spawn_local(async move {
-                                    Completed::Remote(
-                                        key,
-                                        operation.run(&state).await,
-                                    )
-                                }));
+                                workers.push(Box::pin(crate::task::run(
+                                    async move {
+                                        Ok(Completed::Remote(
+                                            key,
+                                            operation.run(&state).await,
+                                        ))
+                                    },
+                                )));
                             }
                         }
                     }
@@ -371,18 +377,20 @@ pub(super) async fn run(
                             Entry::Vacant(entry) => {
                                 entry.insert(alloc::vec![reply]);
                                 let state = state.clone();
-                                workers.push(spawn_local(async move {
-                                    let retained = request.retained();
-                                    let answer = handoff::execute(
-                                        &state, &token, request, local,
-                                    )
-                                    .await;
-                                    Completed::Browser {
-                                        key,
-                                        answer,
-                                        retained,
-                                    }
-                                }));
+                                workers.push(Box::pin(crate::task::run(
+                                    async move {
+                                        let retained = request.retained();
+                                        let answer = handoff::execute(
+                                            &state, &token, request, local,
+                                        )
+                                        .await;
+                                        Ok(Completed::Browser {
+                                            key,
+                                            answer,
+                                            retained,
+                                        })
+                                    },
+                                )));
                             }
                         }
                     }
@@ -392,12 +400,16 @@ pub(super) async fn run(
                     break (Ok(()), Some(reply));
                 }
                 Event::Command(Err(error)) => break (Err(error), None),
-                Event::Completed(value) => pending.finish(value).await,
+                Event::Completed(Ok(value)) => pending.finish(value).await,
+                Event::Completed(Err(error)) => break (Err(error), None),
             }
         }
     };
     while let Some(value) = workers.next().await {
-        pending.finish(value).await;
+        match value {
+            Ok(value) => pending.finish(value).await,
+            Err(error) => answer = answer.and(Err(error)),
+        }
     }
     if let Some(reply) = close {
         complete(reply, true).await;

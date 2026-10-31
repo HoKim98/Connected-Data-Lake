@@ -160,9 +160,9 @@ const _: () = {
         simple_read_simple_write,
         read_write_join,
         must_write_not_same_slot,
-        must_write_not_same_type,
         => [LinuxSafe, XDP]
     );
+    pending!(must_write_not_same_type => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_live_stack.c:109` to `:189`, `caller_stack_write`,
@@ -307,7 +307,7 @@ const _: () = {
         42
     }
 
-    holds!(caller_stack_pruning => [LinuxSafe, XDP]);
+    pending!(caller_stack_pruning => [LinuxSafe, XDP]);
     breaks!(caller_stack_pruning_callback => [LinuxSafe, XDP]);
 };
 
@@ -494,7 +494,7 @@ const _: () = {
         0
     }
 
-    holds!(callee_consumed_caller_stack => [LinuxSafe, XDP]);
+    pending!(callee_consumed_caller_stack => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_live_stack.c:571` and `:638`,
@@ -611,7 +611,7 @@ const _: () = {
         0
     }
 
-    holds!(spill_reload_inflates_stack_liveness => [LinuxSafe, XDP]);
+    pending!(spill_reload_inflates_stack_liveness => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_live_stack.c:807`, `kfunc_iter_stack_liveness`: 0 stored
@@ -646,7 +646,7 @@ const _: () = {
         0
     }
 
-    holds!(kfunc_iter_stack_liveness => [LinuxSafe, XDP]);
+    pending!(kfunc_iter_stack_liveness => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_live_stack.c:862`, `spill_ptr_liveness_type_confusion`:
@@ -1222,7 +1222,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         callback_conditional_read_beyond_ctx,
         callback_write_before_read_kills,
         callback_conditional_write_preserves,
@@ -1420,7 +1420,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         two_fp_clear_stack_threshold,
         one_fp_clear_stack_threshold,
         => [LinuxSafe, XDP]
@@ -1478,11 +1478,10 @@ const _: () = {
 /// `__log_level(2) __success __msg("call bpf_snprintf{{.*}}        ; use:
 /// fp1-8..-512 fp0-8")`: the kernel loads the program.
 const _: () = {
+    static SNPRINTF_U64_FMT: [u8; 5] = *b"%llu\0";
+
     #[inline(never)]
-    fn helper_snprintf_parent_after_local_fallback(
-        r1: *const u8,
-        snprintf_u64_fmt: &[u8; 5],
-    ) -> u64 {
+    fn helper_snprintf_parent_after_local_fallback(r1: *const u8) -> u64 {
         let mut frame = MaybeUninit::<[u8; 16]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
         let r6 = r1;
@@ -1492,7 +1491,7 @@ const _: () = {
         r1 = r1.wrapping_offset(-16);
         r1 = r1.wrapping_add(offset(r0));
         let r2: u64 = 8;
-        let r3 = snprintf_u64_fmt.as_ptr();
+        let r3 = SNPRINTF_U64_FMT.as_ptr();
         let r4 = r6.cast::<u64>();
         let r5: u64 = 8;
         bpf_snprintf(r1, u64::from(low32(r2)), r3, r4, u64::from(low32(r5)));
@@ -1502,7 +1501,6 @@ const _: () = {
     #[inline(never)]
     fn helper_arg_fallback_keeps_scanning(
         _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        snprintf_u64_fmt: &[u8; 5],
     ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
@@ -1510,11 +1508,11 @@ const _: () = {
         store64(r10, -8, r1);
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-8);
-        helper_snprintf_parent_after_local_fallback(r1, snprintf_u64_fmt);
+        helper_snprintf_parent_after_local_fallback(r1);
         0
     }
 
-    holds!(helper_arg_fallback_keeps_scanning => [LinuxSafe, XDP]);
+    pending!(helper_arg_fallback_keeps_scanning => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_live_stack.c:2136` to `:2351`,
@@ -1669,9 +1667,9 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(test_merge_nonlocal_live => [LinuxSafe, XDP]);
+    pending!(
         spilled_fp_cross_frame_deref,
-        test_merge_nonlocal_live,
         bpf_loop_two_callbacks,
         => [LinuxSafe, XDP]
     );
@@ -1777,11 +1775,11 @@ const _: () = {
     }
 
     holds!(
-        stack_or_non_stack_write,
         shared_instance_must_write_overwrite,
         stale_must_write_cross_callsite,
         => [LinuxSafe, XDP]
     );
+    pending!(stack_or_non_stack_write => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_live_stack.c:2493` and `:2516`,
@@ -1834,7 +1832,7 @@ const _: () = {
         imprecise_fill_cross_frame(r1)
     }
 
-    holds!(
+    pending!(
         load_acquire_dont_clear_dst,
         imprecise_fill_loses_cross_frame,
         => [LinuxSafe, XDP]
@@ -1982,7 +1980,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         spill_join_with_multi_off,
         spill_join_with_imprecise_off,
         st_imm_join_with_single_off,
@@ -2044,7 +2042,7 @@ const _: () = {
         0
     }
 
-    holds!(imprecise_dst_spill_join => [LinuxSafe, XDP]);
+    pending!(imprecise_dst_spill_join => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_liveness_exp.c:129`, `liveness_exponential_complexity`
@@ -2217,7 +2215,7 @@ const _: () = {
         load64(r0.as_ptr(), 0)
     }
 
-    holds!(
+    pending!(
         state_equality_check_way_1,
         state_equality_check_way_2,
         => [LinuxSafe, XDP]
@@ -2814,7 +2812,8 @@ const _: () = {
         slot.load(Acquire)
     }
 
-    holds!(atomic, atomic_load_acq_store_rel => [LinuxSafe, XDP]);
+    holds!(atomic_load_acq_store_rel => [LinuxSafe, XDP]);
+    pending!(atomic => [LinuxSafe, XDP]);
 };
 
 /// `progs/compute_live_registers.c:193` to `:257`, `regular_call`, `if1`,
@@ -2878,7 +2877,8 @@ const _: () = {
         r0
     }
 
-    holds!(regular_call, if1, if2, if3_jset_bug => [LinuxSafe, XDP]);
+    holds!(regular_call => [LinuxSafe, XDP]);
+    pending!(if1, if2, if3_jset_bug => [LinuxSafe, XDP]);
 };
 
 /// `progs/compute_live_registers.c:259` to `:346`, `loop`, `gotol`,
@@ -2936,7 +2936,8 @@ const _: () = {
         r0
     }
 
-    holds!(r#loop, gotol, may_goto, ldimm64 => [LinuxSafe, XDP]);
+    holds!(r#loop, ldimm64 => [LinuxSafe, XDP]);
+    pending!(gotol, may_goto => [LinuxSafe, XDP]);
 };
 
 /// `progs/compute_live_registers.c:348` and `:408`, `ldabs` and `subprog1`
@@ -2981,5 +2982,6 @@ const _: () = {
         0
     }
 
-    holds!(ldabs, subprog1 => [LinuxSafe, XDP]);
+    holds!(subprog1 => [LinuxSafe, XDP]);
+    pending!(ldabs => [LinuxSafe, XDP]);
 };

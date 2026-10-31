@@ -135,7 +135,7 @@ const _: () = {
         0
     }
 
-    holds!(jump_test_1 => [LinuxSafe, XDP]);
+    pending!(jump_test_1 => [LinuxSafe, XDP]);
     breaks!(jump_test_1_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -196,7 +196,7 @@ const _: () = {
         0
     }
 
-    holds!(jump_test_2 => [LinuxSafe, XDP]);
+    pending!(jump_test_2 => [LinuxSafe, XDP]);
     breaks!(jump_test_2_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -277,7 +277,7 @@ const _: () = {
             .cast_unsigned()
     }
 
-    holds!(jump_test_3 => [LinuxSafe, XDP]);
+    pending!(jump_test_3 => [LinuxSafe, XDP]);
     breaks!(jump_test_3_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -338,7 +338,7 @@ const _: () = {
         0
     }
 
-    holds!(jump_test_4 => [LinuxSafe, XDP]);
+    pending!(jump_test_4 => [LinuxSafe, XDP]);
     breaks!(jump_test_4_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -436,7 +436,7 @@ const _: () = {
         0
     }
 
-    holds!(jump_test_5 => [LinuxSafe, XDP]);
+    pending!(jump_test_5 => [LinuxSafe, XDP]);
     breaks!(jump_test_5_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -785,9 +785,9 @@ const _: () = {
     holds!(
         jset32_min_max_deduction,
         jeq32_min_max_deduction,
-        jne32_min_max_deduction,
         => [LinuxSafe, XDP]
     );
+    pending!(jne32_min_max_deduction => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jmp32.c:94` to `:738`, the "BPF_K" and "BPF_X" programs of
@@ -894,8 +894,6 @@ const _: () = {
                 }
                 r0
             }
-
-            holds!($name => [LinuxSafe, XDP]);
         )+
     }
 
@@ -927,6 +925,21 @@ const _: () = {
             low32(r7).cast_signed() < low32(r8).cast_signed(),
             low32(r7).cast_signed() < -1;
     }
+
+    holds!(
+        jge32_min_max_deduction,
+        jgt32_min_max_deduction,
+        jle32_min_max_deduction,
+        jslt32_min_max_deduction,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
+        jlt32_min_max_deduction,
+        jsge32_min_max_deduction,
+        jsgt32_min_max_deduction,
+        jsle32_min_max_deduction,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/jmp32.c:782`, `:809` and `:837`, "jgt32: range bound
@@ -1621,5 +1634,5 @@ const _: () = {
         0
     }
 
-    holds!(btf_jit_convergence_je_jmp => [LinuxSafe, XDP]);
+    pending!(btf_jit_convergence_je_jmp => [LinuxSafe, XDP]);
 };

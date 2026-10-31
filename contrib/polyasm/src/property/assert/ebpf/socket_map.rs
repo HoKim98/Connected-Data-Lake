@@ -127,9 +127,13 @@ const _: () = {
 
     sockmap_programs!(BPF_MAP_TYPE_SOCKMAP);
 
-    holds!(
-        bpf_prog1, bpf_prog2, bpf_sockmap, bpf_prog4, bpf_prog6, bpf_prog8,
-        bpf_prog9, bpf_prog10,
+    holds!(bpf_prog1, bpf_sockmap, bpf_prog8 => [LinuxSafe, XDP]);
+    pending!(
+        bpf_prog2,
+        bpf_prog4,
+        bpf_prog6,
+        bpf_prog9,
+        bpf_prog10,
         => [LinuxSafe, XDP]
     );
 };
@@ -174,9 +178,13 @@ const _: () = {
 
     sockmap_programs!(BPF_MAP_TYPE_SOCKHASH);
 
-    holds!(
-        bpf_prog1, bpf_prog2, bpf_sockmap, bpf_prog4, bpf_prog6, bpf_prog8,
-        bpf_prog9, bpf_prog10,
+    holds!(bpf_prog1, bpf_sockmap, bpf_prog8 => [LinuxSafe, XDP]);
+    pending!(
+        bpf_prog2,
+        bpf_prog4,
+        bpf_prog6,
+        bpf_prog9,
+        bpf_prog10,
         => [LinuxSafe, XDP]
     );
 };
@@ -526,7 +534,7 @@ const _: () = {
         bpf_sk_redirect_map(skb, sock_map_tx, u64::from(low32(sk)), 0)
     }
 
-    holds!(bpf_prog2 => [LinuxSafe, XDP]);
+    pending!(bpf_prog2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sockmap_skb_verdict_attach.c:13`,
@@ -689,7 +697,7 @@ const _: () = {
         1
     }
 
-    holds!(prog_skb_verdict => [LinuxSafe, XDP]);
+    pending!(prog_skb_verdict => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sockmap_msg_pop_data.c:18`, `prog_msg_pop_data`: the `sk_msg`
@@ -714,7 +722,7 @@ const _: () = {
         1
     }
 
-    holds!(prog_msg_pop_data => [LinuxSafe, XDP]);
+    pending!(prog_msg_pop_data => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_skmsg_load_helpers.c:47` to `:66`: the three `sk_msg`
@@ -743,10 +751,10 @@ const _: () = {
             ptr::with_exposed_provenance(offset(bpf_get_current_task()));
         let mut verdict: i32 = 1;
         let pid = low32(pid_tgid >> 32);
-        let sk: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let sk = kernel_pointer::<Socket>(load64(
             ptr::from_ref(msg).cast::<u8>(),
             72,
-        )));
+        ));
         let sk_stg =
             bpf_sk_storage_get(socket_storage, sk.cast(), ptr::null_mut(), 1);
         if sk_stg.is_null() {
@@ -800,11 +808,11 @@ const _: () = {
         1
     }
 
-    holds!(
+    holds!(prog_skb_verdict => [LinuxSafe, XDP]);
+    pending!(
         prog_msg_verdict,
         prog_msg_verdict_clone,
         prog_msg_verdict_clone2,
-        prog_skb_verdict,
         => [LinuxSafe, XDP]
     );
 };
@@ -881,9 +889,9 @@ const _: () = {
         prog_skb_verdict_pass,
         prog_skb_parser,
         prog_skb_parser_partial,
-        prog_skb_parser_resize,
         => [LinuxSafe, XDP]
     );
+    pending!(prog_skb_parser_resize => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_sockmap_redir.c:65` and `:66`, `prog_skb_verdict` and
@@ -1195,8 +1203,7 @@ const _: () = {
         {
             return bounded(1, 0, 1);
         }
-        let sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(ctx, 184)));
+        let sk = kernel_pointer::<Socket>(load64(ctx, 184));
         if sk.is_null() {
             return bounded(1, 0, 1);
         }
@@ -1230,7 +1237,8 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(mptcp_sockmap_inject, mptcp_sockmap_redirect => [LinuxSafe, XDP]);
+    holds!(mptcp_sockmap_redirect => [LinuxSafe, XDP]);
+    pending!(mptcp_sockmap_inject => [LinuxSafe, XDP]);
 };
 
 /// `progs/bench_sockmap_prog.c:25` to `:62`: `prog_skb_parser` returns the

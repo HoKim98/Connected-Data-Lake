@@ -382,8 +382,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        maybe_null_running,
+    holds!(maybe_null_running => [LinuxSafe, XDP]);
+    pending!(
         maybe_null_success_dispatch,
         maybe_null_success_yield,
         => [LinuxSafe, XDP]
@@ -540,7 +540,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         rt_stall_exit,
         prog_run_syscall,
         prog_run_exit,
@@ -638,7 +638,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         ddsp_bogus_dsq_fail_select_cpu,
         ddsp_bogus_dsq_fail_exit,
         ddsp_vtimelocal_fail_select_cpu,
@@ -685,7 +685,7 @@ const _: () = {
         0
     }
 
-    holds!(select_cpu_dfl_enqueue => [LinuxSafe, XDP]);
+    pending!(select_cpu_dfl_enqueue => [LinuxSafe, XDP]);
 };
 
 /// `select_cpu_dispatch.bpf.c:15` to `:34`,
@@ -783,7 +783,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         select_cpu_dispatch_select_cpu,
         select_cpu_dispatch_bad_dsq_select_cpu,
         select_cpu_dispatch_bad_dsq_exit,
@@ -885,7 +885,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         create_dsq_exit_task,
         create_dsq_init_task,
         create_dsq_init,
@@ -978,7 +978,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         cyclic_kick_wait_enqueue,
         cyclic_kick_wait_exit,
         => [LinuxSafe, XDP]
@@ -1076,8 +1076,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        dsp_local_on_select_cpu,
+    holds!(dsp_local_on_select_cpu => [LinuxSafe, XDP]);
+    pending!(
         dsp_local_on_enqueue,
         dsp_local_on_dispatch,
         dsp_local_on_exit,
@@ -1173,7 +1173,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         hotplug_exit,
         hotplug_exit_ops_load,
         hotplug_cpu_online,
@@ -1242,13 +1242,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        cnt_init_task,
-        cnt_exit_task,
-        cnt_enable,
-        cnt_disable,
-        => [LinuxSafe, XDP]
-    );
+    holds!(cnt_exit_task, cnt_enable, cnt_disable => [LinuxSafe, XDP]);
+    pending!(cnt_init_task => [LinuxSafe, XDP]);
 };
 
 /// `nohz_tick.bpf.c:19` to `:54`: `nohz_tick_select_cpu`, which returns
@@ -1349,11 +1344,11 @@ const _: () = {
         0
     }
 
-    holds!(
-        nohz_tick_select_cpu,
+    holds!(nohz_tick_tick => [LinuxSafe, XDP]);
+    holds!(nohz_tick_select_cpu => [LinuxSafe, XDP]);
+    pending!(
         nohz_tick_enqueue,
         nohz_tick_running,
-        nohz_tick_tick,
         nohz_tick_exit,
         => [LinuxSafe, XDP]
     );
@@ -1444,9 +1439,9 @@ const _: () = {
         0
     }
 
-    holds!(
+    holds!(dequeue_iter_select_cpu => [LinuxSafe, XDP]);
+    pending!(
         dequeue_iter_init,
-        dequeue_iter_select_cpu,
         dequeue_iter_enqueue,
         dequeue_iter_dispatch,
         dequeue_iter_dequeue,
@@ -1469,7 +1464,7 @@ const _: () = {
 /// one expansion of `exit_object!` per value.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro exit_object($exit_point:literal) {
+    macro exit_object($exit_point:literal, $enable:ident, $init_task:ident) {
         const _: () = {
             const EXIT_POINT: i32 = $exit_point;
 
@@ -1584,12 +1579,12 @@ const _: () = {
                 .cast_unsigned()
             }
 
-            holds!(
+    $enable!(exit_enable => [LinuxSafe, XDP]);
+    $init_task!(exit_init_task => [LinuxSafe, XDP]);
+            pending!(
                 exit_select_cpu,
                 exit_enqueue,
                 exit_dispatch,
-                exit_enable,
-                exit_init_task,
                 exit_exit,
                 exit_init,
                 => [LinuxSafe, XDP]
@@ -1597,12 +1592,12 @@ const _: () = {
         };
     }
 
-    exit_object!(0);
-    exit_object!(1);
-    exit_object!(2);
-    exit_object!(3);
-    exit_object!(4);
-    exit_object!(5);
+    exit_object!(0, holds, holds);
+    exit_object!(1, holds, holds);
+    exit_object!(2, holds, holds);
+    exit_object!(3, pending, holds);
+    exit_object!(4, holds, pending);
+    exit_object!(5, holds, holds);
 };
 
 /// `select_cpu_dfl_nodispatch.bpf.c:19` to `:81`:
@@ -1690,7 +1685,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         select_cpu_dfl_nodispatch_select_cpu,
         select_cpu_dfl_nodispatch_enqueue,
         select_cpu_dfl_nodispatch_init_task,
@@ -1817,7 +1812,7 @@ const _: () = {
         .cast_unsigned()
     }
 
-    holds!(
+    pending!(
         select_cpu_vtime_select_cpu,
         select_cpu_vtime_dispatch,
         select_cpu_vtime_running,
@@ -1924,8 +1919,8 @@ const _: () = {
         i64::from(cpu).cast_unsigned()
     }
 
-    holds!(
-        enq_select_cpu_select_cpu,
+    holds!(enq_select_cpu_select_cpu => [LinuxSafe, XDP]);
+    pending!(
         enq_select_cpu_enqueue,
         enq_select_cpu_exit,
         select_cpu_from_user,
@@ -2165,10 +2160,7 @@ const _: () = {
     }
 
     holds!(
-        maximal_select_cpu,
-        maximal_enqueue,
         maximal_dequeue,
-        maximal_dispatch,
         maximal_runnable,
         maximal_running,
         maximal_stopping,
@@ -2192,8 +2184,14 @@ const _: () = {
         maximal_cgroup_cancel_move,
         maximal_cgroup_set_weight,
         maximal_cgroup_set_bandwidth,
-        maximal_init,
         maximal_exit,
+        => [LinuxSafe, XDP]
+    );
+    holds!(maximal_select_cpu => [LinuxSafe, XDP]);
+    pending!(
+        maximal_enqueue,
+        maximal_dispatch,
+        maximal_init,
         => [LinuxSafe, XDP]
     );
 };
@@ -2373,7 +2371,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         numa_select_cpu,
         numa_enqueue,
         numa_dispatch,
@@ -2586,7 +2584,7 @@ const _: () = {
         i64::from(cpu).cast_unsigned()
     }
 
-    holds!(
+    pending!(
         allowed_cpus_select_cpu,
         allowed_cpus_enqueue,
         allowed_cpus_init,
@@ -2954,7 +2952,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         peek_dsq_enqueue,
         peek_dsq_dispatch,
         peek_dsq_init,
@@ -3302,8 +3300,8 @@ const _: () = {
         0
     }
 
-    holds!(
-        dequeue_remote_select_cpu,
+    holds!(dequeue_remote_select_cpu => [LinuxSafe, XDP]);
+    pending!(
         dequeue_remote_enqueue,
         dequeue_remote_dequeue,
         dequeue_remote_dispatch,
@@ -3642,7 +3640,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         dequeue_select_cpu,
         dequeue_enqueue,
         dequeue_dequeue,
@@ -3995,7 +3993,7 @@ const _: () = {
         0
     }
 
-    holds!(
+    pending!(
         enable_cmask_init_task,
         enable_cmask_enable,
         enable_cmask_set_cmask,
