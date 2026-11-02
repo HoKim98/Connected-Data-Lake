@@ -1,6 +1,7 @@
 //! Desktop handoff resolves the user's catalog and reuses the filesystem
 //! driver for remote or virtual entries. Native file managers read on demand.
 use super::consts::*;
+use crate::task::{LocalJoinHandle, spawn_local};
 use crate::{Settings, files, mount};
 use alloc::{
     boxed::Box,
@@ -18,10 +19,10 @@ use wasm_direct_console::{
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
-    future::{LocalJoinHandle, spawn_local},
+    fd::RawFd,
     futures::future::FusedFuture,
     path::PathBuf,
-    pipe::{TypedRx, TypedTx},
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
 use wasm_direct_fs_websocket::{Parameters, host::Connection};
@@ -51,7 +52,7 @@ struct Worker {
 }
 
 pub(crate) struct Exports {
-    commands: TypedTx<Command>,
+    commands: TypedTx<Command, RawFd>,
 }
 
 struct Copy {
@@ -101,14 +102,12 @@ impl Exports {
     pub(crate) async fn open(
         settings: Settings,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(EXPORT_REQUESTS).await?;
-        let work = spawn_local(run(settings, commands.rx));
-        Ok((
-            Self {
-                commands: commands.tx,
-            },
-            work,
-        ))
+        let (commands, work) =
+            crate::task::owner(EXPORT_REQUESTS, move |commands| {
+                run(settings, commands)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -117,7 +116,7 @@ impl Exports {
     ) -> Result<T> {
         let response = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
         let answer = match self.commands.send(command(response.tx)).await {
-            Ok(()) => response.rx.next().await,
+            Ok(()) => crate::task::receive(&response.rx).await,
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
@@ -167,21 +166,25 @@ async fn complete<T: Send + Unpin>(reply: TypedTx<T>, value: T) -> Result<()> {
     answer.and(closed)
 }
 
-async fn run(settings: Settings, commands: TypedRx<Command>) -> Result<()> {
+async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
     let mut state = State::new(&settings);
+    let mut retiring = crate::task::Retiring::new();
     let answer = loop {
-        let command = match commands.next().await {
+        retiring.reap().await;
+        let command = match commands.rx.next().await {
             Ok(command) => command,
             Err(error) => break Err(error),
         };
         match command {
             Command::Available(reply) => {
-                let _ = complete(reply, state.available()).await;
+                // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                // 구성해 처리해야 한다."
+                retiring.complete(reply, state.available());
             }
             Command::Idle(reply) => {
                 let idle =
                     state.projections.is_empty() && state.workers.is_empty();
-                let _ = complete(reply, idle).await;
+                retiring.complete(reply, idle);
             }
             Command::Copy(request, reply) => {
                 let Copy {
@@ -194,11 +197,11 @@ async fn run(settings: Settings, commands: TypedRx<Command>) -> Result<()> {
                 let answer = state
                     .copy(&settings, &user, &document, &local, &token, request)
                     .await;
-                let _ = complete(reply, answer).await;
+                retiring.complete(reply, answer);
             }
             Command::Clean(reply) => {
                 state.close(&settings, false).await;
-                let _ = complete(reply, true).await;
+                retiring.complete(reply, true);
             }
             Command::Stop(reply) => {
                 state.close(&settings, true).await;
@@ -207,8 +210,10 @@ async fn run(settings: Settings, commands: TypedRx<Command>) -> Result<()> {
         }
     };
     state.close(&settings, true).await;
-    let closed = commands.close().await;
-    answer.and(closed)
+    let retired = retiring.close().await;
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    answer.and(retired).and(read).and(write)
 }
 
 impl State {

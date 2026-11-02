@@ -11,6 +11,7 @@ use wasm_direct_core::{
 use crate::{
     Config, consts,
     engine::{Node, Record},
+    transport::Catalog,
 };
 
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
@@ -24,6 +25,33 @@ pub(crate) struct Storage {
 }
 
 impl Storage {
+    // 교시: "독립적인 단일 Deployment 로 동작해야 하고, DDoS 방어를 위해
+    // 필요 시 단일 공유 PVC 를 사용할 수 있다."
+    // The owner's atomic journal is also its durable catalog. Read only the
+    // published file; pending writes and another member's votes stay owned.
+    pub(crate) async fn catalog(
+        root: &str,
+        endpoint: SocketAddr,
+    ) -> Result<Vec<Catalog>> {
+        let path = PathBuf::try_from(format!(
+            "{}/{}/{}",
+            root.trim_end_matches('/'),
+            endpoint,
+            consts::JOURNAL_FILE,
+        ))?;
+        let records: Vec<Record> =
+            serde_json::from_slice(&fs::read(&path).await?)?;
+        let mut catalog = Vec::with_capacity(records.len());
+        for record in records {
+            record.check()?;
+            catalog.push(Catalog {
+                committed: record.journal.base(),
+                bootstrap: record.bootstrap,
+            });
+        }
+        Ok(catalog)
+    }
+
     pub(crate) async fn open(
         config: &Config,
         endpoint: SocketAddr,

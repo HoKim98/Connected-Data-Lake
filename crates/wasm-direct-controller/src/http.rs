@@ -2,12 +2,17 @@
 
 mod consts;
 
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{boxed::Box, collections::BTreeMap};
-use core::future::{Future, pending};
+use core::{
+    future::{Future, pending},
+    pin::Pin,
+    task::{Context, Poll},
+};
 use wasm_direct_core::{
     builtins,
     fd::{AsRawFd, OwnedFd, RawFd},
-    future::{DynFuture, LocalJoinHandle, spawn_local},
+    future::DynFuture,
     futures::{self, FutureExt},
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
@@ -36,6 +41,33 @@ enum Event {
 }
 
 type Worker = LocalJoinHandle<(OwnedFd, Result<()>)>;
+
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+// The HTTP pool retains its handler slot. Release the completed request's
+// owner and submitted-operation storage before that slot returns to the pool.
+pub(crate) struct Request<F> {
+    work: Option<Pin<Box<F>>>,
+}
+
+pub(crate) fn request<F: Future>(work: F) -> Request<F> {
+    Request {
+        work: Some(Box::pin(work)),
+    }
+}
+
+impl<F: Future> Future for Request<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let result = this.work.as_mut().unwrap().as_mut().poll(cx);
+        if result.is_ready() {
+            this.work.take();
+        }
+        result
+    }
+}
 
 impl Connections {
     pub(crate) async fn open<F>(
@@ -75,7 +107,7 @@ impl Connections {
             complete(started.tx, Ok(commands.tx.detach())).await;
             run(server, once, commands, ended.tx, finished.tx).await
         });
-        let answer = started.rx.next().await;
+        let answer = crate::task::receive(&started.rx).await;
         let closed = started.rx.close().await;
         let commands = answer??;
         closed?;
@@ -90,14 +122,14 @@ impl Connections {
     }
 
     pub(crate) async fn next(&self) -> Result<()> {
-        self.ended.next().await?
+        crate::task::receive(&self.ended).await?
     }
 
     pub(crate) async fn seal(&self) -> Result<()> {
         let response = builtins::pipe::pipe2(REPLIES).await?;
         let answer = match self.commands.send(Command::Seal(response.tx)).await
         {
-            Ok(()) => response.rx.next().await,
+            Ok(()) => crate::task::receive(&response.rx).await,
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
@@ -109,7 +141,7 @@ impl Connections {
     // 연결되어있어야 한다."
     pub(crate) async fn close(self) -> Result<()> {
         let sent = self.commands.send(Command::Close).await;
-        let answer = self.finished.next().await;
+        let answer = crate::task::receive(&self.finished).await;
         let ended = self.ended.close().await;
         let finished = self.finished.close().await;
         sent.and(answer?).and(ended).and(finished)
@@ -134,12 +166,14 @@ async fn run(
     let mut server = Some(server);
     let mut ended = Some(ended);
     let mut workers = BTreeMap::<RawFd, Worker>::new();
+    let mut retiring = crate::task::Retiring::new();
     let mut answer = Ok(());
     let completions = commands.tx.detach();
     {
         let command = commands.rx.next().fuse();
         futures::pin_mut!(command);
         loop {
+            retiring.reap().await;
             let event = {
                 let accepted = async {
                     match server.as_mut() {
@@ -169,9 +203,14 @@ async fn run(
                 Event::Command(Ok(Command::Close)) => break,
                 Event::Command(Ok(Command::Completed(fd))) => {
                     if let Some(work) = workers.remove(&fd) {
-                        let (socket, completed) = work.await;
-                        answer =
-                            answer.and(completed).and(socket.close().await);
+                        // 교시: "작업을 비동기 제출+대기하는 식으로 작업
+                        // 큐를 구성해 처리해야 한다."
+                        // Keep accept and SQ reception independent of the
+                        // finished handler's final CQ and socket close.
+                        retiring.push(async move {
+                            let (socket, completed) = work.busy_join().await;
+                            completed.and(socket.close().await)
+                        });
                     }
                     command.set(commands.rx.next().fuse());
                 }
@@ -226,8 +265,10 @@ async fn run(
         match commands.rx.next().await {
             Ok(Command::Completed(fd)) => {
                 if let Some(work) = workers.remove(&fd) {
-                    let (socket, completed) = work.await;
-                    answer = answer.and(completed).and(socket.close().await);
+                    retiring.push(async move {
+                        let (socket, completed) = work.busy_join().await;
+                        completed.and(socket.close().await)
+                    });
                 }
             }
             Ok(Command::Seal(reply)) => complete(reply, Ok(())).await,
@@ -239,9 +280,10 @@ async fn run(
         }
     }
     for work in workers.into_values() {
-        let (socket, completed) = work.await;
+        let (socket, completed) = work.busy_join().await;
         answer = answer.and(completed).and(socket.close().await);
     }
+    answer = answer.and(retiring.close().await);
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
     let answer = answer.and(read).and(write);

@@ -114,10 +114,14 @@
 //!   -prove-asserts`, the `chformal -lower` of it) reads as [`asserted`] on its
 //!   condition: a call of [`ended`], the foreign function every Verilog checker
 //!   ends, on the path where the condition fails, so the body holds exactly
-//!   where the analysis rules that path out. The equivalence of two modules
-//!   (`equiv_make gold gate`, `equiv_simple`, `equiv_status -assert`) reads as
-//!   [`asserted`] on the equality of every output the two answer for the same
-//!   inputs, and a `sat -prove` of an output as [`asserted`] on its value.
+//!   where the analysis rules that path out. The declaration of that foreign
+//!   function carries the compiler identity `polyasm_verilog_ended`
+//!   (`rustc_diagnostic_item`), the form `polyasm_ebpf_ended` takes on the eBPF
+//!   lanes, so the analysis reads every call of it as the construct the Verilog
+//!   lane ends. The equivalence of two modules (`equiv_make gold gate`,
+//!   `equiv_simple`, `equiv_status -assert`) reads as [`asserted`] on the
+//!   equality of every output the two answer for the same inputs, and a `sat
+//!   -prove` of an output as [`asserted`] on its value.
 //! - A design a script reads keeps the name of its script (`size_cast.ys` reads
 //!   `size_cast`), its modules standing as Rust functions of the block under
 //!   their own names, and a script that reads several designs under one name
@@ -461,6 +465,10 @@ use super::{ebpf::pending, *};
 unsafe extern "C" {
     /// A construct every checker of the Verilog lane ends wherever it stands:
     /// an assertion a design fails, and a design Yosys ends with an error.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_verilog_ended"
+    )]
     safe fn polyasm_assert_verilog_ended() -> u64;
 }
 

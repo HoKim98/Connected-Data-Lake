@@ -12,6 +12,8 @@ pub(super) const HANDSHAKE_BYTES: usize = 32768;
 pub(super) const HANDSHAKE_SECONDS: u64 = 10;
 pub(super) const ATTACH_SECONDS: i64 = 30;
 pub(super) const SESSION_EXPIRES: i64 = i64::MAX;
+#[cfg(all(windows, feature = "lifecycle"))]
+pub(super) const ROOTS: &str = "roots";
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 pub(super) const BLOCK_BUFFER: usize = wasm_direct_fs_websocket::wire::MAX_DATA;
 #[cfg(windows)]

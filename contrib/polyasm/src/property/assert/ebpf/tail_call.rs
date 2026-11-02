@@ -56,6 +56,14 @@
 //!   `test_epilogue_subprog`, `test_epilogue_tailcall`,
 //!   `syscall_epilogue_tailcall`.
 //!
+//! The family gathers, below the kernel tree, the ten programs of
+//! `tail_call_tests[]` of `lib/test_bpf.c` ("Tail call leaf" to "Tail call
+//! error path, index out of range"), each with the instructions
+//! `prepare_tail_call_tests` hands `bpf_prog_select_runtime`: the
+//! `ld_imm64` of `TAIL_CALL_MARKER` holding the address of the program table
+//! `progs`, the move of `r3` the index of its target, and
+//! `BPF_JMP | BPF_TAIL_CALL` the internal opcode `0xf5`.
+//!
 //! The programs a source marks `__auxiliary` (the programs the maps hold)
 //! stand outside the family: they carry no verdict of their own.
 //! `bpf_tail_call_static(ctx, map, slot)` reads as [`bpf_tail_call`] with
@@ -129,11 +137,10 @@ const _: () = {
     #[inline(never)]
     fn sub(
         r1: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> Option<u64> {
         let r3: u64 = 0;
-        bpf_tail_call(r1.cast(), jmp_table, u64::from(low32(r3)));
+        bpf_tail_call(r1.cast(), &raw const JMP_TABLE, u64::from(low32(r3)));
         landed
     }
 
@@ -142,8 +149,7 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
-        let _r0 = sub(core::ptr::from_ref(context), jmp_table, landed);
+        let _r0 = sub(core::ptr::from_ref(context), landed);
         0
     }
 
@@ -389,12 +395,11 @@ const _: () = {
     #[inline(never)]
     fn subprog_tail0(
         skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let skb = skb.cast::<u8>();
         let ret: i32 = 0;
-        bpf_tail_call(skb, jmp_table, 0);
+        bpf_tail_call(skb, &raw const JMP_TABLE, 0);
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -404,12 +409,11 @@ const _: () = {
     #[inline(never)]
     fn subprog_tail1(
         skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let skb = skb.cast::<u8>();
         let ret: i32 = 0;
-        bpf_tail_call(skb, jmp_table, 1);
+        bpf_tail_call(skb, &raw const JMP_TABLE, 1);
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -423,12 +427,11 @@ const _: () = {
         count1: &i32,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         let skb = core::ptr::from_ref(skb).cast::<u8>();
         let _ret: i32 = 0;
         clobber_regs_stack();
-        let _ret1 = subprog_tail0(skb.cast(), jmp_table, landed);
-        let _ret2 = subprog_tail1(skb.cast(), jmp_table, landed);
+        let _ret1 = subprog_tail0(skb.cast(), landed);
+        let _ret2 = subprog_tail1(skb.cast(), landed);
         i64::from((*count1 << 16) | *count0).cast_unsigned()
     }
 
@@ -466,12 +469,11 @@ const _: () = {
     #[inline(never)]
     fn subprog_tail0(
         skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let skb = skb.cast::<u8>();
         let ret: i32 = 0;
-        bpf_tail_call(skb, jmp_table, 0);
+        bpf_tail_call(skb, &raw const JMP_TABLE, 0);
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -509,10 +511,9 @@ const _: () = {
         skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         let skb = core::ptr::from_ref(skb).cast::<u8>();
         clobber_regs_stack();
-        let _ret = subprog_tail0(skb.cast(), jmp_table, landed);
+        let _ret = subprog_tail0(skb.cast(), landed);
         bpf_loop(1, callback_empty, ptr::null_mut(), 0);
         0
     }
@@ -858,10 +859,13 @@ const _: () = {
     #[inline(never)]
     fn subprog_tail(
         skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
-        bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 0);
+        bpf_tail_call(
+            core::ptr::from_ref(skb).cast::<u8>(),
+            &raw const JMP_TABLE,
+            0,
+        );
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -877,7 +881,7 @@ const _: () = {
     ) -> u64 {
         let jmp_table = &raw const JMP_TABLE;
         bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 1);
-        i64::from(subprog_tail(skb, &JMP_TABLE, landed)).cast_unsigned()
+        i64::from(subprog_tail(skb, landed)).cast_unsigned()
     }
 
     holds!(classifier_0, classifier_1, entry => [LinuxSafe, XDP]);
@@ -901,7 +905,6 @@ const _: () = {
     fn subprog_tail(
         skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let ret: i32 = 1;
@@ -909,9 +912,17 @@ const _: () = {
             return 0;
         };
         if byte != 0 {
-            bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 1);
+            bpf_tail_call(
+                core::ptr::from_ref(skb).cast::<u8>(),
+                &raw const JMP_TABLE,
+                1,
+            );
         } else {
-            bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 0);
+            bpf_tail_call(
+                core::ptr::from_ref(skb).cast::<u8>(),
+                &raw const JMP_TABLE,
+                0,
+            );
         }
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
@@ -926,9 +937,8 @@ const _: () = {
         count: &mut i32,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         *count = count.wrapping_add(1);
-        i64::from(subprog_tail(skb, packet, jmp_table, landed)).cast_unsigned()
+        i64::from(subprog_tail(skb, packet, landed)).cast_unsigned()
     }
 
     #[inline(never)]
@@ -954,48 +964,50 @@ const _: () = {
 /// `prog_tests/tailcalls.c` (`tailcall_bpf2bpf_3`) states `CHECK_FAIL(err)`
 /// on `bpf_prog_test_load` of `tailcall_bpf2bpf3.bpf.o`: the kernel loads the
 /// three programs.
+///
+/// The global `subprog_tail2` takes its C prototype, `int subprog_tail2(struct
+/// __sk_buff *skb)`: the context alone, its two legacy loads read through
+/// [`skb_load`] on it, the map its own `ld_imm64` loads, and the instructions
+/// past the tail call as the C body spells them.
 const _: () = {
     static JMP_TABLE: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 2, 0);
 
     #[inline(never)]
-    fn subprog_tail2(
-        jmp_table: &'static BpfMap,
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-        landed: Option<u64>,
-    ) -> i32 {
+    fn subprog_tail2(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+        global();
         let arr = [0_u8; 64];
-        let Some(word) = legacy_load::<4>(packet, 0) else {
+        let Some(word) = skb_load::<4, _>(skb, 0) else {
             return 0;
         };
         let taken = if word != 0 {
             true
         } else {
-            let Some(half) = legacy_load::<2>(packet, 0) else {
+            let Some(half) = skb_load::<2, _>(skb, 0) else {
                 return 0;
             };
             half != 0
         };
+        let jmp_table = &raw const JMP_TABLE;
         if taken {
-            bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 10);
+            bpf_tail_call(skb.cast::<u8>(), jmp_table, 10);
         } else {
-            bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 1);
-        }
-        if let Some(r0) = landed {
-            return low32(r0).cast_signed();
+            bpf_tail_call(skb.cast::<u8>(), jmp_table, 1);
         }
         let _sink = arr[63];
-        low32(load32(core::ptr::from_ref(skb).cast::<u8>(), 0)).cast_signed()
+        low32(load32(skb.cast::<u8>(), 0)).cast_signed()
     }
 
     #[inline(never)]
     fn subprog_tail(
         skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let arr = [0_u8; 64];
-        bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 0);
+        bpf_tail_call(
+            core::ptr::from_ref(skb).cast::<u8>(),
+            &raw const JMP_TABLE,
+            0,
+        );
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -1006,15 +1018,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn classifier_0(
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-        landed: Option<u64>,
-    ) -> u64 {
-        let jmp_table = &JMP_TABLE;
+    fn classifier_0(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         let arr = [0_u8; 128];
         let _sink = arr[127];
-        i64::from(subprog_tail2(jmp_table, skb, packet, landed)).cast_unsigned()
+        i64::from(subprog_tail2(ptr::from_ref(skb))).cast_unsigned()
     }
 
     #[inline(never)]
@@ -1032,10 +1039,9 @@ const _: () = {
         skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         let arr = [0_u8; 128];
         let _sink = arr[127];
-        i64::from(subprog_tail(skb, jmp_table, landed)).cast_unsigned()
+        i64::from(subprog_tail(skb, landed)).cast_unsigned()
     }
 
     holds!(classifier_1, entry => [LinuxSafe, XDP]);
@@ -1055,6 +1061,13 @@ const _: () = {
 /// `prog_tests/tailcalls.c` (`tailcall_bpf2bpf_4` and `tailcall_bpf2bpf_5`)
 /// states `CHECK_FAIL(err)` on `bpf_prog_test_load` of
 /// `tailcall_bpf2bpf4.bpf.o`: the kernel loads the four programs.
+///
+/// The three global functions take their C prototypes, `int
+/// subprog_tail_2(struct __sk_buff *skb)`, `int subprog_tail_1(struct
+/// __sk_buff *skb)` and `int subprog_tail(struct __sk_buff *skb)`: the
+/// context alone, the maps their own `ld_imm64` loads, the global `noise` a
+/// `static mut` of the block, and the instructions past the tail call as the
+/// C body spells them.
 const _: () = {
     static NOP_TABLE: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 1, 0);
     static JMP_TABLE: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 3, 0);
@@ -1062,98 +1075,69 @@ const _: () = {
     static mut NOISE: i32 = 0;
 
     #[inline(never)]
-    fn subprog_tail_2(
-        nop_table: &'static BpfMap,
-        jmp_table: &'static BpfMap,
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        landed: Option<u64>,
-    ) -> i32 {
+    fn subprog_tail_2(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         // SAFETY: the global `noise` the loader keeps in `.bss`.
         if unsafe { (&raw const NOISE).read() } != 0 {
+            let nop_table = &raw const NOP_TABLE;
             let key: u32 = 0;
             bpf_map_lookup_elem(nop_table, ptr::from_ref(&key).cast());
         }
-        bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 2);
-        if let Some(r0) = landed {
-            return low32(r0).cast_signed();
-        }
-        low32(load32(core::ptr::from_ref(skb).cast::<u8>(), 0))
+        let jmp_table = &raw const JMP_TABLE;
+        bpf_tail_call(skb.cast::<u8>(), jmp_table, 2);
+        low32(load32(skb.cast::<u8>(), 0))
             .wrapping_mul(3)
             .cast_signed()
     }
 
     #[inline(never)]
-    fn subprog_tail_1(
-        jmp_table: &'static BpfMap,
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        landed: Option<u64>,
-    ) -> i32 {
+    fn subprog_tail_1(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
-        bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 1);
-        if let Some(r0) = landed {
-            return low32(r0).cast_signed();
-        }
-        low32(load32(core::ptr::from_ref(skb).cast::<u8>(), 0))
+        let jmp_table = &raw const JMP_TABLE;
+        bpf_tail_call(skb.cast::<u8>(), jmp_table, 1);
+        low32(load32(skb.cast::<u8>(), 0))
             .wrapping_mul(2)
             .cast_signed()
     }
 
     #[inline(never)]
-    fn subprog_tail(
-        jmp_table: &'static BpfMap,
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        landed: Option<u64>,
-    ) -> i32 {
+    fn subprog_tail(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
-        bpf_tail_call(core::ptr::from_ref(skb).cast::<u8>(), jmp_table, 0);
-        if let Some(r0) = landed {
-            return low32(r0).cast_signed();
-        }
-        low32(load32(core::ptr::from_ref(skb).cast::<u8>(), 0)).cast_signed()
+        let jmp_table = &raw const JMP_TABLE;
+        bpf_tail_call(skb.cast::<u8>(), jmp_table, 0);
+        low32(load32(skb.cast::<u8>(), 0)).cast_signed()
     }
 
     #[inline(never)]
-    fn classifier_1(
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        landed: Option<u64>,
-    ) -> u64 {
-        i64::from(subprog_tail_2(&NOP_TABLE, &JMP_TABLE, skb, landed))
-            .cast_unsigned()
+    fn classifier_1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        i64::from(subprog_tail_2(ptr::from_ref(skb))).cast_unsigned()
     }
 
     #[inline(never)]
     fn classifier_2(
         skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         count: &mut i32,
-        landed: Option<u64>,
     ) -> u64 {
         *count = count.wrapping_add(1);
-        i64::from(subprog_tail_2(&NOP_TABLE, &JMP_TABLE, skb, landed))
-            .cast_unsigned()
+        i64::from(subprog_tail_2(ptr::from_ref(skb))).cast_unsigned()
     }
 
     #[inline(never)]
-    fn classifier_0(
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        landed: Option<u64>,
-    ) -> u64 {
-        let jmp_table = &JMP_TABLE;
-        i64::from(subprog_tail_1(jmp_table, skb, landed)).cast_unsigned()
+    fn classifier_0(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        i64::from(subprog_tail_1(ptr::from_ref(skb))).cast_unsigned()
     }
 
     #[inline(never)]
-    fn entry(
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        landed: Option<u64>,
-    ) -> u64 {
-        let jmp_table = &JMP_TABLE;
-        i64::from(subprog_tail(jmp_table, skb, landed)).cast_unsigned()
+    fn entry(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        i64::from(subprog_tail(ptr::from_ref(skb))).cast_unsigned()
     }
 
-    pending!(
+    holds!(
         classifier_1,
         classifier_2,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         classifier_0,
         entry,
         => [LinuxSafe, XDP]
@@ -1183,12 +1167,11 @@ const _: () = {
     #[inline(never)]
     fn subprog_tail(
         skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let skb = skb.cast::<u8>();
         let ret: i32 = 1;
-        bpf_tail_call(skb, jmp_table, 0);
+        bpf_tail_call(skb, &raw const JMP_TABLE, 0);
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -1200,11 +1183,10 @@ const _: () = {
         skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         let skb = core::ptr::from_ref(skb).cast::<u8>();
         let arr = [0_u8; 1];
         let _sink = arr[0];
-        i64::from(subprog_tail(skb.cast(), jmp_table, landed)).cast_unsigned()
+        i64::from(subprog_tail(skb.cast(), landed)).cast_unsigned()
     }
 
     holds!(classifier_0, entry => [LinuxSafe, XDP]);
@@ -1266,11 +1248,10 @@ const _: () = {
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let ret: i32 = 0;
-        bpf_tail_call(ctx.cast(), jmp_table, 0);
+        bpf_tail_call(ctx.cast(), &raw const JMP_TABLE, 0);
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -1287,13 +1268,10 @@ const _: () = {
         count: &mut i32,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         clobber_regs_stack();
         *count = count.wrapping_add(1);
-        let _ret1 =
-            subprog_tail(core::ptr::from_ref(context), jmp_table, landed);
-        let _ret2 =
-            subprog_tail(core::ptr::from_ref(context), jmp_table, landed);
+        let _ret1 = subprog_tail(core::ptr::from_ref(context), landed);
+        let _ret2 = subprog_tail(core::ptr::from_ref(context), landed);
         0
     }
 
@@ -1314,12 +1292,11 @@ const _: () = {
     #[inline(never)]
     fn subprog_tail(
         skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
         landed: Option<u64>,
     ) -> i32 {
         let skb = skb.cast::<u8>();
         let ret: i32 = 0;
-        bpf_tail_call(skb, jmp_table, 0);
+        bpf_tail_call(skb, &raw const JMP_TABLE, 0);
         if let Some(r0) = landed {
             return low32(r0).cast_signed();
         }
@@ -1332,13 +1309,12 @@ const _: () = {
         count: &mut i32,
         landed: Option<u64>,
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         let skb = core::ptr::from_ref(skb).cast::<u8>();
         let ret: i32 = 1;
         clobber_regs_stack();
         *count = count.wrapping_add(1);
-        let _ret1 = subprog_tail(skb.cast(), jmp_table, landed);
-        let _ret2 = subprog_tail(skb.cast(), jmp_table, landed);
+        let _ret1 = subprog_tail(skb.cast(), landed);
+        let _ret2 = subprog_tail(skb.cast(), landed);
         i64::from(ret).cast_unsigned()
     }
 
@@ -1701,10 +1677,13 @@ const _: () = {
     fn test_epilogue_subprog(
         context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
     ) -> u64 {
-        let args: *mut u8 = ptr::with_exposed_provenance_mut(offset(load64(
+        let args: *mut u8 = trusted_argument::<kernel::StOpsArgs>(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr()
+        .cast_mut()
+        .cast();
         subprog(args);
         u64::from(low32(load32(args, 0)))
     }
@@ -1741,5 +1720,183 @@ const _: () = {
         test_epilogue_subprog,
         syscall_epilogue_tailcall,
         => [LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:15474` to `:15596`, the programs of `tail_call_tests[]`,
+/// which `prepare_tail_call_tests` creates through `bpf_prog_alloc` and
+/// `bpf_prog_select_runtime` as `BPF_PROG_TYPE_SOCKET_FILTER` programs with
+/// `bpf_check` uncalled, after it writes the address of the program table
+/// `progs` into each `ld_imm64` of `TAIL_CALL_MARKER` (`progs`, an argument
+/// of the body), the index of the target into each `w3 =
+/// TAIL_CALL_MARKER` (the offset of the row, `TAIL_CALL_NULL` reading 10 and
+/// `TAIL_CALL_INVALID` 11, with the `off` field cleared) and the address of a
+/// kernel function into each `BPF_CALL_REL` (`BPF_EMIT_CALL`):
+///
+/// - `:15474`, "Tail call leaf" (`.result = 1`): `r0 = r1; r0 += 1; exit`
+///   returns the context pointer moved by 1, a value the privileged loader
+///   returns from a socket filter: the kernel and uBPF load it.
+/// - `:15483`, `:15494` and `:15505`, "Tail call 2", "Tail call 3" and "Tail
+///   call 4" (`.result = 3`, `6`, `10`): `r1 += 2` (`3`, `4`), the `ld_imm64`
+///   of `progs` into `r2`, `w3 = 0` (`1`, `2`), then `BPF_JMP | BPF_TAIL_CALL`,
+///   an opcode `bpf_opcode_in_insntable` leaves out (`unknown opcode f5`) and
+///   uBPF `validate` ends (`unknown opcode 0xf5 at PC 4`).
+/// - `:15516`, "Tail call load/store leaf" (`.result = 0`, `.stack_depth =
+///   32`): two stores at `r3 - 8` and `r3 - 16` through the copy `r3 = r10`,
+///   read back through `r10`: the kernel and uBPF load it.
+/// - `:15534`, "Tail call load/store" (`.result = 0`, `.stack_depth = 16`): the
+///   store of 3 at `r10 - 8`, `progs` into `r2` and `w3 = 4` before the tail
+///   call opcode, which both checkers end.
+/// - `:15547`, `:15583` and `:15596`, "Tail call error path, max count
+///   reached", "Tail call error path, NULL target" and "Tail call error path,
+///   index out of range" (`FLAG_NEED_STATE | FLAG_RESULT_IN_STATE`): `w2 =
+///   *(u32 *)(r1 + 0)` loads `len` of the context, `r2 += 1`, and `*(u32 *)(r1
+///   + 0) = w2` stores into `len`, which `sk_filter_is_valid_access` keeps
+///   read-only for a socket filter (`invalid bpf_context access off=0 size=4`),
+///   before the tail call opcode both checkers end.
+/// - `:15560`, "Tail call count preserved across function calls" (`.stack_depth
+///   = 8`): the same load, increment and store into `len` before the six
+///   `BPF_CALL_REL` the table relocates into calls of kernel functions, which
+///   uBPF `validate` ends as calls of unregistered helpers, and the tail call
+///   opcode.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a
+/// socket filter of the privileged loader and the verdict of uBPF `validate`:
+/// the two leaves load, and every other program ends for both checkers.
+const _: () = {
+    #[inline(never)]
+    fn tail_call_leaf(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0 = ptr::from_ref(context).cast::<u8>();
+        let r0 = r0.wrapping_add(1);
+        address(r0)
+    }
+
+    #[inline(never)]
+    fn tail_call_2(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        progs: u64,
+    ) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
+        let _r1 = r1.wrapping_add(2);
+        let _r2 = progs;
+        let _r3 = u64::from(0_u32);
+        ended()
+    }
+
+    #[inline(never)]
+    fn tail_call_3(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        progs: u64,
+    ) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
+        let _r1 = r1.wrapping_add(3);
+        let _r2 = progs;
+        let _r3 = u64::from(1_u32);
+        ended()
+    }
+
+    #[inline(never)]
+    fn tail_call_4(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        progs: u64,
+    ) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
+        let _r1 = r1.wrapping_add(4);
+        let _r2 = progs;
+        let _r3 = u64::from(2_u32);
+        ended()
+    }
+
+    #[inline(never)]
+    fn tail_call_load_store_leaf(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 16];
+        let r10 = frame.as_mut_ptr().wrapping_add(16);
+        let r1: u64 = 1;
+        let r2: u64 = 2;
+        let r3 = r10;
+        store64(r3, -8, r1);
+        store64(r3, -16, r2);
+        let mut r0 = load64(r10, -8);
+        'insn10: {
+            if r0 != r1 {
+                break 'insn10;
+            }
+            r0 = load64(r10, -16);
+            if r0 != r2 {
+                break 'insn10;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn tail_call_load_store(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+        progs: u64,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r0: u64 = 3;
+        store64(r10, -8, r0);
+        let _r2 = progs;
+        let _r3 = u64::from(4_u32);
+        ended()
+    }
+
+    #[inline(never)]
+    fn tail_call_error_path_max_count_reached(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
+        let r2 = load32(r1, 0);
+        let _r2 = r2.wrapping_add(1);
+        ended()
+    }
+
+    #[inline(never)]
+    fn tail_call_count_preserved_across_function_calls(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
+        let r2 = load32(r1, 0);
+        let _r2 = r2.wrapping_add(1);
+        ended()
+    }
+
+    #[inline(never)]
+    fn tail_call_error_path_null_target(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
+        let r2 = load32(r1, 0);
+        let _r2 = r2.wrapping_add(1);
+        ended()
+    }
+
+    #[inline(never)]
+    fn tail_call_error_path_index_out_of_range(
+        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = ptr::from_ref(context).cast::<u8>();
+        let r2 = load32(r1, 0);
+        let _r2 = r2.wrapping_add(1);
+        ended()
+    }
+
+    holds!(tail_call_load_store_leaf => [EBPF, LinuxSafe, XDP]);
+    pending!(tail_call_leaf => [EBPF, LinuxSafe, XDP]);
+    breaks!(
+        tail_call_2,
+        tail_call_3,
+        tail_call_4,
+        tail_call_load_store,
+        tail_call_error_path_max_count_reached,
+        tail_call_count_preserved_across_function_calls,
+        tail_call_error_path_null_target,
+        tail_call_error_path_index_out_of_range,
+        => [EBPF, LinuxSafe, XDP]
     );
 };

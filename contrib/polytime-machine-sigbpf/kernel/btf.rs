@@ -306,6 +306,15 @@ fn main() -> io::Result<()> {
     let rules = btf.array(word, rule, types::MAX_RULES as u32)?;
     let prototype = btf.prototype(scalar)?;
     let pointer = btf.add(2, 0, prototype, "")?;
+    let short = btf.integer("sigbpf_short", 2)?;
+    let ordering = btf.array(word, short, 128)?;
+    let frame_words = btf.array(word, scalar, 256)?;
+    let frame = btf.structure("sigbpf_frame", size_of::<abi::Frame>(), &[("words", frame_words, 0)])?;
+    let frame_pointer = btf.add(2, 0, frame, "")?;
+    let frame_prototype = btf.add(13, 1, scalar, "")?;
+    let frame_argument = btf.string("frame")?;
+    btf.words(&[frame_argument, frame_pointer]);
+    let frame_callback = btf.add(2, 0, frame_prototype, "")?;
     let operations = btf.structure(
         "sigbpf_ops",
         size_of::<abi::Operations>(),
@@ -326,6 +335,13 @@ fn main() -> io::Result<()> {
                 offset_of!(abi::Operations, rule_reserved),
             ),
             ("rules", rules, offset_of!(abi::Operations, rules)),
+            ("frame", frame_callback, offset_of!(abi::Operations, frame)),
+            ("meaning", scalar, offset_of!(abi::Operations, meaning)),
+            ("frame_words", word, offset_of!(abi::Operations, frame_words)),
+            ("frame_reserved", word, offset_of!(abi::Operations, frame_reserved)),
+            ("meaning_bytes", word, offset_of!(abi::Operations, meaning_bytes)),
+            ("frame_padding", word, offset_of!(abi::Operations, frame_padding)),
+            ("ordering", ordering, offset_of!(abi::Operations, ordering)),
         ],
     )?;
     let bytes = (data_offset as usize + size_of::<abi::Operations>())
@@ -344,6 +360,9 @@ fn main() -> io::Result<()> {
         "sigbpf_transition_stub",
     ] {
         btf.add(12, 1, prototype, name)?;
+    }
+    for name in ["sigbpf_frame_stub"] {
+        btf.add(12, 1, frame_prototype, name)?;
     }
     std::fs::write(&arguments[2], btf.finish()?)
 }

@@ -23,9 +23,8 @@ use wasm_direct_core::{
         FutureExt,
         future::{Either, select},
     },
-    pipe::{TypedRx, TypedTx},
+    pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
-    runtime::spawn_local,
     thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
 };
 use wasm_direct_tls::websocket::{Client as Socket, Message, Receiver};
@@ -71,7 +70,8 @@ impl Connection {
 struct Start {
     index: usize,
     connection: Connection,
-    ready: TypedTx<(usize, Result<TypedTx<Option<Request>>>), RawFd>,
+    ready: TypedTx<(usize, Result<TypedTx<Option<Request>, RawFd>>), RawFd>,
+    finished: TypedTx<Result<()>, RawFd>,
 }
 
 struct Request {
@@ -82,8 +82,8 @@ struct Request {
 }
 
 struct Route {
-    requests: TypedRx<Option<Request>>,
-    senders: Vec<TypedTx<Option<Request>>>,
+    ready: TypedTx<Result<TypedTx<Option<Request>, RawFd>>>,
+    senders: Vec<TypedTx<Option<Request>, RawFd>>,
     finished: TypedTx<Result<()>>,
 }
 
@@ -158,8 +158,10 @@ impl Remote {
 pub struct Session {
     workers: ThreadPool<Start>,
     router: ThreadPool<Route>,
-    requests: TypedTx<Option<Request>>,
+    requests: TypedTx<Option<Request>, RawFd>,
     finished: TypedRx<Result<()>>,
+    completed: TypedPipe2<Result<()>>,
+    count: usize,
 }
 
 impl Session {
@@ -175,6 +177,7 @@ impl Session {
         }
         let count = connections.len();
         let ready = builtins::pipe::pipe2(count as i32).await?;
+        let completed = builtins::pipe::pipe2(count as i32).await?;
         let workers = PoolBuilder {
             cpu_affinity: false,
             max_local_threads: count,
@@ -188,6 +191,7 @@ impl Session {
                     index,
                     connection,
                     ready: ready.tx.detach(),
+                    finished: completed.tx.detach(),
                 })
                 .await?;
         }
@@ -205,8 +209,12 @@ impl Session {
         if let Some(error) = error {
             for (_, sender) in opened {
                 let _ = sender.send(None).await;
-                let _ = sender.close().await;
             }
+            for _ in 0..count {
+                let _ = completed.rx.next().await;
+            }
+            let _ = completed.rx.close().await;
+            let _ = completed.tx.close().await;
             drop(workers);
             return Err(error);
         }
@@ -215,7 +223,7 @@ impl Session {
             .into_iter()
             .map(|(_, sender)| sender)
             .collect::<Vec<_>>();
-        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
+        let ready = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         let finished = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         let router = PoolBuilder {
             cpu_affinity: false,
@@ -226,16 +234,22 @@ impl Session {
         .await?;
         router
             .send(Route {
-                requests: requests.rx,
+                ready: ready.tx,
                 senders,
                 finished: finished.tx,
             })
             .await?;
+        let requests = ready.rx.next().await;
+        let closed = ready.rx.close().await;
+        let requests = requests??;
+        closed?;
         Ok(Self {
             workers,
             router,
-            requests: requests.tx,
+            requests,
             finished: finished.rx,
+            completed,
+            count,
         })
     }
 
@@ -251,16 +265,24 @@ impl Session {
             router,
             requests,
             finished,
+            completed,
+            count,
         } = self;
         let stopped = requests.send(None).await;
         let result = finished.next().await?;
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+        // Each socket owner finishes its close before its runtime is released.
+        let mut queues = Ok(());
+        for _ in 0..count {
+            queues = queues.and(completed.rx.next().await?);
+        }
+        let read = completed.rx.close().await;
+        let write = completed.tx.close().await;
         drop(router);
         drop(workers);
-        let closed = requests.close().await;
         finished.close().await?;
-        stopped?;
-        result?;
-        closed
+        stopped.and(result).and(queues).and(read).and(write)
     }
 }
 
@@ -270,31 +292,49 @@ impl Session {
 // callbacks. The routing task keeps its own core runtime during those calls.
 async fn route_worker(args: ThreadArgs<Route>) -> Result<()> {
     let Route {
-        requests,
+        ready,
         senders,
         finished,
     } = args.signal.next().await?;
-    let joined = builtins::pipe::pipe2(REPLY_DEPTH).await?;
-    spawn_local(async move {
-        let result = route(requests, senders).await;
-        let _ = finished.send(result).await;
-        let _ = finished.close().await;
-        let _ = joined.tx.send(true).await;
-        let _ = joined.tx.close().await;
-    });
-    joined.rx.next().await?;
-    joined.rx.close().await?;
-    args.signal.close().await
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    // This worker creates, receives and closes its own routing queue.
+    let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await;
+    let endpoint = requests.as_ref().map(|queue| queue.tx.detach());
+    let sent = ready.send(endpoint.map_err(Clone::clone)).await;
+    let closed = ready.close().await;
+    let result = match requests {
+        Ok(requests) if sent.and(closed).is_ok() => {
+            route(requests, senders).await
+        }
+        Ok(requests) => {
+            for sender in senders {
+                let _ = sender.send(None).await;
+            }
+            let _ = requests.rx.close().await;
+            let _ = requests.tx.close().await;
+            Err(ErrorKind::BrokenPipe.into())
+        }
+        Err(error) => {
+            for sender in senders {
+                let _ = sender.send(None).await;
+            }
+            Err(error)
+        }
+    };
+    let sent = finished.send(result).await;
+    let closed = finished.close().await;
+    let signal = args.signal.close().await;
+    sent.and(closed).and(signal)
 }
 
 async fn route(
-    requests: TypedRx<Option<Request>>,
-    senders: Vec<TypedTx<Option<Request>>>,
+    requests: TypedPipe2<Option<Request>>,
+    senders: Vec<TypedTx<Option<Request>, RawFd>>,
 ) -> Result<()> {
     let mut index = 0;
     let result = async {
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-        while let Some(request) = requests.next().await? {
+        while let Some(request) = requests.rx.next().await? {
             senders[index].send(Some(request)).await?;
             index = (index + 1) % senders.len();
         }
@@ -303,10 +343,10 @@ async fn route(
     .await;
     for sender in senders {
         let _ = sender.send(None).await;
-        let _ = sender.close().await;
     }
-    requests.close().await?;
-    result
+    let read = requests.rx.close().await;
+    let write = requests.tx.close().await;
+    result.and(read).and(write)
 }
 
 async fn bounded<T>(
@@ -604,11 +644,13 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
         index,
         connection,
         ready,
+        finished,
     } = args.signal.next().await?;
     let socket = match bounded(CONNECT_SECONDS, connect(&connection)).await {
         Ok(socket) => socket,
         Err(error) => {
             ready.send((index, Err(error))).await?;
+            finished.send(Ok(())).await?;
             return args.signal.close().await;
         }
     };
@@ -617,19 +659,17 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
         Err(error) => {
             let _ = socket.close().await;
             ready.send((index, Err(error))).await?;
+            finished.send(Ok(())).await?;
             return args.signal.close().await;
         }
     };
-    ready.send((index, Ok(pair.tx))).await?;
-    let finished = builtins::pipe::pipe2(REPLY_DEPTH).await?;
-    spawn_local(async move {
-        let result = run_queue(socket, connection, &pair.rx).await;
-        let requests_closed = pair.rx.close().await;
-        let _ = finished.tx.send(result.and(requests_closed)).await;
-        let _ = finished.tx.close().await;
-    });
-    let result = finished.rx.next().await?;
-    finished.rx.close().await?;
-    args.signal.close().await?;
-    result
+    ready.send((index, Ok(pair.tx.detach()))).await?;
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    // The socket and SQ remain in this worker through their last completion.
+    let result = run_queue(socket, connection, &pair.rx).await;
+    let read = pair.rx.close().await;
+    let write = pair.tx.close().await;
+    let signal = args.signal.close().await;
+    finished.send(result.and(read).and(write).and(signal)).await
 }

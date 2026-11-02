@@ -5,6 +5,7 @@ pub(crate) mod compute {
     pub const CSI: u8 = 4;
     pub const SIGBPF_PROGRAM_TYPE: u8 = 0xc0;
     pub const SIGBPF_MEMORY_PROGRAM_TYPE: u8 = 0xc1;
+    pub const SIGBPF_FRAME_PROGRAM_TYPE: u8 = 0xc2;
 }
 
 /// Constants of [`crate::slm`].

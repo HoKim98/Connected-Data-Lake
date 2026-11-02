@@ -1,6 +1,7 @@
 //! Native Windows package deployment inside the controller process.
 
 mod consts;
+mod worker;
 
 use alloc::{string::String, vec::Vec};
 use core::{ffi::c_void, fmt, ptr::null_mut, time::Duration};
@@ -264,6 +265,20 @@ pub async fn recover(path: &str, allow_unsigned: bool) -> Result<()> {
 }
 
 async fn deploy_options(
+    path: &str,
+    allow_unsigned: bool,
+    defer_registration: bool,
+    recover: bool,
+) -> Result<()> {
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    // Windows deployment enters COM synchronously before its async operation
+    // exists. Its core worker owns the apartment and every native call while
+    // the resident continues serving its existing connection tasks.
+    worker::deploy(path, allow_unsigned, defer_registration, recover).await
+}
+
+async fn deploy_native(
     path: &str,
     allow_unsigned: bool,
     defer_registration: bool,

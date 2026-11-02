@@ -1,4 +1,5 @@
 pub const LANES: usize = 8;
+pub const CHUNK: u64 = 256 << 10;
 const NETWORK: u32 = 10_000;
 
 #[derive(Clone, Copy)]
@@ -38,7 +39,27 @@ pub trait Receipt {
 
 pub trait Image {
     fn generation(&self) -> u64;
+    fn whole(&self) -> bool { false }
+    fn chained(&self) -> bool { false }
+    fn state(&self, _input: [u64; 96]) -> Result<[u64; 96], i32> { Err(95) }
+    fn states(&self, words: &mut [[u64; 96]], carried: usize) -> Result<(), i32> {
+        if carried > 96 { return Err(22); }
+        for row in 0..words.len() {
+            if row > 0 {
+                let (prior, pending) = words.split_at_mut(row);
+                pending[0][..carried].copy_from_slice(&prior[row - 1][..carried]);
+            }
+            words[row] = self.state(words[row])?;
+        }
+        Ok(())
+    }
     fn step(&self, input: [u64; 5]) -> Result<u64, i32>;
+    fn steps(&self, rows: &mut [[u64; 6]]) -> Result<(), i32> {
+        for row in rows {
+            row[5] = self.step(row[..5].try_into().unwrap())?;
+        }
+        Ok(())
+    }
 }
 
 pub trait Port<R> {
@@ -61,6 +82,51 @@ struct Lane<R> {
     reported_pause: bool,
 }
 
+struct Prepared {
+    input: [u64; 5],
+    extent: Extent,
+    offset: usize,
+    next_extent: usize,
+    completed_ticket: u64,
+    held_ready: Option<u64>,
+}
+
+struct Batch {
+    extents: [usize; LANES],
+    in_flight: [bool; LANES],
+    committed: usize,
+}
+
+impl Batch {
+    fn prepare(&self, lane: usize, sending: bool, count: usize, input: &mut [u64; 5]) {
+        let phase = input[0] & 7;
+        if !sending && phase == 3 {
+            input[1] = (input[1] & !1) | u64::from(self.extents[lane] == self.committed);
+        }
+        if sending && phase == 5 && self.extents[lane].saturating_add(LANES) < count {
+            let next = self.extents[lane].saturating_add(LANES);
+            let earliest = self.extents.iter().all(|extent| {
+                let next_other = extent.saturating_add(LANES);
+                next_other >= count || next_other >= next
+            });
+            let active = self.in_flight.iter().filter(|active| **active).count();
+            input[1] = (input[1] & !(4 | (15 << 16)))
+                | (u64::from(earliest) << 2) | ((active as u64) << 16);
+        }
+    }
+
+    fn advance(&mut self, lane: usize, sending: bool, count: usize, input: [u64; 5]) {
+        let phase = input[0] & 7;
+        if !sending && phase == 3 && self.extents[lane] == self.committed {
+            self.committed += 1;
+        }
+        if phase == 5 {
+            self.extents[lane] = self.extents[lane].saturating_add(LANES);
+            self.in_flight[lane] = self.extents[lane] < count;
+        }
+    }
+}
+
 pub struct Flow<R, P, E> {
     image: P,
     extents: E,
@@ -71,13 +137,15 @@ pub struct Flow<R, P, E> {
     completed: usize,
     words: [u64; 24],
     limited: u64,
+    whole: Option<crate::whole::Whole<R>>,
 }
 
 impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
     pub fn new(image: P, extents: E, sending: bool) -> Option<Self> {
         if extents.len() == 0 || extents.len() >= u32::MAX as usize
             || image.generation() == 0 || image.generation() > 0x7f_ffff { return None; }
-        Some(Self { image, extents, sending, closed: false, committed: 0, completed: 0,
+        let whole = image.whole().then(|| crate::whole::Whole::new(extents.len(), image.generation(), sending));
+        Some(Self { image, extents, sending, closed: false, committed: 0, completed: 0, whole,
             words: [0; 24], limited: 0,
             lanes: std::array::from_fn(|extent| Lane { extent, offset: 0, allocation: 0,
                 address: 0, phase: 0, pending: false, in_flight: false, held: None,
@@ -86,18 +154,31 @@ impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
 
     pub fn image(&self) -> &P { &self.image }
     pub fn count(&self) -> usize { self.extents.len() }
-    pub fn completed(&self) -> usize { self.completed }
-    pub fn committed(&self) -> usize { self.committed }
-    pub fn words(&self) -> [u64; 24] { self.words }
+    pub fn completed(&self) -> usize { self.whole.as_ref().map_or(self.completed, crate::whole::Whole::completed) }
+    pub fn committed(&self) -> usize { self.whole.as_ref().map_or(self.committed, crate::whole::Whole::committed) }
+    pub fn words(&self) -> [u64; 24] { self.whole.as_ref().map_or(self.words, crate::whole::Whole::words) }
     pub fn limited(&self) -> u64 { self.limited }
     pub fn reconsider(&mut self) {
+        if let Some(whole) = self.whole.as_mut() { whole.reconsider(); }
         for lane in &mut self.lanes {
             lane.held_ready = None;
         }
     }
-    pub fn cancel(&mut self) { self.closed = true; }
+    pub fn cancel(&mut self) {
+        self.closed = true;
+        if let Some(whole) = self.whole.as_mut() { whole.cancel(&self.image); }
+    }
     pub fn take_retained(&mut self, lane: usize) -> Option<R> {
+        if let Some(whole) = self.whole.as_mut() { return whole.take_retained(lane); }
         if self.closed { self.lanes.get_mut(lane)?.held.take() } else { None }
+    }
+
+    fn batch(&self) -> Batch {
+        Batch {
+            extents: std::array::from_fn(|lane| self.lanes[lane].extent),
+            in_flight: std::array::from_fn(|lane| self.lanes[lane].in_flight),
+            committed: self.committed,
+        }
     }
 
     fn fail<T>(&mut self, code: i32, owner: R) -> Result<T, (i32, R)> {
@@ -113,7 +194,7 @@ impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
         -> Result<bool, (i32, R)> {
         let cursor = &self.lanes[lane];
         let extent = self.extents.at(cursor.extent);
-        if extent.logical == 0 || extent.logical > extent.padded || extent.padded > 256 << 10
+        if extent.logical == 0 || extent.logical > extent.padded || u64::from(extent.padded) > CHUNK
             || extent.padded & 4095 != 0 || extent.file == 0 || extent.file >= NETWORK
             || cursor.offset as usize + extent.padded as usize > owner.length() {
             return self.fail(22, owner);
@@ -135,6 +216,9 @@ impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
 
     pub fn start(&mut self, lane: usize, owner: R, port: &mut impl Port<R>)
         -> Result<bool, (i32, R)> {
+        if let Some(whole) = self.whole.as_mut() {
+            return whole.start(lane, owner, &self.image, &self.extents, port);
+        }
         if self.closed || lane >= LANES || lane >= self.extents.len()
             || self.lanes[lane].phase != 0 { return self.fail(22, owner); }
         let receipt = owner.completion();
@@ -148,10 +232,59 @@ impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
 
     pub fn complete(&mut self, owner: R, credit: usize, port: &mut impl Port<R>)
         -> Result<bool, (i32, R)> {
+        if let Some(whole) = self.whole.as_mut() {
+            return whole.complete_batch(&mut vec![owner], credit, &self.image, &self.extents, port);
+        }
         match self.arrive(&owner) {
-            Ok(lane) => self.apply(lane, owner, credit, port),
+            Ok(lane) => self.apply(lane, owner, credit, port, None),
             Err(code) => self.fail(code, owner),
         }
+    }
+
+    pub fn complete_batch(&mut self, owners: &mut Vec<R>, credit: usize, port: &mut impl Port<R>)
+        -> Result<bool, (i32, R)> {
+        if let Some(whole) = self.whole.as_mut() {
+            return whole.complete_batch(owners, credit, &self.image, &self.extents, port);
+        }
+        if owners.is_empty() { return Ok(false); }
+        if owners.len() == 1 { return self.complete(owners.pop().unwrap(), credit, port); }
+        if owners.len() > LANES { return self.fail(22, owners.remove(0)); }
+        if !self.sending {
+            owners.sort_by_key(|owner| {
+                let lane = (owner.completion().request & 7) as usize;
+                self.lanes[lane].extent
+            });
+        }
+        let mut lanes = [0; LANES];
+        for (index, owner) in owners.iter().enumerate() {
+            match self.arrive(owner) {
+                Ok(lane) => lanes[index] = lane,
+                Err(code) => return self.fail(code, owners.remove(index)),
+            }
+        }
+        let mut rows = [[0_u64; 6]; LANES];
+        let mut batch = self.batch();
+        for (index, owner) in owners.iter().enumerate() {
+            match self.prepare(lanes[index], owner, credit) {
+                Ok(mut prepared) => {
+                    batch.prepare(lanes[index], self.sending, self.extents.len(), &mut prepared.input);
+                    rows[index][..5].copy_from_slice(&prepared.input);
+                    // The batch predicts progress; apply independently forms the
+                    // live input and accepts this row only on full agreement.
+                    batch.advance(lanes[index], self.sending, self.extents.len(), prepared.input);
+                }
+                Err(code) => return self.fail(code, owners.remove(index)),
+            }
+        }
+        if let Err(code) = self.image.steps(&mut rows[..owners.len()]) {
+            return self.fail(code, owners.remove(0));
+        }
+        self.words[10] = self.words[10].saturating_add(owners.len() as u64);
+        let mut moved = false;
+        for (index, owner) in owners.drain(..).enumerate() {
+            moved |= self.apply(lanes[index], owner, credit, port, Some(rows[index]))?;
+        }
+        Ok(moved)
     }
 
     fn arrive(&mut self, owner: &R) -> Result<usize, i32> {
@@ -169,38 +302,63 @@ impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
 
     pub fn resume(&mut self, credit: usize, port: &mut impl Port<R>)
         -> Result<bool, (i32, R)> {
-        if self.closed { return Ok(false); }
-        let mut moved = false;
-        for lane in 0..LANES {
-            moved |= self.resume_lane(lane, credit, port)?;
+        if let Some(whole) = self.whole.as_mut() {
+            return whole.resume(credit, &self.image, &self.extents, port);
         }
-        Ok(moved)
+        if self.closed || self.lanes.iter().all(|lane| lane.held.is_none()) { return Ok(false); }
+        let mut order: [usize; LANES] = std::array::from_fn(|lane| lane);
+        if !self.sending {
+            order.sort_unstable_by_key(|lane| self.lanes[*lane].extent);
+        }
+        let mut rows = [[0u64; 6]; LANES];
+        let mut lanes = [0; LANES];
+        let mut count = 0;
+        let mut batch = self.batch();
+        for lane in order {
+            let Some(owner) = self.lanes[lane].held.as_ref() else { continue; };
+            let mut prepared = match self.prepare(lane, owner, credit) {
+                Ok(prepared) => prepared,
+                Err(code) => {
+                    let owner = self.lanes[lane].held.take().unwrap();
+                    return self.fail(code, owner);
+                }
+            };
+            batch.prepare(lane, self.sending, self.extents.len(), &mut prepared.input);
+            if prepared.held_ready == Some(prepared.input[1]) { continue; }
+            lanes[count] = lane;
+            rows[count][..5].copy_from_slice(&prepared.input);
+            batch.advance(lane, self.sending, self.extents.len(), prepared.input);
+            count += 1;
+        }
+        if count == 0 { return Ok(false); }
+        if let Err(code) = self.image.steps(&mut rows[..count]) {
+            let owner = self.lanes[lanes[0]].held.take().unwrap();
+            return self.fail(code, owner);
+        }
+        self.words[10] = self.words[10].saturating_add(count as u64);
+        for (index, lane) in lanes[..count].iter().copied().enumerate() {
+            let owner = self.lanes[lane].held.take().unwrap();
+            // apply forms the live input again before using this row, including
+            // changes caused by an earlier commit or a sender's next request.
+            self.apply(lane, owner, credit, port, Some(rows[index]))?;
+        }
+        Ok(true)
     }
 
-    fn resume_lane(&mut self, lane: usize, credit: usize, port: &mut impl Port<R>)
-        -> Result<bool, (i32, R)> {
-        if self.closed { return Ok(false); }
-        let Some(owner) = self.lanes[lane].held.take() else { return Ok(false); };
-        let before = self.words[10];
-        let moved = self.apply(lane, owner, credit, port)?;
-        Ok(moved || self.words[10] != before)
-    }
-
-    fn apply(&mut self, lane: usize, mut owner: R, credit: usize, port: &mut impl Port<R>)
-        -> Result<bool, (i32, R)> {
+    fn prepare(&self, lane: usize, owner: &R, credit: usize) -> Result<Prepared, i32> {
         let receipt = owner.completion();
         let cursor = &self.lanes[lane];
         let phase = cursor.phase;
         let held_ready = cursor.held_ready;
-        if receipt.status != 0 { return self.fail(receipt.status.checked_abs().unwrap_or(5), owner); }
+        if receipt.status != 0 { return Err(receipt.status.checked_abs().unwrap_or(5)); }
         if receipt.allocation != cursor.allocation || receipt.address != cursor.address
             || credit > LANES || cursor.extent >= self.extents.len() {
-            return self.fail(22, owner);
+            return Err(22);
         }
         let extent = self.extents.at(cursor.extent);
         let offset = cursor.offset as usize;
         if offset + extent.padded as usize > owner.length() || extent.padded < 8 {
-            return self.fail(22, owner);
+            return Err(22);
         }
         let expected = if phase == 5 { 8 } else if self.sending && phase == 1 {
             u64::from(extent.logical)
@@ -223,9 +381,31 @@ impl<R: Receipt, P: Image, E: Extents> Flow<R, P, E> {
             | (completed_ticket & 0xff00_0000_0000_0000);
         let ticket = self.ticket(lane);
         let state = (ticket << 8) | phase;
+        Ok(Prepared { input: [state, ready, receipt.bytes, expected, completed_ticket << 8],
+            extent, offset, next_extent, completed_ticket, held_ready })
+    }
+
+    fn apply(&mut self, lane: usize, mut owner: R, credit: usize, port: &mut impl Port<R>,
+        calculated: Option<[u64; 6]>) -> Result<bool, (i32, R)> {
+        let prepared = match self.prepare(lane, &owner, credit) {
+            Ok(prepared) => prepared,
+            Err(code) => return self.fail(code, owner),
+        };
+        let Prepared { input, extent, offset, next_extent, completed_ticket, held_ready } = prepared;
+        let [state, ready, _, _, _] = input;
+        let ticket = state >> 8;
+        let phase = state & 7;
+        let ordered = ready & 1 != 0;
+        let gated = ready & 2 != 0;
+        let earliest = ready & 4 != 0;
+        let active = ((ready >> 16) & 15) as usize;
         let next = if held_ready == Some(ready) { state } else {
-            let decision = self.image.step([state, ready, receipt.bytes, expected, completed_ticket << 8]);
-            self.words[10] = self.words[10].saturating_add(1);
+            let decision = if let Some(row) = calculated.filter(|row| row[..5] == input) {
+                Ok(row[5])
+            } else {
+                self.words[10] = self.words[10].saturating_add(1);
+                self.image.step(input)
+            };
             match decision { Ok(next) => next, Err(code) => return self.fail(code, owner) }
         };
         if next == state {

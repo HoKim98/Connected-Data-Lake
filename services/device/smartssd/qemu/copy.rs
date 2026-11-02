@@ -74,7 +74,7 @@ pub unsafe extern "C" fn nvme_abort(
 unsafe fn trace(req: *mut NvmeRequest, event: &std::ffi::CStr, owners: usize) {
     // SAFETY: Callers hold the request until completion and use static labels.
     unsafe {
-        if ffi::qemu_loglevel & ffi::LOG_TRACE != 0 {
+        if dispatch::tracing() {
             ffi::qemu_log(
                 c"pci_nvme_sigbpf_copy event=%s cid=%u sqid=%u status=%u owners=%llu\n".as_ptr(),
                 event.as_ptr(),
@@ -143,7 +143,7 @@ pub unsafe extern "C" fn nvme_ns_drain(ns: *mut NvmeNamespace) {
             count
         };
         nvme_ns_drain_native(ns);
-        if active != 0 && ffi::qemu_loglevel & ffi::LOG_TRACE != 0 {
+        if active != 0 && dispatch::tracing() {
             ffi::qemu_log(
                 c"pci_nvme_sigbpf_copy event=drain_exit nsid=%u copies=%u owners=0\n".as_ptr(),
                 (*ns).params.nsid, active as u32,

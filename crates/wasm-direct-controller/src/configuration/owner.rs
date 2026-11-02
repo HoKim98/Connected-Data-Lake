@@ -3,18 +3,24 @@
 mod consts;
 
 use super::Resident;
-use alloc::boxed::Box;
+use crate::task::{LocalJoinHandle, spawn_local};
+use alloc::{boxed::Box, vec::Vec};
 use wasm_direct_core::{
     builtins,
     fd::RawFd,
-    future::{DynFuture, LocalJoinHandle, spawn_local},
+    future::DynFuture,
+    futures::future::FusedFuture,
     path::{Path, PathBuf},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
 
 type Operation = Box<
-    dyn for<'a> FnOnce(&'a mut Resident, &'a Path) -> DynFuture<'a, ()> + Send,
+    dyn for<'a> FnOnce(
+            &'a mut Resident,
+            &'a Path,
+        ) -> DynFuture<'a, LocalJoinHandle<()>>
+        + Send,
 >;
 
 enum Command {
@@ -34,12 +40,12 @@ impl Owner {
         path: PathBuf,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         let state = super::state(&path).await?;
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let owner = Self {
-            commands: commands.tx.detach(),
-        };
-        let work = spawn_local(run(state, path, commands));
-        Ok((owner, work))
+        let (commands, work) =
+            crate::task::owner(consts::REQUESTS, move |commands| {
+                run(state, path, commands)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     async fn submit<T: Send + Unpin + 'static>(
@@ -70,13 +76,19 @@ impl Owner {
                 } else {
                     function(state)
                 };
-                let _ = reply.tx.send(result).await;
-                let _ = reply.tx.close().await;
+                // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                // 구성해 처리해야 한다."
+                // The state owner publishes a value; a separate eDMA task
+                // completes the caller's reply without retaining the state.
+                spawn_local(async move {
+                    let _ = reply.tx.send(result).await;
+                    let _ = reply.tx.close().await;
+                })
             })
         });
         let answer = match self.commands.send(Command::Execute(operation)).await
         {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -102,7 +114,7 @@ impl Owner {
     pub(crate) async fn close(&self) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer = match self.commands.send(Command::Close(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -116,13 +128,18 @@ async fn run(
     path: PathBuf,
     commands: TypedPipe2<Command>,
 ) -> Result<()> {
+    let mut completions = Vec::<LocalJoinHandle<()>>::new();
     let result = async {
         loop {
+            completions.retain(|work| !work.is_terminated());
             match commands.rx.next().await? {
                 Command::Execute(operation) => {
-                    operation(&mut state, &path).await
+                    completions.push(operation(&mut state, &path).await);
                 }
                 Command::Close(reply) => {
+                    for work in completions.drain(..) {
+                        work.busy_join().await;
+                    }
                     let _ = reply.send(Ok(())).await;
                     let _ = reply.close().await;
                     return Ok(());
@@ -131,6 +148,9 @@ async fn run(
         }
     }
     .await;
+    for work in completions {
+        work.busy_join().await;
+    }
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
     result.and(read).and(write)

@@ -74,15 +74,15 @@ use core::{mem::MaybeUninit, ptr};
 
 use super::*;
 
-/// The 4-byte field at `off` of `struct __sk_buff`, read as the `int` the
-/// source names (`skb->len` at 0, `skb->ifindex` at 40, `skb->family` at
-/// 140).
+/// The 4-byte field at `off` of the `struct __sk_buff` the pointer
+/// addresses, read as the `int` the source names (`skb->len` at 0,
+/// `skb->ifindex` at 40, `skb->family` at 140).
 #[inline(always)]
 fn skb_field<const PROG_TYPE: u32, const EXPECTED_ATTACH_TYPE: u32>(
-    skb: &SkBuff<PROG_TYPE, EXPECTED_ATTACH_TYPE>,
+    skb: *const SkBuff<PROG_TYPE, EXPECTED_ATTACH_TYPE>,
     off: isize,
 ) -> i32 {
-    low32(load32(ptr::from_ref(skb).cast::<u8>(), off)).cast_signed()
+    low32(load32(skb.cast::<u8>(), off)).cast_signed()
 }
 
 /// `progs/verifier_global_subprogs.c:48` and `:73`,
@@ -605,13 +605,10 @@ const _: () = {
         u64::from(sum.cast_unsigned())
     }
 
-    pending!(
-        arg_tag_ctx_raw_tp,
+    holds!(
         arg_tag_ctx_raw_tp_writable,
         arg_tag_ctx_raw_tp_btf,
         arg_tag_ctx_tp,
-        arg_tag_ctx_kprobe,
-        arg_tag_ctx_perf,
         arg_tag_ctx_iter_task,
         arg_tag_ctx_fentry,
         arg_tag_ctx_fexit,
@@ -621,6 +618,7 @@ const _: () = {
         arg_tag_ctx_syscall,
         => [LinuxSafe, XDP]
     );
+    holds!(arg_tag_ctx_raw_tp, arg_tag_ctx_kprobe, arg_tag_ctx_perf => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_global_subprogs.c:407` to `:477`,
@@ -653,9 +651,9 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn syscall_array_bpf_for(ctx: &mut Syscall<BPF_PROG_TYPE_SYSCALL>) -> i32 {
+    fn syscall_array_bpf_for(ctx: *mut Syscall<BPF_PROG_TYPE_SYSCALL>) -> i32 {
         global();
-        let arr = ptr::from_mut(ctx).cast::<u8>();
+        let arr = ctx.cast::<u8>();
         let mut it = 0_u64;
         let it = (&raw mut it).cast::<u8>();
         bpf_iter_num_new(it, 0, 100);
@@ -682,7 +680,7 @@ const _: () = {
         ctx: &mut Syscall<BPF_PROG_TYPE_SYSCALL>,
     ) -> u64 {
         sleepable();
-        u64::from(syscall_array_bpf_for(ctx).cast_unsigned())
+        u64::from(syscall_array_bpf_for(ptr::from_mut(ctx)).cast_unsigned())
     }
 
     #[inline(never)]
@@ -1437,12 +1435,12 @@ const _: () = {
     const MAX_STACK: usize = 260;
 
     #[inline(never)]
-    fn f0(_var: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f0(_var: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         skb_field(skb, 0)
     }
 
     #[inline(never)]
-    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f1(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
@@ -1450,7 +1448,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, var: i32) -> i32 {
+    fn f3(
+        val: i32,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        var: i32,
+    ) -> i32 {
         global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
@@ -1458,7 +1460,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f2(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f2(val: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
@@ -1467,6 +1469,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_func1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb);
         let sum = f0(1, skb)
             .wrapping_add(f1(skb))
             .wrapping_add(f2(2, skb))
@@ -1485,12 +1488,12 @@ const _: () = {
     const MAX_STACK: usize = 512 - 3 * 32;
 
     #[inline(never)]
-    fn f0(_var: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f0(_var: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         skb_field(skb, 0)
     }
 
     #[inline(never)]
-    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f1(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
@@ -1498,7 +1501,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, var: i32) -> i32 {
+    fn f3(
+        val: i32,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        var: i32,
+    ) -> i32 {
         global();
         let buf = [0_u8; MAX_STACK];
         let _sink = buf[MAX_STACK - 1];
@@ -1506,13 +1513,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f2(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f2(val: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         f1(skb).wrapping_add(f3(val, skb, 1))
     }
 
     #[inline(never)]
     fn global_func2(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb);
         let sum = f0(1, skb)
             .wrapping_add(f1(skb))
             .wrapping_add(f2(2, skb))
@@ -1532,7 +1540,7 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
-        skb_field(skb, 0)
+        skb_field(ptr::from_ref(skb), 0)
     }
 
     #[inline(never)]
@@ -1624,50 +1632,54 @@ const _: () = {
 /// function starting a call chain of its own.
 const _: () = {
     #[inline(never)]
-    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f1(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         skb_field(skb, 0)
     }
 
     #[inline(never)]
-    fn f2(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f2(val: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         f1(skb).wrapping_add(val)
     }
 
     #[inline(never)]
-    fn f3(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, var: i32) -> i32 {
+    fn f3(
+        val: i32,
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        var: i32,
+    ) -> i32 {
         global();
         f2(var, skb).wrapping_add(val)
     }
 
     #[inline(never)]
-    fn f4(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f4(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         f3(1, skb, 2)
     }
 
     #[inline(never)]
-    fn f5(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f5(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         f4(skb)
     }
 
     #[inline(never)]
-    fn f6(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f6(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         f5(skb)
     }
 
     #[inline(never)]
-    fn f7(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f7(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         f6(skb)
     }
 
     #[inline(never)]
     fn global_func4(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
-        u64::from(f7(skb).cast_unsigned())
+        u64::from(f7(ptr::from_ref(skb)).cast_unsigned())
     }
 
     holds!(global_func4 => [LinuxSafe, XDP]);
@@ -1688,7 +1700,7 @@ const _: () = {
 /// __msg("modified ctx ptr R2")`: the kernel ends both loads.
 const _: () = {
     #[inline(never)]
-    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f1(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         skb_field(skb, 0)
     }
@@ -1702,7 +1714,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f2_frame(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f2_frame(val: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         let context = ptr::from_ref(&val).cast();
         f1(skb).wrapping_add(f3(val, context))
@@ -1710,24 +1722,26 @@ const _: () = {
 
     #[inline(never)]
     fn global_func5(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb);
         let sum = f1(skb)
             .wrapping_add(f2_frame(2, skb))
-            .wrapping_add(f3(3, ptr::from_ref(skb)));
+            .wrapping_add(f3(3, skb));
         u64::from(sum.cast_unsigned())
     }
 
     #[inline(never)]
-    fn f2_moved(val: i32, skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn f2_moved(val: i32, skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
-        let context = ptr::from_ref(skb).wrapping_add(1);
+        let context = skb.wrapping_add(1);
         f1(skb).wrapping_add(f3(val, context))
     }
 
     #[inline(never)]
     fn global_func6(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+        let skb = ptr::from_ref(skb);
         let sum = f1(skb)
             .wrapping_add(f2_moved(2, skb))
-            .wrapping_add(f3(3, ptr::from_ref(skb)));
+            .wrapping_add(f3(3, skb));
         u64::from(sum.cast_unsigned())
     }
 
@@ -1742,20 +1756,20 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn foo_tc_index(skb: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>) {
+    fn foo_tc_index(skb: *mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>) {
         global();
-        store32(ptr::from_mut(skb).cast::<u8>(), 44, 0);
+        store32(skb.cast::<u8>(), 44, 0);
     }
 
     #[inline(never)]
     fn global_func7(skb: &mut SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
-        foo_tc_index(skb);
+        foo_tc_index(ptr::from_mut(skb));
         0
     }
 
     #[inline(never)]
     fn foo_random(
-        _skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
+        _skb: *const SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
     ) -> i32 {
         global();
         low32(bpf_get_prandom_u32()).cast_signed()
@@ -1765,7 +1779,7 @@ const _: () = {
     fn global_func8(
         skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
     ) -> u64 {
-        if foo_random(skb) == 0 {
+        if foo_random(ptr::from_ref(skb)) == 0 {
             return bounded(0, 0, 1);
         }
         bounded(1, 0, 1)
@@ -1880,7 +1894,7 @@ const _: () = {
         let mut result: i32 = 0;
         {
             let s = S {
-                x: skb_field(skb, 0),
+                x: skb_field(ptr::from_ref(skb), 0),
             };
             result |= foo(&s);
         }
@@ -1891,8 +1905,8 @@ const _: () = {
         }
         {
             let c = C {
-                x: skb_field(skb, 0),
-                y: skb_field(skb, 140),
+                x: skb_field(ptr::from_ref(skb), 0),
+                y: skb_field(ptr::from_ref(skb), 140),
             };
             result |= foo(ptr::from_ref(&c).cast());
         }
@@ -1970,7 +1984,7 @@ const _: () = {
         skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
     ) -> u64 {
         let small = Small {
-            x: i64::from(skb_field(skb, 0)),
+            x: i64::from(skb_field(ptr::from_ref(skb), 0)),
         };
         let answer = foo_big(ptr::from_ref(&small).cast());
         bounded(if answer != 0 { 1 } else { 0 }, 0, 1)
@@ -2010,7 +2024,7 @@ const _: () = {
         skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
     ) -> u64 {
         let s = S {
-            x: skb_field(skb, 0),
+            x: skb_field(ptr::from_ref(skb), 0),
         };
         foo_unchecked(&s);
         bounded(1, 0, 1)
@@ -2209,7 +2223,7 @@ const _: () = {
         u64::from(ctx_subprog(ctx).cast_unsigned())
     }
 
-    pending!(
+    holds!(
         kprobe_typedef_ctx,
         kprobe_resolved_ctx,
         kprobe_workaround_ctx,
@@ -2297,12 +2311,7 @@ const _: () = {
         u64::from(sum.cast_unsigned())
     }
 
-    pending!(
-        arg_tag_ctx_raw_tp,
-        arg_tag_ctx_perf,
-        arg_tag_ctx_kprobe,
-        => [LinuxSafe, XDP]
-    );
+    holds!(arg_tag_ctx_raw_tp, arg_tag_ctx_perf, arg_tag_ctx_kprobe => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_global_func_deep_stack.c:82` and `:93`,
@@ -2408,8 +2417,8 @@ const _: () = {
 /// loads the program through `bpf_prog_test_load(file,
 /// BPF_PROG_TYPE_CGROUP_SKB)` and states `CHECK(err, "load program")` with
 /// the saved values 0, 1, 100, 101, 42, 43 and 1: the kernel loads the
-/// program. A global function reaches `values` through the map pointer its
-/// own `ld_imm64` loads, which reads as its first parameter.
+/// program. `save_value` names `values` through the `ld_imm64` it loads
+/// itself, so each function keeps the prototype of its source.
 const _: () = {
     static VALUES: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 4, 7, 0);
 
@@ -2419,9 +2428,9 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn save_value(values: &'static BpfMap, index: u32, value: i32) {
+    fn save_value(index: u32, value: i32) {
         bpf_map_update_elem(
-            values,
+            &raw const VALUES,
             (&raw const index).cast(),
             (&raw const value).cast(),
             0,
@@ -2429,36 +2438,36 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn foo(values: &'static BpfMap, index: u32, s: *mut S) -> i32 {
+    fn foo(index: u32, s: *mut S) -> i32 {
         global();
         if !s.is_null() {
             // SAFETY: `s` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
             unsafe {
-                save_value(values, index, (*s).v);
+                save_value(index, (*s).v);
                 (*s).v = (*s).v.wrapping_add(1);
                 return (*s).v;
             }
         }
-        save_value(values, index, 0);
+        save_value(index, 0);
         1
     }
 
     #[inline(never)]
-    fn bar(values: &'static BpfMap, index: u32, s: *mut S) -> i32 {
+    fn bar(index: u32, s: *mut S) -> i32 {
         global();
         if !s.is_null() {
             // SAFETY: `s` names memory of 4 bytes, the argument the kernel
             // checks against the prototype.
             unsafe {
                 let v = (&raw mut (*s).v).read_volatile();
-                save_value(values, index, v);
+                save_value(index, v);
                 let v = (&raw mut (*s).v).read_volatile().wrapping_add(1);
                 (&raw mut (*s).v).write_volatile(v);
                 return v;
             }
         }
-        save_value(values, index, 0);
+        save_value(index, 0);
         1
     }
 
@@ -2478,26 +2487,25 @@ const _: () = {
         _context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, BPF_CGROUP_INET_INGRESS>,
         global_variable: &mut S,
     ) -> u64 {
-        let values = &VALUES;
         let mut index: u32 = 0;
-        let v = foo(values, index, ptr::null_mut());
+        let v = foo(index, ptr::null_mut());
         index += 1;
-        save_value(values, index, v);
+        save_value(index, v);
         index += 1;
         let mut s = S { v: 100 };
-        foo(values, index, &raw mut s);
+        foo(index, &raw mut s);
         index += 1;
-        save_value(values, index, s.v);
+        save_value(index, s.v);
         index += 1;
         global_variable.v = 42;
-        bar(values, index, ptr::from_mut(global_variable));
+        bar(index, ptr::from_mut(global_variable));
         index += 1;
-        save_value(values, index, global_variable.v);
+        save_value(index, global_variable.v);
         index += 1;
         let mut v = MaybeUninit::<S>::uninit();
         let mut p = v.as_mut_ptr();
         baz(&raw mut p);
-        save_value(values, index, i32::from(p.is_null()));
+        save_value(index, i32::from(p.is_null()));
         0
     }
 

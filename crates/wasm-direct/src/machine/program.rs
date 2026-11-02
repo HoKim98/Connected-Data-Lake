@@ -356,6 +356,14 @@ impl Program {
         })
     }
 
+    pub(super) fn allocated_all(&self, map: RegisterMap) -> Result<Allocated> {
+        allocation::allocate_all(Allocating {
+            entry: self.entry,
+            map,
+            program: &self.bodies,
+        })
+    }
+
     /// Conservatively bounds one invocation's statically reserved frame.
     pub(super) fn frame_bytes(&self) -> Result<u32> {
         let mut largest = 0_u32;

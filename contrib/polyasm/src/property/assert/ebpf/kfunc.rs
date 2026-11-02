@@ -4272,12 +4272,12 @@ const _: () = {
     static mut SK_STATE_RES: i32 = -1;
 
     #[inline(never)]
-    fn f1(skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, bpf_prog_active: &i32) -> i32 {
+    fn f1(
+        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        bpf_prog_active: &i32,
+    ) -> i32 {
         global();
-        let sk = kernel_pointer::<SockCommon>(load64(
-            ptr::from_ref(skb).cast::<u8>(),
-            168,
-        ));
+        let sk = kernel_pointer::<SockCommon>(load64(skb.cast::<u8>(), 168));
         if sk.is_null() {
             return -1;
         }
@@ -4313,7 +4313,7 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         bpf_prog_active: &i32,
     ) -> u64 {
-        i64::from(f1(context, bpf_prog_active)).cast_unsigned()
+        i64::from(f1(ptr::from_ref(context), bpf_prog_active)).cast_unsigned()
     }
 
     pending!(kfunc_call_test1 => [LinuxSafe, XDP]);
@@ -7442,10 +7442,11 @@ const _: () = {
             BPF_TRACE_ITER,
         >,
     ) -> u64 {
-        let sk_common = kernel_pointer::<kernel::SockCommon>(load64(
+        let sk_common = nullable_argument::<kernel::SockCommon>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        ))
+            1,
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
         .cast::<u8>();
         let tcp_conn_sockets = &raw const TCP_CONN_SOCKETS;
         let key: i32 = 0;
@@ -7480,10 +7481,11 @@ const _: () = {
         >,
         serv_port: &u16,
     ) -> u64 {
-        let sk_common = kernel_pointer::<kernel::SockCommon>(load64(
+        let sk_common = nullable_argument::<kernel::SockCommon>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        ))
+            1,
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
         .cast::<u8>();
         if sk_common.is_null() {
             return 0;
@@ -7519,10 +7521,11 @@ const _: () = {
         tw_found: &mut i32,
         tw_destroy_err: &mut i32,
     ) -> u64 {
-        let sk_common = kernel_pointer::<kernel::SockCommon>(load64(
+        let sk_common = nullable_argument::<kernel::SockCommon>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        ))
+            1,
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
         .cast::<u8>();
         let tcp_conn_sockets = &raw const TCP_CONN_SOCKETS;
         let key: i32 = 0;
@@ -7560,10 +7563,11 @@ const _: () = {
             BPF_TRACE_ITER,
         >,
     ) -> u64 {
-        let udp_sk = kernel_pointer::<kernel::UdpSock>(load64(
+        let udp_sk = nullable_argument::<kernel::UdpSock>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        ))
+            1,
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
         .cast::<u8>();
         let udp_conn_sockets = &raw const UDP_CONN_SOCKETS;
         let key: i32 = 0;
@@ -7591,10 +7595,11 @@ const _: () = {
         >,
         serv_port: &u16,
     ) -> u64 {
-        let udp_sk = kernel_pointer::<kernel::UdpSock>(load64(
+        let udp_sk = nullable_argument::<kernel::UdpSock>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        ))
+            1,
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
         .cast::<u8>();
         if udp_sk.is_null() {
             return 0;
@@ -8090,7 +8095,7 @@ const _: () = {
     };
 
     #[rustc_macro_transparency = "semiopaque"]
-    macro get_xattr($name:ident @ $n:literal: $kfunc:ident, $exit:expr) {
+    macro get_xattr($name:ident @ $n:literal: $kfunc:ident($object:ty), $exit:expr) {
         #[inline(never)]
         fn $name(
             context: &BpfRawTracepointArgs<$n, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
@@ -8100,8 +8105,9 @@ const _: () = {
             found: &mut u32,
         ) -> u64 {
             sleepable();
-            let object =
-                kernel_pointer::<u8>(load64(ptr::from_ref(context).cast::<u8>(), 0));
+            let object = trusted_argument::<$object>(ptr::from_ref(context).cast::<u8>(), 0)
+                .as_ptr()
+                .cast::<u8>();
             let expected_value = *b"hello\0";
             let mut value_ptr = MaybeUninit::<[u64; 2]>::uninit();
             let value_ptr = value_ptr.as_mut_ptr().cast::<u8>();
@@ -8132,9 +8138,9 @@ const _: () = {
         pending!($name => [LinuxSafe, XDP]);
     }
 
-    get_xattr!(test_file_open @ 2: bpf_get_file_xattr, 0);
+    get_xattr!(test_file_open @ 2: bpf_get_file_xattr(kernel::File), 0);
     get_xattr!(
-        test_inode_getxattr @ 3: bpf_get_dentry_xattr,
+        test_inode_getxattr @ 3: bpf_get_dentry_xattr(kernel::Dentry),
         (-22_i64).cast_unsigned()
     );
 };
@@ -8316,10 +8322,12 @@ const _: () = {
         digest_matches: &mut u32,
     ) -> u64 {
         sleepable();
-        let f: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let f: *const u8 = trusted_argument::<kernel::File>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr()
+        .cast();
         let mut digest_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let digest_ptr = digest_ptr.as_mut_ptr().cast::<u8>();
         let pid = low32(pid_tgid >> 32);
@@ -8374,10 +8382,12 @@ const _: () = {
         user_keyring_serial: &i32,
     ) -> u64 {
         sleepable();
-        let f: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let f: *const u8 = trusted_argument::<kernel::File>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr()
+        .cast();
         let mut digest_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let mut sig_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let digest_ptr = digest_ptr.as_mut_ptr().cast::<u8>();
@@ -8466,13 +8476,15 @@ const _: () = {
     pending!(bpf => [LinuxSafe, XDP]);
 };
 
-/// `progs/test_verify_pkcs7_sig.c:236` to `:312`, `bpf`: an `lsm.s/bpf`
+/// `progs/test_verify_pkcs7_sig.c:39` to `:92`, `bpf`: an `lsm.s/bpf`
 /// program that returns 0 for a pid apart from the global `monitored_pid`,
 /// looks up `data_input` (array, one `struct data` of `MAX_DATA_SIZE` 1048576
 /// data bytes, `data_len` at 1048576, `MAX_SIG_SIZE` 1024 signature bytes at
 /// 1048580 and `sig_len` at 1049604) at 0, returning 0 at null, reads
-/// `attr->value` (8 bytes at 16 of `union bpf_attr`) through
-/// `bpf_probe_read_kernel`, copies the whole value from that user address,
+/// `attr->value` (`value` of the map element view of [`kernel::BpfAttr`], 8
+/// bytes at 16 of `union bpf_attr`, its address taken on the trusted `attr`)
+/// through `bpf_probe_read_kernel`, copies the whole value from that user
+/// address,
 /// returns `-EINVAL` (-22) for a `data_len` past 1048576 or a `sig_len` past
 /// 1024, takes dynptrs over the data and the signature of those lengths,
 /// looks up the user key of `user_keyring_serial` where it stands nonzero and
@@ -8494,10 +8506,10 @@ const _: () = {
         data_val: Option<&mut [u8; 1049608]>,
     ) -> u64 {
         sleepable();
-        let attr: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let attr = trusted_argument::<kernel::BpfAttr>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        )));
+            1,
+        );
         let mut data_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let mut sig_ptr = MaybeUninit::<[u64; 2]>::uninit();
         let data_ptr = data_ptr.as_mut_ptr().cast::<u8>();
@@ -8514,7 +8526,9 @@ const _: () = {
             bpf_probe_read_kernel(
                 (&raw mut value).cast(),
                 8,
-                attr.wrapping_add(16),
+                // SAFETY: the place names `attr->value` of the trusted
+                // `union bpf_attr`, whose address alone the program takes.
+                unsafe { &raw const attr.view.map_elem.value }.cast(),
             )
             .cast_signed()
             .cast_unsigned(),
@@ -8791,14 +8805,10 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_HASH, 8, 16, 1024, 0);
 
     #[inline(always)]
-    fn create_percpu_attach_counter(
-        map: &'static BpfMap,
-        cg_id: u64,
-        state: u64,
-    ) -> i64 {
+    fn create_percpu_attach_counter(cg_id: u64, state: u64) -> i64 {
         let pcpu_init: [u64; 2] = [0, state];
         bpf_map_update_elem(
-            map,
+            &raw const PERCPU_ATTACH_COUNTERS,
             (&raw const cg_id).cast(),
             pcpu_init.as_ptr().cast(),
             1,
@@ -8807,15 +8817,10 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn create_attach_counter(
-        map: &'static BpfMap,
-        cg_id: u64,
-        state: u64,
-        pending: u64,
-    ) -> i64 {
+    fn create_attach_counter(cg_id: u64, state: u64, pending: u64) -> i64 {
         let init: [u64; 2] = [pending, state];
         bpf_map_update_elem(
-            map,
+            &raw const ATTACH_COUNTERS,
             (&raw const cg_id).cast(),
             init.as_ptr().cast(),
             1,
@@ -8843,12 +8848,7 @@ const _: () = {
         );
         if !pcpu_counter.is_null() {
             store64(pcpu_counter, 8, load64(pcpu_counter, 8).wrapping_add(1));
-        } else if create_percpu_attach_counter(
-            &PERCPU_ATTACH_COUNTERS,
-            cg_id,
-            1,
-        ) != 0
-        {
+        } else if create_percpu_attach_counter(cg_id, 1) != 0 {
             return 0;
         }
         css_rstat_updated(
@@ -8899,8 +8899,7 @@ const _: () = {
             let total_counter =
                 bpf_map_lookup_elem(attach_counters, (&raw const cg_id).cast());
             if total_counter.is_null() {
-                if create_attach_counter(&ATTACH_COUNTERS, cg_id, delta, 0) != 0
-                {
+                if create_attach_counter(cg_id, delta, 0) != 0 {
                     return 0;
                 }
                 break 'update_parent;
@@ -8923,7 +8922,7 @@ const _: () = {
             (&raw const parent_cg_id).cast(),
         );
         if parent_counter.is_null() {
-            create_attach_counter(&ATTACH_COUNTERS, parent_cg_id, 0, delta);
+            create_attach_counter(parent_cg_id, 0, delta);
         } else {
             store64(
                 parent_counter,
@@ -9169,10 +9168,13 @@ const _: () = {
         let cmd = low32(load32(context, 0)).cast_signed();
         let attr = trusted_argument::<kernel::BpfAttr>(context, 1);
         if cmd == 17 {
+            // SAFETY: the load reads `attr->raw_tracepoint.name`, the 8 bytes
+            // at 0 of the trusted `union bpf_attr`.
+            let name = unsafe { attr.view.raw_tracepoint.name };
             bpf_copy_from_user(
                 tp_name.as_mut_ptr(),
                 u64::from(128_u32 - 1),
-                ptr::with_exposed_provenance(offset(attr.raw_tracepoint.name)),
+                ptr::with_exposed_provenance(offset(name)),
             );
         }
         0

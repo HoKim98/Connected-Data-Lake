@@ -1436,7 +1436,7 @@ const _: () = {
         asserted(top() == (0xffff, 0xfffc));
     }
 
-    pending!(array_assign_pattern_signed => [Verilog]);
+    holds!(array_assign_pattern_signed => [Verilog]);
 };
 
 /// `verilog/typedef_across_files.ys`, `top`: the typedef `T` (`logic`) of

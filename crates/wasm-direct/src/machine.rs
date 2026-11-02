@@ -793,6 +793,7 @@ impl Selection {
             }),
             Target::Sigbpf => self.sigbpf.execute(
                 &self.emit_sigbpf(program)?,
+                Some(program.entry),
                 &self.machine_register,
                 &self.machine_expect,
                 samples,

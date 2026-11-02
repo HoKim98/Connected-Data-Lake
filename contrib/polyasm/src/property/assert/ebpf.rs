@@ -90,7 +90,11 @@
 //!   `u64` or `i64`, and a 32-bit operation (the `w` registers) reads `u32` or
 //!   `i32`, which `u64::from` zero-extends into the full register the way the
 //!   `w` operations do. Every operation wraps the way the instruction wraps
-//!   (`wrapping_add`, `wrapping_sub`, `wrapping_mul`).
+//!   (`wrapping_add`, `wrapping_sub`, `wrapping_mul`). An arithmetic operation
+//!   a C program performs on unsigned values (`+`, `-`, `*`, `++`, `--` and the
+//!   scaling of an unsigned array index) wraps modulo the width of its type and
+//!   reads the same wrapping forms, while an operation on signed values keeps
+//!   the plain Rust operator.
 //! - An unknown scalar (the answer of `bpf_get_prandom_u32`, a field of the
 //!   context the program reads) is an argument of the body at the width the
 //!   kernel tracks for it. A helper answer (`RET_INTEGER`) holds the 64 unknown
@@ -138,7 +142,9 @@
 //!   and [`smod32`] keep the dividend for a zero divisor and answer zero for
 //!   `-1`. An immediate divisor passes the immediate as the source spells it.
 //! - The instructions the kernel ends wherever they stand read as [`ended`]
-//!   too: a division by the immediate zero (`div by zero`), a load or store
+//!   too: a division by the immediate zero (`div by zero`), a shift by an
+//!   immediate past the width of its operation (`invalid shift 64`, which the
+//!   uBPF reading spells `wrapping_shl` or `wrapping_shr`), a load or store
 //!   through a scalar register (`R1 invalid mem access 'scalar'`) and an
 //!   encoding outside the instruction set (`unknown opcode`), a read of a
 //!   register the program leaves unwritten (`R1 !read_ok`, the caller-saved
@@ -193,7 +199,8 @@
 //!   arena pointer (`load`, `store`, `xchg`, `cmpxchg`, `fetch_add`,
 //!   `fetch_and`, `fetch_or`, `fetch_xor`), `polyasm_ebpf_classic_<name>` for a
 //!   kernel function the classic conversion calls (`BPF_EMIT_CALL` of
-//!   `convert_bpf_extensions`), `polyasm_ebpf_loader_<loader>` and
+//!   `convert_bpf_extensions`) and for the packet loads `bpf_gen_ld_abs` calls
+//!   in place of a legacy load, `polyasm_ebpf_loader_<loader>` and
 //!   `polyasm_ebpf_ended` for the loader marks and [`ended`], and
 //!   `polyasm_ebpf_unreachable_instruction` for [`unreachable_instruction`].
 //!   Its signature spells the register each scalar of the prototype travels in:
@@ -224,6 +231,67 @@
 //!   the exit the instruction carries.
 //! - A program of the `verifier/*.c` arrays takes its description string,
 //!   spelled in snake case, as its name.
+//! - The eBPF programs of `lib/test_bpf.c` (the `INTERNAL` programs of
+//!   `tests[]`, the programs its `.fill_helper` functions write and the
+//!   programs of `tail_call_tests[]`) reach the kernel through
+//!   `bpf_prog_select_runtime` alone, `bpf_check` uncalled, so each body
+//!   carries the verdict `bpf_check` of the 7.3 tree gives the same
+//!   instructions loaded by the privileged loader as the program type
+//!   `test_bpf` names, a socket filter (`BPF_PROG_TYPE_SOCKET_FILTER`) whose
+//!   `r1` holds its `struct __sk_buff` context, on the Kernel Safe and Express
+//!   Data Path lanes, and the verdict of uBPF `validate` on the eBPF lane. Each
+//!   verdict follows the rules of `kernel/bpf/verifier.c` the way the
+//!   `verifier/*.c` translations read their raw instruction arrays: the
+//!   encoding checks (`check_insn_fields`, `bpf_opcode_in_insntable`, the two
+//!   halves of `ld_imm64`), the jump ranges and the last instruction
+//!   (`check_subprogs`), the instructions no edge reaches (`check_cfg`), the
+//!   reads of unwritten registers, the division by the immediate zero, the
+//!   immediate shift past the width of its operation (`invalid shift 64`), the
+//!   pointer arithmetic, the frame and context accesses and the instruction
+//!   limit of the walk, with the `FLAG_*` flags of the row and the
+//!   `.stack_depth` it gives. A program takes its description string, spelled
+//!   in snake case, as its name; where two descriptions spell one name, a minus
+//!   sign reads `neg`, `<` reads `lt` and `>` reads `gt` in both. A program
+//!   whose two verdicts agree reads once, taking the socket filter context
+//!   (`_context` where it leaves `r1` unread); a program whose verdicts part
+//!   reads twice, the way a program both checkers judge reads: the uBPF reading
+//!   under the name of the program, taking as an argument of the body each
+//!   register the program reads unwritten (`ubpf_exec_ex` writes `r1`, `r2` and
+//!   `r10` alone), and the kernel reading under the same name plus `_kernel`. A
+//!   frame slot an atomic of the program addresses reads as a local atomic of
+//!   the slot's width (`slot`), every plain access of the slot reading `load`
+//!   and `store` with `Relaxed`, and `r10` reads as the address of `slot` plus
+//!   the depth of the slot where the program reads the frame pointer itself;
+//!   where the program also stores a narrower value into the slot, the frame
+//!   reads as `MaybeUninit` of 8-byte words and `slot` as `from_ptr` on the
+//!   address of the slot. The uBPF reading of a program that reads `r1` or `r2`
+//!   unwritten takes the 0 both hold for a program uBPF runs without memory,
+//!   and a comparison the width of its operands settles (`if w0 > 0xffffffff`,
+//!   `if r1 < 0`) reads in the method form of the same comparison
+//!   (`low32(r0).gt(&0xffffffff)`). The doc of each block states, for each
+//!   program, its line, its description, the value its row expects (`{ { 0, 2 }
+//!   }`) and the flags of its row.
+//! - A program a `.fill_helper` of `lib/test_bpf.c` writes reads as the loop of
+//!   the helper, the way [`classic`] reads the classic ones: Rust loops run the
+//!   counters of the helper over their ranges ([`fill_pattern`] the two
+//!   patterns of `__bpf_fill_pattern`), one turn per group of instructions the
+//!   helper emits, and the turn spells that group, each operand the helper
+//!   draws ([`pattern_value`], the generator of `__bpf_fill_ld_imm64_bytes`)
+//!   and each value it expects ([`alu_result`], [`jmp_match`]) computed the way
+//!   the helper computes it; a group the helper leaves out (`__bpf_alu_result`
+//!   answering false) stays out of its turn. A helper whose groups name the
+//!   registers in turn (`R0` to `R9`, the register pairs) or the shift amounts
+//!   in turn reads as one group per register or amount through a local macro,
+//!   each register under its own name and each constant the helper writes into
+//!   an immediate as a `const` block. A program whose instructions reach the
+//!   65536 of `UBPF_MAX_INSTS` reads on the eBPF lane as a body of [`ended`]
+//!   alone, the load `validate` ends before it reads an instruction (`too many
+//!   instructions (max 65536)`), beside its kernel reading under the same name
+//!   plus `_kernel`. The doc of each block states the instruction count of each
+//!   program: the programs past `BPF_MAXINSNS` (4096 instructions) form the
+//!   huge bodies of the block, which the privileged loader loads up to the
+//!   1000000 instructions of `BPF_COMPLEXITY_LIMIT_INSNS`, and the doc names
+//!   each of them.
 //! - A forward jump reads as an `if` around the instructions it skips, or as a
 //!   `break` out of a labeled block that ends at its target (`'insn22` names
 //!   the target instruction 22); a backward jump onto instructions that end in
@@ -318,6 +386,13 @@
 //!   8] = *b"EEEEEEE\0"`), or as a byte-string literal at the call where the
 //!   source spells the string there, so the analysis reads the bytes up to the
 //!   zero the way the kernel reads them.
+//! - The frame array `___param` a format macro of `bpf_helpers.h` fills
+//!   (`bpf_printk` past three arguments, `__bpf_vprintk`, `BPF_SNPRINTF`,
+//!   `BPF_SEQ_PRINTF`, `bpf_stream_printk`) reads as a local `[u64; N]` of the
+//!   frame, one 8-byte element per argument, whose address and size in bytes
+//!   the call hands to the helper, so a call of zero arguments hands the
+//!   address of the empty local and the size 0, the frame address the
+//!   zero-length C array gives.
 //! - An encoding the kernel ends before it walks a path (`check_cfg`, the
 //!   reserved fields of an instruction, the two halves of `ld_imm64`, the
 //!   offset of a `BPF_PSEUDO_MAP_VALUE` load at or past `value_size`) reads as
@@ -619,7 +694,11 @@
 //!   opcode`), a legacy load in a callback or in a local function the callback
 //!   reaches (`cannot use BPF_LD_[ABS|IND] within callback`) and a legacy load
 //!   in a local function whose BTF returns `void` (`LD_ABS is only allowed in
-//!   functions that return 'int'`) read as [`ended`].
+//!   functions that return 'int'`) read as [`ended`]. A legacy load in a global
+//!   function, which takes the context alone, reads [`skb_load`] on that
+//!   context: the call of the kernel function `bpf_gen_ld_abs`
+//!   (`net/core/filter.c:9392`) writes in place of the load, which answers the
+//!   bytes in network order or `None` for the same exit.
 //! - The exit of a program type that bounds its return value reads as
 //!   [`bounded`] on `r0` with the range of the type (`[0, 1]` for
 //!   `cgroup/sock`, `cgroup/dev`, `lsm_cgroup` and `netfilter`), which answers
@@ -869,7 +948,12 @@
 //!   followed by a return of `landed`, an `Option<u64>` argument of the body:
 //!   `Some` holds the answer of the program the call jumps into, which the
 //!   kernel returns to the caller of the local function as an unknown number,
-//!   and `None` stands for the empty slot the call falls through.
+//!   and `None` stands for the empty slot the call falls through. A global
+//!   function, which the kernel checks against its prototype alone, takes the
+//!   arguments of its prototype and no `landed`: its tail call reads as the
+//!   call of [`bpf_tail_call`] followed by the instructions past it, and each
+//!   caller reads the answer of the global function as the unknown number the
+//!   kernel gives it.
 //! - A register the program writes on some paths alone reads as an
 //!   `Option<u64>`, `None` on the paths that leave it unwritten, and its read
 //!   reads as [`ended`] there (`R0 !read_ok`).
@@ -1576,6 +1660,16 @@
 //!   `lib/test_bpf.c`, the seccomp filters of `tools/testing/selftests/seccomp`
 //!   and `tools/testing/selftests/arm64/abi`, and the socket filters of
 //!   `tools/testing/selftests/net` and `tools/testing/selftests/drivers/net`.
+//! - The eBPF programs of `lib/test_bpf.c`, each in the family of its
+//!   instructions: [`arithmetic`] (the `INT:` programs, `ALU64_*` and `MOV
+//!   REG64`), [`subregister`] (`ALU_*`, `ALU32_*` and `MOV REG32`),
+//!   [`division`] (the divisions and remainders), [`byte_swap`] (`ALU_END_*`
+//!   and `BSWAP`), [`sign_extension`] (`MOVSX` and `LDX_MEMSX`), [`immediate`]
+//!   (`LD_IMM64` and `LD IMM64`), [`jump`] (`JMP_*`, `JMP32_*`, the short and
+//!   long jumps and the conditional jumps with a constant decision), [`load`]
+//!   (`LDX_MEM_*` and `BPF_LDX_MEM`), [`stack`] (`ST_MEM_*`, `STX_MEM_*` and
+//!   `BPF_STX_MEM`), [`atomic`] (`BPF_ATOMIC`, `Atomic_*` and `ATOMIC_*`) and
+//!   [`tail_call`] (`tail_call_tests[]`).
 //!
 //! The programs of the uBPF suite (`3rd/ubpf`) read the same way, each with
 //! the verdict uBPF gives it on the eBPF lane:
@@ -2104,6 +2198,83 @@ const BPF_F_NO_USER_CONV: u32 = 1 << 18;
 
 /// `BPF_F_RB_OVERWRITE`, the map creation flag `1U << 19`.
 const BPF_F_RB_OVERWRITE: u32 = 1 << 19;
+
+/// `BPF_ADD`, the operation field `0x00` of an ALU instruction.
+const BPF_ADD: u8 = 0x00;
+
+/// `BPF_SUB`, the operation field `0x10` of an ALU instruction.
+const BPF_SUB: u8 = 0x10;
+
+/// `BPF_MUL`, the operation field `0x20` of an ALU instruction.
+const BPF_MUL: u8 = 0x20;
+
+/// `BPF_DIV`, the operation field `0x30` of an ALU instruction.
+const BPF_DIV: u8 = 0x30;
+
+/// `BPF_OR`, the operation field `0x40` of an ALU instruction.
+const BPF_OR: u8 = 0x40;
+
+/// `BPF_AND`, the operation field `0x50` of an ALU instruction.
+const BPF_AND: u8 = 0x50;
+
+/// `BPF_LSH`, the operation field `0x60` of an ALU instruction.
+const BPF_LSH: u8 = 0x60;
+
+/// `BPF_RSH`, the operation field `0x70` of an ALU instruction.
+const BPF_RSH: u8 = 0x70;
+
+/// `BPF_MOD`, the operation field `0x90` of an ALU instruction.
+const BPF_MOD: u8 = 0x90;
+
+/// `BPF_XOR`, the operation field `0xa0` of an ALU instruction.
+const BPF_XOR: u8 = 0xa0;
+
+/// `BPF_MOV`, the operation field `0xb0` of an ALU instruction.
+const BPF_MOV: u8 = 0xb0;
+
+/// `BPF_ARSH`, the operation field `0xc0` of an ALU instruction.
+const BPF_ARSH: u8 = 0xc0;
+
+/// `BPF_JEQ`, the operation field `0x10` of a jump instruction.
+const BPF_JEQ: u8 = 0x10;
+
+/// `BPF_JGT`, the operation field `0x20` of a jump instruction.
+const BPF_JGT: u8 = 0x20;
+
+/// `BPF_JGE`, the operation field `0x30` of a jump instruction.
+const BPF_JGE: u8 = 0x30;
+
+/// `BPF_JSET`, the operation field `0x40` of a jump instruction.
+const BPF_JSET: u8 = 0x40;
+
+/// `BPF_JNE`, the operation field `0x50` of a jump instruction.
+const BPF_JNE: u8 = 0x50;
+
+/// `BPF_JSGT`, the operation field `0x60` of a jump instruction.
+const BPF_JSGT: u8 = 0x60;
+
+/// `BPF_JSGE`, the operation field `0x70` of a jump instruction.
+const BPF_JSGE: u8 = 0x70;
+
+/// `BPF_JLT`, the operation field `0xa0` of a jump instruction.
+const BPF_JLT: u8 = 0xa0;
+
+/// `BPF_JLE`, the operation field `0xb0` of a jump instruction.
+const BPF_JLE: u8 = 0xb0;
+
+/// `BPF_JSLT`, the operation field `0xc0` of a jump instruction.
+const BPF_JSLT: u8 = 0xc0;
+
+/// `BPF_JSLE`, the operation field `0xd0` of a jump instruction.
+const BPF_JSLE: u8 = 0xd0;
+
+/// `F_ALU32` of `lib/test_bpf.c`: [`alu_result`] narrows both operands to
+/// their low 32 bits.
+const F_ALU32: u32 = 1;
+
+/// `F_SIGNED` of `lib/test_bpf.c`: [`alu_result`] reads both operands
+/// signed, and narrows them by sign extension under [`F_ALU32`].
+const F_SIGNED: u32 = 2;
 
 unsafe extern "C" {
     /// An instruction every eBPF checker ends wherever it stands.
@@ -10524,6 +10695,42 @@ unsafe extern "C" {
     )]
     safe fn bpf_get_raw_cpu_id() -> u64;
 
+    /// `u64 bpf_skb_load_helper_8_no_cache(u64 r1, u64 r2, ...)`,
+    /// `BPF_CALL_2` of `const struct sk_buff *skb, int offset`
+    /// (`net/core/filter.c:261`): the kernel function `bpf_gen_ld_abs`
+    /// (`:9392`) emits in place of a 1-byte legacy packet load, `r1` holding
+    /// the context of `r6` and `r2` the offset. It answers the byte at
+    /// `offset` of the packet, zero-extended, or `-EFAULT` where the packet
+    /// ends before it, and the rewrite exits with `r0 = 0` on a negative
+    /// answer (`BPF_JSGE r0, 0`); the call leaves `r1` to `r5` unwritten.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_classic_bpf_skb_load_helper_8_no_cache"
+    )]
+    safe fn bpf_skb_load_helper_8_no_cache(skb: *const u8, offset: u64) -> u64;
+
+    /// `u64 bpf_skb_load_helper_16_no_cache(u64 r1, u64 r2, ...)`
+    /// (`net/core/filter.c:286`): the call of
+    /// [`bpf_skb_load_helper_8_no_cache`] for a 2-byte legacy load, answering
+    /// the 2 bytes at `offset` in network order, zero-extended, or `-EFAULT`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_classic_bpf_skb_load_helper_16_no_cache"
+    )]
+    safe fn bpf_skb_load_helper_16_no_cache(skb: *const u8, offset: u64)
+    -> u64;
+
+    /// `u64 bpf_skb_load_helper_32_no_cache(u64 r1, u64 r2, ...)`
+    /// (`net/core/filter.c:311`): the call of
+    /// [`bpf_skb_load_helper_8_no_cache`] for a 4-byte legacy load, answering
+    /// the 4 bytes at `offset` in network order, zero-extended, or `-EFAULT`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_classic_bpf_skb_load_helper_32_no_cache"
+    )]
+    safe fn bpf_skb_load_helper_32_no_cache(skb: *const u8, offset: u64)
+    -> u64;
+
     /// `__u8 *hid_bpf_get_data(struct hid_bpf_ctx *ctx, unsigned int offset,
     /// const size_t rdwr_buf_size)`: the kfunc (`KF_RET_NULL`) takes `ctx` as
     /// the trusted, non-null context of the device (`&kernel::HidBpfCtx`, the
@@ -10974,19 +11181,52 @@ mod kernel {
     }
 
     /// `union bpf_attr` (`include/uapi/linux/bpf.h`, 168 bytes, aligned to
-    /// 8): `raw_tracepoint` 0, the member of `BPF_RAW_TRACEPOINT_OPEN`.
+    /// 8): `view` 0, the union itself, [`BpfAttrView`]. The compiler identity
+    /// stands on this struct, which holds the union as its one member, since
+    /// a Rust union carries no diagnostic item.
     #[cfg_attr(
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_attr"
     )]
     #[repr(C, align(8))]
     pub(super) struct BpfAttr {
+        pub(super) view: BpfAttrView,
+    }
+
+    /// The members of `union bpf_attr` (168 bytes, aligned to 8) the
+    /// commands of `bpf(2)` read, each at 0: `map_elem`, the unnamed struct
+    /// of the `BPF_MAP_*_ELEM` and `BPF_MAP_FREEZE` commands, and
+    /// `raw_tracepoint`, the member of `BPF_RAW_TRACEPOINT_OPEN`; `_bytes`
+    /// spans the 168 bytes of the union. A program reaches a member of the
+    /// unnamed struct by its own name (`attr->value`), which reads as the
+    /// member of the view that holds it (`attr.view.map_elem.value`), at the
+    /// offset the 7.3 tree gives it inside the union.
+    #[derive(Clone, Copy)]
+    #[repr(C, align(8))]
+    pub(super) union BpfAttrView {
+        pub(super) map_elem: BpfAttrMapElem,
         pub(super) raw_tracepoint: BpfAttrRawTracepoint,
-        _at_24: [u8; 144],
+        _bytes: [u8; 168],
+    }
+
+    /// The unnamed struct of the map element commands of [`BpfAttr`] (32
+    /// bytes, aligned to 8): `map_fd` 0, `key` 8 (the user address of the
+    /// key), `value` 16 (the user address of the value, the unnamed union it
+    /// forms with `next_key`, the user address of the next key) and `flags`
+    /// 24.
+    #[derive(Clone, Copy)]
+    #[repr(C, align(8))]
+    pub(super) struct BpfAttrMapElem {
+        pub(super) map_fd: u32,
+        _at_4: [u8; 4],
+        pub(super) key: u64,
+        pub(super) value: u64,
+        pub(super) flags: u64,
     }
 
     /// The unnamed struct `raw_tracepoint` of [`BpfAttr`] (24 bytes, aligned
     /// to 8): `name` 0, the user address of the tracepoint name.
+    #[derive(Clone, Copy)]
     #[repr(C, align(8))]
     pub(super) struct BpfAttrRawTracepoint {
         pub(super) name: u64,
@@ -13965,6 +14205,24 @@ fn legacy_load<const N: usize>(packet: &[u8], off: i32) -> Option<u64> {
     )
 }
 
+/// A legacy packet load of `N` bytes (1, 2 or 4) at `off` in a function that
+/// takes the context alone (a global function): the call
+/// `bpf_gen_ld_abs` writes in place of the load, on the context the
+/// function takes and the sign-extended offset, answering the bytes in
+/// network order or `None` for the negative answer, the exit with `r0 = 0`
+/// the rewrite carries.
+#[inline(always)]
+fn skb_load<const N: usize, C>(context: *const C, off: i32) -> Option<u64> {
+    let skb = context.cast::<u8>();
+    let off = i64::from(off).cast_unsigned();
+    let r0 = match N {
+        1 => bpf_skb_load_helper_8_no_cache(skb, off),
+        2 => bpf_skb_load_helper_16_no_cache(skb, off),
+        _ => bpf_skb_load_helper_32_no_cache(skb, off),
+    };
+    if r0.cast_signed() < 0 { None } else { Some(r0) }
+}
+
 /// The offset of a field of a kernel struct of [`kernel`], the field path
 /// as the C source spells it: `field!(Sock, __sk_common.skc_family)` reads
 /// `offsetof(struct sock, __sk_common.skc_family)`, the offset the loader
@@ -14006,6 +14264,244 @@ macro rept {
     ([1 $($bit:tt)*] $($body:tt)*) => {
         $($body)*
         rept!([$($bit)*] $($body)* $($body)*)
+    },
+}
+
+/// The low 32 bits of a register, zero-extended: `(u32)v` of
+/// `lib/test_bpf.c`.
+const fn zext32(value: u64) -> u64 {
+    value & 0xffff_ffff
+}
+
+/// The low 32 bits of a register, sign-extended: `(u64)(s32)v` of
+/// `lib/test_bpf.c`.
+const fn sext32(value: u64) -> u64 {
+    let low = value & 0xffff_ffff;
+    if low & 0x8000_0000 == 0 {
+        low
+    } else {
+        low | 0xffff_ffff_0000_0000
+    }
+}
+
+/// The shift amount a register holds, its low 32 bits.
+const fn amount(value: u64) -> u32 {
+    let [b0, b1, b2, b3, ..] = value.to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3])
+}
+
+/// `__bpf_alu_result` of `lib/test_bpf.c:565`: the value the helper expects
+/// of `v1 <op> v2`, both operands narrowed first under [`F_ALU32`] (by sign
+/// extension under [`F_SIGNED`]), and `None` where the helper writes no
+/// group: a zero divisor, and the divisor `-1` of a signed division, which
+/// the verifier handles.
+const fn alu_result(v1: u64, v2: u64, op: u8, flags: u32) -> Option<u64> {
+    let signed = flags & F_SIGNED != 0;
+    let (v1, v2) = if flags & F_ALU32 == 0 {
+        (v1, v2)
+    } else if signed {
+        (sext32(v1), sext32(v2))
+    } else {
+        (zext32(v1), zext32(v2))
+    };
+    match op {
+        BPF_MOV => Some(v2),
+        BPF_AND => Some(v1 & v2),
+        BPF_OR => Some(v1 | v2),
+        BPF_XOR => Some(v1 ^ v2),
+        BPF_LSH => Some(v1.wrapping_shl(amount(v2))),
+        BPF_RSH => Some(v1.wrapping_shr(amount(v2))),
+        BPF_ARSH => {
+            Some(v1.cast_signed().wrapping_shr(amount(v2)).cast_unsigned())
+        }
+        BPF_ADD => Some(v1.wrapping_add(v2)),
+        BPF_SUB => Some(v1.wrapping_sub(v2)),
+        BPF_MUL => Some(v1.wrapping_mul(v2)),
+        BPF_DIV if v2 == 0 || (signed && v2.cast_signed() == -1) => None,
+        BPF_DIV if signed => Some(
+            v1.cast_signed()
+                .wrapping_div(v2.cast_signed())
+                .cast_unsigned(),
+        ),
+        BPF_DIV => Some(v1.wrapping_div(v2)),
+        BPF_MOD if v2 == 0 || (signed && v2.cast_signed() == -1) => None,
+        BPF_MOD if signed => Some(
+            v1.cast_signed()
+                .wrapping_rem(v2.cast_signed())
+                .cast_unsigned(),
+        ),
+        BPF_MOD => Some(v1.wrapping_rem(v2)),
+        _ => Some(0),
+    }
+}
+
+/// `__bpf_match_jmp_cond` of `lib/test_bpf.c:2388`: whether `v1 <op> v2`
+/// holds, the unsigned comparisons on the 64 bits of each operand and the
+/// signed ones on its signed value.
+const fn jmp_match(v1: i64, v2: i64, op: u8) -> bool {
+    match op {
+        BPF_JSET => v1 & v2 != 0,
+        BPF_JEQ => v1 == v2,
+        BPF_JNE => v1 != v2,
+        BPF_JGT => v1.cast_unsigned() > v2.cast_unsigned(),
+        BPF_JGE => v1.cast_unsigned() >= v2.cast_unsigned(),
+        BPF_JLT => v1.cast_unsigned() < v2.cast_unsigned(),
+        BPF_JLE => v1.cast_unsigned() <= v2.cast_unsigned(),
+        BPF_JSGT => v1 > v2,
+        BPF_JSGE => v1 >= v2,
+        BPF_JSLT => v1 < v2,
+        BPF_JSLE => v1 <= v2,
+        _ => false,
+    }
+}
+
+/// `value(msb, delta, sign)` of `lib/test_bpf.c:867`: `sign * (1 << msb) +
+/// delta`, the operand `__bpf_fill_pattern` draws.
+const fn pattern_value(msb: u32, delta: i64, sign: i64) -> i64 {
+    sign.wrapping_mul(1_i64.wrapping_shl(msb))
+        .wrapping_add(delta)
+}
+
+/// The loop of `__bpf_fill_pattern` (`lib/test_bpf.c:872`): `$emit` once per
+/// operand pair the helper draws, `$dst` and `$src` the two operands. The
+/// first pattern runs every destination magnitude below `$dbits - 1`, every
+/// source magnitude below `$sbits - 1` and the four sign pairs, each with a
+/// block of `$block1` values around each magnitude; the second runs every
+/// magnitude below the larger width minus one, the four sign pairs and a
+/// block of `$block2` values around the magnitude, taken modulo the width of
+/// each operand.
+#[rustc_macro_transparency = "semiopaque"]
+macro fill_pattern(
+    $dbits:literal, $sbits:literal, $block1:literal, $block2:literal,
+    |$dst:ident, $src:ident| $emit:block
+) {
+    let mut di = 0_u32;
+    while di < $dbits - 1 {
+        let mut si = 0_u32;
+        while si < $sbits - 1 {
+            let mut k = 0_u32;
+            while k < 4 {
+                let dst_sign: i64 = if k < 2 { 1 } else { -1 };
+                let src_sign: i64 = if k & 1 == 0 { 1 } else { -1 };
+                let mut db: i64 = -($block1 / 2);
+                while db < ($block1 + 1) / 2 {
+                    let mut sb: i64 = -($block1 / 2);
+                    while sb < ($block1 + 1) / 2 {
+                        let $dst = pattern_value(di, db, dst_sign);
+                        let $src = pattern_value(si, sb, src_sign);
+                        $emit
+                        sb = sb.wrapping_add(1);
+                    }
+                    db = db.wrapping_add(1);
+                }
+                k = k.wrapping_add(1);
+            }
+            si = si.wrapping_add(1);
+        }
+        di = di.wrapping_add(1);
+    }
+    let magnitudes: u32 = if $dbits > $sbits { $dbits - 1 } else { $sbits - 1 };
+    let mut bt = 0_u32;
+    while bt < magnitudes {
+        let mut k = 0_u32;
+        while k < 4 {
+            let dst_sign: i64 = if k < 2 { 1 } else { -1 };
+            let src_sign: i64 = if k & 1 == 0 { 1 } else { -1 };
+            let mut db: i64 = -($block2 / 2);
+            while db < ($block2 + 1) / 2 {
+                let mut sb: i64 = -($block2 / 2);
+                while sb < ($block2 + 1) / 2 {
+                    let $dst = pattern_value(bt % $dbits, db, dst_sign);
+                    let $src = pattern_value(bt % $sbits, sb, src_sign);
+                    $emit
+                    sb = sb.wrapping_add(1);
+                }
+                db = db.wrapping_add(1);
+            }
+            k = k.wrapping_add(1);
+        }
+        bt = bt.wrapping_add(1);
+    }
+}
+
+/// The groups of `__bpf_fill_alu_imm_regs` (`lib/test_bpf.c:1301`), one per
+/// register `R0` to `R9`: `rd = $dst ll`, the instruction `$insn` on `rd`,
+/// then `if wd == (s32)$res goto +2`, `rd >>= 32` and `if wd == $res >> 32
+/// goto +2`, each with `r0 = __LINE__; exit` (1349 and 1354) on its fall
+/// through, and `r0 = 1; exit` past the last group.
+#[rustc_macro_transparency = "semiopaque"]
+macro fill_registers {
+    ($dst:expr, $res:expr, |$r:ident| $insn:expr) => {
+        fill_registers!(@groups ($dst, $res, |$r| $insn) r0 r1 r2 r3 r4 r5 r6 r7 r8 r9)
+    },
+    (@groups ($dst:expr, $res:expr, |$r:ident| $insn:expr) $($rd:ident)+) => {{
+        $(
+            let $rd: u64 = const { $dst };
+            let $rd = {
+                let $r = $rd;
+                $insn
+            };
+            if low32($rd) != low32(const { $res }) {
+                return 1349;
+            }
+            let $rd = $rd >> 32;
+            if low32($rd) != low32(const { $res >> 32 }) {
+                return 1354;
+            }
+        )+
+        let r0: u64 = 1;
+        r0
+    }},
+}
+
+/// The groups of `__bpf_fill_alu_reg_pairs` (`lib/test_bpf.c:1516`), one per
+/// pair of `rd` and `rs`, each of `R0` to `R9`: `rd = $dst ll`, `rs = $src
+/// ll` (which overwrites `rd` where the two name one register), the
+/// instruction `$insn` on `rd` and `rs`, then the two 32-bit comparisons of
+/// [`fill_registers`] with `$same` where the pair names one register and
+/// `$res` for every other pair, with `r0 = __LINE__; exit` (1562 and 1567).
+#[rustc_macro_transparency = "semiopaque"]
+macro fill_pairs {
+    ($dst:expr, $src:expr, $res:expr, $same:expr, |$x:ident, $y:ident| $insn:expr) => {{
+        let mut r0: u64;
+        let mut r1: u64;
+        let mut r2: u64;
+        let mut r3: u64;
+        let mut r4: u64;
+        let mut r5: u64;
+        let mut r6: u64;
+        let mut r7: u64;
+        let mut r8: u64;
+        let mut r9: u64;
+        fill_pairs!(@rd ($dst, $src, $res, $same, |$x, $y| $insn)
+            [r0 0 r1 1 r2 2 r3 3 r4 4 r5 5 r6 6 r7 7 r8 8 r9 9]
+            [r0 0 r1 1 r2 2 r3 3 r4 4 r5 5 r6 6 r7 7 r8 8 r9 9]);
+        r0 = 1;
+        r0
+    }},
+    (@rd $row:tt [$($rd:ident $rdi:literal)+] $sources:tt) => {
+        $(fill_pairs!(@rs $row $rd $rdi $sources);)+
+    },
+    (
+        @rs ($dst:expr, $src:expr, $res:expr, $same:expr, |$x:ident, $y:ident| $insn:expr)
+        $rd:ident $rdi:literal [$($rs:ident $rsi:literal)+]
+    ) => {
+        $(
+            $rd = const { $dst };
+            $rs = const { $src };
+            $rd = {
+                let $x = $rd;
+                let $y = $rs;
+                $insn
+            };
+            if low32($rd) != low32(const { if $rdi == $rsi { $same } else { $res } }) {
+                return 1562;
+            }
+            $rd >>= 32;
+            if low32($rd) != low32(const { (if $rdi == $rsi { $same } else { $res }) >> 32 }) {
+                return 1567;
+            }
+        )+
     },
 }
 

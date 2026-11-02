@@ -1,12 +1,12 @@
 //! One task owns the current published driver catalog.
 
 use super::consts::{REPLIES, REQUESTS};
+use crate::task::LocalJoinHandle;
 use alloc::vec::Vec;
 use wasm_direct_console::config::Driver;
 use wasm_direct_core::{
     builtins,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -32,12 +32,11 @@ impl Catalog {
     pub(super) async fn open(
         drivers: Vec<Driver>,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(REQUESTS).await?;
-        let owner = Self {
-            commands: commands.tx.detach(),
-        };
-        let work = spawn_local(run(drivers, commands));
-        Ok((owner, work))
+        let (commands, work) = crate::task::owner(REQUESTS, move |commands| {
+            run(drivers, commands)
+        })
+        .await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -46,7 +45,7 @@ impl Catalog {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(REPLIES).await?;
         let answer = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

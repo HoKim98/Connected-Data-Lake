@@ -1,11 +1,11 @@
 //! A native input task owns the keys and buttons sent by one viewer.
 use super::Controls;
 use crate::desktop::consts::{INPUT_REQUESTS, REPLY_MESSAGES};
+use crate::task::LocalJoinHandle;
 use wasm_direct_console::desktop::{Input, Monitor, Options};
 use wasm_direct_core::{
     builtins,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -30,11 +30,12 @@ impl Owner {
         options: &Options,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         let controls = Controls::new(monitor, options)?;
-        let commands = builtins::pipe::pipe2(INPUT_REQUESTS).await?;
-        let owner = Self {
-            commands: commands.tx.detach(),
-        };
-        Ok((owner, spawn_local(run(controls, commands))))
+        let (commands, work) =
+            crate::task::owner(INPUT_REQUESTS, move |commands| {
+                run(controls, commands)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request(
@@ -43,7 +44,7 @@ impl Owner {
     ) -> Result<()> {
         let response = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
         let answer = match self.commands.send(command(response.tx)).await {
-            Ok(()) => response.rx.next().await,
+            Ok(()) => crate::task::receive(&response.rx).await,
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
@@ -73,14 +74,18 @@ async fn run(
     mut controls: Controls,
     commands: TypedPipe2<Command>,
 ) -> Result<()> {
+    let mut retiring = crate::task::Retiring::new();
     let answer = loop {
+        retiring.reap().await;
         match commands.rx.next().await {
             Ok(Command::Apply(input, reply)) => {
-                complete(reply, controls.apply(&input)).await
+                // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                // 구성해 처리해야 한다."
+                retiring.complete(reply, controls.apply(&input));
             }
             Ok(Command::Release(reply)) => {
                 controls.release();
-                complete(reply, Ok(())).await;
+                retiring.complete(reply, Ok(()));
             }
             Ok(Command::Close(reply)) => {
                 controls.release();
@@ -91,7 +96,8 @@ async fn run(
         }
     };
     controls.release();
+    let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    answer.and(read).and(write)
+    answer.and(retired).and(read).and(write)
 }

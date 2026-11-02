@@ -40,12 +40,14 @@ struct Owner {
 impl Mounts {
     // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
     // wasm-direct-core task spawn + pipe2 로"
-    pub(super) async fn open() -> Result<(Self, TypedPipe2<Command>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let owner = Self {
-            commands: commands.tx.detach(),
-        };
-        Ok((owner, commands))
+    pub(super) async fn open() -> Result<(Self, crate::task::Start<Rc<State>>)>
+    {
+        let (commands, work) =
+            crate::task::deferred(consts::REQUESTS, |state, commands| {
+                run(state, BTreeMap::new(), commands)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -54,7 +56,7 @@ impl Mounts {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

@@ -70,6 +70,7 @@ fn main() -> io::Result<()> {
         "src/engine/boolean.rs",
         "src/engine/bpf.rs",
         "src/engine/judgment.rs",
+        "src/engine/owned.rs",
     ] {
         fs::copy(
             plugin.join(name),

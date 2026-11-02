@@ -7,10 +7,13 @@
 //! 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
 mod consts;
 
+use crate::task::LocalJoinHandle;
 use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 use core::{
     fmt::{self, Write},
     net::SocketAddr,
+    pin::pin,
+    time::Duration,
 };
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
@@ -18,8 +21,10 @@ use wasm_direct_core::{
     error::ErrorKind,
     fd::RawFd,
     fs::{File, FileOptions},
-    future::{LocalJoinHandle, spawn_local},
-    futures::TryStreamExt,
+    futures::{
+        TryStreamExt,
+        future::{Either, select},
+    },
     path::{Path, PathBuf},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -130,11 +135,39 @@ impl Diagnostics {
         retain(&directory, options.max_files - 1).await?;
         let path = directory.join(&name);
         File::create(&path, false).await?.close().await?;
-        let commands = builtins::pipe::pipe2(COMMANDS).await?;
-        let owner = Self {
-            destination: Destination::Local(commands.tx.detach()),
+        let owned_path = path.clone();
+        let opening = pin!(crate::task::owner(COMMANDS, move |commands| {
+            run(owned_path, options, commands)
+        }));
+        let deadline = pin!(builtins::time::sleep(Duration::from_secs(
+            crate::consts::REQUEST_WAIT_SECONDS,
+        )));
+        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+        // Before publication, this task alone owns the diagnostic path.
+        // Preserve a stalled or failed queue admission in that same file.
+        let opened = match select(opening, deadline).await {
+            Either::Left((result, _)) => result,
+            Either::Right((_, opening)) => {
+                let records = VecDeque::from([format!(
+                    "{LABEL_ERROR} diagnostic owner awaiting command queue{RECORD_END}"
+                )]);
+                let _ = persist(&path, &records).await;
+                opening.await
+            }
         };
-        let work = spawn_local(run(path, options, commands));
+        let (commands, work) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                let records = VecDeque::from([format!(
+                    "{LABEL_ERROR} diagnostic owner initialization: {error}{RECORD_END}"
+                )]);
+                let _ = persist(&path, &records).await;
+                return Err(error);
+            }
+        };
+        let owner = Self {
+            destination: Destination::Local(commands),
+        };
         Ok((owner, work))
     }
 
@@ -147,7 +180,7 @@ impl Diagnostics {
         };
         let reply = builtins::pipe::pipe2(REPLIES).await?;
         let answer = match commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

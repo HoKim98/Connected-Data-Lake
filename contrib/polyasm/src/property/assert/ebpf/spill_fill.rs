@@ -1496,11 +1496,8 @@ const _: () = {
         address(r0)
     }
 
-    pending!(
-        is_preserved_across_register_spilling,
-        is_marked_on_register_spilling,
-        => [LinuxSafe, XDP]
-    );
+    pending!(is_preserved_across_register_spilling => [LinuxSafe, XDP]);
+    pending!(is_marked_on_register_spilling => [LinuxSafe, XDP]);
     breaks!(
         is_preserved_across_register_spilling_unprivileged,
         is_marked_on_register_spilling_unprivileged,

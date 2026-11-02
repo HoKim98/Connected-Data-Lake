@@ -208,7 +208,7 @@ const _: () = {
         r0
     }
 
-    pending!(state_loop_first_last_equal => [LinuxSafe, XDP]);
+    holds!(state_loop_first_last_equal => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:190` to `:236`, `bpf_cond_op_r10` and
@@ -277,7 +277,11 @@ const _: () = {
         r0
     }
 
-    pending!(bpf_cond_op_r10, bpf_cond_op_not_r10 => [LinuxSafe, XDP]);
+    pending!(
+        bpf_cond_op_r10,
+        bpf_cond_op_not_r10,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_precision.c:243` to `:310`, `bpf_neg_2` to `bpf_neg_5`:
@@ -504,7 +508,7 @@ const _: () = {
     }
 
     holds!(bpf_atomic_fetch_add_dual_precision => [LinuxSafe, XDP]);
-    pending!(bpf_atomic_cmpxchg_dual_precision => [LinuxSafe, XDP]);
+    holds!(bpf_atomic_cmpxchg_dual_precision => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:523` to `:645`, the fetching atomics on a map
@@ -622,7 +626,7 @@ const _: () = {
         bpf_atomic_fetch_add_32bit_precision,
         => [LinuxSafe, XDP]
     );
-    pending!(
+    holds!(
         bpf_atomic_cmpxchg_map_precision,
         bpf_atomic_cmpxchg_32bit_precision,
         => [LinuxSafe, XDP]
@@ -1166,12 +1170,11 @@ const _: () = {
     fn identity_tail_call(
         r1: *const BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         r2: u64,
-        map_array: &'static BpfMap,
         landed: Option<u64>,
     ) -> u64 {
         let r6 = r2;
         let r3: u64 = 0;
-        bpf_tail_call(r1.cast(), map_array, u64::from(low32(r3)));
+        bpf_tail_call(r1.cast(), &raw const MAP_ARRAY, u64::from(low32(r3)));
         if let Some(r0) = landed {
             return r0;
         }
@@ -1184,10 +1187,8 @@ const _: () = {
         vals: &[u8; 16],
         landed: Option<u64>,
     ) -> u64 {
-        let map_array = &MAP_ARRAY;
         let r2: u64 = 3;
-        let mut r0 =
-            identity_tail_call(ptr::from_ref(context), r2, map_array, landed);
+        let mut r0 = identity_tail_call(ptr::from_ref(context), r2, landed);
         r0 = r0.wrapping_mul(4);
         let mut r1 = vals.as_ptr();
         r1 = r1.wrapping_add(offset(r0));
@@ -1366,7 +1367,11 @@ const _: () = {
         bpf_probe_read_kernel(r1, u64::from(low32(r2)), r3)
     }
 
-    pending!(precise_test_1, precise_test_2 => [LinuxSafe, XDP]);
+    pending!(
+        precise_test_1,
+        precise_test_2,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `verifier/precise.c:108` to `:130`, "precise: cross frame pruning": an XDP

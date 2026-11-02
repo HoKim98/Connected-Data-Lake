@@ -14,7 +14,7 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     fd::{AsRawFd, RawFd},
-    futures::{StreamExt, stream::FuturesUnordered},
+    futures::StreamExt,
     result::Result,
 };
 use wasm_direct_http::{HttpServer, StaticHttpRouter};
@@ -148,7 +148,7 @@ async fn probe(endpoint: &Endpoint, timeout: u64) -> Result<Option<String>> {
     {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let mut probes = FuturesUnordered::new();
+    let mut probes = crate::task::Pending::new();
     for address in &endpoint.addresses {
         let Some(socket) = address.strip_prefix("http://") else {
             continue;

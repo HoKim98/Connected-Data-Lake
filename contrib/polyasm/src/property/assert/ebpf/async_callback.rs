@@ -1519,19 +1519,8 @@ const _: () = {
         test_common(3)
     }
 
-    pending!(
-        test1,
-        test_async_cancel_succeed,
-        test2,
-        test3,
-        test4,
-        test5,
-        race,
-        nmi_race,
-        nmi_update,
-        nmi_cancel,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test1, test2, test3, test4, test5 => [LinuxSafe, XDP]);
+    pending!(test_async_cancel_succeed, race, nmi_race, nmi_update, nmi_cancel => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_interrupt.c:9` to `:48` with `get_preempt_count` and
@@ -1681,7 +1670,7 @@ const _: () = {
         0
     }
 
-    pending!(sys_enter => [LinuxSafe, XDP]);
+    holds!(sys_enter => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_lockup.c:12` to `:87`: `timer1_prog` and `timer2_prog`
@@ -1878,7 +1867,7 @@ const _: () = {
         0
     }
 
-    pending!(test1 => [LinuxSafe, XDP]);
+    holds!(test1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_mim_reject.c:10` to `:156`, the `?fentry/bpf_fentry_test1`
@@ -2129,7 +2118,8 @@ const _: () = {
         0
     }
 
-    pending!(tp_hrtimer_start, start_timer => [LinuxSafe, XDP]);
+    holds!(start_timer => [LinuxSafe, XDP]);
+    pending!(tp_hrtimer_start => [LinuxSafe, XDP]);
 };
 
 /// `progs/timer_start_delete_race.c:7` to `:64`: `start_timer` (`syscall`)
@@ -2196,7 +2186,7 @@ const _: () = {
     }
 
     holds!(delete_elem => [LinuxSafe, XDP]);
-    pending!(start_timer => [LinuxSafe, XDP]);
+    holds!(start_timer => [LinuxSafe, XDP]);
 };
 
 /// `progs/free_timer.c:8` to `:79`: `start_timer` (`syscall`) runs
@@ -2297,7 +2287,8 @@ const _: () = {
         0
     }
 
-    pending!(start_timer, overwrite_timer => [LinuxSafe, XDP]);
+    holds!(start_timer => [LinuxSafe, XDP]);
+    pending!(overwrite_timer => [LinuxSafe, XDP]);
 };
 
 /// `progs/rhash_timer.c:7` to `:96`, the `BPF_MAP_TYPE_RHASH` map

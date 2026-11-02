@@ -4,6 +4,7 @@ use super::{
     control::Signal,
 };
 use crate::Settings;
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{
     boxed::Box,
     collections::BTreeMap,
@@ -17,9 +18,8 @@ use wasm_direct_console::desktop::Capabilities;
 use wasm_direct_console::{User, desktop::Start, storage};
 use wasm_direct_core::{
     builtins,
-    error::{ErrorKind, bail},
+    error::ErrorKind,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -40,9 +40,11 @@ struct Request {
 
 struct Active {
     owner: String,
+    diagnostics: Option<crate::platform::Diagnostics>,
     stop: Signal,
     work: LocalJoinHandle<Result<()>>,
     capture: LocalJoinHandle<Result<()>>,
+    stops: Vec<LocalJoinHandle<Result<()>>>,
     replies: Vec<Reply<Value>>,
 }
 
@@ -51,6 +53,7 @@ enum Command {
     #[cfg(windows)]
     Capabilities(Reply<Capabilities>),
     Stop(String, String, Reply<Value>),
+    Stopped(String, Result<()>),
     Count(Reply<u32>),
     Close(Reply<()>),
     Completed(String),
@@ -86,7 +89,7 @@ impl Sessions {
             )
             .await
         });
-        let answer = started.rx.next().await;
+        let answer = crate::task::receive(&started.rx).await;
         let closed = started.rx.close().await;
         let commands = answer??;
         closed?;
@@ -111,7 +114,7 @@ impl Sessions {
     ) -> Result<T> {
         let response = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
         let answer = match self.commands.send(command(response.tx)).await {
-            Ok(()) => response.rx.next().await,
+            Ok(()) => crate::task::receive(&response.rx).await,
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
@@ -160,13 +163,30 @@ pub(super) async fn complete<T: Send + Unpin>(
     let _ = reply.close().await;
 }
 
-async fn finish(active: &mut BTreeMap<String, Active>, id: &str) -> Result<()> {
-    let Some(active) = active.remove(id) else {
-        return Ok(());
-    };
-    let captured = active.capture.await;
-    let closed = active.stop.close().await;
-    let answer = captured.and(closed).and(active.work.await);
+async fn finish(active: Active) -> Result<()> {
+    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+    let mut captured = crate::task::observe(
+        active.diagnostics.as_ref(),
+        super::consts::CAPTURE_RETIREMENT,
+        active.capture.busy_join(),
+    )
+    .await;
+    for stop in active.stops {
+        captured = captured.and(stop.busy_join().await);
+    }
+    let closed = crate::task::observe(
+        active.diagnostics.as_ref(),
+        super::consts::CONTROL_CLOSE,
+        active.stop.close(),
+    )
+    .await;
+    let joined = crate::task::observe(
+        active.diagnostics.as_ref(),
+        super::consts::CONTROL_RETIREMENT,
+        active.work.busy_join(),
+    )
+    .await;
+    let answer = captured.and(closed).and(joined);
     // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
     // 처리해야 한다." Capture completion owns each stop reply; accepting
     // the stop command alone does not release the encoder or native worker.
@@ -188,10 +208,12 @@ async fn run(
     #[cfg(windows)] capabilities: Capabilities,
 ) -> Result<()> {
     let mut active = BTreeMap::<String, Active>::new();
+    let mut retiring = crate::task::Retiring::new();
     let mut closing = None;
     let mut answer = Ok(());
     {
         loop {
+            retiring.reap().await;
             // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
             // Capture completion enters the same owner queue as requests.
             // Each native receive wakes its core task directly.
@@ -208,7 +230,7 @@ async fn run(
                         } else {
                             Err(ErrorKind::PermissionDenied.into())
                         };
-                        complete(reply, value).await;
+                        retiring.complete(reply, value);
                     } else {
                         let prepared = async {
                             super::validate(&settings, &start).await?;
@@ -216,6 +238,7 @@ async fn run(
                             #[cfg(windows)]
                             super::gstreamer::check_desktop()?;
                             let (stop, work) = Signal::open(
+                                settings.diagnostics.clone(),
                                 #[cfg(windows)]
                                 settings.processes.clone(),
                             )
@@ -234,6 +257,7 @@ async fn run(
                                 let finished = id.clone();
                                 let owned = stop.clone();
                                 let owner = user.sub.clone();
+                                let diagnostics = settings.diagnostics.clone();
                                 // 교시: "wasm-direct-core task spawn + pipe2
                                 // 로"
                                 // The capture task reports its completed
@@ -257,46 +281,61 @@ async fn run(
                                     id,
                                     Active {
                                         owner,
+                                        diagnostics,
                                         stop,
                                         work,
                                         capture,
+                                        stops: Vec::new(),
                                         replies: Vec::new(),
                                     },
                                 );
                             }
-                            Err(error) => complete(reply, Err(error)).await,
+                            Err(error) => retiring.complete(reply, Err(error)),
                         }
                     }
                 }
                 #[cfg(windows)]
                 Ok(Command::Capabilities(reply)) => {
-                    complete(reply, Ok(capabilities.clone())).await;
+                    retiring.complete(reply, Ok(capabilities.clone()));
                 }
                 Ok(Command::Stop(owner, id, reply)) => {
-                    let result = async {
-                        if let Some(current) = active.get(&id) {
-                            if current.owner != owner {
-                                bail!(
-                                    PermissionDenied,
-                                    "desktop session belongs to another account"
-                                );
-                            }
-                            current.stop.stop().await?;
+                    if let Some(current) = active.get_mut(&id) {
+                        if current.owner != owner {
+                            retiring.complete(
+                                reply,
+                                Err(ErrorKind::PermissionDenied.into()),
+                            );
+                            continue;
                         }
-                        Ok(json!({"stopped":true}))
+                        // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                        // 구성해 처리해야 한다."
+                        // The capture owner retains its stop reply while this
+                        // catalog accepts requests for the other captures.
+                        current.replies.push(reply);
+                        let stop = current.stop.clone();
+                        let completed = commands.tx.detach();
+                        current.stops.push(spawn_local(async move {
+                            let result = stop.stop().await;
+                            completed.send(Command::Stopped(id, result)).await
+                        }));
+                    } else {
+                        retiring.complete(reply, Ok(json!({"stopped":true})));
                     }
-                    .await;
-                    match (result, active.get_mut(&id)) {
-                        (Ok(_), Some(current)) => current.replies.push(reply),
-                        (result, _) => complete(reply, result).await,
+                }
+                Ok(Command::Stopped(id, result)) => {
+                    if let Err(error) = result
+                        && let Some(current) = active.get_mut(&id)
+                    {
+                        for reply in core::mem::take(&mut current.replies) {
+                            retiring.complete(reply, Err(error.clone()));
+                        }
                     }
                 }
                 Ok(Command::Count(reply)) => {
-                    complete(
+                    retiring.complete(
                         reply,
                         Ok(u32::try_from(active.len()).unwrap_or(u32::MAX)),
-                    )
-                    .await;
+                    );
                 }
                 Ok(Command::Close(reply)) => {
                     closing = Some(reply);
@@ -309,7 +348,13 @@ async fn run(
                     break;
                 }
                 Ok(Command::Completed(id)) => {
-                    answer = answer.and(finish(&mut active, &id).await);
+                    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                    // 구성해 처리해야 한다."
+                    // Capture retirement retains its own joins and replies;
+                    // other sessions continue to use the submission queue.
+                    if let Some(active) = active.remove(&id) {
+                        retiring.push(finish(active));
+                    }
                 }
             }
             if closing.is_some() && active.is_empty() {
@@ -320,9 +365,10 @@ async fn run(
     for current in active.values() {
         answer = answer.and(current.stop.stop().await);
     }
-    while let Some(id) = active.keys().next().cloned() {
-        answer = answer.and(finish(&mut active, &id).await);
+    for active in active.into_values() {
+        retiring.push(finish(active));
     }
+    answer = answer.and(retiring.close().await);
     if let Some(reply) = closing {
         complete(
             reply,

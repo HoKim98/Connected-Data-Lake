@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::attach;
+use super::{Registration, attach, frame};
 use alloc::{format, vec, vec::Vec};
 use std::{
     fs::{File, OpenOptions},
     io,
-    os::fd::{AsFd, AsRawFd, OwnedFd},
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}}},
 };
 
 const ADMIN: libc::c_ulong = (3 << 30) | (80 << 16) | 0x4e47;
@@ -73,8 +73,10 @@ struct Remote {
     namespace: u32,
     path: PathBuf,
     granularity: usize,
-    scalar: bool,
-    memory: bool,
+    scalar: u8,
+    memory: u8,
+    frame_words: u8,
+    frame_stream: bool,
     control: Mutex<()>,
 }
 
@@ -135,8 +137,10 @@ impl Endpoint {
             namespace: namespace as u32,
             path: path.to_path_buf(),
             granularity,
-            scalar: false,
-            memory: false,
+            scalar: 0,
+            memory: 0,
+            frame_words: 0,
+            frame_stream: false,
             control: Mutex::new(()),
         };
         let mut header = [0; 32];
@@ -150,14 +154,24 @@ impl Endpoint {
         }
         for index in 0..count {
             remote.log(0x83, 32 + u64::from(index) * 32, &mut header)?;
-            remote.scalar |= header[0] == 0xc0
+            if header[0] == 0xc0
                 && &header[8..12] == b"SIGB"
-                && header[12..14] == [5, 3];
-            remote.memory |= header[0] == 0xc1
+                && header[12] == 5
+            {
+                remote.scalar |= header[13] & 7;
+            }
+            if header[0] == 0xc1
                 && &header[8..12] == b"SIGM"
-                && header[12..16] == [5, 1, 48, 3];
+                && header[12..15] == [5, 1, 48]
+            {
+                remote.memory |= header[15] & 7;
+            }
+            if header[0] == 0xc2 && &header[8..12] == b"SIGF" && header[13] != 0 {
+                remote.frame_words = header[12];
+                remote.frame_stream = header[14] & 1 != 0;
+            }
         }
-        if !remote.scalar && !remote.memory {
+        if remote.scalar == 0 && remote.memory == 0 && remote.frame_words == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "sigBPF program ABI",
@@ -176,14 +190,27 @@ impl Endpoint {
         &self,
         image: &[u8],
         member: u32,
+        declarations: Option<&[u8]>,
         memory: bool,
     ) -> io::Result<RemoteProgram> {
-        if !(if memory { self.0.memory } else { self.0.scalar }) {
+        if (if memory { self.0.memory } else { self.0.scalar }) & (1 << member) == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "sigBPF program ABI",
             ));
         }
+        let mut bytes = (if memory { b"SIGM" } else { b"SIGB" }).to_vec();
+        bytes.extend_from_slice(&member.to_le_bytes());
+        if let Some(declarations) = declarations {
+            bytes.extend_from_slice(&((declarations.len() / 176) as u32).to_le_bytes());
+            bytes.extend_from_slice(&((image.len() / 8) as u32).to_le_bytes());
+            bytes.extend_from_slice(declarations);
+        }
+        bytes.extend_from_slice(image);
+        self.place_bytes(bytes, if memory { 0xc1 } else { 0xc0 })
+    }
+
+    fn place_bytes(&self, mut bytes: Vec<u8>, kind: u8) -> io::Result<RemoteProgram> {
         let _owner = self
             .0
             .control
@@ -204,9 +231,6 @@ impl Endpoint {
         let index = free.ok_or_else(|| {
             io::Error::new(io::ErrorKind::StorageFull, "program slots")
         })?;
-        let mut bytes = (if memory { b"SIGM" } else { b"SIGB" }).to_vec();
-        bytes.extend_from_slice(&member.to_le_bytes());
-        bytes.extend_from_slice(image);
         let length = u32::try_from(bytes.len()).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "program image length")
         })?;
@@ -233,7 +257,7 @@ impl Endpoint {
         {
             let mut command = Command::new(0x85, self.0.namespace);
             command.cdw = [
-                u32::from(index) | ((if memory { 0xc1 } else { 0xc0 }) << 16),
+                u32::from(index) | (u32::from(kind) << 16),
                 length,
                 0,
                 0,
@@ -243,6 +267,7 @@ impl Endpoint {
             command.submit(&self.0.file, ADMIN, data)?;
         }
         let mut command = Command::new(0x88, self.0.namespace);
+        if kind == 0xc2 { command.timeout = 900_000; }
         command.cdw[0] = u32::from(index) | (1 << 16);
         command.submit(&self.0.file, ADMIN, &mut [])?;
         Ok(program)
@@ -255,6 +280,27 @@ struct RemoteProgram {
     loaded: bool,
 }
 
+impl RemoteProgram {
+    fn range(&self, namespace: u32, start: u64, length: usize) -> io::Result<u16> {
+        let length = u32::try_from(length).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let mut data = [0; 32];
+        data[..4].copy_from_slice(&namespace.to_le_bytes());
+        data[4..8].copy_from_slice(&length.to_le_bytes());
+        data[8..16].copy_from_slice(&start.to_le_bytes());
+        let mut command = Command::new(0x89, self.remote.namespace);
+        command.cdw[1] = 1;
+        let id = command.submit(&self.remote.file, ADMIN, &mut data)?;
+        u16::try_from(id).ok().filter(|id| *id != 0 && *id != u16::MAX)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "SLM range set identifier"))
+    }
+
+    fn release_range(&self, set: u16) -> io::Result<()> {
+        let mut command = Command::new(0x89, self.remote.namespace);
+        command.cdw[0] = 1 | (u32::from(set) << 16);
+        command.submit(&self.remote.file, ADMIN, &mut []).map(|_| ())
+    }
+}
+
 impl Drop for RemoteProgram {
     fn drop(&mut self) {
         if self.loaded {
@@ -265,36 +311,61 @@ impl Drop for RemoteProgram {
 
 struct LocalProgram {
     device: attach::Device,
-    descriptor: OwnedFd,
+    _registration: Registration,
     member: u32,
     channel: u32,
-}
-
-impl Drop for LocalProgram {
-    fn drop(&mut self) {
-        let _ = attach::detach(self.descriptor.as_fd());
-    }
 }
 
 enum Program {
     Remote(RemoteProgram),
     Local(LocalProgram),
+    Frame(attach::FrameImage),
 }
 
 pub struct Placement {
     program: Program,
     memory: bool,
+    frame: Option<frame::Layout>,
     pub attempts: Vec<(PathBuf, io::Error)>,
 }
 
 impl Placement {
+    pub fn automatic_frame(image: &[u8], meaning: &[u8], ordering: &[u16], carried: usize,
+        endpoints: &[Endpoint], kernel: &Path) -> io::Result<Self> {
+        let bytes = frame::Program::encode(image, meaning, ordering, carried)?;
+        let layout = frame::Layout { words: ordering.len(), carried };
+        let mut attempts = Vec::new();
+        for endpoint in endpoints {
+            let placed = if usize::from(endpoint.0.frame_words) < ordering.len() {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "sigBPF complete program ABI"))
+            } else { endpoint.place_bytes(bytes.clone(), 0xc2) };
+            match placed {
+                Ok(program) => return Ok(Self { program: Program::Remote(program), memory: true,
+                    frame: Some(layout), attempts }),
+                Err(error) => attempts.push((endpoint.0.path.clone(), error)),
+            }
+        }
+        let device = attach::Device::open(kernel)?;
+        let mut log = vec![0; 4 << 20];
+        for channel in 1..=65535 {
+            log.fill(0);
+            match attach::attach_frame(&device, image, meaning, channel, ordering.len(), ordering, &mut log) {
+                Ok(image) => return Ok(Self { program: Program::Frame(image), memory: true,
+                    frame: Some(layout), attempts }),
+                Err(error) if matches!(error.raw_os_error(), Some(libc::EBUSY | libc::EEXIST)) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::StorageFull, "kernel program channels"))
+    }
+
     pub fn automatic(
         image: &[u8],
         member: u32,
         endpoints: &[Endpoint],
         kernel: &Path,
     ) -> io::Result<Self> {
-        Self::place(image, member, endpoints, kernel, false)
+        Self::place(image, member, None, endpoints, kernel, false)
     }
 
     pub fn automatic_rows(
@@ -303,17 +374,45 @@ impl Placement {
         endpoints: &[Endpoint],
         kernel: &Path,
     ) -> io::Result<Self> {
-        Self::place(image, member, endpoints, kernel, true)
+        Self::place(image, member, None, endpoints, kernel, true)
+    }
+
+    pub fn automatic_generated(
+        image: &[u8],
+        declarations: &[u8],
+        endpoints: &[Endpoint],
+        kernel: &Path,
+    ) -> io::Result<Self> {
+        Self::place(image, 2, Some(declarations), endpoints, kernel, false)
+    }
+
+    pub fn automatic_generated_rows(
+        image: &[u8],
+        declarations: &[u8],
+        endpoints: &[Endpoint],
+        kernel: &Path,
+    ) -> io::Result<Self> {
+        Self::place(image, 2, Some(declarations), endpoints, kernel, true)
     }
 
     fn place(
         image: &[u8],
         member: u32,
+        declarations: Option<&[u8]>,
         endpoints: &[Endpoint],
         kernel: &Path,
         memory: bool,
     ) -> io::Result<Self> {
-        if member > 1 {
+        let supported = match (member, declarations) {
+            (0 | 1, None) => true,
+            (2, Some(rows)) => !rows.is_empty()
+                && rows.len().is_multiple_of(176)
+                && rows.len() / 176 <= 64,
+            _ => false,
+        };
+        if !supported || image.is_empty() || !image.len().is_multiple_of(8)
+            || image.len() / 8 > 65536
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "sigBPF member",
@@ -321,11 +420,12 @@ impl Placement {
         }
         let mut attempts = Vec::new();
         for endpoint in endpoints {
-            match endpoint.place(image, member, memory) {
+            match endpoint.place(image, member, declarations, memory) {
                 Ok(program) => {
                     return Ok(Self {
                         program: Program::Remote(program),
                         memory,
+                        frame: None,
                         attempts,
                     });
                 }
@@ -335,16 +435,23 @@ impl Placement {
         let device = attach::Device::open(kernel)?;
         let mut log = vec![0; 65536];
         for channel in 1..=65535 {
-            match attach::attach(image, member, channel, &mut log) {
-                Ok(descriptor) => {
+            let admitted = if let Some(declarations) = declarations {
+                attach::attach_generated(&device, image, channel, declarations, &mut log)
+                    .map(|image| Registration::Generated { _image: image })
+            } else {
+                attach::attach(image, member, channel, &mut log).map(Registration::Fixed)
+            };
+            match admitted {
+                Ok(registration) => {
                     return Ok(Self {
                         program: Program::Local(LocalProgram {
                             device,
-                            descriptor,
+                            _registration: registration,
                             member,
                             channel,
                         }),
                         memory,
+                        frame: None,
                         attempts,
                     });
                 }
@@ -370,7 +477,7 @@ impl Placement {
             Program::Remote(program) => {
                 Some((&program.remote.path, program.index))
             }
-            Program::Local(_) => None,
+            Program::Local(_) | Program::Frame(_) => None,
         }
     }
 
@@ -382,6 +489,7 @@ impl Placement {
             ));
         }
         match &self.program {
+            Program::Frame(_) => Err(io::ErrorKind::InvalidInput.into()),
             Program::Local(program) => attach::invoke(
                 &program.device,
                 program.member,
@@ -417,7 +525,7 @@ impl Placement {
                 program.loaded = false;
                 Ok(())
             }
-            Program::Local(_) => Ok(()),
+            Program::Local(_) | Program::Frame(_) => Ok(()),
         }
     }
 
@@ -437,29 +545,143 @@ impl Placement {
             let (namespace, start) = rows.remote.ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "shared SLM range")
             })?;
-            let length = u32::try_from(work.rows.len()).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "SLM range length")
-            })?;
-            let mut data = [0; 32];
-            data[..4].copy_from_slice(&namespace.to_le_bytes());
-            data[4..8].copy_from_slice(&length.to_le_bytes());
-            data[8..16].copy_from_slice(&start.to_le_bytes());
-            let mut command = Command::new(0x89, program.remote.namespace);
-            command.cdw[1] = 1;
-            let id = command.submit(&program.remote.file, ADMIN, &mut data)?;
-            work.set = Some(
-                u16::try_from(id)
-                    .ok()
-                    .filter(|id| *id != 0 && *id != u16::MAX)
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "SLM range set identifier",
-                        )
-                    })?,
-            );
+            work.set = Some(program.range(namespace, start, work.rows.len())?);
         }
         Ok(work)
+    }
+
+    /// # Safety
+    /// The words map the specified SLM range. Its owners use the returned
+    /// atomic channels exclusively until the stream and every port finish.
+    pub unsafe fn stream<'a>(&'a self, storage: &'a mut [u64], namespace: u32,
+        start: u64, count: u32) -> io::Result<Stream<'a>> {
+        let Program::Remote(program) = &self.program else { return Err(io::ErrorKind::Unsupported.into()); };
+        let layout = self.frame.ok_or(io::ErrorKind::Unsupported)?;
+        let stride = layout.stream_stride().ok_or(io::ErrorKind::InvalidInput)? as u32;
+        let length = layout.stream_span(count, stride).ok_or(io::ErrorKind::InvalidInput)?;
+        if !program.remote.frame_stream || start & 63 != 0
+            || storage.as_ptr().addr() % core::mem::align_of::<AtomicU64>() != 0
+            || storage.len() < length / 8 { return Err(io::ErrorKind::InvalidInput.into()); }
+        let storage = &mut storage[..length / 8];
+        storage.fill(0);
+        let set = program.range(namespace, start, length)?;
+        // Atomic words retain the original mapping through all borrowed ports.
+        let storage = unsafe { core::slice::from_raw_parts(storage.as_ptr().cast::<AtomicU64>(), storage.len()) };
+        Ok(Stream { program, storage, set, count, stride, words: layout.words })
+    }
+}
+
+pub struct Stream<'a> {
+    program: &'a RemoteProgram,
+    storage: &'a [AtomicU64],
+    set: u16,
+    count: u32,
+    stride: u32,
+    words: usize,
+}
+
+pub struct StreamRun<'a> {
+    program: &'a RemoteProgram,
+    stop: &'a AtomicU64,
+    set: u16,
+    count: u32,
+    stride: u32,
+}
+
+pub struct StreamStop<'a>(&'a AtomicU64);
+
+impl StreamStop<'_> {
+    pub fn stop(&self) { self.0.store(1, Release); }
+}
+
+impl Drop for StreamStop<'_> {
+    fn drop(&mut self) { self.stop(); }
+}
+
+pub struct StreamPort<'a> {
+    storage: &'a [AtomicU64],
+    stop: &'a AtomicU64,
+    words: usize,
+    sequence: u64,
+    previous: Vec<u64>,
+    initialized: u8,
+}
+
+impl Stream<'_> {
+    pub fn split(&mut self) -> (StreamRun<'_>, Vec<StreamPort<'_>>, StreamStop<'_>) {
+        self.storage[0].store(0, Release);
+        for slot in self.storage[8..].chunks_exact(self.stride as usize / 8).take(self.count as usize) {
+            for word in &slot[..4] { word.store(0, Relaxed); }
+        }
+        let stop = &self.storage[0];
+        let ports = self.storage[8..].chunks_exact(self.stride as usize / 8)
+            .take(self.count as usize).map(|storage| StreamPort { storage, stop,
+                words: self.words, sequence: 0, previous: vec![0; self.words * 8], initialized: 0 }).collect();
+        (StreamRun { program: self.program, stop, set: self.set, count: self.count,
+            stride: self.stride }, ports, StreamStop(stop))
+    }
+}
+
+impl Drop for Stream<'_> {
+    fn drop(&mut self) {
+        self.storage[0].store(1, Release);
+        let _ = self.program.release_range(self.set);
+    }
+}
+
+impl StreamRun<'_> {
+    pub fn run(self) -> io::Result<()> {
+        while self.stop.load(Acquire) == 0 {
+            let mut command = Command::new(1, self.program.remote.namespace);
+            command.cdw2 = u32::from(self.program.index) | (u32::from(self.set) << 16);
+            command.cdw = [1, 0, self.count, self.stride | frame::STREAM, 0, 0];
+            if let Err(error) = command.submit(&self.program.remote.file, IO, &mut []) {
+                self.stop.store(2, Release);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl StreamPort<'_> {
+    pub fn invoke<const WORDS: usize>(&mut self, frames: &mut [[u64; WORDS]]) -> io::Result<()> {
+        if WORDS != self.words || frames.is_empty() || frames.len() > 8 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if self.stop.load(Acquire) != 0 { return Err(io::ErrorKind::BrokenPipe.into()); }
+        self.sequence = self.sequence.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
+        for (row, input) in frames.iter().enumerate() {
+            for (word, value) in input.iter().enumerate() {
+                let previous = &mut self.previous[row * WORDS + word];
+                if self.initialized & (1 << row) == 0 || *previous != *value {
+                    self.storage[4 + row * WORDS * 2 + word].store(*value, Relaxed);
+                    *previous = *value;
+                }
+            }
+            self.initialized |= 1 << row;
+        }
+        self.storage[2].store(frames.len() as u64, Relaxed);
+        self.storage[0].store(self.sequence, Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut spins = 0_u32;
+        while self.storage[1].load(Acquire) != self.sequence {
+            if self.stop.load(Acquire) != 0 { return Err(io::ErrorKind::BrokenPipe.into()); }
+            spins = spins.wrapping_add(1);
+            if spins & 1023 == 0 && std::time::Instant::now() >= deadline {
+                self.stop.store(2, Release);
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::hint::spin_loop();
+        }
+        let status = self.storage[3].load(Relaxed);
+        if status != 0 { return Err(io::Error::from_raw_os_error(status as i32)); }
+        for (row, output) in frames.iter_mut().enumerate() {
+            for (word, value) in output.iter_mut().enumerate() {
+                *value = self.storage[4 + row * WORDS * 2 + WORDS + word].load(Relaxed);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -508,21 +730,38 @@ impl Work<'_> {
         self.rows
     }
 
+    pub fn step(&mut self, arguments: [u64; 5]) -> io::Result<u64> {
+        let row = self.rows.get_mut(..48).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "signal row extent")
+        })?;
+        for (bytes, value) in row[..40].chunks_exact_mut(8).zip(arguments) {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+        row[40..48].fill(0);
+        self.invoke(1, 48)?;
+        Ok(u64::from_le_bytes(self.rows[40..48].try_into().unwrap()))
+    }
+
     pub fn invoke(&mut self, count: u32, stride: u32) -> io::Result<u64> {
-        if super::memory_span(count, stride)
-            != Some(self.rows.len())
-        {
+        let extent = match self.program.frame {
+            Some(layout) => layout.span(count, stride),
+            None => super::memory_span(count, stride),
+        };
+        let Some(length) = extent
+            .filter(|length| *length <= self.rows.len()) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "signal row extent",
             ));
-        }
+        };
         match &self.program.program {
+            Program::Frame(image) => image.invoke_memory(&mut self.rows[..length], count, stride,
+                self.program.frame.unwrap().carried),
             Program::Local(program) => attach::invoke_memory(
                 &program.device,
                 program.member,
                 program.channel,
-                self.rows,
+                &mut self.rows[..length],
                 count,
                 stride,
             ),
@@ -540,9 +779,7 @@ impl Work<'_> {
         if let (Some(set), Program::Remote(program)) =
             (self.set, &self.program.program)
         {
-            let mut command = Command::new(0x89, program.remote.namespace);
-            command.cdw[0] = 1 | (u32::from(set) << 16);
-            command.submit(&program.remote.file, ADMIN, &mut [])?;
+            program.release_range(set)?;
             self.set = None;
         }
         Ok(())

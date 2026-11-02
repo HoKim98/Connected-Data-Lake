@@ -6,7 +6,7 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::AsRawFd,
-    futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
+    futures::{self, FutureExt, StreamExt},
     pipe::{TypedRx, TypedTx},
     result::Result,
 };
@@ -54,7 +54,9 @@ impl Link {
     async fn data(&self, id: u64, bytes: Vec<u8>) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer = match self.send(Command::Data(id, bytes, reply.tx)).await {
-            Ok(()) => reply.rx.next().await.and_then(|result| result),
+            Ok(()) => crate::task::receive(&reply.rx)
+                .await
+                .and_then(|result| result),
             Err(error) => Err(error),
         };
         let _ = reply.rx.close().await;
@@ -94,10 +96,27 @@ async fn packet(
 
 // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
 // The relay transports HTTP bytes; the controller authenticates their bearer.
-fn head(bytes: &[u8], target: &Target) -> Result<Vec<u8>> {
+fn head(bytes: &[u8], target: &Target) -> Result<Option<Vec<u8>>> {
     let text = core::str::from_utf8(bytes)?;
     let mut lines = text.split("\r\n");
     let request = lines.next().ok_or(ErrorKind::InvalidData)?;
+    // 교시: "릴레이 서버는 원격데스크톱 등 고부하 연산을 맡을 수 없다.
+    // 관련 접속은 HTTP 405 로 우선 처리한다."
+    // The controller owns its resource routes. The generic relay retains
+    // its application-independent token and key transport.
+    let path = request
+        .split_ascii_whitespace()
+        .nth(1)
+        .ok_or(ErrorKind::InvalidData)?;
+    let path = path.split_once('?').map_or(path, |(path, _)| path);
+    if consts::RESOURCE_PATHS.iter().any(|prefix| {
+        path == *prefix
+            || path
+                .strip_prefix(*prefix)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+    }) {
+        return Ok(None);
+    }
     let mut head = format!("{request}\r\nHost: {}\r\n", target.address);
     for line in lines.take_while(|line| !line.is_empty()) {
         let (name, _) = line.split_once(':').ok_or(ErrorKind::InvalidData)?;
@@ -115,7 +134,7 @@ fn head(bytes: &[u8], target: &Target) -> Result<Vec<u8>> {
         target.origin,
         wasm_direct_console::auth::RELAY_HEADER,
     ));
-    Ok(head.into_bytes())
+    Ok(Some(head.into_bytes()))
 }
 
 enum Response {
@@ -299,7 +318,7 @@ impl Session {
         let incoming = self.incoming.detach();
         let queue = self.outgoing.clone();
         let mut streams = BTreeMap::<u64, Stream>::new();
-        let mut workers = FuturesUnordered::new();
+        let mut workers = crate::task::Pending::new();
         let receiving = async {
             let result = async {
                 while let Some(message) = receiver
@@ -360,7 +379,19 @@ impl Session {
                                             ErrorKind::InvalidData.into()
                                         );
                                     }
-                                    let head = head(payload, &target)?;
+                                    let Some(head) = head(payload, &target)?
+                                    else {
+                                        packet(
+                                            sender,
+                                            consts::DATA,
+                                            id,
+                                            consts::RESOURCE_RESPONSE,
+                                        )
+                                        .await?;
+                                        packet(sender, consts::CLOSE, id, &[])
+                                            .await?;
+                                        continue;
+                                    };
                                     let stream =
                                         builtins::pipe::pipe2(consts::CHUNKS)
                                             .await?;

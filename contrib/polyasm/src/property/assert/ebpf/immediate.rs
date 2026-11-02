@@ -36,6 +36,14 @@
 //! name plus `_kernel` opens with the `struct __sk_buff` of
 //! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
 //! Kernel Safe and Express Data Path verdicts.
+//!
+//! The family gathers, below the kernel tree, the `INTERNAL` programs of
+//! `tests[]` of `lib/test_bpf.c` that load a 64-bit immediate ("load 64-bit
+//! immediate", "LD IMM64"), each under its description in snake case, with the
+//! reading the module doc of the eBPF checks gives these programs, and the
+//! five programs its `.fill_helper` functions write for the 64-bit immediate
+//! load: every immediate magnitude (`bpf_fill_ld_imm64_magn`) and the four
+//! byte patterns of `__bpf_fill_ld_imm64_bytes`.
 
 use super::*;
 
@@ -1046,4 +1054,207 @@ const _: () = {
         err_lddw_second_half_invalid_src_offset_kernel,
         => [LinuxSafe, XDP]
     );
+};
+
+/// `lib/test_bpf.c:4536`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `LD`, which `test_bpf` loads through `bpf_prog_select_runtime`
+/// with `bpf_check` uncalled:
+///
+/// - `:4536`, "LD IMM64" (`{ { 0, 65278 } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn ld_imm64(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 0xffffffffffffffff;
+        let r1 = r0;
+        let r2 = r1;
+        let r3 = r2;
+        let r4 = r3;
+        let r5 = r4;
+        let r6 = r5;
+        let r7 = r6;
+        let r8 = r7;
+        let _r9 = r8;
+        let r0: u64 = 0;
+        let r1: u64 = 0;
+        let r2: u64 = 0;
+        let r3: u64 = 0;
+        let r4: u64 = 0;
+        let r5: u64 = 0;
+        let r6: u64 = 0;
+        let r7: u64 = 0;
+        let r8: u64 = 0;
+        let r9: u64 = 0;
+        let r0 = r0.wrapping_add(r0);
+        let r0 = r0.wrapping_add(r1);
+        let r0 = r0.wrapping_add(r2);
+        let r0 = r0.wrapping_add(r3);
+        let r0 = r0.wrapping_add(r4);
+        let r0 = r0.wrapping_add(r5);
+        let r0 = r0.wrapping_add(r6);
+        let r0 = r0.wrapping_add(r7);
+        let r0 = r0.wrapping_add(r8);
+        let r0 = r0.wrapping_add(r9);
+        let r0 = r0.wrapping_add(65278);
+        r0
+    }
+
+    holds!(ld_imm64 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:4990`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `load`, which `test_bpf` loads through `bpf_prog_select_runtime`
+/// with `bpf_check` uncalled:
+///
+/// - `:4990`, "load 64-bit immediate" (`{ { 0, 1 } }`): the kernel and uBPF
+///   load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn load_64_bit_immediate(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1: u64 = 0x567800001234;
+        let r2 = r1;
+        let r3 = r2;
+        let r2 = r2 >> 32;
+        let r3 = r3 << 32;
+        let r3 = r3 >> 32;
+        let r0: u64 = 0;
+        if r2 != 22136 {
+            return r0;
+        }
+        if r3 != 4660 {
+            return r0;
+        }
+        let r0: u64 = 0x1ffffffff;
+        let r0 = r0 >> 32;
+        r0
+    }
+
+    holds!(load_64_bit_immediate => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:13294`, the `INTERNAL` program of `tests[]` "LD_IMM64: all
+/// immediate value magnitudes" (`{ { 0, 1 } }`, `FLAG_NO_DATA`) that
+/// `bpf_fill_ld_imm64_magn` writes, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 = 0`, then for
+/// each bit 0 to 62, each adjustment -32 to 31 and both signs, `imm = sign *
+/// ((1 << bit) + adj)`, `r1 = imm ll`, the reference `w2 = imm`, `w3 =
+/// (u32)(imm >> 32)`, `r3 <<= 32`, `r2 |= r3`, and `if r1 == r2 goto +1;
+/// exit`; then `r0 = 1; exit`, 64515 instructions, the huge body of the
+/// block.
+///
+/// `bpf_check` walks the instructions as constants for a socket filter of the
+/// privileged loader, and uBPF `validate` admits the 64515 instructions, below
+/// its 65536: the kernel and uBPF load the program.
+const _: () = {
+    #[inline(never)]
+    fn ld_imm64_all_immediate_value_magnitudes(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0;
+        let mut bit = 0_u32;
+        while bit <= 62 {
+            let mut adj: i64 = -32;
+            while adj < 32 {
+                let mut sign: i64 = -1;
+                while sign <= 1 {
+                    let imm = sign.wrapping_mul(
+                        1_i64.wrapping_shl(bit).wrapping_add(adj),
+                    );
+                    let r1 = imm.cast_unsigned();
+                    let r2 = u64::from(low32(imm.cast_unsigned()));
+                    let r3 = u64::from(low32((imm >> 32).cast_unsigned()));
+                    let r3 = r3 << 32;
+                    let r2 = r2 | r3;
+                    if r1 != r2 {
+                        return r0;
+                    }
+                    sign = sign.wrapping_add(2);
+                }
+                adj = adj.wrapping_add(1);
+            }
+            bit = bit.wrapping_add(1);
+        }
+        let r0: u64 = 1;
+        r0
+    }
+
+    holds!(ld_imm64_all_immediate_value_magnitudes => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:13302` to `:13326`, the `INTERNAL` programs of `tests[]`
+/// that `__bpf_fill_ld_imm64_bytes(self, base1, mask1, base2, mask2)` writes
+/// (`{ { 0, 1 } }`, `FLAG_NO_DATA`), which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 = 0`, then for
+/// each pattern 0 to 255 the immediate the helper builds from eight bytes,
+/// `(base1 & mask1) | (rand & ~mask1)` where the pattern holds the bit of the
+/// byte and `(base2 & mask2) | (rand & ~mask2)` elsewhere, each an `int` the
+/// helper ORs into `imm << 8` with its sign, `rand` the LCG `rand * 1664525 +
+/// 1013904223` from 1 stepped once per pattern; `r1 = imm ll`, the reference
+/// `w2 = imm`, `w3 = (u32)(imm >> 32)`, `r3 <<= 32`, `r2 |= r3`, and `if r1
+/// == r2 goto +1; exit`; then `r0 = 1; exit`, 2051 instructions:
+///
+/// - `:13302`, "LD_IMM64: checker byte patterns" (`0, 0xff, 0xff, 0xff`).
+/// - `:13310`, "LD_IMM64: random positive and zero byte patterns" (`1, 0x81, 0,
+///   0xff`).
+/// - `:13318`, "LD_IMM64: random negative and zero byte patterns" (`0x80, 0x80,
+///   0, 0xff`).
+/// - `:13326`, "LD_IMM64: random positive and negative byte patterns" (`1,
+///   0x81, 0x80, 0x80`).
+///
+/// `bpf_check` walks the instructions as constants for a socket filter of the
+/// privileged loader, and uBPF `validate` admits them: the kernel and uBPF
+/// load each program.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro bytes($($line:literal $name:ident: $base1:literal, $mask1:literal, $base2:literal, $mask2:literal;)+) {
+        $(
+            #[inline(never)]
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+                let r0: u64 = 0;
+                let mut rand: u32 = 1;
+                let mut pattern = 0_u32;
+                while pattern < 256 {
+                    let mut imm: u64 = 0;
+                    let mut index = 0_u32;
+                    while index < 8 {
+                        let byte = if pattern & 1_u32.wrapping_shl(index) != 0 {
+                            ($base1 & $mask1) | (rand & !$mask1)
+                        } else {
+                            ($base2 & $mask2) | (rand & !$mask2)
+                        };
+                        imm = (imm << 8) | i64::from(byte.cast_signed()).cast_unsigned();
+                        index = index.wrapping_add(1);
+                    }
+                    rand = rand.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let r1 = imm;
+                    let r2 = u64::from(low32(imm));
+                    let r3 = u64::from(low32(imm >> 32));
+                    let r3 = r3 << 32;
+                    let r2 = r2 | r3;
+                    if r1 != r2 {
+                        return r0;
+                    }
+                    pattern = pattern.wrapping_add(1);
+                }
+                let r0: u64 = 1;
+                r0
+            }
+        )+
+
+        pending!($($name),+ => [EBPF, LinuxSafe, XDP]);
+    }
+
+    bytes! {
+        13302 ld_imm64_checker_byte_patterns: 0, 0xff, 0xff, 0xff;
+        13310 ld_imm64_random_positive_and_zero_byte_patterns: 1, 0x81, 0, 0xff;
+        13318 ld_imm64_random_negative_and_zero_byte_patterns: 0x80, 0x80, 0, 0xff;
+        13326 ld_imm64_random_positive_and_negative_byte_patterns: 1, 0x81, 0x80, 0x80;
+    }
 };

@@ -168,10 +168,12 @@ const _: () = {
         copied_byte: &mut u8,
     ) -> u64 {
         sleepable();
-        let regs: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let regs: *const u8 = trusted_argument::<kernel::PtRegs>(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr()
+        .cast();
         let id = load64(core::ptr::from_ref(context).cast::<u8>(), 8);
         if pid_tgid >> 32 != i64::from(*target_pid).cast_unsigned() || id != 79
         {

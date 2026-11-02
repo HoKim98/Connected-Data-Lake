@@ -1,5 +1,6 @@
 //! Registration work and its first report answer belong to one queue owner.
 use super::{State, consts};
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{
     collections::BTreeMap,
     rc::Rc,
@@ -12,7 +13,6 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -26,6 +26,8 @@ pub(super) enum Command {
     Begin(User, String, bool, TypedTx<Result<bool>>),
     Read(String, TypedTx<Result<Value>>),
     Registered(String, u64, Result<()>),
+    #[cfg(feature = "inventory")]
+    Discover(User, TypedTx<bool>),
     #[cfg(feature = "inventory")]
     Discovered(String),
     Report(String, u64, Result<()>, TypedTx<bool>),
@@ -45,14 +47,10 @@ struct Enrollment {
 impl Enrollments {
     // 교시: "브라우저에서 한번 로그인한 후로는 브라우저를 닫아도
     // 컨트롤러 서버와 직접 통신하여 상태를 갱신하거나 제어할 수 있어야 한다."
-    pub async fn open() -> Result<(Self, TypedPipe2<Command>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        Ok((
-            Self {
-                commands: commands.tx.detach(),
-            },
-            commands,
-        ))
+    pub async fn open() -> Result<(Self, crate::task::Start<Rc<State>>)> {
+        let (commands, work) =
+            crate::task::deferred(consts::REQUESTS, run).await?;
+        Ok((Self { commands }, work))
     }
 
     pub async fn begin(
@@ -67,7 +65,7 @@ impl Enrollments {
             .send(Command::Begin(user, token, discover, reply.tx))
             .await
         {
-            Ok(()) => reply.rx.next().await?,
+            Ok(()) => crate::task::receive(&reply.rx).await?,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -79,7 +77,7 @@ impl Enrollments {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result =
             match self.commands.send(Command::Read(subject, reply.tx)).await {
-                Ok(()) => reply.rx.next().await?,
+                Ok(()) => crate::task::receive(&reply.rx).await?,
                 Err(error) => Err(error),
             };
         let closed = reply.rx.close().await;
@@ -88,13 +86,19 @@ impl Enrollments {
         Ok(value)
     }
 
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    #[cfg(feature = "inventory")]
+    pub async fn discover(&self, user: User) -> Result<()> {
+        self.control(|reply| Command::Discover(user, reply)).await
+    }
+
     async fn control(
         &self,
         command: impl FnOnce(TypedTx<bool>) -> Command,
     ) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -145,12 +149,50 @@ async fn complete(
     enrollment.value = Some(value);
 }
 
+// 교시: "인지가능한 모든 리소스를 등록해야 하므로" "모두 즉각 반응하고"
+#[cfg(feature = "inventory")]
+fn discover(
+    state: &Rc<State>,
+    commands: &TypedPipe2<Command>,
+    discoveries: &mut BTreeMap<String, LocalJoinHandle<()>>,
+    user: &User,
+) {
+    if state.settings.subsystems.inventory()
+        && !discoveries.contains_key(&user.sub)
+    {
+        let resident = state.clone();
+        let discovery_user = user.clone();
+        let completed = commands.tx.detach();
+        let subject = user.sub.clone();
+        let work = spawn_local(async move {
+            match resident.discover(&discovery_user).await {
+                Ok(_) => {
+                    let _ = resident.wake.notify().await;
+                }
+                Err(error) => {
+                    if let Some(diagnostics) = &resident.settings.diagnostics {
+                        let _ = diagnostics
+                            .write(
+                                crate::platform::DiagnosticLevel::Error,
+                                format_args!("resource discovery: {error}"),
+                            )
+                            .await;
+                    }
+                }
+            }
+            let _ = completed.send(Command::Discovered(subject)).await;
+        });
+        discoveries.insert(user.sub.clone(), work);
+    }
+}
+
 pub(super) async fn run(
     state: Rc<State>,
     commands: TypedPipe2<Command>,
 ) -> Result<()> {
     let mut entries = BTreeMap::<String, Enrollment>::new();
     let mut registrations = BTreeMap::<u64, LocalJoinHandle<()>>::new();
+    let mut retiring = crate::task::Retiring::new();
     let mut next_attempt = 0_u64;
     let mut cancelled = false;
     let mut closing = None;
@@ -158,48 +200,28 @@ pub(super) async fn run(
     let mut discoveries = BTreeMap::<String, LocalJoinHandle<()>>::new();
     let result = async {
         loop {
+            retiring.reap().await;
             match commands.rx.next().await? {
+                #[cfg(feature = "inventory")]
+                Command::Discover(user, reply) => {
+                    if !cancelled && closing.is_none() {
+                        discover(&state, &commands, &mut discoveries, &user);
+                    }
+                    answer(reply, true).await;
+                }
                 Command::Begin(user, token, discover, reply) => {
                     if cancelled {
                         answer(reply, Err(ErrorKind::Interrupted.into())).await;
                         continue;
                     }
-                    // 교시: "인지가능한 모든 리소스를 등록해야 하므로"
-                    // "모두 즉각 반응하고"
                     #[cfg(feature = "inventory")]
-                    if discover
-                        && state.settings.subsystems.inventory()
-                        && !discoveries.contains_key(&user.sub)
-                    {
-                        let resident = state.clone();
-                        let discovery_user = user.clone();
-                        let completed = commands.tx.detach();
-                        let subject = user.sub.clone();
-                        let work = spawn_local(async move {
-                            match resident.discover(&discovery_user).await {
-                                Ok(_) => {
-                                    let _ = resident.wake.notify().await;
-                                }
-                                Err(error) => {
-                                    if let Some(diagnostics) =
-                                        &resident.settings.diagnostics
-                                    {
-                                        let _ = diagnostics
-                                            .write(
-                                                crate::platform::DiagnosticLevel::Error,
-                                                format_args!(
-                                                    "initial discovery: {error}"
-                                                ),
-                                            )
-                                            .await;
-                                    }
-                                }
-                            }
-                            let _ = completed
-                                .send(Command::Discovered(subject))
-                                .await;
-                        });
-                        discoveries.insert(user.sub.clone(), work);
+                    if discover {
+                        self::discover(
+                            &state,
+                            &commands,
+                            &mut discoveries,
+                            &user,
+                        );
                     }
                     #[cfg(not(feature = "inventory"))]
                     let _ = discover;
@@ -211,12 +233,9 @@ pub(super) async fn run(
                         answer(reply, Ok(true)).await;
                         continue;
                     }
-                    if entries
-                        .get(&user.sub)
-                        .is_some_and(|entry| {
-                            entry.value.is_none() && entry.token == token
-                        })
-                    {
+                    if entries.get(&user.sub).is_some_and(|entry| {
+                        entry.value.is_none() && entry.token == token
+                    }) {
                         answer(reply, Ok(true)).await;
                         continue;
                     }
@@ -276,12 +295,18 @@ pub(super) async fn run(
                 #[cfg(feature = "inventory")]
                 Command::Discovered(subject) => {
                     if let Some(work) = discoveries.remove(&subject) {
-                        work.await;
+                        retiring.push(async move {
+                            work.busy_join().await;
+                            Ok(())
+                        });
                     }
                 }
                 Command::Registered(subject, attempt, registration) => {
                     if let Some(work) = registrations.remove(&attempt) {
-                        work.await;
+                        retiring.push(async move {
+                            work.busy_join().await;
+                            Ok(())
+                        });
                     }
                     if let Some(entry) = entries.get_mut(&subject)
                         && entry.attempt == attempt
@@ -350,9 +375,7 @@ pub(super) async fn run(
             let discoveries_done = discoveries.is_empty();
             #[cfg(not(feature = "inventory"))]
             let discoveries_done = true;
-            if closing.is_some()
-                && registrations.is_empty()
-                && discoveries_done
+            if closing.is_some() && registrations.is_empty() && discoveries_done
             {
                 answer(closing.take().unwrap(), true).await;
                 return Ok(());
@@ -360,7 +383,8 @@ pub(super) async fn run(
         }
     }
     .await;
+    let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    result.and(read).and(write)
+    result.and(retired).and(read).and(write)
 }

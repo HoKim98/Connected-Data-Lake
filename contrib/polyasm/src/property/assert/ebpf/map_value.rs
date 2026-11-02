@@ -1948,11 +1948,8 @@ const _: () = {
         0
     }
 
-    pending!(
-        value_pointer_and_scalar_1,
-        value_pointer_and_scalar_2,
-        => [LinuxSafe, XDP]
-    );
+    pending!(value_pointer_and_scalar_1 => [LinuxSafe, XDP]);
+    pending!(value_pointer_and_scalar_2 => [LinuxSafe, XDP]);
     breaks!(
         value_pointer_and_scalar_1_unprivileged,
         value_pointer_and_scalar_2_unprivileged,
@@ -2809,7 +2806,11 @@ const _: () = {
         0
     }
 
-    pending!(_32bit_pkt_ptr_scalar, _32bit_scalar_pkt_ptr => [LinuxSafe, XDP]);
+    pending!(
+        _32bit_pkt_ptr_scalar,
+        _32bit_scalar_pkt_ptr,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_value_illegal_alu.c:23` to `:95`, "map element value
@@ -4491,8 +4492,9 @@ const _: () = {
     static mut LIBOUT1: i32 = 0;
 
     #[inline(never)]
-    fn lib_routine(map2: &'static BpfMap) -> i32 {
+    fn lib_routine() -> i32 {
         global();
+        let map2 = &raw const MAP2;
         let key: u32 = 1;
         let value: u32 = 2;
         let _config_bpf_syscall = CONFIG_BPF_SYSCALL;
@@ -4527,9 +4529,8 @@ const _: () = {
         config_bpf_syscall: &bool,
         out1: &mut i32,
     ) -> u64 {
-        let map2 = &MAP2;
         let _config_bpf_syscall = *config_bpf_syscall;
-        *out1 = lib_routine(map2).wrapping_mul(ROVAR1);
+        *out1 = lib_routine().wrapping_mul(ROVAR1);
         0
     }
 
@@ -4541,7 +4542,7 @@ const _: () = {
     }
 
     holds!(lib_perf_handler => [LinuxSafe, XDP]);
-    pending!(handler1 => [LinuxSafe, XDP]);
+    holds!(handler1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/linked_vars1.c:39` and `progs/linked_vars2.c:39`, `handler1` and
@@ -5477,7 +5478,9 @@ const _: () = {
     static BTF_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 4, 0);
 
     #[inline(never)]
-    fn test_long_fname_2(btf_map: &'static BpfMap) -> i32 {
+    fn test_long_fname_2() -> i32 {
+        global();
+        let btf_map = &raw const BTF_MAP;
         let key: i32 = 0;
         let counts = bpf_map_lookup_elem(btf_map, ptr::from_ref(&key).cast());
         if counts.is_null() {
@@ -5488,20 +5491,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_long_fname_1(btf_map: &'static BpfMap) -> i32 {
+    fn test_long_fname_1() -> i32 {
         global();
-        test_long_fname_2(btf_map)
+        test_long_fname_2()
     }
 
     #[inline(never)]
     fn _dummy_tracepoint(
         _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
     ) -> u64 {
-        let btf_map = &BTF_MAP;
-        i64::from(test_long_fname_1(btf_map)).cast_unsigned()
+        i64::from(test_long_fname_1()).cast_unsigned()
     }
 
-    pending!(_dummy_tracepoint => [LinuxSafe, XDP]);
+    holds!(_dummy_tracepoint => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_btf_nokv.c:40`, `_dummy_tracepoint`, with the global
@@ -5514,8 +5516,9 @@ const _: () = {
     static BTF_MAP: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 4, 0);
 
     #[inline(never)]
-    fn test_long_fname_2(btf_map: &'static BpfMap) -> i32 {
+    fn test_long_fname_2() -> i32 {
         global();
+        let btf_map = &raw const BTF_MAP;
         let key: i32 = 0;
         let counts = bpf_map_lookup_elem(btf_map, ptr::from_ref(&key).cast());
         if counts.is_null() {
@@ -5526,20 +5529,19 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_long_fname_1(btf_map: &'static BpfMap) -> i32 {
+    fn test_long_fname_1() -> i32 {
         global();
-        test_long_fname_2(btf_map)
+        test_long_fname_2()
     }
 
     #[inline(never)]
     fn _dummy_tracepoint(
         _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
     ) -> u64 {
-        let btf_map = &BTF_MAP;
-        i64::from(test_long_fname_1(btf_map)).cast_unsigned()
+        i64::from(test_long_fname_1()).cast_unsigned()
     }
 
-    pending!(_dummy_tracepoint => [LinuxSafe, XDP]);
+    holds!(_dummy_tracepoint => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_obj_id.c:17`, `test_obj_id`: the `raw_tp/sys_enter` program

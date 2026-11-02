@@ -608,11 +608,11 @@ const _: () = {
         max_entries: u32,
     ) -> u64 {
         sleepable();
-        let map = trusted_argument::<kernel::BpfMap>(
+        let map = nullable_argument::<kernel::BpfMap>(
             ptr::from_ref(context).cast::<u8>(),
             1,
         )
-        .as_ptr();
+        .map_or(ptr::null(), Trusted::as_ptr);
         if map.is_null() {
             return 0;
         }
@@ -642,11 +642,11 @@ const _: () = {
         >,
     ) -> u64 {
         sleepable();
-        let map = trusted_argument::<kernel::BpfMap>(
+        let map = nullable_argument::<kernel::BpfMap>(
             ptr::from_ref(context).cast::<u8>(),
             1,
         )
-        .as_ptr();
+        .map_or(ptr::null(), Trusted::as_ptr);
         if map.is_null() {
             return 0;
         }
@@ -911,6 +911,7 @@ const _: () = {
 
     #[inline(never)]
     fn check_arena_arg_global(arg: u64) -> u64 {
+        global();
         let val = low32(arena_load(arg, 4));
         arena_store(arg, 4, u64::from(val.wrapping_add(1)));
         arg
@@ -918,6 +919,7 @@ const _: () = {
 
     #[inline(never)]
     fn check_arena_arg_quals1(arg1: u64, arg2: u64) -> u64 {
+        global();
         arena_store(
             arg1,
             4,
@@ -933,6 +935,7 @@ const _: () = {
 
     #[inline(never)]
     fn check_arena_arg_quals2(arg1: u64, arg2: u64) -> u64 {
+        global();
         arena_store(
             arg1,
             4,
@@ -2253,7 +2256,8 @@ const _: () = {
 
     holds!(uaf => [LinuxSafe, XDP]);
     holds!(store_release => [LinuxSafe, XDP]);
-    pending!(add, sub, cmpxchg, xchg, load_acquire => [LinuxSafe, XDP]);
+    holds!(add, sub, cmpxchg, xchg => [LinuxSafe, XDP]);
+    pending!(load_acquire => [LinuxSafe, XDP]);
 };
 
 /// `bpf_alloc(size)` of `bpf_arena_alloc.h:20` to `:53`, the page fragment
@@ -2957,8 +2961,12 @@ const _: () = {
 
     #[inline(always)]
     fn qnode(cpu: u32, idx: u32) -> u64 {
-        load64((&raw const QNODES).cast(), 0)
-            .wrapping_add((u64::from(cpu) * 4 + u64::from(idx)) * 16)
+        load64((&raw const QNODES).cast(), 0).wrapping_add(
+            u64::from(cpu)
+                .wrapping_mul(4)
+                .wrapping_add(u64::from(idx))
+                .wrapping_mul(16),
+        )
     }
 
     #[inline(always)]
@@ -3197,21 +3205,22 @@ const _: () = {
         0
     }
 
-    pending!(prog => [LinuxSafe, XDP]);
+    holds!(prog => [LinuxSafe, XDP]);
 };
 
 /// `bpf_stream_printk(stream_id, fmt, args...)` of `bpf_helpers.h`: the
 /// format with its terminating zero, a `.rodata` string, handed to
-/// `bpf_stream_vprintk` with the frame array `___param` of the arguments,
-/// 8 bytes each, and its size.
+/// `bpf_stream_vprintk` with the address of the frame array `___param`, a
+/// local of the arguments, 8 bytes each, and its size in bytes; a call of
+/// zero arguments hands the address of the empty local and the size 0.
 #[rustc_macro_transparency = "semiopaque"]
 macro bpf_stream_printk($stream_id:literal, $fmt:literal $(, $arg:expr)* $(,)?) {{
-    let param: &[u64] = &[$($arg),*];
+    let param: [u64; _] = [$($arg),*];
     bpf_stream_vprintk(
         i64::from($stream_id).cast_unsigned(),
         concat!($fmt, "\0").as_ptr(),
         param.as_ptr().cast(),
-        u64::from(u32::try_from(size_of_val(param)).unwrap_or(u32::MAX)),
+        u64::from(u32::try_from(param.len() * 8).unwrap_or(u32::MAX)),
     )
 }}
 
@@ -3290,8 +3299,12 @@ macro libarena_spin_lock() {
 
     #[inline(always)]
     fn qnode(cpu: u32, idx: u32) -> u64 {
-        load64((&raw const QNODES).cast(), 0)
-            .wrapping_add((u64::from(cpu) * 4 + u64::from(idx)) * 16)
+        load64((&raw const QNODES).cast(), 0).wrapping_add(
+            u64::from(cpu)
+                .wrapping_mul(4)
+                .wrapping_add(u64::from(idx))
+                .wrapping_mul(16),
+        )
     }
 
     #[inline(always)]
@@ -3720,8 +3733,9 @@ macro libarena_buddy() {
     }
 
     fn header_add_freelist(chunk: u64, header: u64, idx: u64, order: u8) {
-        let freelist =
-            chunk.wrapping_add(40960).wrapping_add(u64::from(order) * 8);
+        let freelist = chunk
+            .wrapping_add(40960)
+            .wrapping_add(u64::from(order).wrapping_mul(8));
         idx_set_order(chunk, idx, order);
         let next_index = low32(arena_read(freelist, 8));
         arena_write(header.wrapping_add(4), 4, u64::from(next_index));
@@ -3734,8 +3748,9 @@ macro libarena_buddy() {
     }
 
     fn header_remove_freelist(chunk: u64, header: u64, order: u8) {
-        let freelist =
-            chunk.wrapping_add(40960).wrapping_add(u64::from(order) * 8);
+        let freelist = chunk
+            .wrapping_add(40960)
+            .wrapping_add(u64::from(order).wrapping_mul(8));
         let prev_index = low32(arena_read(header, 4));
         if u64::from(prev_index) != BUDDY_CHUNK_ITEMS {
             let tmp_header = idx_to_header(chunk, u64::from(prev_index));
@@ -3767,7 +3782,7 @@ macro libarena_buddy() {
         if order < BUDDY_MIN_ALLOC_SHIFT {
             return 0;
         }
-        order - BUDDY_MIN_ALLOC_SHIFT
+        order.wrapping_sub(BUDDY_MIN_ALLOC_SHIFT)
     }
 
     #[inline(never)]
@@ -3838,11 +3853,11 @@ macro libarena_buddy() {
         let mut ord = u64::from(zero());
         while ord < BUDDY_CHUNK_NUM_ORDERS && !may_goto(count) {
             arena_write(
-                chunk.wrapping_add(40960).wrapping_add(ord * 8),
+                chunk.wrapping_add(40960).wrapping_add(ord.wrapping_mul(8)),
                 8,
                 BUDDY_CHUNK_ITEMS,
             );
-            ord += 1;
+            ord = ord.wrapping_add(1);
         }
         let mut max_order = BUDDY_CHUNK_NUM_ORDERS;
         let mut left: u64 = 41096;
@@ -3876,7 +3891,11 @@ macro libarena_buddy() {
                 buddy_unlock(buddy);
                 return 0;
             }
-            let min_order = if left != 0 { order + 1 } else { order };
+            let min_order = if left != 0 {
+                order.wrapping_add(1)
+            } else {
+                order
+            };
             if add_leftovers_to_freelist(
                 chunk, idx, min_order, max_order, *count,
             ) != 0
@@ -3959,7 +3978,7 @@ macro libarena_buddy() {
             if arena_read(freelist(order), 8) != BUDDY_CHUNK_ITEMS {
                 break;
             }
-            order += 1;
+            order = order.wrapping_add(1);
         }
         if order >= BUDDY_CHUNK_NUM_ORDERS {
             return 0;
@@ -4005,7 +4024,7 @@ macro libarena_buddy() {
                 arena_write(tmp_header, 4, u64::from(idx));
             }
             arena_write(freelist(i), 8, u64::from(idx));
-            i += 1;
+            i = i.wrapping_add(1);
         }
         address
     }
@@ -4130,7 +4149,7 @@ macro libarena_buddy() {
             idx_set_order(chunk, buddy_idx, order);
             let buddy_header = idx_to_header(chunk, buddy_idx);
             asan_poison(buddy_header, BUDDY_POISONED, 8, *count);
-            order += 1;
+            order = order.wrapping_add(1);
         }
         idx_set_order(chunk, idx, order);
         let header = idx_to_header(chunk, idx);
@@ -4251,7 +4270,7 @@ macro libarena_common() {
 
     holds!(arena_get_info => [LinuxSafe, XDP]);
     holds!(arena_alloc_reserve => [LinuxSafe, XDP]);
-    pending!(arena_buddy_reset, arena_buddy_destroy => [LinuxSafe, XDP]);
+    holds!(arena_buddy_reset, arena_buddy_destroy => [LinuxSafe, XDP]);
 }
 
 /// `libarena/src/bitmap.bpf.c` with `libarena/include/libarena/bitmap.h`:
@@ -4297,21 +4316,21 @@ macro libarena_bitmap() {
     #[inline(never)]
     fn __bmp_set_bit(bit: u32, bmp: u64) {
         global();
-        let word = bmp.wrapping_add(u64::from(bit / 64) * 8);
+        let word = bmp.wrapping_add(u64::from(bit / 64).wrapping_mul(8));
         arena_write(word, 8, arena_read(word, 8) | (1_u64 << (bit % 64)));
     }
 
     #[inline(never)]
     fn __bmp_clear_bit(bit: u32, bmp: u64) {
         global();
-        let word = bmp.wrapping_add(u64::from(bit / 64) * 8);
+        let word = bmp.wrapping_add(u64::from(bit / 64).wrapping_mul(8));
         arena_write(word, 8, arena_read(word, 8) & !(1_u64 << (bit % 64)));
     }
 
     #[inline(never)]
     fn bmp_test_bit(bit: u32, bmp: u64) -> bool {
         global();
-        let word = bmp.wrapping_add(u64::from(bit / 64) * 8);
+        let word = bmp.wrapping_add(u64::from(bit / 64).wrapping_mul(8));
         arena_read(word, 8) & (1_u64 << (bit % 64)) != 0
     }
 
@@ -4320,7 +4339,7 @@ macro libarena_bitmap() {
         global();
         let val = 1_u64 << (bit % 64);
         let idx = bit / 64;
-        let word = bmp.wrapping_add(u64::from(idx) * 8);
+        let word = bmp.wrapping_add(u64::from(idx).wrapping_mul(8));
         loop {
             let old = arena_read(word, 8);
             if old & val == 0 {
@@ -4343,7 +4362,7 @@ macro libarena_bitmap() {
         global();
         let val = 1_u64 << (bit % 64);
         let idx = bit / 64;
-        let word = bmp.wrapping_add(u64::from(idx) * 8);
+        let word = bmp.wrapping_add(u64::from(idx).wrapping_mul(8));
         loop {
             let old = arena_read(word, 8);
             if old & val != 0 {
@@ -4366,7 +4385,7 @@ macro libarena_bitmap() {
         global();
         let val = 1_u64 << (bit % 64);
         let idx = bit / 64;
-        let word = bmp.wrapping_add(u64::from(idx) * 8);
+        let word = bmp.wrapping_add(u64::from(idx).wrapping_mul(8));
         loop {
             let old = arena_read(word, 8);
             let new = old & !val;
@@ -4382,7 +4401,7 @@ macro libarena_bitmap() {
         global();
         let val = 1_u64 << (bit % 64);
         let idx = bit / 64;
-        let word = bmp.wrapping_add(u64::from(idx) * 8);
+        let word = bmp.wrapping_add(u64::from(idx).wrapping_mul(8));
         loop {
             let old = arena_read(word, 8);
             let new = old | val;
@@ -4399,7 +4418,7 @@ macro libarena_bitmap() {
         let nwords = bits_to_long_longs(bits);
         let mut i = zero();
         while u64::from(i) < nwords && !may_goto(&mut count) {
-            arena_write(bmp.wrapping_add(u64::from(i) * 8), 8, 0);
+            arena_write(bmp.wrapping_add(u64::from(i).wrapping_mul(8)), 8, 0);
             i = i.wrapping_add(1);
         }
     }
@@ -4407,7 +4426,11 @@ macro libarena_bitmap() {
     #[inline(always)]
     fn bmp_last_word_mask(bits: u64) -> u64 {
         let rem = low32(bits % 64);
-        if rem != 0 { (1_u64 << rem) - 1 } else { !0 }
+        if rem != 0 {
+            (1_u64 << rem).wrapping_sub(1)
+        } else {
+            !0
+        }
     }
 
     #[inline(never)]
@@ -4416,7 +4439,7 @@ macro libarena_bitmap() {
         let nwords = bits_to_long_longs(bits);
         let mut i = zero();
         while u64::from(i) < nwords && !may_goto(&mut count) {
-            let off = u64::from(i) * 8;
+            let off = u64::from(i).wrapping_mul(8);
             arena_write(
                 dst.wrapping_add(off),
                 8,
@@ -4441,7 +4464,7 @@ macro libarena_bitmap() {
         let nwords = bits_to_long_longs(bits);
         let mut i = zero();
         while u64::from(i) < nwords && !may_goto(&mut count) {
-            let off = u64::from(i) * 8;
+            let off = u64::from(i).wrapping_mul(8);
             arena_write(
                 dst.wrapping_add(off),
                 8,
@@ -4471,7 +4494,10 @@ macro libarena_bitmap() {
             } else {
                 !0
             };
-            if arena_read(bmp.wrapping_add(u64::from(i) * 8), 8) & mask != 0 {
+            if arena_read(bmp.wrapping_add(u64::from(i).wrapping_mul(8)), 8)
+                & mask
+                != 0
+            {
                 return false;
             }
             i = i.wrapping_add(1);
@@ -4485,7 +4511,7 @@ macro libarena_bitmap() {
         let nwords = bits_to_long_longs(bits);
         let mut i = zero();
         while u64::from(i) < nwords && !may_goto(&mut count) {
-            let off = u64::from(i) * 8;
+            let off = u64::from(i).wrapping_mul(8);
             arena_write(
                 dst.wrapping_add(off),
                 8,
@@ -4514,7 +4540,7 @@ macro libarena_bitmap() {
             } else {
                 !0
             };
-            let off = u64::from(i) * 8;
+            let off = u64::from(i).wrapping_mul(8);
             if !arena_read(big.wrapping_add(off), 8)
                 & arena_read(small.wrapping_add(off), 8)
                 & mask
@@ -4538,7 +4564,7 @@ macro libarena_bitmap() {
             } else {
                 !0
             };
-            let off = u64::from(i) * 8;
+            let off = u64::from(i).wrapping_mul(8);
             if arena_read(arg1.wrapping_add(off), 8)
                 & arena_read(arg2.wrapping_add(off), 8)
                 & mask
@@ -5514,7 +5540,7 @@ macro libarena_rbtree() {
                         isize::from(depth) * 4,
                         u64::from(state),
                     );
-                    depth += 1;
+                    depth = depth.wrapping_add(1);
                     rbnode = next;
                     state = 0;
                     continue;
@@ -5632,7 +5658,7 @@ macro libarena_rbtree() {
                     isize::from(depth) * 4,
                     u64::from(state),
                 );
-                depth += 1;
+                depth = depth.wrapping_add(1);
                 rbnode = next;
                 state = 0;
                 continue;
@@ -5773,7 +5799,8 @@ macro buddy_programs() {
         let mut i = zero();
         while i < 512 && !may_goto(&mut count) {
             let sz = arena_read(
-                alloc_multiple_sizes.wrapping_add(u64::from(i % 9) * 8),
+                alloc_multiple_sizes
+                    .wrapping_add(u64::from(i % 9).wrapping_mul(8)),
                 8,
             );
             let poison = low8(u64::from(i));
@@ -5787,7 +5814,7 @@ macro buddy_programs() {
                 );
                 return (-12_i64).cast_unsigned();
             }
-            let entry = segarr.wrapping_add(u64::from(i) * 24);
+            let entry = segarr.wrapping_add(u64::from(i).wrapping_mul(24));
             arena_write(entry, 8, mem);
             arena_write(entry.wrapping_add(8), 8, sz);
             arena_write(entry.wrapping_add(16), 1, u64::from(poison));
@@ -5801,12 +5828,12 @@ macro buddy_programs() {
                 }
                 j = j.wrapping_add(1);
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         let mut i: u32 = 10;
         while i < 512 && !may_goto(&mut count) {
             let idx = i.wrapping_mul(17) % 512;
-            let entry = segarr.wrapping_add(u64::from(idx) * 24);
+            let entry = segarr.wrapping_add(u64::from(idx).wrapping_mul(24));
             let mem = arena_read(entry, 8);
             let sz = arena_read(entry.wrapping_add(8), 8);
             let poison = low8(arena_read(entry.wrapping_add(16), 1));
@@ -5828,7 +5855,7 @@ macro buddy_programs() {
                 j = j.wrapping_add(1);
             }
             buddy_free(buddy(), mem, count);
-            i += 1;
+            i = i.wrapping_add(1);
         }
         buddy_destroy(buddy(), count);
         0
@@ -5848,12 +5875,12 @@ macro buddy_programs() {
         }
         let mut i = zero();
         while i < 17 && !may_goto(&mut count) {
-            let size = arena_read(alignment_sizes.wrapping_add(u64::from(i) * 8), 8);
+            let size = arena_read(alignment_sizes.wrapping_add(u64::from(i).wrapping_mul(8)), 8);
             ptrs[offset(u64::from(i))] = buddy_alloc(buddy(), size, count);
             if ptrs[offset(u64::from(i))] == 0 {
                 arena_stdout!(
                     "alignment test: alloc failed for size %lu",
-                    arena_read(alignment_sizes.wrapping_add(u64::from(i) * 8), 8),
+                    arena_read(alignment_sizes.wrapping_add(u64::from(i).wrapping_mul(8)), 8),
                 );
                 buddy_destroy(buddy(), count);
                 return (-12_i64).cast_unsigned();
@@ -5862,30 +5889,23 @@ macro buddy_programs() {
                 arena_stdout!(
                     "alignment test: ptr %llx not 8-byte aligned (size %lu)",
                     ptrs[offset(u64::from(i))],
-                    arena_read(alignment_sizes.wrapping_add(u64::from(i) * 8), 8),
+                    arena_read(alignment_sizes.wrapping_add(u64::from(i).wrapping_mul(8)), 8),
                 );
                 buddy_destroy(buddy(), count);
                 return (-22_i64).cast_unsigned();
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         let mut i = zero();
         while i < 17 && !may_goto(&mut count) {
             buddy_free(buddy(), ptrs[offset(u64::from(i))], count);
-            i += 1;
+            i = i.wrapping_add(1);
         }
         buddy_destroy(buddy(), count);
         0
     }
 
-    pending!(
-        test_buddy_create,
-        test_buddy_alloc,
-        test_buddy_alloc_free,
-        test_buddy_alloc_multiple,
-        test_buddy_alignment,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_buddy_create, test_buddy_alloc, test_buddy_alloc_free, test_buddy_alloc_multiple, test_buddy_alignment => [LinuxSafe, XDP]);
 }
 
 /// `libarena/selftests/test_bitmap.bpf.c`: nine `syscall` programs over
@@ -5906,7 +5926,7 @@ macro bitmap_programs() {
     fn test_bmp_setall(bmp: u64, count: &mut u64) {
         let mut i = zero();
         while i < 2 && !may_goto(count) {
-            arena_write(bmp.wrapping_add(u64::from(i) * 8), 8, !0);
+            arena_write(bmp.wrapping_add(u64::from(i).wrapping_mul(8)), 8, !0);
             i = i.wrapping_add(1);
         }
     }
@@ -6263,18 +6283,7 @@ macro bitmap_programs() {
         (-22_i64).cast_unsigned()
     }
 
-    pending!(
-        test_bitmap_alloc_free,
-        test_bitmap_bit_ops,
-        test_bitmap_test_and_clear_bit,
-        test_bitmap_test_and_set_bit,
-        test_bitmap_and,
-        test_bitmap_or,
-        test_bitmap_subset,
-        test_bitmap_intersects,
-        test_bitmap_copy,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_bitmap_alloc_free, test_bitmap_bit_ops, test_bitmap_test_and_clear_bit, test_bitmap_test_and_set_bit, test_bitmap_and, test_bitmap_or, test_bitmap_subset, test_bitmap_intersects, test_bitmap_copy => [LinuxSafe, XDP]);
 }
 
 /// `libarena/selftests/test_parallel_bitmap.bpf.c`: the parallel program
@@ -6328,7 +6337,7 @@ macro parallel_bitmap_programs() {
             if load64((&raw const STARTED).cast(), 0) >= 2 {
                 return 0;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         store8((&raw mut TEST_ABORT).cast(), 0, 1);
         -110
@@ -6416,7 +6425,7 @@ macro parallel_bitmap_programs() {
                 break;
             }
             bitmap_test_reset_single(parity, count);
-            i += 1;
+            i = i.wrapping_add(1);
         }
         0
     }
@@ -6462,13 +6471,7 @@ macro parallel_bitmap_programs() {
     }
 
     holds!(parallel_test_bitmap__enabled => [LinuxSafe, XDP]);
-    pending!(
-        parallel_test_bitmap__init,
-        parallel_test_bitmap__fini,
-        parallel_test_bitmap__0,
-        parallel_test_bitmap__1,
-        => [LinuxSafe, XDP]
-    );
+    holds!(parallel_test_bitmap__init, parallel_test_bitmap__fini, parallel_test_bitmap__0, parallel_test_bitmap__1 => [LinuxSafe, XDP]);
 }
 
 /// `libarena/selftests/test_spmc.bpf.c`: six `syscall` programs over one
@@ -6675,15 +6678,7 @@ macro spmc_programs() {
         0
     }
 
-    pending!(
-        test_spmc_remove_empty,
-        test_spmc_steal_empty,
-        test_spmc_steal_one,
-        test_spmc_remove_one,
-        test_spmc_remove_many,
-        test_spmc_steal_many,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_spmc_remove_empty, test_spmc_steal_empty, test_spmc_steal_one, test_spmc_remove_one, test_spmc_remove_many, test_spmc_steal_many => [LinuxSafe, XDP]);
 }
 
 /// `libarena/selftests/test_parallel_spmc.bpf.c`: the three parallel
@@ -6766,8 +6761,8 @@ macro parallel_spmc_programs() {
         store64((&raw mut ROUND_STEALS).cast(), 0, 0);
         let mut i = u64::from(zero());
         while i < 1024 && !may_goto(count) {
-            arena_write(seen().wrapping_add(i * 8), 8, 0);
-            i += 1;
+            arena_write(seen().wrapping_add(i.wrapping_mul(8)), 8, 0);
+            i = i.wrapping_add(1);
         }
         store64((&raw mut SPMC).cast(), 0, spmc_create(*count));
         if spmc() == 0 {
@@ -6793,7 +6788,7 @@ macro parallel_spmc_programs() {
             if load64((&raw const OWNER_EPOCH).cast(), 0) >= epoch {
                 return 0;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         store8((&raw mut TEST_ABORT).cast(), 0, 1);
         -110
@@ -6831,7 +6826,7 @@ macro parallel_spmc_programs() {
             store8((&raw mut TEST_ABORT).cast(), 0, 1);
             return -22;
         }
-        if arena_fetch_add(seen().wrapping_add(val * 8), 8, 1) != 0 {
+        if arena_fetch_add(seen().wrapping_add(val.wrapping_mul(8)), 8, 1) != 0 {
             store8((&raw mut TEST_ABORT).cast(), 0, 1);
             return -22;
         }
@@ -6870,10 +6865,12 @@ macro parallel_spmc_programs() {
             }
             let mut i = u64::from(zero());
             while i < total && !may_goto(&mut count) {
-                if arena_read(seen().wrapping_add((i % 1024) * 8), 8) != 1 {
+                if arena_read(seen().wrapping_add((i % 1024).wrapping_mul(8)), 8)
+                    != 1
+                {
                     break 'err;
                 }
-                i += 1;
+                i = i.wrapping_add(1);
             }
             return 0;
         }
@@ -6922,10 +6919,10 @@ macro parallel_spmc_programs() {
                 if spmc_singleval_tryconsume(i, false, *count) != 0 {
                     break 'err;
                 }
-                if spmc_quiesce_on_stealer(i + 1, *count) != 0 {
+                if spmc_quiesce_on_stealer(i.wrapping_add(1), *count) != 0 {
                     break 'err;
                 }
-                i += 1;
+                i = i.wrapping_add(1);
             }
             let ret = spmc_validate_owner_empty();
             if ret != 0 {
@@ -6941,14 +6938,14 @@ macro parallel_spmc_programs() {
         'err: {
             let mut i = u64::from(zero());
             while i < 64 && !may_goto(count) {
-                if spmc_quiesce_on_owner(i + 1, *count) != 0 {
+                if spmc_quiesce_on_owner(i.wrapping_add(1), *count) != 0 {
                     break 'err;
                 }
                 if spmc_singleval_tryconsume(i, true, *count) != 0 {
                     break 'err;
                 }
                 sync_fetch_and_add(&raw mut STEALER_EPOCH, 1);
-                i += 1;
+                i = i.wrapping_add(1);
             }
             return 0;
         }
@@ -6967,7 +6964,7 @@ macro parallel_spmc_programs() {
             if load64((&raw const STEALERS_STARTED).cast(), 0) >= target {
                 return 0;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         store8((&raw mut TEST_ABORT).cast(), 0, 1);
         -110
@@ -6992,7 +6989,7 @@ macro parallel_spmc_programs() {
                 store8((&raw mut TEST_ABORT).cast(), 0, 1);
                 return ret;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         sync_fetch_and_add(&raw mut OWNER_EPOCH, 1);
         let ret = spmc_wait_for_stealers_to_start(3 - 1, *count);
@@ -7009,7 +7006,7 @@ macro parallel_spmc_programs() {
             if arena_read(arena_read(spmc(), 8).wrapping_add(8), 8) > 2 {
                 resized = true;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         if !resized {
             store8((&raw mut TEST_ABORT).cast(), 0, 1);
@@ -7076,7 +7073,7 @@ macro parallel_spmc_programs() {
             if load64((&raw const ROUND_STEALS).cast(), 0) >= target {
                 return 0;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         store8((&raw mut TEST_ABORT).cast(), 0, 1);
         -110
@@ -7094,7 +7091,7 @@ macro parallel_spmc_programs() {
             if ret != 0 {
                 return ret;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         sync_fetch_and_add(&raw mut OWNER_EPOCH, 1);
         let ret = spmc_wait_for_round_steals(64 / 2, &mut count);
@@ -7111,7 +7108,7 @@ macro parallel_spmc_programs() {
             return -22;
         }
         let mut i = u64::from(zero());
-        while i < 64 - stolen && !may_goto(&mut count) {
+        while i < 64_u64.wrapping_sub(stolen) && !may_goto(&mut count) {
             let ret = spmc_owned_remove(spmc(), &raw mut val);
             if ret != 0 {
                 return ret;
@@ -7125,7 +7122,7 @@ macro parallel_spmc_programs() {
                 store8((&raw mut TEST_ABORT).cast(), 0, 1);
                 return -22;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         let ret = spmc_validate_owner_empty();
         if ret != 0 {
@@ -7142,7 +7139,7 @@ macro parallel_spmc_programs() {
                 if spmc_burst_owner_round(round, *count) != 0 {
                     break 'err;
                 }
-                round += 1;
+                round = round.wrapping_add(1);
             }
             return spmc_validate_all_seen(*count);
         }
@@ -7155,7 +7152,7 @@ macro parallel_spmc_programs() {
         let _arena = &raw const ARENA;
         let mut round = u64::from(zero());
         while round < 4 && !may_goto(count) {
-            let active_epoch = round * 2 + 1;
+            let active_epoch = round.wrapping_mul(2).wrapping_add(1);
             let ret = spmc_quiesce_on_owner(active_epoch, *count);
             if ret != 0 {
                 return ret;
@@ -7182,7 +7179,7 @@ macro parallel_spmc_programs() {
                 return ret;
             }
             sync_fetch_and_add(&raw mut STEALER_EPOCH, 1);
-            round += 1;
+            round = round.wrapping_add(1);
         }
         0
     }
@@ -7302,24 +7299,7 @@ macro parallel_spmc_programs() {
         parallel_test_spmc_burst__enabled,
         => [LinuxSafe, XDP]
     );
-    pending!(
-        parallel_test_spmc_singleval__init,
-        parallel_test_spmc_singleval__fini,
-        parallel_test_spmc_singleval__0,
-        parallel_test_spmc_singleval__1,
-        parallel_test_spmc_singleval__2,
-        parallel_test_spmc_resize__init,
-        parallel_test_spmc_resize__fini,
-        parallel_test_spmc_resize__0,
-        parallel_test_spmc_resize__1,
-        parallel_test_spmc_resize__2,
-        parallel_test_spmc_burst__init,
-        parallel_test_spmc_burst__fini,
-        parallel_test_spmc_burst__0,
-        parallel_test_spmc_burst__1,
-        parallel_test_spmc_burst__2,
-        => [LinuxSafe, XDP]
-    );
+    holds!(parallel_test_spmc_singleval__init, parallel_test_spmc_singleval__fini, parallel_test_spmc_singleval__0, parallel_test_spmc_singleval__1, parallel_test_spmc_singleval__2, parallel_test_spmc_resize__init, parallel_test_spmc_resize__fini, parallel_test_spmc_resize__0, parallel_test_spmc_resize__1, parallel_test_spmc_resize__2, parallel_test_spmc_burst__init, parallel_test_spmc_burst__fini, parallel_test_spmc_burst__0, parallel_test_spmc_burst__1, parallel_test_spmc_burst__2 => [LinuxSafe, XDP]);
 }
 
 /// `libarena/selftests/test_rbtree.bpf.c`: sixteen `syscall` programs over
@@ -8257,25 +8237,7 @@ macro rbtree_programs() {
         i64::from(rb_destroy(noalloc, count)).cast_unsigned()
     }
 
-    pending!(
-        test_rbtree_find_nonexistent,
-        test_rbtree_insert_existing,
-        test_rbtree_update_existing,
-        test_rbtree_insert_one,
-        test_rbtree_insert_ten,
-        test_rbtree_duplicate,
-        test_rbtree_remove_one,
-        test_rbtree_insert_many_update,
-        test_rbtree_insert_many_noalloc,
-        test_rbtree_remove_many_update,
-        test_rbtree_remove_many_noalloc,
-        test_rbtree_add_remove_circular,
-        test_rbtree_add_remove_circular_reverse,
-        test_rbtree_least_pop,
-        test_rbtree_noalloc_pop,
-        test_rbtree_alloc_check,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_rbtree_find_nonexistent, test_rbtree_insert_existing, test_rbtree_update_existing, test_rbtree_insert_one, test_rbtree_insert_ten, test_rbtree_duplicate, test_rbtree_remove_one, test_rbtree_insert_many_update, test_rbtree_insert_many_noalloc, test_rbtree_remove_many_update, test_rbtree_remove_many_noalloc, test_rbtree_add_remove_circular, test_rbtree_add_remove_circular_reverse, test_rbtree_least_pop, test_rbtree_noalloc_pop, test_rbtree_alloc_check => [LinuxSafe, XDP]);
 }
 
 /// `libarena.bpf.o`, the object `libarena/Makefile` links (`bpftool gen
@@ -8439,8 +8401,10 @@ const _: () = {
             return;
         }
         if size < 8 {
-            let last = low8((address & 7).wrapping_add(u64::from(size) - 1))
-                .cast_signed();
+            let last = low8(
+                (address & 7).wrapping_add(u64::from(size).wrapping_sub(1)),
+            )
+            .cast_signed();
             if last < shadow {
                 return;
             }
@@ -8487,7 +8451,7 @@ const _: () = {
         let mut i = u64::from(zero());
         while i < size && !may_goto(&mut count) {
             arena_store(dst.wrapping_add(i), 1, u64::from(val.cast_unsigned()));
-            i += 1;
+            i = i.wrapping_add(1);
         }
         0
     }
@@ -8616,7 +8580,7 @@ const _: () = {
         }
         let mut shadow_pages = all_pages >> 3;
         if all_pages & ((1 << 3) - 1) != 0 {
-            shadow_pages += 1;
+            shadow_pages = shadow_pages.wrapping_add(1);
         }
         if all_pages > (1 << 32) / 4096 {
             arena_stderr!("error: arena size %lx too large", all_pages);
@@ -8639,7 +8603,9 @@ const _: () = {
             );
             return (-22_i64).cast_unsigned();
         }
-        let shadow_pgoff = all_pages - shadow_pages - globals_pages;
+        let shadow_pgoff = all_pages
+            .wrapping_sub(shadow_pages)
+            .wrapping_sub(globals_pages);
         store64(
             (&raw mut __ASAN_SHADOW_MEMORY_DYNAMIC_ADDRESS).cast(),
             0,
@@ -8898,7 +8864,7 @@ const _: () = {
                     buddy_destroy(buddy(), count);
                     return i64::from(ret).cast_unsigned();
                 }
-                i += 1;
+                i = i.wrapping_add(1);
             }
             buddy_destroy(buddy(), count);
             let ret = asan_validate();
@@ -8939,7 +8905,7 @@ const _: () = {
                     buddy_destroy(buddy(), count);
                     return i64::from(ret).cast_unsigned();
                 }
-                i += 1;
+                i = i.wrapping_add(1);
             }
             buddy_destroy(buddy(), count);
             let ret = asan_validate();

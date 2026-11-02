@@ -41,4 +41,6 @@ data:
     {{ .Values.cluster.electionTicks | int64 }}
     --raft-election-jitter-ticks
     {{ .Values.cluster.electionJitterTicks | int64 }}
+    --raft-request-ticks
+    {{ .Values.cluster.requestTicks | int64 }}
 {{- end }}

@@ -2,10 +2,13 @@
 //! Native layouts follow winspd/{winspd,ioctl}.h.
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use core::{ffi::c_void, future::Future, mem, ptr, time::Duration};
+use core::{ffi::c_void, future::Future, mem, ptr};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::{ErrorKind, bail},
+    fd::AsRawFd,
+    fs::FileOptions,
+    path::PathBuf,
     result::Result,
     runtime::LocalRuntime,
 };
@@ -30,12 +33,16 @@ use windows_sys::{
                 GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
             },
             Threading::{
-                FLS_OUT_OF_INDEXES, FlsAlloc, FlsFree, FlsGetValue, FlsSetValue,
+                FLS_OUT_OF_INDEXES, FlsAlloc, FlsFree, FlsGetValue,
+                FlsSetValue, WaitForSingleObject,
             },
         },
     },
     core::GUID,
 };
+
+mod consts;
+use self::consts::*;
 
 #[repr(C)]
 struct Parameters {
@@ -102,8 +109,8 @@ struct Unit {
     debug: u32,
 }
 
-const _: () = assert!(mem::size_of::<Parameters>() == 128);
-const _: () = assert!(mem::size_of::<Status>() == 32);
+const _: () = assert!(mem::size_of::<Parameters>() == PARAMETERS_BYTES);
+const _: () = assert!(mem::size_of::<Status>() == STATUS_BYTES);
 
 struct Library {
     module: HMODULE,
@@ -136,7 +143,7 @@ impl Library {
     fn open() -> Result<Self> {
         // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
         // winspd.inf installs its native DLL in DIRID 11 (System32).
-        let path = wide("winspd-x64.dll");
+        let path = wide(LIBRARY);
         let module = unsafe {
             LoadLibraryExW(
                 path.as_ptr(),
@@ -156,17 +163,11 @@ impl Library {
             unsafe {
                 Ok(Self {
                     module,
-                    create: mem::transmute(symbol(b"SpdStorageUnitCreate\0")?),
-                    start: mem::transmute(symbol(
-                        b"SpdStorageUnitStartDispatcher\0",
-                    )?),
-                    shutdown: mem::transmute(symbol(
-                        b"SpdStorageUnitShutdown\0",
-                    )?),
-                    wait: mem::transmute(symbol(
-                        b"SpdStorageUnitWaitDispatcher\0",
-                    )?),
-                    delete: mem::transmute(symbol(b"SpdStorageUnitDelete\0")?),
+                    create: mem::transmute(symbol(SYMBOL_CREATE)?),
+                    start: mem::transmute(symbol(SYMBOL_START)?),
+                    shutdown: mem::transmute(symbol(SYMBOL_SHUTDOWN)?),
+                    wait: mem::transmute(symbol(SYMBOL_WAIT)?),
+                    delete: mem::transmute(symbol(SYMBOL_DELETE)?),
                 })
             }
         })();
@@ -261,13 +262,18 @@ unsafe fn io(
             let text = format!(
                 "NVMe Windows command opcode={opcode} lba={address} blocks={blocks}: {error:?}\n"
             );
-            builtins::pipe::write(text.as_bytes(), 2, text.len() as u64, false)
-                .await
+            builtins::pipe::write(
+                text.as_bytes(),
+                crate::consts::STDERR.as_raw_fd(),
+                text.len() as u64,
+                false,
+            )
+            .await
         });
         unsafe {
-            (*completion).status = 2;
-            (*completion).sense = 4;
-            (*completion).asc = 0x44;
+            (*completion).status = CHECK_CONDITION;
+            (*completion).sense = HARDWARE_ERROR;
+            (*completion).asc = INTERNAL_TARGET_FAILURE;
         }
     }
     1
@@ -350,7 +356,7 @@ fn device(path: &str, access: u32) -> Result<Handle> {
 // A volume resolves through its physical device before reading the namespace
 // serial. File-system redirectors do not provide storage descriptors.
 fn control(handle: &Handle, code: u32, input: &[u8]) -> Result<Vec<u8>> {
-    let mut bytes = vec![0u8; 4096];
+    let mut bytes = vec![0u8; CONTROL_BYTES];
     loop {
         let mut length = 0;
         // SAFETY: both buffers remain live for this synchronous metadata call.
@@ -419,7 +425,7 @@ fn serial(volume: &str) -> Result<String> {
 }
 
 fn volume(uuid: &str) -> Result<Option<String>> {
-    let mut name = [0u16; 1024];
+    let mut name = [0u16; VOLUME_NAME_UNITS];
     let first =
         unsafe { FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32) };
     if first == INVALID_HANDLE_VALUE {
@@ -476,10 +482,10 @@ fn volume(uuid: &str) -> Result<Option<String>> {
 // 교시: "Windows 에서는 D: 와 같이 드라이브로"
 async fn mount(uuid: &str, target: &str) -> Result<String> {
     let point = wide(&format!("{}\\", target.trim_end_matches('\\')));
-    for _ in 0..200 {
+    for _ in 0..ENUMERATION_ATTEMPTS {
         if let Some(volume) = volume(uuid)? {
             let name = wide(&volume);
-            let mut current = [0u16; 1024];
+            let mut current = [0u16; VOLUME_NAME_UNITS];
             if unsafe {
                 GetVolumeNameForVolumeMountPointW(
                     point.as_ptr(),
@@ -498,12 +504,59 @@ async fn mount(uuid: &str, target: &str) -> Result<String> {
             }
             return Ok(volume);
         }
-        builtins::time::sleep(Duration::from_millis(25)).await?;
+        builtins::time::sleep(ENUMERATION_INTERVAL).await?;
     }
     bail!(
         TimedOut,
         "Windows volume enumeration did not publish the namespace"
     );
+}
+
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+// 예외는 없다."
+async fn flush_volume(volume: &str) -> Result<()> {
+    let path = PathBuf::try_from(volume.trim_end_matches('\\'))?;
+    let file =
+        builtins::fs::open_file(&path, FileOptions::default().read_write())
+            .await?;
+    let flushed = builtins::fs::fsync(file.as_raw_fd()).await;
+    let closed = file.close().await;
+    flushed.and(closed)
+}
+
+// 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
+// 언마운트가능한 상태로 하라. 즉, 이동식 장치와 같은 상태여야 한다."
+fn unmount(volume: &str, target: &str) -> Result<()> {
+    let point = wide(&format!("{}\\", target.trim_end_matches('\\')));
+    let expected = wide(volume);
+    let mut current = [0u16; VOLUME_NAME_UNITS];
+    // SAFETY: the native mount manager reads these terminated path buffers.
+    if unsafe {
+        GetVolumeNameForVolumeMountPointW(
+            point.as_ptr(),
+            current.as_mut_ptr(),
+            current.len() as u32,
+        )
+    } == 0
+    {
+        let error = unsafe { GetLastError() };
+        if matches!(
+            error,
+            ERROR_PATH_NOT_FOUND
+                | ERROR_FILE_NOT_FOUND
+                | ERROR_NOT_READY
+                | ERROR_INVALID_NAME
+        ) {
+            return Ok(());
+        }
+        return status(error);
+    }
+    if current.starts_with(&expected)
+        && unsafe { DeleteVolumeMountPointW(point.as_ptr()) } == 0
+    {
+        status(unsafe { GetLastError() })?;
+    }
+    Ok(())
 }
 
 pub(super) async fn run(
@@ -537,9 +590,11 @@ pub(super) async fn run(
         parameters.guid = GUID::from_u128(uuid);
         parameters.blocks = host.namespace.blocks;
         parameters.block_size = host.namespace.block_size;
-        parameters.product = *b"NVMe WebSocket  ";
-        parameters.revision = *b"0001";
-        parameters.flags = u32::from(read_only) | (1 << 1) | (1 << 3);
+        parameters.product = PRODUCT;
+        parameters.revision = REVISION;
+        // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
+        // 언마운트가능한 상태로 하라. 즉, 이동식 장치와 같은 상태여야 한다."
+        parameters.flags = u32::from(read_only) | CACHE_SUPPORTED;
         parameters.maximum = MAX_DATA as u32;
         // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
         // WinSpd retains this table by address. Keep its allocation through
@@ -559,20 +614,32 @@ pub(super) async fn run(
             (*unit).context = (&raw const *host).cast_mut().cast();
         }
         let result: Result<()> = async {
-            status(unsafe { (api.start)(unit, 1) })?;
+            status(unsafe { (api.start)(unit, DISPATCHERS) })?;
             let volume = mount(&host.namespace.uuid, target).await?;
             // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시
             // 자동으로 제거되도록 하라."
             let parent = async {
-                while !owner.stopped() {
+                loop {
+                    // The native dispatcher completes after Windows ejects
+                    // the disk and flushes its final remote command.
+                    match unsafe { WaitForSingleObject((*unit).dispatcher, 0) }
+                    {
+                        WAIT_OBJECT_0 => return Ok(true),
+                        WAIT_FAILED => status(unsafe { GetLastError() })?,
+                        _ => {}
+                    }
+                    if owner.stopped() {
+                        return Ok(false);
+                    }
                     builtins::time::sleep(super::super::consts::OWNER_INTERVAL)
                         .await?;
                 }
-                Ok(())
             };
-            let result: Result<()> =
+            let result: Result<bool> =
                 match wasm_direct_core::futures::future::select(
-                    core::pin::pin!(super::stopped(stop)),
+                    core::pin::pin!(async {
+                        super::stopped(stop).await.map(|()| false)
+                    }),
                     core::pin::pin!(parent),
                 )
                 .await
@@ -586,26 +653,15 @@ pub(super) async fn run(
                         _,
                     )) => result,
                 };
-            let flushed = if read_only {
+            let flushed = if read_only || matches!(result, Ok(true)) {
                 Ok(())
             } else {
-                device(&volume, GENERIC_READ | GENERIC_WRITE).and_then(
-                    |handle| {
-                        if unsafe { FlushFileBuffers(handle.0) } == 0 {
-                            status(unsafe { GetLastError() })?;
-                        }
-                        Ok(())
-                    },
-                )
+                flush_volume(&volume).await
             };
-            let point = wide(&format!("{}\\", target.trim_end_matches('\\')));
-            let removed = unsafe { DeleteVolumeMountPointW(point.as_ptr()) };
+            let removed = unmount(&volume, target);
             result?;
             flushed?;
-            if removed == 0 {
-                status(unsafe { GetLastError() })?;
-            }
-            Ok(())
+            removed
         }
         .await;
         unsafe {

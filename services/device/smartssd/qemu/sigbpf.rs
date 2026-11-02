@@ -84,6 +84,7 @@ type Begin = unsafe extern "C" fn(
 ) -> u16;
 type Run = unsafe extern "C" fn(*mut c_void, *mut u64) -> u16;
 type Access = unsafe extern "C" fn(*const c_void, u32) -> u8;
+type WorkLimit = unsafe extern "C" fn(*const c_void) -> u64;
 type End = unsafe extern "C" fn(*mut c_void);
 type FirmwarePrepare = unsafe extern "C" fn(
     *mut c_void,
@@ -109,6 +110,7 @@ struct Endpoint {
     begin: Option<Begin>,
     run: Option<Run>,
     access: Option<Access>,
+    work_limit: Option<WorkLimit>,
     end: Option<End>,
     firmware_prepare: Option<FirmwarePrepare>,
     firmware_install: Option<FirmwareInstall>,
@@ -212,6 +214,7 @@ unsafe fn open(
             begin: None,
             run: None,
             access: None,
+            work_limit: None,
             end: None,
             firmware_prepare: None,
             firmware_install: None,
@@ -265,6 +268,9 @@ unsafe fn open(
         state.begin = Some(entry!(c"sigbpf_nvme_begin", Begin));
         state.run = Some(entry!(c"sigbpf_nvme_run", Run));
         state.access = Some(entry!(c"sigbpf_nvme_access", Access));
+        state.work_limit = symbol(state.library, c"sigbpf_nvme_work_limit")
+            .ok()
+            .map(|pointer| std::mem::transmute::<*mut c_void, WorkLimit>(pointer));
         state.end = Some(entry!(c"sigbpf_nvme_end", End));
         state.firmware_prepare =
             Some(entry!(c"sigbpf_nvme_firmware_prepare", FirmwarePrepare));

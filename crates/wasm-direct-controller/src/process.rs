@@ -141,12 +141,17 @@ impl Processes {
         builtins::process::terminate(process).await
     }
 
+    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+    #[cfg(windows)]
+    pub(crate) async fn completion(&self, process: u64) -> Result<Completion> {
+        self.call(Request::Release(process)).await
+    }
+
     pub(crate) async fn release(&self, process: u64) -> Result<()> {
         #[cfg(windows)]
         {
             // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-            let completion: Completion =
-                self.call(Request::Release(process)).await?;
+            let completion = self.completion(process).await?;
             if completion.code != 0 {
                 if let Some(diagnostics) = &self.diagnostics {
                     diagnostics

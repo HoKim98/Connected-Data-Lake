@@ -92,6 +92,20 @@ fn string(value: &Value) -> Result<&str> {
     value.as_str().ok_or_else(|| ErrorKind::InvalidInput.into())
 }
 
+// 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+// Snapshot replies already have the public response representation. Forward
+// the resident's bytes without rebuilding the resource and topology trees.
+pub(crate) fn snapshot(request: &Request) -> Option<Call> {
+    if request.method != crate::consts::GET {
+        return None;
+    }
+    match request.path.as_str() {
+        crate::consts::LOCAL | crate::consts::RESOURCES => Some(Call::Document),
+        crate::consts::WORKSPACE => Some(Call::WorkspaceRead),
+        _ => None,
+    }
+}
+
 pub async fn execute(
     owner: &mut dyn Resources,
     request: Request,
@@ -146,9 +160,6 @@ pub async fn execute(
                 body,
             })
             .await;
-    }
-    if path == "/v1/workspace" && method == "GET" {
-        return owner.call(Call::WorkspaceRead).await;
     }
     #[cfg(feature = "modec")]
     if path == "/v1/modec" && method == "POST" {
@@ -339,10 +350,6 @@ pub async fn execute(
         return owner
             .call(Call::Unmount(string(&value["id"])?.into()))
             .await;
-    }
-    if method == "GET" && matches!(path.as_str(), "/v1/resources" | "/v1/local")
-    {
-        return owner.call(Call::Document).await;
     }
     Err(ErrorKind::NotFound.into())
 }

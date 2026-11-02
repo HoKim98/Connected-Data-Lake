@@ -178,7 +178,7 @@ const _: () = {
         r0
     }
 
-    pending!(
+    holds!(
         bounded_loop_count_to_4,
         bounded_loop_count_to_20,
         from_positive_unknown_to_4,
@@ -259,12 +259,12 @@ const _: () = {
         r0
     }
 
-    pending!(
+    holds!(
         loop_containing_a_forward_jump,
-        jumps_out_rather_than_in,
         loop_start_in_the_middle,
         => [LinuxSafe, XDP]
     );
+    pending!(jumps_out_rather_than_in => [LinuxSafe, XDP]);
     breaks!(loop_start_in_the_middle_unprivileged => [LinuxSafe, XDP]);
 };
 
@@ -414,7 +414,7 @@ const _: () = {
     }
 
     holds!(back_jump_to_1st_insn_1 => [LinuxSafe, XDP]);
-    pending!(back_jump_to_1st_insn_2, jump_to_1st_insn_2 => [LinuxSafe, XDP]);
+    holds!(back_jump_to_1st_insn_2, jump_to_1st_insn_2 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_loops1.c:252`, `:280` and `:315`, `not_an_inifinite_loop`,
@@ -1421,7 +1421,8 @@ const _: () = {
         0
     }
 
-    pending!(test1, test2, test3, test4 => [LinuxSafe, XDP]);
+    holds!(test2, test3 => [LinuxSafe, XDP]);
+    pending!(test1, test4 => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_iterating_callbacks.c:657` to `:745`, "check add const",
@@ -1548,7 +1549,7 @@ const _: () = {
         r0
     }
 
-    pending!(check_add_const => [LinuxSafe, XDP]);
+    holds!(check_add_const => [LinuxSafe, XDP]);
     breaks!(
         check_add_const_3regs,
         check_add_const_3regs_2if,
@@ -2215,7 +2216,7 @@ const _: () = {
     }
 
     holds!(nested_loops => [LinuxSafe, XDP]);
-    pending!(while_true => [LinuxSafe, XDP]);
+    holds!(while_true => [LinuxSafe, XDP]);
 };
 
 /// `progs/loop3.c:9`, `while_true`: the `raw_tracepoint` program adds
@@ -3605,23 +3606,22 @@ const _: () = {
             }
 
             #[$($event_inline)*]
-            #[allow(clippy::too_many_arguments)]
-            fn __on_event(pidmap: &'static BpfMap, eventmap: &'static BpfMap, symbolmap: &'static BpfMap, statsmap: &'static BpfMap, perfmap: &'static BpfMap, stackmap: &'static BpfMap, ctx: *const BpfRawTracepointArgs<4, BPF_PROG_TYPE_RAW_TRACEPOINT>, pid_tgid: u64) -> i32 {
+            fn __on_event(ctx: *const BpfRawTracepointArgs<4, BPF_PROG_TYPE_RAW_TRACEPOINT>, pid_tgid: u64) -> i32 {
                 let pid = low32(pid_tgid >> 32).cast_signed();
-                let pid_data = bpf_map_lookup_elem(pidmap, (&raw const pid).cast());
+                let pid_data = bpf_map_lookup_elem(&raw const PIDMAP, (&raw const pid).cast());
                 if pid_data.is_null() {
                     return 0;
                 }
                 let zero: i32 = 0;
-                let event = bpf_map_lookup_elem(eventmap, (&raw const zero).cast());
+                let event = bpf_map_lookup_elem(&raw const EVENTMAP, (&raw const zero).cast());
                 if event.is_null() {
                     return 0;
                 }
                 store32(event, 0, u64::from(pid.cast_unsigned()));
                 store32(event, 4, pid_tgid);
                 bpf_get_current_comm(event.wrapping_add(8), 16);
-                store32(event, 28, bpf_get_stackid(ctx.cast(), stackmap, 256));
-                store32(event, 24, bpf_get_stackid(ctx.cast(), stackmap, 0));
+                store32(event, 28, bpf_get_stackid(ctx.cast(), &raw const STACKMAP, 256));
+                store32(event, 24, bpf_get_stackid(ctx.cast(), &raw const STACKMAP, 0));
                 let mut thread_state_current: u64 = 0;
                 bpf_probe_read_user(
                     (&raw mut thread_state_current).cast(),
@@ -3663,7 +3663,7 @@ const _: () = {
                         8,
                         user(thread_state, load32(pid_data, 16)),
                     );
-                    let symbol_counter = bpf_map_lookup_elem(symbolmap, sym.as_ptr());
+                    let symbol_counter = bpf_map_lookup_elem(&raw const SYMBOLMAP, sym.as_ptr());
                     if symbol_counter.is_null() {
                         return 0;
                     }
@@ -3679,15 +3679,15 @@ const _: () = {
                                 .cast_signed()
                                 .wrapping_mul(64)
                                 .wrapping_add(cur_cpu);
-                            let mut symbol_id = bpf_map_lookup_elem(symbolmap, sym.as_ptr());
+                            let mut symbol_id = bpf_map_lookup_elem(&raw const SYMBOLMAP, sym.as_ptr());
                             if symbol_id.is_null() {
                                 bpf_map_update_elem(
-                                    symbolmap,
+                                    &raw const SYMBOLMAP,
                                     sym.as_ptr(),
                                     (&raw const zero).cast(),
                                     0,
                                 );
-                                symbol_id = bpf_map_lookup_elem(symbolmap, sym.as_ptr());
+                                symbol_id = bpf_map_lookup_elem(&raw const SYMBOLMAP, sym.as_ptr());
                                 if symbol_id.is_null() {
                                     return 0;
                                 }
@@ -3713,12 +3713,12 @@ const _: () = {
                 } else {
                     store8(event, 34, 1);
                 }
-                let stats = bpf_map_lookup_elem(statsmap, (&raw const zero).cast());
+                let stats = bpf_map_lookup_elem(&raw const STATSMAP, (&raw const zero).cast());
                 if !stats.is_null() {
                     store32(stats, 0, load32(stats, 0).wrapping_add(1));
                 }
                 store32(event, HAS_META, 0);
-                bpf_perf_event_output(ctx.cast(), perfmap, 0, event, METADATA);
+                bpf_perf_event_output(ctx.cast(), &raw const PERFMAP, 0, event, METADATA);
                 0
             }
 
@@ -3728,21 +3728,11 @@ const _: () = {
                 let context = ptr::from_ref(context);
                 let [first, second, third, fourth, fifth] = pid_tgid;
                 let mut ret: i32 = 0;
-                ret |= __on_event(
-                    &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, first,
-                );
-                ret |= __on_event(
-                    &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, second,
-                );
-                ret |= __on_event(
-                    &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, third,
-                );
-                ret |= __on_event(
-                    &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, fourth,
-                );
-                ret |= __on_event(
-                    &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, fifth,
-                );
+                ret |= __on_event(context, first);
+                ret |= __on_event(context, second);
+                ret |= __on_event(context, third);
+                ret |= __on_event(context, fourth);
+                ret |= __on_event(context, fifth);
                 u64::from(ret.cast_unsigned())
             }
 
@@ -3965,31 +3955,35 @@ const _: () = {
     }
 
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
     fn __on_event(
-        pidmap: &'static BpfMap,
-        eventmap: &'static BpfMap,
-        statsmap: &'static BpfMap,
-        perfmap: &'static BpfMap,
-        stackmap: &'static BpfMap,
         ctx: *const BpfRawTracepointArgs<4, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
     ) -> i32 {
         let pid = low32(pid_tgid >> 32).cast_signed();
-        let pid_data = bpf_map_lookup_elem(pidmap, (&raw const pid).cast());
+        let pid_data =
+            bpf_map_lookup_elem(&raw const PIDMAP, (&raw const pid).cast());
         if pid_data.is_null() {
             return 0;
         }
         let zero: i32 = 0;
-        let event = bpf_map_lookup_elem(eventmap, (&raw const zero).cast());
+        let event =
+            bpf_map_lookup_elem(&raw const EVENTMAP, (&raw const zero).cast());
         if event.is_null() {
             return 0;
         }
         store32(event, 0, u64::from(pid.cast_unsigned()));
         store32(event, 4, pid_tgid);
         bpf_get_current_comm(event.wrapping_add(8), 16);
-        store32(event, 28, bpf_get_stackid(ctx.cast(), stackmap, 256));
-        store32(event, 24, bpf_get_stackid(ctx.cast(), stackmap, 0));
+        store32(
+            event,
+            28,
+            bpf_get_stackid(ctx.cast(), &raw const STACKMAP, 256),
+        );
+        store32(
+            event,
+            24,
+            bpf_get_stackid(ctx.cast(), &raw const STACKMAP, 0),
+        );
         let mut thread_state_current: u64 = 0;
         bpf_probe_read_user(
             (&raw mut thread_state_current).cast(),
@@ -4061,12 +4055,19 @@ const _: () = {
         } else {
             store8(event, 34, 1);
         }
-        let stats = bpf_map_lookup_elem(statsmap, (&raw const zero).cast());
+        let stats =
+            bpf_map_lookup_elem(&raw const STATSMAP, (&raw const zero).cast());
         if !stats.is_null() {
             store32(stats, 0, load32(stats, 0).wrapping_add(1));
         }
         store32(event, HAS_META, 0);
-        bpf_perf_event_output(ctx.cast(), perfmap, 0, event, METADATA);
+        bpf_perf_event_output(
+            ctx.cast(),
+            &raw const PERFMAP,
+            0,
+            event,
+            METADATA,
+        );
         0
     }
 
@@ -4078,21 +4079,11 @@ const _: () = {
         let context = core::ptr::from_ref(context);
         let [first, second, third, fourth, fifth] = pid_tgid;
         let mut ret: i32 = 0;
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, first,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, second,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, third,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, fourth,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &STATSMAP, &PERFMAP, &STACKMAP, context, fifth,
-        );
+        ret |= __on_event(context, first);
+        ret |= __on_event(context, second);
+        ret |= __on_event(context, third);
+        ret |= __on_event(context, fourth);
+        ret |= __on_event(context, fifth);
         u64::from(ret.cast_unsigned())
     }
 
@@ -4214,32 +4205,35 @@ const _: () = {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn __on_event(
-        pidmap: &'static BpfMap,
-        eventmap: &'static BpfMap,
-        symbolmap: &'static BpfMap,
-        statsmap: &'static BpfMap,
-        perfmap: &'static BpfMap,
-        stackmap: &'static BpfMap,
         ctx: *const BpfRawTracepointArgs<4, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         pid_tgid: u64,
     ) -> i32 {
         let pid = low32(pid_tgid >> 32).cast_signed();
-        let pid_data = bpf_map_lookup_elem(pidmap, (&raw const pid).cast());
+        let pid_data =
+            bpf_map_lookup_elem(&raw const PIDMAP, (&raw const pid).cast());
         if pid_data.is_null() {
             return 0;
         }
         let zero: i32 = 0;
-        let event = bpf_map_lookup_elem(eventmap, (&raw const zero).cast());
+        let event =
+            bpf_map_lookup_elem(&raw const EVENTMAP, (&raw const zero).cast());
         if event.is_null() {
             return 0;
         }
         store32(event, 0, u64::from(pid.cast_unsigned()));
         store32(event, 4, pid_tgid);
         bpf_get_current_comm(event.wrapping_add(8), 16);
-        store32(event, 28, bpf_get_stackid(ctx.cast(), stackmap, 256));
-        store32(event, 24, bpf_get_stackid(ctx.cast(), stackmap, 0));
+        store32(
+            event,
+            28,
+            bpf_get_stackid(ctx.cast(), &raw const STACKMAP, 256),
+        );
+        store32(
+            event,
+            24,
+            bpf_get_stackid(ctx.cast(), &raw const STACKMAP, 0),
+        );
         let mut thread_state_current: u64 = 0;
         bpf_probe_read_user(
             (&raw mut thread_state_current).cast(),
@@ -4283,7 +4277,8 @@ const _: () = {
                 8,
                 user(thread_state, load32(pid_data, 16)),
             );
-            let symbol_counter = bpf_map_lookup_elem(symbolmap, sym.as_ptr());
+            let symbol_counter =
+                bpf_map_lookup_elem(&raw const SYMBOLMAP, sym.as_ptr());
             if symbol_counter.is_null() {
                 return 0;
             }
@@ -4315,16 +4310,18 @@ const _: () = {
                         .wrapping_mul(64)
                         .wrapping_add(cur_cpu);
                     let mut symbol_id =
-                        bpf_map_lookup_elem(symbolmap, sym.as_ptr());
+                        bpf_map_lookup_elem(&raw const SYMBOLMAP, sym.as_ptr());
                     if symbol_id.is_null() {
                         bpf_map_update_elem(
-                            symbolmap,
+                            &raw const SYMBOLMAP,
                             sym.as_ptr(),
                             (&raw const zero).cast(),
                             0,
                         );
-                        symbol_id =
-                            bpf_map_lookup_elem(symbolmap, sym.as_ptr());
+                        symbol_id = bpf_map_lookup_elem(
+                            &raw const SYMBOLMAP,
+                            sym.as_ptr(),
+                        );
                         if symbol_id.is_null() {
                             bpf_iter_num_destroy(it);
                             return 0;
@@ -4359,12 +4356,19 @@ const _: () = {
         } else {
             store8(event, 34, 1);
         }
-        let stats = bpf_map_lookup_elem(statsmap, (&raw const zero).cast());
+        let stats =
+            bpf_map_lookup_elem(&raw const STATSMAP, (&raw const zero).cast());
         if !stats.is_null() {
             store32(stats, 0, load32(stats, 0).wrapping_add(1));
         }
         store32(event, HAS_META, 0);
-        bpf_perf_event_output(ctx.cast(), perfmap, 0, event, METADATA);
+        bpf_perf_event_output(
+            ctx.cast(),
+            &raw const PERFMAP,
+            0,
+            event,
+            METADATA,
+        );
         0
     }
 
@@ -4377,26 +4381,11 @@ const _: () = {
         let context = core::ptr::from_ref(context);
         let [first, second, third, fourth, fifth] = pid_tgid;
         let mut ret: i32 = 0;
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP,
-            context, first,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP,
-            context, second,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP,
-            context, third,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP,
-            context, fourth,
-        );
-        ret |= __on_event(
-            &PIDMAP, &EVENTMAP, &SYMBOLMAP, &STATSMAP, &PERFMAP, &STACKMAP,
-            context, fifth,
-        );
+        ret |= __on_event(context, first);
+        ret |= __on_event(context, second);
+        ret |= __on_event(context, third);
+        ret |= __on_event(context, fourth);
+        ret |= __on_event(context, fifth);
         u64::from(ret.cast_unsigned())
     }
 
@@ -5294,5 +5283,6 @@ const _: () = {
         r0
     }
 
-    pending!(mul_loop, mul_loop_memory_iterations => [EBPF]);
+    holds!(mul_loop => [EBPF]);
+    pending!(mul_loop_memory_iterations => [EBPF]);
 };

@@ -45,8 +45,20 @@ extern "C" {
         errp: *mut *mut ffi::Error,
     );
     fn nvme_update_dsm_limits_native(n: *mut NvmeCtrl, ns: *mut NvmeNamespace);
-    static trace_events_enabled_count: i32;
-    static _TRACE_PCI_NVME_SIGBPF_DATA_DSTATE: u16;
+    static mut _TRACE_PCI_NVME_SIGBPF_DATA_DSTATE: u16;
+}
+
+pub(crate) fn tracing() -> bool {
+    use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+    // SAFETY: QEMU owns these naturally aligned globals and updates the event
+    // switch atomically. Match the generated event's relaxed load before its
+    // log-backend switch; CONFIG_TRACE_LOG alone enables the backend globally.
+    unsafe {
+        AtomicU16::from_ptr(&raw mut _TRACE_PCI_NVME_SIGBPF_DATA_DSTATE)
+            .load(Ordering::Relaxed) != 0
+            && AtomicU32::from_ptr(&raw mut ffi::qemu_loglevel)
+                .load(Ordering::Relaxed) & ffi::LOG_TRACE != 0
+    }
 }
 
 pub(crate) unsafe fn word(cmd: *const NvmeCmd, offset: usize) -> u32 {
@@ -286,10 +298,7 @@ impl Drop for Payload {
 unsafe fn trace_payload(ns: *mut NvmeNamespace, payload: &Payload) {
     // SAFETY: Match QEMU's log trace backend and generated event state.
     unsafe {
-        if trace_events_enabled_count != 0
-            && _TRACE_PCI_NVME_SIGBPF_DATA_DSTATE != 0
-            && ffi::qemu_loglevel & ffi::LOG_TRACE != 0
-        {
+        if tracing() {
             ffi::qemu_log(
                 c"pci_nvme_sigbpf_data nsid=%u len=%llu borrowed=%d\n".as_ptr(),
                 (*ns).params.nsid,

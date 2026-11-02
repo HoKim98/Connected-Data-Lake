@@ -18,10 +18,49 @@ mod relations;
 mod transition;
 mod quiesce;
 mod flow;
-use flow::{Extent, LANES};
-const CHUNK: u64 = 256 << 10;
+mod executor;
+mod whole;
+#[allow(dead_code, unexpected_cfgs)]
+mod controller;
+use flow::{Extent, LANES, CHUNK};
 const REGION: usize = 16 << 20;
 const NETWORK: u32 = 10_000;
+
+fn owned_controller() -> io::Result<Option<executor::Executor<96>>> {
+    let native = env::var("SIGBPF_OWNED_NATIVE").is_ok_and(|mode| mode == "1");
+    let program = env::var_os("SIGBPF_OWNED_CONTROLLER");
+    if program.is_none() && !native { return Ok(None); }
+    static IMAGE: OnceLock<Result<Arc<executor::Executable>, String>> = OnceLock::new();
+    let image = IMAGE.get_or_init(|| (|| -> io::Result<_> {
+        if native {
+            return Ok(executor::Executable::native::<96>(|input, output| {
+                output.copy_from_slice(&controller::Controller::step(input.try_into().unwrap()));
+            }));
+        }
+        let program = program.ok_or(io::ErrorKind::InvalidInput)?;
+        let relation = env::var_os("SIGBPF_OWNED_RELATION").ok_or(io::ErrorKind::InvalidInput)?;
+        if let Some(link) = env::var_os("SIGBPF_OWNED_LINK_FD") {
+            use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+            let raw = link.to_str().ok_or(io::ErrorKind::InvalidInput)?.parse::<i32>()
+                .map_err(io::Error::other)?;
+            // Atomic duplication retains the launcher's live registration.
+            let raw = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 0) };
+            if raw < 0 { return Err(io::Error::last_os_error()); }
+            let retained = unsafe { OwnedFd::from_raw_fd(raw) };
+            return executor::Executable::retain::<96>(retained.as_fd());
+        }
+        if let Some(channel) = env::var_os("SIGBPF_OWNED_CHANNEL") {
+            let channel = channel.to_str().ok_or(io::ErrorKind::InvalidInput)?.parse::<u32>()
+                .map_err(io::Error::other)?;
+            let ordering = env::var("SIGBPF_OWNED_ORDER").map_err(io::Error::other)?
+                .split(',').map(str::parse::<u16>).collect::<Result<Vec<_>, _>>()
+                .map_err(io::Error::other)?;
+            return executor::Executable::kernel::<96>(&fs::read(program)?, &fs::read(relation)?, &ordering, channel);
+        }
+        executor::Executable::load::<96>(fs::read(program)?, fs::read(relation)?, &[])
+    })().map_err(|error| error.to_string()));
+    executor::Executor::open(image.as_ref().map_err(|error| io::Error::other(error.clone()))?.clone()).map(Some)
+}
 
 #[repr(C)]
 pub struct FileSpec {
@@ -153,6 +192,19 @@ impl Policy {
         let output = self.image.as_ref().map_or_else(|| Ok(native(args, self.generation)),
             |image| image.invoke(args))?;
         self.returned(args, output)
+    }
+
+    fn steps(&self, rows: &mut [[u64; 6]]) -> io::Result<()> {
+        if let Some(image) = &self.image { image.invoke_rows(rows)?; }
+        else {
+            for row in rows.iter_mut() {
+                row[5] = native(row[..5].try_into().unwrap(), self.generation);
+            }
+        }
+        for row in rows {
+            self.returned(row[..5].try_into().unwrap(), row[5])?;
+        }
+        Ok(())
     }
 
     fn restricted_step(&self, previous: &[Arc<Self>], args: [u64; 5]) -> io::Result<u64> {
@@ -432,6 +484,7 @@ fn acquire(generation: u64) -> io::Result<(Arc<Policy>, Vec<Arc<Policy>>)> {
 }
 
 struct ActiveImage {
+    controller: Option<executor::Executor<96>>,
     identity: u64,
     policy: std::cell::RefCell<Arc<Policy>>,
     preceding: std::cell::RefCell<Vec<Arc<Policy>>>,
@@ -439,6 +492,8 @@ struct ActiveImage {
     profile: bool,
     elapsed: std::cell::Cell<u64>,
     cpu_elapsed: std::cell::Cell<u64>,
+    batch_calls: std::cell::Cell<u64>,
+    batch_rows: std::cell::Cell<u64>,
     transport: Option<Arc<attach::Image>>,
     snapshot: Option<SnapshotIdentity>,
     summary_cache: std::cell::Cell<Option<(u64, bool)>>,
@@ -475,6 +530,33 @@ impl ActiveImage {
 
 impl flow::Image for ActiveImage {
     fn generation(&self) -> u64 { self.identity }
+    fn whole(&self) -> bool { self.controller.is_some() }
+    fn chained(&self) -> bool { self.controller.as_ref().is_some_and(|controller| controller.chained()) }
+    fn state(&self, input: [u64; 96]) -> Result<[u64; 96], i32> {
+        self.controller.as_ref().ok_or(libc::ENOTSUP)?.step(input)
+            .map_err(|error| error.raw_os_error().unwrap_or(libc::EIO))
+    }
+    fn states(&self, words: &mut [[u64; 96]], carried: usize) -> Result<(), i32> {
+        self.controller.as_ref().ok_or(libc::ENOTSUP)?.chain(words, carried)
+            .map_err(|error| error.raw_os_error().unwrap_or(libc::EIO))
+    }
+    fn steps(&self, rows: &mut [[u64; 6]]) -> Result<(), i32> {
+        if self.transport.is_none() && self.snapshot.is_none() && !self.profile
+            && self.preceding.borrow().is_empty() {
+            let image = self.policy();
+            image.steps(rows).map_err(|error| error.raw_os_error().unwrap_or(libc::EIO))?;
+            if image.image.is_some() && rows.len() > 1 {
+                self.batch_calls.set(self.batch_calls.get() + 1);
+                self.batch_rows.set(self.batch_rows.get() + rows.len() as u64);
+            }
+            Ok(())
+        } else {
+            for row in rows {
+                row[5] = self.step(row[..5].try_into().unwrap())?;
+            }
+            Ok(())
+        }
+    }
     fn step(&self, input: [u64; 5]) -> Result<u64, i32> {
         let cpu = self.profile.then(thread_cpu_ns).transpose()
             .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
@@ -532,6 +614,11 @@ impl flow::Image for ActiveImage {
 
 impl Drop for ActiveImage {
     fn drop(&mut self) {
+        if self.batch_calls.get() != 0 {
+            let image = self.policy.borrow();
+            let _ = event("batch_calls", image.generation, image.channel, self.batch_calls.get());
+            let _ = event("batch_rows", image.generation, image.channel, self.batch_rows.get());
+        }
         if self.profile {
             let image = self.policy.borrow();
             let _ = event("execution_ns", image.generation, image.channel, self.elapsed.get());
@@ -615,13 +702,13 @@ impl Transfer {
         self.flow.start(lane, owner, &mut port).map(|_| ()).map_err(flow_error)
     }
 
-    fn complete(&mut self, owner: Reply, credit: usize, record: Record, context: *mut libc::c_void)
+    fn complete(&mut self, owners: &mut Vec<Reply>, credit: usize, record: Record, context: *mut libc::c_void)
         -> io::Result<bool> {
         let (generation, channel) = self.flow.image().binding();
         let effects = self.flow.image().effects.clone();
         let mut port = NativePort { client: &self.client, record, context,
             generation, channel, credit, effects: &effects };
-        self.flow.complete(owner, credit, &mut port).map_err(flow_error)
+        self.flow.complete_batch(owners, credit, &mut port).map_err(flow_error)
     }
 
     fn resume(&mut self, credit: usize, record: Record, context: *mut libc::c_void)
@@ -676,6 +763,7 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
     let admission = Instant::now();
     let transport = transport_image()?;
     let (image, preceding) = acquire(if process_scope() { generation } else { selected })?;
+    let controller = owned_controller()?;
     let admission_ns = admission.elapsed().as_nanos() as u64;
 
     let arena = arena()?;
@@ -721,10 +809,11 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
         initial.push(Frame::new(&arena, &[0; 16], CHUNK as usize + 4095)
             .map_err(|e| io::Error::other(format!("{e:?}")))?);
     }
-    let flow = flow::Flow::new(ActiveImage { identity: selected, policy: std::cell::RefCell::new(image),
+    let flow = flow::Flow::new(ActiveImage { controller, identity: selected, policy: std::cell::RefCell::new(image),
         preceding: std::cell::RefCell::new(preceding), cutover: Cutover::configured(),
         profile: env::var_os("SIGBPF_TIKV_PROFILE").is_some(), elapsed: std::cell::Cell::new(0),
         cpu_elapsed: std::cell::Cell::new(0), transport, snapshot, summary_cache: std::cell::Cell::new(None),
+        batch_calls: std::cell::Cell::new(0), batch_rows: std::cell::Cell::new(0),
         effects: Rc::new([std::cell::Cell::new(0), std::cell::Cell::new(0)]), sending },
         extents, sending).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let mut transfer = Transfer { client, driver, flow };
@@ -743,6 +832,7 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
         files.iter().map(|(_, length)| *length).sum())?;
     let mut refreshed = Instant::now() - Duration::from_millis(5);
     let mut catalog_changes = 0u64;
+    let mut completed = Vec::with_capacity(LANES);
     while transfer.flow.completed() < transfer.flow.count() {
         let mut publication_calls = None;
         if started.elapsed() >= Duration::from_secs(600) {
@@ -777,7 +867,10 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
         let mut moved = false;
         while let Some(reply) = transfer.client.completion()
             .map_err(|e| io::Error::other(format!("{e:?}")))? {
-            transfer.complete(reply, credit, record, context)?;
+            completed.push(reply);
+        }
+        if !completed.is_empty() {
+            transfer.complete(&mut completed, credit, record, context)?;
             moved = true;
         }
         moved |= transfer.resume(credit, record, context)?;
@@ -813,6 +906,13 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
     result[21] = generation;
     result[22] = admission_ns;
     result[23] = setup_ns;
+    if let Some(controller) = transfer.flow.image().controller.as_ref() {
+        let (kind, amount) = controller.activity();
+        event(kind, selected, 96, amount)?;
+        if let Some(entries) = controller.kernel_entries() {
+            event("owned_kernel_entries", selected, 96, entries)?;
+        }
+    }
     stream.write_all(&[2])?;
     stream.read_exact(&mut ready)?;
     if ready != [2] { return Err(io::ErrorKind::InvalidData.into()); }
@@ -837,6 +937,7 @@ pub extern "C" fn sigbpf_replica_initialize() -> i32 {
         let (_, generation) = limits()?;
         let _ = transport_image()?;
         let _ = acquire(generation)?;
+        let _ = owned_controller()?;
         static WATCHER: OnceLock<()> = OnceLock::new();
         WATCHER.get_or_init(|| {
             if let Some(path) = env::var_os("SIGBPF_TIKV_PREPARE") {

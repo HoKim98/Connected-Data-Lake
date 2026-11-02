@@ -15,13 +15,13 @@ pub(super) use measure;
 #[cfg(feature = "desktop-trace")]
 mod enabled {
     use super::super::consts::{REPLY_MESSAGES, TRACE_RECORDS, TRACE_REQUESTS};
+    use crate::task::LocalJoinHandle;
     use alloc::{collections::VecDeque, format, string::String};
     use wasm_direct_console::storage;
     use wasm_direct_core::{
         builtins,
         error::ErrorKind,
         fd::RawFd,
-        future::{LocalJoinHandle, spawn_local},
         pipe::{TypedPipe2, TypedTx},
         result::Result,
     };
@@ -44,12 +44,13 @@ mod enabled {
             let wall_ms =
                 builtins::clock::wall_clock_now().await?.as_millisecond();
             let origin = crate::telemetry::now().ok_or(ErrorKind::Other)?;
-            let commands = builtins::pipe::pipe2(TRACE_REQUESTS).await?;
-            let trace = Self {
-                commands: commands.tx.detach(),
-                origin,
-            };
-            Ok((trace, spawn_local(run(commands, wall_ms))))
+            let (commands, work) =
+                crate::task::owner(TRACE_REQUESTS, move |commands| {
+                    run(commands, wall_ms)
+                })
+                .await?;
+            let trace = Self { commands, origin };
+            Ok((trace, work))
         }
 
         pub fn at(&self) -> u64 {
@@ -78,7 +79,7 @@ mod enabled {
                 .send(Command::Save(fs, id.into(), response.tx))
                 .await
             {
-                Ok(()) => response.rx.next().await,
+                Ok(()) => crate::task::receive(&response.rx).await,
                 Err(error) => Err(error),
             };
             let closed = response.rx.close().await;

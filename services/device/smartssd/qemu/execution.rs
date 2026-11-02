@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Retained Computational Programs invocations on QEMU's AIO worker pool.
+//! Retained Computational Programs invocations with bounded device execution.
 //!
 //! BQL owns admission, cancellation, and completion. Workers own only their
 //! endpoint invocation and retained RAM. A controller gate serializes memory
@@ -105,7 +105,7 @@ pub(crate) unsafe fn trace(
 ) {
     // SAFETY: Each event occurs under BQL with its live NVMe request.
     unsafe {
-        if ffi::qemu_loglevel & ffi::LOG_TRACE != 0 {
+        if dispatch::tracing() {
             ffi::qemu_log(
                 c"pci_nvme_sigbpf_execution event=%s cid=%u sqid=%u status=%u owners=%llu\n".as_ptr(),
                 event.as_ptr(),
@@ -276,7 +276,7 @@ pub(crate) unsafe fn start(
             end(invocation);
             return status;
         }
-        let work = Box::into_raw(Box::new(Work {
+        let mut work = Box::new(Work {
             invocation,
             run: run_fn,
             end,
@@ -285,7 +285,36 @@ pub(crate) unsafe fn start(
             owners,
             result: 0,
             status: 6,
-        }));
+        });
+        let device_work = (*endpoint)
+            .work_limit
+            .map(|limit| limit(invocation))
+            .unwrap_or(u64::MAX);
+        if device_work <= 4096 {
+            trace(req, c"inline", work.owners.len());
+            run((&mut *work as *mut Work).cast());
+            let status = work.status;
+            if status == 0 {
+                ptr::write_unaligned(
+                    ptr::addr_of_mut!((*req).cqe).cast::<u64>(),
+                    work.result.to_le(),
+                );
+            }
+            let written: Vec<_> = work
+                .owners
+                .iter()
+                .map(|owner| (*owner.ns).params.nsid)
+                .filter(|&nsid| access(invocation, nsid) & 2 != 0)
+                .collect();
+            crate::sanitize::finish_access(controller, req, &written);
+            let owners = mem::take(&mut work.owners);
+            drop(work);
+            trace(req, c"completed", owners.len());
+            drop(owners);
+            trace(req, c"released", 0);
+            return status;
+        }
+        let work = Box::into_raw(work);
         let io = ffi::qemu_aio_get(
             &INFO,
             ptr::null_mut(),

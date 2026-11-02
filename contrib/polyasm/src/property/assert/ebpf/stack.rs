@@ -66,6 +66,11 @@
 //! name plus `_kernel` opens with the `struct __sk_buff` of
 //! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
 //! Kernel Safe and Express Data Path verdicts.
+//!
+//! The family gathers, below the kernel tree, the `INTERNAL` programs of
+//! `tests[]` of `lib/test_bpf.c` that store into the frame (`ST_MEM_*`,
+//! `STX_MEM_*`, `BPF_STX_MEM`), each under its description in snake case, with
+//! the reading the module doc of the eBPF checks gives these programs.
 
 use core::mem::MaybeUninit;
 
@@ -2696,5 +2701,497 @@ const _: () = {
         err_address_underflow_kernel,
         err_integer_overflow_bounds_kernel,
         => [LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8689` to `:8799`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `BPF_STX_MEM`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8689`, "BPF_STX_MEM | BPF_B" (`{ { 0, 0 } }`): the kernel and uBPF load
+///   it.
+/// - `:8711`, "BPF_STX_MEM | BPF_B, MSB set" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+/// - `:8733`, "BPF_STX_MEM | BPF_H" (`{ { 0, 0 } }`): the kernel and uBPF load
+///   it.
+/// - `:8755`, "BPF_STX_MEM | BPF_H, MSB set" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+/// - `:8777`, "BPF_STX_MEM | BPF_W" (`{ { 0, 0 } }`): the kernel and uBPF load
+///   it.
+/// - `:8799`, "BPF_STX_MEM | BPF_W, MSB set" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn bpf_stx_mem_bpf_b(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8090a0b0c0d0e0f0;
+        let r2: u64 = 0x102030405060708;
+        let r3: u64 = 0x8090a0b0c0d0e008;
+        store64(r10, -8, r1);
+        store8(r10, -8, r2);
+        let mut r0 = load64(r10, -8);
+        'insn11: {
+            if r0 != r3 {
+                break 'insn11;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_stx_mem_bpf_b_msb_set(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8090a0b0c0d0e0f0;
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x8090a0b0c0d0e088;
+        store64(r10, -8, r1);
+        store8(r10, -8, r2);
+        let mut r0 = load64(r10, -8);
+        'insn11: {
+            if r0 != r3 {
+                break 'insn11;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_stx_mem_bpf_h(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8090a0b0c0d0e0f0;
+        let r2: u64 = 0x102030405060708;
+        let r3: u64 = 0x8090a0b0c0d00708;
+        store64(r10, -8, r1);
+        store16(r10, -8, r2);
+        let mut r0 = load64(r10, -8);
+        'insn11: {
+            if r0 != r3 {
+                break 'insn11;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_stx_mem_bpf_h_msb_set(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8090a0b0c0d0e0f0;
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x8090a0b0c0d08788;
+        store64(r10, -8, r1);
+        store16(r10, -8, r2);
+        let mut r0 = load64(r10, -8);
+        'insn11: {
+            if r0 != r3 {
+                break 'insn11;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_stx_mem_bpf_w(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8090a0b0c0d0e0f0;
+        let r2: u64 = 0x102030405060708;
+        let r3: u64 = 0x8090a0b005060708;
+        store64(r10, -8, r1);
+        store32(r10, -8, r2);
+        let mut r0 = load64(r10, -8);
+        'insn11: {
+            if r0 != r3 {
+                break 'insn11;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_stx_mem_bpf_w_msb_set(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8090a0b0c0d0e0f0;
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x8090a0b085868788;
+        store64(r10, -8, r1);
+        store32(r10, -8, r2);
+        let mut r0 = load64(r10, -8);
+        'insn11: {
+            if r0 != r3 {
+                break 'insn11;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    holds!(
+        bpf_stx_mem_bpf_b,
+        bpf_stx_mem_bpf_b_msb_set,
+        bpf_stx_mem_bpf_h,
+        bpf_stx_mem_bpf_h_msb_set,
+        bpf_stx_mem_bpf_w,
+        bpf_stx_mem_bpf_w_msb_set,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8822` to `:8835`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ST_MEM_B`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8822`, "ST_MEM_B: Store/Load byte: max negative" (`{ { 0, 255 } }`): the
+///   kernel and uBPF load it.
+/// - `:8835`, "ST_MEM_B: Store/Load byte: max positive" (`{ { 0, 127 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn st_mem_b_store_load_byte_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store8(r10, -40, 255);
+        let r0 = load8(r10, -40);
+        r0
+    }
+
+    #[inline(never)]
+    fn st_mem_b_store_load_byte_max_positive(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store16(r10, -40, 127);
+        let r0 = load16(r10, -40);
+        r0
+    }
+
+    holds!(
+        st_mem_b_store_load_byte_max_negative,
+        st_mem_b_store_load_byte_max_positive,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8848`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `STX_MEM_B`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8848`, "STX_MEM_B: Store/Load byte: max negative" (`{ { 0, 255 } }`):
+///   the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn stx_mem_b_store_load_byte_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0: u64 = 0;
+        let r1: u64 = 255;
+        store8(r10, -40, r1);
+        let r0 = load8(r10, -40);
+        r0
+    }
+
+    holds!(stx_mem_b_store_load_byte_max_negative => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:8862` to `:8875`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ST_MEM_H`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8862`, "ST_MEM_H: Store/Load half word: max negative" (`{ { 0, 65535 }
+///   }`): the kernel and uBPF load it.
+/// - `:8875`, "ST_MEM_H: Store/Load half word: max positive" (`{ { 0, 32767 }
+///   }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn st_mem_h_store_load_half_word_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store16(r10, -40, 65535);
+        let r0 = load16(r10, -40);
+        r0
+    }
+
+    #[inline(never)]
+    fn st_mem_h_store_load_half_word_max_positive(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store16(r10, -40, 32767);
+        let r0 = load16(r10, -40);
+        r0
+    }
+
+    holds!(
+        st_mem_h_store_load_half_word_max_negative,
+        st_mem_h_store_load_half_word_max_positive,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8888`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `STX_MEM_H`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8888`, "STX_MEM_H: Store/Load half word: max negative" (`{ { 0, 65535 }
+///   }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn stx_mem_h_store_load_half_word_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0: u64 = 0;
+        let r1: u64 = 65535;
+        store16(r10, -40, r1);
+        let r0 = load16(r10, -40);
+        r0
+    }
+
+    holds!(stx_mem_h_store_load_half_word_max_negative => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:8902` to `:8915`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ST_MEM_W`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8902`, "ST_MEM_W: Store/Load word: max negative" (`{ { 0, 0xffffffff }
+///   }`): the kernel and uBPF load it.
+/// - `:8915`, "ST_MEM_W: Store/Load word: max positive" (`{ { 0, 0x7fffffff }
+///   }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn st_mem_w_store_load_word_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store32(r10, -40, 0xffffffff);
+        let r0 = load32(r10, -40);
+        r0
+    }
+
+    #[inline(never)]
+    fn st_mem_w_store_load_word_max_positive(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store32(r10, -40, 0x7fffffff);
+        let r0 = load32(r10, -40);
+        r0
+    }
+
+    holds!(
+        st_mem_w_store_load_word_max_negative,
+        st_mem_w_store_load_word_max_positive,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8928`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `STX_MEM_W`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8928`, "STX_MEM_W: Store/Load word: max negative" (`{ { 0, 0xffffffff }
+///   }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn stx_mem_w_store_load_word_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0: u64 = 0;
+        let r1: u64 = 0xffffffff;
+        store32(r10, -40, r1);
+        let r0 = load32(r10, -40);
+        r0
+    }
+
+    holds!(stx_mem_w_store_load_word_max_negative => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:8942` to `:8973`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ST_MEM_DW`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8942`, "ST_MEM_DW: Store/Load double word: max negative" (`{ { 0,
+///   0xffffffff } }`): the kernel and uBPF load it.
+/// - `:8955`, "ST_MEM_DW: Store/Load double word: max negative 2" (`{ { 0, 1 }
+///   }`): the kernel and uBPF load it.
+/// - `:8973`, "ST_MEM_DW: Store/Load double word: max positive" (`{ { 0,
+///   0x7fffffff } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn st_mem_dw_store_load_double_word_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store64(r10, -40, 0xffffffffffffffff);
+        let r0 = load64(r10, -40);
+        r0
+    }
+
+    #[inline(never)]
+    fn st_mem_dw_store_load_double_word_max_negative_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r2: u64 = 0xffff00000000ffff;
+        let r3: u64 = 0xffffffffffffffff;
+        store64(r10, -40, 0xffffffffffffffff);
+        let r2 = load64(r10, -40);
+        'insn9: {
+            if r2 == r3 {
+                break 'insn9;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    #[inline(never)]
+    fn st_mem_dw_store_load_double_word_max_positive(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0 = u64::from(1_u32);
+        store64(r10, -40, 0x7fffffff);
+        let r0 = load64(r10, -40);
+        r0
+    }
+
+    holds!(
+        st_mem_dw_store_load_double_word_max_negative,
+        st_mem_dw_store_load_double_word_max_negative_2,
+        st_mem_dw_store_load_double_word_max_positive,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8986` to `:9018`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `STX_MEM_DW`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8986`, "STX_MEM_DW: Store/Load double word: max negative" (`{ { 0,
+///   0xffffffff } }`): the kernel and uBPF load it.
+/// - `:9000`, "STX_MEM_DW: Store double word: first word in memory" (`{ { 0,
+///   0x89abcdef } }`): the kernel and uBPF load it.
+/// - `:9018`, "STX_MEM_DW: Store double word: second word in memory" (`{ { 0,
+///   0x1234567 } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn stx_mem_dw_store_load_double_word_max_negative(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0: u64 = 0;
+        let r1: u64 = 0xffffffffffffffff;
+        store64(r10, -40, r1);
+        let r0 = load64(r10, -40);
+        r0
+    }
+
+    #[inline(never)]
+    fn stx_mem_dw_store_double_word_first_word_in_memory(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0: u64 = 0;
+        let r1: u64 = 0x123456789abcdef;
+        store64(r10, -40, r1);
+        let r0 = load32(r10, -40);
+        r0
+    }
+
+    #[inline(never)]
+    fn stx_mem_dw_store_double_word_second_word_in_memory(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 40];
+        let r10 = frame.as_mut_ptr().wrapping_add(40);
+        let _r0: u64 = 0;
+        let r1: u64 = 0x123456789abcdef;
+        store64(r10, -40, r1);
+        let r0 = load32(r10, -36);
+        r0
+    }
+
+    holds!(
+        stx_mem_dw_store_load_double_word_max_negative,
+        stx_mem_dw_store_double_word_first_word_in_memory,
+        stx_mem_dw_store_double_word_second_word_in_memory,
+        => [EBPF, LinuxSafe, XDP]
     );
 };

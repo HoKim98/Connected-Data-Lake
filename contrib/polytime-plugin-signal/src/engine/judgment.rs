@@ -3,16 +3,27 @@ use super::*;
 
 impl<M: Memory + ?Sized> Engine<'_, M> {
     pub(super) fn assignment(&mut self, mut bad: u32, output: &Word) {
-        let mut values = [0u8; VARIABLES];
+        let count = self.arguments.len();
+        let Some(mut values) = Buffer::<u8, M>::new(count * 64, self.memory) else {
+            self.fail(3);
+            return;
+        };
         while bad > 1 {
             let node = self.nodes[wide(bad)];
             values[wide(node.variable)] = u8::from(node.low == 0);
             bad = if node.low == 0 { node.high } else { node.low };
         }
+        let Some(mut assigned) = Buffer::<u64, M>::new(count, self.memory) else {
+            self.fail(3);
+            return;
+        };
         for i in 0..64 {
             let mut bit = output.bits[i];
-            for a in 0..5 {
-                self.result.arguments[a] |= u64::from(values[i * 5 + a]) << i;
+            for a in 0..count {
+                let variable = self.input_order.as_ref()
+                    .map_or(i * count + a, |order| wide(order[i * count + a]));
+                assigned[a] |= u64::from(values[variable]) << i;
+                if a < self.result.arguments.len() { self.result.arguments[a] = assigned[a]; }
             }
             while bit > 1 {
                 let node = self.nodes[wide(bit)];
@@ -24,6 +35,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
             self.result.output |= u64::from(bit) << i;
         }
+        self.assignment = Some(assigned);
     }
 
     pub(crate) fn finish_word(
@@ -32,18 +44,23 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         path: u32,
         rules: &[Rule],
     ) {
-        if output.kind != SCALAR {
+        self.finish_values(core::slice::from_ref(output), path, rules);
+    }
+
+    pub(crate) fn finish_values(&mut self, outputs: &[Word], path: u32, rules: &[Rule]) {
+        if outputs.is_empty() || outputs.iter().any(|output| output.kind != SCALAR) {
             self.fail(2);
             return;
         }
+        let inputs = self.arguments.len();
         for (index, rule) in rules.iter().enumerate() {
             let mut condition = path;
             let mut different = 0;
             for c in &rule.conditions[..wide(rule.condition_count)] {
                 for i in 0..64 {
                     if (c.mask >> i) & 1 != 0 {
-                        let bit = if c.argument == 5 {
-                            output.bits[i]
+                        let bit = if wide(c.argument) >= inputs {
+                            outputs[wide(c.argument) - inputs].bits[i]
                         } else {
                             self.arguments[wide(c.argument)].bits[i]
                         };
@@ -61,8 +78,8 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 for p in &rule.projections[..wide(rule.projection_count)] {
                     let source = i + wide(p.shift);
                     if source < 64 && (p.mask >> i) & 1 != 0 {
-                        let projected = if p.value == 5 {
-                            output.bits[source]
+                        let projected = if wide(p.value) >= inputs {
+                            outputs[wide(p.value) - inputs].bits[source]
                         } else {
                             self.arguments[wide(p.value)].bits[source]
                         };
@@ -77,25 +94,29 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
             }
             if different != 0 {
                 self.result.rule = narrow(index);
-                self.assignment(different, output);
+                let selected = rule.projections[..wide(rule.projection_count)].iter()
+                    .map(|projection| wide(projection.value)).find(|&value| value >= inputs)
+                    .unwrap_or(inputs) - inputs;
+                self.assignment(different, &outputs[selected]);
                 self.fail(1);
                 return;
             }
         }
         let first = self.covered == 0;
         if self.output.is_some() {
-            let outside = if first { 0 } else { self.invert(path) };
+            if outputs.len() != 1 { self.fail(2); return; }
+            let output = &outputs[0];
             for bit in 0..64 {
                 let previous = self.output.as_ref().unwrap()[bit];
                 if first || previous == output.bits[bit] {
                     self.output.as_mut().unwrap()[bit] = output.bits[bit];
                     continue;
                 }
-                // The total-coverage check closes the remaining input domain;
-                // merging only replaces values selected by this return path.
-                let kept = self.apply(AND, outside, previous);
-                let taken = self.apply(AND, path, output.bits[bit]);
-                let combined = self.apply(OR, kept, taken);
+                // Replace only differing bits on this path; branch equalities
+                // can collapse the difference before extending the output.
+                let changed = self.apply(XOR, previous, output.bits[bit]);
+                let selected = self.apply(AND, path, changed);
+                let combined = self.apply(XOR, previous, selected);
                 self.output.as_mut().unwrap()[bit] = combined;
             }
         }

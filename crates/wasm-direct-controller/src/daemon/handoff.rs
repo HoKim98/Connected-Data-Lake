@@ -2,7 +2,11 @@
 mod consts;
 
 use super::State;
-use alloc::{rc::Rc, string::String, vec::Vec};
+use alloc::{
+    rc::Rc,
+    string::{String, ToString},
+    vec::Vec,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wasm_direct_console::control;
@@ -25,11 +29,43 @@ pub(super) struct Request {
     body: Option<Value>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(tag = "state", rename_all = "kebab-case")]
+#[derive(Clone)]
 pub(super) enum Reply {
-    Complete { status: u16, value: Value },
+    Complete { status: u16, value: Vec<u8> },
     Resume,
+}
+
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// The implementation already owns a complete JSON value. Retain those
+// bytes through the request queue and append only the browser envelope.
+impl Reply {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Complete { status, value } => {
+                consts::COMPLETE.len()
+                    + status.to_string().len()
+                    + consts::VALUE.len()
+                    + value.len()
+                    + consts::END.len()
+            }
+            Self::Resume => consts::RESUME.len(),
+        }
+    }
+
+    pub(super) fn into_bytes(self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.len());
+        match self {
+            Self::Complete { status, value } => {
+                bytes.extend_from_slice(consts::COMPLETE);
+                bytes.extend_from_slice(status.to_string().as_bytes());
+                bytes.extend_from_slice(consts::VALUE);
+                bytes.extend_from_slice(&value);
+                bytes.extend_from_slice(consts::END);
+            }
+            Self::Resume => bytes.extend_from_slice(consts::RESUME),
+        }
+        bytes
+    }
 }
 
 impl Request {
@@ -62,22 +98,28 @@ pub(super) async fn execute(
     token: &str,
     request: Request,
     local: bool,
-) -> Reply {
+) -> Result<Reply> {
     let result = async {
+        // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+        // 처리해야 한다."
+        // The operation owns its lifecycle response and completion.
+        if state.settings.shutdown.stopped().await? {
+            return Ok(Reply::Resume);
+        }
         let body = match &request.body {
             Some(body) => serde_json::to_vec(body)?,
             None => Vec::new(),
         };
         let result = state
-            .dispatch(&request.path, &request.method, token, &body, local)
+            .dispatch_bytes(&request.path, &request.method, token, &body, local)
             .await;
-        let (status, value) = super::response(
+        let (status, value) = super::response_bytes(
             result,
             &request.method,
             &request.path,
             &state.settings,
         )
-        .await;
+        .await?;
         let reply = Reply::Complete { status, value };
         if status == 200
             && (request.method.as_str(), request.path.as_str())
@@ -89,16 +131,16 @@ pub(super) async fn execute(
     }
     .await;
     match result {
-        Ok(reply) => reply,
+        Ok(reply) => Ok(reply),
         Err(error) => {
-            let (status, value) = super::response(
+            let (status, value) = super::response_bytes(
                 Err(error),
                 &request.method,
                 &request.path,
                 &state.settings,
             )
-            .await;
-            Reply::Complete { status, value }
+            .await?;
+            Ok(Reply::Complete { status, value })
         }
     }
 }

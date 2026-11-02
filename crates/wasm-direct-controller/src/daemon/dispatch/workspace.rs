@@ -1,9 +1,25 @@
 //! Local workspace reads use the resident's asynchronous collection owner.
 
-use super::{Call, Host, Request, call};
+use super::{Call, Host, Request};
+use alloc::vec::Vec;
 use serde_json::Value;
 use wasm_direct_console::User;
 use wasm_direct_core::{error::ErrorKind, result::Result};
+
+// 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+// The resident's sorted JSON object starts with its document. Read that
+// complete value without allocating its resource and topology trees.
+#[cfg(feature = "filesystem")]
+pub(super) async fn local(host: &mut dyn Host, user: User) -> Result<Vec<u8>> {
+    let bytes = host.call(serde_json::to_vec(&Call::Login(user))?).await?;
+    let document = bytes
+        .strip_prefix(super::consts::LEDGER_DOCUMENT)
+        .ok_or(ErrorKind::InvalidData)?;
+    let mut values = serde_json::Deserializer::from_slice(document)
+        .into_iter::<serde::de::IgnoredAny>();
+    values.next().ok_or(ErrorKind::InvalidData)??;
+    Ok(document[..values.byte_offset()].to_vec())
+}
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
@@ -14,6 +30,18 @@ pub(super) async fn read(
     request: Request,
     user: User,
 ) -> Result<Value> {
+    Ok(serde_json::from_slice(
+        &response(host, request, user).await?,
+    )?)
+}
+
+// 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+// The selected implementation forwards the resident's complete workspace.
+pub(super) async fn response(
+    host: &mut dyn Host,
+    request: Request,
+    user: User,
+) -> Result<Vec<u8>> {
     let package = crate::platform::package::Package::current()?
         .ok_or(ErrorKind::NotFound)?;
     let state =
@@ -35,15 +63,12 @@ pub(super) async fn read(
         .map_or(request.token, |account| account.relay.clone());
     #[cfg(not(feature = "relay"))]
     let token = request.token;
-    call(
-        host,
-        Call::Execute {
-            user,
-            path: super::consts::WORKSPACE.into(),
-            method: super::consts::GET.into(),
-            token,
-            body: request.body,
-        },
-    )
+    host.call(serde_json::to_vec(&Call::Execute {
+        user,
+        path: super::consts::WORKSPACE.into(),
+        method: super::consts::GET.into(),
+        token,
+        body: request.body,
+    })?)
     .await
 }

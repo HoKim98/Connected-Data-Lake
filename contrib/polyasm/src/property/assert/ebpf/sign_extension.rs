@@ -22,6 +22,11 @@
 //!
 //! The family gathers, below `3rd/ubpf/tests`, the sign-extending loads of
 //! the uBPF suite: `ldxsb-positive.data`, `ldxsh.data`, `ldxsw.data`.
+//!
+//! The family gathers, below the kernel tree, the `INTERNAL` programs of
+//! `tests[]` of `lib/test_bpf.c` that extend a sign (`ALU_MOVSX`,
+//! `ALU64_MOVSX`, `LDX_MEMSX`), each under its description in snake case, with
+//! the reading the module doc of the eBPF checks gives these programs.
 
 use super::*;
 
@@ -948,4 +953,213 @@ const _: () = {
     }
 
     holds!(ldxsb_positive, ldxsh, ldxsw => [EBPF]);
+};
+
+/// `lib/test_bpf.c:5231` to `:5247`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU_MOVSX`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:5231`, "ALU_MOVSX | BPF_B" (`{ { 0, 1 } }`): the kernel and uBPF load
+///   it.
+/// - `:5247`, "ALU_MOVSX | BPF_H" (`{ { 0, 1 } }`): the kernel and uBPF load
+///   it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_movsx_bpf_b(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r2: u64 = 0xffffffef;
+        let r3: u64 = 0xdeadbeefdeadbeef;
+        let r1 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
+        'insn8: {
+            if r2 == r1 {
+                break 'insn8;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_movsx_bpf_h(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r2: u64 = 0xffffbeef;
+        let r3: u64 = 0xdeadbeefdeadbeef;
+        let r1 = u64::from(i32::from(low16(r3).cast_signed()).cast_unsigned());
+        'insn8: {
+            if r2 == r1 {
+                break 'insn8;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    holds!(
+        alu_movsx_bpf_b,
+        alu_movsx_bpf_h,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:5264` to `:5296`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU64_MOVSX`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:5264`, "ALU64_MOVSX | BPF_B" (`{ { 0, 1 } }`): the kernel and uBPF load
+///   it.
+/// - `:5280`, "ALU64_MOVSX | BPF_H" (`{ { 0, 1 } }`): the kernel and uBPF load
+///   it.
+/// - `:5296`, "ALU64_MOVSX | BPF_W" (`{ { 0, 1 } }`): the kernel and uBPF load
+///   it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_movsx_bpf_b(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r2: u64 = 0xffffffffffffffef;
+        let r3: u64 = 0xdeadbeefdeadbeef;
+        let r1 = i64::from(low8(r3).cast_signed()).cast_unsigned();
+        'insn8: {
+            if r2 == r1 {
+                break 'insn8;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_movsx_bpf_h(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r2: u64 = 0xffffffffffffbeef;
+        let r3: u64 = 0xdeadbeefdeadbeef;
+        let r1 = i64::from(low16(r3).cast_signed()).cast_unsigned();
+        'insn8: {
+            if r2 == r1 {
+                break 'insn8;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_movsx_bpf_w(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r2: u64 = 0xffffffffdeadbeef;
+        let r3: u64 = 0xdeadbeefdeadbeef;
+        let r1 = i64::from(low32(r3).cast_signed()).cast_unsigned();
+        'insn8: {
+            if r2 == r1 {
+                break 'insn8;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    holds!(
+        alu64_movsx_bpf_b,
+        alu64_movsx_bpf_h,
+        alu64_movsx_bpf_w,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8628` to `:8668`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `BPF_LDX_MEMSX`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8628`, "BPF_LDX_MEMSX | BPF_B" (`{ { 0, 0 } }`): the kernel and uBPF
+///   load it.
+/// - `:8648`, "BPF_LDX_MEMSX | BPF_H" (`{ { 0, 0 } }`): the kernel and uBPF
+///   load it.
+/// - `:8668`, "BPF_LDX_MEMSX | BPF_W" (`{ { 0, 0 } }`): the kernel and uBPF
+///   load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn bpf_ldx_memsx_bpf_b(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0xdead0000000000f0;
+        let r2: u64 = 0xfffffffffffffff0;
+        store64(r10, -8, r1);
+        let mut r0 =
+            i64::from(low8(load8(r10, -8)).cast_signed()).cast_unsigned();
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_memsx_bpf_h(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0xdead00000000f123;
+        let r2: u64 = 0xfffffffffffff123;
+        store64(r10, -8, r1);
+        let mut r0 =
+            i64::from(low16(load16(r10, -8)).cast_signed()).cast_unsigned();
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_memsx_bpf_w(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0xdeadbeef;
+        let r2: u64 = 0xffffffffdeadbeef;
+        store64(r10, -8, r1);
+        let mut r0 =
+            i64::from(low32(load32(r10, -8)).cast_signed()).cast_unsigned();
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    holds!(
+        bpf_ldx_memsx_bpf_b,
+        bpf_ldx_memsx_bpf_h,
+        bpf_ldx_memsx_bpf_w,
+        => [EBPF, LinuxSafe, XDP]
+    );
 };

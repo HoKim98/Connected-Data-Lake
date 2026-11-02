@@ -271,9 +271,11 @@ pub(crate) struct Node {
     pub(crate) record: Record,
     pub(crate) role: Role,
     pub(crate) leader: Option<NodeId>,
+    pub(crate) successor: Option<NodeId>,
     pub(crate) dirty: bool,
     pub(crate) desired: Vec<Replica>,
     pub(crate) recovering: bool,
+    handing_off: bool,
     learners: Vec<Replica>,
     catch_up: Option<(Vec<NodeId>, Index)>,
     votes: Vec<NodeId>,
@@ -305,9 +307,11 @@ impl Node {
             record,
             role: Role::Follower,
             leader: None,
+            successor: None,
             dirty: false,
             desired,
             recovering: false,
+            handing_off: false,
             learners: Vec::new(),
             catch_up: None,
             votes: Vec::new(),
@@ -342,6 +346,9 @@ impl Node {
     }
 
     pub(crate) fn campaign(&mut self) -> Result<()> {
+        if self.handing_off {
+            return Ok(());
+        }
         self.record.hard.term = self
             .record
             .hard
@@ -351,6 +358,7 @@ impl Node {
         self.record.hard.voted_for = Some(self.id);
         self.role = Role::Candidate;
         self.leader = None;
+        self.successor = None;
         self.votes = vec![self.id];
         self.elapsed = 0;
         self.receiving = None;
@@ -360,9 +368,24 @@ impl Node {
         self.elect()
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    // An in-place replacement retains this voter and its durable vote while
+    // a caught-up peer wins the existing configuration's ordinary election.
+    pub(crate) fn handoff(&mut self) -> Result<()> {
+        self.handing_off = true;
+        if self.role == Role::Candidate {
+            self.follow(self.record.hard.term, None);
+        }
+        self.reconfigure()
+    }
+
     fn elect(&mut self) -> Result<()> {
+        // 교시: "견고성(RAFT)"
+        // A final membership entry retains both voting majorities until its
+        // commit, just as replication retains them for that same entry.
         if self.role == Role::Candidate
-            && self.record.configuration()?.has_quorum(&self.votes)
+            && self.quorum()?.has_quorum(&self.votes)
         {
             self.role = Role::Leader;
             self.leader = Some(self.id);
@@ -380,6 +403,7 @@ impl Node {
         }
         self.role = Role::Follower;
         self.leader = leader;
+        self.successor = None;
         self.votes.clear();
         self.progress.clear();
         self.receiving = None;
@@ -443,6 +467,29 @@ impl Node {
     // only after that joint entry commits, and also commits with both quorums.
     pub(crate) fn reconfigure(&mut self) -> Result<()> {
         if self.role != Role::Leader {
+            return Ok(());
+        }
+        // 교시: "모든 기능이 바로 수행되고"
+        // The departing leader freezes its log while a remaining voter
+        // receives its complete durable suffix. That voter then starts an
+        // ordinary election using the configured voting majorities.
+        let quorum = self.quorum()?;
+        let successor = if !self.handing_off
+            && self.desired.iter().any(|replica| replica.id == self.id)
+        {
+            None
+        } else {
+            self.desired
+                .iter()
+                .map(|replica| replica.id)
+                .filter(|id| *id != self.id && quorum.contains(*id))
+                .min()
+        };
+        if self.successor != successor {
+            self.successor = successor;
+            self.send_ready = true;
+        }
+        if self.successor.is_some() {
             return Ok(());
         }
         let configuration = self.record.configuration()?;
@@ -570,16 +617,29 @@ impl Node {
 
     pub(crate) fn acknowledge_applied(&mut self) -> Result<()> {
         let configuration = &self.record.bootstrap.configuration;
+        let current = self.record.configuration()?;
         // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
         // A voter introduced by the pending joint configuration can become
         // leader and must finish committing that configuration. Removal
         // takes effect after both committed and current memberships exclude it.
         if self.role == Role::Leader
             && !configuration.contains(self.id)
-            && !self.record.configuration()?.contains(self.id)
+            && !current.contains(self.id)
             && self.record.journal.base().index == self.record.hard.commit
         {
             self.follow(self.record.hard.term, None);
+        }
+        // 교시: "모든 기능이 바로 수행되고"
+        // A membership change already names the replacement voters. Its
+        // first caught-up voter starts the ordinary election when that
+        // configuration removes the leader. Term, vote and quorum handling
+        // remain the same as a timer-started election.
+        if self.role == Role::Follower
+            && !self.recovering
+            && current.incoming().first() == Some(&self.id)
+            && self.leader.is_some_and(|leader| !current.contains(leader))
+        {
+            self.campaign()?;
         }
         self.reconfigure()
     }
@@ -592,11 +652,40 @@ impl Node {
     ) -> Result<()> {
         self.dirty |= self.record.merge(core::slice::from_ref(&replica))?;
         self.learners.retain(|member| member.id != replica.id);
-        if recovering {
+        // 교시: "견고성(RAFT)"
+        // A removed voter still receives the final committed configuration
+        // while its request and catalog ownership drains.
+        if recovering || !self.record.configuration()?.contains(replica.id) {
             self.learners.push(replica);
             self.send_ready = true;
         }
         Ok(())
+    }
+
+    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+    // The owner calls this after the member's final exclusion is durable.
+    // Its journal and already submitted RPCs retain their existing owners.
+    pub(crate) fn retire(&mut self, member: NodeId) {
+        self.learners.retain(|replica| replica.id != member);
+        self.progress.remove(&member);
+    }
+
+    // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+    // Discovery releases absent learners; the durable voting configuration
+    // independently retains every peer needed by the current quorum.
+    pub(crate) fn retain_learners(
+        &mut self,
+        members: &[Replica],
+        departing: &[NodeId],
+    ) {
+        self.learners.retain(|replica| {
+            members.iter().any(|member| member.id == replica.id)
+                || departing.contains(&replica.id)
+        });
+    }
+
+    pub(crate) fn replication_target(&self, member: NodeId) -> Result<bool> {
+        Ok(self.role != Role::Follower && self.peers()?.contains(&member))
     }
 
     pub(crate) fn handle(
@@ -606,7 +695,7 @@ impl Node {
         snapshot_bytes: usize,
     ) -> Result<Option<Message>> {
         let term = message_term(&message);
-        let configuration = self.record.configuration()?;
+        let configuration = self.quorum()?;
         // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
         // A lagging member accepts a current leader's term and committed
         // snapshot even when its local membership predates that leader.
@@ -618,10 +707,13 @@ impl Node {
         }
         match message {
             Message::RequestVote { term, last } => {
+                // 교시: "견고성(RAFT)"
+                // A promoted replica may still have its learner configuration.
+                // Persist its ordinary vote so a candidate carrying the new
+                // configuration can become leader and replicate that entry.
+                // The candidate counts only its own configured voters; joint
+                // elections still require both majorities.
                 let granted = term == self.record.hard.term
-                    && !self.recovering
-                    && configuration.contains(from)
-                    && configuration.contains(self.id)
                     && self.record.hard.voted_for.is_none_or(|id| id == from)
                     && last.at_least(self.record.journal.last());
                 if granted {
@@ -643,6 +735,32 @@ impl Node {
                 {
                     self.votes.push(from);
                     self.elect()?;
+                }
+                Ok(None)
+            }
+            // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+            // The transfer request never assigns leadership. The caught-up
+            // voter persists its term and self-vote before asking its peers.
+            Message::Transfer { term, last } => {
+                if term == self.record.hard.term
+                    && self.role == Role::Follower
+                    && self.leader == Some(from)
+                    && !self.recovering
+                    && configuration.contains(self.id)
+                    && self.record.journal.position(last.index) == Some(last)
+                {
+                    self.campaign()?;
+                }
+                Ok(Some(Message::Transferred {
+                    term: self.record.hard.term,
+                }))
+            }
+            Message::Transferred { term } => {
+                // 교시: "모든 기능이 바로 수행되고"
+                // The old leader gives the successor its ordinary election
+                // interval after observing that successor's durable term.
+                if term == self.record.hard.term {
+                    self.elapsed = 0;
                 }
                 Ok(None)
             }
@@ -735,8 +853,9 @@ impl Node {
                             .min(next)
                             .max(consts::FIRST_INDEX);
                     }
-                    self.send_ready |=
-                        progress.next <= self.record.journal.last().index;
+                    self.send_ready |= progress.next
+                        <= self.record.journal.last().index
+                        || self.successor == Some(from);
                     self.commit()?;
                 }
                 Ok(None)
@@ -941,14 +1060,7 @@ impl Node {
         Ok(reply(term, next, done))
     }
 
-    pub(crate) fn outbound(
-        &mut self,
-        frame_bytes: usize,
-    ) -> Result<Vec<Envelope>> {
-        if !self.send_ready {
-            return Ok(Vec::new());
-        }
-        self.send_ready = false;
+    fn peers(&self) -> Result<Vec<NodeId>> {
         let configuration = self.record.configuration()?;
         let mut peers = configuration.incoming().to_vec();
         peers.extend(configuration.outgoing());
@@ -959,6 +1071,18 @@ impl Node {
         }
         peers.sort_unstable();
         peers.dedup();
+        Ok(peers)
+    }
+
+    pub(crate) fn outbound(
+        &mut self,
+        frame_bytes: usize,
+    ) -> Result<Vec<Envelope>> {
+        if !self.send_ready {
+            return Ok(Vec::new());
+        }
+        self.send_ready = false;
+        let peers = self.peers()?;
         let mut messages = Vec::new();
         for id in peers.into_iter().filter(|id| *id != self.id) {
             let message = match self.role {
@@ -979,7 +1103,14 @@ impl Node {
                             matched: consts::INITIAL_INDEX,
                             snapshot: None,
                         });
-                    if progress.next <= self.record.journal.base().index
+                    if self.successor == Some(id)
+                        && progress.matched >= self.record.journal.last().index
+                    {
+                        Message::Transfer {
+                            term: self.record.hard.term,
+                            last: self.record.journal.last(),
+                        }
+                    } else if progress.next <= self.record.journal.base().index
                         || progress.snapshot.is_some()
                     {
                         if progress.snapshot.is_none() {
@@ -1096,6 +1227,8 @@ pub(crate) fn message_term(message: &Message) -> Term {
     match message {
         Message::RequestVote { term, .. }
         | Message::Vote { term, .. }
+        | Message::Transfer { term, .. }
+        | Message::Transferred { term, .. }
         | Message::Append { term, .. }
         | Message::Appended { term, .. }
         | Message::Snapshot { term, .. }

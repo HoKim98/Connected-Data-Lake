@@ -325,21 +325,28 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 a.bits[bits..width].fill(source.bits[bits - 1]);
             }
         } else if a.kind != SCALAR {
-            let offset = i64::from(a.offset)
-                + if operation == 0x10 {
-                    -i64::from(imm)
-                } else {
-                    i64::from(imm)
-                };
             if (a.kind != CONTEXT && !(STACK..STACK + 8).contains(&a.kind))
                 || width != 64
-                || code & 8 != 0
+                || source.kind != SCALAR
                 || (operation != 0 && operation != 0x10)
-                || !(-512..=40).contains(&offset)
             {
                 self.fail(2);
                 return false;
             }
+            let Some(displacement) = source.constant(64) else {
+                self.fail(2);
+                return false;
+            };
+            let displacement = displacement.cast_signed();
+            let offset = if operation == 0x10 {
+                i64::from(a.offset).checked_sub(displacement)
+            } else {
+                i64::from(a.offset).checked_add(displacement)
+            };
+            let Some(offset) = offset.filter(|value| (-512..=40).contains(value)) else {
+                self.fail(2);
+                return false;
+            };
             a.offset = i32::try_from(offset).unwrap_or(i32::MAX);
         } else {
             if source.kind != SCALAR {

@@ -22,3 +22,7 @@ pub(super) const ADD_OPTIONS_METHODS_BEFORE_UNSIGNED: usize = 11;
 pub(super) const ASYNC_HANDLERS: usize = 4;
 pub(super) const DEPLOYMENT_POLL_MILLISECONDS: u64 = 100;
 pub(super) const URI_HEX: &[u8; 16] = b"0123456789ABCDEF";
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
+pub(super) const WORKERS: usize = 1;
+pub(super) const REPLIES: i32 = 1;
+pub(super) const COMPLETION_END_BYTES: u64 = 1;

@@ -1,6 +1,6 @@
 use alloc::{
     boxed::Box,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     vec::Vec,
 };
 use core::{
@@ -8,38 +8,94 @@ use core::{
     mem,
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    task::Poll,
+    task::{Context, Poll},
     time::Duration,
 };
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::{AsRawFd, OwnedFd, RawFd},
-    futures::{
-        self, FutureExt, StreamExt, future::FusedFuture,
-        stream::FuturesUnordered,
-    },
+    futures::{self, FutureExt, Stream, StreamExt, future::FusedFuture},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
 
 use crate::{
-    Application, Config, Envelope, NodeId, Partition, Placement, Position,
-    Replica, Request, Service, consts,
+    Application, Config, Envelope, Message, NodeId, Partition, Placement,
+    Position, Replica, Request, Service, consts,
 };
 use crate::{
     engine::{
         Bootstrap, Command, Completion, Failure, Node, Outcome, Record,
         RequestId, Role,
     },
-    service::Submission,
+    service::{Departure, Submission},
     storage::Storage,
     transport::{self, Catalog, Packet, Response},
 };
 
 type Work = Pin<Box<dyn Future<Output = Event>>>;
+pub(crate) type Shutdown = Pin<Box<dyn Future<Output = Result<()>>>>;
+
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+// eDMA wakes the owning core task. Poll its admitted frames directly so each
+// socket completion reaches that owner without a second wake queue.
+struct WorkQueue {
+    entries: VecDeque<Work>,
+}
+
+impl WorkQueue {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, work: Work) {
+        self.entries.push_back(work);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl Stream for WorkQueue {
+    type Item = Event;
+
+    fn poll_next(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        let entries = &mut self.get_mut().entries;
+        for _ in 0..entries.len() {
+            let mut work = entries.pop_front().unwrap();
+            if let Poll::Ready(event) = work.as_mut().poll(cx) {
+                return Poll::Ready(Some(event));
+            }
+            entries.push_back(work);
+        }
+        if entries.is_empty() {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
+    }
+}
 
 enum Event {
+    Probe {
+        socket: OwnedFd,
+        received: bool,
+        drain: bool,
+        handoff: bool,
+    },
+    Departure {
+        peer: NodeId,
+        complete: bool,
+        response: Result<Response>,
+    },
     Catalog {
         round: u64,
         peer: NodeId,
@@ -57,14 +113,26 @@ enum Event {
     },
     Forward {
         id: RequestId,
+        endpoint: SocketAddr,
         response: Result<Response>,
     },
     Finished,
+    Responded,
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+    // 처리해야 한다."
+    Shutdown(Result<()>),
 }
 
 enum Reply {
     Local(TypedTx<Result<Vec<u8>>, RawFd>),
     Remote(OwnedFd),
+}
+
+// 교시: "견고성(RAFT)"
+// Replies remain owned values until the consensus journal reaches storage.
+enum Delivery {
+    Local(TypedTx<Result<Vec<u8>>, RawFd>, Outcome),
+    Remote(OwnedFd, Response),
 }
 
 struct Pending {
@@ -75,6 +143,7 @@ struct Pending {
     expires: u64,
     forwarding: bool,
     redirect: Option<SocketAddr>,
+    attempted: BTreeSet<SocketAddr>,
     proposed: Option<u64>,
     discovery: u64,
 }
@@ -85,6 +154,31 @@ struct Scan {
     busy: bool,
     complete: bool,
     retry: u64,
+}
+
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// Each destination retains its ordered replication submissions while its
+// current eDMA exchanges finish. A slow peer keeps only its own queue busy.
+struct Replication {
+    partition: u64,
+    endpoint: SocketAddr,
+    bootstrap: Bootstrap,
+    envelope: Envelope,
+}
+
+// 교시: "고가용성(샤딩)과 견고성(RAFT)"
+struct DrainPeer {
+    replica: Replica,
+    busy: bool,
+    prepared: bool,
+    complete: bool,
+    retry: u64,
+}
+
+struct Drain {
+    member: Replica,
+    peers: BTreeMap<NodeId, DrainPeer>,
+    replies: Vec<OwnedFd>,
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -101,7 +195,14 @@ struct Owner<A, P> {
     nodes: BTreeMap<u64, Node>,
     pending: Vec<Pending>,
     busy: BTreeSet<(u64, NodeId)>,
-    work: FuturesUnordered<Work>,
+    replication: VecDeque<Replication>,
+    active: BTreeMap<NodeId, usize>,
+    work: WorkQueue,
+    // 교시: "모든 기능이 바로 수행되고"
+    // Readiness and completed replies retain their own admission queue while
+    // membership RPCs continue to use the same exclusive consensus owner.
+    control: WorkQueue,
+    deliveries: Vec<Delivery>,
     ticks: u64,
     members: Vec<Replica>,
     scans: BTreeMap<NodeId, Scan>,
@@ -109,11 +210,22 @@ struct Owner<A, P> {
     discovered: u64,
     expected: BTreeMap<u64, Position>,
     ready: bool,
+    departing: BTreeSet<NodeId>,
+    departed: BTreeSet<NodeId>,
+    departures: Vec<(NodeId, OwnedFd)>,
+    drain: Option<Drain>,
+    handoff: Option<Vec<OwnedFd>>,
+    responses: usize,
+    shutdown: Option<Shutdown>,
+    settled: bool,
+    stopping: bool,
+    stopped: bool,
 }
 
 pub(crate) async fn run<A: Application, P: Placement>(
     service: Service<A, P>,
-) -> Result<()> {
+    shutdown: Option<Shutdown>,
+) -> Result<Departure> {
     let Service {
         config,
         mut application,
@@ -166,6 +278,7 @@ pub(crate) async fn run<A: Application, P: Placement>(
     .await?;
     builtins::socket::listen(readiness.as_raw_fd(), config.queue_capacity)
         .await?;
+    let settled = shutdown.is_none();
     let mut owner = Owner {
         config,
         endpoint,
@@ -176,7 +289,11 @@ pub(crate) async fn run<A: Application, P: Placement>(
         nodes,
         pending: Vec::new(),
         busy: BTreeSet::new(),
-        work: FuturesUnordered::new(),
+        replication: VecDeque::new(),
+        active: BTreeMap::new(),
+        work: WorkQueue::new(),
+        control: WorkQueue::new(),
+        deliveries: Vec::new(),
         ticks: 0,
         members: Vec::new(),
         scans: BTreeMap::new(),
@@ -184,6 +301,16 @@ pub(crate) async fn run<A: Application, P: Placement>(
         discovered: 0,
         expected: BTreeMap::new(),
         ready: false,
+        departing: BTreeSet::new(),
+        departed: BTreeSet::new(),
+        departures: Vec::new(),
+        drain: None,
+        handoff: None,
+        responses: 0,
+        shutdown,
+        settled,
+        stopping: false,
+        stopped: false,
     };
     owner.discover().await?;
     owner.serve(listener, readiness, queue).await
@@ -195,7 +322,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
         listener: OwnedFd,
         readiness: OwnedFd,
         queue: TypedPipe2<Submission>,
-    ) -> Result<()> {
+    ) -> Result<Departure> {
         let fd = listener.as_raw_fd();
         let receiver = queue.rx.detach();
         let accepted = builtins::socket::accept(fd).fuse();
@@ -206,9 +333,12 @@ impl<A: Application, P: Placement> Owner<A, P> {
         let tick = builtins::time::sleep(duration).fuse();
         futures::pin_mut!(accepted, probe, submitted, tick);
         let mut admission = 0;
-        let result = loop {
+        let result = 'serving: loop {
             if let Err(error) = self.drive().await {
                 break Err(error);
+            }
+            if self.stopped {
+                break Ok(());
             }
             enum Ready {
                 Socket(Result<OwnedFd>),
@@ -226,7 +356,15 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     }
                 }
                 .fuse();
-                futures::pin_mut!(next_work);
+                let next_control = async {
+                    if self.control.is_empty() {
+                        core::future::pending().await
+                    } else {
+                        self.control.next().await.unwrap_or(Event::Finished)
+                    }
+                }
+                .fuse();
+                futures::pin_mut!(next_work, next_control);
                 // 교시: "모든 기능이 바로 수행되고"
                 // Replication completions share admission with peer requests
                 // and readiness while membership changes remain active.
@@ -248,6 +386,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 .as_mut()
                                 .poll(cx)
                                 .map(Ready::Submission),
+                            consts::ADMISSION_CONTROL => {
+                                next_control.as_mut().poll(cx).map(Ready::Work)
+                            }
                             _ => next_work.as_mut().poll(cx).map(Ready::Work),
                         };
                         if ready.is_ready() {
@@ -260,21 +401,31 @@ impl<A: Application, P: Placement> Owner<A, P> {
             };
             let outcome = match ready {
                 Ready::Probe(Ok(socket)) => {
-                    let ready = self.ready;
-                    self.work.push(Box::pin(async move {
+                    self.control.push(Box::pin(async move {
                         let mut request = Vec::<u8>::new();
                         // eDMA blocking receive fills the requested buffer.
                         // HTTP readiness consumes the available request bytes.
                         let received = loop {
+                            if request
+                                .windows(consts::PROBE_LINE_END.len())
+                                .any(|bytes| bytes == consts::PROBE_LINE_END)
+                            {
+                                break true;
+                            }
+                            if request.len() == consts::PROBE_BYTES {
+                                break false;
+                            }
+                            let remaining = consts::PROBE_BYTES - request.len();
                             match builtins::socket::recv(
                                 socket.as_raw_fd(),
                                 &mut request,
-                                consts::PROBE_BYTES as u64,
+                                remaining as u64,
                                 true,
                             )
                             .await
                             {
-                                Ok(count) => break count > 0,
+                                Ok(0) => break false,
+                                Ok(_) => {}
                                 Err(error)
                                     if matches!(
                                         error.kind(),
@@ -296,20 +447,15 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 Err(_) => break false,
                             }
                         };
-                        if received {
-                            let response = if ready {
-                                consts::READY_RESPONSE
-                            } else {
-                                consts::RECOVERING_RESPONSE
-                            };
-                            let _ = builtins::socket::send_exact(
-                                response,
-                                socket.as_raw_fd(),
-                            )
-                            .await;
+                        let drain = request.starts_with(consts::DRAIN_REQUEST);
+                        let handoff =
+                            request.starts_with(consts::HANDOFF_REQUEST);
+                        Event::Probe {
+                            socket,
+                            received,
+                            drain,
+                            handoff,
                         }
-                        let _ = socket.close().await;
-                        Event::Finished
                     }));
                     probe.set(builtins::socket::accept(ready_fd).fuse());
                     Ok(())
@@ -343,6 +489,34 @@ impl<A: Application, P: Placement> Owner<A, P> {
             if let Err(error) = outcome {
                 break Err(error);
             }
+            // 교시: "모든 기능이 바로 수행되고"
+            // Consume a bounded set of completed RPCs before advancing the
+            // partitions together. Peer replies still follow their durable
+            // flush, and control admission remains separate from this queue.
+            for _ in 0..consts::ADMISSION_BATCH {
+                let Some(event) = self.control.next().now_or_never().flatten()
+                else {
+                    break;
+                };
+                if let Err(error) = self.event(event).await {
+                    break 'serving Err(error);
+                }
+            }
+            for _ in 0..consts::ADMISSION_BATCH {
+                let Some(event) = self.work.next().now_or_never().flatten()
+                else {
+                    break;
+                };
+                if let Err(error) = self.event(event).await {
+                    break 'serving Err(error);
+                }
+            }
+            // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+            // 처리해야 한다."
+            // A completed batch returns to the eDMA scheduler before the
+            // owner admits another one. Ready RPCs can otherwise retain this
+            // poll while newly submitted accepts and receives need progress.
+            wasm_direct_core::future::yield_now().await;
         };
 
         // Keep every pending eDMA buffer pinned through its completion.
@@ -350,43 +524,92 @@ impl<A: Application, P: Placement> Owner<A, P> {
         let _ = queue.tx.close().await;
         if !submitted.is_terminated() {
             if let Ok(submission) = submitted.await {
-                self.respond(
-                    Reply::Local(submission.reply),
-                    Outcome::Failure(Failure::Interrupted),
-                );
+                self.fail(Reply::Local(submission.reply), Failure::Interrupted);
             }
             while let Ok(submission) = receiver.next().await {
-                self.respond(
-                    Reply::Local(submission.reply),
-                    Outcome::Failure(Failure::Interrupted),
-                );
+                self.fail(Reply::Local(submission.reply), Failure::Interrupted);
             }
         }
         let _ = queue.rx.close().await;
-        let _ = listener.close().await;
+        // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+        // 가능하고, 예외는 없다."
+        // An owned loopback connection completes each pending accept before
+        // its listening descriptor and pinned future are released.
+        if !probe.is_terminated() {
+            let endpoint =
+                SocketAddr::new(self.endpoint.ip(), self.config.ready_port);
+            let (accepted, wake) =
+                futures::join!(probe, builtins::socket::connect_tcp(endpoint),);
+            if let Ok(socket) = accepted {
+                let _ = socket.close().await;
+            }
+            if let Ok(socket) = wake {
+                let _ = socket.close().await;
+            }
+        }
         let _ = readiness.close().await;
-        if !probe.is_terminated()
-            && let Ok(socket) = probe.await
-        {
-            let _ = socket.close().await;
+        if !accepted.is_terminated() {
+            let (accepted, wake) = futures::join!(
+                accepted,
+                builtins::socket::connect_tcp(self.endpoint),
+            );
+            if let Ok(socket) = accepted {
+                let _ = socket.close().await;
+            }
+            if let Ok(socket) = wake {
+                let _ = socket.close().await;
+            }
         }
-        if !accepted.is_terminated()
-            && let Ok(socket) = accepted.await
-        {
-            let _ = socket.close().await;
-        }
+        let _ = listener.close().await;
         if !tick.is_terminated() {
             let _ = tick.await;
         }
         for pending in mem::take(&mut self.pending) {
-            self.respond(pending.reply, Outcome::Failure(Failure::Interrupted));
+            self.fail(pending.reply, Failure::Interrupted);
+        }
+        for delivery in mem::take(&mut self.deliveries) {
+            match delivery {
+                Delivery::Local(reply, _) => {
+                    let _ =
+                        reply.send(Err(ErrorKind::Interrupted.into())).await;
+                }
+                Delivery::Remote(socket, _) => {
+                    let _ = socket.close().await;
+                }
+            }
+        }
+        for (_, socket) in mem::take(&mut self.departures) {
+            let _ = socket.close().await;
+        }
+        for socket in self.handoff.take().unwrap_or_default() {
+            let _ = socket.close().await;
         }
         while let Some(event) = self.work.next().await {
-            if let Event::Received { socket, .. } = event {
+            if let Event::Received { socket, .. }
+            | Event::Probe { socket, .. } = event
+            {
                 let _ = socket.close().await;
             }
         }
-        result
+        while let Some(event) = self.control.next().await {
+            if let Event::Probe { socket, .. } = event {
+                let _ = socket.close().await;
+            }
+        }
+        let replies = self
+            .drain
+            .as_mut()
+            .map(|drain| mem::take(&mut drain.replies))
+            .unwrap_or_default();
+        match result {
+            Ok(()) => Ok(Departure { replies }),
+            Err(error) => {
+                for socket in replies {
+                    let _ = socket.close().await;
+                }
+                Err(error)
+            }
+        }
     }
 
     async fn submit(&mut self, submission: Submission) {
@@ -413,13 +636,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 expires: self.ticks.saturating_add(self.config.request_ticks),
                 forwarding: false,
                 redirect: None,
+                attempted: BTreeSet::new(),
                 proposed: None,
                 discovery,
             }),
-            Err(error) => self.respond(
-                Reply::Local(reply),
-                Outcome::Failure(Failure::capture(&error)),
-            ),
+            Err(error) => {
+                self.fail(Reply::Local(reply), Failure::capture(&error))
+            }
         }
     }
 
@@ -454,13 +677,23 @@ impl<A: Application, P: Placement> Owner<A, P> {
         if !members
             .iter()
             .any(|replica| replica.endpoint == self.endpoint)
+            && self.drain.is_none()
         {
             return Ok(());
         }
+        let departing: Vec<_> = self.departing.iter().copied().collect();
+        for node in self.nodes.values_mut() {
+            node.retain_learners(&members, &departing);
+        }
+        self.departing
+            .retain(|id| members.iter().any(|member| member.id == *id));
+        self.departed.retain(|id| self.departing.contains(id));
+        self.placement
+            .exclude(&self.departing.iter().copied().collect::<Vec<_>>());
         if members != self.members {
             self.members = members;
             self.scan();
-        } else if self.round == self.discovered {
+        } else if self.round == self.discovered && self.drain.is_none() {
             self.scan();
         }
         Ok(())
@@ -471,7 +704,14 @@ impl<A: Application, P: Placement> Owner<A, P> {
         self.scans = self
             .members
             .iter()
-            .filter(|replica| replica.endpoint != self.endpoint)
+            .filter(|replica| {
+                replica.endpoint != self.endpoint
+                    && !self.departed.contains(&replica.id)
+                    && !self
+                        .departures
+                        .iter()
+                        .any(|(member, _)| *member == replica.id)
+            })
             .map(|replica| {
                 (
                     replica.id,
@@ -493,6 +733,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .iter()
             .find(|replica| replica.endpoint == self.endpoint)
             .cloned()
+            .or_else(|| self.drain.as_ref().map(|drain| drain.member.clone()))
         else {
             return;
         };
@@ -513,12 +754,43 @@ impl<A: Application, P: Placement> Owner<A, P> {
             let peer = scan.replica.id;
             let endpoint = scan.replica.endpoint;
             let maximum = self.config.frame_bytes;
+            let storage = self.config.storage.clone();
+            let ready = self.ready;
             self.work.push(Box::pin(async move {
+                // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+                // An established owner reads each member's current durable
+                // catalog without waiting behind that member's handover.
+                // Joining owners still introduce their learner over the peer
+                // queue. Every member supplies its complete catalog before
+                // the first voters for a new partition are created.
+                let published = if ready {
+                    Storage::catalog(&storage, endpoint).await.ok()
+                } else {
+                    None
+                };
+                let response = if let Some(entries) = published {
+                    Ok(Response::Catalog {
+                        entries,
+                        next: None,
+                    })
+                } else {
+                    match transport::exchange(endpoint, packet, maximum).await {
+                        Ok(response) => Ok(response),
+                        Err(error) => {
+                            match Storage::catalog(&storage, endpoint).await {
+                                Ok(entries) => Ok(Response::Catalog {
+                                    entries,
+                                    next: None,
+                                }),
+                                Err(_) => Err(error),
+                            }
+                        }
+                    }
+                };
                 Event::Catalog {
                     round,
                     peer,
-                    response: transport::exchange(endpoint, packet, maximum)
-                        .await,
+                    response,
                 }
             }));
         }
@@ -530,6 +802,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .iter()
             .find(|replica| replica.endpoint == self.endpoint)
             .cloned()
+            .or_else(|| self.drain.as_ref().map(|drain| drain.member.clone()))
             .ok_or(ErrorKind::NotFound)?;
         for entry in entries {
             let id = entry.bootstrap.partition;
@@ -546,6 +819,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 record.merge(core::slice::from_ref(&local))?;
                 let mut node =
                     Node::new(local.id, record, election(&self.config).await?)?;
+                if self.handoff.is_some() {
+                    node.handoff()?;
+                }
                 // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
                 // 구조다." An initial voter can elect the first leader when the
                 // discovered partition has no committed prefix to recover.
@@ -558,6 +834,15 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 || node.record.bootstrap.key != entry.bootstrap.key
             {
                 return Err(ErrorKind::InvalidData.into());
+            }
+            // 교시: "견고성(RAFT)"
+            // A retired voter keeps its durable term, vote and journal while
+            // catching up with the current committed prefix. Current voters
+            // retain the ordinary up-to-date-log rule for granting votes.
+            if node.record.journal.last().index < expected.index
+                && !entry.bootstrap.configuration.contains(node.id)
+            {
+                node.recovering = true;
             }
             // A fresh learner follows the newest committed membership until
             // its first snapshot arrives, retaining its own term and vote.
@@ -593,6 +878,30 @@ impl<A: Application, P: Placement> Owner<A, P> {
         recovering: bool,
         after: Option<u64>,
     ) -> Result<Response> {
+        // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
+        // 구조다."
+        // A joining owner learns completed departures from the same catalog
+        // peers that retain the committed records. It can finish discovery
+        // while the retired Pod completes its container shutdown.
+        if recovering && after.is_none() {
+            for retired in self
+                .members
+                .iter()
+                .filter(|replica| self.departed.contains(&replica.id))
+            {
+                let endpoint = member.endpoint;
+                let maximum = self.config.frame_bytes;
+                let packet = Packet::Depart {
+                    member: retired.clone(),
+                    complete: true,
+                };
+                self.work.push(Box::pin(async move {
+                    let _ =
+                        transport::exchange(endpoint, packet, maximum).await;
+                    Event::Finished
+                }));
+            }
+        }
         let mut entries = Vec::<Catalog>::new();
         let mut size = 0;
         let mut next = None;
@@ -614,7 +923,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 next = entries.last().map(|entry| entry.bootstrap.partition);
                 break;
             }
-            node.learner(member.clone(), recovering)?;
+            // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+            // Withdrawal retains the member's existing replication owners
+            // through its final commit acknowledgement. Catalog reads leave
+            // that ownership intact until the departure completes.
+            if !self.departing.contains(&member.id) {
+                node.learner(member.clone(), recovering)?;
+            }
             size += bytes;
             entries.push(entry);
         }
@@ -645,6 +960,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
             let id = local_id(&record.bootstrap, self.endpoint);
             let mut node =
                 Node::new(id, record, election(&self.config).await?)?;
+            if self.handoff.is_some() {
+                node.handoff()?;
+            }
             node.dirty = true;
             // 교시: "모든 기능이 바로 수행되고"
             // A newly discovered partition starts its first election with
@@ -663,14 +981,20 @@ impl<A: Application, P: Placement> Owner<A, P> {
             let reached = self.expected.get(id).is_none_or(|position| {
                 node.record.journal.base().index >= position.index
             });
+            // 교시: "견고성(RAFT)"
+            // Elections use the durable log, including entries awaiting a
+            // commit notification. Service readiness still requires replay.
+            let durable = self.expected.get(id).is_none_or(|position| {
+                node.record.journal.last().index >= position.index
+            });
             let configuration = &node.record.bootstrap.configuration;
             let mut desired: Vec<_> =
                 node.desired.iter().map(|replica| replica.id).collect();
             desired.sort_unstable();
             let committed = configuration.outgoing().is_empty()
                 && configuration.incoming() == desired;
-            if reached
-                && node.record.journal.base().index > consts::INITIAL_INDEX
+            if durable
+                && node.record.journal.last().index > consts::INITIAL_INDEX
             {
                 node.recovering = false;
             }
@@ -716,6 +1040,51 @@ impl<A: Application, P: Placement> Owner<A, P> {
 
     async fn event(&mut self, event: Event) -> Result<()> {
         match event {
+            Event::Probe {
+                socket,
+                received,
+                drain,
+                handoff,
+            } => {
+                if !received {
+                    let _ = socket.close().await;
+                } else if drain {
+                    self.begin_drain(socket).await?;
+                } else if handoff {
+                    self.handoff.get_or_insert_with(Vec::new).push(socket);
+                } else {
+                    self.probe_response(
+                        socket,
+                        self.ready
+                            && self.drain.is_none()
+                            && self.handoff.is_none(),
+                    );
+                }
+                Ok(())
+            }
+            Event::Shutdown(result) => {
+                result?;
+                self.settled = true;
+                Ok(())
+            }
+            Event::Departure {
+                peer,
+                complete,
+                response,
+            } => {
+                if let Some(drain) = &mut self.drain
+                    && let Some(peer) = drain.peers.get_mut(&peer)
+                {
+                    peer.busy = false;
+                    peer.retry =
+                        self.ticks.saturating_add(consts::PEER_RETRY_TICKS);
+                    if matches!(response, Ok(Response::Departed)) {
+                        peer.prepared = true;
+                        peer.complete |= complete;
+                    }
+                }
+                Ok(())
+            }
             Event::Catalog {
                 round,
                 peer,
@@ -759,6 +1128,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 response,
             } => {
                 self.busy.remove(&(partition, to));
+                if let Some(active) = self.active.get_mut(&to) {
+                    *active -= 1;
+                }
                 if let Some(node) = self.nodes.get_mut(&partition) {
                     if let Ok(Response::Peer(envelope)) = response {
                         if envelope.to == from && envelope.from == to {
@@ -772,12 +1144,26 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
                 Ok(())
             }
-            Event::Forward { id, response } => {
+            Event::Forward {
+                id,
+                endpoint,
+                response,
+            } => {
                 let Some(index) =
                     self.pending.iter().position(|pending| pending.id == id)
                 else {
                     return Ok(());
                 };
+                let disconnected =
+                    response.as_ref().err().is_some_and(|error| {
+                        matches!(
+                            error.kind(),
+                            ErrorKind::ConnectionRefused
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::BrokenPipe
+                                | ErrorKind::UnexpectedEof
+                        )
+                    });
                 match response {
                     Ok(Response::Redirect(endpoint)) => {
                         let pending = &mut self.pending[index];
@@ -789,35 +1175,76 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         let pending = self.pending.remove(index);
                         self.respond(pending.reply, outcome);
                     }
-                    Ok(Response::Failure(error)) => {
-                        let pending = self.pending.remove(index);
-                        self.respond(pending.reply, Outcome::Failure(error));
-                    }
-                    Ok(Response::Peer(_) | Response::Catalog { .. }) => {
-                        let pending = self.pending.remove(index);
-                        self.respond(
-                            pending.reply,
-                            Outcome::Failure(Failure::InvalidData),
-                        );
-                    }
-                    Err(_) => {
-                        // 교시: "견고성(RAFT)"
-                        // Keep the submitted identity across leader changes.
-                        // A committed completion settles the repeated request
-                        // without applying its mutation or expiry twice.
+                    // 교시: "견고성(RAFT)"
+                    // A peer's uncommitted failure keeps the original request
+                    // identity, payload and deadline with its submitting owner.
+                    Ok(Response::Failure(
+                        Failure::TimedOut
+                        | Failure::Interrupted
+                        | Failure::BrokenPipe,
+                    ))
+                    | Err(_) => {
                         let pending = &mut self.pending[index];
                         pending.forwarding = false;
                         pending.redirect = None;
+                        // 교시: "모든 기능이 바로 수행되고"
+                        // A lost connection to the still-known leader starts
+                        // the ordinary election for this submitted request.
+                        // Persisted votes and both joint quorums still decide
+                        // it.
+                        if disconnected
+                            && let Some(node) =
+                                self.nodes.get_mut(&pending.partition.id)
+                            && node.role == Role::Follower
+                            && !node.recovering
+                            && node.record.configuration()?.contains(node.id)
+                            && node
+                                .leader
+                                .and_then(|id| node.record.endpoint(id))
+                                == Some(endpoint)
+                        {
+                            node.campaign()?;
+                        }
+                    }
+                    Ok(Response::Failure(error)) => {
+                        let pending = self.pending.remove(index);
+                        self.fail(pending.reply, error);
+                    }
+                    Ok(
+                        Response::Peer(_)
+                        | Response::Catalog { .. }
+                        | Response::Departed,
+                    ) => {
+                        let pending = self.pending.remove(index);
+                        self.fail(pending.reply, Failure::InvalidData);
                     }
                 }
                 Ok(())
             }
             Event::Finished => Ok(()),
+            Event::Responded => {
+                self.responses -= 1;
+                Ok(())
+            }
         }
     }
 
     async fn receive(&mut self, socket: OwnedFd, packet: Packet) -> Result<()> {
         match packet {
+            Packet::Depart { member, complete } => {
+                self.withdraw(member.id).await?;
+                if complete {
+                    // 교시: "견고성(RAFT)"
+                    // The completed sender has handed over its catalog.
+                    // Remaining peers supply that catalog, while this owner
+                    // still waits for its own committed exclusion before ACK.
+                    self.scans.remove(&member.id);
+                    self.departures.push((member.id, socket));
+                } else {
+                    self.response(socket, Response::Departed);
+                }
+                Ok(())
+            }
             Packet::Catalog {
                 member,
                 recovering,
@@ -827,7 +1254,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     Ok(response) => response,
                     Err(error) => Response::Failure(Failure::capture(&error)),
                 };
-                self.flush().await?;
                 self.response(socket, response);
                 Ok(())
             }
@@ -854,6 +1280,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 .saturating_add(self.config.request_ticks),
                             forwarding: false,
                             redirect: None,
+                            attempted: BTreeSet::new(),
                             proposed: None,
                             discovery,
                         });
@@ -868,13 +1295,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 let response = self.peer(bootstrap, envelope).await;
                 match response {
                     Ok(response) => {
-                        // Term, vote and accepted log entries reach stable
-                        // storage before the peer observes an affirmative
-                        // reply.
-                        if let Err(error) = self.flush().await {
-                            let _ = socket.close().await;
-                            return Err(error);
-                        }
+                        // 교시: "견고성(RAFT)"
+                        // The owned reply waits in deliveries. drive persists
+                        // term, vote, entries, commit and snapshot before
+                        // releasing any of these replies to the eDMA queue.
                         self.response(socket, response);
                     }
                     Err(error) => {
@@ -911,6 +1335,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
             self.nodes.insert(partition, node);
         }
         let node = self.nodes.get_mut(&partition).ok_or(ErrorKind::NotFound)?;
+        if self.handoff.is_some() {
+            node.handoff()?;
+        }
         if node.record.bootstrap.namespace != bootstrap.namespace
             || node.record.bootstrap.key != bootstrap.key
         {
@@ -934,7 +1361,48 @@ impl<A: Application, P: Placement> Owner<A, P> {
 
     async fn flush(&mut self) -> Result<()> {
         if self.nodes.values().any(|node| node.dirty) {
-            self.storage.save(&self.nodes).await?;
+            // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+            // 처리해야 한다."
+            // Submitted transport work retains its buffers and keeps polling
+            // while the journal is written. Its completed events reach the
+            // owner only after persistence, before later consensus responses.
+            let mut completed = Vec::new();
+            let mut controls = Vec::new();
+            let saved = {
+                let saved = self.storage.save(&self.nodes).fuse();
+                futures::pin_mut!(saved);
+                loop {
+                    let work = async {
+                        if self.work.is_empty() {
+                            core::future::pending().await
+                        } else {
+                            self.work.next().await.unwrap_or(Event::Finished)
+                        }
+                    }
+                    .fuse();
+                    let control = async {
+                        if self.control.is_empty() {
+                            core::future::pending().await
+                        } else {
+                            self.control.next().await.unwrap_or(Event::Finished)
+                        }
+                    }
+                    .fuse();
+                    futures::pin_mut!(work, control);
+                    futures::select_biased! {
+                        result = saved => break result,
+                        event = control => controls.push(event),
+                        event = work => completed.push(event),
+                    }
+                }
+            };
+            for event in completed {
+                self.work.push(Box::pin(core::future::ready(event)));
+            }
+            for event in controls {
+                self.control.push(Box::pin(core::future::ready(event)));
+            }
+            saved?;
             for node in self.nodes.values_mut() {
                 node.dirty = false;
             }
@@ -1021,6 +1489,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
     async fn drive(&mut self) -> Result<()> {
         self.scan_work();
         self.prepare().await?;
+        if self.handoff.is_some() {
+            for node in self.nodes.values_mut() {
+                node.handoff()?;
+            }
+        }
         loop {
             self.flush().await?;
             self.apply().await?;
@@ -1037,6 +1510,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
             }
         }
         self.readiness()?;
+        self.finish_departures()?;
+        self.drain_work()?;
+        self.handoff_work();
+        self.deliver();
         let maximum = self.config.frame_bytes;
         for (partition, node) in &mut self.nodes {
             for envelope in node.outbound(maximum)? {
@@ -1048,30 +1525,91 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     .record
                     .endpoint(envelope.to)
                     .ok_or(ErrorKind::NotFound)?;
-                let bootstrap = node.record.bootstrap.clone();
-                let partition = *partition;
-                let from = envelope.from;
-                let to = envelope.to;
                 self.busy.insert(key);
-                self.work.push(Box::pin(async move {
-                    let response = transport::exchange(
-                        endpoint,
-                        Packet::Peer {
-                            bootstrap,
-                            envelope,
-                        },
-                        maximum,
-                    )
-                    .await;
-                    Event::Peer {
-                        partition,
-                        from,
-                        to,
-                        response,
-                    }
-                }));
+                self.replication.push_back(Replication {
+                    partition: *partition,
+                    endpoint,
+                    bootstrap: node.record.bootstrap.clone(),
+                    envelope,
+                });
             }
         }
+        self.replicate()?;
+        Ok(())
+    }
+
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    // The consensus owner submits each peer's queue independently. This keeps
+    // simultaneous partition handovers within the receiving owner's admission
+    // queue while preserving every queued message and its durable prefix.
+    fn replicate(&mut self) -> Result<()> {
+        let maximum = self.config.frame_bytes;
+        let capacity =
+            consts::WORKERS_PER_QUEUE.min(self.config.queue_capacity as usize);
+        // 교시: "모든 기능이 바로 수행되고"
+        // Submitted requests keep their original response owners during
+        // handover. Admit their queued replication before background catch-up;
+        // every already-submitted eDMA exchange retains its owned frame.
+        // The successor's transfer and election also precede catch-up while
+        // the original requester still belongs to the retiring leader.
+        let requests: BTreeSet<_> = self
+            .pending
+            .iter()
+            .map(|pending| pending.partition.id)
+            .collect();
+        self.replication
+            .make_contiguous()
+            .sort_by_key(|replication| {
+                (
+                    !requests.contains(&replication.partition),
+                    !matches!(
+                        replication.envelope.message,
+                        Message::RequestVote { .. } | Message::Transfer { .. }
+                    ),
+                )
+            });
+        let mut waiting = VecDeque::new();
+        while let Some(replication) = self.replication.pop_front() {
+            let from = replication.envelope.from;
+            let to = replication.envelope.to;
+            // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+            // Unsubmitted work follows the owner's current role and peers.
+            // Submitted eDMA exchanges keep their descriptors until completion.
+            if !self
+                .nodes
+                .get(&replication.partition)
+                .ok_or(ErrorKind::NotFound)?
+                .replication_target(to)?
+            {
+                self.busy.remove(&(replication.partition, to));
+                continue;
+            }
+            let active = self.active.entry(to).or_default();
+            if *active >= capacity {
+                waiting.push_back(replication);
+                continue;
+            }
+            *active += 1;
+            self.work.push(Box::pin(async move {
+                let response = transport::exchange(
+                    replication.endpoint,
+                    Packet::Peer {
+                        bootstrap: replication.bootstrap,
+                        envelope: replication.envelope,
+                    },
+                    maximum,
+                )
+                .await;
+                Event::Peer {
+                    partition: replication.partition,
+                    from,
+                    to,
+                    response,
+                }
+            }));
+        }
+        self.replication = waiting;
         Ok(())
     }
 
@@ -1080,10 +1618,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
         for mut pending in mem::take(&mut self.pending) {
             let Some(node) = self.nodes.get_mut(&pending.partition.id) else {
                 if self.ticks >= pending.expires {
-                    self.respond(
-                        pending.reply,
-                        Outcome::Failure(Failure::TimedOut),
-                    );
+                    self.fail(pending.reply, Failure::TimedOut);
                 } else {
                     waiting.push(pending);
                 }
@@ -1094,21 +1629,33 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 continue;
             }
             if self.ticks >= pending.expires {
-                self.respond(
-                    pending.reply,
-                    Outcome::Failure(Failure::TimedOut),
-                );
+                self.fail(pending.reply, Failure::TimedOut);
                 continue;
             }
+            // 교시: "모든 기능이 바로 수행되고"
+            // A retiring non-voter can discover this empty partition first.
+            // Its forwarded request starts the initial voter's ordinary
+            // election; drive persists the term and vote before sending RPCs.
+            if node.record.hard.term == consts::INITIAL_TERM
+                && node.record.journal.last().index == consts::INITIAL_INDEX
+                && !node.recovering
+                && node.record.configuration()?.contains(node.id)
+            {
+                node.campaign()?;
+            }
             if node.role == Role::Leader {
+                // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+                // Retain each request identity while the complete log moves
+                // to the successor's ordinary election.
+                if node.successor.is_some() {
+                    waiting.push(pending);
+                    continue;
+                }
                 if pending.proposed != Some(node.record.hard.term) {
                     match node.propose(pending.id, pending.request.clone()) {
                         Ok(_) => pending.proposed = Some(node.record.hard.term),
                         Err(error) => {
-                            self.respond(
-                                pending.reply,
-                                Outcome::Failure(Failure::capture(&error)),
-                            );
+                            self.fail(pending.reply, Failure::capture(&error));
                             continue;
                         }
                     }
@@ -1126,24 +1673,49 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         continue;
                     }
                 } else if !pending.forwarding {
-                    let destination =
-                        pending.redirect.or(leader).or_else(|| {
-                            if !node
-                                .record
-                                .configuration()
-                                .ok()?
-                                .contains(node.id)
-                            {
-                                node.desired
-                                    .first()
-                                    .map(|replica| replica.endpoint)
-                            } else {
-                                None
-                            }
-                        });
-                    if let Some(destination) = destination
-                        .filter(|endpoint| *endpoint != self.endpoint)
+                    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+                    // A completed failed exchange or redirect advances to
+                    // another existing replica. The submitting owner retains
+                    // the original request, deadline and response queue.
+                    let configuration = node.record.configuration()?;
+                    let destinations: Vec<_> = if pending.redirect.is_some()
+                        || leader.is_some()
+                        || !configuration.contains(node.id)
+                        || !pending.attempted.is_empty()
                     {
+                        pending
+                            .redirect
+                            .into_iter()
+                            .chain(leader)
+                            .chain(
+                                node.record
+                                    .bootstrap
+                                    .replicas
+                                    .iter()
+                                    .filter(|replica| {
+                                        configuration.contains(replica.id)
+                                    })
+                                    .map(|replica| replica.endpoint),
+                            )
+                            .chain(
+                                node.desired
+                                    .iter()
+                                    .map(|replica| replica.endpoint),
+                            )
+                            .filter(|endpoint| *endpoint != self.endpoint)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let destination = destinations
+                        .iter()
+                        .copied()
+                        .find(|endpoint| !pending.attempted.contains(endpoint))
+                        .or_else(|| {
+                            pending.attempted.clear();
+                            destinations.first().copied()
+                        });
+                    if let Some(destination) = destination {
                         let id = pending.id;
                         let packet = Packet::Request {
                             id,
@@ -1152,6 +1724,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         };
                         let maximum = self.config.frame_bytes;
                         pending.forwarding = true;
+                        pending.attempted.insert(destination);
                         self.work.push(Box::pin(async move {
                             let response = transport::exchange(
                                 destination,
@@ -1159,7 +1732,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 maximum,
                             )
                             .await;
-                            Event::Forward { id, response }
+                            Event::Forward {
+                                id,
+                                endpoint: destination,
+                                response,
+                            }
                         }));
                     }
                 }
@@ -1170,14 +1747,238 @@ impl<A: Application, P: Placement> Owner<A, P> {
         Ok(())
     }
 
+    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+    async fn withdraw(&mut self, member: NodeId) -> Result<()> {
+        if self.departing.insert(member) {
+            self.placement
+                .exclude(&self.departing.iter().copied().collect::<Vec<_>>());
+            let operations: Vec<_> = self
+                .nodes
+                .iter()
+                .map(|(id, node)| (*id, node.record.operation()))
+                .collect();
+            for (id, operation) in operations {
+                let partition = self.placement.locate(&operation).await?;
+                let node =
+                    self.nodes.get_mut(&id).ok_or(ErrorKind::NotFound)?;
+                // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+                // Keep the retiring voter as a replication recipient after
+                // its final configuration commits, until that voter receives
+                // the commit and acknowledges its completed departure.
+                if let Some(replica) = node
+                    .record
+                    .bootstrap
+                    .replicas
+                    .iter()
+                    .find(|replica| replica.id == member)
+                    .cloned()
+                {
+                    node.learner(replica, true)?;
+                }
+                node.dirty |= node.record.merge(&partition.replicas)?;
+                node.desired = partition.replicas;
+            }
+        }
+        Ok(())
+    }
+
+    fn withdrawn(&self, member: NodeId) -> Result<bool> {
+        for node in self.nodes.values() {
+            let committed = &node.record.bootstrap.configuration;
+            // Both sides of any committed joint membership must exclude the
+            // retiring member. A later join has its own durable quorum and
+            // does not extend that member's request ownership.
+            if committed.contains(member)
+                || node.record.configuration()?.contains(member)
+                || node.record.journal.base().index != node.record.hard.commit
+            {
+                return Ok(false);
+            }
+        }
+        Ok(self.discovered != 0)
+    }
+
+    async fn begin_drain(&mut self, socket: OwnedFd) -> Result<()> {
+        if self.drain.is_none() {
+            let member = self
+                .members
+                .iter()
+                .find(|member| member.endpoint == self.endpoint)
+                .cloned()
+                .ok_or(ErrorKind::NotFound)?;
+            self.withdraw(member.id).await?;
+            self.drain = Some(Drain {
+                member,
+                peers: BTreeMap::new(),
+                replies: Vec::new(),
+            });
+        }
+        self.drain.as_mut().unwrap().replies.push(socket);
+        Ok(())
+    }
+
+    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+    // Keep membership and journal ownership unchanged. The HTTP completion
+    // follows the successor's election, applied durable prefix and every
+    // request already owned by this member.
+    fn handoff_work(&mut self) {
+        if !self.ready
+            || !self.pending.is_empty()
+            || self.responses != 0
+            || self.nodes.values().any(|node| {
+                node.role != Role::Follower
+                    || node.leader.is_none_or(|leader| leader == node.id)
+                    || node.record.journal.base().index
+                        != node.record.hard.commit
+                    || node.record.journal.last().index
+                        != node.record.hard.commit
+            })
+        {
+            return;
+        }
+        if let Some(replies) = &mut self.handoff {
+            for socket in mem::take(replies) {
+                self.probe_response(socket, true);
+            }
+        }
+    }
+
+    fn finish_departures(&mut self) -> Result<()> {
+        let mut waiting = Vec::new();
+        for (member, socket) in mem::take(&mut self.departures) {
+            if self.withdrawn(member)? {
+                // The final membership has already reached durable storage.
+                // Only then may catalog discovery stop contacting this peer.
+                self.departed.insert(member);
+                self.scans.remove(&member);
+                for node in self.nodes.values_mut() {
+                    node.retire(member);
+                }
+                self.response(socket, Response::Departed);
+            } else {
+                waiting.push((member, socket));
+            }
+        }
+        self.departures = waiting;
+        Ok(())
+    }
+
+    fn drain_work(&mut self) -> Result<()> {
+        let Some(member) = self.drain.as_ref().map(|drain| drain.member.id)
+        else {
+            return Ok(());
+        };
+        let withdrawn = self.withdrawn(member)?;
+        let drain = self.drain.as_mut().unwrap();
+        // A peer that has already left discovery owns no live catalog route.
+        // Its durable partition membership still governs every quorum above.
+        drain.peers.retain(|id, _| {
+            self.members.iter().any(|replica| replica.id == *id)
+                && !self.departed.contains(id)
+        });
+        for replica in &self.members {
+            if replica.id != member && !self.departed.contains(&replica.id) {
+                drain.peers.entry(replica.id).or_insert_with(|| DrainPeer {
+                    replica: replica.clone(),
+                    busy: false,
+                    prepared: false,
+                    complete: false,
+                    retry: self.ticks,
+                });
+            }
+        }
+        let complete =
+            withdrawn && drain.peers.values().all(|peer| peer.prepared);
+        for (id, peer) in &mut drain.peers {
+            if peer.busy
+                || peer.complete
+                || self.ticks < peer.retry
+                || (peer.prepared && !complete)
+            {
+                continue;
+            }
+            peer.busy = true;
+            let endpoint = peer.replica.endpoint;
+            let maximum = self.config.frame_bytes;
+            let packet = Packet::Depart {
+                member: drain.member.clone(),
+                complete,
+            };
+            let peer = *id;
+            self.work.push(Box::pin(async move {
+                Event::Departure {
+                    peer,
+                    complete,
+                    response: transport::exchange(endpoint, packet, maximum)
+                        .await,
+                }
+            }));
+        }
+        let handed_over =
+            complete && drain.peers.values().all(|peer| peer.complete);
+        // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+        // Keep accepting application requests while peers take ownership.
+        // Close admission only after the committed handover has completed;
+        // the application then settles every request it already accepted.
+        if handed_over && let Some(shutdown) = self.shutdown.take() {
+            self.stopping = true;
+            self.control
+                .push(Box::pin(async move { Event::Shutdown(shutdown.await) }));
+        }
+        if handed_over
+            && self.settled
+            && self.pending.is_empty()
+            && self.responses == 0
+            && self.busy.is_empty()
+        {
+            self.departed.insert(member);
+            if self.stopping {
+                // The application owns the final HTTP acknowledgement after
+                // the library has settled every transport and queue future.
+                self.stopped = true;
+            } else {
+                for socket in mem::take(&mut drain.replies) {
+                    self.probe_response(socket, true);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn probe_response(&mut self, socket: OwnedFd, ready: bool) {
+        self.control.push(Box::pin(async move {
+            let response = if ready {
+                consts::READY_RESPONSE
+            } else {
+                consts::RECOVERING_RESPONSE
+            };
+            let _ = builtins::socket::send_exact(response, socket.as_raw_fd())
+                .await;
+            let _ = socket.close().await;
+            Event::Finished
+        }));
+    }
+
+    // 교시: "견고성(RAFT)"
+    // Forwarding failures carry no committed application result. A stored
+    // completion retains its exact result and settles the submitted identity.
+    fn fail(&mut self, reply: Reply, error: Failure) {
+        match reply {
+            Reply::Local(reply) => {
+                self.respond(Reply::Local(reply), Outcome::Failure(error));
+            }
+            Reply::Remote(socket) => {
+                self.response(socket, Response::Failure(error));
+            }
+        }
+    }
+
     fn respond(&mut self, reply: Reply, outcome: Outcome) {
         match reply {
-            Reply::Local(reply) => self.work.push(Box::pin(async move {
-                // The caller owns both pipe ends; this detached writer only
-                // completes the value and leaves descriptor release to it.
-                let _ = reply.send(outcome.result()).await;
-                Event::Finished
-            })),
+            Reply::Local(reply) => {
+                self.responses += 1;
+                self.deliveries.push(Delivery::Local(reply, outcome));
+            }
             Reply::Remote(socket) => {
                 self.response(socket, Response::Result(outcome))
             }
@@ -1185,13 +1986,35 @@ impl<A: Application, P: Placement> Owner<A, P> {
     }
 
     fn response(&mut self, socket: OwnedFd, response: Response) {
+        self.responses += 1;
+        self.deliveries.push(Delivery::Remote(socket, response));
+    }
+
+    // 교시: "견고성(RAFT)"
+    // drive calls this only after every dirty journal record is persisted.
+    fn deliver(&mut self) {
         let maximum = self.config.frame_bytes;
-        self.work.push(Box::pin(async move {
-            let _ =
-                transport::send(socket.as_raw_fd(), &response, maximum).await;
-            let _ = socket.close().await;
-            Event::Finished
-        }));
+        for delivery in mem::take(&mut self.deliveries) {
+            self.control.push(Box::pin(async move {
+                match delivery {
+                    Delivery::Local(reply, outcome) => {
+                        // The caller owns both pipe ends. This detached writer
+                        // completes its value and leaves release to the caller.
+                        let _ = reply.send(outcome.result()).await;
+                    }
+                    Delivery::Remote(socket, response) => {
+                        let _ = transport::send(
+                            socket.as_raw_fd(),
+                            &response,
+                            maximum,
+                        )
+                        .await;
+                        let _ = socket.close().await;
+                    }
+                }
+                Event::Responded
+            }));
+        }
     }
 }
 

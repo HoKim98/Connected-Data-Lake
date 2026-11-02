@@ -343,12 +343,11 @@ const _: () = {
     fn write_tail_call(
         r1: *const SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         r2: *mut u8,
-        map_array: &'static BpfMap,
         landed: Option<u64>,
     ) -> u64 {
         let r6 = r2;
         let r3: u64 = 0;
-        bpf_tail_call(r1.cast(), map_array, u64::from(low32(r3)));
+        bpf_tail_call(r1.cast(), &raw const MAP_ARRAY, u64::from(low32(r3)));
         if let Some(r0) = landed {
             return r0;
         }
@@ -362,7 +361,6 @@ const _: () = {
         random: u64,
         landed: Option<u64>,
     ) -> u64 {
-        let map_array = &MAP_ARRAY;
         let context = ptr::from_ref(context);
         let mut frame = [0_u8; 512];
         let r10 = frame.as_mut_ptr().wrapping_add(512);
@@ -375,7 +373,7 @@ const _: () = {
         let r1 = r6;
         let mut r2 = r10;
         r2 = r2.wrapping_offset(-8);
-        write_tail_call(r1, r2, map_array, landed);
+        write_tail_call(r1, r2, landed);
         let r1 = load64(r10, -8);
         let mut r2 = r10;
         r2 = r2.wrapping_offset(r1.cast_signed() as isize);
@@ -1438,12 +1436,9 @@ const _: () = {
     static ARRAY_MAP_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 8, 1, 0);
 
     #[inline(never)]
-    fn fwd_parent_key_to_helper(
-        r1: *const u8,
-        array_map_8b: &'static BpfMap,
-    ) -> u64 {
+    fn fwd_parent_key_to_helper(r1: *const u8) -> u64 {
         let r2 = r1;
-        let r0 = bpf_map_lookup_elem(array_map_8b, r2);
+        let r0 = bpf_map_lookup_elem(&raw const ARRAY_MAP_8B, r2);
         let _r0 = load64(r0, 0);
         0
     }
@@ -1453,7 +1448,6 @@ const _: () = {
         _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         random: u64,
     ) -> u64 {
-        let array_map_8b = &ARRAY_MAP_8B;
         let mut frame = [0_u8; 4];
         let r10 = frame.as_mut_ptr().wrapping_add(4);
         store32(r10, -4, 0);
@@ -1463,7 +1457,7 @@ const _: () = {
         }
         let mut r1 = r10;
         r1 = r1.wrapping_offset(-4);
-        fwd_parent_key_to_helper(r1, array_map_8b);
+        fwd_parent_key_to_helper(r1);
         0
     }
 
@@ -1980,10 +1974,10 @@ const _: () = {
         0
     }
 
+    pending!(st_imm_join_with_single_off => [LinuxSafe, XDP]);
     pending!(
         spill_join_with_multi_off,
         spill_join_with_imprecise_off,
-        st_imm_join_with_single_off,
         st_imm_join_with_imprecise_off,
         => [LinuxSafe, XDP]
     );
@@ -2813,7 +2807,7 @@ const _: () = {
     }
 
     holds!(atomic_load_acq_store_rel => [LinuxSafe, XDP]);
-    pending!(atomic => [LinuxSafe, XDP]);
+    holds!(atomic => [LinuxSafe, XDP]);
 };
 
 /// `progs/compute_live_registers.c:193` to `:257`, `regular_call`, `if1`,
@@ -2878,7 +2872,12 @@ const _: () = {
     }
 
     holds!(regular_call => [LinuxSafe, XDP]);
-    pending!(if1, if2, if3_jset_bug => [LinuxSafe, XDP]);
+    pending!(
+        if1,
+        if2,
+        if3_jset_bug,
+        => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/compute_live_registers.c:259` to `:346`, `loop`, `gotol`,
@@ -2937,7 +2936,8 @@ const _: () = {
     }
 
     holds!(r#loop, ldimm64 => [LinuxSafe, XDP]);
-    pending!(gotol, may_goto => [LinuxSafe, XDP]);
+    pending!(gotol => [LinuxSafe, XDP]);
+    pending!(may_goto => [LinuxSafe, XDP]);
 };
 
 /// `progs/compute_live_registers.c:348` and `:408`, `ldabs` and `subprog1`

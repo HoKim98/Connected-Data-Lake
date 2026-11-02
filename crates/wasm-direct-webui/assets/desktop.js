@@ -477,6 +477,8 @@ export class DesktopSession {
   }
   fail(error){
     if(this.closed||this.recovering)return;
+    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+    console.warn('Remote screen reconnecting',error.message);
     this.recovering=true;
     const lifetime=this.lifetime;
     if(error.retryable===false||[400,404,422].includes(error.status))this.cancelPending();

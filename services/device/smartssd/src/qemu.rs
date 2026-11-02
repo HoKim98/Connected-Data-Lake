@@ -139,8 +139,8 @@ pub unsafe extern "C" fn sigbpf_nvme_begin(
     .unwrap_or(Status::INTERNAL.0)
 }
 
-/// One worker invokes this entry once. Its caller joins that worker before
-/// releasing the invocation or accessing its payload and memory ranges.
+/// The owning device thread or one joined worker invokes this entry once.
+/// The caller retains the invocation, payload, and memory through completion.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sigbpf_nvme_run(
     invocation: *mut c_void,
@@ -168,8 +168,17 @@ pub unsafe extern "C" fn sigbpf_nvme_run(
     .unwrap_or(Status::INTERNAL.0)
 }
 
-/// Inspect a retained invocation before worker submission or after joining it.
-/// Bit zero describes the admitted range set; bit one records a mutable loan.
+/// Report the admitted program's forward execution bound for device scheduling.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_work_limit(invocation: *const c_void) -> u64 {
+    if invocation.is_null() {
+        return u64::MAX;
+    }
+    let job = unsafe { &*invocation.cast::<Invocation>() };
+    job.execution.work_limit(&job.runtime).unwrap_or(u64::MAX)
+}
+
+/// Inspect the admitted range set and the completed invocation's mutable loans.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sigbpf_nvme_access(
     invocation: *const c_void,

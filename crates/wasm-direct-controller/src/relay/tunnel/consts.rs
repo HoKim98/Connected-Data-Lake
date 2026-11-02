@@ -20,6 +20,16 @@ pub(super) const CONNECTION: &str = "Connection";
 pub(super) const CONNECTION_CLOSE: &str = "Connection: close\r\n\r\n";
 pub(super) const CONTENT_LENGTH: &str = "Content-Length";
 pub(super) const SWITCHING_PROTOCOLS: u16 = 101;
+// 교시: "릴레이 서버는 원격데스크톱 등 고부하 연산을 맡을 수 없다.
+// 관련 접속은 HTTP 405 로 우선 처리한다."
+pub(super) const RESOURCE_PATHS: &[&str] = &[
+    "/v1/desktop",
+    "/v1/files",
+    "/v1/mount",
+    "/v1/umount",
+    "/v1/remote",
+];
+pub(super) const RESOURCE_RESPONSE: &[u8] = b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 #[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
 pub(super) const ACCOUNT_LEASE_BYTES: usize = 32;
 #[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]

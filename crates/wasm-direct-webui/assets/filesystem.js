@@ -9,7 +9,8 @@ const reasons=new Map([[0x004,'Check the file action path and input.'],[0x10c,'T
 // A download response accepts file queue chunks without a native picker or
 // an in-memory copy of the complete file. Its scope covers only downloads.
 export class DownloadStream {
-  static async open(name,size) {
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  static async prepare() {
     const registration=await navigator.serviceWorker.register(new URL('./download.js',import.meta.url),{scope:new URL('./downloads/',import.meta.url).href});
     const worker=registration.active || registration.installing || registration.waiting;
     if(worker.state!=='activated')await new Promise((resolve,reject)=>{
@@ -21,7 +22,10 @@ export class DownloadStream {
       };
       worker.addEventListener('statechange',changed);changed();
     });
-    const url=new URL(crypto.randomUUID(),registration.scope).href;
+    return registration;
+  }
+  static async open(name,size,registration) {
+    const worker=registration.active,url=new URL(crypto.randomUUID(),registration.scope).href;
     const {readable,writable}=new TransformStream(),channel=new MessageChannel();
     await new Promise(resolve=>{
       channel.port1.onmessage=()=>{channel.port1.close();resolve();};
@@ -77,6 +81,14 @@ export class PreviewCatalog {
     this.entries.delete(key);this.entries.set(key,cached);return cached.value;
   }
   remove(key) {const cached=this.entries.get(key);if(cached){this.bytes-=cached.value.size;this.entries.delete(key);}}
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  remember(location,path,entry,value) {
+    const key=this.key(location,path);this.remove(key);
+    if(value.size<=this.limit){
+      this.entries.set(key,{entry,value});this.bytes+=value.size;
+      while(this.bytes>this.limit || this.entries.size>32)this.remove(this.entries.keys().next().value);
+    }
+  }
   read(location,path,entry) {
     const cached=this.peek(location,path,entry);if(cached)return Promise.resolve(cached);
     const key=this.key(location,path),pending=this.queries.get(key);
@@ -86,10 +98,7 @@ export class PreviewCatalog {
     const current=()=>this.queries.get(key)===query;
     query.promise=Promise.resolve().then(()=>this.fetch(location,path,entry,current)).then(value=>{
       if(!current())return;
-      if(value && value.size<=this.limit){
-        this.remove(key);this.entries.set(key,{entry,value});this.bytes+=value.size;
-        while(this.bytes>this.limit || this.entries.size>32)this.remove(this.entries.keys().next().value);
-      }
+      if(value)this.remember(location,path,entry,value);
       return value;
     }).finally(()=>{if(current())this.queries.delete(key);});
     return query.promise;
@@ -105,14 +114,15 @@ export class PreviewCatalog {
 
 // Retain table semantics and every row while limiting layout to the viewport.
 export class ResourceTable {
-  constructor({render,key,height,enabled}) {
-    Object.assign(this,{render,key,height,enabled});
+  constructor({render,key,height,enabled,patch}) {
+    Object.assign(this,{render,key,height,enabled,patch});
     this.schedule=()=>{if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.paint();});};
     this.keyboard=event=>this.move(event);
   }
   capture() {
     const button=document.activeElement,row=button?.closest('[data-inventory-index]');
-    return row && this.element?.contains(row)?{key:this.key(this.items[Number(row.dataset.inventoryIndex)]),action:button.dataset.action,id:button.dataset.id}:undefined;
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+    return row && this.element?.contains(row)?{key:this.key(this.items[Number(row.dataset.inventoryIndex)]),action:button.dataset.action,id:button.dataset.id,control:[...row.querySelectorAll('button:not(:disabled),a[href]')].indexOf(button)}:undefined;
   }
   detach() {
     if(this.frame)cancelAnimationFrame(this.frame);this.frame=0;
@@ -120,11 +130,15 @@ export class ResourceTable {
     this.element?.removeEventListener('keydown',this.keyboard);this.element=undefined;this.range=undefined;
   }
   attach(element,items,columns,focus) {
-    if(!element)return;
+    if(!element){this.detach();return;}
+    // 교시: "내가 마우스로 움직일 때마다 모든 것이 즉각 보여야 한다."
+    const retained=this.element===element;
+    if(this.element && !retained)this.detach();
     Object.assign(this,{element,items,columns});this.offsets=[0];
     for(const item of items)this.offsets.push(this.offsets.at(-1)+this.height(item));
     for(const column of element.parentElement.querySelectorAll('[data-inventory-width]'))column.style.width=`${column.dataset.inventoryWidth}%`;
-    element.innerHTML=this.spacer(this.offsets.at(-1));this.size();this.paint();
+    if(retained){this.paint(true,focus);return;}
+    this.markup=undefined;this.identity=undefined;element.innerHTML=this.spacer(this.offsets.at(-1));this.size();this.paint();
     window.addEventListener('scroll',this.schedule,{passive:true});
     this.observer=new ResizeObserver(this.schedule);this.observer.observe(element.parentElement);
     element.addEventListener('keydown',this.keyboard);
@@ -140,23 +154,31 @@ export class ResourceTable {
     while(low<high){const middle=(low+high)>>>1;if(this.offsets[middle+1]<=position)low=middle+1;else high=middle;}
     return Math.min(this.items.length-1,low);
   }
-  paint(force=false) {
+  paint(force=false,selection) {
     if(!this.element?.isConnected || !this.items.length)return;
     const top=this.element.getBoundingClientRect().top+scrollY;
     this.top=top;
     const start=Math.max(0,this.index(Math.max(0,scrollY-top))-2),end=Math.min(this.items.length,this.index(Math.max(0,scrollY+innerHeight-top))+3);
-    const focus=this.capture(),active=focus?this.items.findIndex(item=>this.key(item)===focus.key):-1;
+    const focus=selection || this.capture(),active=focus?this.items.findIndex(item=>this.key(item)===focus.key):-1;
     const range=`${start}:${end}:${active}`;if(!force && range===this.range)return;this.range=range;
     const indices=Array.from({length:end-start},(_,i)=>start+i);
     if(active>=0 && (active<start || active>=end)){indices.push(active);indices.sort((a,b)=>a-b);}
     let previous=0,html='';
     for(const index of indices){html+=this.spacer(this.offsets[index]-previous)+`<tr data-inventory-index="${index}" aria-rowindex="${index+2}" data-inventory-height="${this.height(this.items[index])}">${this.render(this.items[index])}</tr>`;previous=this.offsets[index+1];}
-    this.element.innerHTML=html+this.spacer(this.offsets.at(-1)-previous);this.size();
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    const markup=html+this.spacer(this.offsets.at(-1)-previous);
+    if(markup===this.markup)return;
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+    const identity=JSON.stringify(indices.map(index=>[index,this.key(this.items[index])]));
+    if(identity===this.identity)this.patch(this.element,markup);
+    else this.element.innerHTML=markup;
+    this.identity=identity;this.markup=markup;this.size();
     if(focus)this.button(active,focus)?.focus({preventScroll:true});
   }
   button(index,focus,last=false) {
     const buttons=[...this.element.querySelectorAll(`[data-inventory-index="${index}"] button:not(:disabled),[data-inventory-index="${index}"] a[href]`)];
-    return buttons.find(button=>focus && button.dataset.action===focus.action && button.dataset.id===focus.id) || (last?buttons.at(-1):buttons[0]);
+    const matches=button=>focus && button?.dataset.action===focus.action && button?.dataset.id===focus.id,selected=buttons[focus?.control];
+    return (matches(selected)?selected:buttons.find(matches)) || (last?buttons.at(-1):buttons[0]);
   }
   focus(index,selection,last=false) {
     const top=this.top+this.offsets[index],bottom=this.top+this.offsets[index+1];
@@ -283,6 +305,16 @@ export class FilesystemSession {
     queue.inflight=0;this.queues.push(queue);
     return queue;
   }
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  acquire(preferred) {
+    const connected=this.queues.filter(queue=>queue.connected && !queue.closed);
+    let queue=preferred || connected[this.next++%connected.length];
+    if(!preferred){
+      for(const candidate of connected)if(candidate.inflight<queue.inflight)queue=candidate;
+      if(queue.inflight && this.queues.length<this.session.queues)queue=this.queue();
+    }
+    queue.inflight++;return queue;
+  }
   async open() {
     // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
     const session=await this.request('/v1/files/sessions','POST',{controller:this.controller,location:this.location,queues:4,depth:16,bytes:8*1024*1024});
@@ -308,38 +340,83 @@ export class FilesystemSession {
       if(!this.opening)this.opening=this.open().catch(error=>{this.close(error);throw error;});
       await this.opening;
       if(this.closed)throw Error('The file connection closed. Open the filesystem again.');
-      const connected=this.queues.filter(queue=>queue.connected && !queue.closed);
-      let queue=upload?.queue || connected[this.next++%connected.length];
-      if(!upload){
-        for(const candidate of connected)if(candidate.inflight<queue.inflight)queue=candidate;
-        if(queue.inflight && this.queues.length<this.session.queues)queue=this.queue();
-      }
-      queue.inflight++;
+      // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+      // Upload ranges have distinct offsets and native handles. The upload
+      // owner keeps publication after every submitted range has completed.
+      const queue=this.acquire(upload && operation!=='write'?upload.queue:undefined);
       try {
         let result;
         // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
         // The source filesystem owns uploaded bytes. This browser retains
         // only the cursor and its queue until the native file is published.
         if(operation==='upload' && !values.extract) {
-          if(!values.overwrite)await this.unoccupied(queue,values.path);
           const transfer=crypto.randomUUID(),parts=values.path.split('/');parts.pop();
-          for(let end=1;end<=parts.length;end++){
-            const path=parts.slice(0,end).join('/');
-            try{await queue.submit({command:'stat',path});}
-            catch(error){if(error.status!==0xe02)throw error;await queue.submit({command:'mkdir',path});}
-          }
+          // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+          // Native creation resolves the existing parent directly. Folder
+          // uploads create their missing ancestors before the same creation.
+          if(!values.overwrite)await this.unoccupied(queue,values.path);
           const staged=[...parts,`.wasm-direct-${transfer}.tmp`].join('/');
-          await queue.submit({command:'create',path:staged});
+          try{await queue.submit({command:'create',path:staged});}
+          catch(error){
+            if(error.status!==0xe02)throw error;
+            const missing=[];
+            for(let end=parts.length;end>0;end--){
+              const path=parts.slice(0,end).join('/');
+              try{await queue.submit({command:'stat',path});break;}
+              catch(error){if(error.status!==0xe02)throw error;missing.push(path);}
+            }
+            for(const path of missing.reverse())await queue.submit({command:'mkdir',path});
+            await queue.submit({command:'create',path:staged});
+          }
           this.uploads.set(transfer,{queue,path:values.path,staged,overwrite:values.overwrite,received:0});
           result={transfer,size:values.size,partSize:MAX_DATA,name:values.path.split('/').at(-1)};
+        } else if(operation==='save') {
+          // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+          // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지 검증해야 하며"
+          // The existing native write owns flush and the final file length.
+          // Empty and shorter edits replace the complete previous contents.
+          const last=Math.max(0,Math.floor((data.length-1)/MAX_DATA)*MAX_DATA);
+          let offset=0;
+          const writes=Array.from({length:Math.min(4,last/MAX_DATA)},async()=>{
+            while(offset<last){
+              const position=offset;offset+=MAX_DATA;
+              const writer=this.acquire(),part=data.subarray(position,position+MAX_DATA);
+              try{
+                const written=await writer.submit({command:'write',path:values.path,options:{offset:position}},part);
+                if(written.written!==part.length)throw Error('The complete file contents failed to save.');
+              }finally{writer.inflight--;}
+            }
+          });
+          await Promise.allSettled(writes);await Promise.all(writes);
+          // The final range owns truncation after every preceding write.
+          const part=data.subarray(last),written=await queue.submit({command:'write',path:values.path,options:{offset:last},length:data.length},part);
+          if(written.written!==part.length)throw Error('The complete file contents failed to save.');
+          const metadata=written.metadata;
+          // The editor receives bytes read back from the same native path.
+          const chunks=new Array(Math.ceil(metadata.size/MAX_DATA));offset=0;
+          const reads=Array.from({length:Math.min(4,chunks.length)},async()=>{
+            while(offset<metadata.size){
+              const position=offset;offset+=MAX_DATA;
+              const reader=chunks.length===1?queue:this.acquire(),length=Math.min(MAX_DATA,metadata.size-position);
+              try{
+                const part=await reader.submit({command:'read',path:values.path,offset:position,length});
+                if(part.data.length!==length)throw Error('The complete saved file failed to load.');
+                chunks[position/MAX_DATA]=part.data;
+              }finally{if(reader!==queue)reader.inflight--;}
+            }
+          });
+          await Promise.allSettled(reads);await Promise.all(reads);
+          result={complete:true,metadata,blob:new Blob(chunks)};
         } else if(upload && operation==='write') {
           const part=await queue.submit({command:'write',path:upload.staged,options:{offset:values.offset}},data);
-          upload.received=values.offset+part.written;
+          // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+          upload.received=Math.max(upload.received,values.offset+part.written);
           result={received:upload.received};
         } else if(upload && (operation==='finish' || operation==='cancel')) {
-          await queue.submit({command:'sync'});
+          // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+          // Publication follows both the completed flush and destination read.
+          await Promise.all([queue.submit({command:'sync'}),operation==='finish'&&!upload.overwrite?this.unoccupied(queue,upload.path):undefined]);
           if(operation==='finish'){
-            if(!upload.overwrite)await this.unoccupied(queue,upload.path);
             await queue.submit({command:'rename',path:upload.staged,destination:upload.path});
             result={complete:true,size:upload.received};
           }else{
@@ -348,14 +425,25 @@ export class FilesystemSession {
           }
           this.uploads.delete(values.transfer);
         } else if(operation==='download') {
-          const metadata=await queue.submit({command:'stat',path:values.path});
+          // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+          // Fresh metadata admits the remaining blocks while the first
+          // bounded read is still owned by this browser's transfer cursor.
+          const pending=queue.submit({command:'stat',path:values.path});
+          const first=values.prefetch?queue.submit({command:'read',path:values.path,offset:0,length:Math.min(values.prefetch,MAX_DATA)})
+            .then(value=>({value}),error=>({error})):undefined;
+          let metadata;
+          try{metadata=await pending;}catch(error){await first;throw error;}
           if(metadata.directory)throw Error('Select a file to download.');
           const transfer=crypto.randomUUID();
-          this.downloads.set(transfer,{path:values.path,size:metadata.size});
+          this.downloads.set(transfer,{path:values.path,size:metadata.size,first});
           result={transfer,size:metadata.size,partSize:MAX_DATA,name:values.path.split('/').at(-1)};
         } else if(operation==='read' && download) {
           const length=Math.min(values.length ?? MAX_DATA,MAX_DATA,download.size-values.offset);
-          const part=await queue.submit({command:'read',path:download.path,offset:values.offset,length});
+          const prefetched=values.offset===0?await download.first:undefined;
+          if(values.offset===0)download.first=undefined;
+          if(prefetched?.error)throw prefetched.error;
+          const first=prefetched?.value;
+          const part=first?.data.length===length?first:await queue.submit({command:'read',path:download.path,offset:values.offset,length});
           result={...part,offset:values.offset,end:values.offset+part.data.length===download.size};
         } else if(operation==='delete') {
           if(!values.path)throw Error('Select a file or folder to delete.');
@@ -381,8 +469,25 @@ export class FilesystemSession {
     if(metadata.directory && !metadata.reparseTag) {
       for(;;) {
         const page=await queue.submit({command:'list',path,offset:0});
-        if(!page.entries.length)break;
-        for(const [name,entry] of page.entries)await this.remove(queue,`${path}/${name}`,entry);
+        // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+        // Each independent child uses an available native queue. All child
+        // owners finish before this queue removes their parent directory.
+        let next=0;
+        const children=Array.from({length:Math.min(4,page.entries.length)},async()=>{
+          while(next<page.entries.length){
+            const [name,entry]=page.entries[next++];
+            const child=this.acquire();
+            try{await this.remove(child,`${path}/${name}`,entry);}finally{child.inflight--;}
+          }
+        });
+        await Promise.allSettled(children);
+        await Promise.all(children);
+        // The last completed page proceeds directly to native removal.
+        // A concurrent new child returns the owner to its directory read.
+        if(page.next===null){
+          try{return await queue.submit({command:'remove',path,directory:true});}
+          catch(error){if(error.status!==0xe0c)throw error;}
+        }
       }
     }
     await queue.submit({command:'remove',path,directory:metadata.directory});

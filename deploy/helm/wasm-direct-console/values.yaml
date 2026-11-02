@@ -28,6 +28,10 @@ bytecode:
     pullPolicy: Always
 # 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로 마운트해 서빙해야 한다."
 public:
+  # 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+  termination:
+    drainSeconds: 10
+    graceSeconds: 30
   # 교시: "코드에선 이들 파일에 대한 하드코딩을 금지한다."
   mountPath: /opt/wasm-direct/public
   document: /assets/index.html

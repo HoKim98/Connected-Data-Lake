@@ -1,5 +1,6 @@
 use super::{consts, native};
 use crate::Settings;
+use crate::task::LocalJoinHandle;
 #[cfg(not(windows))]
 use crate::tool::Job;
 use alloc::vec::Vec;
@@ -11,7 +12,6 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -46,12 +46,12 @@ impl Sampler {
     pub async fn open(
         settings: Settings,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let sampler = Self {
-            commands: commands.tx.detach(),
-        };
-        let work = spawn_local(run(settings, commands));
-        Ok((sampler, work))
+        let (commands, work) =
+            crate::task::owner(consts::REQUESTS, move |commands| {
+                run(settings, commands)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     pub async fn sample(
@@ -65,7 +65,7 @@ impl Sampler {
             .send(Command::Sample(desktop_sessions, reply.tx))
             .await
         {
-            Ok(()) => reply.rx.next().await?,
+            Ok(()) => crate::task::receive(&reply.rx).await?,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -77,7 +77,7 @@ impl Sampler {
     pub async fn close(&self) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self.commands.send(Command::Close(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

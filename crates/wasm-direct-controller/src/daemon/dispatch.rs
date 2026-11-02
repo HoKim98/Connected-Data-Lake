@@ -241,6 +241,21 @@ pub(super) async fn execute(
     body: &[u8],
     local: bool,
 ) -> Result<Value> {
+    Ok(serde_json::from_slice(
+        &execute_bytes(state, path, method, token, body, local).await?,
+    )?)
+}
+
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// The request owner carries the implementation's serialized response.
+pub(super) async fn execute_bytes(
+    state: &Rc<State>,
+    path: &str,
+    method: &str,
+    token: &str,
+    body: &[u8],
+    local: bool,
+) -> Result<Vec<u8>> {
     let request = serde_json::to_vec(&Request {
         path: path.into(),
         method: method.into(),
@@ -251,7 +266,7 @@ pub(super) async fn execute(
         controller: state.identity.id.clone(),
     })?;
     let mut host = Local(state);
-    let response = match &state.updates {
+    match &state.updates {
         Some(updates) => {
             let generation = crate::task::observe(
                 state.settings.diagnostics.as_ref(),
@@ -259,11 +274,10 @@ pub(super) async fn execute(
                 updates.acquire(),
             )
             .await?;
-            generation.dispatch(&mut host, request).await?
+            generation.dispatch(&mut host, request).await
         }
-        None => wasm_direct_controller_dispatch(&mut host, request).await?,
-    };
-    Ok(serde_json::from_slice(&response)?)
+        None => wasm_direct_controller_dispatch(&mut host, request).await,
+    }
 }
 
 async fn call(host: &mut dyn Host, call: Call) -> Result<Value> {
@@ -303,6 +317,30 @@ pub fn wasm_direct_controller_dispatch(
             )
             .await?,
         )?;
+        // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+        // Local inventory retains the resident document without rebuilding
+        // its resource and topology trees in the selected implementation.
+        #[cfg(feature = "filesystem")]
+        if request.method == consts::GET
+            && matches!(
+                request.path.as_str(),
+                consts::LOCAL | consts::RESOURCES
+            )
+        {
+            let response = workspace::local(host, user).await?;
+            return crate::files::catalog::local(response);
+        }
+        // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+        // Preserve the already serialized workspace across this module.
+        if request.method == consts::GET && request.path == consts::WORKSPACE {
+            #[cfg(feature = "filesystem")]
+            let controller = request.controller.clone();
+            let response = workspace::response(host, request, user).await?;
+            #[cfg(feature = "filesystem")]
+            return crate::files::catalog::workspace(response, &controller);
+            #[cfg(not(feature = "filesystem"))]
+            return Ok(response);
+        }
         let value = route(host, request, user).await?;
         Ok(serde_json::to_vec(&value)?)
     })
@@ -362,27 +400,33 @@ async fn route(
             .await;
         }
     }
-    // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
-    // stateless frontend 일 뿐이다."
-    if request.method == consts::GET && request.path == consts::WORKSPACE {
-        return workspace::read(host, request, user).await;
-    }
-    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
-    // 제어가 즉각 가능하게 한다."
-    if request.method == consts::GET
-        && request.path
-            == format!(
-                "{}{}/{}",
-                consts::CATALOG,
-                request.controller,
-                consts::STATUS
-            )
-    {
-        let controller = request.controller.clone();
-        let workspace = workspace::read(host, request, user).await?;
-        let local = &workspace["document"]["controllers"][&controller];
-        return Ok(json!({"lastSeen":local["lastSeen"],
-            "stopped":local["stopped"],"revoked":local["revoked"]}));
+    // 교시: "콘솔은 리소스 취합과 컨트롤러 중계, 그리고 관련된 필수
+    // 시설과 UI/UX 외엔 아무 기능도 없어야 한다."
+    // The native workspace owns the relay-collected controller catalog.
+    if request.method == consts::GET {
+        if request.path == consts::CONTROLLERS {
+            let mut workspace = workspace::read(host, request, user).await?;
+            let now = wasm_direct_core::builtins::clock::wall_clock_now()
+                .await?
+                .as_second();
+            return Ok(json!({
+                "controllers":workspace["document"]["controllers"].take(),
+                "now":now,
+            }));
+        }
+        if let Some(controller) = request
+            .path
+            .strip_prefix(consts::CATALOG)
+            .and_then(|path| path.strip_suffix(&format!("/{}", consts::STATUS)))
+            .map(String::from)
+        {
+            let workspace = workspace::read(host, request, user).await?;
+            let entry = workspace["document"]["controllers"]
+                .get(&controller)
+                .ok_or(ErrorKind::NotFound)?;
+            return Ok(json!({"id":controller,"lastSeen":entry["lastSeen"],
+                "stopped":entry["stopped"],"revoked":entry["revoked"]}));
+        }
     }
     #[cfg(feature = "accounts")]
     if request.path == crate::accounts::PATH

@@ -15,7 +15,7 @@ use wasm_direct_core::primitive::{
 };
 
 pub use crate::consts::compute::{
-    CSI, SIGBPF_MEMORY_PROGRAM_TYPE, SIGBPF_PROGRAM_TYPE,
+    CSI, SIGBPF_FRAME_PROGRAM_TYPE, SIGBPF_MEMORY_PROGRAM_TYPE, SIGBPF_PROGRAM_TYPE,
 };
 
 #[derive(Copy, Clone, Debug)]
@@ -86,6 +86,13 @@ pub trait Runtime {
         parameters: [u64; 2],
         memory: &mut Access<'_, M>,
     ) -> Result<u64, Status>;
+    fn work_limit(
+        &self,
+        _program: &Self::Program,
+        _parameters: [u64; 2],
+    ) -> Option<u64> {
+        None
+    }
     fn discard_downloads(&mut self) {}
 }
 
@@ -208,6 +215,14 @@ pub struct Execution<P> {
 }
 
 impl<P> Execution<P> {
+    #[cfg(all(feature = "qemu", target_os = "linux"))]
+    pub(crate) fn work_limit<R: Runtime<Program = P>>(
+        &self,
+        runtime: &R,
+    ) -> Option<u64> {
+        runtime.work_limit(&self.program, self.parameters)
+    }
+
     #[cfg(all(feature = "qemu", target_os = "linux"))]
     pub(crate) fn references(&self, namespace: u32) -> bool {
         self.ranges.iter().any(|range| range.namespace == namespace)

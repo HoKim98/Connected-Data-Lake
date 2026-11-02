@@ -1,13 +1,17 @@
 //! A resident guest work owns the links through an eDMA pipe2 queue.
 
-use alloc::{boxed::Box, format, vec::Vec};
-use core::{future::Future, pin::Pin};
+use alloc::{boxed::Box, collections::VecDeque, format, vec::Vec};
+use core::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
 use serde_json::json;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
-    futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
+    futures::{self, FutureExt, Stream, StreamExt},
     pipe::{TypedRx, TypedTx},
     result::Result,
 };
@@ -27,6 +31,52 @@ struct Command {
 }
 
 type Work = Pin<Box<dyn Future<Output = ()>>>;
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+// Each eDMA wake polls the admitted request frames with the owner's waker.
+// Frames retain their sockets through consensus completion and reply close.
+struct Pending<F> {
+    entries: VecDeque<Pin<Box<F>>>,
+}
+
+impl<F> Pending<F> {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+        }
+    }
+
+    fn push(&mut self, future: F) {
+        self.entries.push_back(Box::pin(future));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl<F: Future> Stream for Pending<F> {
+    type Item = F::Output;
+
+    fn poll_next(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        let entries = &mut self.get_mut().entries;
+        for _ in 0..entries.len() {
+            let mut work = entries.pop_front().unwrap();
+            if let Poll::Ready(value) = work.as_mut().poll(cx) {
+                return Poll::Ready(Some(value));
+            }
+            entries.push_back(work);
+        }
+        if entries.is_empty() {
+            Poll::Ready(None)
+        } else {
+            Poll::Pending
+        }
+    }
+}
 
 struct Listener {
     endpoint: OwnedFd,
@@ -90,10 +140,12 @@ async fn connection(socket: OwnedFd, queue: TypedTx<Command, RawFd>) {
 async fn accept(
     listener: &OwnedFd,
     queue: TypedTx<Command, RawFd>,
+    stopping: TypedRx<bool, RawFd>,
 ) -> Result<()> {
-    let mut workers: FuturesUnordered<Work> = FuturesUnordered::new();
+    let mut workers: Pending<Work> = Pending::new();
     let next = builtins::socket::accept(listener.as_raw_fd()).fuse();
-    futures::pin_mut!(next);
+    let stopped = stopping.next().fuse();
+    futures::pin_mut!(next, stopped);
     let answer = loop {
         let done = async {
             if workers.is_empty() {
@@ -105,6 +157,27 @@ async fn accept(
         .fuse();
         futures::pin_mut!(done);
         futures::select_biased! {
+            _ = stopped => {
+                // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
+                // 통해서만 가능하고, 예외는 없다."
+                // Finish the pending accept through its owned socket before
+                // closing admission. Previously accepted requests still
+                // submit through the queue and retain their response owner.
+                let endpoint = consts::OWNER
+                    .parse()
+                    .map_err(|_| ErrorKind::InvalidInput)?;
+                let (accepted, wake) = futures::join!(
+                    next.as_mut(),
+                    builtins::socket::connect_tcp(endpoint),
+                );
+                if let Ok(socket) = wake {
+                    let _ = socket.close().await;
+                }
+                if let Ok(socket) = accepted {
+                    workers.push(Box::pin(connection(socket, queue)));
+                }
+                break Ok(());
+            },
             _ = done => {},
             result = next => {
                 let socket = match result {
@@ -132,21 +205,45 @@ pub async fn run(config: Config) -> Result<()> {
         Service::open(config.raft.clone(), Store::new(&config), placement)
             .await?;
     let queue = builtins::pipe::pipe2(consts::QUEUE).await?;
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+    // 처리해야 한다."
+    let stopping = builtins::pipe::pipe2(consts::DRAIN_QUEUE).await?;
+    let settled = builtins::pipe::pipe2(consts::DRAIN_QUEUE).await?;
     // Listening announces readiness after the store and queue are owned.
     let listener = match bind().await {
         Ok(listener) => listener,
         Err(error) => {
             let _ = queue.rx.close().await;
             let _ = queue.tx.close().await;
+            let _ = stopping.rx.close().await;
+            let _ = stopping.tx.close().await;
+            let _ = settled.rx.close().await;
+            let _ = settled.tx.close().await;
             return Err(error);
         }
     };
     // 교시: "분명히 반드시 guest 로만 작성한다고 했을텐데?"
     // The resident guest work retains the library owner's async frame.
-    let work = owner.run();
+    let stop = stopping.tx.detach();
+    let completion = settled.rx.detach();
+    let work = async {
+        let result = owner
+            .run_with_shutdown(async move {
+                stop.send(true).await?;
+                completion.next().await.map(|_: bool| ())
+            })
+            .await;
+        let _ = stopping.tx.close().await;
+        let _ = settled.rx.close().await;
+        result
+    };
     let requests = async {
-        let answer = accept(&listener.requests, queue.tx.detach()).await;
+        let answer =
+            accept(&listener.requests, queue.tx.detach(), stopping.rx.detach())
+                .await;
+        let _ = listener.requests.close().await;
         let _ = queue.tx.close().await;
+        let _ = stopping.rx.close().await;
         answer
     };
     let links = async {
@@ -154,10 +251,18 @@ pub async fn run(config: Config) -> Result<()> {
         let _ = queue.rx.close().await;
         answer
     };
-    let (requests, links, owner) = futures::join!(requests, links, work);
-    let _ = listener.requests.close().await;
+    let application = async {
+        let (requests, links) = futures::join!(requests, links);
+        let result = links.and(requests);
+        let completed = settled.tx.send(true).await;
+        let _ = settled.tx.close().await;
+        result.and(completed)
+    };
+    let (application, owner) = futures::join!(application, work);
     let _ = listener.endpoint.close().await;
-    links.and(requests).and(owner)
+    let departure = owner?;
+    application?;
+    departure.complete().await
 }
 
 async fn serve(
@@ -165,24 +270,68 @@ async fn serve(
     client: Library,
     requests: TypedRx<Command, RawFd>,
 ) -> Result<()> {
-    loop {
-        let Command { request, reply } = requests.next().await?;
-        // SAFETY: The receiver submitted this open descriptor and released
-        // its owner after the queue accepted the command.
-        let reply = unsafe { OwnedFd::from_raw_fd(reply)? };
-        // 교시: "모든 기능이 바로 수행되고"
-        // Each request retains its socket through the application result;
-        // the resident queue continues accepting subsequent requests.
-        let answer = async {
-            let now = transport::now().await?;
-            apply(&config, client, request, now).await
+    // 교시: "모든 기능이 바로 수행되고"
+    // Pending consensus work retains its response socket while the queue
+    // dispatches independent requests to the same exclusive RAFT owner.
+    let mut workers = Pending::new();
+    let next = requests.next().fuse();
+    futures::pin_mut!(next);
+    let result = loop {
+        let done = async {
+            if workers.is_empty() {
+                core::future::pending().await
+            } else {
+                workers.next().await
+            }
         }
-        .await;
-        if let Ok(answer) = &answer {
-            let _ = transport::send(reply.as_raw_fd(), answer).await;
+        .fuse();
+        futures::pin_mut!(done);
+        futures::select_biased! {
+            result = done => {
+                if let Some(Err(error)) = result {
+                    break Err(error);
+                }
+            },
+            command = next => {
+                let command = match command {
+                    Ok(command) => command,
+                    // Admission closes its sole writer after all accepted
+                    // request frames have reached this queue.
+                    Err(error)
+                        if matches!(error.kind(), ErrorKind::ConnectionReset) => {
+                        break Ok(());
+                    },
+                    Err(error) => break Err(error),
+                };
+                workers.push(respond(&config, client, command));
+                next.set(requests.next().fuse());
+            },
         }
-        let _ = reply.close().await;
+    };
+    while workers.next().await.is_some() {}
+    result
+}
+
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+// 예외는 없다."
+async fn respond(
+    config: &Config,
+    client: Library,
+    Command { request, reply }: Command,
+) -> Result<()> {
+    // SAFETY: The receiver submitted this open descriptor and released its
+    // owner after the queue accepted the command.
+    let reply = unsafe { OwnedFd::from_raw_fd(reply)? };
+    let answer = async {
+        let now = transport::now().await?;
+        apply(config, client, request, now).await
     }
+    .await;
+    if let Ok(answer) = &answer {
+        let _ = transport::send(reply.as_raw_fd(), answer).await;
+    }
+    let _ = reply.close().await;
+    Ok(())
 }
 
 async fn apply(

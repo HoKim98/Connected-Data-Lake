@@ -3,6 +3,7 @@
 mod consts;
 
 use super::State;
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use serde_json::{Value, json};
 use wasm_direct_console::{
@@ -15,7 +16,6 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -40,14 +40,10 @@ struct Entry {
 impl Workspace {
     // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
     // wasm-direct-core task spawn + pipe2 로"
-    pub async fn open() -> Result<(Self, TypedPipe2<Command>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        Ok((
-            Self {
-                commands: commands.tx.detach(),
-            },
-            commands,
-        ))
+    pub async fn open() -> Result<(Self, crate::task::Start<Rc<State>>)> {
+        let (commands, work) =
+            crate::task::deferred(consts::REQUESTS, run).await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -56,7 +52,7 @@ impl Workspace {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -184,7 +180,7 @@ async fn collect_accounts(
     user: &User,
     token: &str,
 ) -> Result<Value> {
-    use wasm_direct_core::futures::{StreamExt, stream::FuturesUnordered};
+    use wasm_direct_core::futures::StreamExt;
 
     let mut document = Document {
         owner: user.sub.clone(),
@@ -192,18 +188,21 @@ async fn collect_accounts(
     };
     let controllers = crate::peer::controllers(&state.settings, token).await?;
     let now = builtins::clock::wall_clock_now().await?.as_second();
-    let mut pending = FuturesUnordered::new();
+    let mut pending = crate::task::Pending::new();
     for info in controllers
         .into_iter()
         .filter(|info| info.id != state.identity.id)
     {
-        pending.push(async move {
+        let settings = state.settings.clone();
+        let token = token.to_string();
+        let subject = user.sub.clone();
+        pending.push(crate::task::run(async move {
             let url = format!("{}/{}/v1/local", consts::RELAY, info.machine);
             let value =
-                crate::peer::request(&state.settings, token, &url, "GET", &[])
+                crate::peer::request(&settings, &token, &url, "GET", &[])
                     .await?;
             let local: Document = serde_json::from_value(value)?;
-            if local.owner != user.sub {
+            if local.owner != subject {
                 return Err(ErrorKind::PermissionDenied.into());
             }
             Ok::<_, wasm_direct_core::error::Error>(Controller {
@@ -212,7 +211,7 @@ async fn collect_accounts(
                 snapshot: Snapshot::from_document(&local, now),
                 ..Controller::default()
             })
-        });
+        }));
     }
     while let Some(controller) = pending.next().await {
         let controller = controller?;
@@ -235,6 +234,7 @@ pub(super) async fn run(
     commands: TypedPipe2<Command>,
 ) -> Result<()> {
     let mut entries = BTreeMap::<String, Entry>::new();
+    let mut retiring = crate::task::Retiring::new();
     let mut closing = None;
     let result = async {
         for subject in state.ledger.snapshot().await?.documents.keys() {
@@ -252,6 +252,7 @@ pub(super) async fn run(
             );
         }
         loop {
+            retiring.reap().await;
             match commands.rx.next().await? {
                 Command::Execute(user, path, method, body, reply) => {
                     let result = crate::workspace::dispatch(
@@ -287,7 +288,10 @@ pub(super) async fn run(
                 Command::Published(subject, result) => {
                     let entry = entries.get_mut(&subject).unwrap();
                     if let Some(work) = entry.work.take() {
-                        work.await;
+                        retiring.push(async move {
+                            work.busy_join().await;
+                            Ok(())
+                        });
                     }
                     match result {
                         Ok(document) => entry.document = document,
@@ -307,7 +311,8 @@ pub(super) async fn run(
         }
     }
     .await;
+    let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    result.and(read).and(write)
+    result.and(retired).and(read).and(write)
 }

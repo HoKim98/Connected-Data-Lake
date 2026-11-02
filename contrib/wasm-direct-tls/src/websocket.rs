@@ -3,21 +3,26 @@
 //! The record exchange follows `client`; frame lengths and masking follow
 //! `examples/web/converged-nvme-websocket/guest/src/protocol.rs`.
 
+#[cfg(windows)]
+mod owner;
+
 use alloc::{format, rc::Rc, vec::Vec};
+use core::net::{Ipv4Addr, SocketAddr};
+#[cfg(not(windows))]
 use core::{
     cell::RefCell,
-    net::{Ipv4Addr, SocketAddr},
     ops::{Deref, DerefMut},
     task::{Poll, Waker},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
+#[cfg(not(windows))]
+use wasm_direct_core::futures::future::poll_fn;
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     fd::{AsRawFd, OwnedFd, RawFd},
-    futures::future::poll_fn,
     result::Result,
 };
 
@@ -26,9 +31,12 @@ use crate::{
     record::{self, Protection},
 };
 
-const GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const MAX_MESSAGE: usize = 8 << 20;
-const READ_SIZE: u64 = 16 << 10;
+use crate::consts::websocket::{GUID, MAX_MESSAGE, READ_SIZE};
+
+#[cfg(not(windows))]
+type SharedWriter = Lock<Writer>;
+#[cfg(windows)]
+type SharedWriter = owner::Output;
 
 /// A message after its fragments have arrived and its mask is removed.
 #[derive(Clone, Debug)]
@@ -39,11 +47,13 @@ pub struct Message {
 
 // The writer has one owner while an eDMA send is pending. Other futures
 // register their wakers without retaining a RefCell borrow across an await.
+#[cfg(not(windows))]
 struct Lock<T> {
     value: RefCell<Option<T>>,
     waiting: RefCell<Vec<Waker>>,
 }
 
+#[cfg(not(windows))]
 impl<T> Lock<T> {
     fn new(value: T) -> Self {
         Self {
@@ -70,11 +80,13 @@ impl<T> Lock<T> {
     }
 }
 
+#[cfg(not(windows))]
 struct Guard<'a, T> {
     lock: &'a Lock<T>,
     value: Option<T>,
 }
 
+#[cfg(not(windows))]
 impl<T> Deref for Guard<'_, T> {
     type Target = T;
 
@@ -83,18 +95,61 @@ impl<T> Deref for Guard<'_, T> {
     }
 }
 
+#[cfg(not(windows))]
 impl<T> DerefMut for Guard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.value.as_mut().unwrap()
     }
 }
 
+#[cfg(not(windows))]
 impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         *self.lock.value.borrow_mut() = self.value.take();
         let waiting = core::mem::take(&mut *self.lock.waiting.borrow_mut());
         for waker in waiting {
             waker.wake();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl Lock<Writer> {
+    async fn protect(&self, protection: Protection) -> Result<()> {
+        self.lock().await.protection = Some(protection);
+        Ok(())
+    }
+
+    async fn write(&self, bytes: &[u8]) -> Result<()> {
+        self.lock().await.write(bytes).await
+    }
+
+    async fn frame(&self, opcode: u8, bytes: &[u8]) -> Result<()> {
+        self.lock().await.frame(opcode, bytes).await
+    }
+
+    async fn handshake(&self, update: bool) -> Result<()> {
+        let mut writer = self.lock().await;
+        let fd = writer.fd;
+        let protection =
+            writer.protection.as_mut().ok_or(ErrorKind::InvalidData)?;
+        if update {
+            protection
+                .send(
+                    fd,
+                    record::HANDSHAKE,
+                    crate::consts::websocket::KEY_UPDATE,
+                )
+                .await?;
+            protection.update()
+        } else {
+            protection
+                .send(
+                    fd,
+                    record::ALERT,
+                    crate::consts::websocket::NO_RENEGOTIATION,
+                )
+                .await
         }
     }
 }
@@ -164,7 +219,7 @@ impl Reader {
     async fn fill(
         &mut self,
         length: usize,
-        writer: &Lock<Writer>,
+        writer: &SharedWriter,
     ) -> Result<bool> {
         if self.offset != 0 {
             self.pending.drain(..self.offset);
@@ -200,32 +255,14 @@ impl Reader {
                                         );
                                     }
                                     self.handshake.drain(..4);
-                                    let mut output = writer.lock().await;
-                                    output
-                                        .protection
-                                        .as_mut()
-                                        .ok_or(ErrorKind::InvalidData)?
-                                        .send(self.fd, record::ALERT, &[1, 100])
-                                        .await?;
+                                    writer.handshake(false).await?;
                                 }
                             } else if let Some(requested) =
                                 handshake::take_key_update(&mut self.handshake)?
                             {
                                 protection.update()?;
                                 if requested {
-                                    let mut output = writer.lock().await;
-                                    let protection = output
-                                        .protection
-                                        .as_mut()
-                                        .ok_or(ErrorKind::InvalidData)?;
-                                    protection
-                                        .send(
-                                            self.fd,
-                                            record::HANDSHAKE,
-                                            &[24, 0, 0, 1, 0],
-                                        )
-                                        .await?;
-                                    protection.update()?;
+                                    writer.handshake(true).await?;
                                 }
                             }
                         }
@@ -255,11 +292,11 @@ impl Reader {
 pub struct Client {
     socket: Option<OwnedFd>,
     reader: Option<Reader>,
-    writer: Rc<Lock<Writer>>,
+    writer: Rc<SharedWriter>,
 }
 
 impl Client {
-    fn new(fd: RawFd, masked: bool) -> Self {
+    fn from_writer(fd: RawFd, masked: bool, writer: SharedWriter) -> Self {
         Self {
             socket: None,
             reader: Some(Reader {
@@ -270,26 +307,62 @@ impl Client {
                 handshake: Vec::new(),
                 masked: !masked,
             }),
-            writer: Rc::new(Lock::new(Writer {
+            writer: Rc::new(writer),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn new(fd: RawFd, masked: bool) -> Self {
+        Self::from_writer(
+            fd,
+            masked,
+            Lock::new(Writer {
                 fd,
                 protection: None,
                 masked,
-            })),
-        }
+            }),
+        )
+    }
+
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    #[cfg(windows)]
+    async fn new(fd: RawFd, masked: bool) -> Result<Self> {
+        let writer = owner::Output::open(Writer {
+            fd,
+            protection: None,
+            masked,
+        })
+        .await?;
+        Ok(Self::from_writer(fd, masked, writer))
     }
 
     /// Borrows the socket whose HTTP upgrade the caller has accepted.
     /// The HTTP owner sends its closing frame and releases the connection.
+    #[cfg(not(windows))]
     pub fn accepted(fd: RawFd) -> Self {
         Self::new(fd, false)
     }
 
+    #[cfg(windows)]
+    pub async fn accepted(fd: RawFd) -> Result<Self> {
+        Self::new(fd, false).await
+    }
+
     // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
     // An owned upgrade closes its socket before pending reader work drops.
+    #[cfg(not(windows))]
     pub fn accepted_owned(socket: OwnedFd) -> Self {
         let mut client = Self::accepted(socket.as_raw_fd());
         client.socket = Some(socket);
         client
+    }
+
+    #[cfg(windows)]
+    pub async fn accepted_owned(socket: OwnedFd) -> Result<Self> {
+        let mut client = Self::accepted(socket.as_raw_fd()).await?;
+        client.socket = Some(socket);
+        Ok(client)
     }
 
     // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
@@ -309,7 +382,9 @@ impl Client {
     }
 
     pub fn sender(&self) -> Sender<'_> {
-        Sender { writer: &self.writer }
+        Sender {
+            writer: &self.writer,
+        }
     }
 
     /// Opens a WebSocket anchored in the system trust bundle.
@@ -357,13 +432,16 @@ impl Client {
             builtins::socket::connect_tcp(SocketAddr::from((address, port)))
                 .await?;
         let fd = socket.as_raw_fd();
+        #[cfg(not(windows))]
         let mut connection = Self::new(fd, true);
+        #[cfg(windows)]
+        let mut connection = Self::new(fd, true).await?;
         connection.socket = Some(socket);
         let answer = async {
             if secure {
                 let session = handshake::connect(fd, host, credentials).await?;
                 connection.reader.as_mut().unwrap().protection = Some(session.server);
-                Rc::get_mut(&mut connection.writer).unwrap().value.get_mut().as_mut().unwrap().protection = Some(session.client);
+                connection.writer.protect(session.client).await?;
             }
             let mut nonce = [0; 16];
             builtins::clock::fill_random(&mut nonce).await?;
@@ -380,7 +458,7 @@ impl Client {
                 request.push_str(&format!("{name}: {value}\r\n"));
             }
             request.push_str("\r\n");
-            connection.writer.lock().await.write(request.as_bytes()).await?;
+            connection.writer.write(request.as_bytes()).await?;
             loop {
                 let reader = connection.reader.as_mut().unwrap();
                 let pending = &reader.pending;
@@ -432,17 +510,20 @@ impl Client {
 
     /// Closes an owned client socket. An accepted socket stays with HTTP.
     pub async fn close(mut self) -> Result<()> {
-        if let Some(socket) = self.socket.take() {
-            socket.close().await?;
-        }
-        Ok(())
+        let closed = match self.socket.take() {
+            Some(socket) => socket.close().await,
+            None => Ok(()),
+        };
+        #[cfg(windows)]
+        let closed = closed.and(self.writer.close().await);
+        closed
     }
 }
 
 /// The serialized outgoing direction of a connection.
 #[derive(Copy, Clone)]
 pub struct Sender<'a> {
-    writer: &'a Lock<Writer>,
+    writer: &'a SharedWriter,
 }
 
 impl Sender<'_> {
@@ -450,11 +531,7 @@ impl Sender<'_> {
         if text {
             core::str::from_utf8(bytes)?;
         }
-        self.writer
-            .lock()
-            .await
-            .frame(if text { 1 } else { 2 }, bytes)
-            .await
+        self.writer.frame(if text { 1 } else { 2 }, bytes).await
     }
 }
 
@@ -467,14 +544,19 @@ pub struct Receiver<'a> {
 /// A receive direction that can belong to a dedicated local task.
 pub struct OwnedReceiver {
     reader: Reader,
-    writer: Rc<Lock<Writer>>,
+    writer: Rc<SharedWriter>,
 }
 
 impl OwnedReceiver {
-    pub async fn recv_limit(&mut self, limit: usize) -> Result<Option<Message>> {
+    pub async fn recv_limit(
+        &mut self,
+        limit: usize,
+    ) -> Result<Option<Message>> {
         Receiver {
             reader: &mut self.reader,
-            sender: Sender { writer: &self.writer },
+            sender: Sender {
+                writer: &self.writer,
+            },
         }
         .recv_limit(limit)
         .await
@@ -573,12 +655,12 @@ impl Receiver<'_> {
                         core::str::from_utf8(&data[2..])?;
                     }
                     if !self.reader.masked {
-                        self.sender.writer.lock().await.frame(8, &data).await?;
+                        self.sender.writer.frame(8, &data).await?;
                     }
                     return Ok(None);
                 }
                 9 => {
-                    self.sender.writer.lock().await.frame(10, &data).await?;
+                    self.sender.writer.frame(10, &data).await?;
                     continue;
                 }
                 10 => continue,

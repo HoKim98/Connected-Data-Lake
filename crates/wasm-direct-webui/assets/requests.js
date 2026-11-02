@@ -37,7 +37,9 @@ export async function residentRequest(origin, handoff, path, method, body, autho
       response = await fetch(origin + handoff.path, {
         method: "POST",
         // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
-        headers: {"Content-Type": "application/json", ...(authorization ? {Authorization: `Bearer ${authorization}`} : {})},
+        // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+        // The resident reads its JSON envelope from the UTF-8 text body.
+        headers: authorization ? {Authorization: `Bearer ${authorization}`} : {},
         body: request,
         signal,
       });

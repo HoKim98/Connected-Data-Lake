@@ -4,6 +4,8 @@ extern crate alloc;
 
 pub mod command;
 mod consts;
+#[cfg(all(windows, feature = "inventory"))]
+mod inventory;
 #[cfg(all(windows, feature = "lifecycle"))]
 mod lifecycle;
 #[cfg(all(windows, feature = "lifecycle"))]
@@ -52,6 +54,10 @@ pub fn wasm_direct_controller_command(
     request: command::Request,
 ) -> Answer<'_> {
     Box::pin(async move {
+        // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+        if let Some(call) = command::snapshot(&request) {
+            return owner.call(serde_json::to_vec(&call)?).await;
+        }
         let response = command::execute(&mut Owner(owner), request).await?;
         Ok(serde_json::to_vec(&response)?)
     })

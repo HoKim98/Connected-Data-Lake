@@ -47,6 +47,13 @@ pub enum SessionRequest {
         key: String,
         generation: Generation,
     },
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    Retire {
+        token: String,
+        key: String,
+        generation: Generation,
+    },
 }
 
 pub async fn send_bytes(fd: RawFd, bytes: &[u8]) -> Result<()> {
@@ -62,14 +69,25 @@ pub async fn send_bytes(fd: RawFd, bytes: &[u8]) -> Result<()> {
 pub async fn recv_bytes(fd: RawFd) -> Result<Vec<u8>> {
     let mut length = [0; consts::LENGTH_BYTES];
     builtins::socket::recv_buf_exact(fd, &mut length).await?;
-    let length = usize::try_from(u64::from_le_bytes(length))
-        .map_err(|_| ErrorKind::InvalidData)?;
+    let length = u64::from_le_bytes(length);
+    // 교시: "REST API 및 WS 중계."
+    // A closed request cancels only its owned reverse stream.
+    if length == consts::WIRE_CANCEL {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    let length = usize::try_from(length).map_err(|_| ErrorKind::InvalidData)?;
     if length > consts::WIRE_BYTES {
         return Err(ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; length];
     builtins::socket::recv_buf_exact(fd, &mut bytes).await?;
     Ok(bytes)
+}
+
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+// 예외는 없다."
+pub async fn cancel(fd: RawFd) -> Result<()> {
+    builtins::socket::send_exact(&consts::WIRE_CANCEL.to_le_bytes(), fd).await
 }
 
 pub async fn send<T: Serialize>(fd: RawFd, value: &T) -> Result<()> {

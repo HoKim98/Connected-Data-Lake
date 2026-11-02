@@ -3775,26 +3775,8 @@ const _: () = {
         1
     }
 
-    pending!(
-        test_read_write,
-        test_dynptr_data,
-        test_ringbuf,
-        test_skb_readonly,
-        test_dynptr_skb_data,
-        test_dynptr_skb_slice_non_linear,
-        test_dynptr_skb_meta_data,
-        test_dynptr_skb_meta_flags,
-        test_adjust,
-        test_adjust_err,
-        test_zero_size_dynptr,
-        test_dynptr_is_null,
-        test_dynptr_is_rdonly,
-        test_dynptr_clone,
-        test_dynptr_skb_no_buff,
-        test_dynptr_skb_strcmp,
-        test_dynptr_skb_tp_btf,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_ringbuf => [LinuxSafe, XDP]);
+    pending!(test_read_write, test_dynptr_data, test_skb_readonly, test_dynptr_skb_data, test_dynptr_skb_slice_non_linear, test_dynptr_skb_meta_data, test_dynptr_skb_meta_flags, test_adjust, test_adjust_err, test_zero_size_dynptr, test_dynptr_is_null, test_dynptr_is_rdonly, test_dynptr_clone, test_dynptr_skb_no_buff, test_dynptr_skb_strcmp, test_dynptr_skb_tp_btf => [LinuxSafe, XDP]);
 };
 
 /// `progs/dynptr_success.c:647` to `:1157`, the remaining rows of the

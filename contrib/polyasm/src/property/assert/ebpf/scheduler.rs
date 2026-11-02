@@ -354,7 +354,8 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let p: *const kernel::TaskStruct =
-            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
+            nullable_argument::<kernel::TaskStruct>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr);
         if !p.is_null() {
             // SAFETY: `p` names the task the member hands over, past its
             // null check.
@@ -369,7 +370,8 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let to: *const kernel::TaskStruct =
-            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
+            nullable_argument::<kernel::TaskStruct>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr);
         if !to.is_null() {
             // SAFETY: `to` names the task the member hands over, past its
             // null check.
@@ -417,7 +419,8 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let p: *const kernel::TaskStruct =
-            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
+            nullable_argument::<kernel::TaskStruct>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr);
         // SAFETY: the load reads `scx.dsq_vtime` through the nullable `p`
         // the member hands over, the access the kernel checks.
         *vtime_test = unsafe { (*p).scx.dsq_vtime };
@@ -430,7 +433,8 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let to: *const kernel::TaskStruct =
-            trusted_argument::<kernel::TaskStruct>(context, 1).as_ptr();
+            nullable_argument::<kernel::TaskStruct>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr);
         let fmt = *b"Yielding to %s[%d]\0";
         // SAFETY: the address and the load reach `comm` and `pid` through
         // the nullable `to` the member hands over, the accesses the kernel
@@ -1199,13 +1203,8 @@ const _: () = {
     ) -> u64 {
         sleepable();
         let context = ptr::from_ref(context).cast::<u8>();
-        // SAFETY: the 8 bytes at 8 of the context hold the non-null
-        // `ScxInitTaskArgs` the kernel passes to the operation.
-        let args: &ScxInitTaskArgs = unsafe {
-            &*ptr::with_exposed_provenance::<ScxInitTaskArgs>(offset(load64(
-                context, 8,
-            )))
-        };
+        let args: &ScxInitTaskArgs =
+            trusted_argument::<ScxInitTaskArgs>(context, 1).get();
         add_one(init_task_cnt);
         if args.fork {
             add_one(init_fork_cnt);
@@ -3813,13 +3812,8 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let p = task_argument(context, 0);
-        // SAFETY: the 8 bytes at 8 of the context hold the non-null
-        // `ScxEnableArgs` the kernel passes to the operation.
-        let args: &ScxEnableArgs = unsafe {
-            &*ptr::with_exposed_provenance::<ScxEnableArgs>(offset(load64(
-                context, 8,
-            )))
-        };
+        let args: &ScxEnableArgs =
+            trusted_argument::<ScxEnableArgs>(context, 1).get();
         let m = args.cmask_arena_addr;
         let mut mm = MaskMismatch {
             cid: 0,

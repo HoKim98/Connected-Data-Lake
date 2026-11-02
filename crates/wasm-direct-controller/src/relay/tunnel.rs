@@ -5,6 +5,7 @@ pub(crate) mod consts;
 pub(crate) mod implementation;
 mod session;
 
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{collections::BTreeMap, format, string::String};
 use core::time::Duration;
 use serde::{Deserialize, Serialize};
@@ -14,11 +15,9 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     futures::{
         self, FutureExt, StreamExt,
         future::{Either, select},
-        stream::FuturesUnordered,
     },
     pipe::{TypedRx, TypedTx},
     result::Result,
@@ -65,8 +64,8 @@ enum Command {
 }
 
 struct Connection {
-    stop: TypedTx<bool>,
-    finished: TypedRx<()>,
+    stop: TypedTx<bool, RawFd>,
+    finished: TypedRx<bool>,
     work: LocalJoinHandle<()>,
 }
 
@@ -78,14 +77,14 @@ struct Account {
     previous: alloc::vec::Vec<Connection>,
 }
 
-async fn retire(connection: Connection, shutdown: bool) {
+async fn retire(connection: Connection, shutdown: bool) -> Result<()> {
     let _ = connection.stop.send(shutdown).await;
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
     // Completion arrives on the owned CQ before polling the finished join.
-    let _ = connection.finished.next().await;
-    connection.work.await;
+    let _ = crate::task::receive(&connection.finished).await;
+    connection.work.busy_join().await;
     let _ = connection.finished.close().await;
-    let _ = connection.stop.close().await;
+    Ok(())
 }
 
 async fn next_generation(
@@ -109,20 +108,21 @@ impl Tunnels {
         identity: Identity,
         ledger: Owner,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let queue = builtins::pipe::pipe2(consts::COMMANDS).await?;
-        let owner = Self(queue.tx.detach());
-        #[cfg(all(windows, feature = "lifecycle"))]
-        let generations = settings.processes.generations().await?;
-        #[cfg(all(windows, feature = "lifecycle"))]
-        let generation = match &generations {
-            Some(generations) => generations.next().await?.sha256.clone(),
-            None => String::new(),
-        };
-        #[cfg(not(all(windows, feature = "lifecycle")))]
-        let generation = String::new();
-        let work = spawn_local(async move {
+        let (queue, work) = crate::task::owner(consts::COMMANDS, move |queue| async move {
+            // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+            // Generation notifications belong to their receiving account owner.
+            #[cfg(all(windows, feature = "lifecycle"))]
+            let generations = settings.processes.generations().await?;
+            #[cfg(all(windows, feature = "lifecycle"))]
+            let generation = match &generations {
+                Some(generations) => generations.next().await?.sha256.clone(),
+                None => String::new(),
+            };
+            #[cfg(not(all(windows, feature = "lifecycle")))]
+            let generation = String::new();
+            let owner = Self(queue.tx.detach());
             let mut sessions = BTreeMap::<String, Account>::new();
-            let mut retiring = FuturesUnordered::new();
+            let mut retiring = crate::task::Pending::new();
             let mut serial = 0_u64;
             let mut generation = generation;
             let mut closing = None;
@@ -241,15 +241,15 @@ impl Tunnels {
                                 for previous in
                                     core::mem::take(&mut account.previous)
                                 {
-                                    retiring.push(retire(previous, false));
+                                    retiring.push(crate::task::run(retire(previous, false)));
                                 }
                             }
                         }
                         Command::Close(reply) => {
                             for (_, account) in core::mem::take(&mut sessions) {
-                                retiring.push(retire(account.current, true));
+                                retiring.push(crate::task::run(retire(account.current, true)));
                                 for previous in account.previous {
-                                    retiring.push(retire(previous, true));
+                                    retiring.push(crate::task::run(retire(previous, true)));
                                 }
                             }
                             closing = Some(reply);
@@ -268,8 +268,8 @@ impl Tunnels {
             }
             queue.rx.close().await?;
             queue.tx.close().await
-        });
-        Ok((owner, work))
+        }).await?;
+        Ok((Self(queue), work))
     }
 
     pub async fn bind(&self, user: User, token: String) -> Result<()> {
@@ -281,7 +281,7 @@ impl Tunnels {
         self.0
             .send(Command::Token(subject.into(), reply.tx))
             .await?;
-        let token = reply.rx.next().await;
+        let token = crate::task::receive(&reply.rx).await;
         reply.rx.close().await?;
         token
     }
@@ -295,7 +295,7 @@ impl Tunnels {
     pub async fn close(self) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         self.0.send(Command::Close(reply.tx)).await?;
-        reply.rx.next().await?;
+        crate::task::receive(&reply.rx).await?;
         reply.rx.close().await
     }
 }
@@ -309,25 +309,41 @@ async fn start(
     owner: Tunnels,
     serial: u64,
 ) -> Result<Connection> {
-    let stop = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let started = builtins::pipe::pipe2(consts::REPLIES).await?;
     let finished = builtins::pipe::pipe2(consts::REPLIES).await?;
-    let running = resident(
-        settings.clone(),
-        identity.clone(),
-        ledger.clone(),
-        user.clone(),
-        owner,
-        stop.rx,
-        serial,
-        token.into(),
-    );
+    let settings = settings.clone();
+    let identity = identity.clone();
+    let ledger = ledger.clone();
+    let user = user.clone();
+    let token = token.into();
     let work = spawn_local(async move {
-        running.await;
-        let _ = finished.tx.send(()).await;
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+        let stop = builtins::pipe::pipe2(consts::REPLIES).await;
+        let endpoint = stop.as_ref().map(|queue| queue.tx.detach());
+        let sent = started.tx.send(endpoint.map_err(Clone::clone)).await;
+        let closed = started.tx.close().await;
+        if let Ok(stop) = stop {
+            if sent.and(closed).is_ok() {
+                resident(
+                    settings, identity, ledger, user, owner, stop.rx, serial,
+                    token,
+                )
+                .await;
+            } else {
+                let _ = stop.rx.close().await;
+            }
+            let _ = stop.tx.close().await;
+        }
+        let _ = finished.tx.send(true).await;
         let _ = finished.tx.close().await;
     });
+    let stop = crate::task::receive(&started.rx).await;
+    let closed = started.rx.close().await;
+    let stop = stop??;
+    closed?;
     Ok(Connection {
-        stop: stop.tx,
+        stop,
         finished: finished.rx,
         work,
     })

@@ -27,7 +27,7 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     fd::RawFd,
-    pipe::{TypedRx, TypedTx},
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
     runtime,
 };
@@ -306,12 +306,12 @@ enum Request {
 }
 
 pub struct Sessions {
-    commands: TypedTx<Command>,
+    commands: TypedTx<Command, RawFd>,
 }
 
 struct Owner {
     active: Option<Active>,
-    requests: TypedRx<Command>,
+    requests: TypedPipe2<Command>,
     results: TypedTx<Command, RawFd>,
     pending: VecDeque<Command>,
 }
@@ -339,22 +339,25 @@ enum Message {
 
 impl Sessions {
     pub async fn new() -> Result<Self> {
-        let commands = builtins::pipe::pipe2(COMMAND_CAPACITY).await?;
-        let results = commands.tx.detach();
-        runtime::spawn_local(async move {
-            let owner = Owner {
-                active: None,
-                requests: commands.rx,
-                results,
-                pending: VecDeque::new(),
-            };
-            if let Err(error) = owner.run().await {
-                crate::relay::trace(format_args!("VPN work queue: {error}"));
-            }
-        });
-        Ok(Self {
-            commands: commands.tx,
-        })
+        let (commands, _) =
+            crate::task::owner(COMMAND_CAPACITY, |commands| async move {
+                let results = commands.tx.detach();
+                let owner = Owner {
+                    active: None,
+                    requests: commands,
+                    results,
+                    pending: VecDeque::new(),
+                };
+                let result = owner.run().await;
+                if let Err(error) = &result {
+                    crate::relay::trace(format_args!(
+                        "VPN work queue: {error}"
+                    ));
+                }
+                result
+            })
+            .await?;
+        Ok(Self { commands })
     }
 
     async fn submit(&self, request: Request) -> Result<Value> {
@@ -364,7 +367,9 @@ impl Sessions {
             .send(Command::Call(Box::new(request), reply.tx))
             .await
         {
-            Ok(()) => reply.rx.next().await.and_then(|value| value),
+            Ok(()) => crate::task::receive(&reply.rx)
+                .await
+                .and_then(|value| value),
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -686,15 +691,16 @@ impl Owner {
             Some(active) => active.close().await,
             None => Ok(()),
         };
-        let closed = self.requests.close().await;
-        result.and(stopped).and(closed)
+        let read = self.requests.rx.close().await;
+        let write = self.requests.tx.close().await;
+        result.and(stopped).and(read).and(write)
     }
 
     async fn serve(&mut self) -> Result<()> {
         loop {
             let command = match self.pending.pop_front() {
                 Some(command) => command,
-                None => self.requests.next().await?,
+                None => self.requests.rx.next().await?,
             };
             let Command::Call(request, reply) = command else {
                 return Err(ErrorKind::InvalidData.into());
@@ -827,7 +833,7 @@ impl Owner {
             }
         });
         loop {
-            match self.requests.next().await? {
+            match self.requests.rx.next().await? {
                 Command::Received(result) => return result,
                 Command::Call(request, reply) => match *request {
                     Request::Agree(settings, agreement) => {

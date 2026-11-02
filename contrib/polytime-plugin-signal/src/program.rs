@@ -117,6 +117,10 @@ struct State {
     owned: BTreeSet<usize>,
     exclusive: Option<Address>,
     memory: BTreeMap<(usize, i64), Byte>,
+    known: BTreeMap<u32, u32>,
+    examined: BTreeSet<u32>,
+    examined_path: u32,
+    constants: Vec<u8>,
     slots: BTreeMap<(usize, u16), Value>,
     calls: Vec<Call>,
     next_identity: u64,
@@ -253,6 +257,7 @@ enum Flow {
     Next,
     Branch { condition: Option<u32>, target: u32, extent: Option<Extent>, present: Option<(usize, bool)>, scalar: Option<range::Refinement> },
     Split { identity: u64, values: range::Domain },
+    Concrete { register: usize, word: Word, width: usize },
     Table { value: Word, arms: Vec<Option<u32>> },
     Call { target: u32, arguments: Vec<Value>, result_range: Option<(u64, u64)> },
     Return,
@@ -348,6 +353,14 @@ fn refine_extent(state: &mut State, extent: Option<Extent>, taken: bool) {
 pub(crate) struct Analyzed {
     pub(crate) outcome: Outcome,
     pub(crate) site: Site,
+    pub(crate) arguments: Vec<u64>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    pub(crate) inputs: usize,
+    pub(crate) outputs: usize,
+    pub(crate) owned: bool,
 }
 
 fn index(register: Register) -> usize {
@@ -750,6 +763,34 @@ fn store(
                 },
             },
         );
+    }
+    Some(())
+}
+
+fn copy_memory<Ir: Program + ?Sized, M: Memory + ?Sized>(
+    engine: &mut Engine<'_, M>, ir: &Ir, state: &mut State,
+    destination: Value, source: Value, bytes: usize, snapshot: bool,
+) -> Option<()> {
+    if bytes == 0 { return Some(()); }
+    let to = address(state, destination, 0, bytes)?;
+    let from = address(state, source, 0, bytes)?;
+    let overlap = to.frame == from.frame
+        && to.offset < from.offset.checked_add(i64::try_from(bytes).ok()?)?
+        && from.offset < to.offset.checked_add(i64::try_from(bytes).ok()?)?;
+    let width = if overlap && !snapshot { 1 } else { 8 };
+    let mut held = Vec::new();
+    if snapshot { held.try_reserve(bytes.div_ceil(width)).ok()?; }
+    for offset in (0..bytes).step_by(width) {
+        if !engine.spend() { return None; }
+        let length = (bytes - offset).min(width);
+        let offset = i64::try_from(offset).ok()?;
+        let value = load(ir, state, source, offset, length, false, false, 64)?;
+        if snapshot { held.push((offset, length, value)); }
+        else { store(state, destination, offset, length, false, value)?; }
+    }
+    for (offset, length, value) in held {
+        if !engine.spend() { return None; }
+        store(state, destination, offset, length, false, value)?;
     }
     Some(())
 }
@@ -1290,6 +1331,20 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             if let Some(flow) = range::split(lhs, rhs, Arithmetic::$operation) {
                 return Some(flow);
             }
+            if matches!(Arithmetic::$operation, Arithmetic::Add | Arithmetic::Subtract) {
+                let scalar = if lhs.address.is_some() {
+                    Some((index($o.rhs.register), rhs))
+                } else if rhs.address.is_some() && matches!(Arithmetic::$operation, Arithmetic::Add) {
+                    Some((index($o.lhs.register), lhs))
+                } else { None };
+                if let Some((register, value)) = scalar {
+                    if let Some(word) = value.scalar() {
+                        if word.constant($width).is_none() {
+                            return Some(Flow::Concrete { register, word, width: $width });
+                        }
+                    }
+                }
+            }
             state.registers[index($o.into.register)] = arithmetic(
                 engine,
                 state.path,
@@ -1375,6 +1430,33 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             Some(Flow::Next)
         }};
     }
+    macro_rules! indexed_offset {
+        ($o:ident, $width:expr) => {{
+            let register = index($o.index.register);
+            let word = state.registers[register].scalar()?;
+            let Some(value) = word.constant($width) else {
+                return Some(Flow::Concrete { register, word, width: $width });
+            };
+            let scale = 1_u64.checked_shl(u32::from($o.scale))?;
+            i64::try_from(value.checked_mul(scale)?).ok()?.checked_add(i64::from($o.displacement))?
+        }};
+    }
+    macro_rules! read_indexed {
+        ($o:ident, $width:expr, $bytes:expr, $signed:expr) => {{
+            let offset = indexed_offset!($o, $width);
+            state.registers[index($o.value.register)] = load(ir, state,
+                state.registers[index($o.base.register)], offset, $bytes, $signed, false, $width)?;
+            Some(Flow::Next)
+        }};
+    }
+    macro_rules! write_indexed {
+        ($o:ident, $width:expr, $bytes:expr) => {{
+            let offset = indexed_offset!($o, $width);
+            store(state, state.registers[index($o.base.register)], offset, $bytes,
+                false, state.registers[index($o.value.register)])?;
+            Some(Flow::Next)
+        }};
+    }
     macro_rules! call {
         ($o:ident $(, $argument:ident)*) => {{
             if ir.callee(state.site)? != $o.record { return None; }
@@ -1390,8 +1472,47 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
             )
         }};
     }
+    macro_rules! copied {
+        ($o:ident, $bytes:expr, $snapshot:expr) => {{
+            copy_memory(engine, ir, state, state.registers[index($o.destination.register)],
+                state.registers[index($o.source.register)], $bytes, $snapshot)?;
+            Some(Flow::Next)
+        }};
+    }
+    macro_rules! counted_copy {
+        ($o:ident, $snapshot:expr) => {{
+            let count = index($o.count.register);
+            let word = state.registers[count].scalar()?;
+            let Some(bytes) = word.constant(64) else {
+                return Some(Flow::Concrete { register: count, word, width: 64 });
+            };
+            copied!($o, usize::try_from(bytes).ok()?, $snapshot)
+        }};
+    }
     match op {
         OpCode::Nop(_) => Some(Flow::Next),
+        OpCode::MemoryCopy(o) => counted_copy!(o, false),
+        OpCode::MemoryMove(o) => counted_copy!(o, true),
+        OpCode::MemoryCopy8(o) => copied!(o, 8, true),
+        OpCode::MemoryCopy64(o) => copied!(o, 64, true),
+        OpCode::MemorySet(o) => {
+            let count = index(o.count.register);
+            let word = state.registers[count].scalar()?;
+            let Some(bytes) = word.constant(64) else {
+                return Some(Flow::Concrete { register: count, word, width: 64 });
+            };
+            let bytes = usize::try_from(bytes).ok()?;
+            if bytes == 0 { return Some(Flow::Next); }
+            let destination = state.registers[index(o.destination.register)];
+            address(state, destination, 0, bytes)?;
+            let value = state.registers[index(o.fill.register)];
+            if !value.defined_scalar() { return None; }
+            for offset in 0..bytes {
+                if !engine.spend() { return None; }
+                store(state, destination, i64::try_from(offset).ok()?, 1, false, value)?;
+            }
+            Some(Flow::Next)
+        }
         OpCode::FunctionAddress(op) => {
             let record = ir.record(op.target_index)?;
             if op.target_offset != 0 || record.ordinal != op.target_index
@@ -2324,6 +2445,28 @@ fn execute<Ir: Program + ?Sized, M: Memory + ?Sized>(
         OpCode::XLoad32LeS64O32(o) => read!(o, 4, true, false),
         OpCode::XLoad32LeS64O64(o) => read!(o, 4, true, false),
         OpCode::XLoad32BeS64O32(o) => read!(o, 4, true, true),
+        OpCode::XLoad8U32X32(o) => read_indexed!(o, 32, 1, false),
+        OpCode::XLoad8S32X32(o) => read_indexed!(o, 32, 1, true),
+        OpCode::XLoad16LeU32X32(o) => read_indexed!(o, 32, 2, false),
+        OpCode::XLoad16LeS32X32(o) => read_indexed!(o, 32, 2, true),
+        OpCode::XLoad32LeX32(o) => read_indexed!(o, 32, 4, false),
+        OpCode::XLoad64LeX32(o) => read_indexed!(o, 32, 8, false),
+        OpCode::XLoad32LeS64X32(o) => read_indexed!(o, 32, 4, true),
+        OpCode::XStore8X32(o) => write_indexed!(o, 32, 1),
+        OpCode::XStore16LeX32(o) => write_indexed!(o, 32, 2),
+        OpCode::XStore32LeX32(o) => write_indexed!(o, 32, 4),
+        OpCode::XStore64LeX32(o) => write_indexed!(o, 32, 8),
+        OpCode::XLoad8U32X64(o) => read_indexed!(o, 64, 1, false),
+        OpCode::XLoad8S32X64(o) => read_indexed!(o, 64, 1, true),
+        OpCode::XLoad16LeU32X64(o) => read_indexed!(o, 64, 2, false),
+        OpCode::XLoad16LeS32X64(o) => read_indexed!(o, 64, 2, true),
+        OpCode::XLoad32LeX64(o) => read_indexed!(o, 64, 4, false),
+        OpCode::XLoad64LeX64(o) => read_indexed!(o, 64, 8, false),
+        OpCode::XLoad32LeS64X64(o) => read_indexed!(o, 64, 4, true),
+        OpCode::XStore8X64(o) => write_indexed!(o, 64, 1),
+        OpCode::XStore16LeX64(o) => write_indexed!(o, 64, 2),
+        OpCode::XStore32LeX64(o) => write_indexed!(o, 64, 4),
+        OpCode::XStore64LeX64(o) => write_indexed!(o, 64, 8),
 
         _ => None,
     }
@@ -2359,16 +2502,55 @@ fn push<M: Memory + ?Sized>(
     true
 }
 
+fn state_roots(state: &mut State, visit: &mut impl FnMut(&mut u32)) {
+    visit(&mut state.path);
+    let mut value = |value: &mut Value| {
+        for bit in &mut value.word.bits { visit(bit); }
+    };
+    for register in &mut state.registers { value(register); }
+    for slot in state.slots.values_mut() { value(slot); }
+    for call in &mut state.calls {
+        for register in &mut call.registers { value(register); }
+    }
+    for byte in state.memory.values_mut() {
+        if let Some(held) = byte.value.as_mut() { value(held); }
+    }
+    for byte in state.memory.values_mut() {
+        for bit in &mut byte.bits { visit(bit); }
+    }
+    let known = core::mem::take(&mut state.known);
+    for (mut bit, literal) in known {
+        visit(&mut bit);
+        state.known.insert(bit, literal);
+    }
+    visit(&mut state.examined_path);
+    let examined = core::mem::take(&mut state.examined);
+    for mut bit in examined { visit(&mut bit); state.examined.insert(bit); }
+}
+
+fn result_roots(results: &mut [(u32, Vec<Word>)], visit: &mut impl FnMut(&mut u32)) {
+    for (path, words) in results {
+        visit(path);
+        for word in words {
+            for bit in &mut word.bits { visit(bit); }
+        }
+    }
+}
+
 fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
     engine: &mut Engine<'_, M>,
     ir: &Ir,
     root: u32,
     rules: &[Rule],
     site: &mut Site,
-    memory_input: bool,
+    frame: Option<Frame>,
     externals: &BTreeMap<Vec<u8>, External>,
     bindings: &[ExternalReturn],
     depth: Option<&dyn polytime_core::plugin::Guard>,
+    supplied: Option<&[Word]>,
+    initial_path: u32,
+    mut returned: Option<&mut Vec<(u32, Vec<Word>)>>,
+    retained: &mut [(u32, Vec<Word>)],
 ) {
     let Some(sp) = stack_register() else {
         engine.fail(2);
@@ -2381,7 +2563,6 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
     if root >= ir.records()
         || record.ordinal != root
         || record.steps != ir.length(root)
-        || record.answers.is_some_and(|count| count != 1)
     {
         engine.fail(4);
         return;
@@ -2390,10 +2571,12 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         engine.fail(2);
         return;
     };
-    if arguments > engine.arguments.len()
-        || answers != 1
-        || (memory_input && arguments != 1)
-        || (!bindings.is_empty() && (memory_input || bindings.len() != arguments))
+    let indirect = frame.is_some_and(|frame| frame.outputs != 0 && answers == 0);
+    if frame.is_none() && (arguments > engine.arguments.len() || answers != 1)
+        || record.answers.is_some_and(|count| count as usize != answers)
+        || frame.is_some_and(|frame| arguments != if indirect { 2 } else { 1 }
+            || answers != if indirect { 0 } else { frame.outputs.max(1) })
+        || (!bindings.is_empty() && (frame.is_some() || bindings.len() != arguments))
     {
         engine.fail(2);
         return;
@@ -2403,7 +2586,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
             record: root,
             index: 0,
         },
-        path: 1,
+        path: initial_path,
         registers: [Value::empty(); Register::WIDTH],
         frame: 0,
         held: alloc::vec![0],
@@ -2417,22 +2600,29 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         owned: BTreeSet::new(),
         exclusive: None,
         memory: BTreeMap::new(),
+        known: BTreeMap::new(),
+        examined: BTreeSet::new(),
+        examined_path: 0,
+        constants: Vec::new(),
         slots: BTreeMap::new(),
         calls: Vec::new(),
         next_identity: 0,
     };
-    if memory_input {
-        let bytes = (engine.arguments.len() * 8) as u32;
+    if let Some(frame) = frame {
+        let words = supplied.unwrap_or(&engine.arguments);
+        if words.len() != frame.inputs { engine.fail(4); return; }
+        let bytes = (words.len() * 8) as u32;
         state.held = alloc::vec![bytes, 0];
-        state.read_only.insert(0);
+        if !frame.owned { state.read_only.insert(0); }
         state.frame = 1;
-        state.registers[0] = Value::pointer(Address {
+        let input = usize::from(indirect);
+        state.registers[input] = Value::pointer(Address {
             frame: 0,
             offset: -i64::from(bytes),
             end: false,
             nullable: false,
         });
-        for (word, argument) in engine.arguments.iter().enumerate() {
+        for (word, argument) in words.iter().enumerate() {
             for byte in 0..8 {
                 let mut bits = [0; 8];
                 bits.copy_from_slice(&argument.bits[byte * 8..byte * 8 + 8]);
@@ -2441,6 +2631,15 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                     Byte { bits, open: 0, value: None, position: 0 },
                 );
             }
+        }
+        if indirect {
+            let bytes = (frame.outputs * 8) as u32;
+            state.held[1] = bytes;
+            state.held.push(0);
+            state.frame = 2;
+            state.registers[0] = Value::pointer(Address {
+                frame: 1, offset: -i64::from(bytes), end: false, nullable: false,
+            });
         }
     } else {
         let symbolic: [Word; 5] = core::array::from_fn(|index| engine.arguments[index]);
@@ -2496,6 +2695,45 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
     let mut open_path = false;
     while let Some(mut state) = pending.pop() {
         while state.path != 0 && engine.result.status == 0 {
+            if frame.is_some() && engine.used >= engine.collect_at {
+                let mut roots = Vec::new();
+                let mut gather = |bit: &mut u32| roots.push(*bit);
+                state_roots(&mut state, &mut gather);
+                for fork in &mut pending { state_roots(fork, &mut gather); }
+                if let Some(results) = returned.as_mut() { result_roots(results, &mut gather); }
+                result_roots(retained, &mut gather);
+                if !engine.collect(&mut roots) { break; }
+                let mut mapped = roots.into_iter();
+                let mut replace = |bit: &mut u32| *bit = mapped.next().unwrap();
+                state_roots(&mut state, &mut replace);
+                for fork in &mut pending { state_roots(fork, &mut replace); }
+                if let Some(results) = returned.as_mut() { result_roots(results, &mut replace); }
+                result_roots(retained, &mut replace);
+            }
+            if state.path != state.examined_path {
+                state.examined.clear();
+                state.examined_path = state.path;
+                if frame.is_some() {
+                    let Some(constants) = engine.constants(state.path) else { engine.fail(3); break; };
+                    state.constants = constants.to_vec();
+                }
+            }
+            for value in &mut state.registers {
+                if value.defined_scalar() {
+                    for bit in &mut value.word.bits {
+                        if *bit < 2 { continue; }
+                        if let Some(&literal) = state.known.get(bit) { *bit = literal; }
+                        else if frame.is_some() && state.path != 1 && state.examined.insert(*bit) {
+                            let value = engine.constant_cofactor(*bit, state.path, &state.constants);
+                            if engine.result.status != 0 { break; }
+                            if value < 2 { state.known.insert(*bit, value); }
+                            *bit = value;
+                            state.examined.insert(value);
+                        }
+                    }
+                }
+            }
+            if engine.result.status != 0 { break; }
             if range::identify(&mut state).is_none() {
                 engine.fail(3);
                 break;
@@ -2525,6 +2763,46 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 Flow::Next => {
                     state.site.index = state.site.index.saturating_add(1)
                 }
+                Flow::Concrete { register, word, width } => {
+                    let mut remaining = state.path;
+                    let mut first = None;
+                    while remaining != 0 && engine.result.status == 0 {
+                        let mut path = remaining;
+                        let mut value = 0_u64;
+                        for bit in 0..width {
+                            let zero = engine.invert(word.bits[bit]);
+                            let low = engine.apply(AND, path, zero);
+                            if low != 0 { path = low; }
+                            else {
+                                path = engine.apply(AND, path, word.bits[bit]);
+                                value |= 1 << bit;
+                            }
+                        }
+                        if path == 0 || engine.result.status != 0 { engine.fail(3); break; }
+                        let rest = engine.invert(path);
+                        remaining = engine.apply(AND, remaining, rest);
+                        if first.is_none() { first = Some((path, value)); }
+                        else {
+                            if !push(engine, &mut pending, &state, path, state.site.index) { break; }
+                            let fork = pending.last_mut().unwrap();
+                            for bit in 0..width {
+                                if word.bits[bit] > 1 { fork.known.insert(word.bits[bit], ((value >> bit) & 1) as u32); }
+                            }
+                            for bit in 0..width {
+                                fork.registers[register].word.bits[bit] = ((value >> bit) & 1) as u32;
+                            }
+                        }
+                    }
+                    if let Some((path, value)) = first {
+                        state.path = path;
+                        for bit in 0..width {
+                            if word.bits[bit] > 1 { state.known.insert(word.bits[bit], ((value >> bit) & 1) as u32); }
+                        }
+                        for bit in 0..width {
+                            state.registers[register].word.bits[bit] = ((value >> bit) & 1) as u32;
+                        }
+                    } else { state.path = 0; }
+                }
                 Flow::Split { identity, values } => {
                     open_path = true;
                     let Some(values) = values.values(engine.options.paths.saturating_sub(engine.result.paths)) else {
@@ -2550,9 +2828,13 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                         break;
                     }
                     let (taken, rest) = if let Some(condition) = condition {
-                        let taken = engine.apply(AND, state.path, condition);
-                        let other = engine.invert(condition);
-                        (taken, engine.apply(AND, state.path, other))
+                        if frame.is_some() && !engine.possible(state.path, condition, true) { (0, state.path) }
+                        else if frame.is_some() && !engine.possible(state.path, condition, false) { (state.path, 0) }
+                        else {
+                            let taken = engine.apply(AND, state.path, condition);
+                            let other = engine.invert(condition);
+                            (taken, engine.apply(AND, state.path, other))
+                        }
                     } else {
                         open_path = true;
                         (state.path, state.path)
@@ -2795,14 +3077,37 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
                             engine.fail(2);
                             break;
                         }
+                        if let Some(frame) = frame.filter(|frame| frame.outputs != 0) {
+                            let base = Value::pointer(Address {
+                                frame: 1, offset: -(frame.outputs as i64 * 8), end: false, nullable: false,
+                            });
+                            let outputs = (0..frame.outputs).map(|word| {
+                                if indirect {
+                                    load(ir, &state, base, word as i64 * 8, 8, false, false, 64)?.scalar()
+                                } else {
+                                    state.registers.get(word)?.scalar()
+                                }
+                            }).collect::<Option<Vec<_>>>();
+                            match outputs {
+                                Some(outputs) => match returned.as_mut() {
+                                    Some(returned) => returned.push((state.path, outputs)),
+                                    None => engine.finish_values(&outputs, state.path, rules),
+                                },
+                                None => { engine.fail(2); }
+                            }
+                            break;
+                        }
                         let output = state.registers[0];
                         if let Some(output) = output.scalar() {
-                            engine.finish_word(&output, state.path, rules);
-                        } else if output.defined_scalar() && rules.iter().all(|rule| {
+                            match returned.as_mut() {
+                                Some(returned) => returned.push((state.path, alloc::vec![output])),
+                                None => engine.finish_word(&output, state.path, rules),
+                            }
+                        } else if returned.is_none() && output.defined_scalar() && rules.iter().all(|rule| {
                             rule.projections[..wide(rule.projection_count)].iter().all(|projection| {
-                                projection.value != 5 || (output.open >> projection.shift) & projection.mask == 0
+                                projection.value as usize != engine.arguments.len() || (output.open >> projection.shift) & projection.mask == 0
                             }) && rule.conditions[..wide(rule.condition_count)].iter().all(|condition| {
-                                condition.argument != 5 || output.open & condition.mask == 0
+                                condition.argument as usize != engine.arguments.len() || output.open & condition.mask == 0
                             })
                         }) {
                             let mut known = output.word;
@@ -2830,7 +3135,7 @@ fn walk<Ir: Program + ?Sized, M: Memory + ?Sized>(
         engine.result.arguments = [0; 5];
         engine.result.output = 0;
     }
-    if engine.result.status == 0 && engine.covered != 1 {
+    if returned.is_some() && open_path && engine.result.status == 0 {
         engine.fail(2);
     }
 }
@@ -2841,7 +3146,8 @@ pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
     rules: &[Rule],
     options: Options,
     memory: &M,
-    memory_input: bool,
+    frame: Option<Frame>,
+    order: &[u16],
     externals: &BTreeMap<Vec<u8>, External>,
     bindings: &[ExternalReturn],
     depth: Option<&dyn polytime_core::plugin::Guard>,
@@ -2849,18 +3155,21 @@ pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
     let mut result = Analyzed {
         outcome: Outcome::default(),
         site: Site { record, index: 0 },
+        arguments: Vec::new(),
     };
-    if !crate::engine::parameters(rules, options) {
+    let (inputs, outputs) = frame.map_or((5, 1), |frame| (frame.inputs, frame.outputs.max(1)));
+    if !crate::engine::frame_parameters(rules, options, inputs, outputs) {
         result.outcome.status = 4;
         return result;
     }
     {
         let Some(mut engine) =
-            Engine::new(memory, &mut result.outcome, options, 1, false)
+            Engine::with_arguments(memory, &mut result.outcome, options, 1, false, inputs)
         else {
             result.outcome.status = 3;
             return result;
         };
+        if engine.order_inputs(order).is_none() { engine.fail(4); }
         engine.inputs();
         if engine.result.status == 0 {
             walk(
@@ -2869,13 +3178,72 @@ pub(crate) fn analyze<Ir: Program + ?Sized, M: Memory + ?Sized>(
                 record,
                 rules,
                 &mut result.site,
-                memory_input,
+                frame,
                 externals,
                 bindings,
                 depth,
+                None,
+                1,
+                None,
+                &mut [],
             );
         }
-        engine.result.nodes = engine.used;
+        if engine.result.status == 0 && engine.covered != 1 { engine.fail(2); }
+        engine.result.nodes = engine.peak;
+        if engine.result.status == 1 {
+            result.arguments = engine.assignment.as_ref().map_or_else(Vec::new, |words| words.to_vec());
+        }
+    }
+    result
+}
+
+pub(crate) fn relate<Ir: Program + ?Sized, Relation: Program + ?Sized, M: Memory + ?Sized>(
+    ir: &Ir,
+    record: u32,
+    relation: &Relation,
+    options: Options,
+    memory: &M,
+    frame: Option<Frame>,
+    order: &[u16],
+    depth: Option<&dyn polytime_core::plugin::Guard>,
+) -> Analyzed {
+    let mut result = Analyzed { outcome: Outcome::default(), site: Site { record, index: 0 }, arguments: Vec::new() };
+    let (inputs, outputs) = frame.map_or((5, 1), |frame| (frame.inputs, frame.outputs.max(1)));
+    let mut goal = Rule::default();
+    goal.projection_count = 1;
+    goal.projections[0].value = inputs as u32;
+    goal.projections[0].mask = u64::MAX;
+    goal.expected = 1;
+    if !crate::engine::frame_parameters(&[goal], options, inputs, 1) || outputs > 1024 {
+        result.outcome.status = 4;
+        return result;
+    }
+    let Some(entry) = relation.entry() else { result.outcome.status = 4; return result; };
+    {
+        let Some(mut engine) = Engine::with_arguments(memory, &mut result.outcome, options, 1, false, inputs)
+        else { result.outcome.status = 3; return result; };
+        if engine.order_inputs(order).is_none() { engine.fail(4); }
+        engine.inputs();
+        let mut returned = Vec::new();
+        let externals = BTreeMap::new();
+        walk(&mut engine, ir, record, &[], &mut result.site, frame,
+            &externals, &[], depth, None, 1, Some(&mut returned), &mut []);
+        if engine.result.status == 0 {
+            while let Some((path, output)) = returned.pop() {
+                if output.len() != outputs { engine.fail(4); break; }
+                let mut arguments = engine.arguments.to_vec();
+                arguments.extend(output);
+                walk(&mut engine, relation, entry, &[goal], &mut result.site,
+                    Some(Frame { inputs: arguments.len(), outputs: 0, owned: true }),
+                    &externals, &[], depth, Some(&arguments), path, None, &mut returned);
+                if engine.result.status != 0 { break; }
+            }
+        }
+        if engine.result.status == 0 && engine.covered != 1 { engine.fail(2); }
+        engine.result.nodes = engine.peak;
+        if engine.result.status == 1 {
+            result.arguments = engine.assignment.as_ref().map_or_else(Vec::new, |words| words.to_vec());
+        }
     }
     result
 }

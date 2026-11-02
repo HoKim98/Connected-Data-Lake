@@ -22,6 +22,11 @@
 //! name plus `_kernel` opens with the `struct __sk_buff` of
 //! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
 //! Kernel Safe and Express Data Path verdicts.
+//!
+//! The family gathers, below the kernel tree, the `INTERNAL` programs of
+//! `tests[]` of `lib/test_bpf.c` that swap or keep bytes (`ALU_END_FROM_BE`,
+//! `ALU_END_FROM_LE`, `BSWAP`), each under its description in snake case, with
+//! the reading the module doc of the eBPF checks gives these programs.
 
 use super::*;
 
@@ -385,4 +390,355 @@ const _: () = {
 
     breaks!(err_endian_size => [EBPF]);
     breaks!(err_endian_size_kernel => [LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:7943` to `:8028`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU_END_FROM_BE`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:7943`, "ALU_END_FROM_BE 16: 0x0123456789abcdef -> 0xcdef" (`{ { 0, 61389
+///   } }`): the kernel and uBPF load it.
+/// - `:7954`, "ALU_END_FROM_BE 32: 0x0123456789abcdef -> 0x89abcdef" (`{ { 0,
+///   0xefcdab89 } }`): the kernel and uBPF load it.
+/// - `:7968`, "ALU_END_FROM_BE 64: 0x0123456789abcdef -> 0x89abcdef" (`{ { 0,
+///   0x67452301 } }`): the kernel and uBPF load it.
+/// - `:7979`, "ALU_END_FROM_BE 64: 0x0123456789abcdef >> 32 -> 0x01234567" (`{
+///   { 0, 0xefcdab89 } }`): the kernel and uBPF load it.
+/// - `:7992`, "ALU_END_FROM_BE 16: 0xfedcba9876543210 -> 0x3210" (`{ { 0, 4146
+///   } }`): the kernel and uBPF load it.
+/// - `:8003`, "ALU_END_FROM_BE 32: 0xfedcba9876543210 -> 0x76543210" (`{ { 0,
+///   0x10325476 } }`): the kernel and uBPF load it.
+/// - `:8017`, "ALU_END_FROM_BE 64: 0xfedcba9876543210 -> 0x76543210" (`{ { 0,
+///   0x98badcfe } }`): the kernel and uBPF load it.
+/// - `:8028`, "ALU_END_FROM_BE 64: 0xfedcba9876543210 >> 32 -> 0xfedcba98" (`{
+///   { 0, 0x10325476 } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_end_from_be_16_0x0123456789abcdef_0xcdef(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = u64::from(low16(r0).swap_bytes());
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_be_32_0x0123456789abcdef_0x89abcdef(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = u64::from(low32(r0).swap_bytes());
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_be_64_0x0123456789abcdef_0x89abcdef(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = r0.swap_bytes();
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_be_64_0x0123456789abcdef_32_0x01234567(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = r0.swap_bytes();
+        let r0 = r0 >> 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_be_16_0xfedcba9876543210_0x3210(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = u64::from(low16(r0).swap_bytes());
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_be_32_0xfedcba9876543210_0x76543210(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = u64::from(low32(r0).swap_bytes());
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_be_64_0xfedcba9876543210_0x76543210(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = r0.swap_bytes();
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_be_64_0xfedcba9876543210_32_0xfedcba98(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = r0.swap_bytes();
+        let r0 = r0 >> 32;
+        r0
+    }
+
+    holds!(
+        alu_end_from_be_16_0x0123456789abcdef_0xcdef,
+        alu_end_from_be_32_0x0123456789abcdef_0x89abcdef,
+        alu_end_from_be_64_0x0123456789abcdef_0x89abcdef,
+        alu_end_from_be_64_0x0123456789abcdef_32_0x01234567,
+        alu_end_from_be_16_0xfedcba9876543210_0x3210,
+        alu_end_from_be_32_0xfedcba9876543210_0x76543210,
+        alu_end_from_be_64_0xfedcba9876543210_0x76543210,
+        alu_end_from_be_64_0xfedcba9876543210_32_0xfedcba98,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8041` to `:8126`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU_END_FROM_LE`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8041`, "ALU_END_FROM_LE 16: 0x0123456789abcdef -> 0xefcd" (`{ { 0, 52719
+///   } }`): the kernel and uBPF load it.
+/// - `:8052`, "ALU_END_FROM_LE 32: 0x0123456789abcdef -> 0xefcdab89" (`{ { 0,
+///   0x89abcdef } }`): the kernel and uBPF load it.
+/// - `:8066`, "ALU_END_FROM_LE 64: 0x0123456789abcdef -> 0x67452301" (`{ { 0,
+///   0x89abcdef } }`): the kernel and uBPF load it.
+/// - `:8077`, "ALU_END_FROM_LE 64: 0x0123456789abcdef >> 32 -> 0xefcdab89" (`{
+///   { 0, 0x1234567 } }`): the kernel and uBPF load it.
+/// - `:8090`, "ALU_END_FROM_LE 16: 0xfedcba9876543210 -> 0x1032" (`{ { 0, 12816
+///   } }`): the kernel and uBPF load it.
+/// - `:8101`, "ALU_END_FROM_LE 32: 0xfedcba9876543210 -> 0x10325476" (`{ { 0,
+///   0x76543210 } }`): the kernel and uBPF load it.
+/// - `:8115`, "ALU_END_FROM_LE 64: 0xfedcba9876543210 -> 0x10325476" (`{ { 0,
+///   0x76543210 } }`): the kernel and uBPF load it.
+/// - `:8126`, "ALU_END_FROM_LE 64: 0xfedcba9876543210 >> 32 -> 0x98badcfe" (`{
+///   { 0, 0xfedcba98 } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_end_from_le_16_0x0123456789abcdef_0xefcd(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = u64::from(low16(r0));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_le_32_0x0123456789abcdef_0xefcdab89(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = u64::from(low32(r0));
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_le_64_0x0123456789abcdef_0x67452301(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = core::convert::identity(r0);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_le_64_0x0123456789abcdef_32_0xefcdab89(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = core::convert::identity(r0);
+        let r0 = r0 >> 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_le_16_0xfedcba9876543210_0x1032(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = u64::from(low16(r0));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_le_32_0xfedcba9876543210_0x10325476(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = u64::from(low32(r0));
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_le_64_0xfedcba9876543210_0x10325476(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = core::convert::identity(r0);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_end_from_le_64_0xfedcba9876543210_32_0x98badcfe(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = core::convert::identity(r0);
+        let r0 = r0 >> 32;
+        r0
+    }
+
+    holds!(
+        alu_end_from_le_16_0x0123456789abcdef_0xefcd,
+        alu_end_from_le_32_0x0123456789abcdef_0xefcdab89,
+        alu_end_from_le_64_0x0123456789abcdef_0x67452301,
+        alu_end_from_le_64_0x0123456789abcdef_32_0xefcdab89,
+        alu_end_from_le_16_0xfedcba9876543210_0x1032,
+        alu_end_from_le_32_0xfedcba9876543210_0x10325476,
+        alu_end_from_le_64_0xfedcba9876543210_0x10325476,
+        alu_end_from_le_64_0xfedcba9876543210_32_0x98badcfe,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:8139` to `:8224`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `BSWAP`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8139`, "BSWAP 16: 0x0123456789abcdef -> 0xefcd" (`{ { 0, 61389 } }`):
+///   the kernel and uBPF load it.
+/// - `:8150`, "BSWAP 32: 0x0123456789abcdef -> 0xefcdab89" (`{ { 0, 0xefcdab89
+///   } }`): the kernel and uBPF load it.
+/// - `:8164`, "BSWAP 64: 0x0123456789abcdef -> 0x67452301" (`{ { 0, 0x67452301
+///   } }`): the kernel and uBPF load it.
+/// - `:8175`, "BSWAP 64: 0x0123456789abcdef >> 32 -> 0xefcdab89" (`{ { 0,
+///   0xefcdab89 } }`): the kernel and uBPF load it.
+/// - `:8188`, "BSWAP 16: 0xfedcba9876543210 -> 0x1032" (`{ { 0, 4146 } }`): the
+///   kernel and uBPF load it.
+/// - `:8199`, "BSWAP 32: 0xfedcba9876543210 -> 0x10325476" (`{ { 0, 0x10325476
+///   } }`): the kernel and uBPF load it.
+/// - `:8213`, "BSWAP 64: 0xfedcba9876543210 -> 0x98badcfe" (`{ { 0, 0x98badcfe
+///   } }`): the kernel and uBPF load it.
+/// - `:8224`, "BSWAP 64: 0xfedcba9876543210 >> 32 -> 0x10325476" (`{ { 0,
+///   0x10325476 } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn bswap_16_0x0123456789abcdef_0xefcd(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = u64::from(low16(r0).swap_bytes());
+        r0
+    }
+
+    #[inline(never)]
+    fn bswap_32_0x0123456789abcdef_0xefcdab89(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = u64::from(low32(r0).swap_bytes());
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn bswap_64_0x0123456789abcdef_0x67452301(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = r0.swap_bytes();
+        r0
+    }
+
+    #[inline(never)]
+    fn bswap_64_0x0123456789abcdef_32_0xefcdab89(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x123456789abcdef;
+        let r0 = r0.swap_bytes();
+        let r0 = r0 >> 32;
+        r0
+    }
+
+    #[inline(never)]
+    fn bswap_16_0xfedcba9876543210_0x1032(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = u64::from(low16(r0).swap_bytes());
+        r0
+    }
+
+    #[inline(never)]
+    fn bswap_32_0xfedcba9876543210_0x10325476(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = u64::from(low32(r0).swap_bytes());
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = u64::from(low32(r0).wrapping_add(low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn bswap_64_0xfedcba9876543210_0x98badcfe(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = r0.swap_bytes();
+        r0
+    }
+
+    #[inline(never)]
+    fn bswap_64_0xfedcba9876543210_32_0x10325476(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfedcba9876543210;
+        let r0 = r0.swap_bytes();
+        let r0 = r0 >> 32;
+        r0
+    }
+
+    holds!(
+        bswap_16_0x0123456789abcdef_0xefcd,
+        bswap_32_0x0123456789abcdef_0xefcdab89,
+        bswap_64_0x0123456789abcdef_0x67452301,
+        bswap_64_0x0123456789abcdef_32_0xefcdab89,
+        bswap_16_0xfedcba9876543210_0x1032,
+        bswap_32_0xfedcba9876543210_0x10325476,
+        bswap_64_0xfedcba9876543210_0x98badcfe,
+        bswap_64_0xfedcba9876543210_32_0x10325476,
+        => [EBPF, LinuxSafe, XDP]
+    );
 };

@@ -14,7 +14,7 @@ use wasm_direct_core::{
     error::{ErrorKind, error},
     fd::AsRawFd,
     future::{LocalJoinHandle, spawn_local},
-    pipe::{TypedPipe2, TypedTx},
+    pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
 use windows_sys::Win32::{
@@ -25,6 +25,21 @@ use windows_sys::Win32::{
 };
 
 type Reply = TypedTx<Result<Vec<u8>>>;
+
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// The process owner retires its one-shot write before its caller closes CQ.
+async fn receive<T: Send + Unpin>(reply: &TypedRx<T>) -> Result<T> {
+    let value = reply.next().await?;
+    let mut end = Vec::<u8>::new();
+    builtins::pipe::read(
+        reply.as_raw_fd(),
+        &mut end,
+        consts::COMPLETION_END_BYTES,
+        false,
+    )
+    .await?;
+    Ok(value)
+}
 
 struct Command {
     operation: u32,
@@ -47,6 +62,21 @@ struct Owner {
 struct Retirement {
     complete: Cell<bool>,
     waiter: Cell<Option<Waker>>,
+}
+
+impl Retirement {
+    async fn wait(&self, work: &LocalJoinHandle<Result<()>>) {
+        poll_fn(|cx| {
+            if self.complete.get() {
+                Poll::Ready(())
+            } else {
+                self.waiter.set(Some(cx.waker().clone()));
+                work.wake();
+                Poll::Pending
+            }
+        })
+        .await;
+    }
 }
 
 struct Retire(Rc<Retirement>);
@@ -112,6 +142,77 @@ pub(super) async fn spawn(
     arguments: &[&str],
     directory: &str,
 ) -> Result<u64> {
+    let started = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let module = pin_module()?;
+    let program = program.to_string();
+    let arguments = arguments
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let directory = directory.to_string();
+    let retirement = Rc::<Retirement>::default();
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+    // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+    // Creation, output drains and process requests share one eDMA owner.
+    let work = spawn_local(Task {
+        future: Box::pin(async move {
+            let arguments = arguments
+                .iter()
+                .map(|value| value.as_str())
+                .collect::<Vec<_>>();
+            let admitted = prepare(&program, &arguments, &directory).await;
+            let endpoint = admitted
+                .as_ref()
+                .map(|(_, _, _, commands)| commands.tx.detach());
+            let sent = started.tx.send(endpoint.map_err(Clone::clone)).await;
+            let closed = started.tx.close().await;
+            let (process, stdout, stderr, commands) = admitted?;
+            if let Err(error) = sent.and(closed) {
+                let _ = builtins::process::terminate(process).await;
+                let _ = builtins::process::release(process).await;
+                let _ = stdout.close().await;
+                let _ = stderr.close().await;
+                let _ = commands.rx.close().await;
+                let _ = commands.tx.close().await;
+                return Err(error);
+            }
+            run(process, stdout, stderr, commands).await
+        }),
+        _retire: Retire(retirement.clone()),
+    });
+    let endpoint = receive(&started.rx).await;
+    let closed = started.rx.close().await;
+    let sender = match endpoint
+        .and_then(|value| value)
+        .and_then(|value| closed.map(|()| value))
+    {
+        Ok(sender) => sender,
+        Err(error) => {
+            retirement.wait(&work).await;
+            let _ = work.await;
+            unsafe { FreeLibrary(ptr::without_provenance_mut(module)) };
+            return Err(error);
+        }
+    };
+    let owner = Box::into_raw(Box::new(Owner {
+        commands: sender,
+        work,
+        retirement,
+    })) as usize;
+    let handle = Box::new(Handle {
+        module,
+        owner,
+        request,
+        destroy,
+    });
+    Ok(Box::into_raw(handle) as u64 | consts::OWNER_TAG)
+}
+
+async fn prepare(
+    program: &str,
+    arguments: &[&str],
+    directory: &str,
+) -> Result<(u64, Output, Output, TypedPipe2<Command>)> {
     let stdout = Output::open()
         .await
         .map_err(|message| error!(InvalidData, "{message}"))?;
@@ -138,19 +239,8 @@ pub(super) async fn spawn(
             return Err(error);
         }
     };
-    let admitted = async {
-        let module = pin_module()?;
-        match builtins::pipe::pipe2(consts::COMMANDS).await {
-            Ok(commands) => Ok((module, commands)),
-            Err(error) => {
-                unsafe { FreeLibrary(ptr::without_provenance_mut(module)) };
-                Err(error)
-            }
-        }
-    }
-    .await;
-    let (module, commands) = match admitted {
-        Ok(admitted) => admitted,
+    let commands = match builtins::pipe::pipe2(consts::COMMANDS).await {
+        Ok(commands) => commands,
         Err(error) => {
             let _ = builtins::process::terminate(process).await;
             let _ = builtins::process::release(process).await;
@@ -159,26 +249,7 @@ pub(super) async fn spawn(
             return Err(error);
         }
     };
-    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
-    // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-    let sender = commands.tx.detach();
-    let retirement = Rc::<Retirement>::default();
-    let work = spawn_local(Task {
-        future: Box::pin(run(process, stdout, stderr, commands)),
-        _retire: Retire(retirement.clone()),
-    });
-    let owner = Box::into_raw(Box::new(Owner {
-        commands: sender,
-        work,
-        retirement,
-    })) as usize;
-    let handle = Box::new(Handle {
-        module,
-        owner,
-        request,
-        destroy,
-    });
-    Ok(Box::into_raw(handle) as u64 | consts::OWNER_TAG)
+    Ok((process, stdout, stderr, commands))
 }
 
 unsafe fn request(owner: usize, operation: u32) -> crate::Answer<'static> {
@@ -193,7 +264,7 @@ unsafe fn request(owner: usize, operation: u32) -> crate::Answer<'static> {
             })
             .await
         {
-            Ok(()) => response.rx.next().await,
+            Ok(()) => receive(&response.rx).await,
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
@@ -207,17 +278,11 @@ unsafe fn destroy(owner: usize) -> crate::Completion<'static> {
     let owner =
         unsafe { Box::from_raw(ptr::without_provenance_mut::<Owner>(owner)) };
     Box::pin(async move {
-        let result = owner.work.await;
-        poll_fn(|cx| {
-            if owner.retirement.complete.get() {
-                Poll::Ready(())
-            } else {
-                owner.retirement.waiter.set(Some(cx.waker().clone()));
-                Poll::Pending
-            }
-        })
-        .await;
-        result
+        // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+        // 처리해야 한다."
+        // The release reply precedes the owner's final queue-close CQ.
+        owner.retirement.wait(&owner.work).await;
+        owner.work.await
     })
 }
 
@@ -348,23 +413,19 @@ async fn run(
                     // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
                     // Preserve output until both drains and native release
                     // finish. The caller submits the bytes to its log owner.
-                    let completion = if !terminated
-                        && exit.is_some_and(|code| code != 0)
-                    {
-                        let code = exit.unwrap();
-                        let error = match (stdout, stderr) {
-                            (Ok(stdout), Ok(stderr)) => {
-                                if stderr.is_empty() { stdout } else { stderr }
-                                    .clone()
-                            }
-                            (Err(error), _) | (_, Err(error)) => {
-                                error.to_string().into_bytes()
-                            }
-                        };
-                        Completion { code, error }
-                    } else {
-                        Completion::default()
+                    let code = if terminated { 0 } else { exit.unwrap_or(0) };
+                    // An unsuccessful capture start also owns its output
+                    // when it must terminate a still-running producer.
+                    let error = match (stdout, stderr) {
+                        (Ok(stdout), Ok(stderr)) => {
+                            if stderr.is_empty() { stdout } else { stderr }
+                                .clone()
+                        }
+                        (Err(error), _) | (_, Err(error)) => {
+                            error.to_string().into_bytes()
+                        }
                     };
+                    let completion = Completion { code, error };
                     complete(reply, released.map(|()| completion)).await;
                     return Ok(());
                 }

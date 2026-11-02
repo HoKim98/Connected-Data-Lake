@@ -9,6 +9,7 @@ umask 077
 CDL_SOURCE=
 CDL_OUTPUT=
 CDL_ARTIFACTS=
+CDL_COMPILER=
 CDL_SDK=
 CDL_ICON=
 CDL_IMAGE=
@@ -18,6 +19,7 @@ while [ "$#" -gt 0 ]; do
         --source) CDL_SOURCE=$2 ;;
         --output) CDL_OUTPUT=$2 ;;
         --artifacts) CDL_ARTIFACTS=$2 ;;
+        --compiler) CDL_COMPILER=$2 ;;
         --sdk) CDL_SDK=$2 ;;
         --icon) CDL_ICON=$2 ;;
         --image) CDL_IMAGE=$2 ;;
@@ -27,13 +29,15 @@ while [ "$#" -gt 0 ]; do
 done
 [ -d "$CDL_SOURCE" ] && [ -d "$CDL_ARTIFACTS" ] \
     && [ -d "$CDL_SDK" ] && [ -f "$CDL_ICON" ] \
+    && [ -x "$CDL_COMPILER" ] \
     && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_IMAGE" ] || exit 2
 mkdir -p "$CDL_OUTPUT"
 CDL_ICON_DIRECTORY=${CDL_ICON%/*}
 
 # 교시: "wasm-direct-core 는 절대로 수정하지 마라."
 # The complete source, SDK, compiler and icon inputs stay read-only.
-exec docker run --rm --name data-pond-resident-shared-build \
+exec docker run --rm --user 0 \
+    --name data-pond-resident-shared-build \
     --entrypoint /bin/sh \
     --mount type=bind,src=/usr,dst=/usr,readonly \
     --mount type=bind,src=/lib,dst=/lib,readonly \
@@ -57,7 +61,7 @@ exec docker run --rm --name data-pond-resident-shared-build \
     --env "CFLAGS_x86_64_pc_windows_msvc=-imsvc$CDL_SDK/msvc/include -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/ucrt -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/shared -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/um" \
     --env CARGO_HOME=/home/h/.cargo \
     --env CARGO_BUILD_PIPELINING=false \
-    --env RUSTC="$CDL_ARTIFACTS/3rd/rust/build/x86_64-unknown-linux-gnu/lane-llvm.a/bin/rustc" \
+    --env RUSTC="$CDL_COMPILER" \
     --env CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=/usr/bin/lld-link-21 \
     --env "RUSTFLAGS=--cfg=tokio_unstable -Zexport-executable-symbols -Znext-solver=globally -Zembed-metadata=yes -Lnative=$CDL_SDK/msvc/lib/x64 -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/um/x64 -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/ucrt/x64" \
     "$CDL_IMAGE" -c \

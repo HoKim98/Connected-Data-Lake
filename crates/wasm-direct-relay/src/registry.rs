@@ -38,11 +38,7 @@ impl Application for Registry {
         let token = core::str::from_utf8(&operation.namespace)?;
         let key = core::str::from_utf8(&operation.key)?;
         if key.is_empty() {
-            let entries = self
-                .listings
-                .get(token)
-                .cloned()
-                .unwrap_or_default();
+            let entries = self.listings.get(token).cloned().unwrap_or_default();
             Ok(serde_json::to_vec(&entries)?)
         } else {
             Ok(serde_json::to_vec(
@@ -58,18 +54,24 @@ impl Application for Registry {
         if operation.key.is_empty() {
             match mutation {
                 Mutation::Register { key, record } => {
-                    let entries = self.listings.entry(token).or_default()
-                        .entry(key).or_default();
-                    if !entries.iter().any(|entry| {
-                        entry.generation == record.generation
-                    }) {
+                    let entries = self
+                        .listings
+                        .entry(token)
+                        .or_default()
+                        .entry(key)
+                        .or_default();
+                    if !entries
+                        .iter()
+                        .any(|entry| entry.generation == record.generation)
+                    {
                         entries.push(record);
                     }
                 }
                 Mutation::Remove { key, generation } => {
                     if let Some(keys) = self.listings.get_mut(&token) {
                         if let Some(entries) = keys.get_mut(&key) {
-                            entries.retain(|entry| entry.generation != generation);
+                            entries
+                                .retain(|entry| entry.generation != generation);
                             if entries.is_empty() {
                                 keys.remove(&key);
                             }
@@ -89,9 +91,10 @@ impl Application for Registry {
             }
             Mutation::Remove { key, generation } => {
                 if let Some(keys) = tokens.get_mut(&token) {
-                    if keys.get(&key).is_some_and(|record| {
-                        record.generation == generation
-                    }) {
+                    if keys
+                        .get(&key)
+                        .is_some_and(|record| record.generation == generation)
+                    {
                         keys.remove(&key);
                     }
                     if keys.is_empty() {
@@ -126,7 +129,10 @@ pub async fn register(
         client,
         token,
         key,
-        Mutation::Register { key: key.into(), record },
+        Mutation::Register {
+            key: key.into(),
+            record,
+        },
     )
     .await
 }
@@ -141,7 +147,10 @@ pub async fn remove(
         client,
         token,
         key,
-        Mutation::Remove { key: key.into(), generation },
+        Mutation::Remove {
+            key: key.into(),
+            generation,
+        },
     )
     .await
 }
@@ -153,25 +162,35 @@ async fn submit(
     mutation: Mutation,
 ) -> Result<()> {
     let payload = serde_json::to_vec(&mutation)?;
-    client.commit(Operation {
-        namespace: token.as_bytes().to_vec(),
-        key: key.as_bytes().to_vec(),
-        payload: payload.clone(),
-    }).await?;
-    client.commit(Operation {
-        namespace: token.as_bytes().to_vec(),
-        key: Vec::new(),
-        payload,
-    }).await?;
+    client
+        .commit(Operation {
+            namespace: token.as_bytes().to_vec(),
+            key: key.as_bytes().to_vec(),
+            payload: payload.clone(),
+        })
+        .await?;
+    client
+        .commit(Operation {
+            namespace: token.as_bytes().to_vec(),
+            key: Vec::new(),
+            payload,
+        })
+        .await?;
     Ok(())
 }
 
-pub async fn get(client: Client, token: &str, key: &str) -> Result<Option<Record>> {
-    let bytes = client.read(Operation {
-        namespace: token.as_bytes().to_vec(),
-        key: key.as_bytes().to_vec(),
-        payload: Vec::new(),
-    }).await?;
+pub async fn get(
+    client: Client,
+    token: &str,
+    key: &str,
+) -> Result<Option<Record>> {
+    let bytes = client
+        .read(Operation {
+            namespace: token.as_bytes().to_vec(),
+            key: key.as_bytes().to_vec(),
+            payload: Vec::new(),
+        })
+        .await?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -179,10 +198,12 @@ pub async fn list(
     client: Client,
     token: &str,
 ) -> Result<BTreeMap<String, Vec<Record>>> {
-    let bytes = client.read(Operation {
-        namespace: token.as_bytes().to_vec(),
-        key: Vec::new(),
-        payload: Vec::new(),
-    }).await?;
+    let bytes = client
+        .read(Operation {
+            namespace: token.as_bytes().to_vec(),
+            key: Vec::new(),
+            payload: Vec::new(),
+        })
+        .await?;
     Ok(serde_json::from_slice(&bytes)?)
 }

@@ -22,6 +22,7 @@ pub const UPDATE_SECONDS: u64 = 30 * 60;
 pub const ENV_UPDATE_SECONDS: &str = "WASM_DIRECT_CONTROLLER_UPDATE_SECONDS";
 pub const TOOL_POLL_MILLISECONDS: u64 = 25;
 pub(crate) const TASK_COMPLETIONS: i32 = 1;
+pub(crate) const TASK_COMPLETION_END_BYTES: u64 = 1;
 pub(crate) const REQUEST_WAIT_SECONDS: u64 = 1;
 // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
 // 순서대로 두어야 한다."

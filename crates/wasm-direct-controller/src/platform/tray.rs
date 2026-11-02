@@ -8,7 +8,7 @@ use core::{cell::UnsafeCell, ptr, time::Duration};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::{Error, ErrorKind},
-    fd::AsRawFd,
+    fd::{AsRawFd, RawFd},
     futures,
     pipe::{TypedRx, TypedTx},
     result::Result,
@@ -480,7 +480,7 @@ async fn window(
 
 struct Start {
     settings: crate::Settings,
-    commands: TypedRx<Command>,
+    started: TypedTx<Result<TypedTx<Command, RawFd>>>,
     replies: TypedTx<Dispatched>,
     complete: TypedTx<Result<()>>,
 }
@@ -500,13 +500,20 @@ struct Dispatched {
 async fn worker(args: ThreadArgs<Start>) -> Result<()> {
     let Start {
         settings,
-        commands,
+        started,
         replies,
         complete,
     } = args.signal.next().await?;
-    let result = window(settings, commands, replies).await;
+    let commands = builtins::pipe::pipe2(consts::REPLIES).await;
+    let endpoint = commands.as_ref().map(|queue| queue.tx.detach());
+    let sent = started.send(endpoint.map_err(Clone::clone)).await;
+    let closed = started.close().await;
+    let commands = commands?;
+    sent.and(closed)?;
+    let result = window(settings, commands.rx, replies).await;
+    let write = commands.tx.close().await;
     let closed = args.signal.close().await;
-    let sent = complete.send(result.and(closed)).await;
+    let sent = complete.send(result.and(write).and(closed)).await;
     let closed = complete.close().await;
     sent.and(closed)
 }
@@ -520,7 +527,7 @@ pub(crate) async fn run(
     updates: Option<Updates>,
 ) -> Result<()> {
     let complete = builtins::pipe::pipe2(consts::REPLIES).await?;
-    let commands = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let started = builtins::pipe::pipe2(consts::REPLIES).await?;
     let replies = builtins::pipe::pipe2(consts::REPLIES).await?;
     let pool = PoolBuilder {
         cpu_affinity: false,
@@ -535,18 +542,36 @@ pub(crate) async fn run(
     .await?;
     pool.send(Start {
         settings: settings.clone(),
-        commands: commands.rx,
+        started: started.tx,
         replies: replies.tx,
         complete: complete.tx,
     })
     .await?;
-    let requests = builtins::pipe::pipe2(consts::OPEN_REQUESTS).await?;
+    let answer = crate::task::receive(&started.rx).await;
+    let closed = started.rx.close().await;
+    let commands = answer??;
+    closed?;
+    let opened = builtins::pipe::pipe2(consts::REPLIES).await?;
     let diagnostics = settings
         .diagnostics
         .clone()
         .ok_or(ErrorKind::NotConnected)?;
     let console = settings.config.console_origin.clone();
-    let work = crate::task::run(openings(requests.rx, console, diagnostics));
+    let (requests, open_work) =
+        crate::task::owner(consts::OPEN_REQUESTS, move |requests| async move {
+            let answer = openings(requests.rx, console, diagnostics).await;
+            let closed = requests.tx.close().await;
+            let sent = opened.tx.send(answer.and(closed)).await;
+            let closed = opened.tx.close().await;
+            sent.and(closed)
+        })
+        .await?;
+    let work = async {
+        let answer = crate::task::receive(&opened.rx).await;
+        let closed = opened.rx.close().await;
+        let joined = open_work.busy_join().await;
+        answer?.and(closed).and(joined)
+    };
     // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
     // wasm-direct-core task spawn + pipe2 로"
     // The resident admits one dispatch at a time through its eDMA queue.
@@ -566,10 +591,7 @@ pub(crate) async fn run(
                     ),
                     None => None,
                 };
-                commands
-                    .tx
-                    .send(Command::Dispatch(generation.clone()))
-                    .await?;
+                commands.send(Command::Dispatch(generation.clone())).await?;
                 let dispatched = crate::task::observe(
                     settings.diagnostics.as_ref(),
                     consts::DISPATCH_OWNER,
@@ -577,7 +599,7 @@ pub(crate) async fn run(
                 )
                 .await?;
                 if dispatched.open {
-                    requests.tx.send(Request::Open(generation.clone())).await?;
+                    requests.send(Request::Open(generation.clone())).await?;
                 }
                 if dispatched.closed {
                     // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기),
@@ -600,17 +622,10 @@ pub(crate) async fn run(
             Ok(())
         }
         .await;
-        let stopped = commands.tx.send(Command::Stop).await;
-        let write = commands.tx.close().await;
+        let stopped = commands.send(Command::Stop).await;
         let read = replies.rx.close().await;
-        let opening = requests.tx.send(Request::Stop).await;
-        let requests = requests.tx.close().await;
-        answer
-            .and(stopped)
-            .and(write)
-            .and(read)
-            .and(opening)
-            .and(requests)
+        let opening = requests.send(Request::Stop).await;
+        answer.and(stopped).and(read).and(opening)
     };
     let (messages, work) = futures::join!(messages, work);
     let result = crate::task::observe(

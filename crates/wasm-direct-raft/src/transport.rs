@@ -20,6 +20,11 @@ pub(crate) struct Catalog {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) enum Packet {
+    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+    Depart {
+        member: Replica,
+        complete: bool,
+    },
     Catalog {
         member: Replica,
         recovering: bool,
@@ -38,6 +43,7 @@ pub(crate) enum Packet {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) enum Response {
+    Departed,
     Catalog {
         entries: Vec<Catalog>,
         next: Option<u64>,

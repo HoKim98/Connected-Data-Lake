@@ -1,13 +1,12 @@
 import { AccountWorkspace } from "/assets/accounts.js";
 import { Topology } from "/assets/topology.js";
 import { RoutingTable } from "/assets/routing.js";
-import { DesktopSession } from "/assets/desktop.js";
 import { FilesystemSession, DirectoryCatalog, PreviewCatalog, FileTable, ResourceTable, DownloadStream } from "/assets/filesystem.js";
 import { DashboardStudio } from "/assets/dashboard.js";
 import { ModecWorkspace } from "/assets/modec.js";
 import * as presentation from "/assets/presentation.js";
 import { residentRequest } from "/assets/requests.js";
-import { discoverLocal, probeController } from "/assets/discovery.js";
+import { discoverInstallers, discoverLocal, probeController, takeLocalRead } from "/assets/discovery.js";
 import { editor } from "/assets/editor.js";
 const {icon, status, stateOf, capacity, aggregate, gauge, platformName} = presentation;
 const $ = (selector) => document.querySelector(selector);
@@ -27,14 +26,27 @@ const accounts = new AccountWorkspace({escape, icon,request:(url,method,body,aut
   const route=backendContext();
   if(route.handoff && url.startsWith(route.base+"/")) {
     const prefix=new URL(route.base).pathname.replace(/\/$/,""),address=new URL(url);
-    return residentRequest(route.base,route.handoff,address.pathname.slice(prefix.length)+address.search,method,body,()=>authorization,AbortSignal.timeout(120000));
+    const path=address.pathname.slice(prefix.length)+address.search;
+    // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+    return method==="GET" && takeLocalRead(route.base,path,authorization)
+      || residentRequest(route.base,route.handoff,path,method,body,()=>authorization,AbortSignal.timeout(120000));
   }
 }});
 const routing = new RoutingTable({escape,icon,dialog,notice,render:()=>{if(view==="routing")render();},request:(method,body)=>controllerSessionRequest()("/v1/routing",method,body)});
-let routingTimer;
+let routingTimer, refreshRouting;
 // 교시: "숨겨진 탭의 갱신과 기존 로그인 세션을 유지한다."
 const accountSessions=editor.active?null:new BroadcastChannel("cdl-account-sessions");
-let sharedSession, credentialTimer, workspaceTimer, workspaceUpdate;
+let sharedSession, credentialTimer, workspaceTimer, workspaceUpdate, refreshWorkspace, accountUpdate;
+// 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다."
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+function readAccounts() {
+  const origin=backendBase,owner=user?.sub;
+  if(accountUpdate?.origin===origin && accountUpdate.owner===owner)return accountUpdate;
+  const query=(async()=>accounts.read(origin,relayMachine?await access():""))()
+    .finally(()=>{if(accountUpdate===query)accountUpdate=undefined;});
+  query.origin=origin;query.owner=owner;accountUpdate=query;
+  return query;
+}
 const accountOwner=session=>session?.provider && session?.user?`${session.provider.issuer}\n${session.provider.clientId}\n${session.user.sub}`:"";
 if(accountSessions)accountSessions.onmessage=({data})=>{
   if(!config?.accounts)return;
@@ -79,10 +91,10 @@ function scheduleCredentials(delay) {
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
 let backendBase = "", relayMachine = "";
 let relayAccount = "", installRedirected = false;
-let localTelemetry, samplingLocal;
-let starting, startupTimer, loadingDashboards, startupFailed=false, startupLogin=false;
+let localTelemetry, samplingLocal, telemetryQuery;
+let starting, startupTimer, controllerRetry, loadingDashboards, startupFailed=false, startupLogin=false;
 let rendering;
-let installationPlatform, installationPackages=[], installationCatalog;
+let installationPlatform, installationPackages=[], installationCatalog, installationMarkup="";
 const projections=new Map();
 const workspaceInventory=new presentation.WorkspaceInventory();
 function project(key,inputs,compute) {
@@ -171,9 +183,10 @@ async function restoreRoute({telemetry}={}) {
     stopDesktop();desktopTarget="";
   }
   releaseFileSessions();
-  // A saved layout is needed only by its own page. Keep other routes and
-  // local enrollment independent of that read, without replacing the layout.
-  if(user && loadingDashboards && ["overview","dashboards"].includes(view)) {
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  // The first layout read owns initial entry. Background updates retain the
+  // current layout and its navigation until the new response arrives.
+  if(user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view)) {
     await loadingDashboards;if(sequence!==routeRequest)return;
   }
   render();
@@ -191,7 +204,7 @@ async function restoreRoute({telemetry}={}) {
       redraw=true;
     }
     if(config.accounts && view==="profile" && controller) {
-      await accounts.read(backendBase,relayMachine?await access():"");
+      await readAccounts();
       redraw=true;
     }
     if(view==="routing") {
@@ -209,6 +222,17 @@ async function restoreRoute({telemetry}={}) {
       fileLocation=catalogLocations(destination.controller).find(location=>location.id===destination.id) || fileLocation;
       // 교시: "새로고침을 해도 이 path 에 의해 현재 디렉토리 위치가 정상적으로 보여야 한다."
       await Promise.all([openDirectory(destination.path,false,false),fileRoots(destination.controller)]);
+      if(sequence!==routeRequest)return;
+      // 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다."
+      const requestedFile=new URLSearchParams(location.search).get("file");
+      if(requestedFile) {
+        const path=[destination.path,requestedFile].filter(Boolean).join("/");
+        while(!fileEntry(path) && fileDirectory.next!==null && fileDirectory.next!==undefined) {
+          await openDirectory(destination.path,true,false);
+          if(sequence!==routeRequest)return;
+        }
+        await inspectFile(path);
+      }
       redraw=true;
     }
   }catch(error) {
@@ -220,6 +244,8 @@ async function restoreRoute({telemetry}={}) {
 }
 let notificationState = {entries:[], unread:0, readThrough:0, previousPage:null, total:0};
 const notificationOutbox = new Map();
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+const notificationQueries = new Map();
 let savingNotifications, drawerReturnFocus, drawerUpdate, activityText = "", activityDismissed = false, activityTimer;
 const desktopCapabilities = new Map();
 const desktopCapabilityQueries = new Map();
@@ -238,10 +264,9 @@ function stopDesktop() {
 }
 let fileLocation, fileDirectoryLocation, fileDirectory={path:"",entries:[]}, fileLoading=false, fileError=false, directoryRequest=0, fileCatalogJob;
 // 교시: "상단에 \"원격으로 실행\" 옵션을 기본값으로 활성화해"
-let fileTransfer, remoteClipboard, fileSyncJob, fileSyncTimer, fileCatalogAt=0;
+let fileTransfer, remoteClipboard, fileSyncJob, fileSyncTimer;
 let fileSort={key:"name",direction:1}, fileSelection, fileDrag, filePreview, fileInspector=0;
-const fileCollator=new Intl.Collator("en",{numeric:true,sensitivity:"base"});
-const fileDate=new Intl.DateTimeFormat("en-US",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
+let fileCollator,fileDate;
 let fileCatalogItems=[],fileRows=[],fileMarkup="",fileMarkupLocation="";
 // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
 let fileRootSort={key:"name",direction:1},fileRootSelection;
@@ -249,6 +274,9 @@ const fileCatalog=new FileTable({
   key:location=>`${location.controller}/${location.id}`,
   height:()=>88,enabled:()=>true,
   decorate:(row,location)=>{
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    const markup=fileCatalog.render(location);
+    if(row.catalogMarkup!==markup){patchMarkup(row,markup);row.catalogMarkup=markup;}
     const id=JSON.stringify({controller:location.controller,id:location.id}),active=fileRootSelection===id&&!$("#detail-panel").hidden;
     row.tabIndex=0;row.dataset.fileRoot=id;row.setAttribute('aria-selected',active);row.classList.toggle('selected',active);
   },
@@ -449,7 +477,7 @@ async function loadWorkspace(requested) {
       if(state.revision>entry.revision || reported?.state===entry.mount.state && reported?.resource===entry.mount.resource && entry.controller!==localId) pendingMounts.delete(key);
       else {state.mounts ??={};state.mounts[entry.mount.id]=entry.mount;}
     }
-    // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+    // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
     // Discover screen settings with the workspace, before its first click.
     if(subsystem("desktop"))for(const item of devices().filter(item=>online(item.info.id)))desktopCapability(item.info.id).catch(()=>{});
     return result;
@@ -473,6 +501,8 @@ function updateNotificationCount() {
   const badge=$("#notification-count"), count=notificationState.unread+[...notificationOutbox.keys()].filter(id=>!saved.has(id)).length;
   badge.textContent=count>99?"99+":count;
   badge.classList.toggle("hidden",!count);
+  // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+  if(!$("#detail-panel").hidden && $(".notification-history"))patchMarkup($("#detail-body"),notificationContent());
 }
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 function receiveNotifications(value,older=false) {
@@ -532,24 +562,36 @@ function openDrawer(title, body) {
 }
 function closeDrawer() {drawerUpdate=undefined;++modec.drawerTurn;releaseFilePreview();fileInspector++;fileSelection=undefined;fileRootSelection=undefined;$("#detail-panel").hidden=true;fileCatalog.paint(true);drawerReturnFocus?.focus?.({preventScroll:true});}
 function notificationContent() {
-  return `<p class="detail-description">Closed notifications stay here.</p><div class="notification-history">${notificationState.entries.map(entry=>`<article class="notification-entry" data-notification="${escape(entry.id)}"><span class="status-dot ${entry.level==="error"?"red":entry.level==="warning"?"amber":"green"}"></span><div><p>${escape(noticeMessage(entry.message))}</p><time>${time(entry.createdAt)}</time></div></article>`).join("") || empty("No new notifications","Completed actions appear here.")}</div>${notificationState.previousPage!==null?button("older-notifications","Show earlier notifications","wide"):""}`;
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  const saved=new Set(notificationState.entries.map(entry=>entry.id)),entries=[...notificationOutbox.values()].reverse().filter(entry=>!saved.has(entry.id)).concat(notificationState.entries);
+  return `<p class="detail-description">Closed notifications stay here.</p><div class="notification-history">${entries.map(entry=>`<article class="notification-entry" data-notification="${escape(entry.id)}"><span class="status-dot ${entry.level==="error"?"red":entry.level==="warning"?"amber":"green"}"></span><div><p>${escape(noticeMessage(entry.message))}</p>${entry.createdAt===undefined?"":`<time>${time(entry.createdAt)}</time>`}</div></article>`).join("") || empty("No new notifications","Completed actions appear here.")}</div>${notificationState.previousPage!==null?button("older-notifications","Show earlier notifications","wide"):""}`;
 }
-async function refreshNotifications(older=false) {
-  const sequence=fileInspector;
-  await flushNotices();
+function refreshNotifications(older=false) {
   const path=older?`/api/notifications/pages/${notificationState.previousPage}`:"/api/notifications";
-  const result=await request(path);
-  receiveNotifications(result,older);
-  if(sequence!==fileInspector || $("#detail-panel").hidden || !$(".notification-history"))return;
-  const body=$("#detail-body"),scroll=body.scrollTop;
-  body.innerHTML=notificationContent();body.scrollTop=scroll;
-  const read=await request("/api/notifications/read","PUT",{sequence:notificationState.total});
-  notificationState.readThrough=Math.max(notificationState.readThrough,read.readThrough);
-  notificationState.unread=Math.max(0,notificationState.total-notificationState.readThrough);updateNotificationCount();
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  const origin=backendBase,owner=user?.sub,key=JSON.stringify([origin,owner,path]);
+  if(notificationQueries.has(key))return notificationQueries.get(key);
+  const query=(async()=>{
+    await flushNotices();
+    if(origin!==backendBase || owner!==user?.sub)return;
+    const result=await request(path);
+    if(origin!==backendBase || owner!==user?.sub)return;
+    receiveNotifications(result,older);
+    if($("#detail-panel").hidden || !$(".notification-history"))return;
+    const read=await request("/api/notifications/read","PUT",{sequence:notificationState.total});
+    if(origin!==backendBase || owner!==user?.sub)return;
+    notificationState.readThrough=Math.max(notificationState.readThrough,read.readThrough);
+    notificationState.unread=Math.max(0,notificationState.total-notificationState.readThrough);updateNotificationCount();
+  })().catch(error=>{console.warn("Notifications",error);throw error;}).finally(()=>notificationQueries.delete(key));
+  notificationQueries.set(key,query);
+  return query;
 }
-async function notificationPanel(older=false) {
+function notificationPanel(older=false) {
   if(!older)openDrawer("Notifications",notificationContent());
-  await refreshNotifications(older);
+  // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
+  // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+  // The notification queue keeps its read while workspace updates continue.
+  if(user)refreshNotifications(older).catch(error=>notice(error.message,true));
 }
 
 function encode(bytes) {
@@ -645,7 +687,13 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   if(route?.handoff) {
     const prefix=new URL(route.base).pathname.replace(/\/$/,""),address=new URL(url);
-    return residentRequest(route.base,route.handoff,address.pathname.slice(prefix.length)+address.search,method,body,access,deadline);
+    const path=address.pathname.slice(prefix.length)+address.search;
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+    if(method==="GET" && body===undefined) {
+      const initial=takeLocalRead(route.base,path,!!tokens);
+      if(initial)return initial;
+    }
+    return residentRequest(route.base,route.handoff,path,method,body,access,deadline);
   }
   const authorization=await access();
   const response=await fetch(url,{
@@ -780,6 +828,10 @@ async function detect(credentials) {
     const previous=localId,replaced=controller && relayMachine && !found.machine;
     localInfo=found.info;localId=localInfo.controllerId;
     backendBase=found.origin;relayMachine=found.machine || "";controller=true;
+    // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+    // Rediscovery follows this PC's advertised native resume interval.
+    if(!relayMachine)controllerRetry=localInfo.requestHandoff?.interval;
     attempt.found=true;attempt.local=!relayMachine;
     if(previous!==localId){local=undefined;localTelemetry=undefined;relayAccount="";}
     if(installRedirected){installRedirected=false;if(!fileRoute&&!desktopRoute)writeRoute(routeURL("overview",""),true);routeState();}
@@ -833,23 +885,27 @@ async function detect(credentials) {
   }).finally(()=>{if(detecting===attempt)detecting=undefined;});
   return attempt.ready;
 }
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+// Initial entry and refresh share the controller's pending usage read.
+function queryLocalTelemetry() {
+  const origin=backendBase,id=localId,session=tokens;
+  if(telemetryQuery?.origin===origin && telemetryQuery.id===id && telemetryQuery.session===session)return telemetryQuery;
+  const query=request("/v1/telemetry","GET",undefined,true,id)
+    .finally(()=>{if(telemetryQuery===query)telemetryQuery=undefined;});
+  Object.assign(query,{origin,id,session});telemetryQuery=query;
+  return query;
+}
 async function readLocalTelemetry() {
   if(!controller || !user || !localInfo?.capabilities?.includes("telemetry"))return false;
-  samplingLocal ??= (async()=>{
+  // 교시: "로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
+  const sampling=samplingLocal ??= (async()=>{
     const id=localId,owner=user.sub;
-    const sample=await request("/v1/telemetry","GET",undefined,true,id);
+    const sample=await queryLocalTelemetry();
     if(id!==localId || owner!==user?.sub)return false;
     localTelemetry={controller:id,owner,sample};
-    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-    const field=$('#dialog select[data-mount-controller]'),locations=sample.mountLocations || [];
-    if(field?.dataset.mountController===id && [...field.options].map(option=>option.value).join()!==locations.join()) {
-      const selected=field.value;
-      field.replaceChildren(...locations.map(path=>new Option(path,path)));
-      if(locations.includes(selected))field.value=selected;
-    }
     return true;
-  })().finally(()=>samplingLocal=undefined);
-  return samplingLocal;
+  })().finally(()=>{if(samplingLocal===sampling)samplingLocal=undefined;});
+  return sampling;
 }
 // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
 function refreshLocalTelemetry() {
@@ -896,10 +952,20 @@ function introduction() {
   return `<section class="installation"><header class="installation-intro">${icon("data-pond")}<h1>Data Pond</h1><p>Access your device's files and resources from the web.</p></header><ul class="installation-features">${features.map(([symbol,title,description])=>`<li>${icon(symbol)}<div><h2>${title}</h2><p>${description}</p></div></li>`).join("")}</ul><div class="installation-platforms" role="group" aria-label="Operating system">${["windows","macos","linux"].map(os=>`<button class="button" data-action="installation-platform" data-id="${os}" aria-pressed="${os===platform}"><img src="/assets/os-${os}.svg" alt="">${platformName(os)}</button>`).join("")}</div><div class="installation-download"><img class="installation-os" src="/assets/os-${platform}.svg" alt="${platformName(platform)}"><h2>${platformName(platform)} controller</h2><p>${guidance}</p>${native}${shell}<div class="installation-packages">${downloads}</div>${availability}</div></section>`;
 }
 
+// 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+function renderInstallation() {
+  const markup=introduction();
+  if(markup!==installationMarkup || !main.querySelector(".installation")) {
+    main.innerHTML=markup;installationMarkup=markup;
+  }
+  graph();
+}
+
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 async function readInstallationPackages() {
   const catalog=new URL("installers.tsv",config.releaseManifest);
-  const response=await fetch(catalog,{cache:"no-cache",credentials:"omit"});
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  const response=await discoverInstallers(config.releaseManifest);
   if(!response.ok)throw Error("The installer list failed to load.");
   const seen=new Set(),packages=[];
   for(const line of (await response.text()).split(/\r?\n/)) {
@@ -960,6 +1026,8 @@ function storageCapacity(resource,mount=allMounts().find(item=>item.resource===r
 }
 let inventoryRows=[],inventoryColumns=4,inventoryMounts=[],inventoryAllMounts=[];
 const inventoryTable=new ResourceTable({
+  // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+  patch:patchMarkup,
   key:item=>item.groupTitle!==undefined?`group:${item.groupTitle}`:item.id,
   height:item=>item.groupTitle!==undefined?44:160,
   enabled:item=>item.groupTitle===undefined,
@@ -1032,6 +1100,9 @@ function openTopologyNode(vertex) {
 // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
 const fileColumn=(order,key,label)=>`<th scope="col" aria-sort="${order.key===key?(order.direction===1?"ascending":"descending"):"none"}">${button("file-sort",`${label}<span class="sort-symbol${order.key===key&&order.direction===-1?" descending":""}" aria-hidden="true">${icon("arrow-right")}${order.key!==key?icon("arrow-right"):""}</span>`,"sort-button",`data-id="${key}"`)}</th>`;
 function filesView() {
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  fileCollator ??= new Intl.Collator("en",{numeric:true,sensitivity:"base"});
+  fileDate ??= new Intl.DateTimeFormat("en-US",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
   // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
   if(fileLocation && !nativeController())return heading("Filesystems","")+localControllerNotice();
   if(fileLocation) {
@@ -1041,10 +1112,10 @@ function filesView() {
     fileRows=entries;
     const column=(key,label)=>fileColumn(fileSort,key,label);
     return heading(escape(fileLocation.name),"",button("file-benchmark","Benchmark","small"))+
-      `<section class="panel file-browser" aria-busy="${fileLoading}" data-folder="${escape(fileDirectory.path)}"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}<span aria-hidden="true">›</span>${crumb(fileLocation.name,"",!parts.length)}${parts.map((part,index)=>`<span aria-hidden="true">›</span>${crumb(part,parts.slice(0,index+1).join("/"),index===parts.length-1)}`).join("")}</nav><div class="actions">${button("file-mkdir",`${icon("folder-plus")}New folder`,"small",`${controlAttributes(fileLocation.controller)}${writable?"":" disabled"}`)}<label class="button small upload-button">${icon("file-up")}Upload files<input type="file" id="file-upload" multiple hidden ${writable?"":"disabled"}></label><label class="button small upload-button">${icon("upload")}Upload folder<input type="file" id="directory-upload" multiple webkitdirectory hidden ${writable?"":"disabled"}></label></div><div class="file-drop-hint" aria-live="polite" hidden></div></div><div class="table-wrap"><table class="file-table" aria-rowcount="${(fileDirectory.total ?? entries.length)+1}"><thead><tr>${column("name","Name")}${column("modified","Date modified")}${column("size","Size")}${column("type","Type")}</tr></thead><tbody id="file-rows"></tbody></table></div>${!fileLoading&&!fileError&&!entries.length?empty("Empty folder","Drop files or folders here."):""}${fileError?`<div class="file-retry">${status("red")}</div>`:""}${fileDirectory.next!==null && fileDirectory.next!==undefined?`<div class="panel-foot">${button("file-more","More","",`${controlAttributes(fileLocation.controller)}${fileLoading?" disabled":""}`)}</div>`:""}</section>`;
+      `<section class="panel file-browser" aria-busy="${fileLoading}" data-folder="${escape(fileDirectory.path)}"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}${icon("chevron-right")}${crumb(fileLocation.name,"",!parts.length)}${parts.map((part,index)=>`${icon("chevron-right")}${crumb(part,parts.slice(0,index+1).join("/"),index===parts.length-1)}`).join("")}</nav><div class="actions">${button("file-mkdir",`${icon("folder-plus")}New folder`,"small",`${controlAttributes(fileLocation.controller)}${writable?"":" disabled"}`)}<label class="button small upload-button">${icon("file-up")}Upload files<input type="file" id="file-upload" multiple hidden ${writable?"":"disabled"}></label><label class="button small upload-button">${icon("upload")}Upload folder<input type="file" id="directory-upload" multiple webkitdirectory hidden ${writable?"":"disabled"}></label></div><div class="file-drop-hint" aria-live="polite" hidden></div></div><div class="table-wrap"><table class="file-table" aria-rowcount="${(fileDirectory.total ?? entries.length)+1}"><thead><tr>${column("name","Name")}${column("modified","Date modified")}${column("size","Size")}${column("type","Type")}</tr></thead><tbody id="file-rows"></tbody></table></div>${!fileLoading&&!fileError&&!entries.length?empty("Empty folder","Drop files or folders here."):""}${fileError?`<div class="file-retry">${status("red")}</div>`:""}${fileDirectory.next!==null && fileDirectory.next!==undefined?`<div class="panel-foot">${button("file-more","More","",`${controlAttributes(fileLocation.controller)}${fileLoading?" disabled":""}`)}</div>`:""}</section>`;
   }
   if(fileRoute || fileRouteError) return heading("Filesystems","Manage files and folders.")+
-    `<section class="panel file-browser" aria-busy="${fileLoading}"><nav class="file-toolbar file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}${fileRoute?.path.split("/").filter(Boolean).map((part,index,parts)=>`<span aria-hidden="true">›</span>${button("file-route-path",escape(part),"small",`data-id="${escape(parts.slice(0,index+1).join("/"))}"`)}`).join("") || ""}</nav>${fileRouteError?`<div class="file-retry">${status("red","")}<span>${escape(fileRouteError)}</span></div>`:""}</section>`;
+    `<section class="panel file-browser" aria-busy="${fileLoading}"><nav class="file-toolbar file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}${fileRoute?.path.split("/").filter(Boolean).map((part,index,parts)=>`${icon("chevron-right")}${button("file-route-path",escape(part),"small",`data-id="${escape(parts.slice(0,index+1).join("/"))}"`)}`).join("") || ""}</nav>${fileRouteError?`<div class="file-retry">${status("red","")}<span>${escape(fileRouteError)}</span></div>`:""}</section>`;
   const ids=new Set([...fileLocations.keys(),...records().map(item=>item.info.id),...(controller?[localId]:[])]);
   const hosts=new Map([...ids].map(id=>[id,controllerName(id)])),needle=search.trim().toLocaleLowerCase();
   const root=location=>/^([a-z]:[\\/]?|\/|\/host\/?|\/System\/Volumes\/Data)$/i.test(location.mountPoint || "");
@@ -1147,7 +1218,10 @@ function fileActions(entry,path,menu=false) {
   const location=fileLocation;
   const attr=`data-id="${escape(path)}" ${controlAttributes(location.controller)}`,write=attr+(location.readOnly?' disabled':"");
   const items=[...(entry.directory?[["file-folder","folder","Open folder",attr]]:[["file-download","download","Download",attr]]),["file-rename","pencil","Rename",write],["file-move","folder","Move",write],...(location.operations?.includes("copy")?[["file-copy","copy","Copy",write]]:[]),["file-compress","archive","Download as archive",attr],...(location.operations?.includes("extract")&&fileKind(entry).label==="Archive"?[["file-extract","archive","Extract",write]]:[]),["file-delete","trash-2","Delete",write]];
-  return items.map(([action,symbol,label,data])=>button(action,`${icon(symbol)}${label}`,menu?"menu-item":action==="file-delete"?"danger":"",`${data}${menu?' role="menuitem"':""}`)).join("")+(entry.directory&&!menu?fileMountAction(location,path):"")+(entry.directory?shareAction(routeURL("files","",{...location,path}).split("?")[0],entry.name,menu):"");
+  // 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다."
+  const destination=new URL(routeURL("files","",{...location,path:entry.directory?path:fileDirectory.path}).split("?")[0],window.location.origin);
+  if(!entry.directory)destination.searchParams.set("file",entry.name);
+  return items.map(([action,symbol,label,data])=>button(action,`${icon(symbol)}${label}`,menu?"menu-item":action==="file-delete"?"danger":"",`${data}${menu?' role="menuitem"':""}`)).join("")+(entry.directory&&!menu?fileMountAction(location,path):"")+shareAction(destination.pathname+destination.search,entry.name,menu);
 }
 // 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록 구현한다."
 function shareAction(destination,name,menu=false) {
@@ -1156,7 +1230,11 @@ function shareAction(destination,name,menu=false) {
 }
 async function shareResource({destination,name}) {
   requireLocalController();
-  await accounts.read(backendBase);
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  const sequence=++fileInspector;
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  await readAccounts();
+  if(sequence!==fileInspector)return;
   // 교시: "Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을 등록한다."
   if(!accounts.providers.length)return navigate("profile","");
   // 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다."
@@ -1170,8 +1248,10 @@ async function inspectFile(path) {
   main.querySelectorAll('[data-file]').forEach(row=>{const active=row.dataset.file===path;row.classList.toggle('selected',active);row.setAttribute('aria-selected',active);});
   if(!online(location.controller))return;
   loadFileMetadata(fileSelection);
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  if(entry.directory)directoryCatalog.read(location,path,false,fileSort).catch(error=>notice(error.message,true));
   // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지 검증해야 하며"
-  const text=/\.(txt|md|csv|log)$/i.test(entry.name)&&entry.size<=1024*1024;
+  const text=/\.(txt|md|csv|log)$/i.test(entry.name);
   // Preview and outward drag share the bytes read from the native file.
   if(!entry.directory && (kind.mime || text || !config.fileExport) && Number(entry.size)<=64*1024*1024) {
     try {
@@ -1186,6 +1266,9 @@ async function inspectFile(path) {
 // 교시: 예를 들어, "C:" 를 "D:" 로 마운트한다면, "D:" 가 편집기에서 보여야 하는 식이다.
 function editFilePreview(value,selection) {
   const form=document.createElement("form"),content=document.createElement("textarea"),submit=document.createElement("button");
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  // File contents have no form constraints. Submit the native save directly.
+  form.noValidate=true;
   form.className="file-text-editor";content.className="file-text-preview";content.setAttribute("aria-label","File contents");content.spellcheck=false;content.value=value;content.readOnly=!!selection.location.readOnly;
   submit.type="submit";submit.className="button small primary";submit.textContent="Save";submit.disabled=true;submit.hidden=content.readOnly;
   content.oninput=()=>submit.disabled=content.value===value;
@@ -1201,29 +1284,39 @@ function editFilePreview(value,selection) {
 async function saveFileText(selection,value) {
   const {location,path}=selection,data=new TextEncoder().encode(value);
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
-  const transfer=await command("upload",{path,size:data.length,overwrite:true});
-  try {
-    for(let offset=0;offset<data.length;offset+=transfer.partSize)await command("write",{transfer:transfer.transfer,offset},data.subarray(offset,offset+transfer.partSize));
-    await command("finish",{transfer:transfer.transfer});
-  }catch(error){await command("cancel",{transfer:transfer.transfer}).catch(()=>{});throw error;}
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  const saved=await command("save",{path},data);
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   if(fileSelection===selection && fileLocation===location && !$("#detail-panel").hidden) {
-    await openDirectory(fileDirectory.path,false,false,true,true);
-    if(fileSelection===selection && !$("#detail-panel").hidden)await inspectFile(path);
+    // Native metadata and reread bytes belong to this completed write.
+    // Earlier directory reads retain their previous request sequence.
+    const previous=fileEntry(path);
+    if(previous){
+      ++directoryRequest;
+      const entry={...previous,size:saved.metadata.size,modified:saved.metadata.modifiedMs};
+      fileDirectory={...fileDirectory,entries:fileDirectory.entries.map(current=>current===previous?entry:current)};
+      previewCatalog.remember(location,path,entry,saved.blob);
+      render();await inspectFile(path);
+    }
   }
   notice("File saved.");
 }
 async function readFilePreview(location,path,entry,current) {
   if(!current())return;
-  const transfer=await fileCommand("download",{path},undefined,location),chunks=[];
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  const transfer=await fileCommand("download",{path,prefetch:Math.min(entry.size || 0,1048576)},undefined,location),chunks=[];
   try {
     if(transfer.size>64*1024*1024)return;
-    for(let offset=0;offset<transfer.size;offset+=4*1024*1024) {
-      if(!current())return;
-      const positions=Array.from({length:Math.min(4,Math.ceil((transfer.size-offset)/1048576))},(_,i)=>offset+i*1048576);
-      const parts=await Promise.all(positions.map(offset=>fileCommand("read",{transfer:transfer.transfer,offset},undefined,location)));
-      for(let i=0;i<parts.length;i++){if(parts[i].offset!==positions[i] || parts[i].data.length!==Math.min(1048576,transfer.size-positions[i]))throw Error("The preview transfer is invalid.");chunks.push(parts[i].data);}
-    }
+    let offset=0;
+    const reads=Array.from({length:Math.min(4,Math.ceil(transfer.size/1048576))},async()=>{
+      while(current()&&offset<transfer.size){
+        const position=offset;offset+=1048576;
+        const part=await fileCommand("read",{transfer:transfer.transfer,offset:position},undefined,location);
+        if(part.offset!==position || part.data.length!==Math.min(1048576,transfer.size-position))throw Error("The preview transfer is invalid.");
+        chunks[position/1048576]=part.data;
+      }
+    });
+    await Promise.allSettled(reads);await Promise.all(reads);
     if(current())return new Blob(chunks,{type:fileKind(entry).mime || "application/octet-stream"});
   } finally {
     // Release the browser's read cursor after the preview bytes arrive.
@@ -1260,8 +1353,12 @@ function fileDialog(title,text,fields,submit) {
   // open. Submit to the location selected when the action was opened.
   return dialog(title,text,fields,async data=>{
     const message=await submit(data,command,directory);
-    if(view==="files" && fileLocation?.controller===location.controller && fileLocation?.id===location.id && fileDirectory.path===directory)
-      await openDirectory(directory,false,false,false,fileSelection!==selection);
+    if(view==="files" && fileLocation?.controller===location.controller && fileLocation?.id===location.id && fileDirectory.path===directory){
+      const retainDrawer=fileSelection!==selection;
+      // 교시: "새로고침을 해도 이 path 에 의해 현재 디렉토리 위치가 정상적으로 보여야 한다."
+      if(!retainDrawer)writeRoute(routeURL("files","",fileRoute),true);
+      await openDirectory(directory,false,false,false,retainDrawer);
+    }
     if(message)notice(message);
   });
 }
@@ -1271,7 +1368,14 @@ async function moveFile(path,directory,location=fileLocation,copy=false) {
   if(destination===path)return;
   if(directory===path || directory.startsWith(path+"/"))throw Error("A folder stays outside itself.");
   await fileCommand(copy?"copy":"rename",{path,destination},undefined,location);
-  if(fileLocation===location){closeDrawer();await openDirectory(fileDirectory.path);}
+  if(fileLocation===location){
+    closeDrawer();
+    // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+    // Copy completion retains the unchanged source listing. The destination
+    // catalog was invalidated by the completed native copy.
+    if(copy){writeRoute(routeURL("files","",fileRoute),true);render();}
+    else await openDirectory(fileDirectory.path);
+  }
   notice(copy?"File copied.":"File moved.");
 }
 
@@ -1333,6 +1437,9 @@ function showFileMenu(row,x,y) {
 function inspectFileRoot(id) {
   const item=JSON.parse(id),location=catalogLocations(item.controller).find(location=>location.id===item.id);
   openDrawer(location.name,fileRootDetails(location,id));
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  // Open consumes this same directory read and its existing local file queue.
+  if(nativeController() && online(location.controller))directoryCatalog.read(location,"",false,fileSort).catch(error=>notice(error.message,true));
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   drawerUpdate=()=>{
     const current=catalogLocations(item.controller).find(location=>location.id===item.id);
@@ -1384,10 +1491,8 @@ async function fileRoots(id,refresh=false) {
   if(!nativeController())return catalogLocations(id);
   if(!refresh && fileLocations.has(id))return fileLocations.get(id);
   if(fileRequests.has(id))return fileRequests.get(id);
-  const query=(async()=>{
-    if(id===localId && enrolling)await enrolling;
-    return request("/v1/files","POST",{operation:"roots"},true,id);
-  })().then(result=>{
+  // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+  const query=request("/v1/files","POST",{operation:"roots"},true,id).then(result=>{
     const locations=result.locations.map(location=>fileRoot(id,location));
     fileLocations.set(id,locations);fileErrors.delete(id);
     // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
@@ -1428,10 +1533,14 @@ function releaseFileSessions() {
 async function fileCommand(operation,values={},data,location=fileLocation) {
   requireLocalController();
   if(!location)throw Error("Open a filesystem.");
-  if(location.controller===localId && enrolling)await enrolling;
+  // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
   if(!online(location.controller))throw Error("Connect the device to use the filesystem.");
   const key=`${location.controller}/${location.id}`,root=fileRoot(location.controller,location).mountPoint;
   let session=fileSessions.get(key);
+  // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+  // The preloaded queue already owns this UUID. Its first root metadata
+  // completes that same connection's catalog identity.
+  if(session && session.root===undefined)session.root=root;
   // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
   if(session?.idle && session.root!==root){session.close();fileSessions.delete(key);session=undefined;}
   if(!session || session.closed){
@@ -1440,7 +1549,7 @@ async function fileCommand(operation,values={},data,location=fileLocation) {
   }
   try {
     const result=await session.call(operation,values,data);
-    if(["mkdir","rename","copy","delete","extract","finish","metadata-update"].includes(operation)){directoryCatalog.invalidate(location);previewCatalog.invalidate(location);}
+    if(["mkdir","rename","copy","delete","extract","finish","save","metadata-update"].includes(operation)){directoryCatalog.invalidate(location);previewCatalog.invalidate(location);}
     return result;
   } finally {releaseFileSessions();}
 }
@@ -1494,9 +1603,12 @@ async function openDirectory(path="",more=false,update=true,refresh=false,retain
 // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다니까?"
 // Keep the visible directory current without replacing unchanged rows or its drawer.
 async function refreshFiles() {
-  if(!user || view!=="files" || document.hidden || busy || fileLoading || fileSyncJob || fileDrag || $("#dialog").open || main.querySelector('.drop-target'))return;
+  if(!user || view!=="files" || document.hidden || fileLoading || fileSyncJob || fileDrag || $("#dialog").open || main.querySelector('.drop-target'))return;
   fileSyncJob=(async()=>{
-    if(performance.now()-fileCatalogAt>15000){fileCatalogAt=performance.now();await loadFileLocations(true);}
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+    // The open directory keeps its queue while the root catalog updates.
+    loadFileLocations(true).catch(error=>notice(error.message,true));
     const location=fileLocation,sequence=directoryRequest,previous=fileDirectory,order={...fileSort};
     if(!location){if(fileRoute)await restoreRoute();return;}
     if(!online(location.controller))return;
@@ -1526,10 +1638,16 @@ async function downloadFile(path,compress=false,location=fileLocation) {
   let writer,transfer,name;
   try {
     // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
-    transfer=await command(compress?"compress":"download",{path});
-    name=transfer.name;
-    writer=await DownloadStream.open(name,transfer.size);
+    // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+    // The native read and browser save connection prepare independently.
+    // Both settle before cleanup can release the native transfer cursor.
     const partSize=1024*1024;
+    const input=compress?{path}:{path,prefetch:Math.min(fileEntry(path)?.size || 0,partSize)};
+    const pending=command(compress?"compress":"download",input),registration=DownloadStream.prepare();
+    await Promise.allSettled([pending,registration]);
+    transfer=await pending;
+    name=transfer.name;
+    writer=await DownloadStream.open(name,transfer.size,await registration);
     for(let offset=0;offset<transfer.size;) {
       if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
       const offsets=Array.from({length:Math.min(4,Math.ceil((transfer.size-offset)/partSize))},(_,index)=>offset+index*partSize);
@@ -1561,12 +1679,22 @@ async function uploadFiles(files,location=fileLocation,directory=fileDirectory.p
       const path=directory?`${directory}/${name}`:name;
       const transfer=await command("upload",{path,size:file.size,overwrite:false});
       try {
-        for(let offset=0;offset<file.size;offset+=transfer.partSize) {
-          if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
-          const part=new Uint8Array(await file.slice(offset,offset+transfer.partSize).arrayBuffer());
-          await command("write",{transfer:transfer.transfer,offset},part);
-          activity(`${file.name}, ${bytes(Math.min(file.size,offset+part.length))} / ${bytes(file.size)}`,false);
-        }
+        // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+        // Each available owner immediately submits its next independent range.
+        // Finish and cancellation retain every submitted range until it settles.
+        let offset=0,received=0;
+        const writes=Array.from({length:Math.min(4,Math.ceil(file.size/transfer.partSize))},async()=>{
+          while(offset<file.size){
+            const position=offset;offset+=transfer.partSize;
+            if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
+            const part=new Uint8Array(await file.slice(position,position+transfer.partSize).arrayBuffer());
+            await command("write",{transfer:transfer.transfer,offset:position},part);
+            received+=part.length;
+            activity(`${file.name}, ${bytes(received)} / ${bytes(file.size)}`,false);
+          }
+        });
+        await Promise.allSettled(writes);
+        await Promise.all(writes);
         if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
         await command("finish",{transfer:transfer.transfer});
         if(fileTransfer.cancelled)throw Error("File transfer cancelled.");
@@ -1680,7 +1808,8 @@ async function startDesktop(id,options) {
   const navigation=navigate("desktop",""),sequence=routeRequest;
   // Paint the selected screen immediately; a replacement session starts
   // only after the previous browser media resources have been released.
-  await Promise.all([closing,navigation]);
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  const [,,{DesktopSession}]=await Promise.all([closing,navigation,import("/assets/desktop.js")]);
   if(sequence!==routeRequest || view!=="desktop" || desktopTarget!==id)return;
   // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
   // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
@@ -1850,9 +1979,9 @@ function patchMarkup(target,html) {
         const layout=current.hasAttribute("data-dashboard-layout") || current.hasAttribute("data-widget");
         for(const attribute of [...current.attributes])if(!next.hasAttribute(attribute.name) && !(layout && ["style","data-width","data-height"].includes(attribute.name)))current.removeAttribute(attribute.name);
         for(const attribute of next.attributes)if(current.getAttribute(attribute.name)!==attribute.value)current.setAttribute(attribute.name,attribute.value);
-        // Visible rows belong to FileTable. Capability and heading updates
+        // Virtual tables own visible rows. Capability and heading updates
         // retain those nodes, including pointer and keyboard targets.
-        if(current.id!=="file-rows")patch(current,next);
+        if(!["file-rows","file-catalog","inventory-rows"].includes(current.id))patch(current,next);
       }
       current=following;
     }
@@ -1863,22 +1992,32 @@ function patchMarkup(target,html) {
 function renderPage() {
   // 교시: "리소스, 토폴로지 등 UI 전체에서 연결이 끊겼거나 접근 불가능한 장치를 보이지 않게 한다"
   if(selected && !online(selected)){selected="";writeRoute(routeURL(view,""),true);}
-  if(fileLocation && !online(fileLocation.controller)){fileLocation=undefined;fileRoute=undefined;fileDirectory={path:"",entries:[]};fileLoading=false;fileRouteError="";closeDrawer();writeRoute(routeURL(view,"",null),true);}
+  // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+  // Discovery retains the requested directory until the connected controller
+  // supplies the current resource state.
+  if(fileLocation && controller && !online(fileLocation.controller)){fileLocation=undefined;fileRoute=undefined;fileDirectory={path:"",entries:[]};fileLoading=false;fileRouteError="";closeDrawer();writeRoute(routeURL(view,"",null),true);}
   // 교시: "홀펀칭 강제라는 말은 로컬에 컨트롤러 없으면 사용불가인 것이다."
   // A local installation prerequisite keeps the resource details visible.
   if(!$("#detail-panel").hidden && [...$("#detail-body").querySelectorAll('[data-control-target],[data-action="stop-controller"]')].some(element=>{const target=element.dataset.controlTarget ?? element.dataset.id;return !!target&&!online(target);}))closeDrawer();
   if(!enabledView(view)){view="controllers";selected="";writeRoute(routeURL(view,""),true);}
   if(dashboards.dragging || fileDrag || main.querySelector('.drop-target') || topologyGraphs.some(graph=>graph.drag))return;
+  if(user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view))return;
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
   document.body.hidden=false;
   const directoryHTML=user && view==="files" && fileLocation?filesView():undefined;
+  const catalogHTML=user && view==="files" && !fileLocation && !fileRoute && !fileRouteError?filesView():undefined;
   const directoryLocation=fileLocation?JSON.stringify([fileLocation.controller,fileLocation.id,fileDirectory.path]):"";
   // Background account and capability replies need not replace unchanged
   // directory rows underneath a pointer or an active keyboard selection.
   const keepDirectory=directoryHTML!==undefined && directoryLocation===fileMarkupLocation && fileTable.element?.isConnected && fileTable.items.length===fileRows.length && fileRows.every((entry,index)=>entry===fileTable.items[index]);
-  const catalogFocus=fileCatalog.capture();fileCatalog.detach();
+  // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+  // 교시: "내가 마우스로 움직일 때마다 모든 것이 즉각 보여야 한다."
+  const keepCatalog=catalogHTML!==undefined && fileCatalog.element?.isConnected && fileCatalog.items.length===fileCatalogItems.length && fileCatalogItems.every((location,index)=>fileCatalog.key(location)===fileCatalog.key(fileCatalog.items[index]));
+  const catalogFocus=fileCatalog.capture();if(!keepCatalog)fileCatalog.detach();
   const fileFocus=fileTable.capture();if(!keepDirectory)fileTable.detach();
-  const inventoryFocus=inventoryTable.capture();inventoryTable.detach();
+  // 교시: "내가 마우스로 움직일 때마다 모든 것이 즉각 보여야 한다."
+  const keepInventory=user && view==="resources" && inventoryTable.element?.isConnected;
+  const inventoryFocus=inventoryTable.capture();if(!keepInventory)inventoryTable.detach();
   const focus=document.activeElement,graphFocus=view==="topology"&&focus.closest?.('#topology')?focus.dataset.node || true:null;
   const graphSearch=view==="topology"&&focus.matches?.('[data-graph-search]')?{start:focus.selectionStart,end:focus.selectionEnd}:null;
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
@@ -1896,10 +2035,14 @@ function renderPage() {
   $("#login").disabled=!config;
   $("#logout").classList.toggle("hidden",config?.accounts?!tokens:!user);
   text($("#user-name"),user ? profile.displayName || user.name || user.username : "");
-  if(user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view))return;
   if(invitationLogin) {
     if(main.className)main.className="";
     main.innerHTML=accounts.invitationView();graph();return;
+  }
+  // 교시: "컨트롤러 설치 안내 페이지는 소개 페이지이자, 홍보 페이지이기도 하다. 소개 정보를 포함하라."
+  if(view==="installation") {
+    if(main.className)main.className="";
+    renderInstallation();return;
   }
   if(startupFailed && (!user || !controller)) {
     if(main.className)main.className="";
@@ -1909,12 +2052,12 @@ function renderPage() {
   }
   if (!user) {
     if(main.className)main.className="";
-    if(config?.accounts){main.innerHTML=introduction();graph();return;}
+    if(config?.accounts){renderInstallation();return;}
     main.innerHTML = `<section class="panel login-panel"><p class="eyebrow">CONNECTED DATA LAKE</p><h1>Connected Data Lake</h1><p>Manage compute, storage and network in one place.</p>${button("login","Sign in","primary")}</section>`;
     graph();
     return;
   }
-  if (!controller && !records().length && !resources().length && desktop() && view === "overview") {if(main.className)main.className="";main.innerHTML = introduction();graph();return;}
+  if (!controller && !records().length && !resources().length && desktop() && view === "overview") {if(main.className)main.className="";renderInstallation();return;}
   if(view==="desktop" && desktopSession && $("#desktop-canvas"))return;
   if(keepDirectory){
     if(directoryHTML!==fileMarkup){patchMarkup(main,directoryHTML);fileMarkup=directoryHTML;}
@@ -1926,9 +2069,13 @@ function renderPage() {
   const className=dashboardPage&&dashboards.page(dashboardPage)?"overview-main":view==="topology"?"topology-main":view==="desktop"?"desktop-main":"";
   if(main.className!==className)main.className=className;
   modec.capture(main);
-  const markup=accountHTML ?? directoryHTML ?? ({overview,dashboards:()=>dashboardId?overview():dashboards.library(),resources:resourceView,topology:topologyView,routing:()=>heading("Routing","",button("routing-add",`${icon("plus")}Add route`,"primary"))+routing.view(),files:filesView,profile:profileView,controllers:controllersView,installation:introduction,desktop:desktopView,channels:()=>modec.channelsView(),responses:()=>modec.responseView()})[view]();
+  const markup=accountHTML ?? directoryHTML ?? catalogHTML ?? ({overview,dashboards:()=>dashboardId?overview():dashboards.library(),resources:resourceView,topology:topologyView,routing:()=>heading("Routing","",button("routing-add",`${icon("plus")}Add route`,"primary"))+routing.view(),files:filesView,profile:profileView,controllers:controllersView,installation:introduction,desktop:desktopView,channels:()=>modec.channelsView(),responses:()=>modec.responseView()})[view]();
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  const dashboardLayout=dashboardPage?main.querySelector(".dashboard-layout"):undefined,page=dashboardPage?dashboards.page(dashboardPage):undefined;
+  const dashboardWidgets=dashboardLayout?[...dashboardLayout.querySelectorAll(":scope > [data-widget]")]:[];
+  const keepDashboard=page && dashboardLayout?.dataset.dashboardLayout===dashboardPage && dashboardLayout.classList.contains("editing")===(dashboards.draft?.id===dashboardPage) && dashboardWidgets.length===page.widgets.length && dashboardWidgets.every((element,index)=>element.dataset.widget===page.widgets[index].id);
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-  if(dashboardPage && !dashboards.draft && main.querySelector('.dashboard-layout:not(.editing)')?.dataset.dashboardLayout===dashboardPage)patchMarkup(main,markup);
+  if(keepCatalog || keepInventory || keepDashboard)patchMarkup(main,markup);
   else main.innerHTML=markup;
   accountMarkup=accountHTML || "";
   fileMarkup=directoryHTML || "";fileMarkupLocation=directoryLocation;
@@ -1972,9 +2119,12 @@ function resourceDetails(resource) {
   const updated=snapshot(resource.controller)?.capturedAt;
   const settings=vpnSettings(resource);
   const content=presentation.details(resource,{host:controllerName(resource.controller),color,updated:updated?time(updated):undefined,mount:attached,capacity:storage?storageCapacity(resource):"",vpnOptions:!!settings});
+  // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+  // 교시: "즉, 로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
+  const desktopHost=resource.kind==="node" && devices().find(item=>resource.machine===item.info.machine && resource.details?.platform===item.info.platform);
   // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
   const removable=target && !attached && resource.controller===target && resource.details?.filesystem==="wasm-direct-fs" && !!resource.details?.mountPoint;
-  return content+settings+`<div class="drawer-actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"Detach":"Mount","primary",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(mountController())}`):""}${subsystem("desktop") && resource.kind==="node" && resource.controller?button("desktop-connect","Open remote screen","primary",`data-id="${escape(resource.controller)}" ${controlAttributes(resource.controller)}`):""}</div>`;
+  return content+settings+`<div class="drawer-actions">${storage?button(attached?"umount":removable?"unmount-volume":"mount",attached||removable?"Detach":"Mount","primary",`data-id="${escape(attached?.id || resource.id)}" ${controlAttributes(mountController())}`):""}${desktopHost && desktopEnabled(desktopHost.info.id)?button("desktop-connect","Open remote screen","primary",`data-id="${escape(desktopHost.info.id)}" ${controlAttributes(desktopHost.info.id)}`):""}</div>`;
 }
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 function showDetails(resource) {
@@ -2038,26 +2188,33 @@ function vpnNetworks(peer) {
 }
 
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-function connect({detection,status,opened,telemetry}={}) {
+function connect({detection,status,opened,telemetry,workspace}={}) {
   if(connecting)return connecting;
   const account=user?.sub;
   const enrollment=enrolling=(async()=>{
     await (detection || detect());
-    if(!controller)return;
+    // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
+    // Discovery resumes independently of an unfinished workspace read.
+    if(!controller){clearTimeout(startupTimer);startupTimer=setTimeout(initialize,controllerRetry ?? 5000);return;}
     if(user) {
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-      const currentState=Promise.resolve(status).then(current=>current || request("/v1/status","GET",undefined,true,localId));
+      const currentState=Promise.resolve(status).then(current=>current || fetchRequest(backendBase+"/v1/status","GET",undefined,3500));
+      const current=await currentState;
       let registration;
       if(!relayMachine && localInfo?.subsystems?.includes("relay") && relayAccount!==`${localId}/${user.sub}`) {
         registration=request("/v1/login","POST",{background:true},true,localId).then(result=>{relayAccount=`${localId}/${user.sub}`;return result;});
       }
-      const current=await currentState;
       if(current.cloudLinked || current.localActive) {
         // Authentication opens local queues independently of the full
         // resource report and any console registration retry.
-        const inventory=request("/v1/resources","GET",undefined,true,localId);
+        // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+        // 교시: "로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
+        // Select the report after discovery, using the selected owner's ID.
+        const source=localId;
+        const read=()=>request("/v1/resources","GET",undefined,true,source);
+        const report=workspace?workspace.then(current=>current.document.controllers[source]?.snapshot || read()):read();
         await registration;
-        return {existing:true,cloudLinked:current.cloudLinked,inventory};
+        return {existing:true,cloudLinked:current.cloudLinked,inventory:report};
       }
       const result=await (registration || request("/v1/login","POST",{background:true},true,localId));
       localId=result.controllerId || localId;receiveLocal(result.document);
@@ -2133,17 +2290,6 @@ function rememberMount(id,mount) {
   if(record(id)) {record(id).snapshot.mounts ??={};record(id).snapshot.mounts[mount.id]=mount;}
   if(id===localId && local) {local.mounts ??={};local.mounts[mount.id]=mount;}
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-  // The completed operation changes drive availability before the next census.
-  if(/^[a-z]:$/i.test(mount.target)) {
-    const target=mount.target.toUpperCase();
-    for(const sample of [id===localId?localTelemetry?.sample:undefined,record(id)?.telemetry]) {
-      if(!sample?.mountLocations)continue;
-      const locations=new Set(sample.mountLocations);
-      if(mount.state==="mounted")locations.delete(target);else locations.add(target);
-      sample.mountLocations=[...locations].sort();
-    }
-  }
-  // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   const location={controller:id,id:mount.resource};
   directoryCatalog.invalidate(location);previewCatalog.invalidate(location);
   fileLocations.delete(id);fileErrors.delete(id);
@@ -2169,6 +2315,8 @@ async function action(name,id) {
   }
   if(name==="resource-share")return shareResource(JSON.parse(id));
   if(name==="login") return login();
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  if(name==="notifications")return notificationPanel();
   if(!user) throw new Error("Sign in to use this.");
   if(name.startsWith("routing-"))return routing.action(name,id);
   if(name.startsWith("dashboard-"))return dashboards.action(name,id);
@@ -2176,7 +2324,6 @@ async function action(name,id) {
   if(name==="resources") return navigate("resources","");
   if(name==="controller-install")return navigate("installation","");
   if(["files","topology","desktop"].includes(name))return navigate(name,"");
-  if(name==="notifications")return notificationPanel();
   if(name==="older-notifications")return notificationPanel(true);
   if(name==="device-details")return deviceDetails(id);
   if(name==="file-benchmark")return openFileBenchmark();
@@ -2398,6 +2545,8 @@ async function start() {
   config.releaseManifest ??= new URL("manifest.json",config.downloads?.["windows-submission"] || config.downloads?.windows || "https://get.mobilex.kr/downloads/").href;
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   if(installationCatalog==="failed")installationCatalog=undefined;
+  // 교시: "컨트롤러 설치 안내 페이지는 소개 페이지이자, 홍보 페이지이기도 하다. 소개 정보를 포함하라."
+  if(view==="installation")render();
   await callback();
   let restored;
   if(!editor.active && !tokens) {
@@ -2434,18 +2583,18 @@ async function start() {
   const active=config.accounts || tokens;
   const detection=active?detect(restored):Promise.resolve();
   const destination=fileRoute;
-  // Both reads address this PC. Only a matching controller identity can use
-  // the authenticated status to prepare the directory from the URL.
+  // Both reads address this PC. The requested directory uses the matching
+  // controller identity and the queue's own authenticated request.
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-  const statusProbe=active?detection.then(()=>controller?fetchRequest(backendBase+"/v1/status","GET",undefined,3500):undefined).catch(()=>undefined):undefined;
+  const statusProbe=active?detection.then(()=>controller?fetchRequest(backendBase+"/v1/status","GET",undefined,3500):undefined).catch(error=>{console.warn("Controller status",error);}):undefined;
   const localStatus=active?detection.then(()=>{
     if(controller && (!destination || destination.controller===localId))return statusProbe;
   }):undefined;
   // The requested local directory authenticates with its own controller.
   // Prepare that read alongside the workspace, using the same queue and
   // directory query that route restoration consumes.
-  if(destination)localStatus?.then(current=>{
-    if(!(current?.localActive || current?.cloudLinked) || !localInfo?.capabilities?.includes("filesystem-queues"))return;
+  if(destination)detection.then(()=>{
+    if(!controller || destination.controller!==localId || !localInfo?.capabilities?.includes("filesystem-queues"))return;
     if(destination.controller!==fileRoute?.controller || destination.id!==fileRoute?.id || destination.path!==fileRoute?.path)return;
     return directoryCatalog.read({controller:destination.controller,id:destination.id},destination.path,false,fileSort);
   }).catch(()=>{ /* Route restoration handles enrollment and read errors. */ });
@@ -2460,7 +2609,7 @@ async function start() {
         user={sub:identity.sub,username:identity.preferred_username,name:identity.name,email:identity.email};
       }
       installationRoute();render();
-      startupTimer=setTimeout(initialize,5000);return;
+      startupTimer=setTimeout(initialize,controllerRetry ?? 5000);return;
     }
     // 교시: "로컬 컨트롤러가 있으면 상식대로 동작할 것이다."
     if(config.accounts && tokens && !relayMachine)await accounts.link(backendBase,tokens);
@@ -2469,37 +2618,45 @@ async function start() {
     // its independent collection of registered peer controllers completes.
     if(config.accounts && nativeController()) {
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-      const identity=request("/v1/login","GET",undefined,true,localId);
-      const workspaceRead=request("/api/workspace");
+      const source=localId,workspace=loadWorkspace();
+      // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+      // The requested filesystem catalog uses its own authenticated read
+      // alongside the workspace; route restoration consumes the same request.
+      if(view==="files" && subsystem("filesystem"))fileRoots(source).catch(error=>notice(error.message,true));
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-      startupNotifications=refreshNotifications().catch(()=>{});
       if(subsystem("inventory"))loadingDashboards ??= dashboards.load().catch(error=>notice(error.message,true)).finally(()=>{
         loadingDashboards=undefined;
         if(user && !["overview","dashboards"].includes(view))dashboards.sidebar("");
       });
-      const telemetry=localInfo.capabilities?.includes("telemetry")?request("/v1/telemetry","GET",undefined,true,localId).catch(error=>notice(error.message,true)):Promise.resolve();
-      const current=await identity;
-      user=current.user;profile=current.document.profile;receiveLocal(current.document);
-      // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
-      if(!tokens && current.remoteRegistered)relayAccount=`${localId}/${user.sub}`;
-      // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
-      if(subsystem("desktop"))desktopCapability(localId).catch(()=>{});
+      const telemetry=localInfo.capabilities?.includes("telemetry")?queryLocalTelemetry().catch(error=>notice(error.message,true)):Promise.resolve();
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-      const workspace=loadWorkspace(workspaceRead);
-      // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-      render();
-      const sample=samplingLocal=telemetry.then(sample=>{
-        if(!sample)return false;
-        localTelemetry={controller:localId,owner:current.user.sub,sample};
+      const account=workspace.then(current=>{
+        // 교시: "로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
+        // The workspace owner applies the principal and complete resource
+        // ledger together before the initial page uses that response.
+        if(source===localId)receiveLocal(current.document.controllers[source].snapshot);
+        render();return current;
+      });
+      // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+      startupNotifications=account.then(()=>refreshNotifications()).catch(()=>{});
+      const sample=samplingLocal=Promise.all([account,telemetry]).then(([current,sample])=>{
+        // 교시: "로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
+        if(!sample || source!==localId || current.user.sub!==user?.sub)return false;
+        localTelemetry={controller:source,owner:current.user.sub,sample};
         return true;
-      }).finally(()=>samplingLocal=undefined);
+      }).finally(()=>{if(samplingLocal===sample)samplingLocal=undefined;});
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
       startupTelemetry=sample;
-      connection=connect({detection,status:localStatus,opened,telemetry:sample}).catch(error=>{notice(error.message,true);activity("");});
+      connection=Promise.all([account,statusProbe]).then(([current,status])=>{
+        // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+        if(!tokens && status?.cloudLinked)relayAccount=`${localId}/${user.sub}`;
+        return connect({detection,status:localStatus,opened,telemetry:sample,workspace:Promise.resolve(current)});
+      }).catch(error=>{notice(error.message,true);activity("");});
       if(["overview","dashboards"].includes(view))await Promise.all([loadingDashboards,sample,workspace]);
       else {
         workspace.then(()=>render()).catch(error=>notice(error.message,true));
         if(["controllers","desktop"].includes(view))await sample;
+        else {sample.catch(error=>notice(error.message,true));await account;}
       }
     }else await loadWorkspace();
   }
@@ -2515,38 +2672,56 @@ async function start() {
   if(user&&!startupNotifications)refreshNotifications().catch(()=>{});
   clearInterval(fileSyncTimer);fileSyncTimer=setInterval(refreshFiles,2000);
   // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
-  clearInterval(routingTimer);routingTimer=setInterval(async()=>{
+  clearInterval(routingTimer);routingTimer=setInterval(refreshRouting=async()=>{
     if(!user || view!=="routing" || !nativeController() || document.hidden || $("#dialog").open)return;
     try {if(await routing.load())render();}catch(error){notice(error.message,true);}
   },2000);
-  clearInterval(workspaceTimer);workspaceTimer=setInterval(()=>{
-    if(workspaceUpdate || !user || busy || dashboards.draft || dashboards.saving || document.hidden)return;
+  clearInterval(workspaceTimer);workspaceTimer=setInterval(refreshWorkspace=()=>{
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    // Workspace reads retain their own owners while submitted actions continue.
+    if(workspaceUpdate || !user || dashboards.saving || document.hidden)return;
     // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
     workspaceUpdate=(async()=>{
+      // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+      const updates=[];
       // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
       if(config.accounts&&view==="profile"&&controller) {
-        try {await accounts.read(backendBase,relayMachine?await access():"");if(view==="profile")render();}
-        catch(error){notice(error.message,true);}
+        updates.push(readAccounts().then(()=>{if(view==="profile")render();})
+          .catch(error=>notice(error.message,true)));
       }
       if(subsystem("inventory")) {
-        try {await dashboards.load();dashboards.sidebar(view==="dashboards"?dashboardId:"");}
-        catch { /* The next census reads the same local workspace owner. */ }
+        updates.push(loadingDashboards ??= dashboards.load().then(()=>{
+          dashboards.sidebar(view==="dashboards"?dashboardId:"");
+          if(["overview","dashboards"].includes(view))render();
+        }).catch(error=>{console.warn("Dashboard refresh",error);}).finally(()=>loadingDashboards=undefined));
       }
-      try {await refreshNotifications();}catch { /* The local owner retains unread state for the next census. */ }
+      updates.push(refreshNotifications().catch(()=>{
+        /* The local owner retains unread state for the next census. */
+      }));
       if($("#dialog").open) {
-        try {if($('#dialog select[data-mount-controller]'))await readLocalTelemetry();}catch{ /* The next census updates the same open picker. */ }
+        await Promise.all(updates);
         return;
       }
       if(view==="desktop" && desktopSession && !desktopSession.closed) {
         const id=desktopTarget;
         try {
-          const state=await request(`/api/controllers/${encodeURIComponent(id)}/status`);
+          const [state]=await Promise.all([request(`/api/controllers/${encodeURIComponent(id)}/status`),...updates]);
           if(record(id))Object.assign(record(id),{lastSeen:state.lastSeen,stopped:state.stopped,revoked:state.revoked});
           flushNotices();
         }catch{ /* A failed status read must not extend the last heartbeat. */ }
         return;
       }
-      try {const position=window.scrollY,route=location.href;await connect();await loadWorkspace();await readLocalTelemetry();if(subsystem("modec")&&view==="channels"&&!modec.expanded)await modec.activity(modec.channel,null,true);if(subsystem("modec")&&view==="responses"&&!modec.saving)await modec.load();flushNotices();render();if(location.href===route)window.scrollTo(0,position);}catch{render();}
+      // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+      try {
+        const position=window.scrollY,route=location.href;
+        const workspace=loadWorkspace();
+        const telemetry=refreshLocalTelemetry();
+        connect({workspace,telemetry}).catch(error=>{console.warn("Controller connection",error);});
+        await workspace;
+        if(subsystem("modec")&&view==="channels"&&!modec.expanded)await modec.activity(modec.channel,null,true);
+        if(subsystem("modec")&&view==="responses"&&!modec.saving)await modec.load();
+        flushNotices();render();if(location.href===route)window.scrollTo(0,position);
+      }catch(error){console.warn("Workspace refresh",error);render();}
     })().finally(()=>workspaceUpdate=undefined);
   },15000);
 }
@@ -2581,7 +2756,13 @@ editor.navigate=page=>{
 initialize();
 
 // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
-document.addEventListener("visibilitychange",()=>{if(!document.hidden){scheduleCredentials(0);refreshLocalTelemetry();}});
-window.addEventListener("pageshow",()=>{scheduleCredentials(0);refreshLocalTelemetry();});
+// 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+function resumeWorkspace() {
+  scheduleCredentials(0);
+  if((!user || startupFailed) && !startupLogin)return initialize();
+  refreshLocalTelemetry();refreshWorkspace?.();refreshRouting?.();refreshFiles();
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)resumeWorkspace();});
+window.addEventListener("pageshow",event=>{if(event.persisted)resumeWorkspace();});
 
 window.addEventListener("pagehide",()=>{for(const session of fileSessions.values())session.close();});

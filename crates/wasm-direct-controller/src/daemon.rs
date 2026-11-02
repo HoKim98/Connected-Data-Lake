@@ -17,6 +17,7 @@ mod workspace;
 use crate::discovery;
 #[cfg(feature = "filesystem")]
 use crate::mount;
+use crate::task::{LocalJoinHandle, spawn_local};
 use crate::{
     Settings, driver,
     ledger::{Ledger, shared_path},
@@ -42,7 +43,6 @@ use wasm_direct_console::{
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
-    future::{LocalJoinHandle, spawn_local},
     futures::{self, FutureExt},
     result::Result,
 };
@@ -189,7 +189,7 @@ impl State {
         token: String,
         body: Vec<u8>,
         local: bool,
-    ) -> Result<Value> {
+    ) -> Result<Vec<u8>> {
         // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가
         // 즉각 가능하게 한다."
         #[cfg(feature = "lifecycle")]
@@ -211,20 +211,29 @@ impl State {
                     }
                 }
             };
-            return serde_json::to_value(reply).map_err(Into::into);
+            return Ok(reply.into_bytes());
         }
-        if self.settings.shutdown.stopped().await? {
+        if crate::task::observe(
+            self.settings.diagnostics.as_ref(),
+            consts::REQUEST_ADMISSION,
+            self.settings.shutdown.stopped(),
+        )
+        .await?
+        {
             return Err(ErrorKind::Interrupted.into());
         }
-        self.requests
-            .execute(requests::Operation::Local {
+        crate::task::observe(
+            self.settings.diagnostics.as_ref(),
+            consts::REQUEST_OWNER,
+            self.requests.execute(requests::Operation::Local {
                 path,
                 method,
                 token,
                 body,
                 local,
-            })
-            .await
+            }),
+        )
+        .await
     }
 
     async fn remote_request(
@@ -242,7 +251,7 @@ impl State {
         self.requests
             .remote(
                 key,
-                requests::Operation::Remote {
+                requests::Remote {
                     user: user.clone(),
                     path: path.into(),
                     method: method.into(),
@@ -331,6 +340,29 @@ impl State {
         local: bool,
     ) -> Result<Value> {
         dispatch::execute(self, path, method, token, body, local).await
+    }
+
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // Resource documents remain serialized while crossing resident owners.
+    async fn dispatch_bytes(
+        self: &Rc<Self>,
+        path: &str,
+        method: &str,
+        token: &str,
+        body: &[u8],
+        local: bool,
+    ) -> Result<Vec<u8>> {
+        #[cfg(all(windows, feature = "lifecycle"))]
+        {
+            dispatch::execute_bytes(self, path, method, token, body, local)
+                .await
+        }
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        {
+            Ok(serde_json::to_vec(
+                &self.dispatch(path, method, token, body, local).await?,
+            )?)
+        }
     }
 
     #[cfg(not(all(windows, feature = "lifecycle")))]
@@ -495,7 +527,7 @@ impl State {
             let release = updates.read().await?;
             settings.config.drivers = release.drivers;
             if let (Some(package), Some(installation)) = (
-                release.implementation_package_version,
+                release.staged_package_version,
                 settings.config.controller_installation.as_mut(),
             ) {
                 installation.bin =
@@ -520,13 +552,8 @@ impl State {
         &self,
         user: &wasm_direct_console::User,
     ) -> Result<Value> {
-        let known = self.ledger.document(user).await?.clusters;
-        let observation = self
-            .scanner
-            .as_ref()
-            .ok_or(ErrorKind::NotFound)?
-            .observe(known)
-            .await?;
+        let scanner = self.scanner.as_ref().ok_or(ErrorKind::NotFound)?;
+        let observation = scanner.native().await?;
         #[cfg(feature = "vpn")]
         let vpn = match &self.vpn {
             Some(vpn) => Some(vpn.observation().await?),
@@ -541,6 +568,19 @@ impl State {
                 if let Some(vpn) = vpn {
                     crate::vpn::Sessions::apply(document, &vpn);
                 }
+                Ok(())
+            })
+            .await?;
+        // 교시: "모두 즉각 반응하고" "인지가능한 모든 리소스를 등록해야 하므로"
+        // Publish the native inventory before waiting on external clusters.
+        self.wake.notify().await?;
+        let known = self.ledger.document(user).await?.clusters;
+        let observation = scanner.observe(known).await?;
+        let owner = user.clone();
+        self.ledger
+            .update(move |ledger| {
+                let document = ledger.document(&owner);
+                observation.apply(document);
                 Ok(serde_json::to_value(document)?)
             })
             .await
@@ -816,12 +856,17 @@ impl State {
             let controller = value["controller"]
                 .as_str()
                 .ok_or(ErrorKind::InvalidInput)?;
-            self.desktop_http()?.remove(user, id).await?;
             if controller == self.identity.id {
-                return self.desktops()?.stop(user, id).await;
+                // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+                // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+                // Settle capture and its pending output before retiring the
+                // HTTP registration that receives that output.
+                let result = self.desktops()?.stop(user, id).await;
+                self.desktop_http()?.remove(user, id).await?;
+                return result;
             }
             let address = self.peer_address(user, token, controller).await?;
-            return crate::peer::request(
+            let result = crate::peer::request(
                 &self.settings,
                 token.ok_or(ErrorKind::PermissionDenied)?,
                 &format!("{address}{path}"),
@@ -829,6 +874,8 @@ impl State {
                 body,
             )
             .await;
+            self.desktop_http()?.remove(user, id).await?;
+            return result;
         }
         #[cfg(feature = "desktop")]
         if admits!(
@@ -1185,7 +1232,8 @@ async fn execute_command(
     };
     let keepalive = async {
         let result = {
-            let mut finished = core::pin::pin!(completion.rx.next());
+            let mut finished =
+                core::pin::pin!(crate::task::receive(&completion.rx));
             loop {
                 let pause = core::pin::pin!(command_interval(state, &complete));
                 match futures::future::select(finished.as_mut(), pause).await {
@@ -1218,7 +1266,7 @@ async fn execute_command(
     let ((result, completed), heartbeat) =
         futures::future::join(execution, keepalive).await;
     let closed = complete.close().await;
-    let joined = complete_work.await;
+    let joined = complete_work.busy_join().await;
     completed.and(heartbeat).and(closed).and(joined)?;
     let outcome = match result {
         Ok(value) => Outcome {
@@ -1259,9 +1307,9 @@ impl Watching {
 
     async fn close(self) -> Result<()> {
         let stopped = self.stop.request().await;
-        self.work.await;
+        self.work.busy_join().await;
         let closed = self.stop.close().await;
-        let joined = self.signal.await;
+        let joined = self.signal.busy_join().await;
         stopped?;
         closed.and(joined)
     }
@@ -1651,8 +1699,8 @@ async fn handle_request(
             )
             .await;
     }
-    let (status, value) = if method == "OPTIONS" {
-        (204, Value::Null)
+    let (status, bytes) = if method == "OPTIONS" {
+        (204, Vec::new())
     } else if !peer
         && origin.is_none()
         && method == "POST"
@@ -1671,7 +1719,10 @@ async fn handle_request(
     {
         #[cfg(all(windows, feature = "lifecycle"))]
         {
-            (200, state.dispatch(&path, &method, "", &[], local).await?)
+            (
+                200,
+                state.dispatch_bytes(&path, &method, "", &[], local).await?,
+            )
         }
         #[cfg(not(all(windows, feature = "lifecycle")))]
         {
@@ -1699,7 +1750,8 @@ async fn handle_request(
             let release = Value::Null;
             (
                 200,
-                json!({"controller":true,"version":release_version(&release),
+                serde_json::to_vec(
+                    &json!({"controller":true,"version":release_version(&release),
             "platform":crate::platform::OS,"arch":crate::platform::ARCH,
             "controllerId":state.identity.id,
             "nativeFileDrag":native_file_drag,
@@ -1707,6 +1759,7 @@ async fn handle_request(
             "release":release,
             "subsystems":state.settings.subsystems,
             "capabilities":state.settings.subsystems.capabilities()}),
+                )?,
             )
         }
     } else {
@@ -1733,12 +1786,7 @@ async fn handle_request(
                 .await
         }
         .await;
-        response(result, &method, &path, &state.settings).await
-    };
-    let bytes = if status == 204 {
-        Vec::new()
-    } else {
-        serde_json::to_vec(&value)?
+        response_bytes(result, &method, &path, &state.settings).await?
     };
     let mut response = handle.response(status).await?;
     response.append_header("Content-Type", "application/json");
@@ -1763,6 +1811,23 @@ async fn handle_request(
         state.settings.shutdown.request().await?;
     }
     result
+}
+
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+async fn response_bytes(
+    result: Result<Vec<u8>>,
+    method: &str,
+    path: &str,
+    settings: &Settings,
+) -> Result<(u16, Vec<u8>)> {
+    match result {
+        Ok(bytes) => Ok((200, bytes)),
+        Err(error) => {
+            let (status, value) =
+                response(Err(error), method, path, settings).await;
+            Ok((status, serde_json::to_vec(&value)?))
+        }
+    }
 }
 
 // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
@@ -1870,7 +1935,11 @@ async fn supervise(state: Rc<State>) -> Result<()> {
                 .read(|ledger| Ok(ledger.active.clone()))
                 .await?;
             if let Some(user) = user {
-                let _ = state.discover(&user).await;
+                // 교시: "작업담당자 task 를 전용으로 만들어 작업을
+                // 비동기 제출+대기하는 식으로 작업 큐를 구성해"
+                // The enrollment owner coalesces inventory work while this
+                // task keeps the update, desktop and mount owners running.
+                state.enrollments.discover(user).await?;
             }
         }
     }
@@ -1915,16 +1984,28 @@ async fn serve_owned(
         .preferences
         .as_ref()
         .ok_or(ErrorKind::NotConnected)?;
-    let identity = relay::Identity::load(&settings).await?;
-    let mut ledger = Ledger::load(preferences).await?;
+    let identity = crate::task::initialize(
+        settings.diagnostics.as_ref(),
+        relay::Identity::load(&settings),
+    )
+    .await?;
+    let mut ledger = crate::task::initialize(
+        settings.diagnostics.as_ref(),
+        Ledger::load(preferences),
+    )
+    .await?;
     // 교시: "부팅 시 마운트 등 컨트롤러 생애주기를 벗어나는 일관성은
     // 내가 추후 원칙과 작업방법을 교시할 것이다."
     #[cfg(feature = "filesystem")]
     for document in ledger.documents.values_mut() {
         document.mounts.clear();
     }
-    let (ledger, ledger_work) =
-        crate::ledger::Owner::open(ledger, preferences.clone()).await?;
+    let (ledger, ledger_work) = crate::ledger::Owner::open(
+        ledger,
+        preferences.clone(),
+        settings.diagnostics.clone(),
+    )
+    .await?;
     let (peer, peer_server) = if settings.subsystems.filesystem()
         || settings.subsystems.desktop()
         || settings.subsystems.vpn()
@@ -1966,16 +2047,22 @@ async fn serve_owned(
     // 서브시스템이기도 하다."
     #[cfg(all(windows, feature = "routing"))]
     let (routing, routing_work) = if settings.subsystems.routing() {
-        let (routing, work) =
-            crate::routing::Owner::open(&settings, identity.id.clone()).await?;
+        let (routing, work) = crate::task::initialize(
+            settings.diagnostics.as_ref(),
+            crate::routing::Owner::open(&settings, identity.id.clone()),
+        )
+        .await?;
         (Some(routing), Some(work))
     } else {
         (None, None)
     };
     #[cfg(feature = "accounts")]
     let (accounts, accounts_work) = if settings.subsystems.accounts() {
-        let (accounts, work) =
-            crate::accounts::Accounts::open(&settings).await?;
+        let (accounts, work) = crate::task::initialize(
+            settings.diagnostics.as_ref(),
+            crate::accounts::Accounts::open(&settings),
+        )
+        .await?;
         (Some(accounts), Some(work))
     } else {
         (None, None)
@@ -1989,24 +2076,33 @@ async fn serve_owned(
     };
     #[cfg(feature = "desktop")]
     let (desktops, desktop_work) = if settings.subsystems.desktop() {
-        let (sessions, work) =
-            crate::desktop::Sessions::open(&settings).await?;
+        let (sessions, work) = crate::task::initialize(
+            settings.diagnostics.as_ref(),
+            crate::desktop::Sessions::open(&settings),
+        )
+        .await?;
         (Some(sessions), Some(work))
     } else {
         (None, None)
     };
     #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
     let (exports, exports_work) = if settings.subsystems.desktop() {
-        let (exports, work) =
-            crate::desktop::export::Exports::open(settings.clone()).await?;
+        let (exports, work) = crate::task::initialize(
+            settings.diagnostics.as_ref(),
+            crate::desktop::export::Exports::open(settings.clone()),
+        )
+        .await?;
         (Some(exports), Some(work))
     } else {
         (None, None)
     };
     #[cfg(feature = "inventory")]
     let (scanner, scanner_work) = if settings.subsystems.inventory() {
-        let (scanner, work) =
-            discovery::Scanner::open(settings.clone()).await?;
+        let (scanner, work) = crate::task::initialize(
+            settings.diagnostics.as_ref(),
+            discovery::Scanner::open(settings.clone()),
+        )
+        .await?;
         (Some(scanner), Some(work))
     } else {
         (None, None)
@@ -2020,8 +2116,11 @@ async fn serve_owned(
     };
     #[cfg(feature = "inventory")]
     let (telemetry, telemetry_work) = if settings.subsystems.inventory() {
-        let (sampler, work) =
-            crate::telemetry::Sampler::open(settings.clone()).await?;
+        let (sampler, work) = crate::task::initialize(
+            settings.diagnostics.as_ref(),
+            crate::telemetry::Sampler::open(settings.clone()),
+        )
+        .await?;
         (Some(sampler), Some(work))
     } else {
         (None, None)
@@ -2144,15 +2243,13 @@ async fn serve_owned(
         accounts,
     });
     #[cfg(feature = "filesystem")]
-    let mount_work = mount_commands.map(|commands| {
-        spawn_local(mounts::run(state.clone(), BTreeMap::new(), commands))
-    });
-    let request_work =
-        spawn_local(requests::run(state.clone(), request_commands));
-    let enrollment_work =
-        spawn_local(enrollments::run(state.clone(), enrollment_commands));
-    let workspace_work =
-        spawn_local(workspace::run(state.clone(), workspace_commands));
+    let mount_work = match mount_commands {
+        Some(commands) => Some(commands.start(state.clone()).await?),
+        None => None,
+    };
+    let request_work = request_commands.start(state.clone()).await?;
+    let enrollment_work = enrollment_commands.start(state.clone()).await?;
+    let workspace_work = workspace_commands.start(state.clone()).await?;
     #[cfg(feature = "inventory")]
     let sampling = if state.settings.subsystems.inventory() {
         let sampled = state.clone();
@@ -2233,7 +2330,9 @@ async fn serve_owned(
             HttpRoutePattern::from_static(r"^/(v1/[^?]*|healthz)$"),
             move || {
                 let handlers = handlers.clone();
-                Some(move |request| handle(handlers.clone(), request))
+                Some(move |request| {
+                    crate::http::request(handle(handlers.clone(), request))
+                })
             },
         );
         Ok(server)
@@ -2278,7 +2377,10 @@ async fn serve_owned(
                     move || {
                         let handlers = handlers.clone();
                         Some(move |request| {
-                            handle_peer(handlers.clone(), request)
+                            crate::http::request(handle_peer(
+                                handlers.clone(),
+                                request,
+                            ))
                         })
                     },
                 );
@@ -2381,23 +2483,23 @@ async fn serve_owned(
         #[cfg(feature = "filesystem")]
         if let (Some(mounts), Some(work)) = (&state.mounts, mount_work) {
             owners_closed = owners_closed.and(mounts.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         phase!("registrations");
         #[cfg(feature = "relay")]
         if let (Some(tunnels), Some(work)) = (state.tunnels, tunnels_work) {
             owners_closed = owners_closed.and(tunnels.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         // Release first-report answers while their HTTP request owners live.
         owners_closed = owners_closed.and(state.enrollments.cancel().await);
         phase!("requests");
         let requests_closed = state.requests.close().await;
-        let requests_joined = request_work.await;
+        let requests_joined = request_work.busy_join().await;
         #[cfg(feature = "accounts")]
         if let (Some(accounts), Some(work)) = (&state.accounts, accounts_work) {
             owners_closed = owners_closed.and(accounts.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         // Each loop owns its submitted eDMA slots. Signal shutdown and settle
         // both works before releasing the ledger, mounts or runtime.
@@ -2409,17 +2511,17 @@ async fn serve_owned(
         }
         phase!("enrollments");
         owners_closed = owners_closed.and(state.enrollments.close().await);
-        owners_closed = owners_closed.and(enrollment_work.await);
+        owners_closed = owners_closed.and(enrollment_work.busy_join().await);
         phase!("reporting");
         if let (Some(reporting), Some(work)) =
             (&state.reporting, reporting_work)
         {
             owners_closed = owners_closed.and(reporting.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         phase!("wake");
         owners_closed = owners_closed.and(state.wake.close().await);
-        owners_closed = owners_closed.and(wake_work.await);
+        owners_closed = owners_closed.and(wake_work.busy_join().await);
         phase!("supervision");
         if !futures::future::FusedFuture::is_terminated(&supervision) {
             let _ = supervision.await;
@@ -2449,7 +2551,7 @@ async fn serve_owned(
         if let (Some(sampler), Some(work)) = (&state.telemetry, telemetry_work)
         {
             owners_closed = owners_closed.and(sampler.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         #[cfg(feature = "desktop")]
         if let (Some(http), Some(desktops)) =
@@ -2459,7 +2561,7 @@ async fn serve_owned(
             owners_closed = owners_closed.and(http.close().await);
             owners_closed = owners_closed.and(desktops.close().await);
             if let Some(work) = desktop_work {
-                owners_closed = owners_closed.and(work.await);
+                owners_closed = owners_closed.and(work.busy_join().await);
             }
         }
         phase!("file sessions");
@@ -2479,7 +2581,7 @@ async fn serve_owned(
         #[cfg(all(windows, feature = "routing"))]
         if let (Some(routing), Some(work)) = (&state.routing, routing_work) {
             owners_closed = owners_closed.and(routing.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         let peers_closed = match peer_connections {
             Some(peers) => peers.close().await,
@@ -2490,45 +2592,47 @@ async fn serve_owned(
             (&state.desktop_http, desktop_http_work)
         {
             owners_closed = owners_closed.and(http.stop().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
         if let (Some(exports), Some(work)) = (&state.exports, exports_work) {
             phase!("exports");
             owners_closed = owners_closed.and(exports.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         #[cfg(feature = "desktop")]
         if let (Some(clipboard), Some(work)) =
             (&state.settings.clipboard, clipboard_work)
         {
             owners_closed = owners_closed.and(clipboard.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         #[cfg(any(feature = "filesystem", feature = "desktop"))]
         if let (Some(roots), Some(work)) =
             (&state.settings.file_roots, roots_work)
         {
             owners_closed = owners_closed.and(roots.close().await);
-            owners_closed = owners_closed.and(work.await);
+            owners_closed = owners_closed.and(work.busy_join().await);
         }
         owners_closed = owners_closed.and(state.catalog.close().await);
-        owners_closed = owners_closed.and(catalog_work.await);
+        owners_closed = owners_closed.and(catalog_work.busy_join().await);
         owners_closed = owners_closed.and(state.workspace.close().await);
-        owners_closed = owners_closed.and(workspace_work.await);
+        owners_closed = owners_closed.and(workspace_work.busy_join().await);
         #[cfg(feature = "inventory")]
         if let (Some(scanner), Some(work)) = (&state.scanner, scanner_work) {
             owners_closed = owners_closed.and(scanner.close().await);
-            owners_closed = owners_closed.and(work.await);
+            for work in work {
+                owners_closed = owners_closed.and(work.busy_join().await);
+            }
         }
         phase!("ledger");
         owners_closed = owners_closed.and(state.ledger.close().await);
-        owners_closed = owners_closed.and(ledger_work.await);
+        owners_closed = owners_closed.and(ledger_work.busy_join().await);
         #[cfg(windows)]
         {
             owners_closed = owners_closed
                 .and(state.settings.filesystem.close_memory().await);
-            owners_closed = owners_closed.and(memory_work.await);
+            owners_closed = owners_closed.and(memory_work.busy_join().await);
         }
         phase!("complete");
         if stopped {
@@ -2554,9 +2658,9 @@ async fn serve_owned(
     // 서브시스템이기도 하다."
     // HTTP owners execute independently and publish completion before join.
     let answer = closing.await;
-    let local = local_work.await;
+    let local = local_work.busy_join().await;
     let peer = match peer_work {
-        Some(work) => work.await,
+        Some(work) => work.busy_join().await,
         None => Ok(()),
     };
     answer.and(local).and(peer)

@@ -651,7 +651,7 @@ static INFO: ffi::AIOCBInfo = ffi::AIOCBInfo {
 
 unsafe fn trace(op: *mut Operation, event: &CStr) {
     unsafe {
-        if ffi::qemu_loglevel & ffi::LOG_TRACE != 0 {
+        if crate::dispatch::tracing() {
             ffi::qemu_log(c"pci_nvme_sigbpf_crypto event=%s nsid=%u canceled=%u changed=%u status=%u cid=%u\n".as_ptr(),
                 event.as_ptr(), (*(*op).ns).params.nsid, u32::from((*op).canceled),
                 u32::from((*(*op).state).changed), u32::from((*(*op).state).status),

@@ -31,6 +31,7 @@ enum Command {
     Frame(Frame),
     End,
     Stop,
+    Retire,
 }
 
 pub struct Channel {
@@ -79,6 +80,12 @@ impl Link {
 
     pub async fn stop(&self) -> Result<()> {
         self.send(Command::Stop).await
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    pub async fn retire(&self) -> Result<()> {
+        self.send(Command::Retire).await
     }
 
     pub async fn open(&self, head: Vec<u8>) -> Result<Channel> {
@@ -295,6 +302,12 @@ impl Session {
     pub async fn close(self) -> Result<()> {
         self.live.store(false, Ordering::Release);
         let sent = self.commands.tx.close().await;
+        // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+        // 가능하고, 예외는 없다."
+        // Settle commands admitted while the registration upgrade completes.
+        while let Ok(command) = self.commands.rx.next().await {
+            discard(command).await;
+        }
         self.commands.rx.close().await.and(sent)
     }
 
@@ -317,8 +330,13 @@ impl Session {
             futures::pin_mut!(command, heartbeat);
             let mut next = 0_u64;
             let mut ended = false;
+            let mut retiring = false;
             let result = async {
                 loop {
+                    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                    // A replacement takes new requests while the old session
+                    // retains every already-owned stream until it completes.
+                    if retiring && streams.is_empty() { break; }
                     let received = futures::select_biased! {
                         received = command => received?,
                         result = heartbeat => {
@@ -332,6 +350,7 @@ impl Session {
                     match received {
                         Command::End => { ended = true; break; }
                         Command::Stop => break,
+                        Command::Retire => retiring = true,
                         Command::Frame(Frame { opcode: consts::WS_END, .. }) => break,
                         Command::Frame(Frame { opcode: consts::WS_PING, bytes }) => frame(fd, consts::WS_PONG, &bytes).await?,
                         Command::Frame(Frame { opcode: consts::WS_PONG, .. }) => {},
@@ -371,7 +390,7 @@ impl Session {
                             }
                         }
                         Command::Open(head, reply) => {
-                            if streams.len() >= consts::STREAMS || head.len() > consts::CHUNK_BYTES {
+                            if retiring || streams.len() >= consts::STREAMS || head.len() > consts::CHUNK_BYTES {
                                 let _ = reply.send(Err(ErrorKind::WouldBlock.into())).await;
                                 let _ = reply.close().await;
                                 continue;
@@ -421,10 +440,12 @@ impl Session {
             self.live.store(false, Ordering::Release);
             // Registry removal precedes the peer's WebSocket close handshake.
             closed.await;
-            let _ = builtins::socket::send_exact(consts::WS_CLOSE, fd).await;
+            // 교시: "모든 기능이 바로 수행되고"
+            // Settle owned requests before awaiting the peer close frame.
             for (_, stream) in core::mem::take(&mut streams) {
                 stream.close().await;
             }
+            let _ = builtins::socket::send_exact(consts::WS_CLOSE, fd).await;
             // The gateway owns fd. Keep its submitted reader and storage alive
             // through the peer close; the edge owns the connection deadline.
             if command.is_terminated() {

@@ -3,7 +3,10 @@
 mod consts;
 #[cfg(windows)]
 mod package;
+#[cfg(windows)]
+mod worker;
 
+use crate::task::LocalJoinHandle;
 use crate::{Settings, driver, engine::Generation};
 use alloc::{
     boxed::Box,
@@ -20,8 +23,7 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, error},
     fd::{AsRawFd, RawFd},
-    future::{LocalJoinHandle, spawn_local},
-    futures::{self, FutureExt},
+    futures::{self, FutureExt, StreamExt},
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
@@ -30,6 +32,7 @@ use consts::{COMMANDS, GENERATIONS, KIND, REPLIES, RETIRE_MILLISECONDS};
 
 type Reply<T> = TypedTx<Result<T>>;
 type Preparation = Pin<Box<dyn Future<Output = Result<Prepared>>>>;
+type Completion = Pin<Box<dyn Future<Output = ()>>>;
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
@@ -50,6 +53,7 @@ enum Command {
 
 enum Event {
     Command(Result<Command>),
+    Completed,
     Prepared(Result<Prepared>),
     Retire(Result<()>),
     Tick(Result<()>),
@@ -76,6 +80,8 @@ pub(crate) struct Release {
 }
 
 struct State {
+    #[cfg(windows)]
+    runtime: wasm_direct_core::RuntimeBuilder,
     process: Arc<Generation>,
     retired: Vec<Arc<Generation>>,
     followers: BTreeMap<RawFd, TypedTx<Arc<Generation>>>,
@@ -111,40 +117,50 @@ struct Prepared {
 impl Updates {
     pub(crate) async fn open(
         settings: &Settings,
+        #[cfg(windows)] runtime: &wasm_direct_core::RuntimeBuilder,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         let executable = crate::platform::executable().await?;
         let current =
             wasm_direct_fs::hex(&Sha256::digest(io::read(&executable).await?));
-        let process = Generation::resident(current.clone());
+        // 교시: "버전 차이에 따른 마이그레이션은 없다고 했다."
+        // The bundled catalog identifies the resident implementation. Its
+        // executable identity remains separate from the engine identity.
+        let implementation = settings
+            .config
+            .drivers
+            .iter()
+            .find(|release| driver::matches(release, KIND))
+            .ok_or(ErrorKind::NotFound)?
+            .sha256
+            .clone();
+        let process = Generation::resident(implementation);
         #[cfg(windows)]
         let package = crate::platform::package::Package::current()?
             .map(|package| package.full_name);
-        let commands = builtins::pipe::pipe2(COMMANDS).await?;
-        let owner = Self {
-            commands: commands.tx.detach(),
+        let state = State {
+            #[cfg(windows)]
+            runtime: runtime.clone(),
+            process: Arc::new(process),
+            retired: Vec::new(),
+            followers: BTreeMap::new(),
+            diagnostics: settings.diagnostics.clone(),
+            resident: current,
+            #[cfg(windows)]
+            resident_package: package.clone(),
+            #[cfg(windows)]
+            implementation_package: package.clone(),
+            #[cfg(windows)]
+            package,
+            drivers: settings.config.drivers.clone(),
+            settings: settings.clone(),
+            work: None,
+            replies: Vec::new(),
+            queued: VecDeque::new(),
         };
-        let work = spawn_local(run(
-            State {
-                process: Arc::new(process),
-                retired: Vec::new(),
-                followers: BTreeMap::new(),
-                diagnostics: settings.diagnostics.clone(),
-                resident: current,
-                #[cfg(windows)]
-                resident_package: package.clone(),
-                #[cfg(windows)]
-                implementation_package: package.clone(),
-                #[cfg(windows)]
-                package,
-                drivers: settings.config.drivers.clone(),
-                settings: settings.clone(),
-                work: None,
-                replies: Vec::new(),
-                queued: VecDeque::new(),
-            },
-            commands,
-        ));
-        Ok((owner, work))
+        let (commands, work) =
+            crate::task::owner(COMMANDS, move |commands| run(state, commands))
+                .await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -153,7 +169,7 @@ impl Updates {
     ) -> Result<T> {
         let response = builtins::pipe::pipe2(REPLIES).await?;
         let answer = match self.commands.send(command(response.tx)).await {
-            Ok(()) => response.rx.next().await,
+            Ok(()) => crate::task::receive(&response.rx).await,
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
@@ -245,7 +261,30 @@ async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
     let _ = reply.close().await;
 }
 
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// Each admitted reply retains its CQ while the owner receives the next SQ
+// entry. A caller's completion never serializes unrelated admission.
+fn deliver<T: Send + Unpin + 'static>(
+    completions: &mut crate::task::Pending<Completion>,
+    reply: Reply<T>,
+    value: Result<T>,
+) {
+    completions.push(Box::pin(complete(reply, value)));
+}
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+// Retain an admitted timer until its completion, including while SQ requests
+// arrive. Replacing a pending timer would cancel its native eDMA operation.
+async fn retirement(active: bool) -> Result<()> {
+    if active {
+        builtins::time::sleep(Duration::from_millis(RETIRE_MILLISECONDS)).await
+    } else {
+        core::future::pending().await
+    }
+}
+
 async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
+    let mut completions = crate::task::Pending::<Completion>::new();
     let (answer, close) = {
         let command = commands.rx.next().fuse();
         // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위
@@ -253,7 +292,9 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
         // This resident task is the periodic driver: it waits one core-time
         // interval, then runs the same discovery rollout as a Poll command.
         let tick = builtins::time::sleep(state.interval()).fuse();
-        futures::pin_mut!(command, tick);
+        let mut retiring = !state.retired.is_empty();
+        let retired = retirement(retiring).fuse();
+        futures::pin_mut!(command, tick, retired);
         loop {
             let event = {
                 let prepared = async {
@@ -263,20 +304,18 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                     }
                 }
                 .fuse();
-                let retired = async {
-                    if state.retired.is_empty() {
+                let completed = async {
+                    if completions.is_empty() {
                         core::future::pending().await
                     } else {
-                        builtins::time::sleep(Duration::from_millis(
-                            RETIRE_MILLISECONDS,
-                        ))
-                        .await
+                        completions.next().await
                     }
                 }
                 .fuse();
-                futures::pin_mut!(prepared, retired);
+                futures::pin_mut!(prepared, completed);
                 futures::select! {
                     value = command => Event::Command(value),
+                    _ = completed => Event::Completed,
                     value = prepared => Event::Prepared(value),
                     value = retired => Event::Retire(value),
                     value = tick => Event::Tick(value),
@@ -285,14 +324,14 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
             match event {
                 Event::Command(Ok(Command::Poll(settings, reply))) => {
                     state.prepare(*settings, true);
-                    complete(reply, Ok(())).await;
+                    deliver(&mut completions, reply, Ok(()));
                 }
                 Event::Command(Ok(Command::Refresh(settings, reply))) => {
                     state.queued.push_back((*settings, reply));
                     state.next();
                 }
                 Event::Command(Ok(Command::Acquire(reply))) => {
-                    complete(reply, Ok(state.process.clone())).await;
+                    deliver(&mut completions, reply, Ok(state.process.clone()));
                 }
                 Event::Command(Ok(Command::Follow(sender, reply))) => {
                     let result = sender.send(state.process.clone()).await;
@@ -301,22 +340,23 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                     } else {
                         let _ = sender.close().await;
                     }
-                    complete(reply, result).await;
+                    deliver(&mut completions, reply, result);
                 }
                 Event::Command(Ok(Command::Unfollow(key, reply))) => {
                     let result = match state.followers.remove(&key) {
                         Some(sender) => sender.close().await,
                         None => Ok(()),
                     };
-                    complete(reply, result).await;
+                    deliver(&mut completions, reply, result);
                 }
                 Event::Command(Ok(Command::Read(reply))) => {
-                    complete(reply, Ok(state.release(false))).await;
+                    deliver(&mut completions, reply, Ok(state.release(false)));
                 }
                 Event::Command(Ok(Command::Close(reply))) => {
                     break (Ok(()), Some(reply));
                 }
                 Event::Command(Err(error)) => break (Err(error), None),
+                Event::Completed => continue,
                 Event::Retire(result) => {
                     if let Err(error) = result {
                         break (Err(error), None);
@@ -333,6 +373,8 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                                 .await;
                         }
                     }
+                    retiring = !state.retired.is_empty();
+                    retired.set(retirement(retiring).fuse());
                     continue;
                 }
                 Event::Prepared(prepared) => {
@@ -345,7 +387,11 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                                 Err(error!(ConnectionAborted, "{failure}"))
                             }
                         };
-                        complete(reply, result).await;
+                        deliver(&mut completions, reply, result);
+                    }
+                    if !retiring && !state.retired.is_empty() {
+                        retiring = true;
+                        retired.set(retirement(true).fuse());
                     }
                     if let Err(error) = result {
                         if let Some(diagnostics) = &state.diagnostics {
@@ -381,6 +427,7 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
             command.set(commands.rx.next().fuse());
         }
     };
+    while completions.next().await.is_some() {}
     if let Some(work) = state.work.take() {
         if let Ok(Prepared {
             process: Some(process),
@@ -456,7 +503,7 @@ impl State {
         let package = self.package.clone();
         // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
         // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-        self.work = Some(Box::pin(crate::task::run(async move {
+        let operation = move || async move {
             let settings = if discover {
                 driver::refresh(&settings).await?
             } else {
@@ -502,7 +549,22 @@ impl State {
                 #[cfg(windows)]
                 package,
             })
-        })));
+        };
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // Download, package staging and module loading belong to one core
+        // worker. The resident release owner keeps accepting connection calls.
+        #[cfg(windows)]
+        {
+            self.work = Some(Box::pin(worker::prepare(
+                self.runtime.clone(),
+                operation,
+            )));
+        }
+        #[cfg(not(windows))]
+        {
+            self.work = Some(Box::pin(crate::task::run(operation())));
+        }
     }
 
     // Selection changes after readiness; existing calls retain their owner.

@@ -4,21 +4,21 @@ mod consts;
 use super::State;
 #[cfg(feature = "lifecycle")]
 use super::handoff;
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{
-    boxed::Box,
     collections::{BTreeMap, VecDeque, btree_map::Entry},
     rc::Rc,
     string::{String, ToString},
     vec::Vec,
 };
+use core::future::Future;
 use serde_json::Value;
 use wasm_direct_console::User;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    future::DynFuture,
-    futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
-    pipe::{TypedRx, TypedTx},
+    fd::RawFd,
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
 
@@ -26,7 +26,7 @@ use super::consts::{REPLIES, REQUESTS};
 use consts::{CACHE_BYTES, CACHE_ENTRIES};
 
 pub(super) struct Requests {
-    commands: TypedTx<Command>,
+    commands: TypedTx<Command, RawFd>,
 }
 
 pub(super) enum Operation {
@@ -38,45 +38,67 @@ pub(super) enum Operation {
         body: Vec<u8>,
         local: bool,
     },
-    Remote {
-        user: User,
-        path: String,
-        method: String,
-        body: Vec<u8>,
-    },
+}
+
+pub(super) struct Remote {
+    pub(super) user: User,
+    pub(super) path: String,
+    pub(super) method: String,
+    pub(super) body: Vec<u8>,
+}
+
+impl Remote {
+    async fn run(self, state: &Rc<State>) -> Result<Value> {
+        admit(state).await?;
+        state
+            .execute(&self.user, &self.path, &self.method, None, &self.body)
+            .await
+    }
 }
 
 impl Operation {
-    async fn run(self, state: &Rc<State>) -> Result<Value> {
+    async fn run(self, state: &Rc<State>) -> Result<Vec<u8>> {
+        admit(state).await?;
         match self {
-            Self::Stop => state
-                .settings
-                .shutdown
-                .request()
-                .await
-                .map(|_| serde_json::json!({"shutdown": true})),
+            Self::Stop => {
+                state.settings.shutdown.request().await?;
+                Ok(serde_json::to_vec(&serde_json::json!({"shutdown": true}))?)
+            }
             Self::Local {
                 path,
                 method,
                 token,
                 body,
                 local,
-            } => state.dispatch(&path, &method, &token, &body, local).await,
-            Self::Remote {
-                user,
-                path,
-                method,
-                body,
-            } => state.execute(&user, &path, &method, None, &body).await,
+            } => {
+                state
+                    .dispatch_bytes(&path, &method, &token, &body, local)
+                    .await
+            }
         }
     }
 }
 
-pub(super) enum Command {
-    Execute(Operation, TypedTx<Result<Value>>),
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// Admission errors complete this request through its own reply.
+async fn admit(state: &Rc<State>) -> Result<()> {
+    if crate::task::observe(
+        state.settings.diagnostics.as_ref(),
+        consts::ADMISSION,
+        state.settings.shutdown.stopped(),
+    )
+    .await?
+    {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+enum Command {
+    Execute(Operation, TypedTx<Result<Vec<u8>>>),
     Remote {
         key: String,
-        operation: Operation,
+        operation: Remote,
         reply: TypedTx<Result<Value>>,
     },
     #[cfg(feature = "lifecycle")]
@@ -87,12 +109,8 @@ pub(super) enum Command {
         local: bool,
         reply: TypedTx<Result<handoff::Reply>>,
     },
+    Completed(u64, Completed),
     Close(TypedTx<bool>),
-}
-
-enum Event {
-    Command(Result<Command>),
-    Completed(Result<Completed>),
 }
 
 enum Completed {
@@ -101,7 +119,7 @@ enum Completed {
     #[cfg(feature = "lifecycle")]
     Browser {
         key: String,
-        answer: handoff::Reply,
+        answer: Result<handoff::Reply>,
         retained: bool,
     },
 }
@@ -162,11 +180,15 @@ struct Pending {
     #[cfg(feature = "lifecycle")]
     browser: BTreeMap<String, Vec<TypedTx<Result<handoff::Reply>>>>,
     #[cfg(feature = "lifecycle")]
-    browser_completed: Cache<handoff::Reply>,
+    browser_completed: Cache<Result<handoff::Reply>>,
 }
 
 impl Pending {
-    async fn finish(&mut self, completed: Completed) {
+    fn finish(
+        &mut self,
+        completed: Completed,
+        retiring: &mut crate::task::Retiring,
+    ) {
         match completed {
             Completed::Direct => (),
             Completed::Remote(key, answer) => {
@@ -179,9 +201,12 @@ impl Pending {
                 self.remote_completed
                     .insert(key.clone(), answer.clone(), size);
                 if let Some(replies) = self.remote.remove(&key) {
-                    for reply in replies {
-                        complete(reply, answer.clone()).await;
-                    }
+                    retiring.push(async move {
+                        for reply in replies {
+                            complete(reply, answer.clone()).await;
+                        }
+                        Ok(())
+                    });
                 }
             }
             #[cfg(feature = "lifecycle")]
@@ -190,17 +215,24 @@ impl Pending {
                 answer,
                 retained,
             } => {
-                if retained && let Ok(bytes) = serde_json::to_vec(&answer) {
+                if retained {
+                    let size = match &answer {
+                        Ok(reply) => reply.len(),
+                        Err(error) => error.to_string().len(),
+                    };
                     self.browser_completed.insert(
                         key.clone(),
                         answer.clone(),
-                        bytes.len(),
+                        size,
                     );
                 }
                 if let Some(replies) = self.browser.remove(&key) {
-                    for reply in replies {
-                        complete(reply, Ok(answer.clone())).await;
-                    }
+                    retiring.push(async move {
+                        for reply in replies {
+                            complete(reply, answer.clone()).await;
+                        }
+                        Ok(())
+                    });
                 }
             }
         }
@@ -208,14 +240,10 @@ impl Pending {
 }
 
 impl Requests {
-    pub(super) async fn open() -> Result<(Self, TypedRx<Command>)> {
-        let commands = builtins::pipe::pipe2(REQUESTS).await?;
-        Ok((
-            Self {
-                commands: commands.tx,
-            },
-            commands.rx,
-        ))
+    pub(super) async fn open() -> Result<(Self, crate::task::Start<Rc<State>>)>
+    {
+        let (commands, work) = crate::task::deferred(REQUESTS, run).await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -224,7 +252,7 @@ impl Requests {
     ) -> Result<T> {
         let response = builtins::pipe::pipe2(REPLIES).await?;
         let answer = match self.commands.send(command(response.tx)).await {
-            Ok(()) => response.rx.next().await,
+            Ok(()) => crate::task::receive(&response.rx).await,
             Err(error) => Err(error),
         };
         let closed = response.rx.close().await;
@@ -233,7 +261,10 @@ impl Requests {
         Ok(answer)
     }
 
-    pub(super) async fn execute(&self, operation: Operation) -> Result<Value> {
+    pub(super) async fn execute(
+        &self,
+        operation: Operation,
+    ) -> Result<Vec<u8>> {
         self.request(|reply| Command::Execute(operation, reply))
             .await?
     }
@@ -241,7 +272,7 @@ impl Requests {
     pub(super) async fn remote(
         &self,
         key: String,
-        operation: Operation,
+        operation: Remote,
     ) -> Result<Value> {
         self.request(|reply| Command::Remote {
             key,
@@ -281,138 +312,151 @@ async fn complete<T: Send + Unpin>(reply: TypedTx<T>, value: T) {
 
 pub(super) async fn run(
     state: Rc<State>,
-    commands: TypedRx<Command>,
+    commands: TypedPipe2<Command>,
 ) -> Result<()> {
-    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-    // Active operations wake this owner through completion pipes.
-    let mut workers =
-        FuturesUnordered::<DynFuture<'static, Result<Completed>>>::new();
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+    // 식으로 작업 큐를 구성해 처리해야 한다."
+    // Each operation receives its own eDMA completions. Its final result
+    // enters this owner's SQ while a separate task retains its final join.
+    let mut workers = BTreeMap::<u64, LocalJoinHandle<Result<()>>>::new();
+    let mut retiring = crate::task::Retiring::new();
+    let mut serial = 0;
     let mut pending = Pending::default();
-    let (mut answer, close) = {
-        let command = commands.next().fuse();
-        futures::pin_mut!(command);
-        loop {
-            let event = {
-                let completed = async {
-                    if workers.is_empty() {
-                        core::future::pending().await
-                    } else {
-                        workers.next().await.unwrap()
-                    }
-                }
-                .fuse();
-                futures::pin_mut!(completed);
-                futures::select! {
-                    value = command => Event::Command(value),
-                    value = completed => Event::Completed(value),
-                }
-            };
-            match event {
-                Event::Command(Ok(Command::Execute(operation, reply))) => {
-                    if state.settings.shutdown.stopped().await? {
-                        complete(reply, Err(ErrorKind::Interrupted.into()))
-                            .await;
-                    } else {
-                        let state = state.clone();
-                        workers.push(Box::pin(crate::task::run(async move {
-                            let answer = operation.run(&state).await;
-                            complete(reply, answer).await;
-                            Ok(Completed::Direct)
-                        })));
-                    }
-                    command.set(commands.next().fuse());
-                }
-                Event::Command(Ok(Command::Remote {
-                    key,
-                    operation,
-                    reply,
-                })) => {
-                    if state.settings.shutdown.stopped().await? {
-                        complete(reply, Err(ErrorKind::Interrupted.into()))
-                            .await;
-                    } else if let Some(answer) =
-                        pending.remote_completed.get(&key)
-                    {
+    let mut close = None;
+    let mut answer = Ok(());
+    loop {
+        retiring.reap().await;
+        match commands.rx.next().await {
+            Ok(Command::Execute(operation, reply)) => {
+                // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                // 구성해 처리해야 한다."
+                // Lifecycle admission belongs to this request's task;
+                // the submission owner keeps receiving other requests.
+                let state = state.clone();
+                start(
+                    &mut workers,
+                    &mut serial,
+                    commands.tx.detach(),
+                    async move {
+                        let answer = operation.run(&state).await;
                         complete(reply, answer).await;
-                    } else {
-                        match pending.remote.entry(key.clone()) {
-                            Entry::Occupied(mut entry) => {
-                                entry.get_mut().push(reply);
-                            }
-                            Entry::Vacant(entry) => {
-                                entry.insert(alloc::vec![reply]);
-                                let state = state.clone();
-                                workers.push(Box::pin(crate::task::run(
-                                    async move {
-                                        Ok(Completed::Remote(
-                                            key,
-                                            operation.run(&state).await,
-                                        ))
-                                    },
-                                )));
-                            }
+                        Completed::Direct
+                    },
+                );
+            }
+            Ok(Command::Remote {
+                key,
+                operation,
+                reply,
+            }) => {
+                if let Some(answer) = pending.remote_completed.get(&key) {
+                    retiring.push(async move {
+                        complete(reply, answer).await;
+                        Ok(())
+                    });
+                } else {
+                    match pending.remote.entry(key.clone()) {
+                        Entry::Occupied(mut entry) => {
+                            entry.get_mut().push(reply);
+                        }
+                        Entry::Vacant(entry) => {
+                            entry.insert(alloc::vec![reply]);
+                            let state = state.clone();
+                            start(
+                                &mut workers,
+                                &mut serial,
+                                commands.tx.detach(),
+                                async move {
+                                    let answer = operation.run(&state).await;
+                                    Completed::Remote(key, answer)
+                                },
+                            );
                         }
                     }
-                    command.set(commands.next().fuse());
                 }
-                #[cfg(feature = "lifecycle")]
-                Event::Command(Ok(Command::Browser {
-                    key,
-                    token,
-                    request,
-                    local,
-                    reply,
-                })) => {
-                    if state.settings.shutdown.stopped().await? {
-                        complete(reply, Ok(handoff::Reply::Resume)).await;
-                    } else if let Some(answer) =
-                        pending.browser_completed.get(&key)
-                    {
-                        complete(reply, Ok(answer)).await;
-                    } else {
-                        match pending.browser.entry(key.clone()) {
-                            Entry::Occupied(mut entry) => {
-                                entry.get_mut().push(reply);
-                            }
-                            Entry::Vacant(entry) => {
-                                entry.insert(alloc::vec![reply]);
-                                let state = state.clone();
-                                workers.push(Box::pin(crate::task::run(
-                                    async move {
-                                        let retained = request.retained();
-                                        let answer = handoff::execute(
-                                            &state, &token, request, local,
-                                        )
-                                        .await;
-                                        Ok(Completed::Browser {
-                                            key,
-                                            answer,
-                                            retained,
-                                        })
-                                    },
-                                )));
-                            }
+            }
+            #[cfg(feature = "lifecycle")]
+            Ok(Command::Browser {
+                key,
+                token,
+                request,
+                local,
+                reply,
+            }) => {
+                if let Some(answer) = pending.browser_completed.get(&key) {
+                    retiring.push(async move {
+                        complete(reply, answer).await;
+                        Ok(())
+                    });
+                } else {
+                    match pending.browser.entry(key.clone()) {
+                        Entry::Occupied(mut entry) => {
+                            entry.get_mut().push(reply);
+                        }
+                        Entry::Vacant(entry) => {
+                            entry.insert(alloc::vec![reply]);
+                            let state = state.clone();
+                            start(
+                                &mut workers,
+                                &mut serial,
+                                commands.tx.detach(),
+                                async move {
+                                    let retained = request.retained();
+                                    let answer = handoff::execute(
+                                        &state, &token, request, local,
+                                    )
+                                    .await;
+                                    Completed::Browser {
+                                        key,
+                                        answer,
+                                        retained,
+                                    }
+                                },
+                            );
                         }
                     }
-                    command.set(commands.next().fuse());
                 }
-                Event::Command(Ok(Command::Close(reply))) => {
-                    break (Ok(()), Some(reply));
+            }
+            Ok(Command::Completed(id, value)) => {
+                if let Some(work) = workers.remove(&id) {
+                    retiring.push(async move { work.busy_join().await });
                 }
-                Event::Command(Err(error)) => break (Err(error), None),
-                Event::Completed(Ok(value)) => pending.finish(value).await,
-                Event::Completed(Err(error)) => break (Err(error), None),
+                pending.finish(value, &mut retiring);
+            }
+            Ok(Command::Close(reply)) => close = Some(reply),
+            Err(error) => {
+                answer = answer.and(Err(error));
+                break;
             }
         }
-    };
-    while let Some(value) = workers.next().await {
-        match value {
-            Ok(value) => pending.finish(value).await,
-            Err(error) => answer = answer.and(Err(error)),
+        if close.is_some() && workers.is_empty() {
+            break;
         }
     }
+    answer = answer.and(retiring.close().await);
     if let Some(reply) = close {
         complete(reply, true).await;
     }
-    answer.and(commands.close().await)
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    answer.and(read).and(write)
+}
+
+fn start<F>(
+    workers: &mut BTreeMap<u64, LocalJoinHandle<Result<()>>>,
+    serial: &mut u64,
+    commands: TypedTx<Command, RawFd>,
+    operation: F,
+) where
+    F: Future<Output = Completed> + 'static,
+{
+    let id = *serial;
+    *serial += 1;
+    workers.insert(
+        id,
+        spawn_local(async move {
+            let answer = operation.await;
+            commands.send(Command::Completed(id, answer)).await
+        }),
+    );
 }

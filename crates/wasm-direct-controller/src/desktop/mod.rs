@@ -350,6 +350,7 @@ async fn start_video(
         };
         let finished = Cell::new(false);
         let connected = Cell::new(false);
+        let encoder_name = encoder.name.clone();
         let first = async {
             let stream = builtins::socket::accept(listener.as_raw_fd()).await?;
             connected.set(true);
@@ -366,7 +367,11 @@ async fn start_video(
                 result => {
                     let _ = stream.close().await;
                     result?;
-                    Err(ErrorKind::ConnectionAborted.into())
+                    Err(wasm_direct_core::error::error!(
+                        ConnectionAborted,
+                        "desktop encoder {} closed its first-frame socket",
+                        encoder_name
+                    ))
                 }
             }
         }
@@ -374,10 +379,18 @@ async fn start_video(
         let watch = async {
             let started = crate::tool::now_ms().await;
             while !finished.get() {
-                if stopping(settings, stop).await?
-                    || settings.processes.status(process).await? != -1
-                {
-                    return Err(ErrorKind::ConnectionAborted.into());
+                if stopping(settings, stop).await? {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                // Keep the native exit result before retiring its owner.
+                let code = settings.processes.status(process).await?;
+                if code != -1 {
+                    return Err(wasm_direct_core::error::error!(
+                        ConnectionAborted,
+                        "desktop encoder {} exits {code} before its first frame",
+                        encoder_name
+                    ));
                 }
                 if crate::tool::now_ms().await.saturating_sub(started)
                     >= consts::ENCODER_START_MILLISECONDS
@@ -429,6 +442,20 @@ async fn start_video(
                 let _ = settings.processes.terminate(process).await;
                 #[cfg(windows)]
                 let _ = stop.detach(process).await;
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                #[cfg(windows)]
+                let error = match settings.processes.completion(process).await {
+                    Ok(completion) if !completion.error.is_empty() => {
+                        wasm_direct_core::error::error!(
+                            ConnectionAborted,
+                            "{error}; capture output: {}",
+                            String::from_utf8_lossy(&completion.error)
+                        )
+                    }
+                    Ok(_) => error,
+                    Err(completion) => completion,
+                };
+                #[cfg(not(windows))]
                 let error = settings
                     .processes
                     .release(process)
@@ -682,7 +709,11 @@ async fn stream(
                                 u64::from_le_bytes(
                                     packet[2..10].try_into().unwrap()
                                 ),
-                                sender.send(false, &packet)
+                                crate::task::observe(
+                                    settings.diagnostics.as_ref(),
+                                    consts::VIDEO_SEND,
+                                    sender.send(false, &packet),
+                                )
                             )?;
                         }
                     }
@@ -846,7 +877,11 @@ async fn stream(
                     // Background viewer input cadence has no closing deadline.
                     #[cfg(windows)]
                     gstreamer::check_desktop()?;
-                    if settings.processes.status(video_process).await? != -1 {
+                    if crate::task::observe(
+                        settings.diagnostics.as_ref(),
+                        consts::CAPTURE_STATUS,
+                        settings.processes.status(video_process),
+                    ).await? != -1 {
                         bail!(Other, "video capture stopped; inspect the capture permission and encoder logs");
                     }
                     if let Some(audio) = &audio_process {
@@ -858,8 +893,22 @@ async fn stream(
             futures::pin_mut!(video, audio, input, clipboard_work, watch);
             let mut viewer_stopped = false;
             let result = futures::select! {r=video=>r,r=audio=>r,r=input=>r.map(|stopped|{viewer_stopped=stopped;}),r=clipboard_work=>r,r=watch=>r};
+            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+            // Preserve the capture failure before awaiting its owner cleanup.
+            if let Err(error) = &result {
+                if let Some(diagnostics) = &settings.diagnostics {
+                    let _ = diagnostics.write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format_args!("desktop {} {}: {error}", start.session, encoder.name),
+                    ).await;
+                }
+            }
             let closing = stop.stop().await;
-            let released = controls.release().await;
+            let released = crate::task::observe(
+                settings.diagnostics.as_ref(),
+                consts::INPUT_RELEASE,
+                controls.release(),
+            ).await;
             let clipboard_done = clipboard_work.is_terminated();
             // Every submitted receive keeps its buffer until completion.
             // Stop the producers and relay, then settle every branch.
@@ -918,8 +967,16 @@ async fn stream(
     }
     result.and(released)
     }.await;
-    let closed = controls.close().await;
-    let joined = controls_work.await;
+    let closed = crate::task::observe(
+        settings.diagnostics.as_ref(),
+        consts::INPUT_RETIREMENT,
+        controls.close(),
+    ).await;
+    let joined = crate::task::observe(
+        settings.diagnostics.as_ref(),
+        consts::INPUT_RETIREMENT,
+        controls_work.busy_join(),
+    ).await;
     result.and(closed).and(joined)
     }.await;
     #[cfg(feature = "desktop-trace")]

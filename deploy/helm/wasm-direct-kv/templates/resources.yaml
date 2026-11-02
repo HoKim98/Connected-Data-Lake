@@ -79,6 +79,8 @@ data:
     {{ $kv.cluster.electionTicks | int64 }}
     --raft-election-jitter-ticks
     {{ $kv.cluster.electionJitterTicks | int64 }}
+    --raft-request-ticks
+    {{ $kv.cluster.requestTicks | int64 }}
 {{- if and $kv.persistence.enabled (not $kv.persistence.existingClaim) }}
 ---
 # 교시: "필요 시 단일 공유 PVC 를 사용할 수 있다."
@@ -109,8 +111,8 @@ spec:
     type: RollingUpdate
     rollingUpdate:
       # 교시: "고가용성(샤딩)과 견고성(RAFT)"
-      maxSurge: 0
-      maxUnavailable: 1
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $name }}
@@ -174,8 +176,9 @@ spec:
           # 교시: "고가용성(샤딩)과 견고성(RAFT)"
           lifecycle:
             preStop:
-              sleep:
-                seconds: {{ $kv.termination.drainSeconds }}
+              httpGet:
+                path: /drain
+                port: {{ $kv.cluster.readyPort }}
           ports:
             - name: http
               containerPort: 9000
@@ -190,6 +193,7 @@ spec:
               port: ready
             periodSeconds: 2
             timeoutSeconds: 5
+            failureThreshold: 1
           resources:
             {{- toYaml $kv.resources | nindent 12 }}
           securityContext:

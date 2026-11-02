@@ -94,6 +94,22 @@ async fn run_one(run: &Run, batch: &Batch) -> Exit {
         code: consts::FAILED,
         ..Exit::default()
     };
+    // 교시: "인지가능한 모든 리소스를 등록해야 하므로, 클러스터 등록이나
+    // 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는
+    // 경우가 없어야 한다."
+    #[cfg(feature = "inventory")]
+    if run.job.tool == crate::inventory::PROGRAM {
+        let start = now_ms().await;
+        match crate::inventory::execute(&run.job.args).await {
+            Ok(stdout) => {
+                exit.code = 0;
+                exit.stdout = stdout;
+            }
+            Err(error) => exit.stderr = error.to_string(),
+        }
+        exit.millis = now_ms().await.saturating_sub(start);
+        return exit;
+    }
     let Some(program) = &run.program else {
         exit.stderr = format!("tool {} was not found", run.job.tool);
         return exit;

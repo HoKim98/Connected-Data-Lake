@@ -1,10 +1,10 @@
 //! Report notifications and their cadence belong to one queue owner.
 use super::consts;
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::vec::Vec;
 use wasm_direct_core::{
     builtins,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -28,28 +28,31 @@ impl Wake {
     pub async fn open(
         shutdown: crate::shutdown::Signal,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let wake = Self {
-            commands: commands.tx.detach(),
-        };
-        let cadence = spawn_local(async move {
-            let result = async {
-                loop {
-                    for _ in 0..consts::REPORT_TICKS {
-                        if shutdown.stopped().await? {
-                            return Ok(());
+        let (commands, work) =
+            crate::task::owner(consts::REQUESTS, move |commands| async move {
+                let wake = Self {
+                    commands: commands.tx.detach(),
+                };
+                let cadence = spawn_local(async move {
+                    let result = async {
+                        loop {
+                            for _ in 0..consts::REPORT_TICKS {
+                                if shutdown.stopped().await? {
+                                    return Ok(());
+                                }
+                                builtins::time::sleep(consts::TICK).await?;
+                            }
+                            wake.notify().await?;
                         }
-                        builtins::time::sleep(consts::TICK).await?;
                     }
-                    wake.notify().await?;
-                }
-            }
-            .await;
-            let notified = wake.notify().await;
-            result.and(notified)
-        });
-        let work = spawn_local(run(commands, cadence));
-        Ok((wake, work))
+                    .await;
+                    let notified = wake.notify().await;
+                    result.and(notified)
+                });
+                run(commands, cadence).await
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     pub async fn notify(&self) -> Result<()> {
@@ -62,7 +65,7 @@ impl Wake {
     ) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

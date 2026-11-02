@@ -2,6 +2,7 @@
 //! desktop control messages contain only an expiring reference and file names.
 mod consts;
 
+use crate::task::LocalJoinHandle;
 use crate::{Settings, desktop::input::Clipboard, platform::native_path};
 use alloc::{
     boxed::Box,
@@ -18,7 +19,6 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     fd::RawFd,
     fs::FileType,
-    future::{LocalJoinHandle, spawn_local},
     futures::TryStreamExt,
     path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
@@ -68,12 +68,8 @@ struct Account {
 
 impl Owner {
     pub(crate) async fn open() -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(COMMANDS).await?;
-        let owner = Self {
-            commands: commands.tx.detach(),
-        };
-        let work = spawn_local(run(commands));
-        Ok((owner, work))
+        let (commands, work) = crate::task::owner(COMMANDS, run).await?;
+        Ok((Self { commands }, work))
     }
 
     async fn request<T: Send + Unpin>(
@@ -82,7 +78,7 @@ impl Owner {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(REPLIES).await?;
         let answer = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

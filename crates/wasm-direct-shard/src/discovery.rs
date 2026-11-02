@@ -1,4 +1,5 @@
 use alloc::{
+    collections::BTreeSet,
     string::{String, ToString},
     vec::Vec,
 };
@@ -44,6 +45,7 @@ pub struct Discovery {
     config: Config,
     members: Option<Membership>,
     expires: i64,
+    excluded: BTreeSet<wasm_direct_raft::NodeId>,
 }
 
 impl Discovery {
@@ -52,12 +54,18 @@ impl Discovery {
             config,
             members: None,
             expires: 0,
+            excluded: BTreeSet::new(),
         }
     }
 }
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
 impl Placement for Discovery {
+    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+    fn exclude(&mut self, members: &[wasm_direct_raft::NodeId]) {
+        self.excluded = members.iter().copied().collect();
+    }
+
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
     async fn members(&mut self) -> Result<Vec<Replica>> {
         self.current().await?;
@@ -122,6 +130,24 @@ impl Discovery {
         endpoints.dedup();
         let mut members = Vec::with_capacity(endpoints.len());
         for address in endpoints {
+            let endpoint = address.to_string();
+            // 교시: "모든 기능이 바로 수행되고"
+            // Initial recovery still discovers the complete catalog. A new
+            // address joins an established discovery view once its eDMA
+            // listener exists, keeping cold guest compilation outside each
+            // application's catalog request. RAFT owns every voter change.
+            if let Some(previous) = &self.members
+                && !previous
+                    .members()
+                    .iter()
+                    .any(|member| member.address == endpoint)
+            {
+                let Ok(socket) = builtins::socket::connect_tcp(address).await
+                else {
+                    continue;
+                };
+                socket.close().await?;
+            }
             // The Pod IP provides one identity on the Deployment's address
             // family. A replacement Pod enters through a new membership.
             let bytes = address.ip().to_string();
@@ -133,7 +159,7 @@ impl Discovery {
             .max(consts::FIRST_ID);
             members.push(Member {
                 id,
-                address: address.to_string(),
+                address: endpoint,
             });
         }
         let members =
@@ -151,7 +177,12 @@ impl Discovery {
         self.current().await?;
         let members = self.members.as_ref().ok_or(ErrorKind::NotFound)?;
         let mut replicas = Vec::new();
-        for member in members.replicas(namespace, key, self.config.replicas) {
+        for member in members
+            .replicas(namespace, key, members.members().len())
+            .into_iter()
+            .filter(|member| !self.excluded.contains(&member.id))
+            .take(self.config.replicas)
+        {
             replicas.push(replica(member)?);
         }
         Ok(Partition {

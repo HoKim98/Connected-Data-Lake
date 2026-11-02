@@ -862,9 +862,9 @@ const _: () = {
     pending!(
         ptr_to_mem_or_null_5,
         ptr_to_mem_or_null_6,
-        ptr_to_mem_or_null_7,
         => [LinuxSafe, XDP]
     );
+    pending!(ptr_to_mem_or_null_7 => [LinuxSafe, XDP]);
     breaks!(ptr_to_mem_or_null_2 => [LinuxSafe, XDP]);
 };
 
@@ -1114,7 +1114,11 @@ const _: () = {
         variable_memory_8_bytes_leak,
         => [LinuxSafe, XDP]
     );
-    pending!(ptr_to_mem_or_null_12, ptr_to_mem_or_null_13 => [LinuxSafe, XDP]);
+    pending!(
+        ptr_to_mem_or_null_12,
+        ptr_to_mem_or_null_13,
+        => [LinuxSafe, XDP]
+    );
     breaks!(
         ptr_to_mem_or_null_8,
         ptr_to_mem_or_null_9,
@@ -3660,7 +3664,7 @@ const _: () = {
         0
     }
 
-    pending!(handler => [LinuxSafe, XDP]);
+    holds!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_snprintf_single.c:11`, `handler`: the `raw_tp/sys_enter`
@@ -3846,7 +3850,7 @@ const _: () = {
         0
     }
 
-    pending!(sys_enter => [LinuxSafe, XDP]);
+    holds!(sys_enter => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_probe_read_user_str.c:15`, `on_write`: the
@@ -4392,7 +4396,7 @@ const _: () = {
         0
     }
 
-    pending!(bpf_prog1 => [LinuxSafe, XDP]);
+    holds!(bpf_prog1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_get_stack_rawtp_err.c:9`, `bpf_prog2`: the
@@ -4997,7 +5001,7 @@ const _: () = {
         0
     }
 
-    pending!(handle_uprobe => [LinuxSafe, XDP]);
+    holds!(handle_uprobe => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_send_signal_kern.c:52`, `:58` and `:64`, `send_signal_tp`,
@@ -5377,7 +5381,7 @@ const _: () = {
         0
     }
 
-    pending!(test_ringbuf => [LinuxSafe, XDP]);
+    holds!(test_ringbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ringbuf_n.c:28`, `test_ringbuf_n`: the `fentry` program of
@@ -5683,7 +5687,7 @@ const _: () = {
         0
     }
 
-    pending!(test_ringbuf => [LinuxSafe, XDP]);
+    holds!(test_ringbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/fib_lookup.c:18` to `:76`, `fib_lookup`, `fib_lookup_xdp`,
@@ -5801,7 +5805,7 @@ const _: () = {
     }
 
     holds!(fib_lookup, fib_lookup_xdp, fib_lookup_redirect => [LinuxSafe, XDP]);
-    pending!(xdp_count => [LinuxSafe, XDP]);
+    holds!(xdp_count => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_check_mtu.c:23` to `:302`, the thirteen programs on
@@ -6419,12 +6423,7 @@ const _: () = {
         0
     }
 
-    pending!(
-        set_cookie,
-        update_cookie_sockops,
-        update_cookie_tracing,
-        => [LinuxSafe, XDP]
-    );
+    holds!(set_cookie, update_cookie_sockops, update_cookie_tracing => [LinuxSafe, XDP]);
 };
 
 /// `progs/snprintf_btf_void.c:7` to `:24`, `dump_type` (`raw_tp/sys_enter`):
@@ -6609,14 +6608,14 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn get_flags(ringbuf: &'static BpfMap) -> u64 {
+    fn get_flags() -> u64 {
         if BENCH_PRODUCER {
             return 1;
         }
         if WAKEUP_DATA_SIZE == 0 {
             return 0;
         }
-        let sz = bpf_ringbuf_query(ringbuf, 0).cast_signed();
+        let sz = bpf_ringbuf_query(&raw const RINGBUF, 0).cast_signed();
         if sz >= WAKEUP_DATA_SIZE { 2 } else { 1 }
     }
 
@@ -6640,7 +6639,7 @@ const _: () = {
                     add_one(dropped);
                 } else {
                     store64(sample, 0, sample_val.cast_unsigned());
-                    let flags = get_flags(&RINGBUF);
+                    let flags = get_flags();
                     bpf_ringbuf_submit(sample, flags);
                     if BENCH_PRODUCER {
                         add_one(hits);
@@ -6651,7 +6650,7 @@ const _: () = {
         } else {
             let mut i: i32 = 0;
             while i < BATCH_CNT {
-                let flags = get_flags(&RINGBUF);
+                let flags = get_flags();
                 if bpf_ringbuf_output(
                     ringbuf,
                     ptr::from_ref(sample_val).cast(),
@@ -6797,7 +6796,7 @@ const _: () = {
     }
 
     holds!(strncmp_helper => [LinuxSafe, XDP]);
-    pending!(strncmp_no_helper => [LinuxSafe, XDP]);
+    holds!(strncmp_no_helper => [LinuxSafe, XDP]);
 };
 
 /// `progs/netif_receive_skb.c:9` to `:196` with `progs/btf_ptr.h`,

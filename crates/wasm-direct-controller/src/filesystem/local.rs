@@ -1,5 +1,6 @@
 //! Local filesystem streams submit to the session catalog's owner task.
 use super::{Backend, Owner, Settings, consts::*};
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet},
@@ -19,11 +20,9 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::{AsRawFd, RawFd},
-    future::{LocalJoinHandle, spawn_local},
     futures::{
         self, FutureExt, StreamExt,
         future::{Either, FusedFuture, select},
-        stream::FuturesUnordered,
     },
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -87,7 +86,9 @@ impl Catalog {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         let answer = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await.and_then(|result| result),
+            Ok(()) => crate::task::receive(&reply.rx)
+                .await
+                .and_then(|result| result),
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -118,7 +119,7 @@ impl Sessions {
             complete(started.tx, Ok(commands.tx.detach())).await;
             run(commands).await
         });
-        let answer = started.rx.next().await;
+        let answer = crate::task::receive(&started.rx).await;
         let closed = started.rx.close().await;
         let commands = answer??;
         closed?;
@@ -212,24 +213,34 @@ impl Sessions {
                 .map(|value| serde_json::from_value(value.clone()))
                 .transpose()?
                 .unwrap_or_default();
-        let transport = if connections.is_empty() {
-            None
-        } else {
-            Some(
-                wasm_direct_fs_websocket::host::Session::open(
-                    self.runtime.clone(),
-                    connections,
-                )
-                .await?,
-            )
-        };
-        // 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
-        // The mounted stream retains its source and pending file flushes;
-        // data IO does not clone the controller inventory on every command.
-        // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
-        // 허용하고, 예외는 없다."
-        let block = if mounted && transport.is_none() {
-            let resource = document
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        let prepared = {
+            let settings = settings.clone();
+            let user = user.clone();
+            let location = location.to_string();
+            let input = input.clone();
+            let runtime = self.runtime.clone();
+            let operations = self.operations.clone();
+            async move {
+                let transport = if connections.is_empty() {
+                    None
+                } else {
+                    Some(
+                        wasm_direct_fs_websocket::host::Session::open(
+                            runtime,
+                            connections,
+                        )
+                        .await?,
+                    )
+                };
+                // 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
+                // The mounted stream retains its source and pending file
+                // flushes; data IO does not clone the controller inventory on
+                // every command. 교시: "마운트 드라이버는 NVMe-over-WebSocket,
+                // FS-over-WebSocket 만 허용하고, 예외는 없다."
+                let block = if mounted && transport.is_none() {
+                    let resource = document
                 .resources
                 .values()
                 .find(|resource| {
@@ -240,76 +251,82 @@ impl Sessions {
                         && resource.details["filesystemRoot"] != true
                 })
                 .cloned();
-            match resource {
-                Some(resource) => Some(
-                    super::block::Block::open(
-                        &resource,
-                        input["readOnly"].as_bool().unwrap_or(false),
-                    )
-                    .await?,
-                ),
-                None => None,
-            }
-        } else {
-            None
-        };
-        let namespace = block.as_ref().map(|block| block.namespace.clone());
-        let queue = if mounted && transport.is_none() && block.is_none() {
-            Some(
-                crate::files::open_queue(settings, user, &document, location)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
-        // 서브시스템이기도 하다."
-        // Store mutations and browser operations use the same owner task.
-        let queue = match queue {
-            Some(queue) if queue.is_virtual() => {
-                queue.close().await?;
-                None
-            }
-            queue => queue,
-        };
-        // 교시: "파일시스템에서 마운트가능한 디렉토리 및 장치는 우측 탭에
-        // '열기' 뿐만 아니라 '마운트' 버튼도 추가한다."
-        let prefix = input["path"].as_str().unwrap_or_default();
-        if !prefix.is_empty() {
-            let metadata = json!({"command":"stat","path":prefix});
-            let directory = match &queue {
-                Some(queue) => queue.execute(&metadata, &[]).await?,
-                None => {
-                    self.operations
-                        .execute(
-                            settings,
-                            user,
-                            &document,
-                            Some(location),
-                            &metadata,
-                            &[],
+                    match resource {
+                        Some(resource) => Some(
+                            super::block::Block::open(
+                                &resource,
+                                input["readOnly"].as_bool().unwrap_or(false),
+                            )
+                            .await?,
+                        ),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                let queue = if mounted && transport.is_none() && block.is_none()
+                {
+                    Some(
+                        crate::files::open_queue(
+                            &settings, &user, &document, &location,
                         )
-                        .await?
+                        .await?,
+                    )
+                } else {
+                    None
+                };
+                // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+                // 서브시스템이기도 하다."
+                // Store mutations and browser operations use the same owner
+                // task.
+                let queue = match queue {
+                    Some(queue) if queue.is_virtual() => {
+                        queue.close().await?;
+                        None
+                    }
+                    queue => queue,
+                };
+                // 교시: "파일시스템에서 마운트가능한 디렉토리 및 장치는 우측
+                // 탭에 '열기' 뿐만 아니라 '마운트' 버튼도 추가한다."
+                let prefix = input["path"].as_str().unwrap_or_default();
+                if !prefix.is_empty() {
+                    let metadata = json!({"command":"stat","path":prefix});
+                    let directory = match &queue {
+                        Some(queue) => queue.execute(&metadata, &[]).await?,
+                        None => {
+                            operations
+                                .execute(
+                                    &settings,
+                                    &user,
+                                    &document,
+                                    Some(&location),
+                                    &metadata,
+                                    &[],
+                                )
+                                .await?
+                        }
+                    };
+                    if directory.metadata["directory"] != true {
+                        return Err(ErrorKind::NotADirectory.into());
+                    }
                 }
-            };
-            if directory.metadata["directory"] != true {
-                return Err(ErrorKind::NotADirectory.into());
+                let owner = Owner {
+                    settings: settings.clone(),
+                    document,
+                    user: user.clone(),
+                    location: location.to_string(),
+                    prefix: prefix.into(),
+                    operations,
+                    queue,
+                    block,
+                    remote: transport.as_ref().map(|session| session.remote()),
+                    transport,
+                };
+                owner.validate().await?;
+                Ok(owner)
             }
-        }
-        let owner = Owner {
-            settings: settings.clone(),
-            document,
-            user: user.clone(),
-            location: location.to_string(),
-            prefix: prefix.into(),
-            operations: self.operations.clone(),
-            queue,
-            block,
-            remote: transport.as_ref().map(|session| session.remote()),
-            transport,
         };
-        owner.validate().await?;
-        let backend = Backend::open(owner).await?;
+        let (backend, namespace) = Backend::open(prepared).await?;
         let mut random = [0u8; SECRET_BYTES];
         builtins::clock::fill_random(&mut random).await?;
         let id = wasm_direct_fs::hex(&random);
@@ -420,73 +437,83 @@ impl Access {
             &crate::accounts::Authentication,
         >,
     ) -> Result<()> {
+        #[cfg(not(windows))]
         let mut connection = Client::accepted(fd);
-        let (mut receiver, sender) = connection.split();
-        let first = match select(
-            pin!(receiver.recv_limit(HANDSHAKE_BYTES)),
-            pin!(builtins::time::sleep(Duration::from_secs(
-                HANDSHAKE_SECONDS,
-            ))),
-        )
-        .await
-        {
-            Either::Left((message, _)) => {
-                message?.ok_or(ErrorKind::UnexpectedEof)?
-            }
-            Either::Right((result, _)) => {
-                result?;
-                return Err(ErrorKind::TimedOut.into());
-            }
-        };
-        self.authenticate(
-            &first,
-            #[cfg(feature = "accounts")]
-            authentication,
-        )
-        .await?;
-        let value: Value = serde_json::from_slice(&first.bytes)?;
-        let queue = u16::try_from(
-            value["queue"].as_u64().ok_or(ErrorKind::InvalidInput)?,
-        )
-        .map_err(|_| ErrorKind::InvalidInput)?;
-        catalog
-            .request(|reply| Command::Claim(self.id.clone(), fd, queue, reply))
-            .await?;
-        sender
-            .send(
-                true,
-                &serde_json::to_vec(&json!({
-                    "type":"connected","queue":queue,
-                    "protocol":if self.namespace.is_some() {
-                        wasm_direct_fs_websocket::nvme::PROTOCOL
-                    } else { PROTOCOL },
-                    "depth":self.depth,"maxData":MAX_DATA,
-                }))?,
-            )
-            .await?;
-        let parameters = Parameters {
-            id: queue,
-            depth: self.depth,
-            bytes: self.bytes,
-        };
-        if let Some(namespace) = &self.namespace {
-            wasm_direct_fs_websocket::serve_nvme(
-                &mut receiver,
-                sender,
-                parameters,
-                &self.backend,
-                namespace,
+        #[cfg(windows)]
+        let mut connection = Client::accepted(fd).await?;
+        let answer = async {
+            let (mut receiver, sender) = connection.split();
+            let first = match select(
+                pin!(receiver.recv_limit(HANDSHAKE_BYTES)),
+                pin!(builtins::time::sleep(Duration::from_secs(
+                    HANDSHAKE_SECONDS,
+                ))),
             )
             .await
-        } else {
-            wasm_direct_fs_websocket::serve(
-                &mut receiver,
-                sender,
-                parameters,
-                &self.backend,
+            {
+                Either::Left((message, _)) => {
+                    message?.ok_or(ErrorKind::UnexpectedEof)?
+                }
+                Either::Right((result, _)) => {
+                    result?;
+                    return Err(ErrorKind::TimedOut.into());
+                }
+            };
+            self.authenticate(
+                &first,
+                #[cfg(feature = "accounts")]
+                authentication,
             )
-            .await
+            .await?;
+            let value: Value = serde_json::from_slice(&first.bytes)?;
+            let queue = u16::try_from(
+                value["queue"].as_u64().ok_or(ErrorKind::InvalidInput)?,
+            )
+            .map_err(|_| ErrorKind::InvalidInput)?;
+            catalog
+                .request(|reply| {
+                    Command::Claim(self.id.clone(), fd, queue, reply)
+                })
+                .await?;
+            sender
+                .send(
+                    true,
+                    &serde_json::to_vec(&json!({
+                        "type":"connected","queue":queue,
+                        "protocol":if self.namespace.is_some() {
+                            wasm_direct_fs_websocket::nvme::PROTOCOL
+                        } else { PROTOCOL },
+                        "depth":self.depth,"maxData":MAX_DATA,
+                    }))?,
+                )
+                .await?;
+            let parameters = Parameters {
+                id: queue,
+                depth: self.depth,
+                bytes: self.bytes,
+            };
+            if let Some(namespace) = &self.namespace {
+                wasm_direct_fs_websocket::serve_nvme(
+                    &mut receiver,
+                    sender,
+                    parameters,
+                    &self.backend,
+                    namespace,
+                )
+                .await
+            } else {
+                wasm_direct_fs_websocket::serve(
+                    &mut receiver,
+                    sender,
+                    parameters,
+                    &self.backend,
+                )
+                .await
+            }
         }
+        .await;
+        let closed = connection.close().await;
+        answer.and(closed)
     }
 
     async fn authenticate(
@@ -544,7 +571,7 @@ async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
 // 식으로 작업 큐를 구성해 처리해야 한다."
 async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut sessions = BTreeMap::<String, Session>::new();
-    let mut deadlines = FuturesUnordered::<Deadline>::new();
+    let mut deadlines = crate::task::Pending::<Deadline>::new();
     let mut closing = None;
     let answer = {
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"

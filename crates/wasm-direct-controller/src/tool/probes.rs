@@ -6,7 +6,7 @@ use super::{Exit, Probe};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     fd::RawFd,
-    pipe::{TypedPipe2, TypedTx},
+    pipe::TypedTx,
     result::Result,
     thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
 };
@@ -20,7 +20,7 @@ pub struct Probes {
     commands: TypedTx<Command, RawFd>,
 }
 
-pub(crate) struct Start(TypedPipe2<Command>);
+pub(crate) struct Start(TypedTx<Result<TypedTx<Command, RawFd>>>);
 
 #[derive(Debug)]
 enum Command {
@@ -32,10 +32,7 @@ impl Probes {
     pub(crate) async fn open(
         runtime: RuntimeBuilder,
     ) -> Result<(Self, ThreadPool<Start>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let probes = Self {
-            commands: commands.tx.detach(),
-        };
+        let started = builtins::pipe::pipe2(consts::REPLIES).await?;
         let workers = PoolBuilder {
             cpu_affinity: false,
             max_local_threads: consts::WORKERS,
@@ -43,15 +40,19 @@ impl Probes {
         }
         .build(run)
         .await?;
-        workers.send(Start(commands)).await?;
-        Ok((probes, workers))
+        workers.send(Start(started.tx)).await?;
+        let answer = crate::task::receive(&started.rx).await;
+        let closed = started.rx.close().await;
+        let commands = answer??;
+        closed?;
+        Ok((Self { commands }, workers))
     }
 
     pub(crate) async fn read(&self, probe: Probe) -> Result<Exit> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer =
             match self.commands.send(Command::Read(probe, reply.tx)).await {
-                Ok(()) => reply.rx.next().await,
+                Ok(()) => crate::task::receive(&reply.rx).await,
                 Err(error) => Err(error),
             };
         let closed = reply.rx.close().await;
@@ -63,7 +64,7 @@ impl Probes {
     pub(crate) async fn close(&self) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer = match self.commands.send(Command::Close(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -90,7 +91,13 @@ fn observe(probe: Probe) -> Result<Exit> {
 
 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
 async fn run(args: ThreadArgs<Start>) -> Result<()> {
-    let Start(commands) = args.signal.next().await?;
+    let Start(started) = args.signal.next().await?;
+    let commands = builtins::pipe::pipe2(consts::REQUESTS).await;
+    let endpoint = commands.as_ref().map(|queue| queue.tx.detach());
+    let sent = started.send(endpoint.map_err(Clone::clone)).await;
+    let closed = started.close().await;
+    let commands = commands?;
+    sent.and(closed)?;
     let answer = async {
         loop {
             match commands.rx.next().await? {

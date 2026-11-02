@@ -6,6 +6,10 @@ use core::time::Duration;
 pub(crate) const UNMOUNT: &str = "unmount";
 #[cfg(windows)]
 pub(super) const UNMOUNTED: &str = "unmounted";
+#[cfg(windows)]
+pub(super) const MOUNTED: &str = "mounted";
+#[cfg(windows)]
+pub(super) const MOUNTED_FILESYSTEM: &str = "wasm-direct-fs";
 pub(super) const PART: usize = 1 << 20;
 pub(super) const ENCODED_PART: usize = PART.div_ceil(3) * 4;
 pub(super) const PAGE_ENTRIES: usize = 1000;

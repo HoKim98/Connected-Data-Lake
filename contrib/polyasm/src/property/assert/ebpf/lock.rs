@@ -1531,6 +1531,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog(i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_trace_printk(FMT.as_ptr(), 3);
         }
@@ -1539,6 +1540,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_helper_subprog(mut i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_copy_from_user(ptr::from_mut(&mut i).cast(), 4, ptr::null());
         }
@@ -1547,6 +1549,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_kfunc_subprog(mut i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_copy_from_user_str(
                 ptr::from_mut(&mut i).cast(),
@@ -1561,6 +1564,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog_calling_sleepable_global(i: i32) -> i32 {
+        global();
         if i == 0 {
             global_sleepable_kfunc_subprog(i);
         }
@@ -1885,6 +1889,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog(i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_trace_printk(FMT.as_ptr(), 3);
         }
@@ -1893,6 +1898,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_helper_subprog(mut i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_copy_from_user(ptr::from_mut(&mut i).cast(), 4, ptr::null());
         }
@@ -1901,6 +1907,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_kfunc_subprog(mut i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_copy_from_user_str(
                 ptr::from_mut(&mut i).cast(),
@@ -1915,6 +1922,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog_calling_sleepable_global(i: i32) -> i32 {
+        global();
         if i == 0 {
             global_sleepable_kfunc_subprog(i);
         }
@@ -2340,17 +2348,14 @@ const _: () = {
 /// times: the kernel ends the five loads.
 const _: () = {
     #[inline(never)]
-    fn global_subprog(ctx: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
+    fn global_subprog(ctx: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         global();
         let mut ret: i32 = 0;
-        let protocol =
-            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 16)).cast_signed();
+        let protocol = low32(load32(ctx.cast::<u8>(), 16)).cast_signed();
         if protocol != 0 {
             ret = ret.wrapping_add(protocol);
         }
-        ret.wrapping_add(
-            low32(load32(ptr::from_ref(ctx).cast::<u8>(), 8)).cast_signed(),
-        )
+        ret.wrapping_add(low32(load32(ctx.cast::<u8>(), 8)).cast_signed())
     }
 
     #[inline(never)]
@@ -2364,7 +2369,7 @@ const _: () = {
         ret.wrapping_add(
             low32(load32(ptr::from_ref(ctx).cast::<u8>(), 0)).cast_signed(),
         )
-        .wrapping_add(global_subprog(ctx))
+        .wrapping_add(global_subprog(ptr::from_ref(ctx)))
     }
 
     #[inline(never)]
@@ -2375,7 +2380,7 @@ const _: () = {
         let mut ret: i32 = 0;
         bpf_spin_lock(lock_a.as_mut_ptr());
         if load32(ptr::from_ref(ctx).cast::<u8>(), 8) == 42 {
-            ret = global_subprog(ctx);
+            ret = global_subprog(ptr::from_ref(ctx));
         }
         bpf_spin_unlock(lock_a.as_mut_ptr());
         i64::from(ret).cast_unsigned()
@@ -2397,6 +2402,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog_int(i: i32) -> i32 {
+        global();
         if i != 0 {
             let fmt = *b"%p\0";
             bpf_trace_printk(fmt.as_ptr(), 3);
@@ -2406,6 +2412,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_helper_subprog(i: i32) -> i32 {
+        global();
         let mut i = i;
         if i != 0 {
             bpf_copy_from_user((&raw mut i).cast(), 4, ptr::null());
@@ -2415,6 +2422,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_kfunc_subprog(i: i32) -> i32 {
+        global();
         let mut i = i;
         if i != 0 {
             bpf_copy_from_user_str((&raw mut i).cast(), 4, ptr::null(), 0);
@@ -2425,6 +2433,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog_calling_sleepable_global(i: i32) -> i32 {
+        global();
         if i == 0 {
             global_sleepable_kfunc_subprog(i);
         }
@@ -3670,6 +3679,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_helper_subprog(mut i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_copy_from_user((&raw mut i).cast(), 4, ptr::null());
         }
@@ -3678,6 +3688,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_sleepable_kfunc_subprog(mut i: i32) -> i32 {
+        global();
         if i != 0 {
             bpf_copy_from_user_str((&raw mut i).cast(), 4, ptr::null(), 0);
         }
@@ -3687,6 +3698,7 @@ const _: () = {
 
     #[inline(never)]
     fn global_subprog_calling_sleepable_global(i: i32) -> i32 {
+        global();
         if i == 0 {
             global_sleepable_kfunc_subprog(i);
         }

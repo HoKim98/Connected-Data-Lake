@@ -128,11 +128,11 @@ const _: () = {
     sockmap_programs!(BPF_MAP_TYPE_SOCKMAP);
 
     holds!(bpf_prog1, bpf_sockmap, bpf_prog8 => [LinuxSafe, XDP]);
+    pending!(bpf_prog9 => [LinuxSafe, XDP]);
     pending!(
         bpf_prog2,
         bpf_prog4,
         bpf_prog6,
-        bpf_prog9,
         bpf_prog10,
         => [LinuxSafe, XDP]
     );
@@ -179,11 +179,11 @@ const _: () = {
     sockmap_programs!(BPF_MAP_TYPE_SOCKHASH);
 
     holds!(bpf_prog1, bpf_sockmap, bpf_prog8 => [LinuxSafe, XDP]);
+    pending!(bpf_prog9 => [LinuxSafe, XDP]);
     pending!(
         bpf_prog2,
         bpf_prog4,
         bpf_prog6,
-        bpf_prog9,
         bpf_prog10,
         => [LinuxSafe, XDP]
     );
@@ -744,7 +744,6 @@ const _: () = {
     #[inline(never)]
     fn prog_msg_verdict_common(
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
-        socket_storage: &'static BpfMap,
         pid_tgid: u64,
     ) -> i32 {
         let task: *const u8 =
@@ -755,8 +754,12 @@ const _: () = {
             ptr::from_ref(msg).cast::<u8>(),
             72,
         ));
-        let sk_stg =
-            bpf_sk_storage_get(socket_storage, sk.cast(), ptr::null_mut(), 1);
+        let sk_stg = bpf_sk_storage_get(
+            &raw const SOCKET_STORAGE,
+            sk.cast(),
+            ptr::null_mut(),
+            1,
+        );
         if sk_stg.is_null() {
             return 0;
         }
@@ -770,7 +773,7 @@ const _: () = {
         if pid != tpid {
             verdict = 0;
         }
-        bpf_sk_storage_delete(socket_storage, sk.cast());
+        bpf_sk_storage_delete(&raw const SOCKET_STORAGE, sk.cast());
         verdict
     }
 
@@ -779,8 +782,7 @@ const _: () = {
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         pid_tgid: u64,
     ) -> u64 {
-        i64::from(prog_msg_verdict_common(msg, &SOCKET_STORAGE, pid_tgid))
-            .cast_unsigned()
+        i64::from(prog_msg_verdict_common(msg, pid_tgid)).cast_unsigned()
     }
 
     #[inline(never)]
@@ -788,8 +790,7 @@ const _: () = {
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         pid_tgid: u64,
     ) -> u64 {
-        i64::from(prog_msg_verdict_common(msg, &SOCKET_STORAGE, pid_tgid))
-            .cast_unsigned()
+        i64::from(prog_msg_verdict_common(msg, pid_tgid)).cast_unsigned()
     }
 
     #[inline(never)]
@@ -797,8 +798,7 @@ const _: () = {
         msg: &SkMsgMd<BPF_PROG_TYPE_SK_MSG, BPF_SK_MSG_VERDICT>,
         pid_tgid: u64,
     ) -> u64 {
-        i64::from(prog_msg_verdict_common(msg, &SOCKET_STORAGE, pid_tgid))
-            .cast_unsigned()
+        i64::from(prog_msg_verdict_common(msg, pid_tgid)).cast_unsigned()
     }
 
     #[inline(never)]

@@ -119,19 +119,33 @@ async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
     }) {
         return Err(ErrorKind::InvalidInput.into());
     }
+    let lookup = matches!(&request, Client::Get(_));
     let answer = transport::client(request).await?;
-    if public_key.is_some()
-        && answer.status == consts::HTTP_OK
-        && path != crate::consts::HEALTH_ROUTE
-    {
-        // 교시: "익명링크: 다른 URL 로 리디렉션. GET 요청만 접수.
-        // Authorization 헤더 불필요 (무시)."
-        let link: Link = serde_json::from_value(answer.body)?;
-        let mut response = handle.response(consts::HTTP_REDIRECT).await?;
-        response.append_header(consts::LOCATION, &link.destination);
-        response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
-        response.append_header(consts::CONNECTION, consts::CLOSE);
-        return response.body(Vec::new()).await;
+    if lookup && answer.status == consts::HTTP_OK {
+        let link: Link = serde_json::from_value(answer.body.clone())?;
+        // 교시: "https://go.mobilex.kr/<짧은 TTL key> 형식으로
+        // 익명링크 공유 기능을 구현한다."
+        // Consensus can finish after the submitted lookup's expiry.
+        // The HTTP response uses the stored absolute deadline unchanged.
+        if link.expires_at <= transport::now().await? {
+            return response(
+                handle,
+                Answer::new(
+                    consts::HTTP_NOT_FOUND,
+                    serde_json::json!({(consts::FIELD_ERROR): consts::LINK_EXPIRED}),
+                ),
+            )
+            .await;
+        }
+        if public_key.is_some() {
+            // 교시: "익명링크: 다른 URL 로 리디렉션. GET 요청만 접수.
+            // Authorization 헤더 불필요 (무시)."
+            let mut response = handle.response(consts::HTTP_REDIRECT).await?;
+            response.append_header(consts::LOCATION, &link.destination);
+            response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
+            response.append_header(consts::CONNECTION, consts::CLOSE);
+            return response.body(Vec::new()).await;
+        }
     }
     response(handle, answer).await
 }

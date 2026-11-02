@@ -33,10 +33,12 @@
 //!
 //! The eBPF programs of `lib/test_bpf.c` (the `INTERNAL` programs of
 //! `tests[]`, its eBPF `.fill_helper` programs and the programs of
-//! `tail_call_tests[]`) stand outside every family: `test_bpf` creates them
-//! through `bpf_prog_alloc` and `bpf_prog_select_runtime` and runs them
-//! through the interpreter and the JIT, with no static check of the verifier
-//! on them (`bpf_check` stays uncalled), so they state no verifier verdict.
+//! `tail_call_tests[]`), which `test_bpf` creates through `bpf_prog_alloc`
+//! and `bpf_prog_select_runtime` with `bpf_check` uncalled, stand in the
+//! families of their instructions, each with the verdict `bpf_check` gives
+//! the same instructions as a socket filter of the privileged loader and the
+//! verdict of uBPF `validate`, as the module doc of the eBPF checks reads
+//! them.
 //!
 //! A classic program reads as Rust in one fixed way:
 //!

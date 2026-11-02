@@ -15,18 +15,18 @@ pub type Index = u64;
 pub type NodeId = u64;
 pub type Term = u64;
 
+#[cfg(feature = "service")]
+mod engine;
 #[cfg(feature = "consensus")]
 mod journal;
 #[cfg(feature = "consensus")]
 mod membership;
 #[cfg(feature = "consensus")]
 mod message;
-#[cfg(feature = "client")]
-mod service;
-#[cfg(feature = "service")]
-mod engine;
 #[cfg(feature = "service")]
 mod owner;
+#[cfg(feature = "client")]
+mod service;
 #[cfg(feature = "service")]
 mod storage;
 #[cfg(feature = "service")]
@@ -41,7 +41,7 @@ pub use self::{
 
 #[cfg(feature = "client")]
 pub use self::service::{Application, Client, Config, Operation, Request};
+#[cfg(feature = "service")]
+pub use self::service::{Departure, Service};
 #[cfg(feature = "placement")]
 pub use self::service::{Partition, Placement, Replica};
-#[cfg(feature = "service")]
-pub use self::service::Service;

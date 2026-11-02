@@ -5,6 +5,8 @@ mod boolean;
 mod bpf;
 #[path = "engine/judgment.rs"]
 mod judgment;
+#[path = "engine/owned.rs"]
+mod owned;
 
 use super::types::{CIRCUIT_INPUT_WIRES, Gate, Options, Outcome, Rule};
 use core::{
@@ -19,7 +21,6 @@ pub(crate) const STACK: u8 = 3;
 pub(crate) const AND: u32 = 0;
 pub(crate) const OR: u32 = 1;
 pub(crate) const XOR: u32 = 2;
-pub(crate) const VARIABLES: usize = 5 * 64;
 
 /// Supplies admission memory and a periodic cancellation point.
 ///
@@ -51,6 +52,10 @@ pub(crate) unsafe trait Zero: Copy {}
 unsafe impl Zero for u8 {}
 // SAFETY: All bit patterns represent valid integers.
 unsafe impl Zero for u32 {}
+// SAFETY: All bit patterns represent valid integers.
+unsafe impl Zero for u64 {}
+// SAFETY: All bit patterns represent signed integers.
+unsafe impl Zero for i32 {}
 
 pub(crate) struct Buffer<'a, T: Zero, M: Memory + ?Sized> {
     pointer: NonNull<T>,
@@ -224,11 +229,15 @@ pub(crate) struct Engine<'a, M: Memory + ?Sized> {
     frames: Buffer<'a, Frame, M>,
     landings: Buffer<'a, u8, M>,
     pub(crate) arguments: Buffer<'a, Word, M>,
+    input_order: Option<Buffer<'a, u32, M>>,
+    pub(crate) assignment: Option<Buffer<'a, u64, M>>,
     output: Option<Buffer<'a, u32, M>>,
     pub(crate) options: Options,
     pub(crate) used: u32,
+    pub(crate) peak: u32,
+    pub(crate) collect_at: u32,
     pub(crate) covered: u32,
-    work: u32,
+    work: u64,
 }
 
 fn bucket(a: u32, b: u32, c: u32) -> usize {
@@ -247,6 +256,18 @@ impl<'a, M: Memory + ?Sized> Engine<'a, M> {
         count: usize,
         output: bool,
     ) -> Option<Self> {
+        Self::with_arguments(memory, result, options, count, output, 5)
+    }
+
+    pub(crate) fn with_arguments(
+        memory: &'a M,
+        result: &'a mut Outcome,
+        options: Options,
+        count: usize,
+        output: bool,
+        arguments: usize,
+    ) -> Option<Self> {
+        if !(1..=1024).contains(&arguments) { return None; }
         let slots = (wide(options.nodes) * 2).next_power_of_two();
         Some(Self {
             memory,
@@ -254,9 +275,11 @@ impl<'a, M: Memory + ?Sized> Engine<'a, M> {
             nodes: Buffer::new(wide(options.nodes), memory)?,
             unique: Buffer::new(slots, memory)?,
             cache: Buffer::new(slots, memory)?,
-            frames: Buffer::new(VARIABLES + 1, memory)?,
+            frames: Buffer::new(arguments * 64 + 1, memory)?,
             landings: Buffer::new(count, memory)?,
-            arguments: Buffer::new(5, memory)?,
+            arguments: Buffer::new(arguments, memory)?,
+            input_order: None,
+            assignment: None,
             output: if output {
                 Some(Buffer::new(64, memory)?)
             } else {
@@ -264,23 +287,107 @@ impl<'a, M: Memory + ?Sized> Engine<'a, M> {
             },
             options,
             used: 2,
+            peak: 2,
+            collect_at: options.nodes / 2,
             covered: 0,
             work: 0,
         })
     }
 
-    pub(crate) fn inputs(&mut self) {
+    pub(crate) fn order_inputs(&mut self, offsets: &[u16]) -> Option<()> {
+        if offsets.is_empty() { return Some(()); }
+        let count = self.arguments.len();
+        if offsets.len() != count { return None; }
+        let mut variables = Buffer::<u64, M>::new(count * 64, self.memory)?;
         for bit in 0..64 {
-            for argument in 0..5 {
+            for (argument, &offset) in offsets.iter().enumerate() {
+                variables[bit * count + argument] =
+                    ((bit + usize::from(offset)) as u64) << 32
+                    | (argument as u64) << 16 | bit as u64;
+            }
+        }
+        variables.sort_unstable();
+        let mut order = Buffer::new(count * 64, self.memory)?;
+        for (rank, &entry) in variables.iter().enumerate() {
+            let argument = ((entry >> 16) & 0xffff) as usize;
+            let bit = (entry & 0xffff) as usize;
+            order[bit * count + argument] = narrow(rank);
+        }
+        self.input_order = Some(order);
+        Some(())
+    }
+
+    pub(crate) fn inputs(&mut self) {
+        let count = self.arguments.len();
+        for bit in 0..64 {
+            for argument in 0..count {
                 self.arguments[argument].kind = SCALAR;
-                self.arguments[argument].bits[bit] =
-                    self.node(narrow(bit * 5 + argument), 0, 1);
+                let variable = self.input_order.as_ref()
+                    .map_or(narrow(bit * count + argument), |order| order[bit * count + argument]);
+                self.arguments[argument].bits[bit] = self.node(variable, 0, 1);
             }
         }
     }
 }
 
 impl<M: Memory + ?Sized> Engine<'_, M> {
+    pub(crate) fn collect(&mut self, roots: &mut [u32]) -> bool {
+        let old = self.used;
+        let Some(mut map) = Buffer::<u32, M>::new(wide(old), self.memory) else {
+            self.fail(3); return false;
+        };
+        let marked = u32::MAX;
+        for &root in roots.iter().chain(core::iter::once(&self.covered)) {
+            if root >= old { self.fail(4); return false; }
+            if root > 1 { map[wide(root)] = marked; }
+        }
+        for word in &*self.arguments {
+            for &bit in &word.bits { if bit > 1 { map[wide(bit)] = marked; } }
+        }
+        if let Some(outputs) = self.output.as_ref() {
+            for &bit in &**outputs { if bit > 1 { map[wide(bit)] = marked; } }
+        }
+        for ordinal in (2..wide(old)).rev() {
+            if !self.spend() { return false; }
+            if map[ordinal] == marked {
+                let node = self.nodes[ordinal];
+                if node.low > 1 { map[wide(node.low)] = marked; }
+                if node.high > 1 { map[wide(node.high)] = marked; }
+            }
+        }
+        map[1] = 1;
+        let mut kept = 2;
+        for ordinal in 2..wide(old) {
+            if map[ordinal] == marked {
+                let node = self.nodes[ordinal];
+                self.nodes[wide(kept)] = Node { variable: node.variable,
+                    low: map[wide(node.low)], high: map[wide(node.high)] };
+                map[ordinal] = kept;
+                kept += 1;
+            }
+        }
+        for root in roots { *root = map[wide(*root)]; }
+        for word in &mut *self.arguments {
+            for bit in &mut word.bits { *bit = map[wide(*bit)]; }
+        }
+        if let Some(outputs) = self.output.as_mut() {
+            for bit in &mut **outputs { *bit = map[wide(*bit)]; }
+        }
+        self.covered = map[wide(self.covered)];
+        self.unique.fill(0);
+        self.cache.fill(Cache::default());
+        let mask = self.unique.len() - 1;
+        for ordinal in 2..kept {
+            let node = self.nodes[wide(ordinal)];
+            let mut slot = bucket(node.variable, node.low, node.high) & mask;
+            while self.unique[slot] != 0 { slot = (slot + 1) & mask; }
+            self.unique[slot] = ordinal;
+        }
+        self.used = kept;
+        self.collect_at = kept.saturating_add(self.options.nodes / 4).min(self.options.nodes - 1);
+        true
+    }
+
     pub(crate) fn fail(&mut self, status: u32) -> u32 {
         if self.result.status == 0 {
             self.result.status = status;
@@ -290,7 +397,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
 
     pub(crate) fn spend(&mut self) -> bool {
         self.work += 1;
-        if self.work > self.options.steps
+        if self.work > u64::from(self.options.steps) * (self.arguments.len() as u64).div_ceil(5)
             || (self.work & 1023 == 0 && !self.memory.checkpoint())
         {
             self.fail(3);
@@ -325,12 +432,28 @@ fn well_formed(image: &[u8], rules: &[Rule], options: Options) -> bool {
     parameters(rules, options)
 }
 
+pub(crate) fn owned_with<M: Memory + ?Sized>(
+    program: &[u8], relation: &[u8], inputs: usize, ordering: &[u16],
+    options: Options, memory: &M, assigned: &mut dyn FnMut(&[u64]),
+) -> Outcome {
+    let mut result = Outcome::default();
+    if owned::admit([program, relation], inputs, ordering, options, memory, &mut result, assigned).is_none()
+        && result.status == 0 { result.status = 3; }
+    result
+}
+
 pub(crate) fn parameters(rules: &[Rule], options: Options) -> bool {
+    frame_parameters(rules, options, 5, 1)
+}
+
+pub(crate) fn frame_parameters(rules: &[Rule], options: Options, inputs: usize, outputs: usize) -> bool {
     if rules.is_empty()
-        || rules.len() > 64
-        || !(512..=1048576).contains(&options.nodes)
-        || !(1..=1024).contains(&options.paths)
-        || !(1..=10000000).contains(&options.steps)
+        || !(1..=1024).contains(&inputs)
+        || !(1..=1024).contains(&outputs)
+        || rules.len() > 64.max(outputs * 4)
+        || !(512..=if inputs > 5 { 16777216 } else { 1048576 }).contains(&options.nodes)
+        || !(1..=if inputs > 5 { 16384 } else { 1024 }).contains(&options.paths)
+        || !(1..=if inputs > 5 { 4000000000 } else { 10000000 }).contains(&options.steps)
         || options.reserved != 0
     {
         return false;
@@ -341,11 +464,11 @@ pub(crate) fn parameters(rules: &[Rule], options: Options) -> bool {
             && rule.conditions[..wide(rule.condition_count)]
                 .iter()
                 .all(|c| {
-                    c.argument <= 5 && c.reserved == 0 && c.value & !c.mask == 0
+                    wide(c.argument) < inputs + outputs && c.reserved == 0 && c.value & !c.mask == 0
                 })
             && rule.projections[..wide(rule.projection_count)]
                 .iter()
-                .all(|p| p.value <= 5 && p.shift < 64)
+                .all(|p| wide(p.value) < inputs + outputs && p.shift < 64)
     })
 }
 

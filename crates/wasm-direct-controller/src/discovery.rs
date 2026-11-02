@@ -1072,44 +1072,59 @@ pub fn associate(document: &mut Document, catalog: &Value) -> bool {
 }
 
 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
-pub(crate) struct Observation {
+pub(crate) enum Observation {
+    Native(NativeObservation),
+    Clusters(Vec<(Cluster, Result<Vec<Resource>>)>),
+}
+
+pub(crate) struct NativeObservation {
     graph: Graph,
     resources: Vec<Resource>,
     machine: String,
-    clusters: Vec<(Cluster, Result<Vec<Resource>>)>,
+}
+
+// 교시: "모두 즉각 반응하고" "작업담당자 task 를 전용으로 만들어"
+// Local resources are published before external cluster requests complete.
+pub(crate) async fn native(settings: &Settings) -> Result<Observation> {
+    let (graph, resources) = local(settings).await?;
+    Ok(Observation::Native(NativeObservation {
+        graph,
+        resources,
+        machine: machine_id().await,
+    }))
 }
 
 async fn observe(
     settings: &Settings,
     mut known: Vec<Cluster>,
 ) -> Result<Observation> {
-    let (graph, resources) = local(settings).await?;
-    let machine = machine_id().await;
     let tools = settings.tools();
     if let Ok(clusters) = configured_clusters(&tools).await {
-        for cluster in clusters {
-            if !known.iter().any(|previous| {
-                previous.context == cluster.context
-                    && previous.namespace == cluster.namespace
-            }) {
-                known.push(cluster);
-            }
-        }
+        // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+        // The current native configuration owns its complete cluster list.
+        known = clusters;
     }
     let mut clusters = Vec::new();
     for registered in known {
         let resources = cluster(&tools, &registered).await;
         clusters.push((registered, resources));
     }
-    Ok(Observation {
-        graph,
-        resources,
-        machine,
-        clusters,
-    })
+    Ok(Observation::Clusters(clusters))
 }
 
 impl Observation {
+    pub(crate) fn apply(self, document: &mut Document) {
+        match self {
+            Self::Native(observation) => observation.apply(document),
+            Self::Clusters(clusters) => apply_clusters(document, clusters),
+        }
+        cluster_graph(document);
+        document.graph.normalize();
+        document.revision = document.revision.saturating_add(1);
+    }
+}
+
+impl NativeObservation {
     // 교시: "애초에 모든 코드에 lock, mutex, rwlock, semaphore, 공유자원이나
     // 이와 비슷한 것을 구현할 수 없다."
     // Apply native observations to the current ledger-owned document. Mounts,
@@ -1119,7 +1134,6 @@ impl Observation {
             mut graph,
             mut resources,
             machine,
-            clusters,
         } = self;
         // 교시: "모든 데이터는 wasm-direct-fs 체계로 관리되어야 한다."
         // A new observation keeps the memberships already established for this
@@ -1176,8 +1190,7 @@ impl Observation {
             !projections.contains(&edge.from) && !projections.contains(&edge.to)
         });
         // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-        // The current scan replaces its topology; published snapshots retain
-        // history.
+        // The native scan replaces the local topology and resources.
         document.graph = graph;
         document.resources.retain(|_, resource| {
             // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한
@@ -1194,41 +1207,76 @@ impl Observation {
         for resource in resources {
             document.resources.insert(resource.id.clone(), resource);
         }
-        for (registered, observation) in clusters {
-            if !document.clusters.iter().any(|known| {
-                known.context == registered.context
-                    && known.namespace == registered.namespace
-            }) {
-                document.clusters.push(registered.clone());
-            }
-            match observation {
-                Ok(resources) => {
-                    document.resources.retain(|_, resource| {
-                        resource.group != registered.context
-                            || resource.namespace != registered.namespace
-                    });
-                    for resource in resources {
-                        document
-                            .resources
-                            .insert(resource.id.clone(), resource);
-                    }
+    }
+}
+
+fn apply_clusters(
+    document: &mut Document,
+    clusters: Vec<(Cluster, Result<Vec<Resource>>)>,
+) {
+    // 교시: "클러스터 등록이나 파일시스템 등록, 설정 가져오기,
+    // 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
+    for previous in &document.clusters {
+        if !clusters.iter().any(|(current, _)| {
+            current.context == previous.context
+                && current.namespace == previous.namespace
+        }) {
+            document.resources.retain(|_, resource| {
+                resource.group != previous.context
+                    || resource.namespace != previous.namespace
+                    || resource.details["sourceController"].is_string()
+            });
+        }
+    }
+    document.clusters = clusters
+        .iter()
+        .map(|(current, _)| current.clone())
+        .collect();
+    document.graph.vertices.retain(|vertex| match &vertex.body {
+        Body::Cluster(_) => false,
+        Body::Machine(machine) if machine.origin == Origin::Kubernetes => {
+            document.resources.values().any(|resource| {
+                resource.kind == ResourceKind::Node
+                    && resource.details["platform"].as_str()
+                        == Some(platform::OS)
+                    && resource.machine == machine.machine_id
+            })
+        }
+        _ => true,
+    });
+    let vertices: BTreeSet<_> = document
+        .graph
+        .vertices
+        .iter()
+        .map(|vertex| vertex.id.as_str())
+        .collect();
+    document.graph.edges.retain(|edge| {
+        vertices.contains(edge.from.as_str())
+            && vertices.contains(edge.to.as_str())
+    });
+    for (registered, observation) in clusters {
+        match observation {
+            Ok(resources) => {
+                document.resources.retain(|_, resource| {
+                    resource.group != registered.context
+                        || resource.namespace != registered.namespace
+                });
+                for resource in resources {
+                    document.resources.insert(resource.id.clone(), resource);
                 }
-                Err(error) => {
-                    if let Some(resource) =
-                        document.resources.values_mut().find(|resource| {
-                            resource.kind == ResourceKind::Kubernetes
-                                && resource.group == registered.context
-                                && resource.namespace == registered.namespace
-                        })
-                    {
-                        resource.details["discoveryError"] =
-                            Value::String(error.to_string());
-                    }
+            }
+            Err(error) => {
+                if let Some(resource) =
+                    document.resources.values_mut().find(|resource| {
+                        resource.kind == ResourceKind::Kubernetes
+                            && resource.group == registered.context
+                            && resource.namespace == registered.namespace
+                    })
+                {
+                    resource.details["discoveryError"] =
+                        Value::String(error.to_string());
                 }
             }
         }
-        cluster_graph(document);
-        document.graph.normalize();
-        document.revision = document.revision.saturating_add(1);
     }
 }

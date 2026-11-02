@@ -14,7 +14,6 @@ use wasm_direct_core::{
     path::PathBuf,
     pipe::TypedTx,
     result::Result,
-    runtime::spawn_local,
 };
 use wasm_direct_fs_driver::{
     filesystem::{Metadata, WriteResult},
@@ -27,7 +26,7 @@ use wasm_direct_fs_websocket::{Reply, wire::MAX_DATA};
 // 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
 // 식으로 작업 큐를 구성해 처리해야 한다."
 pub(crate) struct Queue {
-    requests: TypedTx<Request>,
+    requests: TypedTx<Request, RawFd>,
     virtual_filesystem: bool,
 }
 
@@ -59,32 +58,37 @@ impl Queue {
             source,
             store,
         };
-        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
-        spawn_local(async move {
-            // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-            while let Ok(request) = requests.rx.next().await {
-                match request {
-                    Request::Execute {
-                        metadata,
-                        data,
-                        completion,
-                    } => {
-                        let result = owner.execute(&metadata, &data).await;
-                        let _ = completion.send(result).await;
-                        let _ = completion.close().await;
-                    }
-                    Request::Close { completion } => {
-                        let closed = requests.rx.close().await;
-                        let _ = completion.send(closed).await;
-                        let _ = completion.close().await;
-                        return;
+        let (requests, _) =
+            crate::task::owner(REQUEST_DEPTH, move |requests| async move {
+                // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+                while let Ok(request) = requests.rx.next().await {
+                    match request {
+                        Request::Execute {
+                            metadata,
+                            data,
+                            completion,
+                        } => {
+                            let result = owner.execute(&metadata, &data).await;
+                            let _ = completion.send(result).await;
+                            let _ = completion.close().await;
+                        }
+                        Request::Close { completion } => {
+                            let read = requests.rx.close().await;
+                            let write = requests.tx.close().await;
+                            let closed = read.and(write);
+                            let _ = completion.send(closed).await;
+                            let _ = completion.close().await;
+                            return Ok(());
+                        }
                     }
                 }
-            }
-            let _ = requests.rx.close().await;
-        });
+                let read = requests.rx.close().await;
+                let write = requests.tx.close().await;
+                read.and(write)
+            })
+            .await?;
         Ok(Self {
-            requests: requests.tx,
+            requests,
             virtual_filesystem,
         })
     }
@@ -106,7 +110,7 @@ impl Queue {
                 completion: completion.tx,
             })
             .await?;
-        let result = completion.rx.next().await?;
+        let result = crate::task::receive(&completion.rx).await?;
         completion.rx.close().await?;
         result
     }
@@ -118,7 +122,7 @@ impl Queue {
                 completion: completion.tx,
             })
             .await?;
-        let result = completion.rx.next().await?;
+        let result = crate::task::receive(&completion.rx).await?;
         completion.rx.close().await?;
         result
     }

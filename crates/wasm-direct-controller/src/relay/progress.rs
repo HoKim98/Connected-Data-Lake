@@ -1,6 +1,7 @@
 //! Separate owners keep status reads independent of the active network call.
 use super::{Connection, Identity, consts};
 use crate::Settings;
+use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use serde::Serialize;
 use wasm_direct_console::{User, control};
@@ -8,7 +9,6 @@ use wasm_direct_core::{
     builtins,
     error::bail,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -52,23 +52,40 @@ impl Progress {
     pub async fn open(
         settings: Settings,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let status = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let reports = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let progress = Self {
-            status: status.tx.detach(),
-            reports: reports.tx.detach(),
-        };
-        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-        // Both owners deliver completion through eDMA before their joins.
-        let statuses = crate::task::run(run_status(status));
-        let reporting =
-            crate::task::run(run_reports(settings, progress.clone(), reports));
+        let started = builtins::pipe::pipe2(consts::REPLIES).await?;
         let work = spawn_local(async move {
+            let queues = async {
+                let status = builtins::pipe::pipe2(consts::REQUESTS).await?;
+                let reports = builtins::pipe::pipe2(consts::REQUESTS).await?;
+                Ok::<_, wasm_direct_core::error::Error>((status, reports))
+            }
+            .await;
+            let endpoint = queues.as_ref().map(|(status, reports)| Self {
+                status: status.tx.detach(),
+                reports: reports.tx.detach(),
+            });
+            let sent = started.tx.send(endpoint.map_err(Clone::clone)).await;
+            let closed = started.tx.close().await;
+            let (status, reports) = queues?;
+            sent.and(closed)?;
+            let progress = Self {
+                status: status.tx.detach(),
+                reports: reports.tx.detach(),
+            };
+            // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+            // Status reads stay ready while this owner's report awaits I/O.
             let (statuses, reporting) =
-                wasm_direct_core::futures::future::join(statuses, reporting)
-                    .await;
+                wasm_direct_core::futures::future::join(
+                    run_status(status),
+                    run_reports(settings, progress, reports),
+                )
+                .await;
             statuses.and(reporting)
         });
+        let answer = crate::task::receive(&started.rx).await;
+        let closed = started.rx.close().await;
+        let progress = answer??;
+        closed?;
         Ok((progress, work))
     }
 
@@ -78,7 +95,7 @@ impl Progress {
     ) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self.status.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -93,7 +110,7 @@ impl Progress {
     pub async fn snapshot(&self) -> Result<Snapshot> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self.status.send(Status::Read(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -119,7 +136,7 @@ impl Progress {
             })
             .await
         {
-            Ok(()) => reply.rx.next().await?,
+            Ok(()) => crate::task::receive(&reply.rx).await?,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -131,7 +148,7 @@ impl Progress {
     pub async fn close(&self) -> Result<()> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let result = match self.reports.send(Report::Close(reply.tx)).await {
-            Ok(()) => reply.rx.next().await?,
+            Ok(()) => crate::task::receive(&reply.rx).await?,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

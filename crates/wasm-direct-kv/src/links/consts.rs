@@ -6,6 +6,8 @@ pub const PROGRAM: &str = "wasm-direct-kv";
 pub const OWNER: &str = "127.0.0.1:17942";
 pub const LINKS_ROUTE: &str = "/v1/links";
 pub const QUEUE: i32 = 128;
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+pub const DRAIN_QUEUE: i32 = 1;
 pub const KEY_BYTES: usize = 12;
 // 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는
 // 서비스를 그대로 사용할 계획이다."

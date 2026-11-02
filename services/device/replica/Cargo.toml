@@ -13,5 +13,11 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [dependencies]
+clap = { workspace = true, features = ["std"] }
 libc = { workspace = true }
+polyasm-format = { workspace = true }
+polytime-backend-interpret = { workspace = true, features = ["std"] }
+polytime-core = { workspace = true, features = ["std"] }
+polytime-plugin-signal = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["std"] }
 wasm-direct-service-device-smartssd = { path = "../smartssd", features = ["rdma", "kernel"] }

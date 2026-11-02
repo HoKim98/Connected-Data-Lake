@@ -248,7 +248,7 @@ const _: () = {
         resolved(&[a & bcd, a | c_has_a_long_name])
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/autoname.ys`, the RTLIL design `top` of unique names: the `$and`
@@ -260,7 +260,7 @@ const _: () = {
         resolved(&[a & b, a & b])
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/autoname.ys`, the RTLIL design `top` of the order, read four
@@ -762,7 +762,7 @@ const _: () = {
     }
 
     holds!(child => [Verilog]);
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/stat_high_level.ys` and `various/stat_high_level2.ys`, the RTLIL
@@ -793,7 +793,7 @@ const _: () = {
     }
 
     holds!(child => [Verilog]);
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/check.ys`, the first design `top` under `read -vlog2k`: the
@@ -966,7 +966,7 @@ const _: () = {
     }
 
     holds!(ff1 => [Verilog]);
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/check_proc_driver_conflict.ys`, the second design `top`:
@@ -1028,7 +1028,7 @@ const _: () = {
     }
 
     holds!(buffer => [Verilog]);
-    pending!(top, top_buffer, top_register => [Verilog]);
+    holds!(top, top_buffer, top_register => [Verilog]);
 };
 
 /// `various/printattr.ys`, the design `mux2`: `s_n = ~s`, `t0 = s & a`, `t1 =

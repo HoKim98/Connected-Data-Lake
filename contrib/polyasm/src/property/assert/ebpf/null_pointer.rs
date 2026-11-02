@@ -519,10 +519,12 @@ const _: () = {
             BPF_TRACE_RAW_TP,
         >,
     ) -> u64 {
-        let arg0 = kernel_pointer::<u8>(load64(
+        let arg0 = nullable_argument::<kernel::SkBuff>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        ));
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
+        .cast::<u8>();
         let r1 = arg0;
         let _r1 = load64(r1, 0);
         0
@@ -670,10 +672,12 @@ const _: () = {
             BPF_TRACE_RAW_TP,
         >,
     ) -> u64 {
-        let nullable_ctx = kernel_pointer::<u8>(load64(
+        let nullable_ctx = nullable_argument::<kernel::BpfTestmodTestReadCtx>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        ));
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
+        .cast::<u8>();
         load64(nullable_ctx, 16)
     }
 
@@ -769,10 +773,11 @@ const _: () = {
         tid: &i32,
         i: &mut i32,
     ) -> u64 {
-        let skb = ptr::with_exposed_provenance::<u8>(offset(load64(
+        let skb = nullable_argument::<kernel::SkBuff>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .map_or(ptr::null(), Trusted::as_ptr);
         let task = bpf_get_current_task_btf();
         if task.pid != *tid {
             return 0;

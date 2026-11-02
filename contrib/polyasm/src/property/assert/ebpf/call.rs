@@ -2794,7 +2794,7 @@ const _: () = {
         calls_conditional_call_4,
         => [LinuxSafe, XDP]
     );
-    pending!(
+    holds!(
         calls_conditional_call_5,
         calls_conditional_call_3,
         => [LinuxSafe, XDP]
@@ -5703,11 +5703,7 @@ const _: () = {
         test_two_callees,
         => [LinuxSafe, XDP]
     );
-    pending!(
-        test_bpf2bpf_dynptr_stack_arg,
-        test_async_cb_many_args,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_bpf2bpf_dynptr_stack_arg, test_async_cb_many_args => [LinuxSafe, XDP]);
 };
 
 /// `progs/stack_arg.c:178` to `:216` and `progs/stack_arg_kfunc.c:93` to
@@ -5901,17 +5897,7 @@ const _: () = {
         bpf_kfunc_call_stack_arg_timer(1, 2, 3, 4, 5, 6, 7, 8, 9, val)
     }
 
-    pending!(
-        test_stack_arg_scalar,
-        test_stack_arg_ptr,
-        test_stack_arg_mix,
-        test_stack_arg_dynptr,
-        test_stack_arg_mem,
-        test_stack_arg_iter,
-        test_stack_arg_const_str,
-        test_stack_arg_timer,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_stack_arg_scalar, test_stack_arg_ptr, test_stack_arg_mix, test_stack_arg_dynptr, test_stack_arg_mem, test_stack_arg_iter, test_stack_arg_const_str, test_stack_arg_timer => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_subprogs.c:9` to `:124`: the global functions `sub1(x)`
@@ -5943,34 +5929,34 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sub1(array: &'static BpfMap, x: i32) -> i32 {
+    fn sub1(x: i32) -> i32 {
         global();
         let key: i32 = 0;
-        bpf_map_lookup_elem(array, (&raw const key).cast());
+        bpf_map_lookup_elem(&raw const ARRAY, (&raw const key).cast());
         x.wrapping_add(1)
     }
 
     #[inline(never)]
-    fn sub2(array: &'static BpfMap, y: i32) -> i32 {
+    fn sub2(y: i32) -> i32 {
         global();
-        sub5(array, y.wrapping_add(2))
+        sub5(y.wrapping_add(2))
     }
 
     #[inline(never)]
-    fn sub3(array: &'static BpfMap, z: i32) -> i32 {
-        z.wrapping_add(3).wrapping_add(sub1(array, 4))
+    fn sub3(z: i32) -> i32 {
+        z.wrapping_add(3).wrapping_add(sub1(4))
     }
 
     #[inline(never)]
-    fn sub4(array: &'static BpfMap, w: i32) -> i32 {
+    fn sub4(w: i32) -> i32 {
         let key: i32 = 0;
-        bpf_map_lookup_elem(array, (&raw const key).cast());
-        w.wrapping_add(sub3(array, 5)).wrapping_add(sub1(array, 6))
+        bpf_map_lookup_elem(&raw const ARRAY, (&raw const key).cast());
+        w.wrapping_add(sub3(5)).wrapping_add(sub1(6))
     }
 
     #[inline(never)]
-    fn sub5(array: &'static BpfMap, v: i32) -> i32 {
-        sub1(array, v).wrapping_sub(1)
+    fn sub5(v: i32) -> i32 {
+        sub1(v).wrapping_sub(1)
     }
 
     #[inline(never)]
@@ -5994,11 +5980,10 @@ const _: () = {
         _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         res1: &mut i32,
     ) -> u64 {
-        let array = &ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
-        *res1 = sub1(array, 1).wrapping_add(sub3(array, 2));
+        *res1 = sub1(1).wrapping_add(sub3(2));
         0
     }
 
@@ -6007,11 +5992,10 @@ const _: () = {
         _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         res2: &mut i32,
     ) -> u64 {
-        let array = &ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
-        *res2 = sub2(array, 3).wrapping_add(sub3(array, 4));
+        *res2 = sub2(3).wrapping_add(sub3(4));
         0
     }
 
@@ -6020,12 +6004,11 @@ const _: () = {
         _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         res3: &mut i32,
     ) -> u64 {
-        let array = &ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
         bpf_loop(1, empty_callback, ptr::null_mut(), 0);
-        *res3 = sub3(array, 5).wrapping_add(6);
+        *res3 = sub3(5).wrapping_add(6);
         0
     }
 
@@ -6034,11 +6017,10 @@ const _: () = {
         _ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
         res4: &mut i32,
     ) -> u64 {
-        let array = &ARRAY;
         if task_checks(bpf_get_current_task()) {
             return 1;
         }
-        *res4 = sub4(array, 7).wrapping_add(sub1(array, 8));
+        *res4 = sub4(7).wrapping_add(sub1(8));
         0
     }
 
@@ -6050,7 +6032,7 @@ const _: () = {
     }
 
     holds!(main_prog => [LinuxSafe, XDP]);
-    pending!(prog1, prog2, prog3, prog4 => [LinuxSafe, XDP]);
+    holds!(prog1, prog2, prog3, prog4 => [LinuxSafe, XDP]);
 };
 
 /// `progs/linked_funcs1.c` and `progs/linked_funcs2.c` (lines 9 to 97 of
@@ -6112,7 +6094,6 @@ const _: () = {
     fn set_output_ctx1(
         ctx: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
     ) {
-        global();
         // SAFETY: the functions of the object alone write the globals.
         unsafe {
             *(&raw mut OUTPUT_CTX1) =
@@ -6124,7 +6105,6 @@ const _: () = {
     fn set_output_ctx2(
         ctx: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
     ) {
-        global();
         // SAFETY: the functions of the object alone write the globals.
         unsafe {
             *(&raw mut OUTPUT_CTX2) =
@@ -6183,7 +6163,7 @@ const _: () = {
         0
     }
 
-    pending!(handler1, handler2 => [LinuxSafe, XDP]);
+    holds!(handler1, handler2 => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/factorial.data`, `factorial`: `mov %r1, 1; mov %r2, 20;
@@ -6259,9 +6239,9 @@ const _: () = {
     }
 
     holds!(call_local_use_stack => [EBPF]);
-    pending!(factorial => [EBPF]);
+    holds!(factorial => [EBPF]);
     holds!(call_local_use_stack_kernel => [LinuxSafe, XDP]);
-    pending!(factorial_kernel => [LinuxSafe, XDP]);
+    holds!(factorial_kernel => [LinuxSafe, XDP]);
 };
 
 /// `3rd/ubpf/tests/call-local-tail-jump.data`, `call_local_tail_jump`: `mov

@@ -1,11 +1,11 @@
 //! One session task owns its stop state until every capture worker has joined.
 use super::consts::{CONTROL_REQUESTS, REPLY_MESSAGES};
+use crate::task::{LocalJoinHandle, spawn_local};
 #[cfg(windows)]
 use alloc::collections::BTreeSet;
 use wasm_direct_core::{
     builtins,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -17,6 +17,7 @@ type Reply<T> = TypedTx<Result<T>>;
 #[derive(Clone)]
 pub(super) struct Signal {
     commands: TypedTx<Command, RawFd>,
+    diagnostics: Option<crate::platform::Diagnostics>,
 }
 
 enum Command {
@@ -33,6 +34,7 @@ enum Command {
 
 impl Signal {
     pub(super) async fn open(
+        diagnostics: Option<crate::platform::Diagnostics>,
         #[cfg(windows)] processes: crate::process::Processes,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         let started = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
@@ -53,11 +55,17 @@ impl Signal {
             )
             .await
         });
-        let answer = started.rx.next().await;
+        let answer = crate::task::receive(&started.rx).await;
         let closed = started.rx.close().await;
         let commands = answer??;
         closed?;
-        Ok((Self { commands }, work))
+        Ok((
+            Self {
+                commands,
+                diagnostics,
+            },
+            work,
+        ))
     }
 
     async fn request<T: Send + Unpin>(
@@ -65,11 +73,31 @@ impl Signal {
         command: impl FnOnce(Reply<T>) -> Command,
     ) -> Result<T> {
         let response = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
-        let answer = match self.commands.send(command(response.tx)).await {
-            Ok(()) => response.rx.next().await,
+        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+        // Identify the pending session queue operation in the resident log.
+        let submitted = crate::task::observe(
+            self.diagnostics.as_ref(),
+            super::consts::CONTROL_SUBMISSION,
+            self.commands.send(command(response.tx)),
+        )
+        .await;
+        let answer = match submitted {
+            Ok(()) => {
+                crate::task::observe(
+                    self.diagnostics.as_ref(),
+                    super::consts::CONTROL_COMPLETION,
+                    crate::task::receive(&response.rx),
+                )
+                .await
+            }
             Err(error) => Err(error),
         };
-        let closed = response.rx.close().await;
+        let closed = crate::task::observe(
+            self.diagnostics.as_ref(),
+            super::consts::CONTROL_RETIREMENT,
+            response.rx.close(),
+        )
+        .await;
         let answer = answer??;
         closed?;
         Ok(answer)
@@ -113,13 +141,22 @@ async fn run(
     #[cfg(windows)] processes: crate::process::Processes,
 ) -> Result<()> {
     let mut stopped = false;
+    let mut retiring = crate::task::Retiring::new();
     #[cfg(windows)]
     let mut children = BTreeSet::new();
     #[cfg(windows)]
     let mut socket = None;
-    let answer = loop {
+    let answer: Result<()> = loop {
+        retiring.reap().await;
         match commands.rx.next().await {
-            Ok(Command::Read(reply)) => complete(reply, Ok(stopped)).await,
+            Ok(Command::Read(reply)) => {
+                // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                // 구성해 처리해야 한다."
+                retiring.push(async move {
+                    complete(reply, Ok(stopped)).await;
+                    Ok(())
+                });
+            }
             Ok(Command::Stop(reply)) => {
                 stopped = true;
                 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
@@ -140,7 +177,10 @@ async fn run(
                 };
                 #[cfg(not(windows))]
                 let result = Ok(());
-                complete(reply, result).await;
+                retiring.push(async move {
+                    complete(reply, result).await;
+                    Ok(())
+                });
             }
             #[cfg(windows)]
             Ok(Command::Attach(process, reply)) => {
@@ -150,12 +190,18 @@ async fn run(
                 } else {
                     Ok(true)
                 };
-                complete(reply, result).await;
+                retiring.push(async move {
+                    complete(reply, result).await;
+                    Ok(())
+                });
             }
             #[cfg(windows)]
             Ok(Command::Detach(process, reply)) => {
                 children.remove(&process);
-                complete(reply, Ok(())).await;
+                retiring.push(async move {
+                    complete(reply, Ok(())).await;
+                    Ok(())
+                });
             }
             #[cfg(windows)]
             Ok(Command::Socket(value, reply)) => {
@@ -163,16 +209,23 @@ async fn run(
                 if stopped && let Some(socket) = socket {
                     crate::http::shutdown(socket);
                 }
-                complete(reply, Ok(())).await;
+                retiring.push(async move {
+                    complete(reply, Ok(())).await;
+                    Ok(())
+                });
             }
             Ok(Command::Close(reply)) => {
+                let retired = retiring.close().await;
                 complete(reply, Ok(())).await;
-                break Ok(());
+                let read = commands.rx.close().await;
+                let write = commands.tx.close().await;
+                return retired.and(read).and(write);
             }
             Err(error) => break Err(error),
         }
     };
+    let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    answer.and(read).and(write)
+    answer.and(retired).and(read).and(write)
 }

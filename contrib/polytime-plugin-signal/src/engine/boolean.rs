@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use super::*;
 
-impl<M: Memory + ?Sized> Engine<'_, M> {
+impl<'a, M: Memory + ?Sized> Engine<'a, M> {
     pub(crate) fn node(&mut self, variable: u32, low: u32, high: u32) -> u32 {
         if low == high {
             return low;
@@ -28,6 +28,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
         }
         let index = self.used;
         self.used += 1;
+        self.peak = self.peak.max(self.used);
         self.nodes[wide(index)] = Node {
             variable,
             low,
@@ -40,6 +41,11 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
     pub(crate) fn apply(&mut self, operation: u32, a: u32, b: u32) -> u32 {
         if self.result.status != 0 {
             return 0;
+        }
+        if a == b { return if operation == XOR { 0 } else { a }; }
+        if a == 0 || b == 0 { return if operation == AND { 0 } else { a | b }; }
+        if operation != XOR && (a == 1 || b == 1) {
+            return if operation == AND { a.max(b) } else { 1 };
         }
         let mut depth = 1;
         let mut last = 0;
@@ -83,12 +89,12 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                     continue;
                 }
                 let va = if frame.a < 2 {
-                    narrow(VARIABLES)
+                    narrow(self.arguments.len() * 64)
                 } else {
                     self.nodes[wide(frame.a)].variable
                 };
                 let vb = if frame.b < 2 {
-                    narrow(VARIABLES)
+                    narrow(self.arguments.len() * 64)
                 } else {
                     self.nodes[wide(frame.b)].variable
                 };
@@ -115,7 +121,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 };
                 frame.phase = 1;
                 self.frames[depth - 1] = frame;
-                if depth > VARIABLES {
+                if depth >= self.frames.len() {
                     return self.fail(3);
                 }
                 self.frames[depth] = Frame {
@@ -128,7 +134,7 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
                 frame.low = last;
                 frame.phase = 2;
                 self.frames[depth - 1] = frame;
-                if depth > VARIABLES {
+                if depth >= self.frames.len() {
                     return self.fail(3);
                 }
                 self.frames[depth] = Frame {
@@ -155,6 +161,142 @@ impl<M: Memory + ?Sized> Engine<'_, M> {
 
     pub(crate) fn invert(&mut self, a: u32) -> u32 {
         self.apply(XOR, a, 1)
+    }
+
+    pub(crate) fn possible(&mut self, care: u32, value: u32, wanted: bool) -> bool {
+        if self.result.status != 0 || care == 0 { return false; }
+        if value < 2 { return value == u32::from(wanted); }
+        if care == value { return wanted; }
+        if care == 1 { return true; }
+        let operation = 3 + u32::from(!wanted);
+        let mut depth = 1;
+        let mut last = 0;
+        self.frames[0] = Frame { a: care, b: value, ..Frame::default() };
+        while depth != 0 && self.result.status == 0 {
+            if !self.spend() { return false; }
+            let mut frame = self.frames[depth - 1];
+            if frame.phase == 0 {
+                if frame.a == 0 || frame.b < 2 || frame.a == frame.b || frame.a == 1 {
+                    last = u32::from(frame.a != 0 && if frame.b < 2 {
+                        frame.b == u32::from(wanted)
+                    } else if frame.a == frame.b { wanted } else { true });
+                    depth -= 1;
+                    continue;
+                }
+                let cached = self.cache[bucket(frame.a, frame.b, operation) & (self.cache.len() - 1)];
+                if cached.a == frame.a && cached.b == frame.b && cached.operation == operation {
+                    last = cached.result;
+                    depth -= 1;
+                    continue;
+                }
+                let a = self.nodes[wide(frame.a)];
+                let b = self.nodes[wide(frame.b)];
+                let variable = a.variable.min(b.variable);
+                frame.high_a = if a.variable == variable { a.high } else { frame.a };
+                frame.high_b = if b.variable == variable { b.high } else { frame.b };
+                frame.phase = 1;
+                self.frames[depth - 1] = frame;
+                if depth >= self.frames.len() { self.fail(3); return false; }
+                self.frames[depth] = Frame {
+                    a: if a.variable == variable { a.low } else { frame.a },
+                    b: if b.variable == variable { b.low } else { frame.b },
+                    ..Frame::default()
+                };
+                depth += 1;
+            } else if frame.phase == 1 && last == 0 {
+                frame.phase = 2;
+                self.frames[depth - 1] = frame;
+                if depth >= self.frames.len() { self.fail(3); return false; }
+                self.frames[depth] = Frame { a: frame.high_a, b: frame.high_b, ..Frame::default() };
+                depth += 1;
+            } else {
+                let slot = bucket(frame.a, frame.b, operation) & (self.cache.len() - 1);
+                self.cache[slot] = Cache { a: frame.a, b: frame.b, operation, result: last };
+                depth -= 1;
+            }
+        }
+        last != 0
+    }
+
+    pub(crate) fn constants(&mut self, care: u32) -> Option<Buffer<'a, u8, M>> {
+        let variables = self.arguments.len() * 64;
+        let mut choices = Buffer::<u8, M>::new(variables, self.memory)?;
+        if care < 2 { return Some(choices); }
+        let mut skipped = Buffer::<i32, M>::new(variables + 1, self.memory)?;
+        skipped[0] += 1;
+        skipped[wide(self.nodes[wide(care)].variable)] -= 1;
+        let mut seen = Buffer::<u8, M>::new(wide(self.used), self.memory)?;
+        let mut pending = Buffer::<u32, M>::new(wide(self.used), self.memory)?;
+        pending[0] = care;
+        let mut queued = 1;
+        seen[wide(care)] = 1;
+        while queued != 0 {
+            queued -= 1;
+            let root = pending[queued];
+            if !self.spend() { return None; }
+            let node = self.nodes[wide(root)];
+            for (edge, choice) in [(node.low, 1), (node.high, 2)] {
+                if edge == 0 { continue; }
+                choices[wide(node.variable)] |= choice;
+                let end = if edge == 1 { variables } else { wide(self.nodes[wide(edge)].variable) };
+                skipped[wide(node.variable) + 1] += 1;
+                skipped[end] -= 1;
+                if edge > 1 && seen[wide(edge)] == 0 {
+                    seen[wide(edge)] = 1;
+                    pending[queued] = edge;
+                    queued += 1;
+                }
+            }
+        }
+        let mut open = 0;
+        for (variable, choice) in choices.iter_mut().enumerate() {
+            open += skipped[variable];
+            if open != 0 { *choice = 3; }
+        }
+        Some(choices)
+    }
+
+    pub(crate) fn constant_cofactor(&mut self, value: u32, care: u32, constants: &[u8]) -> u32 {
+        let operation = 5;
+        let mut depth = 1;
+        let mut last = 0;
+        self.frames[0] = Frame { a: value, b: care, ..Frame::default() };
+        while depth != 0 && self.result.status == 0 {
+            if !self.spend() { return 0; }
+            let mut frame = self.frames[depth - 1];
+            if frame.phase == 0 {
+                if frame.a < 2 { last = frame.a; depth -= 1; continue; }
+                let cached = self.cache[bucket(frame.a, care, operation) & (self.cache.len() - 1)];
+                if cached.a == frame.a && cached.b == care && cached.operation == operation {
+                    last = cached.result; depth -= 1; continue;
+                }
+                let node = self.nodes[wide(frame.a)];
+                frame.variable = node.variable;
+                frame.high_a = node.high;
+                let assigned = constants[wide(node.variable)];
+                frame.phase = if assigned == 1 || assigned == 2 { 3 } else { 1 };
+                self.frames[depth - 1] = frame;
+                if depth >= self.frames.len() { return self.fail(3); }
+                self.frames[depth] = Frame {
+                    a: if assigned == 2 { node.high } else { node.low },
+                    b: care, ..Frame::default()
+                };
+                depth += 1;
+            } else if frame.phase == 1 {
+                frame.low = last;
+                frame.phase = 2;
+                self.frames[depth - 1] = frame;
+                if depth >= self.frames.len() { return self.fail(3); }
+                self.frames[depth] = Frame { a: frame.high_a, b: care, ..Frame::default() };
+                depth += 1;
+            } else {
+                if frame.phase == 2 { last = self.node(frame.variable, frame.low, last); }
+                let slot = bucket(frame.a, care, operation) & (self.cache.len() - 1);
+                self.cache[slot] = Cache { a: frame.a, b: care, operation, result: last };
+                depth -= 1;
+            }
+        }
+        last
     }
 
     pub(crate) fn equal(&mut self, a: &Word, b: &Word, width: usize) -> u32 {

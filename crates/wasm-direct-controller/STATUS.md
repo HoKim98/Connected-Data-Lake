@@ -2,7 +2,7 @@
 
 | 작업 ID | 주요 기능 | Windows | Linux | macOS | 담당 | Started at (UTC) |
 | --- | --- | --- | --- | --- | --- | --- |
-| A02 | Controller eDMA ownership | ☐ 구현중 | ☐ 구현금지 | ☐ 구현금지 | windows_package_entry | 2026-10-30T17:27:18Z |
+| A02 | Controller eDMA ownership | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T17:27:18Z |
 | A03 | Installed-controller capabilities and minimal automatic UX | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T21:35:03Z |
 | A04 | Windows installation-page winget instruction component | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A05 | Right-panel entry and exit animation component | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T16:01:28.043Z |
@@ -16,12 +16,12 @@
 | A13 | Stable resource UUID and display-alias separation | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T21:58:36Z |
 | A14 | Automatic resource enumeration, registration, and refresh | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T21:55:57Z |
 | A15 | Windows FS-over-WebSocket native filesystem mount driver | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T22:52:43Z |
-| A16 | Windows NVMe-over-WebSocket initiator integration | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| A16 | Windows NVMe-over-WebSocket initiator integration | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-11-01T08:03:01Z |
 | A17 | Local-controller mount routing | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T18:24:07Z |
 | A18 | Mounted drive letters and existing-editor visibility | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | A19 | Local HTTP resource backend and stateless console boundary | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T22:05:18Z |
 | A20 | Direct resource connection and VPN hole punching | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | - |
-| A21 | Controller transport selection and low-volume relay rendezvous | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | - |
+| A21 | Controller transport selection and low-volume relay rendezvous | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-11-01T22:05:19Z |
 | A22 | latest-tag image publication and prior-image cleanup | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A23 | static/public assets in a separate SCRATCH image volume | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T17:07:39Z |
 | A24 | Controller migration cleanup | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T22:24:29Z |
@@ -53,10 +53,10 @@
 | B16 | Update DLL and temporary-file lifecycle | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T22:32:37Z |
 | B17 | Windows tray icon and menu actions | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | B18 | Background desktop, mount and update operations | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T22:14:53Z |
-| B19 | Subsystem task and queue ownership | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | - |
+| B19 | Subsystem task and queue ownership | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-11-01T08:06:24Z |
 | B20 | Subsystem feature and runtime selection | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T21:46:28Z |
 | B21 | Empty-feature idle runtime | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | - |
-| B22 | Windows VPN connectivity | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | - |
+| B22 | Windows VPN connectivity | ☐ 구현중 | ☐ 구현금지 | ☐ 구현금지 | windows_package_entry | 2026-11-02T00:10:43Z |
 | B23 | Connection-preserving DLL handoff | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T23:23:52Z |
 | B24 | Connection-preserving resident rollout | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | B25 | Release discovery and update polling | ☑ 실행가능 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T22:08:57Z |
@@ -96,18 +96,18 @@
 | D20 | Local preference and remote-controller selection | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T19:37:53Z |
 | D21 | Relay REST/WS request and session lifetime | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T17:29:01Z |
 | D22 | Shared shard library and automatic member discovery | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T19:40:19Z |
-| D23 | RAFT transport ownership and membership transitions | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T19:46:06Z |
+| D23 | RAFT transport ownership and membership transitions | ☐ 구현중 | 관계없음 | 관계없음 | guest_images | 2026-10-30T19:46:06Z |
 | D24 | RAFT log catch-up and application replay | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T20:16:04Z |
 | D25 | KV live member replacement and retained-link acceptance | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T20:17:21Z |
-| D26 | Relay live member replacement and namespace continuity | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T20:45:00Z |
+| D26 | Relay live member replacement and namespace continuity | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T20:45:00Z |
 | D27 | Relay rendezvous and controller-owned VPN data path | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T21:45:04Z |
 | D28 | Provided gateway traffic restrictions and Helm inputs | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T17:44:16Z |
 | D29 | Linux VM controller package/runtime completion | 관계없음 | ☐ 구현금지 | 관계없음 | - | - |
 | D30 | macOS VM controller package/runtime completion | 관계없음 | 관계없음 | ☐ 구현금지 | - | - |
 | D31 | Cross-OS and multiple-node interaction | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
 | D32 | Short-key latency and service throughput optimization | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
-| D33K | Product SCRATCH publication and exact image cleanup (K) | ☐ 구현중 | 관계없음 | 관계없음 | guest_images | 2026-10-30T19:33:11Z |
-| D33R | Product SCRATCH publication and exact image cleanup (R) | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T19:35:28Z |
+| D33K | Product SCRATCH publication and exact image cleanup (K) | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-10-30T19:33:11Z |
+| D33R | Product SCRATCH publication and exact image cleanup (R) | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T19:35:28Z |
 | D34 | Complete deployment and account/relay acceptance | ☐ 부재 | ☐ 구현금지 | ☐ 구현금지 | - | 2026-10-30T21:56:42Z |
 | M01 | Isolated VM environments | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
 | M02 | DaemonSet deployment and local-controller loop | 관계없음 | ☐ 구현금지 | 관계없음 | - | - |

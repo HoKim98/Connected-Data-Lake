@@ -7929,7 +7929,7 @@ const _: () = {
     }
 
     holds!(test6, test7, test8 => [LinuxSafe, XDP]);
-    pending!(test1, test2, test3, test4, test5 => [LinuxSafe, XDP]);
+    holds!(test1, test2, test3, test4, test5 => [LinuxSafe, XDP]);
 };
 
 const _: () = {
@@ -7970,7 +7970,7 @@ const _: () = {
         0
     }
 
-    pending!(test1 => [LinuxSafe, XDP]);
+    holds!(test1 => [LinuxSafe, XDP]);
 };
 
 /// `progs/tracing_struct.c:31` to `:138`, `test_struct_arg_1` to
@@ -8532,10 +8532,12 @@ const _: () = {
         >,
         tp_btf_called: &mut bool,
     ) -> u64 {
-        let regs: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let regs: *const u8 = trusted_argument::<kernel::PtRegs>(
             ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
+        )
+        .as_ptr()
+        .cast();
         if load64(ptr::from_ref(context).cast::<u8>(), 8).cast_signed() != 35 {
             return 0;
         }
@@ -9244,7 +9246,7 @@ const _: () = {
         test11,
         => [LinuxSafe, XDP]
     );
-    pending!(test6 => [LinuxSafe, XDP]);
+    holds!(test6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/kprobe_multi.c:63` to `:133`, `trigger`, `test_kprobe`,
@@ -9426,15 +9428,8 @@ const _: () = {
     }
 
     holds!(trigger => [LinuxSafe, XDP]);
-    pending!(
-        test_kprobe,
-        test_kretprobe,
-        test_kprobe_manual,
-        test_kretprobe_manual,
-        test_kprobe_testmod,
-        test_kretprobe_testmod,
-        => [LinuxSafe, XDP]
-    );
+    holds!(test_kprobe => [LinuxSafe, XDP]);
+    pending!(test_kretprobe, test_kprobe_manual, test_kretprobe_manual, test_kprobe_testmod, test_kretprobe_testmod => [LinuxSafe, XDP]);
 };
 
 /// `progs/kprobe_multi_empty.c:9`, `test_kprobe_empty`, and
@@ -9581,7 +9576,8 @@ const _: () = {
     }
 
     holds!(trigger => [LinuxSafe, XDP]);
-    pending!(test_kprobe, test_kprobe_syms => [LinuxSafe, XDP]);
+    holds!(test_kprobe => [LinuxSafe, XDP]);
+    pending!(test_kprobe_syms => [LinuxSafe, XDP]);
 };
 
 /// `progs/kprobe_multi_session_cookie.c:9` to `:40`, `trigger` and
@@ -10226,7 +10222,7 @@ const _: () = {
     }
 
     holds!(bind_v4_deny_prog => [LinuxSafe, XDP]);
-    pending!(bind_v4_prog => [LinuxSafe, XDP]);
+    holds!(bind_v4_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/bind4_prog.c:99`, `bind_v4_prog` as "bind4: load prog with wrong
@@ -10377,7 +10373,7 @@ const _: () = {
     }
 
     holds!(bind_v6_deny_prog => [LinuxSafe, XDP]);
-    pending!(bind_v6_prog => [LinuxSafe, XDP]);
+    holds!(bind_v6_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/bind6_prog.c:112`, `bind_v6_prog` as "bind6: load prog with wrong
@@ -10472,7 +10468,7 @@ const _: () = {
         bounded(bind_prog(context, 10), 0, 3)
     }
 
-    pending!(bind_v4_prog, bind_v6_prog => [LinuxSafe, XDP]);
+    holds!(bind_v4_prog, bind_v6_prog => [LinuxSafe, XDP]);
 };
 
 /// The static helpers of `progs/connect4_prog.c:36` to `:122`, spelled once
@@ -10681,7 +10677,7 @@ const _: () = {
 
     #[inline(never)]
     fn do_bind(
-        context: &BpfSockAddr<
+        context: *const BpfSockAddr<
             BPF_PROG_TYPE_CGROUP_SOCK_ADDR,
             BPF_CGROUP_INET4_CONNECT,
         >,
@@ -10692,10 +10688,7 @@ const _: () = {
         store16(pointer, 0, 2);
         store16(pointer, 2, u64::from(0_u16.to_be()));
         store32(pointer, 4, u64::from(0x7f000004_u32.to_be()));
-        if bpf_bind(ptr::from_ref(context).cast::<u8>(), sa.as_ptr(), 16)
-            .cast_signed()
-            != 0
-        {
+        if bpf_bind(context.cast::<u8>(), sa.as_ptr(), 16).cast_signed() != 0 {
             return 0;
         }
         1
@@ -10747,7 +10740,11 @@ const _: () = {
             }
             store32(ctx, 4, u64::from(0x7f000001_u32.to_be()));
             store32(ctx, 24, u64::from(4444_u16.to_be()));
-            if do_bind(context) != 0 { 1 } else { 0 }
+            if do_bind(ptr::from_mut(context)) != 0 {
+                1
+            } else {
+                0
+            }
         };
         bounded(r0, 0, 1)
     }
@@ -10763,7 +10760,7 @@ const _: () = {
     }
 
     holds!(connect_v4_deny_prog => [LinuxSafe, XDP]);
-    pending!(connect_v4_prog => [LinuxSafe, XDP]);
+    holds!(connect_v4_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/connect4_prog.c:124`, `connect_v4_prog` as "connect4: load prog
@@ -10948,7 +10945,7 @@ const _: () = {
     }
 
     holds!(connect_v6_deny_prog => [LinuxSafe, XDP]);
-    pending!(connect_v6_prog => [LinuxSafe, XDP]);
+    holds!(connect_v6_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/connect6_prog.c:28`, `connect_v6_prog` as "connect6: load prog
@@ -11173,7 +11170,7 @@ const _: () = {
         bounded(1, 1, 1)
     }
 
-    pending!(connect4, getsockname4, getpeername4 => [LinuxSafe, XDP]);
+    holds!(connect4, getsockname4, getpeername4 => [LinuxSafe, XDP]);
 };
 
 /// `progs/connect_force_port6.c:30` to `:100`, `connect6`, `getsockname6` and
@@ -11304,7 +11301,7 @@ const _: () = {
         bounded(1, 1, 1)
     }
 
-    pending!(connect6, getsockname6, getpeername6 => [LinuxSafe, XDP]);
+    holds!(connect6, getsockname6, getpeername6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/connect_ping.c:24` and `:42`, `connect_v4_prog` and
@@ -11372,7 +11369,7 @@ const _: () = {
     }
 
     holds!(connect_v4_prog => [LinuxSafe, XDP]);
-    pending!(connect_v6_prog => [LinuxSafe, XDP]);
+    holds!(connect_v6_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/connect_unix_prog.c:13`, `progs/sendmsg_unix_prog.c:13`,
@@ -11550,7 +11547,7 @@ const _: () = {
     }
 
     holds!(sendmsg_v4_deny_prog => [LinuxSafe, XDP]);
-    pending!(sendmsg_v4_prog => [LinuxSafe, XDP]);
+    holds!(sendmsg_v4_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/sendmsg4_prog.c:21`, `sendmsg_v4_prog` as "sendmsg4: load prog
@@ -11714,7 +11711,7 @@ const _: () = {
         sendmsg_v6_deny_prog,
         => [LinuxSafe, XDP]
     );
-    pending!(sendmsg_v6_prog => [LinuxSafe, XDP]);
+    holds!(sendmsg_v6_prog => [LinuxSafe, XDP]);
 };
 
 /// `progs/sendmsg6_prog.c:27`, `sendmsg_v6_prog` as "sendmsg6: load prog
@@ -12061,19 +12058,31 @@ const _: () = {
     #[inline(always)]
     fn get_storage<const PROG_TYPE: u32, const EXPECTED_ATTACH_TYPE: u32>(
         ctx: *const BpfSockopt<PROG_TYPE, EXPECTED_ATTACH_TYPE>,
-        cloned1_map: &'static BpfMap,
-        cloned2_map: &'static BpfMap,
-        listener_only_map: &'static BpfMap,
     ) -> *mut u8 {
         let ctx = ctx.cast::<u8>();
         let sk = kernel_pointer::<Socket>(load64(ctx, 0));
         let optname = low32(load32(ctx, 28));
         if optname == 0 {
-            bpf_sk_storage_get(cloned1_map, sk.cast(), ptr::null_mut(), 1)
+            bpf_sk_storage_get(
+                &raw const CLONED1_MAP,
+                sk.cast(),
+                ptr::null_mut(),
+                1,
+            )
         } else if optname == 1 {
-            bpf_sk_storage_get(cloned2_map, sk.cast(), ptr::null_mut(), 1)
+            bpf_sk_storage_get(
+                &raw const CLONED2_MAP,
+                sk.cast(),
+                ptr::null_mut(),
+                1,
+            )
         } else {
-            bpf_sk_storage_get(listener_only_map, sk.cast(), ptr::null_mut(), 1)
+            bpf_sk_storage_get(
+                &raw const LISTENER_ONLY_MAP,
+                sk.cast(),
+                ptr::null_mut(),
+                1,
+            )
         }
     }
 
@@ -12115,15 +12124,10 @@ const _: () = {
             if optval.wrapping_add(1) > optval_end {
                 break 'exit 0;
             }
-            let storage = get_storage(
-                ctx.cast::<BpfSockopt<
-                    BPF_PROG_TYPE_CGROUP_SOCKOPT,
-                    BPF_CGROUP_GETSOCKOPT,
-                >>(),
-                &CLONED1_MAP,
-                &CLONED2_MAP,
-                &LISTENER_ONLY_MAP,
-            );
+            let storage = get_storage(ctx.cast::<BpfSockopt<
+                BPF_PROG_TYPE_CGROUP_SOCKOPT,
+                BPF_CGROUP_GETSOCKOPT,
+            >>());
             if storage.is_null() {
                 break 'exit 0;
             }
@@ -12161,15 +12165,10 @@ const _: () = {
             if optval.wrapping_add(1) > optval_end {
                 break 'exit 0;
             }
-            let storage = get_storage(
-                ctx.cast::<BpfSockopt<
-                    BPF_PROG_TYPE_CGROUP_SOCKOPT,
-                    BPF_CGROUP_SETSOCKOPT,
-                >>(),
-                &CLONED1_MAP,
-                &CLONED2_MAP,
-                &LISTENER_ONLY_MAP,
-            );
+            let storage = get_storage(ctx.cast::<BpfSockopt<
+                BPF_PROG_TYPE_CGROUP_SOCKOPT,
+                BPF_CGROUP_SETSOCKOPT,
+            >>());
             if storage.is_null() {
                 break 'exit 0;
             }
@@ -12180,7 +12179,7 @@ const _: () = {
         bounded(r0, 0, 1)
     }
 
-    pending!(_getsockopt, _setsockopt => [LinuxSafe, XDP]);
+    holds!(_getsockopt, _setsockopt => [LinuxSafe, XDP]);
 };
 
 /// `progs/sockopt_multi.c:11` to `:89`, `_getsockopt_child`,
@@ -12272,12 +12271,8 @@ const _: () = {
         bounded(r0, 0, 1)
     }
 
-    pending!(
-        _getsockopt_child,
-        _getsockopt_parent,
-        _setsockopt,
-        => [LinuxSafe, XDP]
-    );
+    holds!(_setsockopt => [LinuxSafe, XDP]);
+    pending!(_getsockopt_child, _getsockopt_parent => [LinuxSafe, XDP]);
 };
 
 /// `progs/sockopt_qos_to_cc.c:17`, `sockopt_qos_to_cc`: the
@@ -12692,7 +12687,7 @@ const _: () = {
         bounded(r0, 0, 1)
     }
 
-    pending!(_getsockopt, _setsockopt => [LinuxSafe, XDP]);
+    holds!(_getsockopt, _setsockopt => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgroup_getset_retval_getsockopt.c:18` to `:56`, `get_retval`,
@@ -13031,7 +13026,7 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    pending!(_sockops => [LinuxSafe, XDP]);
+    holds!(_sockops => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_tcpnotify_kern.c:28`, `bpf_testcb`, over the array map
@@ -13467,7 +13462,7 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    pending!(bpf_testcb => [LinuxSafe, XDP]);
+    holds!(bpf_testcb => [LinuxSafe, XDP]);
 };
 
 /// `progs/setget_sockopt.c:360`, `:375` and `:411`, `socket_post_create`,
@@ -14152,12 +14147,7 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    pending!(
-        socket_post_create,
-        _getsockopt,
-        skops_sockopt,
-        => [LinuxSafe, XDP]
-    );
+    holds!(socket_post_create, _getsockopt, skops_sockopt => [LinuxSafe, XDP]);
 };
 
 /// `progs/kprobe_write_ctx.c:8` to `:41` on x86-64, programs whose context
@@ -14366,8 +14356,8 @@ const _: () = {
                 idx: &mut u32,
                 result: &mut [u8; 4],
             ) -> u64 {
-                if *idx < 4 {
-                    let slot = *idx;
+                let slot = *idx;
+                if slot < 4 {
                     *idx = slot.wrapping_add(1);
                     result[offset(u64::from(slot))] = $value;
                 }
@@ -14375,7 +14365,7 @@ const _: () = {
             }
         )+
 
-        pending!($($name,)+ => [LinuxSafe, XDP]);
+        holds!($($name,)+ => [LinuxSafe, XDP]);
     }
 
     record!(
@@ -14824,8 +14814,6 @@ const _: () = {
     fn bpf_test_delay(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         sk: *const u8,
-        sk_stg_map: &'static BpfMap,
-        time_map: &'static BpfMap,
         timestamp: u64,
         skb_shared_info_id: u32,
     ) -> bool {
@@ -14853,8 +14841,12 @@ const _: () = {
             return false;
         }
         if load32(skops, 0) == 20 {
-            let stg =
-                bpf_sk_storage_get(sk_stg_map, sk.cast(), ptr::null_mut(), 0);
+            let stg = bpf_sk_storage_get(
+                &raw const SK_STG_MAP,
+                sk.cast(),
+                ptr::null_mut(),
+                0,
+            );
             if stg.is_null() {
                 return false;
             }
@@ -14868,7 +14860,12 @@ const _: () = {
             if load32(key.as_ptr(), 8) == 0 {
                 return false;
             }
-            bpf_map_update_elem(time_map, key.as_ptr(), dinfo.as_ptr(), 0);
+            bpf_map_update_elem(
+                &raw const TIME_MAP,
+                key.as_ptr(),
+                dinfo.as_ptr(),
+                0,
+            );
             return true;
         }
         store32(
@@ -14879,7 +14876,7 @@ const _: () = {
         if load32(key.as_ptr(), 8) == 0 {
             return false;
         }
-        let val = bpf_map_lookup_elem(time_map, key.as_ptr());
+        let val = bpf_map_lookup_elem(&raw const TIME_MAP, key.as_ptr());
         if val.is_null() {
             return false;
         }
@@ -14907,7 +14904,7 @@ const _: () = {
             return false;
         }
         if load32(skops, 0) == 19 {
-            bpf_map_delete_elem(time_map, key.as_ptr());
+            bpf_map_delete_elem(&raw const TIME_MAP, key.as_ptr());
         }
         true
     }
@@ -14963,8 +14960,6 @@ const _: () = {
             bpf_test_delay(
                 ptr::from_ref(context),
                 sk,
-                &SK_STG_MAP,
-                &TIME_MAP,
                 ktime_ns,
                 skb_shared_info_id,
             )
@@ -15000,7 +14995,8 @@ const _: () = {
         bounded(1, 0, 1)
     }
 
-    pending!(trace_tcp_sendmsg_locked, skops_sockopt => [LinuxSafe, XDP]);
+    holds!(skops_sockopt => [LinuxSafe, XDP]);
+    pending!(trace_tcp_sendmsg_locked => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_misc_tcp_hdr_options.c:304`, `misc_estab` (`sockops`), with
@@ -15121,7 +15117,6 @@ const _: () = {
     #[inline(always)]
     fn ret_cg_err(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
-        lport_linum_map: &'static BpfMap,
         linum: u32,
         err: i32,
     ) -> i32 {
@@ -15130,7 +15125,7 @@ const _: () = {
         store32(linum_err.as_mut_ptr(), 4, u64::from(err.cast_unsigned()));
         let lport = low32(load32(skops.cast(), 68)).cast_signed();
         bpf_map_update_elem(
-            lport_linum_map,
+            &raw const LPORT_LINUM_MAP,
             (&raw const lport).cast(),
             linum_err.as_ptr(),
             1,
@@ -15144,7 +15139,6 @@ const _: () = {
     fn check_active_hdr_in_inner(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         check_syn: bool,
-        map: &'static BpfMap,
         last_addr16_n: &u16,
         bss: &Bss,
     ) -> i32 {
@@ -15155,13 +15149,13 @@ const _: () = {
         let ret =
             int(bpf_load_hdr_opt(skops.cast(), h, 2, load_flags).cast_signed());
         if ret != -ENOSPC {
-            return ret_cg_err(skops, map, 55, ret);
+            return ret_cg_err(skops, 55, ret);
         }
         store8(h, 1, 4);
         let ret =
             int(bpf_load_hdr_opt(skops.cast(), h, 6, load_flags).cast_signed());
         if ret != -EINVAL {
-            return ret_cg_err(skops, map, 62, ret);
+            return ret_cg_err(skops, 62, ret);
         }
         store8(h, 1, 0);
         let ret =
@@ -15172,7 +15166,7 @@ const _: () = {
             || load8(h, 2) != 0xfa
             || load8(h, 3) != 0xce
         {
-            return ret_cg_err(skops, map, 69, ret);
+            return ret_cg_err(skops, 69, ret);
         }
         store8(h, 0, 254);
         store8(h, 1, 5);
@@ -15180,13 +15174,13 @@ const _: () = {
         let ret =
             int(bpf_load_hdr_opt(skops.cast(), h, 8, load_flags).cast_signed());
         if ret != -EINVAL {
-            return ret_cg_err(skops, map, 78, ret);
+            return ret_cg_err(skops, 78, ret);
         }
         store8(h, 1, 4);
         let ret =
             int(bpf_load_hdr_opt(skops.cast(), h, 8, load_flags).cast_signed());
         if ret != -ENOMSG {
-            return ret_cg_err(skops, map, 85, ret);
+            return ret_cg_err(skops, 85, ret);
         }
         store16(h, 2, u64::from(0xeB9F_u16.to_be()));
         let ret =
@@ -15196,7 +15190,7 @@ const _: () = {
             || load8(h, 0) != 254
             || load16(h, 2) != u64::from(0xeB9F_u16.to_be())
         {
-            return ret_cg_err(skops, map, 93, ret);
+            return ret_cg_err(skops, 93, ret);
         }
         if !check_syn {
             return 1;
@@ -15204,33 +15198,33 @@ const _: () = {
         let ret =
             int(bpf_getsockopt(skops.cast(), 6, 1006, h, 40).cast_signed());
         if ret != -ENOSPC {
-            return ret_cg_err(skops, map, 105, ret);
+            return ret_cg_err(skops, 105, ret);
         }
         if load16(h, 22) != u64::from(*last_addr16_n)
             || load16(h, 38) != u64::from(*last_addr16_n)
         {
-            return ret_cg_err(skops, map, 109, 0);
+            return ret_cg_err(skops, 109, 0);
         }
         let ret =
             int(bpf_getsockopt(skops.cast(), 6, 1006, h, 100).cast_signed());
         if ret < 0 {
-            return ret_cg_err(skops, map, 113, ret);
+            return ret_cg_err(skops, 113, ret);
         }
         let pth = h.wrapping_add(40);
         if load16(pth, 2) != u64::from(bss.passive_lport_n)
             || load16(pth, 0) != u64::from(bss.active_lport_n)
         {
-            return ret_cg_err(skops, map, 117, 0);
+            return ret_cg_err(skops, 117, 0);
         }
         let ret =
             int(bpf_getsockopt(skops.cast(), 6, 1005, h, 100).cast_signed());
         if ret < 0 {
-            return ret_cg_err(skops, map, 121, ret);
+            return ret_cg_err(skops, 121, ret);
         }
         if load16(h, 2) != u64::from(bss.passive_lport_n)
             || load16(h, 0) != u64::from(bss.active_lport_n)
         {
-            return ret_cg_err(skops, map, 124, 0);
+            return ret_cg_err(skops, 124, 0);
         }
         1
     }
@@ -15238,29 +15232,26 @@ const _: () = {
     #[inline(always)]
     fn check_active_syn_in(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
-        map: &'static BpfMap,
         last_addr16_n: &u16,
         bss: &Bss,
     ) -> i32 {
-        check_active_hdr_in_inner(skops, true, map, last_addr16_n, bss)
+        check_active_hdr_in_inner(skops, true, last_addr16_n, bss)
     }
 
     #[inline(always)]
     fn check_active_hdr_in(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         packet: &[u8],
-        map: &'static BpfMap,
         last_addr16_n: &u16,
         bss: &mut Bss,
     ) -> i32 {
-        if check_active_hdr_in_inner(skops, false, map, last_addr16_n, bss) == 0
-        {
+        if check_active_hdr_in_inner(skops, false, last_addr16_n, bss) == 0 {
             return 0;
         }
         let range = packet.as_ptr_range();
         let th = range.start;
         if th.wrapping_add(20) > range.end {
-            return ret_cg_err(skops, map, 143, 0);
+            return ret_cg_err(skops, 143, 0);
         }
         if tcp_hdrlen(th) < low32(load32(skops.cast(), 208)) {
             bss.nr_data = bss.nr_data.wrapping_add(1);
@@ -15284,11 +15275,10 @@ const _: () = {
     #[inline(always)]
     fn active_opt_len(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
-        map: &'static BpfMap,
     ) -> i32 {
         let err = int(bpf_reserve_hdr_opt(skops.cast(), 12, 0).cast_signed());
         if err != 0 {
-            return ret_cg_err(skops, map, 169, err);
+            return ret_cg_err(skops, 169, err);
         }
         1
     }
@@ -15297,7 +15287,6 @@ const _: () = {
     fn write_active_opt(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         packet: &[u8],
-        map: &'static BpfMap,
         bss: &mut Bss,
     ) -> i32 {
         let mut exprm_opt = [0_u8; 8];
@@ -15316,19 +15305,19 @@ const _: () = {
         store8(w, 0, 3);
         let err = int(bpf_store_hdr_opt(skops.cast(), e, 8, 0).cast_signed());
         if err != 0 {
-            return ret_cg_err(skops, map, 195, err);
+            return ret_cg_err(skops, 195, err);
         }
         let err = int(bpf_store_hdr_opt(skops.cast(), e, 8, 0).cast_signed());
         if err != -EEXIST {
-            return ret_cg_err(skops, map, 200, err);
+            return ret_cg_err(skops, 200, err);
         }
         let err = int(bpf_store_hdr_opt(skops.cast(), r, 6, 0).cast_signed());
         if err != 0 {
-            return ret_cg_err(skops, map, 204, err);
+            return ret_cg_err(skops, 204, err);
         }
         let err = int(bpf_store_hdr_opt(skops.cast(), r, 6, 0).cast_signed());
         if err != -EEXIST {
-            return ret_cg_err(skops, map, 207, err);
+            return ret_cg_err(skops, 207, err);
         }
         let ret = int(bpf_load_hdr_opt(skops.cast(), e, 8, 0).cast_signed());
         if ret != 4
@@ -15336,7 +15325,7 @@ const _: () = {
             || load8(e, 0) != 254
             || load16(e, 2) != u64::from(0xeB9F_u16.to_be())
         {
-            return ret_cg_err(skops, map, 213, ret);
+            return ret_cg_err(skops, 213, ret);
         }
         store8(r, 1, 0);
         let ret = int(bpf_load_hdr_opt(skops.cast(), r, 6, 0).cast_signed());
@@ -15346,12 +15335,12 @@ const _: () = {
             || load8(r, 2) != 0xfa
             || load8(r, 3) != 0xce
         {
-            return ret_cg_err(skops, map, 219, ret);
+            return ret_cg_err(skops, 219, ret);
         }
         let range = packet.as_ptr_range();
         let th = range.start;
         if th.wrapping_add(20) > range.end {
-            return ret_cg_err(skops, map, 223, 0);
+            return ret_cg_err(skops, 223, 0);
         }
         if (load8(th, 13) >> 1) & 1 != 0 {
             bss.active_lport_h = low16(load32(skops.cast(), 68));
@@ -15359,12 +15348,12 @@ const _: () = {
             let ret =
                 int(bpf_load_hdr_opt(skops.cast(), w, 6, 0).cast_signed());
             if ret != 3 || load8(w, 1) != 3 || load8(w, 0) != 3 {
-                return ret_cg_err(skops, map, 236, ret);
+                return ret_cg_err(skops, 236, ret);
             }
             let err =
                 int(bpf_store_hdr_opt(skops.cast(), w, 6, 0).cast_signed());
             if err != -EEXIST {
-                return ret_cg_err(skops, map, 244, err);
+                return ret_cg_err(skops, 244, err);
             }
         }
         1
@@ -15373,52 +15362,48 @@ const _: () = {
     #[inline(always)]
     fn handle_hdr_opt_len(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
-        map: &'static BpfMap,
         last_addr16_n: &u16,
         bss: &Bss,
     ) -> i32 {
         let tcp_flags = skops_tcp_flags(skops);
         if tcp_flags & 0x12 == 0x12 {
-            return check_active_syn_in(skops, map, last_addr16_n, bss);
+            return check_active_syn_in(skops, last_addr16_n, bss);
         }
         if load32(skops.cast(), 68) == u64::from(bss.passive_lport_h) {
-            return ret_cg_err(skops, map, 260, 0);
+            return ret_cg_err(skops, 260, 0);
         }
-        active_opt_len(skops, map)
+        active_opt_len(skops)
     }
 
     #[inline(always)]
     fn handle_write_hdr_opt(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         packet: &[u8],
-        map: &'static BpfMap,
         bss: &mut Bss,
     ) -> i32 {
         if load32(skops.cast(), 68) == u64::from(bss.passive_lport_h) {
-            return ret_cg_err(skops, map, 268, 0);
+            return ret_cg_err(skops, 268, 0);
         }
-        write_active_opt(skops, packet, map, bss)
+        write_active_opt(skops, packet, bss)
     }
 
     #[inline(always)]
     fn handle_parse_hdr(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         packet: &[u8],
-        map: &'static BpfMap,
         last_addr16_n: &u16,
         bss: &mut Bss,
     ) -> i32 {
         if load32(skops.cast(), 68) == u64::from(bss.active_lport_h) {
-            return ret_cg_err(skops, map, 279, 0);
+            return ret_cg_err(skops, 279, 0);
         }
-        check_active_hdr_in(skops, packet, map, last_addr16_n, bss)
+        check_active_hdr_in(skops, packet, last_addr16_n, bss)
     }
 
     #[inline(always)]
     fn handle_passive_estab(
         skops: *const BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
         packet: &[u8],
-        map: &'static BpfMap,
         last_addr16_n: &u16,
         bss: &mut Bss,
     ) -> i32 {
@@ -15427,12 +15412,12 @@ const _: () = {
             i64::from(low32(load32(skops.cast(), 84) & !64).cast_signed())
                 .cast_unsigned(),
         );
-        let err = check_active_syn_in(skops, map, last_addr16_n, bss);
+        let err = check_active_syn_in(skops, last_addr16_n, bss);
         if err == 0 {
             return err;
         }
         bss.nr_syn = bss.nr_syn.wrapping_add(1);
-        check_active_hdr_in(skops, packet, map, last_addr16_n, bss)
+        check_active_hdr_in(skops, packet, last_addr16_n, bss)
     }
 
     #[inline(never)]
@@ -15443,7 +15428,6 @@ const _: () = {
         bss: &mut Bss,
     ) -> u64 {
         let skops = ptr::from_ref(context);
-        let map = &LPORT_LINUM_MAP;
         let true_val: i32 = 1;
         let false_val: i32 = 0;
         let ret = match load32(skops.cast(), 0) {
@@ -15464,7 +15448,7 @@ const _: () = {
                 set_hdr_cb_flags(skops, 0);
                 1
             }
-            13 => handle_parse_hdr(skops, packet, map, last_addr16_n, bss),
+            13 => handle_parse_hdr(skops, packet, last_addr16_n, bss),
             14 => {
                 let ret = int(bpf_setsockopt(
                     skops.cast(),
@@ -15477,7 +15461,7 @@ const _: () = {
                 if ret == -EOPNOTSUPP {
                     bss.nodelay_hdr_len_reject = true;
                 }
-                handle_hdr_opt_len(skops, map, last_addr16_n, bss)
+                handle_hdr_opt_len(skops, last_addr16_n, bss)
             }
             15 => {
                 let ret = int(bpf_setsockopt(
@@ -15491,7 +15475,7 @@ const _: () = {
                 if ret == -EOPNOTSUPP {
                     bss.nodelay_write_hdr_reject = true;
                 }
-                handle_write_hdr_opt(skops, packet, map, bss)
+                handle_write_hdr_opt(skops, packet, bss)
             }
             5 => {
                 let ret = int(bpf_setsockopt(
@@ -15505,7 +15489,7 @@ const _: () = {
                 if ret == 0 {
                     bss.nodelay_est_ok = true;
                 }
-                handle_passive_estab(skops, packet, map, last_addr16_n, bss)
+                handle_passive_estab(skops, packet, last_addr16_n, bss)
             }
             _ => 1,
         };

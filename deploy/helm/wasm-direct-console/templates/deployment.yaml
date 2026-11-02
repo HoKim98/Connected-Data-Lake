@@ -26,6 +26,8 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
+      # 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+      terminationGracePeriodSeconds: {{ .Values.public.termination.graceSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -60,6 +62,11 @@ spec:
           env:
             - name: LD_LIBRARY_PATH
               value: /opt/wasm-direct/lib
+          # 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.public.termination.drainSeconds }}
           ports:
             - name: http
               containerPort: {{ .Values.service.targetPort }}

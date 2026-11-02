@@ -249,6 +249,8 @@ The following implementation notes describe the package source. Their executable
 
 Windows 구현 DLL은 `wasm-direct-controller` 라이브러리에서 만든다. HTTP 응답 구성, 계정 처리, 파일 작업, API 명령과 네이티브 패키지 배포를 동일 프로세스에서 수행한다. [상주 빌드](../../hack/controller/build-resident-windows.sh)는 원본 소스를 읽기 전용으로 연결하고 상주 EXE와 구현 DLL이 하나의 설치된 core DLL을 가져오도록 구성한다. core DLL은 Rust 표준 라이브러리를 포함하며, core의 소스와 매니페스트는 읽기 전용 입력으로 유지한다. MSIX의 `--controller-runtime` 입력은 공유 런타임을 컨트롤러 곁에 배치하고, WinGet 설치 EXE는 독립 실행형으로 만든다.
 
+Pass the installed shared runtime's compiler through `--compiler` when building a resident update. The selected compiler and the `--controller-runtime` package input preserve the resident's Rust symbol identities across DLL activation.
+
 호스트와 구현 사이의 요청·응답은 바이트로 전달하고, JSON 컨테이너와 설정 모델은 각 모듈 내부에서 생성한다. 기존 설정·클립보드·파일 루트는 상주 코드의 전용 core task와 pipe2 요청으로 접근한다. 계정 작업자는 인증 캐시와 제공자 설정 값을 전달하고 계산 결과를 같은 소유 큐에 반영한다. 각 요청은 선택한 구현을 완료까지 보유하며, 마운트·VPN·화면·소켓과 네이티브 파일 큐의 소유자는 상주 프로세스에 유지한다.
 
 HTTP 진입점은 요청 경로·인증·계정 호출·정보 응답을 구현 DLL에서 처리한다. 일반 자원 요청의 `Call::Execute`는 상주 `State::execute`와 자원 소유 작업으로 전달한다. 전체 네이티브 요청 처리와 VPN peer 연결을 포함한 갱신 범위는 `STATUS.md`에서 별도로 관리한다.

@@ -126,6 +126,20 @@ struct Placement {
 pub fn allocate<P: Program + ?Sized>(
     named: Allocating<'_, P>,
 ) -> Result<Allocated> {
+    allocate_program(named, false)
+}
+
+/// Allocates every defined body with a shared interprocedural register map.
+pub fn allocate_all<P: Program + ?Sized>(
+    named: Allocating<'_, P>,
+) -> Result<Allocated> {
+    allocate_program(named, true)
+}
+
+fn allocate_program<P: Program + ?Sized>(
+    named: Allocating<'_, P>,
+    all: bool,
+) -> Result<Allocated> {
     let Allocating {
         program,
         map,
@@ -133,7 +147,9 @@ pub fn allocate<P: Program + ?Sized>(
     } = named;
     let source = Bodies::from_ir(program)?;
     let mut selected = vec![false; source.bodies().len()];
-    let mut pending = vec![entry];
+    let mut pending = if all {
+        source.bodies().iter().map(|body| body.record).collect()
+    } else { vec![entry] };
     while let Some(record) = pending.pop() {
         let ordinal = source
             .bodies()

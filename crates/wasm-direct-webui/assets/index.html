@@ -11,25 +11,23 @@
   <!-- 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다." -->
   <!-- 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다." -->
   <link rel="icon" type="image/png" href="/assets/data-pond.png">
+  <!-- 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" -->
   <link rel="stylesheet" href="/assets/style.css">
   <!-- 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" -->
-  <link rel="modulepreload" href="/assets/discovery.js">
-  <link rel="preload" href="/assets/PretendardVariable.subset.91.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/assets/PretendardVariable.subset.87.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="/assets/PretendardVariable.subset.86.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preconnect" href="https://get.mobilex.kr" crossorigin>
+  <link rel="modulepreload" href="/assets/discovery.js" fetchpriority="high">
+  <link rel="modulepreload" href="/assets/requests.js" fetchpriority="high">
+  <link rel="preload" href="/assets/FiraCode-Regular.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="modulepreload" href="/assets/accounts.js">
-  <link rel="modulepreload" href="/assets/requests.js">
   <link rel="modulepreload" href="/assets/routing.js">
   <link rel="modulepreload" href="/assets/presentation.js">
   <link rel="modulepreload" href="/assets/filesystem.js">
   <link rel="modulepreload" href="/assets/editor.js">
   <link rel="modulepreload" href="/assets/topology.js">
-  <link rel="modulepreload" href="/assets/desktop.js">
   <link rel="modulepreload" href="/assets/dashboard.js">
   <link rel="modulepreload" href="/assets/modec.js">
-  <link rel="modulepreload" href="/assets/avc.js">
   <!--WORKSPACE-->
-  <script type="module" async src="/assets/discovery.js"></script>
+  <script type="module" async src="/assets/discovery.js" fetchpriority="high"></script>
   <script type="module" src="/assets/app.js"></script>
 </head>
 <!-- 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" -->

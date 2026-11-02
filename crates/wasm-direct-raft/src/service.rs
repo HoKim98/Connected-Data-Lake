@@ -1,10 +1,10 @@
-use alloc::{format, string::String, vec, vec::Vec};
-use core::net::SocketAddr;
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use core::{future::Future, net::SocketAddr};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::RawFd,
+    fd::{AsRawFd, OwnedFd, RawFd},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -32,6 +32,9 @@ pub trait Placement {
     async fn locate(&mut self, operation: &Operation) -> Result<Partition>;
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
     async fn members(&mut self) -> Result<Vec<Replica>>;
+    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+    /// Stop assigning new work to members completing their committed departure.
+    fn exclude(&mut self, members: &[crate::NodeId]);
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -177,6 +180,30 @@ pub(crate) struct Submission {
     pub(crate) reply: TypedTx<Result<Vec<u8>>, RawFd>,
 }
 
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+/// The application releases its queues before acknowledging the host's drain.
+#[cfg(feature = "service")]
+pub struct Departure {
+    pub(crate) replies: Vec<OwnedFd>,
+}
+
+#[cfg(feature = "service")]
+impl Departure {
+    pub async fn complete(self) -> Result<()> {
+        for socket in self.replies {
+            let result = builtins::socket::send_exact(
+                consts::READY_RESPONSE,
+                socket.as_raw_fd(),
+            )
+            .await;
+            let closed = socket.close().await;
+            result?;
+            closed?;
+        }
+        Ok(())
+    }
+}
+
 // 교시: "shard raft 는 라이브러리라고"
 // The guest retains the library owner and its application. Its consensus
 // implementation consumes this queue and completes committed operations.
@@ -214,7 +241,18 @@ impl<A: Application, P: Placement> Service<A, P> {
     /// The product's resident guest work owns and polls this future together
     /// with its request receivers until every borrowed eDMA operation ends.
     pub async fn run(self) -> Result<()> {
-        crate::owner::run(self).await
+        crate::owner::run(self, None).await?.complete().await
+    }
+
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+    // 처리해야 한다."
+    /// A departing application closes admission and settles its owned
+    /// requests through this future before the library finishes departure.
+    pub async fn run_with_shutdown(
+        self,
+        shutdown: impl Future<Output = Result<()>> + 'static,
+    ) -> Result<Departure> {
+        crate::owner::run(self, Some(Box::pin(shutdown))).await
     }
 }
 

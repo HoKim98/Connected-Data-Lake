@@ -33,6 +33,14 @@ pub enum Message {
         term: Term,
         granted: bool,
     },
+    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+    Transfer {
+        term: Term,
+        last: Position,
+    },
+    Transferred {
+        term: Term,
+    },
     Append {
         term: Term,
         previous: Position,

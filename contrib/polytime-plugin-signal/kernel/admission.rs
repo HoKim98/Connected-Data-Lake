@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Kernel binding for the signal plugin's admission operations.
 use core::{alloc::Layout, ffi::c_void, mem, ptr::{self, NonNull}};
-use kernel::{alloc::{allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT, Allocator, KVVec, NumaNode}, bindings, prelude::*};
+use kernel::{alloc::{allocator::KVmalloc, flags::GFP_KERNEL_ACCOUNT, Allocator, KVVec, NumaNode}, bindings, prelude::*, uaccess::{UserPtr, UserSlice}};
 use crate::{abi::Operations as sigbpf_ops, types};
 #[path = "../src/engine.rs"]
 mod signal;
@@ -58,6 +58,9 @@ pub(crate) unsafe extern "C" fn check_member(
 ) -> i32 {
     // SAFETY: BPF owns these immutable descriptors throughout admission.
     let offset = unsafe { member_offset(t, member) };
+    if offset as usize == mem::offset_of!(sigbpf_ops, frame) {
+        return 0;
+    }
     let rule = match offset {
         0 => types::Rule::hold(),
         8 => types::Rule::paired(),
@@ -344,6 +347,31 @@ pub(crate) unsafe extern "C" fn init_member(
     // SAFETY: BPF supplies buffers sized and aligned for sigbpf_ops, under
     // exclusive initialization. Only integer fields are read from user data.
     unsafe {
+        let offset = member_offset(t, member) as usize;
+        let output = destination.cast::<sigbpf_ops>();
+        let input = source.cast::<sigbpf_ops>();
+        if offset == mem::offset_of!(sigbpf_ops, frame) {
+            let fd = source.cast::<u8>().add(offset).cast::<u64>().read();
+            if fd > i32::MAX as u64 { return EINVAL.to_errno(); }
+            (*output).frame_reserved = fd as u32;
+            return 0;
+        }
+        if offset == mem::offset_of!(sigbpf_ops, meaning)
+            || offset == mem::offset_of!(sigbpf_ops, meaning_bytes) {
+            return 1;
+        }
+        if offset == mem::offset_of!(sigbpf_ops, frame_words) {
+            (*output).frame_words = (*input).frame_words;
+            return 1;
+        }
+        if offset == mem::offset_of!(sigbpf_ops, frame_reserved)
+            || offset == mem::offset_of!(sigbpf_ops, frame_padding)
+        {
+            return if source.cast::<u8>().add(offset).cast::<u32>().read() == 0 { 1 } else { EINVAL.to_errno() };
+        }
+        if offset == mem::offset_of!(sigbpf_ops, ordering) {
+            return init_frame(output, input).map_or_else(|error| error.to_errno(), |_| 1);
+        }
         match member_offset(t, member) {
             16 => {
                 let channel = (*source.cast::<sigbpf_ops>()).channel;
@@ -396,6 +424,63 @@ pub(crate) unsafe extern "C" fn init_member(
                 1
             }
             _ => 0,
+        }
+    }
+}
+
+pub(crate) unsafe extern "C" fn frame_access(
+    _: *mut bindings::bpf_verifier_log, _: *const bindings::bpf_reg_state,
+    offset: i32, size: i32,
+) -> i32 {
+    // The only pointer-bearing callback argument is the flat integer frame.
+    // Its BTF contains integer fields exclusively; this family exposes zero helpers.
+    if offset < 0 || ![1,2,4,8].contains(&size)
+        || offset.checked_add(size).is_none_or(|end| end > mem::size_of::<crate::abi::Frame>() as i32)
+    { return EACCES.to_errno(); }
+    bindings::bpf_reg_type_SCALAR_VALUE as i32
+}
+
+unsafe fn init_frame(destination: *mut sigbpf_ops, source: *const sigbpf_ops) -> Result<()> {
+    // BPF holds both complete descriptors throughout this member callback.
+    unsafe {
+        let words = (*source).frame_words as usize;
+        let program_fd = (*destination).frame_reserved;
+        (*destination).frame_reserved = 0;
+        let id = ptr::addr_of!((*source).frame).cast::<u64>().read();
+        let meaning_address = (*source).meaning;
+        let meaning_length = (*source).meaning_bytes as usize;
+        let ordering = &(*source).ordering;
+        if words == 0 {
+            return if id == 0 && program_fd == 0 && meaning_address == 0 && meaning_length == 0
+                && ordering.iter().all(|value| *value == 0) { Ok(()) } else { Err(EINVAL) };
+        }
+        if words > 128 || program_fd == 0 || meaning_address == 0
+            || meaning_address > usize::MAX as u64 || meaning_length == 0
+            || meaning_length % 8 != 0 || meaning_length / 8 > 65536
+            || ordering[words..].iter().any(|value| *value != 0)
+        { return Err(EINVAL); }
+        let get = |fd| kernel::error::from_err_ptr(bindings::bpf_prog_get_type_dev(
+            fd, bindings::bpf_prog_type_BPF_PROG_TYPE_STRUCT_OPS, false)).map(Program);
+        let program = get(program_fd)?;
+        if u64::from((*(*program.0).aux).id) != id { return Err(EINVAL); }
+        let body_bytes = program_bytes(program.0)?;
+        // Copy the declarative expression once into exclusively owned storage.
+        // Its instructions run only in the bounded symbolic engine.
+        let mut meaning_bytes = KVVec::<u8>::with_capacity(meaning_length, GFP_KERNEL_ACCOUNT)?;
+        for _ in 0..meaning_length { meaning_bytes.push(0, GFP_KERNEL_ACCOUNT)?; }
+        UserSlice::new(UserPtr::from_addr(meaning_address as usize), meaning_length)
+            .reader().read_slice(&mut meaning_bytes)?;
+        let outcome = signal::owned_with(&body_bytes, &meaning_bytes, words, &ordering[..words],
+            types::Options { nodes: 16777216, paths: 8192, steps: 4000000000, ..Default::default() },
+            &KernelMemory, &mut |_| {});
+        if kernel::current!().signal_pending() { return Err(EINTR); }
+        pr_info!("owned frame status {} instruction {} paths {} steps {} nodes {}\n",
+            outcome.status, outcome.instruction, outcome.paths, outcome.steps, outcome.nodes);
+        match outcome.status {
+            0 => { (*destination).ordering.copy_from_slice(ordering); Ok(()) },
+            3 => Err(E2BIG),
+            4 => Err(EINVAL),
+            _ => Err(EACCES),
         }
     }
 }

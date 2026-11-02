@@ -3,6 +3,7 @@ mod consts;
 #[cfg(all(windows, feature = "lifecycle"))]
 pub(crate) mod implementation;
 
+use crate::task::LocalJoinHandle;
 use crate::{Settings, configuration};
 use alloc::{
     collections::BTreeMap,
@@ -18,7 +19,6 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -93,11 +93,6 @@ struct Publication {
     share: Share,
 }
 
-struct Publish {
-    publication: Publication,
-    complete: TypedTx<Result<Value>>,
-}
-
 pub(crate) fn is_share(path: &str, method: &str) -> bool {
     method == consts::POST && share_id(path).is_some()
 }
@@ -123,38 +118,8 @@ impl Publication {
 // The account owner has returned its provider snapshot before this task
 // waits for the link service. Account reads keep their own live queue.
 pub(crate) async fn publish(value: Value) -> Result<Value> {
-    let publication = serde_json::from_value(value)?;
-    let commands = builtins::pipe::pipe2::<Publish>(consts::REPLIES).await?;
-    let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-    let work = spawn_local(async move {
-        let result = async {
-            let request = commands.rx.next().await?;
-            let value = request.publication.execute().await;
-            answer(request.complete, value).await;
-            Ok(())
-        }
-        .await;
-        result.and(commands.rx.close().await)
-    });
-    let sent = commands
-        .tx
-        .send(Publish {
-            publication,
-            complete: reply.tx,
-        })
-        .await;
-    let value = match sent {
-        Ok(()) => reply.rx.next().await,
-        Err(error) => Err(error),
-    };
-    let read = reply.rx.close().await;
-    let write = commands.tx.close().await;
-    let complete = work.await;
-    let value = value??;
-    read?;
-    write?;
-    complete?;
-    Ok(value)
+    let publication: Publication = serde_json::from_value(value)?;
+    crate::task::run(publication.execute()).await
 }
 
 #[cfg(feature = "relay")]
@@ -171,7 +136,6 @@ impl Accounts {
     pub(crate) async fn open(
         settings: &Settings,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
         let owner = Owner {
             preferences: settings
                 .preferences
@@ -182,13 +146,13 @@ impl Accounts {
             keys: BTreeMap::new(),
             sessions: BTreeMap::new(),
         };
-        let accounts = Self {
-            commands: commands.tx.detach(),
-        };
-        Ok((
-            accounts,
-            spawn_local(run(owner, commands, settings.processes.clone())),
-        ))
+        let processes = settings.processes.clone();
+        let (commands, work) =
+            crate::task::owner(consts::REQUESTS, move |commands| {
+                run(owner, commands, processes)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     async fn submit<T: Send + Unpin>(
@@ -197,7 +161,7 @@ impl Accounts {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer = match self.commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

@@ -6,12 +6,16 @@ use crate::{
     },
     wire::{self, Command, Entry, MAX_MESSAGE, Reply},
 };
-use alloc::{boxed::Box, collections::BTreeSet};
-use core::{future::Future, pin::Pin, task::Poll};
+use alloc::{boxed::Box, collections::BTreeSet, vec::Vec};
+use core::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     error::{ErrorKind, bail},
-    futures::{self, FutureExt, StreamExt, stream::FuturesUnordered},
+    futures::{self, FutureExt, future::poll_fn},
     pipe::TypedRx,
     result::Result,
 };
@@ -42,6 +46,22 @@ pub trait Handler {
 }
 
 type Work<'a> = Pin<Box<dyn Future<Output = (u16, Result<Reply>)> + 'a>>;
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+// Core completion wakes the owning task. Every submitted backend reply is
+// polled from that wake, including replies whose nested waker was unused.
+fn poll_completed(
+    pending: &mut Vec<Work<'_>>,
+    context: &mut Context<'_>,
+) -> Poll<(u16, Result<Reply>)> {
+    for index in 0..pending.len() {
+        if let Poll::Ready(reply) = pending[index].as_mut().poll(context) {
+            drop(pending.swap_remove(index));
+            return Poll::Ready(reply);
+        }
+    }
+    Poll::Pending
+}
 
 pub async fn serve<H: Handler>(
     receiver: &mut Receiver<'_>,
@@ -115,7 +135,7 @@ async fn serve_with<H: Handler>(
     handoff: Option<&TypedRx<bool>>,
 ) -> Result<()> {
     parameters.validate()?;
-    let mut pending = FuturesUnordered::<Work<'_>>::new();
+    let mut pending = Vec::<Work<'_>>::new();
     let mut identifiers = BTreeSet::new();
     let mut head = 0;
     let mut tail = 0;
@@ -140,14 +160,9 @@ async fn serve_with<H: Handler>(
                 && (identifiers.len() + 1) * MAX_MESSAGE
                     <= parameters.bytes as usize
             {
-                let completed = async {
-                    if pending.is_empty() {
-                        core::future::pending().await
-                    } else {
-                        pending.next().await.unwrap()
-                    }
-                }
-                .fuse();
+                let completed =
+                    poll_fn(|context| poll_completed(&mut pending, context))
+                        .fuse();
                 futures::pin_mut!(completed);
                 // 교시: "std crate 는 그 어떤 경우에도 절대 사용할 수 없다."
                 core::future::poll_fn(|context| {
@@ -169,7 +184,9 @@ async fn serve_with<H: Handler>(
                 })
                 .await
             } else {
-                let (cid, reply) = pending.next().await.unwrap();
+                let (cid, reply) =
+                    poll_fn(|context| poll_completed(&mut pending, context))
+                        .await;
                 Event::Completed(cid, reply)
             };
             match event {
@@ -255,6 +272,8 @@ async fn serve_with<H: Handler>(
     // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을
     // 제공하는 것에 동의한 것이다."
     // Accepted writes finish in the owner even after a peer closes its socket.
-    while pending.next().await.is_some() {}
+    while !pending.is_empty() {
+        let _ = poll_fn(|context| poll_completed(&mut pending, context)).await;
+    }
     answer
 }

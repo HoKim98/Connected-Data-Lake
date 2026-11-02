@@ -1,6 +1,7 @@
 //! Signal-checked PolyASM bodies admitted and invoked by the Linux subsystem.
 use super::*;
 use clap::Parser;
+use polylogy_graph::placement::Entered;
 use polytime::{
     Runtime, backend_aot::AotBackend, backend_jit::JitBackend,
     core::plugin::ChainPlugin, frontend_polyasm::PolyasmFrontend,
@@ -33,6 +34,12 @@ pub(super) struct Options {
     /// transition.
     #[arg(long)]
     sigbpf_rules: Option<PathBuf>,
+    /// Bind each compiled body to its own ordinal=relation declarations.
+    #[arg(long, conflicts_with_all = ["sigbpf_rules", "sigbpf_relation"])]
+    sigbpf_purpose: Vec<String>,
+    /// Purpose records receiving a read-only array of five signal words.
+    #[arg(long, requires = "sigbpf_purpose", value_delimiter = ',')]
+    sigbpf_memory_purpose: Vec<u32>,
     /// Loader owning the Linux struct_ops attachment and invocation.
     #[arg(long, default_value = "sigbpf-load")]
     sigbpf_loader: PathBuf,
@@ -77,11 +84,26 @@ impl Options {
             }
         }
         let mut arguments = vec![String::from("signal")];
-        arguments.extend([
-            String::from("--signal-record"),
-            program.entry.to_string(),
-        ]);
-        if let Some(path) = &self.sigbpf_rules {
+        if self.sigbpf_purpose.is_empty() {
+            arguments.extend([
+                String::from("--signal-record"),
+                program.entry.to_string(),
+            ]);
+        }
+        if !self.sigbpf_purpose.is_empty() {
+            for purpose in &self.sigbpf_purpose {
+                arguments.extend([
+                    String::from("--signal-purpose"),
+                    purpose.clone(),
+                ]);
+            }
+            for record in &self.sigbpf_memory_purpose {
+                arguments.extend([
+                    String::from("--signal-memory-record"),
+                    record.to_string(),
+                ]);
+            }
+        } else if let Some(path) = &self.sigbpf_rules {
             let declarations = std::fs::read(path)?;
             if declarations.is_empty()
                 || !declarations.len().is_multiple_of(176)
@@ -122,13 +144,32 @@ impl Options {
             for byte in declaration {
                 write!(&mut hex, "{byte:02x}").expect("String formatting");
             }
-            arguments.extend([String::from("--signal-rule"), hex]);
+            if self.sigbpf_purpose.is_empty() {
+                arguments.extend([String::from("--signal-rule"), hex]);
+            } else {
+                arguments.extend([
+                    String::from("--signal-purpose"),
+                    format!("{}={hex}", program.entry),
+                ]);
+            }
         }
         let signal =
             SignalPlugin::try_parse_from(arguments).map_err(|error| {
                 ::wasm_direct_core::error::error!(InvalidInput, "{error}")
             })?;
-        let mut allocated = program.allocated(bpf::map())?.program;
+        let mut allocated = program.allocated_all(bpf::map())?.program;
+        if self.sigbpf_purpose.is_empty()
+            && polyasm_format::ir::Program::records(&allocated) != 1
+        {
+            bail!(
+                InvalidInput,
+                "every compiled body requires --sigbpf-purpose ordinal=relation"
+            )
+        }
+        let mut backend = AotBackend::from(
+            JitBackend::default().composed::<(SigBpfMachine,), Entered>(),
+        );
+        backend.strict = true;
         let runtime = Runtime::new(
             PolyasmFrontend::default(),
             ChainPlugin {
@@ -138,10 +179,8 @@ impl Options {
                 },
                 second: program.checks.chain(),
             },
-            AotBackend::from(
-                JitBackend::default().composed::<(SigBpfMachine,), ()>(),
-            ),
-            (),
+            backend,
+            Entered,
         );
         let mut machines = (SigBpfMachine::default(),);
         runtime.transform(&mut allocated, &machines.0.capabilities())?;
@@ -151,7 +190,9 @@ impl Options {
             ("circuit", &self.sigbpf_circuit),
             ("verilog", &self.sigbpf_verilog),
         ] {
-            let Some(destination) = destination else { continue };
+            let Some(destination) = destination else {
+                continue;
+            };
             let mut settings = vec![
                 String::from("sigbpf"),
                 String::from("--sigbpf-format"),
@@ -181,7 +222,9 @@ impl Options {
         }
         ::wasm_direct_core::tracing::info!(
             record = program.entry,
-            relation = if self.sigbpf_rules.is_some() {
+            relation = if !self.sigbpf_purpose.is_empty() {
+                "all-records"
+            } else if self.sigbpf_rules.is_some() {
                 "declared"
             } else {
                 self.sigbpf_relation.name()
@@ -194,6 +237,7 @@ impl Options {
     pub(super) fn execute(
         &self,
         bytes: &[u8],
+        entry: Option<u32>,
         registers: &[RegisterValue],
         expected: &[RegisterValue],
         samples: usize,
@@ -220,7 +264,53 @@ impl Options {
         }
         let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
         std::fs::write(file.path(), bytes)?;
-        let declarations = if let Some(source) = &self.sigbpf_rules {
+        let declarations = if !self.sigbpf_purpose.is_empty() {
+            let entry = entry
+                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+            let mut bytes = Vec::new();
+            for purpose in &self.sigbpf_purpose {
+                let (record, declaration) = purpose
+                    .split_once('=')
+                    .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+                if record.parse::<u32>().ok() != Some(entry) {
+                    continue;
+                }
+                let declaration = match declaration {
+                    "hold" => builtin_declaration(false),
+                    "paired" => builtin_declaration(true),
+                    value => {
+                        if value.len() != 352 {
+                            bail!(
+                                InvalidInput,
+                                "signal declarations occupy 176 bytes"
+                            )
+                        }
+                        let mut row = [0_u8; 176];
+                        for (byte, pair) in
+                            row.iter_mut().zip(value.as_bytes().chunks_exact(2))
+                        {
+                            let value = core::str::from_utf8(pair)
+                                .ok()
+                                .and_then(|value| {
+                                    u8::from_str_radix(value, 16).ok()
+                                })
+                                .ok_or_else(|| {
+                                    Error::from_kind(ErrorKind::InvalidInput)
+                                })?;
+                            *byte = value;
+                        }
+                        row
+                    }
+                };
+                bytes.extend_from_slice(&declaration);
+            }
+            if bytes.is_empty() {
+                bail!(InvalidInput, "entry {entry} requires a purpose")
+            }
+            let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
+            std::fs::write(file.path(), bytes)?;
+            Some(file)
+        } else if let Some(source) = &self.sigbpf_rules {
             let file = tempfile::NamedTempFile::new_in(&self.sigbpf_scratch)?;
             std::fs::copy(source, file.path())?;
             Some(file)
@@ -309,14 +399,44 @@ impl Options {
         expected: &[RegisterValue],
         samples: usize,
     ) -> Result<Vec<f64>> {
-        if self.sigbpf_state_mask.is_some() || self.sigbpf_circuit.is_some() {
+        if self.sigbpf_state_mask.is_some()
+            || self.sigbpf_circuit.is_some()
+            || !self.sigbpf_purpose.is_empty()
+        {
             bail!(
                 InvalidInput,
                 "state-region and circuit settings require a PolyASM source"
             )
         }
-        self.execute(bytes, registers, expected, samples)
+        self.execute(bytes, None, registers, expected, samples)
     }
+}
+
+fn builtin_declaration(paired: bool) -> [u8; 176] {
+    let mut row = [0_u8; 176];
+    let count = if paired { 4 } else { 2 };
+    for index in 0..count {
+        let offset = 96 + index * 16;
+        let mask = if paired {
+            u64::from(u32::MAX)
+        } else {
+            u64::MAX
+        };
+        let source: u32 = if index < count / 2 { 5 } else { 0 };
+        let shift: u32 = if paired { (index as u32 & 1) * 32 } else { 0 };
+        row[offset..offset + 8].copy_from_slice(&mask.to_le_bytes());
+        row[offset + 8..offset + 12].copy_from_slice(&source.to_le_bytes());
+        row[offset + 12..offset + 16].copy_from_slice(&shift.to_le_bytes());
+    }
+    if !paired {
+        row[..8].copy_from_slice(&1_u64.to_le_bytes());
+        row[8..16].copy_from_slice(&1_u64.to_le_bytes());
+        row[24..32].copy_from_slice(&1_u64.to_le_bytes());
+        row[40..44].copy_from_slice(&1_u32.to_le_bytes());
+        row[168..172].copy_from_slice(&2_u32.to_le_bytes());
+    }
+    row[172..176].copy_from_slice(&(count as u32).to_le_bytes());
+    row
 }
 
 fn target_record(object: &[u8], entry: u32) -> Result<&[u8]> {

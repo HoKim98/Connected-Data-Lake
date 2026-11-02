@@ -38,14 +38,17 @@ export function deviceHost(record, records) {
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
 // 교시: "별칭이나 human-readable UI/UX 등 표현법과는 구분하라."
 export function resourceUUID(resource, records) {
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  const uuid=resource.uuid || resource.sourceId || resource.id;
+  if(resource.kind!=="node" && resource.details?.filesystem!=="9p")return uuid;
   const record=records.find(record=>record.info.id===resource.controller),host=record && deviceHost(record,records);
-  if(host && resource.kind==="node" && resource.machine===record.info.machine && resource.details?.platform===record.info.platform)return deviceNode(host)?.uuid || resource.uuid || resource.sourceId || resource.id;
+  if(host && resource.kind==="node" && resource.machine===record.info.machine && resource.details?.platform===record.info.platform)return deviceNode(host)?.uuid || uuid;
   if(host && host!==record && resource.details?.filesystem==="9p") {
     const drive=resource.name?.match(/^([a-z]:)[\\/]/i)?.[1].toUpperCase();
     const volume=drive && Object.values(host.snapshot?.resources || {}).find(item=>item.details?.mountPoint?.replace(/[\\/]+$/,'').toUpperCase()===drive && item.details?.nativeId);
     if(volume)return volume.uuid || volume.id;
   }
-  return resource.uuid || resource.sourceId || resource.id;
+  return uuid;
 }
 
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."

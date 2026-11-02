@@ -14,6 +14,7 @@ use std::{
     fs::File,
     io,
     os::fd::{AsRawFd, OwnedFd},
+    os::unix::fs::FileTypeExt,
 };
 use wasm_direct_core::primitive::{
     SignedPrimitive, SplitPrimitive, U64Primitive,
@@ -218,9 +219,10 @@ impl Driver {
                 if flags < 0 {
                     return Err(io::Error::last_os_error());
                 }
+                let kind = file.metadata()?.file_type();
                 if flags & libc::O_DIRECT == 0
                     || flags & libc::O_APPEND != 0
-                    || !file.metadata()?.is_file()
+                    || !(kind.is_file() || kind.is_block_device())
                 {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }

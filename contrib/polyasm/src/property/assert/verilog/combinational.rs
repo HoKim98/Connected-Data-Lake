@@ -1863,7 +1863,7 @@ const _: () = {
         asserted(o16 == (0, 0, u64::MAX));
     }
 
-    pending!(unbased_unsized => [Verilog]);
+    holds!(unbased_unsized => [Verilog]);
 };
 
 /// `verilog/unbased_unsized_tern.ys`, `gate` and `gold` of
@@ -1956,7 +1956,7 @@ const _: () = {
         asserted(sxd == (0, 0xFFFF_FFFF_FFFF_FF00, 0));
     }
 
-    pending!(unbased_unsized_shift => [Verilog]);
+    holds!(unbased_unsized_shift => [Verilog]);
 };
 
 /// `verilog/unbased_unsized_whitebox.ys`: `top` drives the whitebox `wb

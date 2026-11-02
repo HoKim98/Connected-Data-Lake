@@ -11,7 +11,7 @@ use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
-    vec::Vec,
+    vec, vec::Vec,
 };
 use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, SignedPrimitive, U64Primitive,
@@ -29,9 +29,314 @@ pub struct Image {
     circuit: Vec<u8>,
 }
 
+pub struct FrameImage {
+    device: Device,
+    _link: OwnedFd,
+    channel: u32,
+    words: usize,
+}
+
+impl FrameImage {
+    pub fn descriptor(&self) -> BorrowedFd<'_> { self._link.as_fd() }
+
+    pub fn retain(link: BorrowedFd<'_>, words: usize) -> io::Result<Self> {
+        fn information(fd: BorrowedFd<'_>) -> io::Result<[u32; 64]> {
+            let mut output = [0_u64; 32];
+            let mut length = core::mem::size_of_val(&output) as u32;
+            // The aligned output buffer and its extent stay exclusively owned.
+            checked(unsafe { bpf_obj_get_info_by_fd(fd.as_raw_fd(), output.as_mut_ptr().cast(), &mut length) })?;
+            Ok(std::array::from_fn(|index| {
+                let bytes = output[index / 2].to_ne_bytes();
+                u32::from_ne_bytes(bytes[index % 2 * 4..index % 2 * 4 + 4].try_into().unwrap())
+            }))
+        }
+        if !(1..=128).contains(&words) { return Err(io::ErrorKind::InvalidInput.into()); }
+        let retained = link.try_clone_to_owned()?;
+        let link_info = information(retained.as_fd())?;
+        if link_info[0] != 9 || link_info[4] == 0 { return Err(io::ErrorKind::InvalidInput.into()); }
+        let mut attributes = Attributes([0;144]);
+        attributes.word(0, link_info[4]);
+        let map = descriptor(attributes.call(14))?;
+        let map_info = information(map.as_fd())?;
+        let base = Btf::owned(unsafe { btf__load_vmlinux_btf() })?;
+        let split = if base.structure(c"sigbpf_ops").is_ok() { None } else { Some(module(&base)?) };
+        let btf = split.as_ref().map(|(btf, _)| btf).unwrap_or(&base);
+        let module_id = match &split { Some((_, fd)) => information(fd.as_fd())?[3], None => 0 };
+        let value_id = btf.structure(c"bpf_struct_ops_sigbpf_ops")?;
+        let type_id = btf.structure(c"sigbpf_ops")?;
+        let record = unsafe { btf__type_by_id(btf.raw(), value_id).as_ref() }
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if map_info[0] != 26 || map_info[2] != 4 || map_info[3] != record.size
+            || map_info[4] != 1 || map_info[11] != value_id || map_info[19] != module_id {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut value = vec![0_u8; record.size as usize];
+        let key = 0_u32;
+        let mut attributes = Attributes([0;144]);
+        attributes.word(0, map.as_raw_fd() as u32);
+        attributes.wide(8, &key as *const u32 as u64);
+        attributes.wide(16, value.as_mut_ptr() as u64);
+        if attributes.call(1) != 0 { return Err(io::Error::last_os_error()); }
+        let data = btf.field(value_id, c"data")?.1;
+        let scalar = |name| -> io::Result<u32> {
+            let at = data + btf.field(type_id, name)?.1;
+            Ok(u32::from_ne_bytes(value[at..at + 4].try_into().unwrap()))
+        };
+        let channel = scalar(c"channel")?;
+        if scalar(c"frame_words")? as usize != words || channel > 65535 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self { device: Device::open(Path::new("/dev/sigbpf"))?, _link: retained, channel, words })
+    }
+
+    pub fn invoke(&self, frame: &mut [u64]) -> io::Result<()> {
+        if frame.len() != self.words * 2 { return Err(io::ErrorKind::InvalidInput.into()); }
+        let (input, output) = frame.split_at_mut(self.words);
+        self.invoke_parts(input, output)
+    }
+
+    pub fn invoke_parts(&self, input: &[u64], output: &mut [u64]) -> io::Result<()> {
+        if input.len() != self.words || output.len() != self.words {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let length = 8 + self.words * 16;
+        let mut request = [0_u64; 257];
+        request[0] = u64::from(self.channel) | ((self.words as u64) << 32);
+        request[1..1 + self.words].copy_from_slice(input);
+        let command = 0xc0005308_u32 | ((length as u32) << 16);
+        // The owned registration and initialized exclusive frame span remain
+        // live throughout the synchronous call.
+        if unsafe { libc::ioctl(self.device.0.as_raw_fd(), libc::c_ulong::from(command), request.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // The admitted program reads its input half and writes its output half.
+        output.copy_from_slice(&request[1 + self.words..1 + self.words * 2]);
+        Ok(())
+    }
+
+    pub fn invoke_chain<const WORDS: usize>(&self, frames: &mut [[u64; WORDS]], carried: usize) -> io::Result<()> {
+        let count = frames.len();
+        if self.words != WORDS || !(1..=8).contains(&count) || carried > WORDS {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let length = 16 + count * WORDS * 16;
+        if length > 0x3fff { return Err(io::ErrorKind::InvalidInput.into()); }
+        if count == 1 {
+            let input = frames[0];
+            return self.invoke_parts(&input, &mut frames[0]);
+        }
+        let mut request = vec![0_u64; length / 8];
+        request[0] = u64::from(self.channel) | ((WORDS as u64) << 32);
+        request[1] = carried as u64 | ((count as u64) << 32);
+        for (row, frame) in frames.iter().enumerate() {
+            let at = 2 + row * WORDS * 2;
+            request[at..at + WORDS].copy_from_slice(frame);
+        }
+        let command = 0xc0005309_u32 | ((length as u32) << 16);
+        // The registration and private request retain every frame until return.
+        if unsafe { libc::ioctl(self.device.0.as_raw_fd(), libc::c_ulong::from(command), request.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for (row, frame) in frames.iter_mut().enumerate() {
+            let at = 2 + row * WORDS * 2 + WORDS;
+            frame.copy_from_slice(&request[at..at + WORDS]);
+        }
+        Ok(())
+    }
+
+    pub fn serve_stream(&self, storage: &[std::sync::atomic::AtomicU64], count: u32,
+        stride: u32, carried: usize) -> io::Result<u64> {
+        use std::{sync::atomic::Ordering::{Acquire, Relaxed, Release}, time::{Duration, Instant}};
+        let stride = stride as usize;
+        let words = self.words;
+        let length = (count as usize).checked_mul(stride).and_then(|length| length.checked_add(64));
+        if !(1..=64).contains(&count) || carried > words || stride & 63 != 0
+            || stride < (32 + words * 16 * 8).next_multiple_of(64)
+            || !length.is_some_and(|length| length <= storage.len() * 8 && length <= 1 << 20) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut rows = vec![0_u64; 2 + words * 2 * 8];
+        let mut completed = 0;
+        loop {
+            if storage[0].load(Acquire) != 0 { break; }
+            let mut progressed = false;
+            for index in 0..count as usize {
+                let start = 8 + index * stride / 8;
+                let slot = &storage[start..start + stride / 8];
+                let request = slot[0].load(Acquire);
+                if request == slot[1].load(Relaxed) { continue; }
+                let count = slot[2].load(Relaxed);
+                let result = if (1..=8).contains(&count) {
+                    let count = count as usize;
+                    let header = if count == 1 { 1 } else { 2 };
+                    let length = header * 8 + count * words * 16;
+                    rows[0] = u64::from(self.channel) | ((words as u64) << 32);
+                    if count > 1 { rows[1] = carried as u64 | ((count as u64) << 32); }
+                    for row in 0..count {
+                        for word in 0..words {
+                            rows[header + row * words * 2 + word] =
+                                slot[4 + row * words * 2 + word].load(Relaxed);
+                        }
+                    }
+                    // This worker retains one initialized private command span
+                    // across its bounded epoch and publishes each returned row.
+                    let outcome = if length <= 0x3fff {
+                        let command = (if count == 1 { 0xc0005308_u32 } else { 0xc0005309_u32 })
+                            | ((length as u32) << 16);
+                        let status = unsafe { libc::ioctl(self.device.0.as_raw_fd(),
+                            libc::c_ulong::from(command), rows.as_mut_ptr()) };
+                        if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+                    } else {
+                        let bytes = unsafe { core::slice::from_raw_parts_mut(
+                            rows[header..].as_mut_ptr().cast::<u8>(), count * words * 16) };
+                        self.invoke_memory(bytes, count as u32, (words * 16) as u32, carried).map(|_| ())
+                    };
+                    if let Err(error) = outcome { Err(error) } else {
+                        for row in 0..count {
+                            for word in 0..words {
+                                let target = &slot[4 + row * words * 2 + words + word];
+                                let value = rows[header + row * words * 2 + words + word];
+                                if target.load(Relaxed) != value { target.store(value, Relaxed); }
+                            }
+                        }
+                        Ok(count as u64)
+                    }
+                } else { Err(io::Error::from_raw_os_error(libc::EINVAL)) };
+                let status = match result {
+                    Ok(count) => { completed += count; 0 }
+                    Err(error) => error.raw_os_error().unwrap_or(libc::EIO) as u64,
+                };
+                slot[3].store(status, Relaxed);
+                slot[1].store(request, Release);
+                progressed = true;
+            }
+            if Instant::now() >= deadline { break; }
+            if !progressed { std::hint::spin_loop(); }
+        }
+        Ok(completed)
+    }
+
+    pub fn invoke_memory(&self, rows: &mut [u8], count: u32, stride: u32, carried: usize) -> io::Result<u64> {
+        let words = self.words;
+        if !(1..=4096).contains(&count) || carried > words || (stride as usize) < words * 16 || stride & 7 != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let length = (count as usize - 1).checked_mul(stride as usize)
+            .and_then(|length| length.checked_add(words * 16))
+            .filter(|length| *length <= rows.len() && *length <= 1 << 20)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let rows = &mut rows[..length];
+        if count == 1 {
+            let mut input = [0_u64; 128];
+            let mut output = [0_u64; 128];
+            for (word, bytes) in input[..words].iter_mut().zip(rows[..words * 8].chunks_exact(8)) {
+                *word = u64::from_le_bytes(bytes.try_into().unwrap());
+            }
+            self.invoke_parts(&input[..words], &mut output[..words])?;
+            for (bytes, word) in rows[words * 8..words * 16].chunks_exact_mut(8).zip(&output[..words]) {
+                bytes.copy_from_slice(&word.to_le_bytes());
+            }
+            return Ok(1);
+        }
+        let batch = ((0x3fff - 16) / (words * 16)).min(8).min(count as usize);
+        let mut request = vec![0_u64; 2 + batch * words * 2];
+        let mut prefix = [0_u64; 128];
+        for start in (0..count as usize).step_by(batch) {
+            let count = (count as usize - start).min(batch);
+            if start > 0 { request.fill(0); }
+            request[0] = u64::from(self.channel) | ((words as u64) << 32);
+            request[1] = carried as u64 | ((count as u64) << 32);
+            for row in 0..count {
+                let source = (start + row) * stride as usize;
+                let at = 2 + row * words * 2;
+                for (word, bytes) in request[at..at + words].iter_mut()
+                    .zip(rows[source..source + words * 8].chunks_exact(8)) {
+                    *word = u64::from_le_bytes(bytes.try_into().unwrap());
+                }
+                if start > 0 && row == 0 { request[at..at + carried].copy_from_slice(&prefix[..carried]); }
+            }
+            let extent = 16 + count * words * 16;
+            let command = 0xc0005309_u32 | ((extent as u32) << 16);
+            // A command retains the registration and its exclusively borrowed rows.
+            if unsafe { libc::ioctl(self.device.0.as_raw_fd(), libc::c_ulong::from(command), request.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            for row in 0..count {
+                let target = (start + row) * stride as usize + words * 8;
+                let at = 2 + row * words * 2 + words;
+                for (bytes, word) in rows[target..target + words * 8].chunks_exact_mut(8)
+                    .zip(&request[at..at + words]) { bytes.copy_from_slice(&word.to_le_bytes()); }
+                prefix[..carried].copy_from_slice(&request[at..at + carried]);
+            }
+        }
+        Ok(count as u64)
+    }
+}
+
+pub fn attach_frame(
+    device: &Device, image: &[u8], meaning: &[u8], channel: u32,
+    words: usize, ordering: &[u16], log: &mut [u8],
+) -> io::Result<FrameImage> {
+    if channel > 65535 || !(1..=128).contains(&words) || ordering.len() != words
+        || [image, meaning].iter().any(|body| body.is_empty() || body.len() % 8 != 0 || body.len() / 8 > 65536)
+    { return Err(io::ErrorKind::InvalidInput.into()); }
+    let base = Btf::owned(unsafe { btf__load_vmlinux_btf() })?;
+    let split = if base.structure(c"sigbpf_ops").is_ok() { None } else { Some(module(&base)?) };
+    let btf = split.as_ref().map(|(btf, _)| btf).unwrap_or(&base);
+    let module_fd = split.as_ref().map(|(_, fd)| fd.as_raw_fd()).unwrap_or(0);
+    let type_id = btf.structure(c"sigbpf_ops")?;
+    let value_id = btf.structure(c"bpf_struct_ops_sigbpf_ops")?;
+    let record = unsafe { btf__type_by_id(btf.raw(), value_id).as_ref() }.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+    let mut value = vec![0_u8; record.size as usize];
+    let (_, data) = btf.field(value_id, c"data")?;
+    let mut retained = Vec::new();
+    for (name, body) in [(c"frame", image)] {
+        let (member, offset) = btf.field(type_id, name)?;
+        let mut attributes = Attributes([0;144]);
+        attributes.word(0,27); attributes.word(4,(body.len()/8) as u32);
+        attributes.wide(8,body.as_ptr() as u64); attributes.wide(16,c"GPL".as_ptr() as u64);
+        attributes.word(24,u32::from(!log.is_empty())); attributes.word(28,log.len() as u32);
+        attributes.wide(32,log.as_mut_ptr() as u64);
+        attributes.word(68,member); attributes.word(108,type_id); attributes.word(112,module_fd as u32);
+        let program = descriptor(attributes.call(5))?;
+        value[data + offset..data + offset + 8].copy_from_slice(&(program.as_raw_fd() as u64).to_ne_bytes());
+        retained.push(program);
+    }
+    let at = data + btf.field(type_id,c"meaning")?.1;
+    value[at..at+8].copy_from_slice(&(meaning.as_ptr() as u64).to_ne_bytes());
+    for (name, number) in [(c"channel", channel), (c"frame_words", words as u32), (c"meaning_bytes", meaning.len() as u32)] {
+        let at = data + btf.field(type_id,name)?.1;
+        value[at..at+4].copy_from_slice(&number.to_ne_bytes());
+    }
+    let at = data + btf.field(type_id,c"ordering")?.1;
+    for (bytes, position) in value[at..at+words*2].chunks_exact_mut(2).zip(ordering) { bytes.copy_from_slice(&position.to_ne_bytes()); }
+    let interface = interface()?;
+    let mut attributes = Attributes([0;144]);
+    attributes.word(0,26); attributes.word(4,4); attributes.word(8,record.size); attributes.word(12,1);
+    attributes.word(16,(1<<13) | if split.is_some() { 1<<15 } else { 0 });
+    attributes.word(48,checked(unsafe { btf__fd(interface.raw()) })? as u32);
+    attributes.word(60,value_id); attributes.word(72,module_fd as u32);
+    let map = descriptor(attributes.call(0))?;
+    let key = 0_u32;
+    let mut attributes = Attributes([0;144]);
+    attributes.word(0,map.as_raw_fd() as u32); attributes.wide(8,&key as *const u32 as u64);
+    attributes.wide(16,value.as_ptr() as u64);
+    if attributes.call(2) != 0 { return Err(io::Error::last_os_error()); }
+    let mut attributes = Attributes([0;144]);
+    attributes.word(0,map.as_raw_fd() as u32); attributes.word(8,44);
+    let link = descriptor(attributes.call(28))?;
+    Ok(FrameImage { device: Device(device.0.try_clone()?), _link: link, channel, words })
+}
+
 impl Image {
     pub fn invoke(&self, arguments: [u64; 5]) -> io::Result<u64> {
         invoke(&self.device, 2, self.channel, arguments)
+    }
+
+    /// Execute independent signal rows in bounded kernel invocations.
+    pub fn invoke_rows(&self, rows: &mut [[u64; 6]]) -> io::Result<()> {
+        invoke_rows(&self.device, 2, self.channel, rows)
     }
 
     /// Execute the retained functions in one kernel entry and expose the new
@@ -78,6 +383,36 @@ impl Image {
         }
         Ok(request[16..88].try_into().unwrap())
     }
+}
+
+fn invoke_rows(device: &Device, member: u32, channel: u32, rows: &mut [[u64; 6]]) -> io::Result<()> {
+    if rows.is_empty() { return Ok(()); }
+    if rows.len() == 1 {
+        rows[0][5] = invoke(device, member, channel, rows[0][..5].try_into().unwrap())?;
+        return Ok(());
+    }
+    for rows in rows.chunks_mut(8) {
+        let mut request = [0u8; 392];
+        request[..4].copy_from_slice(&member.to_ne_bytes());
+        request[4..8].copy_from_slice(&channel.to_ne_bytes());
+        let length = 8 + rows.len() * 48;
+        for (row, bytes) in rows.iter().zip(request[8..length].chunks_exact_mut(48)) {
+            for (word, bytes) in row[..5].iter().zip(bytes[..40].chunks_exact_mut(8)) {
+                bytes.copy_from_slice(&word.to_ne_bytes());
+            }
+        }
+        let command = 0xc0005307u32 | ((length as u32) << 16);
+        // SAFETY: The synchronous ioctl borrows this initialized exclusive
+        // request while the admitted image's descriptor remains owned.
+        if unsafe { libc::ioctl(device.0.as_raw_fd(),
+            libc::c_ulong::from(command), request.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for (row, bytes) in rows.iter_mut().zip(request[8..length].chunks_exact(48)) {
+            row[5] = u64::from_ne_bytes(bytes[40..48].try_into().unwrap());
+        }
+    }
+    Ok(())
 }
 
 fn generate_circuit(
@@ -242,8 +577,28 @@ pub fn invoke_memory(
     count: u32,
     stride: u32,
 ) -> io::Result<u64> {
-    if super::memory_span(count, stride) != Some(rows.len()) {
+    if super::memory_span(count, stride) != Some(rows.len())
+        || rows.as_ptr().addr() & 7 != 0 || member > 2 || channel > 65535 {
         return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    if count <= 8 {
+        // Short signal vectors use the same admitted member through the
+        // bounded ioctl. Payload ownership stays with the caller; only the
+        // five input words and output word cross this command boundary.
+        let mut batch = [[0u64; 6]; 8];
+        for (index, row) in batch[..count as usize].iter_mut().enumerate() {
+            let offset = index * stride as usize;
+            for (value, bytes) in row[..5].iter_mut()
+                .zip(rows[offset..offset + 40].chunks_exact(8)) {
+                *value = u64::from_le_bytes(bytes.try_into().unwrap());
+            }
+        }
+        invoke_rows(device, member, channel, &mut batch[..count as usize])?;
+        for (index, row) in batch[..count as usize].iter().enumerate() {
+            let offset = index * stride as usize + 40;
+            rows[offset..offset + 8].copy_from_slice(&row[5].to_le_bytes());
+        }
+        return Ok(batch[count as usize - 1][5]);
     }
     let mut request = [0u8; 40];
     request[..8].copy_from_slice(

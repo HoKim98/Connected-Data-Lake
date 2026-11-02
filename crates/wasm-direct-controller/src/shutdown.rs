@@ -3,13 +3,13 @@ mod consts;
 #[cfg(windows)]
 mod windows;
 
+use crate::task::LocalJoinHandle;
 #[cfg(windows)]
 use alloc::collections::BTreeMap;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -82,13 +82,13 @@ impl Signal {
     pub(crate) async fn attach(
         &self,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
+        let (commands, work) =
+            crate::task::owner(consts::REQUESTS, run).await?;
         let signal = Self {
-            commands: Some(commands.tx.detach()),
+            commands: Some(commands),
             #[cfg(unix)]
             legacy: self.legacy.clone(),
         };
-        let work = spawn_local(run(commands));
         Ok((signal, work))
     }
 
@@ -99,7 +99,7 @@ impl Signal {
         let commands = self.commands.ok_or(ErrorKind::NotConnected)?;
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         let answer = match commands.send(command(reply.tx)).await {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -189,7 +189,8 @@ impl Signal {
 pub(crate) struct Deadline {
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
     // A nonempty message keeps completion pending until the owner sends it.
-    finished: TypedTx<bool>,
+    finished: TypedTx<bool, RawFd>,
+    completed: TypedRx<Result<()>>,
     work: LocalJoinHandle<Result<()>>,
 }
 
@@ -199,28 +200,34 @@ impl Deadline {
         signal: &Signal,
         diagnostics: crate::platform::Diagnostics,
     ) -> Result<Self> {
-        let watch = signal.watch().await?;
-        let finished = builtins::pipe::pipe2(consts::REPLIES).await?;
-        let done = finished.rx;
-        let work = spawn_local(async move {
-            let expired = {
-                let expired = async {
-                    watch.wait().await?;
-                    builtins::time::sleep(core::time::Duration::from_secs(
-                        crate::consts::STOP_SECONDS,
-                    ))
-                    .await
-                }
-                .fuse();
-                let finished = done.next().fuse();
-                futures::pin_mut!(expired, finished);
-                futures::select! {
-                    result = expired => result.is_ok(),
-                    _ = finished => false,
-                }
-            };
-            if expired {
-                let _ = diagnostics
+        let signal = signal.clone();
+        let completed = builtins::pipe::pipe2(consts::REPLIES).await?;
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        // Both stop and completion waits originate in this deadline owner.
+        let (finished, work) =
+            crate::task::owner(consts::REPLIES, move |done| async move {
+                let answer = async {
+                    let watch = signal.watch().await?;
+                    let expired = {
+                        let expired = async {
+                            watch.wait().await?;
+                            builtins::time::sleep(
+                                core::time::Duration::from_secs(
+                                    crate::consts::STOP_SECONDS,
+                                ),
+                            )
+                            .await
+                        }
+                        .fuse();
+                        let finished = done.rx.next().fuse();
+                        futures::pin_mut!(expired, finished);
+                        futures::select! {
+                            result = expired => result.is_ok(),
+                            _ = finished => false,
+                        }
+                    };
+                    if expired {
+                        let _ = diagnostics
                     .write(
                         crate::platform::DiagnosticLevel::Error,
                         format_args!(
@@ -229,29 +236,37 @@ impl Deadline {
                         ),
                     )
                     .await;
-                // SAFETY: the requested stop releases every native owner
-                // with this process.
-                unsafe {
-                    windows_sys::Win32::System::Threading::ExitProcess(
-                        crate::consts::STOP_EXIT_CODE,
-                    )
+                        // SAFETY: the requested stop releases every native
+                        // owner with this process.
+                        unsafe {
+                            windows_sys::Win32::System::Threading::ExitProcess(
+                                crate::consts::STOP_EXIT_CODE,
+                            )
+                        }
+                    }
+                    watch.close().await
                 }
-            }
-            let closed = watch.close().await;
-            let read = done.close().await;
-            closed.and(read)
-        });
+                .await;
+                let read = done.rx.close().await;
+                let write = done.tx.close().await;
+                let sent = completed.tx.send(answer.and(read).and(write)).await;
+                let closed = completed.tx.close().await;
+                sent.and(closed)
+            })
+            .await?;
         Ok(Self {
-            finished: finished.tx,
+            finished,
+            completed: completed.rx,
             work,
         })
     }
 
     pub(crate) async fn close(self) -> Result<()> {
         let sent = self.finished.send(true).await;
-        let closed = self.finished.close().await;
-        let joined = self.work.await;
-        sent.and(closed).and(joined)
+        let answer = self.completed.next().await;
+        let closed = self.completed.close().await;
+        let joined = self.work.busy_join().await;
+        sent.and(answer?).and(closed).and(joined)
     }
 }
 
@@ -262,37 +277,63 @@ async fn complete(reply: TypedTx<bool>, value: bool) {
 
 async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut stopped = false;
+    let mut retiring = crate::task::Retiring::new();
     #[cfg(windows)]
     let mut watchers = BTreeMap::<RawFd, TypedTx<bool>>::new();
     let result = async {
         loop {
+            retiring.reap().await;
             match commands.rx.next().await? {
-                Command::Read(reply) => complete(reply, stopped).await,
+                Command::Read(reply) => {
+                    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                    // 구성해 처리해야 한다."
+                    // A caller's completion owns its own write and close;
+                    // lifecycle admission continues on the stop owner's SQ.
+                    retiring.push(async move {
+                        complete(reply, stopped).await;
+                        Ok(())
+                    });
+                }
                 Command::Request(reply) => {
                     let previous = core::mem::replace(&mut stopped, true);
                     #[cfg(windows)]
-                    for (_, watched) in core::mem::take(&mut watchers) {
-                        complete(watched, true).await;
-                    }
-                    if let Some(reply) = reply {
-                        complete(reply, previous).await;
-                    }
+                    let watched = core::mem::take(&mut watchers);
+                    retiring.push(async move {
+                        #[cfg(windows)]
+                        for (_, watched) in watched {
+                            complete(watched, true).await;
+                        }
+                        if let Some(reply) = reply {
+                            complete(reply, previous).await;
+                        }
+                        Ok(())
+                    });
                 }
                 #[cfg(windows)]
                 Command::Watch(key, watched, reply) => {
                     if stopped {
-                        complete(watched, true).await;
+                        retiring.push(async move {
+                            complete(watched, true).await;
+                            Ok(())
+                        });
                     } else {
                         watchers.insert(key, watched);
                     }
-                    complete(reply, true).await;
+                    retiring.push(async move {
+                        complete(reply, true).await;
+                        Ok(())
+                    });
                 }
                 #[cfg(windows)]
                 Command::Unwatch(key, reply) => {
-                    if let Some(watched) = watchers.remove(&key) {
-                        let _ = watched.close().await;
-                    }
-                    complete(reply, true).await;
+                    let watched = watchers.remove(&key);
+                    retiring.push(async move {
+                        if let Some(watched) = watched {
+                            let _ = watched.close().await;
+                        }
+                        complete(reply, true).await;
+                        Ok(())
+                    });
                 }
                 Command::Close(reply) => {
                     #[cfg(windows)]
@@ -306,7 +347,8 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
         }
     }
     .await;
+    let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    result.and(read).and(write)
+    result.and(retired).and(read).and(write)
 }

@@ -45,6 +45,17 @@
 //! name plus `_kernel` opens with the `struct __sk_buff` of
 //! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
 //! Kernel Safe and Express Data Path verdicts.
+//!
+//! The family gathers, below the kernel tree, the `INTERNAL` programs of
+//! `tests[]` of `lib/test_bpf.c` that divide or take a remainder (`ALU_DIV_*`,
+//! `ALU_MOD_*`, `ALU64_DIV_*`, `ALU64_MOD_*`, the signed `ALU_SDIV`,
+//! `ALU_SMOD`, `ALU64_SDIV` and `ALU64_SMOD` rows and the clobbering rows of
+//! the divisions), each under its description in snake case, with the reading
+//! the module doc of the eBPF checks gives these programs, and the 24 programs
+//! the `.fill_helper` functions write for the divisions and remainders: the
+//! registers (`__bpf_fill_alu_imm_regs`), the register combinations
+//! (`__bpf_fill_alu_reg_pairs`) and every immediate and register magnitude
+//! (`__bpf_fill_pattern`).
 
 use super::*;
 
@@ -2410,4 +2421,956 @@ const _: () = {
         smod64_overflow_kernel,
         => [LinuxSafe, XDP]
     );
+};
+
+/// `lib/test_bpf.c:6026` to `:6038`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU_DIV_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6026`, "ALU_DIV_X: 6 / 2 = 3" (`{ { 0, 3 } }`): the kernel and uBPF load
+///   it.
+/// - `:6038`, "ALU_DIV_X: 4294967295 / 4294967295 = 1" (`{ { 0, 1 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_div_x_6_2_3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 6;
+        let r1 = u64::from(2_u32);
+        let r0 = u64::from(div32(low32(r0), low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_div_x_4294967295_4294967295_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xffffffff;
+        let r1 = u64::from(0xffffffff_u32);
+        let r0 = u64::from(div32(low32(r0), low32(r1)));
+        r0
+    }
+
+    holds!(
+        alu_div_x_6_2_3,
+        alu_div_x_4294967295_4294967295_1,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6050` to `:6074`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU64_DIV_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6050`, "ALU64_DIV_X: 6 / 2 = 3" (`{ { 0, 3 } }`): the kernel and uBPF
+///   load it.
+/// - `:6062`, "ALU64_DIV_X: 2147483647 / 2147483647 = 1" (`{ { 0, 1 } }`): the
+///   kernel and uBPF load it.
+/// - `:6074`, "ALU64_DIV_X: 0xffffffffffffffff / (-1) = 0x0000000000000001" (`{
+///   { 0, 1 } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_div_x_6_2_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 6;
+        let r1 = u64::from(2_u32);
+        let r0 = div64(r0, r1);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_div_x_2147483647_2147483647_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x7fffffff;
+        let r1 = u64::from(0x7fffffff_u32);
+        let r0 = div64(r0, r1);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_div_x_0xffffffffffffffff_1_0x0000000000000001(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r2: u64 = 0xffffffffffffffff;
+        let r4: u64 = 0xffffffffffffffff;
+        let r3: u64 = 1;
+        let r2 = div64(r2, r4);
+        'insn10: {
+            if r2 == r3 {
+                break 'insn10;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    holds!(
+        alu64_div_x_6_2_3,
+        alu64_div_x_2147483647_2147483647_1,
+        alu64_div_x_0xffffffffffffffff_1_0x0000000000000001,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6092` to `:6125`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU_DIV_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6092`, "ALU_DIV_K: 6 / 2 = 3" (`{ { 0, 3 } }`): the kernel and uBPF load
+///   it.
+/// - `:6103`, "ALU_DIV_K: 3 / 1 = 3" (`{ { 0, 3 } }`): the kernel and uBPF load
+///   it.
+/// - `:6114`, "ALU_DIV_K: 4294967295 / 4294967295 = 1" (`{ { 0, 1 } }`): the
+///   kernel and uBPF load it.
+/// - `:6125`, "ALU_DIV_K: 0xffffffffffffffff / (-1) = 0x1" (`{ { 0, 1 } }`):
+///   the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_div_k_6_2_3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 6;
+        let r0 = u64::from(div32(low32(r0), 2));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_div_k_3_1_3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 3;
+        let r0 = u64::from(div32(low32(r0), 1));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_div_k_4294967295_4294967295_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xffffffff;
+        let r0 = u64::from(div32(low32(r0), 0xffffffff));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_div_k_0xffffffffffffffff_1_0x1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r2: u64 = 0xffffffffffffffff;
+        let r3: u64 = 1;
+        let r2 = u64::from(div32(low32(r2), 0xffffffff));
+        'insn8: {
+            if r2 == r3 {
+                break 'insn8;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    holds!(
+        alu_div_k_6_2_3,
+        alu_div_k_3_1_3,
+        alu_div_k_4294967295_4294967295_1,
+        alu_div_k_0xffffffffffffffff_1_0x1,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6141` to `:6174`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU64_DIV_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6141`, "ALU64_DIV_K: 6 / 2 = 3" (`{ { 0, 3 } }`): the kernel and uBPF
+///   load it.
+/// - `:6152`, "ALU64_DIV_K: 3 / 1 = 3" (`{ { 0, 3 } }`): the kernel and uBPF
+///   load it.
+/// - `:6163`, "ALU64_DIV_K: 2147483647 / 2147483647 = 1" (`{ { 0, 1 } }`): the
+///   kernel and uBPF load it.
+/// - `:6174`, "ALU64_DIV_K: 0xffffffffffffffff / (-1) = 0x0000000000000001" (`{
+///   { 0, 1 } }`): the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_div_k_6_2_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 6;
+        let r0 = div64(r0, 2);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_div_k_3_1_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 3;
+        let r0 = div64(r0, 1);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_div_k_2147483647_2147483647_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x7fffffff;
+        let r0 = div64(r0, 0x7fffffff);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_div_k_0xffffffffffffffff_1_0x0000000000000001(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r2: u64 = 0xffffffffffffffff;
+        let r3: u64 = 1;
+        let r2 = div64(r2, 0xffffffffffffffff);
+        'insn8: {
+            if r2 == r3 {
+                break 'insn8;
+            }
+            let r0 = u64::from(2_u32);
+            return r0;
+        }
+        let r0 = u64::from(1_u32);
+        r0
+    }
+
+    holds!(
+        alu64_div_k_6_2_3,
+        alu64_div_k_3_1_3,
+        alu64_div_k_2147483647_2147483647_1,
+        alu64_div_k_0xffffffffffffffff_1_0x0000000000000001,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6191` to `:6203`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU_MOD_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6191`, "ALU_MOD_X: 3 % 2 = 1" (`{ { 0, 1 } }`): the kernel and uBPF load
+///   it.
+/// - `:6203`, "ALU_MOD_X: 4294967295 % 4294967293 = 2" (`{ { 0, 2 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_mod_x_3_2_1(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 3;
+        let r1 = u64::from(2_u32);
+        let r0 = u64::from(mod32(low32(r0), low32(r1)));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_mod_x_4294967295_4294967293_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xffffffff;
+        let r1 = u64::from(0xfffffffd_u32);
+        let r0 = u64::from(mod32(low32(r0), low32(r1)));
+        r0
+    }
+
+    holds!(
+        alu_mod_x_3_2_1,
+        alu_mod_x_4294967295_4294967293_2,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6215` to `:6227`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU64_MOD_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6215`, "ALU64_MOD_X: 3 % 2 = 1" (`{ { 0, 1 } }`): the kernel and uBPF
+///   load it.
+/// - `:6227`, "ALU64_MOD_X: 2147483647 % 2147483645 = 2" (`{ { 0, 2 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_mod_x_3_2_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 3;
+        let r1 = u64::from(2_u32);
+        let r0 = mod64(r0, r1);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_mod_x_2147483647_2147483645_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x7fffffff;
+        let r1 = u64::from(0x7ffffffd_u32);
+        let r0 = mod64(r0, r1);
+        r0
+    }
+
+    holds!(
+        alu64_mod_x_3_2_1,
+        alu64_mod_x_2147483647_2147483645_2,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6240` to `:6262`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU_MOD_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6240`, "ALU_MOD_K: 3 % 2 = 1" (`{ { 0, 1 } }`): the kernel and uBPF load
+///   it.
+/// - `:6251`, "ALU_MOD_K: 3 % 1 = 0" (`{ { 0, 0 } }`): the kernel and uBPF load
+///   it.
+/// - `:6262`, "ALU_MOD_K: 4294967295 % 4294967293 = 2" (`{ { 0, 2 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_mod_k_3_2_1(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 3;
+        let r0 = u64::from(mod32(low32(r0), 2));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_mod_k_3_1_0(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 3;
+        let r0 = u64::from(mod32(low32(r0), 1));
+        r0
+    }
+
+    #[inline(never)]
+    fn alu_mod_k_4294967295_4294967293_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xffffffff;
+        let r0 = u64::from(mod32(low32(r0), 0xfffffffd));
+        r0
+    }
+
+    holds!(
+        alu_mod_k_3_2_1,
+        alu_mod_k_3_1_0,
+        alu_mod_k_4294967295_4294967293_2,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6273` to `:6295`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `ALU64_MOD_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6273`, "ALU64_MOD_K: 3 % 2 = 1" (`{ { 0, 1 } }`): the kernel and uBPF
+///   load it.
+/// - `:6284`, "ALU64_MOD_K: 3 % 1 = 0" (`{ { 0, 0 } }`): the kernel and uBPF
+///   load it.
+/// - `:6295`, "ALU64_MOD_K: 2147483647 % 2147483645 = 2" (`{ { 0, 2 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_mod_k_3_2_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 3;
+        let r0 = mod64(r0, 2);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_mod_k_3_1_0(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 3;
+        let r0 = mod64(r0, 1);
+        r0
+    }
+
+    #[inline(never)]
+    fn alu64_mod_k_2147483647_2147483645_2(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0x7fffffff;
+        let r0 = mod64(r0, 0x7ffffffd);
+        r0
+    }
+
+    holds!(
+        alu64_mod_k_3_2_1,
+        alu64_mod_k_3_1_0,
+        alu64_mod_k_2147483647_2147483645_2,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:6307`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU_SDIV_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6307`, "ALU_SDIV_X: -6 / 2 = -3" (`{ { 0, -3 } }`): the kernel and uBPF
+///   load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_sdiv_x_6_2_3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 0xfffffffffffffffa;
+        let r1 = u64::from(2_u32);
+        let r0 = u64::from(
+            sdiv32(low32(r0).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    holds!(alu_sdiv_x_6_2_3 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:6320`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU_SDIV_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6320`, "ALU_SDIV_K: -6 / 2 = -3" (`{ { 0, -3 } }`): the kernel and uBPF
+///   load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_sdiv_k_6_2_3(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 0xfffffffffffffffa;
+        let r0 = u64::from(sdiv32(low32(r0).cast_signed(), 2).cast_unsigned());
+        r0
+    }
+
+    holds!(alu_sdiv_k_6_2_3 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:6332`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU64_SDIV_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6332`, "ALU64_SDIV_X: -6 / 2 = -3" (`{ { 0, -3 } }`): the kernel and
+///   uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_sdiv_x_6_2_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfffffffffffffffa;
+        let r1 = u64::from(2_u32);
+        let r0 = sdiv64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    holds!(alu64_sdiv_x_6_2_3 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:6345`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU64_SDIV_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6345`, "ALU64_SDIV_K: -6 / 2 = -3" (`{ { 0, -3 } }`): the kernel and
+///   uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_sdiv_k_6_2_3(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfffffffffffffffa;
+        let r0 = sdiv64(r0.cast_signed(), 2).cast_unsigned();
+        r0
+    }
+
+    holds!(alu64_sdiv_k_6_2_3 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:6357`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU_SMOD_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6357`, "ALU_SMOD_X: -7 % 2 = -1" (`{ { 0, -1 } }`): the kernel and uBPF
+///   load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_smod_x_7_2_1(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 0xfffffffffffffff9;
+        let r1 = u64::from(2_u32);
+        let r0 = u64::from(
+            smod32(low32(r0).cast_signed(), low32(r1).cast_signed())
+                .cast_unsigned(),
+        );
+        r0
+    }
+
+    holds!(alu_smod_x_7_2_1 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:6370`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU_SMOD_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6370`, "ALU_SMOD_K: -7 % 2 = -1" (`{ { 0, -1 } }`): the kernel and uBPF
+///   load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu_smod_k_7_2_1(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+        let r0: u64 = 0xfffffffffffffff9;
+        let r0 = u64::from(smod32(low32(r0).cast_signed(), 2).cast_unsigned());
+        r0
+    }
+
+    holds!(alu_smod_k_7_2_1 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:6382`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU64_SMOD_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6382`, "ALU64_SMOD_X: -7 % 2 = -1" (`{ { 0, -1 } }`): the kernel and
+///   uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_smod_x_7_2_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfffffffffffffff9;
+        let r1 = u64::from(2_u32);
+        let r0 = smod64(r0.cast_signed(), r1.cast_signed()).cast_unsigned();
+        r0
+    }
+
+    holds!(alu64_smod_x_7_2_1 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:6395`, the `INTERNAL` program of `tests[]` whose description
+/// opens with `ALU64_SMOD_K`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:6395`, "ALU64_SMOD_K: -7 % 2 = -1" (`{ { 0, -1 } }`): the kernel and
+///   uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu64_smod_k_7_2_1(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r0: u64 = 0xfffffffffffffff9;
+        let r0 = smod64(r0.cast_signed(), 2).cast_unsigned();
+        r0
+    }
+
+    holds!(alu64_smod_k_7_2_1 => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:12240`, the `INTERNAL` program of `tests[]` whose
+/// description opens with `ALU32_DIV_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:12240`, "ALU32_DIV_X: src preserved in zext" (`{ { 0, 0 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu32_div_x_src_preserved_in_zext(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1: u64 = 0x123456789acbdef;
+        let r2: u64 = 0xfedcba9876543210;
+        let r0 = r1;
+        let _r2 = u64::from(div32(low32(r2), low32(r1)));
+        let r0 = r0.wrapping_sub(r1);
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = r0 | r1;
+        r0
+    }
+
+    holds!(alu32_div_x_src_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:12241`, the `INTERNAL` program of `tests[]` whose
+/// description opens with `ALU32_MOD_X`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:12241`, "ALU32_MOD_X: src preserved in zext" (`{ { 0, 0 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn alu32_mod_x_src_preserved_in_zext(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1: u64 = 0x123456789acbdef;
+        let r2: u64 = 0xfedcba9876543210;
+        let r0 = r1;
+        let _r2 = u64::from(mod32(low32(r2), low32(r1)));
+        let r0 = r0.wrapping_sub(r1);
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = r0 | r1;
+        r0
+    }
+
+    holds!(alu32_mod_x_src_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:12436` to `:12573`, the `INTERNAL` programs of `tests[]`
+/// that `bpf_fill_alu64_<op>_imm_regs` and `bpf_fill_alu32_<op>_imm_regs`
+/// write through `__bpf_fill_alu_imm_regs` for the divisions and remainders
+/// (`{ { 0, 1 } }`), which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled: for each register `R0`
+/// to `R9`, `rd = dst ll` (`0x7edcba9876543210`, `-7654321076543210` for the
+/// signed operations, `0x76543210` and `-76543210` for the 32-bit ones), the
+/// division or remainder of `rd` (`wd`) by `0x01234567` (`off = 1` for the
+/// signed ones), and the two 32-bit comparisons of [`fill_registers`] with
+/// `__bpf_alu_result`, 102 instructions:
+///
+/// - `:12436`, "ALU64_DIV_K: registers".
+/// - `:12444`, "ALU64_MOD_K: registers".
+/// - `:12452`, "ALU64_SDIV_K: registers".
+/// - `:12460`, "ALU64_SMOD_K: registers".
+/// - `:12549`, "ALU32_DIV_K: registers".
+/// - `:12557`, "ALU32_MOD_K: registers".
+/// - `:12565`, "ALU32_SDIV_K: registers".
+/// - `:12573`, "ALU32_SMOD_K: registers".
+///
+/// `bpf_check` walks every division of a constant by the immediate
+/// `0x01234567` for a socket filter of the privileged loader, and uBPF
+/// `validate` admits the instructions: the kernel and uBPF load each program.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro registers($($line:literal $name:ident: $dst:expr, $op:ident $flags:expr, |$r:ident| $insn:expr;)+) {
+        $(
+            #[inline(never)]
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+                fill_registers!(
+                    $dst,
+                    narrowed(alu_result($dst, 0x01234567, $op, $flags).unwrap(), $flags),
+                    |$r| $insn
+                )
+            }
+        )+
+
+        holds!($($name),+ => [EBPF, LinuxSafe, XDP]);
+    }
+
+    /// The value `__bpf_fill_alu_imm_regs` compares with: the whole result,
+    /// and its low 32 bits under [`F_ALU32`].
+    const fn narrowed(res: u64, flags: u32) -> u64 {
+        if flags & F_ALU32 == 0 {
+            res
+        } else {
+            zext32(res)
+        }
+    }
+
+    registers! {
+        12436 alu64_div_k_registers: 0x7edcba9876543210, BPF_DIV 0,
+            |r| div64(r, 0x01234567);
+        12444 alu64_mod_k_registers: 0x7edcba9876543210, BPF_MOD 0,
+            |r| mod64(r, 0x01234567);
+        12452 alu64_sdiv_k_registers: (-7654321076543210_i64).cast_unsigned(), BPF_DIV F_SIGNED,
+            |r| sdiv64(r.cast_signed(), 0x01234567).cast_unsigned();
+        12460 alu64_smod_k_registers: (-7654321076543210_i64).cast_unsigned(), BPF_MOD F_SIGNED,
+            |r| smod64(r.cast_signed(), 0x01234567).cast_unsigned();
+        12549 alu32_div_k_registers: 0x76543210, BPF_DIV F_ALU32,
+            |r| u64::from(div32(low32(r), 0x01234567));
+        12557 alu32_mod_k_registers: 0x76543210, BPF_MOD F_ALU32,
+            |r| u64::from(mod32(low32(r), 0x01234567));
+        12565 alu32_sdiv_k_registers: (-76543210_i64).cast_unsigned(), BPF_DIV F_ALU32 | F_SIGNED,
+            |r| u64::from(sdiv32(low32(r).cast_signed(), 0x01234567).cast_unsigned());
+        12573 alu32_smod_k_registers: (-76543210_i64).cast_unsigned(), BPF_MOD F_ALU32 | F_SIGNED,
+            |r| u64::from(smod32(low32(r).cast_signed(), 0x01234567).cast_unsigned());
+    }
+};
+
+/// `lib/test_bpf.c:12662` to `:12767`, the `INTERNAL` programs of `tests[]`
+/// that `bpf_fill_alu64_<op>_reg_pairs` and `bpf_fill_alu32_<op>_reg_pairs`
+/// write through `__bpf_fill_alu_reg_pairs` for the divisions and remainders
+/// (`{ { 0, 1 } }`), which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled: for each pair of `rd`
+/// and `rs`, `rd = dst ll` and `rs = src ll` (`0x7edcba9876543210` and
+/// `0x0123456789abcdef`, `0x76543210` and `0x01234567` for the 32-bit ones),
+/// the division or remainder of `rd` by `rs` (`wd` by `ws`), and the two
+/// 32-bit comparisons of [`fill_pairs`] with `__bpf_alu_result`, 1202
+/// instructions:
+///
+/// - `:12662`, "ALU64_DIV_X: register combinations".
+/// - `:12670`, "ALU64_MOD_X: register combinations".
+/// - `:12759`, "ALU32_DIV_X: register combinations".
+/// - `:12767`, "ALU32_MOD_X register combinations".
+///
+/// `bpf_check` walks every division of a constant by a nonzero constant for a
+/// socket filter of the privileged loader, and uBPF `validate` admits the
+/// instructions: the kernel and uBPF load each program.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro pairs($($line:literal $name:ident: $dst:literal, $src:literal, $op:ident $narrow:ident, |$x:ident, $y:ident| $insn:expr;)+) {
+        $(
+            #[allow(unused_assignments)]
+            #[inline(never)]
+            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+                fill_pairs!(
+                    $dst,
+                    $src,
+                    $narrow(alu_result($dst, $src, $op, 0).unwrap()),
+                    $narrow(alu_result($src, $src, $op, 0).unwrap()),
+                    |$x, $y| $insn
+                )
+            }
+        )+
+
+        holds!($($name),+ => [EBPF, LinuxSafe, XDP]);
+    }
+
+    /// The 64-bit reference of `__bpf_fill_alu_reg_pairs`, kept whole.
+    const fn whole(value: u64) -> u64 {
+        value
+    }
+
+    pairs! {
+        12662 alu64_div_x_register_combinations: 0x7edcba9876543210, 0x0123456789abcdef, BPF_DIV whole,
+            |x, y| div64(x, y);
+        12670 alu64_mod_x_register_combinations: 0x7edcba9876543210, 0x0123456789abcdef, BPF_MOD whole,
+            |x, y| mod64(x, y);
+        12759 alu32_div_x_register_combinations: 0x76543210, 0x01234567, BPF_DIV zext32,
+            |x, y| u64::from(div32(low32(x), low32(y)));
+        12767 alu32_mod_x_register_combinations: 0x76543210, 0x01234567, BPF_MOD zext32,
+            |x, y| u64::from(mod32(low32(x), low32(y)));
+    }
+};
+
+/// `lib/test_bpf.c:12993` to `:13120`, the `INTERNAL` programs of `tests[]`
+/// that `bpf_fill_alu64_<op>_imm` and `bpf_fill_alu32_<op>_imm` write through
+/// `__bpf_fill_alu64_imm` and `__bpf_fill_alu32_imm` for the divisions and
+/// remainders (`{ { 0, 1 } }`, `FLAG_NO_DATA`, `NR_PATTERN_RUNS`), which
+/// `test_bpf` loads through `bpf_prog_select_runtime` with `bpf_check`
+/// uncalled: `r0 = 0`, then for each operand pair of [`fill_pattern`] over
+/// 64 destination and 32 source bits (blocks 1 and 5) the group of
+/// `__bpf_emit_alu64_imm` (`__bpf_emit_alu32_imm`), where
+/// `__bpf_alu_result` answers a value: `r1 = dst ll`, `r3 = res ll` (its low
+/// 32 bits for the 32-bit ones), the division or remainder of `r1` (`w1`) by
+/// `(s32)imm` (`off = 1` for the signed ones) and `if r1 == r3 goto +1;
+/// exit`; then `r0 = 1; exit`. The helper leaves out each zero divisor and
+/// each divisor `-1` of a signed operation, the huge bodies of the block:
+///
+/// - `:12993`, "ALU64_DIV_K: all immediate value magnitudes", 98227
+///   instructions.
+/// - `:13002`, "ALU64_MOD_K: all immediate value magnitudes", 98227
+///   instructions.
+/// - `:13011`, "ALU64_SDIV_K: all immediate value magnitudes", 96925
+///   instructions.
+/// - `:13020`, "ALU64_SMOD_K: all immediate value magnitudes", 96925
+///   instructions.
+/// - `:13093`, "ALU32_DIV_K: all immediate value magnitudes", 98227
+///   instructions.
+/// - `:13102`, "ALU32_MOD_K: all immediate value magnitudes", 98227
+///   instructions.
+/// - `:13111`, "ALU32_SDIV_K: all immediate value magnitudes", 96925
+///   instructions.
+/// - `:13120`, "ALU32_SMOD_K: all immediate value magnitudes", 96925
+///   instructions.
+///
+/// uBPF `validate` ends each program at its count (`too many instructions
+/// (max 65536)`), and `bpf_check` walks the instructions as constants for a
+/// socket filter of the privileged loader, below the 1000000 of
+/// `BPF_COMPLEXITY_LIMIT_INSNS`: uBPF ends each load and the kernel loads each
+/// program, the kernel reading under the name plus `_kernel`.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro immediates($($line:literal $name:ident / $kernel:ident: $op:ident $flags:expr, |$x:ident, $k:ident| $insn:expr;)+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+
+            #[inline(never)]
+            fn $kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+                let r0: u64 = 0;
+                fill_pattern!(64, 32, 1, 5, |dst, src| {
+                    let imm = low32(src.cast_unsigned()).cast_signed();
+                    let k = i64::from(imm).cast_unsigned();
+                    if let Some(res) = alu_result(dst.cast_unsigned(), k, $op, $flags) {
+                        let r1 = dst.cast_unsigned();
+                        let r3 = if $flags & F_ALU32 == 0 { res } else { zext32(res) };
+                        let r1 = {
+                            let $x = r1;
+                            let $k = k;
+                            $insn
+                        };
+                        if r1 != r3 {
+                            return r0;
+                        }
+                    }
+                });
+                let r0: u64 = 1;
+                r0
+            }
+        )+
+
+        breaks!($($name),+ => [EBPF]);
+        pending!($($kernel),+ => [LinuxSafe, XDP]);
+    }
+
+    immediates! {
+        12993 alu64_div_k_all_immediate_value_magnitudes
+            / alu64_div_k_all_immediate_value_magnitudes_kernel: BPF_DIV 0,
+            |x, k| div64(x, k);
+        13002 alu64_mod_k_all_immediate_value_magnitudes
+            / alu64_mod_k_all_immediate_value_magnitudes_kernel: BPF_MOD 0,
+            |x, k| mod64(x, k);
+        13011 alu64_sdiv_k_all_immediate_value_magnitudes
+            / alu64_sdiv_k_all_immediate_value_magnitudes_kernel: BPF_DIV F_SIGNED,
+            |x, k| sdiv64(x.cast_signed(), k.cast_signed()).cast_unsigned();
+        13020 alu64_smod_k_all_immediate_value_magnitudes
+            / alu64_smod_k_all_immediate_value_magnitudes_kernel: BPF_MOD F_SIGNED,
+            |x, k| smod64(x.cast_signed(), k.cast_signed()).cast_unsigned();
+        13093 alu32_div_k_all_immediate_value_magnitudes
+            / alu32_div_k_all_immediate_value_magnitudes_kernel: BPF_DIV F_ALU32,
+            |x, k| u64::from(div32(low32(x), low32(k)));
+        13102 alu32_mod_k_all_immediate_value_magnitudes
+            / alu32_mod_k_all_immediate_value_magnitudes_kernel: BPF_MOD F_ALU32,
+            |x, k| u64::from(mod32(low32(x), low32(k)));
+        13111 alu32_sdiv_k_all_immediate_value_magnitudes
+            / alu32_sdiv_k_all_immediate_value_magnitudes_kernel: BPF_DIV F_ALU32 | F_SIGNED,
+            |x, k| u64::from(sdiv32(low32(x).cast_signed(), low32(k).cast_signed()).cast_unsigned());
+        13120 alu32_smod_k_all_immediate_value_magnitudes
+            / alu32_smod_k_all_immediate_value_magnitudes_kernel: BPF_MOD F_ALU32 | F_SIGNED,
+            |x, k| u64::from(smod32(low32(x).cast_signed(), low32(k).cast_signed()).cast_unsigned());
+    }
+};
+
+/// `lib/test_bpf.c:13193` to `:13284`, the `INTERNAL` programs of `tests[]`
+/// that `bpf_fill_alu64_<op>_reg` and `bpf_fill_alu32_<op>_reg` write through
+/// `__bpf_fill_alu64_reg` and `__bpf_fill_alu32_reg` for the divisions and
+/// remainders (`{ { 0, 1 } }`, `FLAG_NO_DATA`, `NR_PATTERN_RUNS`), which
+/// `test_bpf` loads through `bpf_prog_select_runtime` with `bpf_check`
+/// uncalled: `r0 = 0`, then for each operand pair of [`fill_pattern`] over
+/// 64 destination and 64 source bits (blocks 1 and 5) the group of
+/// `__bpf_emit_alu64_reg` (`__bpf_emit_alu32_reg`), where `__bpf_alu_result`
+/// answers a value: `r1 = dst ll`, `r2 = src ll`, `r3 = res ll` (its low 32
+/// bits for the 32-bit ones, on the low 32 bits of both operands), the
+/// division or remainder of `r1` by `r2` (`w1` by `w2`) and `if r1 == r3 goto
+/// +1; exit`; then `r0 = 1; exit`. The helper leaves out each zero divisor,
+/// the huge bodies of the block:
+///
+/// - `:13193`, "ALU64_DIV_X: all register value magnitudes", 199227
+///   instructions.
+/// - `:13202`, "ALU64_MOD_X: all register value magnitudes", 199227
+///   instructions.
+/// - `:13275`, "ALU32_DIV_X: all register value magnitudes", 123339
+///   instructions.
+/// - `:13284`, "ALU32_MOD_X: all register value magnitudes", 123339
+///   instructions.
+///
+/// uBPF `validate` ends each program at its count (`too many instructions
+/// (max 65536)`), and `bpf_check` walks the instructions as constants for a
+/// socket filter of the privileged loader, below the 1000000 of
+/// `BPF_COMPLEXITY_LIMIT_INSNS`: uBPF ends each load and the kernel loads each
+/// program, the kernel reading under the name plus `_kernel`.
+const _: () = {
+    #[rustc_macro_transparency = "semiopaque"]
+    macro magnitudes($($line:literal $name:ident / $kernel:ident: $op:ident $narrow:ident, |$x:ident, $y:ident| $insn:expr;)+) {
+        $(
+            #[inline(never)]
+            fn $name() -> u64 {
+                ended()
+            }
+
+            #[inline(never)]
+            fn $kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+                let r0: u64 = 0;
+                fill_pattern!(64, 64, 1, 5, |dst, src| {
+                    let narrow_dst = $narrow(dst.cast_unsigned());
+                    let narrow_src = $narrow(src.cast_unsigned());
+                    if let Some(res) = alu_result(narrow_dst, narrow_src, $op, 0) {
+                        let r1 = dst.cast_unsigned();
+                        let r2 = src.cast_unsigned();
+                        let r3 = $narrow(res);
+                        let r1 = {
+                            let $x = r1;
+                            let $y = r2;
+                            $insn
+                        };
+                        if r1 != r3 {
+                            return r0;
+                        }
+                    }
+                });
+                let r0: u64 = 1;
+                r0
+            }
+        )+
+
+        breaks!($($name),+ => [EBPF]);
+        pending!($($kernel),+ => [LinuxSafe, XDP]);
+    }
+
+    /// The 64-bit operand of `__bpf_emit_alu64_reg`, kept whole.
+    const fn whole(value: u64) -> u64 {
+        value
+    }
+
+    magnitudes! {
+        13193 alu64_div_x_all_register_value_magnitudes
+            / alu64_div_x_all_register_value_magnitudes_kernel: BPF_DIV whole,
+            |x, y| div64(x, y);
+        13202 alu64_mod_x_all_register_value_magnitudes
+            / alu64_mod_x_all_register_value_magnitudes_kernel: BPF_MOD whole,
+            |x, y| mod64(x, y);
+        13275 alu32_div_x_all_register_value_magnitudes
+            / alu32_div_x_all_register_value_magnitudes_kernel: BPF_DIV zext32,
+            |x, y| u64::from(div32(low32(x), low32(y)));
+        13284 alu32_mod_x_all_register_value_magnitudes
+            / alu32_mod_x_all_register_value_magnitudes_kernel: BPF_MOD zext32,
+            |x, y| u64::from(mod32(low32(x), low32(y)));
+    }
 };

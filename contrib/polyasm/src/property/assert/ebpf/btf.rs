@@ -1002,14 +1002,14 @@ const _: () = {
     static HASHMAP1: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 12, 8, 3, 0);
 
     #[inline(never)]
-    fn foo(hashmap1: &'static BpfMap, x: i32) -> u64 {
+    fn foo(x: i32) -> u64 {
         let mut key = [0_u8; 12];
         let val = [0_u8; 8];
         let x = u64::from(x.cast_unsigned());
         store32(key.as_mut_ptr(), 8, x);
         store32(key.as_mut_ptr(), 4, x);
         store32(key.as_mut_ptr(), 0, x);
-        bpf_map_update_elem(hashmap1, key.as_ptr(), val.as_ptr(), 0);
+        bpf_map_update_elem(&raw const HASHMAP1, key.as_ptr(), val.as_ptr(), 0);
         0
     }
 
@@ -1022,8 +1022,7 @@ const _: () = {
         >,
         x: i32,
     ) -> u64 {
-        let hashmap1 = &HASHMAP1;
-        foo(hashmap1, x)
+        foo(x)
     }
 
     holds!(sub => [LinuxSafe, XDP]);
@@ -2534,8 +2533,34 @@ const _: () = {
         0
     }
 
+    /// `task` and `read_ctx` of `raw_tp/bpf_testmod_test_read`: the scalars
+    /// `ctx->args[0]` and `ctx->args[1]`, which the program casts to the
+    /// pointers.
+    #[inline(always)]
+    fn probed_arguments(context: *const u8) -> (*const u8, *const u8) {
+        (
+            ptr::with_exposed_provenance(offset(load64(context, 0))),
+            ptr::with_exposed_provenance(offset(load64(context, 8))),
+        )
+    }
+
+    /// `task` and `read_ctx` of `tp_btf/bpf_testmod_test_read`: the trusted
+    /// pointers the kernel types both arguments as (`raw_tp_null_args` lists
+    /// the tracepoint with the mask 0).
+    #[inline(always)]
+    fn direct_arguments(context: *const u8) -> (*const u8, *const u8) {
+        (
+            trusted_argument::<kernel::TaskStruct>(context, 0)
+                .as_ptr()
+                .cast(),
+            trusted_argument::<kernel::BpfTestmodTestReadCtx>(context, 1)
+                .as_ptr()
+                .cast(),
+        )
+    }
+
     #[rustc_macro_transparency = "semiopaque"]
-    macro module($($line:literal $name:ident: $context:ty;)+) {
+    macro module($($line:literal $name:ident($arguments:ident): $context:ty;)+) {
         $(
             #[inline(never)]
             fn $name(
@@ -2544,12 +2569,7 @@ const _: () = {
                 pid_tgid: u64,
             ) -> u64 {
                 let context = ptr::from_ref(context).cast::<u8>();
-                let task: *const u8 = ptr::with_exposed_provenance(offset(
-                    load64(context, 0),
-                ));
-                let read_ctx: *const u8 = ptr::with_exposed_provenance(offset(
-                    load64(context, 8),
-                ));
+                let (task, read_ctx) = $arguments(context);
                 let base = data.as_mut_ptr();
                 let out = base.wrapping_add(256);
                 let real_tgid = low32(pid_tgid >> 32).cast_signed();
@@ -2606,12 +2626,14 @@ const _: () = {
     }
 
     module! {
-        568 module_probed: BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>;
-        569 module_direct:
+        568 module_probed(probed_arguments):
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>;
+        569 module_direct(direct_arguments):
             BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>;
     }
 
-    pending!(kernel, module_probed, module_direct => [LinuxSafe, XDP]);
+    holds!(kernel => [LinuxSafe, XDP]);
+    pending!(module_probed, module_direct => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_log_fixup.c:14` to `:72`, `bad_relo`, `bad_relo_subprog`,
@@ -2749,17 +2771,11 @@ const _: () = {
     const NEVER: i32 = 0;
 
     #[inline(never)]
-    fn randmap(
-        v: i32,
-        dev: *const kernel::NetDevice,
-        array1: &'static BpfMap,
-        array2: &'static BpfMap,
-        random: [u32; 3],
-    ) -> u64 {
-        let mut map = array1;
+    fn randmap(v: i32, dev: *const kernel::NetDevice, random: [u32; 3]) -> u64 {
+        let mut map = &raw const ARRAY1;
         let key = (random[0] & 0xff).cast_signed();
         if random[1] & 1 != 0 {
-            map = array2;
+            map = &raw const ARRAY2;
         }
         let val = bpf_map_lookup_elem(map, ptr::from_ref(&key).cast());
         if !val.is_null() {
@@ -2803,7 +2819,7 @@ const _: () = {
         .as_ptr();
         let ifindex =
             btf_load32(from_dev, field!(NetDevice, ifindex)).cast_signed();
-        randmap(ifindex, from_dev, &ARRAY1, &ARRAY2, random)
+        randmap(ifindex, from_dev, random)
     }
 
     #[inline(never)]
@@ -2825,7 +2841,7 @@ const _: () = {
         ));
         let v = btf_load32(dev, field!(NetDevice, ifindex))
             .wrapping_add(btf_load32(skb, field!(SkBuff, len)));
-        randmap(v.cast_signed(), dev, &ARRAY1, &ARRAY2, random)
+        randmap(v.cast_signed(), dev, random)
     }
 
     #[inline(never)]
@@ -2847,7 +2863,7 @@ const _: () = {
         ));
         let v = btf_load32(dev, field!(NetDevice, ifindex))
             .wrapping_add(btf_load32(skb, field!(SkBuff, len)));
-        randmap(v.cast_signed(), dev, &ARRAY1, &ARRAY2, random)
+        randmap(v.cast_signed(), dev, random)
     }
 
     #[inline(always)]
@@ -2988,13 +3004,8 @@ const _: () = {
     }
 
     holds!(core_relo_proto => [LinuxSafe, XDP]);
-    pending!(
-        tp_xdp_devmap_xmit_multi,
-        fentry_eth_type_trans,
-        fexit_eth_type_trans,
-        balancer_ingress,
-        => [LinuxSafe, XDP]
-    );
+    holds!(fentry_eth_type_trans, fexit_eth_type_trans, balancer_ingress => [LinuxSafe, XDP]);
+    pending!(tp_xdp_devmap_xmit_multi => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_core_autosize.c:86` to `:167`, `handle_samesize`,
@@ -3301,7 +3312,7 @@ const _: () = {
         0
     }
 
-    pending!(handle_sys_enter => [LinuxSafe, XDP]);
+    holds!(handle_sys_enter => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_core_read_macros.c:30`, `handler`: the
@@ -3378,7 +3389,7 @@ const _: () = {
         0
     }
 
-    pending!(handler => [LinuxSafe, XDP]);
+    holds!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_btf_ext.c:17`, `global_func`: the `xdp` program calls the
@@ -3432,7 +3443,7 @@ const _: () = {
         0
     }
 
-    pending!(handler => [LinuxSafe, XDP]);
+    holds!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ksyms_weak.c:36`, `pass_handler`: the `raw_tp/sys_enter`
@@ -3530,7 +3541,7 @@ const _: () = {
     }
 
     holds!(load_256 => [LinuxSafe, XDP]);
-    pending!(load => [LinuxSafe, XDP]);
+    holds!(load => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ksyms_btf.c:22`, `handler`: the `raw_tp/sys_enter` program
@@ -3580,7 +3591,7 @@ const _: () = {
         0
     }
 
-    pending!(handler => [LinuxSafe, XDP]);
+    holds!(handler => [LinuxSafe, XDP]);
 };
 
 /// `progs/test_ctx.c:9` to `:48` with `bpf_in_task`, `bpf_in_hardirq` and
@@ -4850,17 +4861,7 @@ const _: () = {
                 0
             }
 
-            pending!(
-                kprobe__proc_sys_write,
-                tracepoint__syscalls__sys_enter_kill,
-                raw_tracepoint__sched_process_exit,
-                raw_tracepoint__sched_process_exec,
-                kprobe_ret__do_file_open,
-                kprobe__vfs_link,
-                kprobe__vfs_symlink,
-                raw_tracepoint__sched_process_fork,
-                => [LinuxSafe, XDP]
-            );
+            holds!(kprobe__proc_sys_write, tracepoint__syscalls__sys_enter_kill, raw_tracepoint__sched_process_exit, raw_tracepoint__sched_process_exec, kprobe_ret__do_file_open, kprobe__vfs_link, kprobe__vfs_symlink, raw_tracepoint__sched_process_fork => [LinuxSafe, XDP]);
         };
     }
 

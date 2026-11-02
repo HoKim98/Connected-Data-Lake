@@ -8,6 +8,7 @@ use core::{
     ptr::{self, NonNull},
 };
 use kernel::{
+    alloc::{KVVec, flags::GFP_KERNEL_ACCOUNT},
     bindings,
     prelude::*,
     sync::{
@@ -24,7 +25,7 @@ mod memory;
 #[path = "../../polytime-plugin-signal/kernel/admission.rs"]
 #[allow(unreachable_pub)]
 mod admission;
-use admission::{access, check_member, init_btf, init_member};
+use admission::{access, check_member, frame_access, init_btf, init_member};
 use admission::{circuit, memo};
 #[path = "../src/types.rs"]
 #[allow(unreachable_pub)]
@@ -282,10 +283,21 @@ static STUBS: Slot<sigbpf_ops> = Slot::new(sigbpf_ops {
     rule_reserved: 0,
     // SAFETY: Rule consists exclusively of integer fields with zero valid.
     rules: unsafe { mem::zeroed() },
+    frame: sigbpf_frame_stub,
+    meaning: 0,
+    frame_words: 0,
+    frame_reserved: 0,
+    meaning_bytes: 0,
+    frame_padding: 0,
+    ordering: [0; 128],
 });
+
+#[no_mangle]
+unsafe extern "C" fn sigbpf_frame_stub(_: *mut abi::Frame) -> u64 { 0 }
 static ADMISSION: Slot<bindings::bpf_verifier_ops> =
     Slot::new(bindings::bpf_verifier_ops {
         is_valid_access: Some(access),
+        btf_struct_access: Some(frame_access),
         // SAFETY: The remaining fields are nullable function pointers.
         ..unsafe { mem::zeroed() }
     });
@@ -300,11 +312,20 @@ static FILES: Slot<bindings::file_operations> =
 static DEVICE: Slot<bindings::miscdevice> = Slot::new(unsafe { mem::zeroed() });
 
 fn ioctl(command: u32, argument: usize) -> Result<isize> {
+    if command & 0xc000ffff == 0xc0005309 {
+        return frame_chain_ioctl(argument, ((command >> 16) & 0x3fff) as usize);
+    }
+    if command & 0xc000ffff == 0xc0005308 {
+        return frame_ioctl(argument, ((command >> 16) & 0x3fff) as usize);
+    }
     if command == memo::IOCTL {
         return memo::control(argument);
     }
     if command & 0xc000ffff == 0xc0005306 {
         return restricted_ioctl(argument, ((command >> 16) & 0x3fff) as usize);
+    }
+    if command & 0xc000ffff == 0xc0005307 {
+        return rows_ioctl(argument, ((command >> 16) & 0x3fff) as usize);
     }
     if command == circuit::RESTRICT_IOCTL {
         return circuit::restrict(argument);
@@ -340,6 +361,108 @@ fn ioctl(command: u32, argument: usize) -> Result<isize> {
     let output = invoke(channel, member, arguments)?;
     request[40..48].copy_from_slice(&output.to_ne_bytes());
     writer.write_slice(&request)?;
+    Ok(0)
+}
+
+#[inline(never)]
+fn frame_ioctl(argument: usize, length: usize) -> Result<isize> {
+    if !(24..=2056).contains(&length) || (length - 8) % 16 != 0 { return Err(EINVAL); }
+    let (mut reader, mut writer) = UserSlice::new(UserPtr::from_addr(argument), length).reader_writer();
+    let mut header = [0_u8; 8];
+    reader.read_slice(&mut header)?;
+    let channel = u32::from_ne_bytes(header[..4].try_into().map_err(|_| EINVAL)?) as usize;
+    let words = u32::from_ne_bytes(header[4..].try_into().map_err(|_| EINVAL)?) as usize;
+    if words == 0 || words > 128 || length != 8 + words * 16 { return Err(EINVAL); }
+    let mut frame = abi::Frame { words: [0; 256] };
+    // This invocation owns 256 aligned words. Only the declared input
+    // span comes from the caller; the output span starts fully zeroed.
+    let input = unsafe { core::slice::from_raw_parts_mut(frame.words.as_mut_ptr().cast::<u8>(), words * 8) };
+    reader.read_slice(input)?;
+    {
+        let _guard = rcu::read_lock();
+        let slot = CHANNELS.get(channel).ok_or(EINVAL)?;
+        let operations = ptr::with_exposed_provenance::<sigbpf_ops>(slot.load(Acquire));
+        if operations.is_null() { return Err(ENODEV); }
+        // The RCU guard retains the immutable registered object and callback.
+        unsafe {
+            if (*operations).frame_words as usize != words { return Err(EINVAL); }
+            let step = ptr::addr_of!((*operations).frame).cast::<Option<abi::FrameStep>>().read().ok_or(ENODEV)?;
+            step(&mut frame);
+        }
+    }
+    writer.write_slice(&header)?;
+    // The whole initialized input/output span stays owned through copying.
+    let bytes = unsafe { core::slice::from_raw_parts(frame.words.as_ptr().cast::<u8>(), words * 16) };
+    writer.write_slice(bytes)?;
+    Ok(0)
+}
+
+#[inline(never)]
+fn frame_chain_ioctl(argument: usize, length: usize) -> Result<isize> {
+    if length < 32 || (length - 16) % 16 != 0 { return Err(EINVAL); }
+    let (mut reader, mut writer) = UserSlice::new(UserPtr::from_addr(argument), length).reader_writer();
+    let mut header = [0_u8; 16];
+    reader.read_slice(&mut header)?;
+    let field = |at| u32::from_ne_bytes(header[at..at + 4].try_into().unwrap()) as usize;
+    let (channel, words, carried, count) = (field(0), field(4), field(8), field(12));
+    if !(1..=128).contains(&words) || carried > words || !(1..=8).contains(&count)
+        || length != 16 + count * words * 16 { return Err(EINVAL); }
+    let mut rows = KVVec::<u64>::with_capacity(count * words * 2, GFP_KERNEL_ACCOUNT)?;
+    for _ in 0..count * words * 2 { rows.push(0, GFP_KERNEL_ACCOUNT)?; }
+    // One private snapshot retains all inputs throughout this ordered call.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(rows.as_mut_ptr().cast::<u8>(), length - 16) };
+    reader.read_slice(bytes)?;
+    let mut frame = abi::Frame { words: [0; 256] };
+    {
+        let _guard = rcu::read_lock();
+        let slot = CHANNELS.get(channel).ok_or(EINVAL)?;
+        let operations = ptr::with_exposed_provenance::<sigbpf_ops>(slot.load(Acquire));
+        if operations.is_null() { return Err(ENODEV); }
+        // RCU retains the immutable program for the complete bounded chain.
+        let step = unsafe {
+            if (*operations).frame_words as usize != words { return Err(EINVAL); }
+            ptr::addr_of!((*operations).frame).cast::<Option<abi::FrameStep>>().read().ok_or(ENODEV)?
+        };
+        for row in 0..count {
+            let at = row * words * 2;
+            frame.words[..words].copy_from_slice(&rows[at..at + words]);
+            if row > 0 {
+                frame.words[..carried].copy_from_slice(&rows[at - words..at - words + carried]);
+            }
+            frame.words[words..words * 2].fill(0);
+            unsafe { step(&mut frame); }
+            rows[at + words..at + words * 2].copy_from_slice(&frame.words[words..words * 2]);
+        }
+    }
+    writer.write_slice(&header)?;
+    let bytes = unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<u8>(), length - 16) };
+    writer.write_slice(bytes)?;
+    Ok(0)
+}
+
+fn rows_ioctl(argument: usize, length: usize) -> Result<isize> {
+    if !(56..=392).contains(&length) || (length - 8) % 48 != 0 {
+        return Err(EINVAL);
+    }
+    let (mut reader, mut writer) =
+        UserSlice::new(UserPtr::from_addr(argument), length).reader_writer();
+    let mut request = [0u8; 392];
+    reader.read_slice(&mut request[..length])?;
+    let member = u32::from_ne_bytes(request[..4].try_into().map_err(|_| EINVAL)?);
+    let channel = u32::from_ne_bytes(request[4..8].try_into().map_err(|_| EINVAL)?);
+    {
+        // A single bounded invocation retains the admitted image for every
+        // row. User accesses occur outside this RCU read-side section.
+        let invocation = Invocation::new(channel, member)?;
+        for row in request[8..length].chunks_exact_mut(48) {
+            let mut arguments = [0u64; 5];
+            for (value, bytes) in arguments.iter_mut().zip(row[..40].chunks_exact(8)) {
+                *value = u64::from_ne_bytes(bytes.try_into().map_err(|_| EINVAL)?);
+            }
+            row[40..48].copy_from_slice(&invocation.call(arguments).to_ne_bytes());
+        }
+    }
+    writer.write_slice(&request[..length])?;
     Ok(0)
 }
 

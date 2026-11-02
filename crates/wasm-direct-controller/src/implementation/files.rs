@@ -182,7 +182,7 @@ pub fn wasm_direct_controller_files(
         }
         .await;
         let closed = settings.shutdown.close().await;
-        let completed = shutdown_work.await;
+        let completed = shutdown_work.busy_join().await;
         let bytes = result?;
         closed?;
         completed?;

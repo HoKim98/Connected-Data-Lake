@@ -77,6 +77,11 @@
 //! name plus `_kernel` opens with the `struct __sk_buff` of
 //! `BPF_PROG_TYPE_SOCKET_FILTER`, holds the same instructions and carries the
 //! Kernel Safe and Express Data Path verdicts.
+//!
+//! The family gathers, below the kernel tree, the `INTERNAL` programs of
+//! `tests[]` of `lib/test_bpf.c` that load from the frame (`LDX_MEM_*`, the
+//! operand register aliasing rows), each under its description in snake case,
+//! with the reading the module doc of the eBPF checks gives these programs.
 
 use super::*;
 
@@ -801,9 +806,13 @@ const _: () = {
             fn $test_1(
                 context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_STRUCT_OPS>,
             ) -> u64 {
-                let state: *mut u8 = core::ptr::with_exposed_provenance_mut(offset(
-                    load64(core::ptr::from_ref(context).cast::<u8>(), 0),
-                ));
+                let state = nullable_argument::<kernel::BpfDummyOpsState>(
+                    core::ptr::from_ref(context).cast::<u8>(),
+                    0,
+                )
+                .map_or(core::ptr::null_mut(), |state| {
+                    state.as_ptr().cast_mut().cast::<u8>()
+                });
                 if state.is_null() {
                     return i64::from(0xf2f3_f4f5_u32.cast_signed()).cast_unsigned();
                 }
@@ -818,13 +827,13 @@ const _: () = {
                 test_2_args: &mut [u64; 5],
             ) -> u64 {
                 let context = core::ptr::from_ref(context).cast::<u8>();
-                let state: *const u8 =
-                    core::ptr::with_exposed_provenance(offset(load64(context, 0)));
+                let state =
+                    trusted_argument::<kernel::BpfDummyOpsState>(context, 0);
                 let a1 = low32(load32(context, 8)).cast_signed();
                 let a2 = low16(load16(context, 16));
                 let a3 = low8(load8(context, 24)).cast_signed();
                 let a4 = load64(context, 32);
-                test_2_args[0] = i64::from(low32(load32(state, 0)).cast_signed()).cast_unsigned();
+                test_2_args[0] = i64::from(state.val).cast_unsigned();
                 test_2_args[1] = i64::from(a1).cast_unsigned();
                 test_2_args[2] = u64::from(a2);
                 test_2_args[3] = i64::from(a3).cast_unsigned();
@@ -937,7 +946,7 @@ const _: () = {
     ) -> u64 {
         let data_input = &raw const DATA_INPUT;
         let ctx = core::ptr::from_ref(context).cast::<u8>();
-        let map = kernel_pointer::<kernel::BpfMap>(load64(ctx, 0));
+        let map = trusted_argument::<kernel::BpfMap>(ctx, 0).as_ptr();
         let fmode = low32(load32(ctx, 8));
         if !core::ptr::eq(map.cast::<u8>(), data_input.cast()) {
             return bounded(0, -4095, 0);
@@ -1047,9 +1056,11 @@ const _: () = {
         sig_keyring_serial_off: isize,
         bss: &mut Bss,
     ) -> u64 {
-        let prog: *const u8 = core::ptr::with_exposed_provenance(offset(
-            load64(core::ptr::from_ref(context).cast::<u8>(), 0),
-        ));
+        let prog: *const u8 = trusted_argument::<u8>(
+            core::ptr::from_ref(context).cast::<u8>(),
+            0,
+        )
+        .as_ptr();
         let tid = low32(pid_tgid & 0xffffffff);
         if bss.monitored_tid == 0 || tid != bss.monitored_tid {
             return 0;
@@ -1239,7 +1250,8 @@ const _: () = {
     }
 
     holds!(load_prog_insns => [LinuxSafe, XDP]);
-    pending!(load_prog, update_outer_map => [LinuxSafe, XDP]);
+    pending!(update_outer_map => [LinuxSafe, XDP]);
+    pending!(load_prog => [LinuxSafe, XDP]);
 };
 
 /// `tools/testing/selftests/net/sample_ret0.bpf.c:6` to `:10`, `func`: an
@@ -1468,4 +1480,837 @@ const _: () = {
     }
 
     breaks!(custom_local_function_stack_size_unaligned => [EBPF]);
+};
+
+/// `lib/test_bpf.c:8237` to `:8551`, the `INTERNAL` programs of `tests[]` whose
+/// description opens with `BPF_LDX_MEM`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:8237`, "BPF_LDX_MEM | BPF_B, base" (`{ { 0, 0 } }`): the kernel and uBPF
+///   load it.
+/// - `:8257`, "BPF_LDX_MEM | BPF_B, MSB set" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+/// - `:8326`, "BPF_LDX_MEM | BPF_H, base" (`{ { 0, 0 } }`): the kernel and uBPF
+///   load it.
+/// - `:8346`, "BPF_LDX_MEM | BPF_H, MSB set" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+/// - `:8431`, "BPF_LDX_MEM | BPF_W, base" (`{ { 0, 0 } }`): the kernel and uBPF
+///   load it.
+/// - `:8451`, "BPF_LDX_MEM | BPF_W, MSB set" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+/// - `:8536`, "BPF_LDX_MEM | BPF_DW, base" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+/// - `:8551`, "BPF_LDX_MEM | BPF_DW, MSB set" (`{ { 0, 0 } }`): the kernel and
+///   uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_base(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x102030405060708;
+        let r2: u64 = 8;
+        store64(r10, -8, r1);
+        let mut r0 = load8(r10, -8);
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_msb_set(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8182838485868788;
+        let r2: u64 = 136;
+        store64(r10, -8, r1);
+        let mut r0 = load8(r10, -8);
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_base(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x102030405060708;
+        let r2: u64 = 1800;
+        store64(r10, -8, r1);
+        let mut r0 = load16(r10, -8);
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_msb_set(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8182838485868788;
+        let r2: u64 = 34696;
+        store64(r10, -8, r1);
+        let mut r0 = load16(r10, -8);
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_base(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x102030405060708;
+        let r2: u64 = 0x5060708;
+        store64(r10, -8, r1);
+        let mut r0 = load32(r10, -8);
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_msb_set(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8182838485868788;
+        let r2: u64 = 0x85868788;
+        store64(r10, -8, r1);
+        let mut r0 = load32(r10, -8);
+        'insn8: {
+            if r0 != r2 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_base(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x102030405060708;
+        store64(r10, -8, r1);
+        let mut r0 = load64(r10, -8);
+        'insn6: {
+            if r0 != r1 {
+                break 'insn6;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_msb_set(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x8182838485868788;
+        store64(r10, -8, r1);
+        let mut r0 = load64(r10, -8);
+        'insn6: {
+            if r0 != r1 {
+                break 'insn6;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    holds!(
+        bpf_ldx_mem_bpf_b_base,
+        bpf_ldx_mem_bpf_b_msb_set,
+        bpf_ldx_mem_bpf_h_base,
+        bpf_ldx_mem_bpf_h_msb_set,
+        bpf_ldx_mem_bpf_w_base,
+        bpf_ldx_mem_bpf_w_msb_set,
+        bpf_ldx_mem_bpf_dw_base,
+        bpf_ldx_mem_bpf_dw_msb_set,
+        => [EBPF, LinuxSafe, XDP]
+    );
+};
+
+/// `lib/test_bpf.c:11961`, the `INTERNAL` program of `tests[]` whose
+/// description opens with `LDX_MEM_B`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:11961`, "LDX_MEM_B: operand register aliasing" (`{ { 0, 123 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn ldx_mem_b_operand_register_aliasing(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store8(r10, -8, 123);
+        let r0 = r10;
+        let r0 = load8(r0, -8);
+        r0
+    }
+
+    holds!(ldx_mem_b_operand_register_aliasing => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:11974`, the `INTERNAL` program of `tests[]` whose
+/// description opens with `LDX_MEM_H`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:11974`, "LDX_MEM_H: operand register aliasing" (`{ { 0, 12345 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn ldx_mem_h_operand_register_aliasing(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store16(r10, -8, 12345);
+        let r0 = r10;
+        let r0 = load16(r0, -8);
+        r0
+    }
+
+    holds!(ldx_mem_h_operand_register_aliasing => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:11987`, the `INTERNAL` program of `tests[]` whose
+/// description opens with `LDX_MEM_W`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:11987`, "LDX_MEM_W: operand register aliasing" (`{ { 0, 0x75bcd15 } }`):
+///   the kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn ldx_mem_w_operand_register_aliasing(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        store32(r10, -8, 0x75bcd15);
+        let r0 = r10;
+        let r0 = load32(r0, -8);
+        r0
+    }
+
+    holds!(ldx_mem_w_operand_register_aliasing => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:12000`, the `INTERNAL` program of `tests[]` whose
+/// description opens with `LDX_MEM_DW`, which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
+///
+/// - `:12000`, "LDX_MEM_DW: operand register aliasing" (`{ { 0, 0 } }`): the
+///   kernel and uBPF load it.
+///
+/// Each body carries the verdict `bpf_check` gives the instructions as a socket
+/// filter of the privileged loader and the verdict of uBPF `validate`.
+const _: () = {
+    #[inline(never)]
+    fn ldx_mem_dw_operand_register_aliasing(
+        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x123456789abcdef;
+        store64(r10, -8, r1);
+        let r0 = r10;
+        let r0 = load64(r0, -8);
+        let r0 = r0.wrapping_sub(r1);
+        let r1 = r0;
+        let r1 = r1 >> 32;
+        let r0 = r0 | r1;
+        r0
+    }
+
+    holds!(ldx_mem_dw_operand_register_aliasing => [EBPF, LinuxSafe, XDP]);
+};
+
+/// `lib/test_bpf.c:8277` to `:8612`, the `INTERNAL` programs of `tests[]` that
+/// store a byte, a half word, a word or a double word through `r1` and load it
+/// back (`FLAG_LARGE_MEM`), which `test_bpf` loads through
+/// `bpf_prog_select_runtime` with `bpf_check` uncalled and runs with `r1`
+/// addressing a buffer of the data size of its row:
+///
+/// - `:8277`, "BPF_LDX_MEM | BPF_B, negative offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): `r1 += 512` moves the context pointer, which the store
+///   through it ends (`dereference of modified ctx ptr R1 off=512 disallowed`).
+/// - `:8294`, "BPF_LDX_MEM | BPF_B, small positive offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): the store at `256` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=256 size=1`).
+/// - `:8310`, "BPF_LDX_MEM | BPF_B, large positive offset" (`{ { 4112, 0 } }`,
+///   `FLAG_LARGE_MEM`): the store at `4096` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=4096 size=1`).
+/// - `:8366`, "BPF_LDX_MEM | BPF_H, negative offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): `r1 += 512` moves the context pointer, which the store
+///   through it ends (`dereference of modified ctx ptr R1 off=512 disallowed`).
+/// - `:8383`, "BPF_LDX_MEM | BPF_H, small positive offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): the store at `256` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=256 size=2`).
+/// - `:8399`, "BPF_LDX_MEM | BPF_H, large positive offset" (`{ { 8208, 0 } }`,
+///   `FLAG_LARGE_MEM`): the store at `8192` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=8192 size=2`).
+/// - `:8415`, "BPF_LDX_MEM | BPF_H, unaligned positive offset" (`{ { 32, 0 }
+///   }`, `FLAG_LARGE_MEM`): the store at `13` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=13 size=2`).
+/// - `:8471`, "BPF_LDX_MEM | BPF_W, negative offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): `r1 += 512` moves the context pointer, which the store
+///   through it ends (`dereference of modified ctx ptr R1 off=512 disallowed`).
+/// - `:8488`, "BPF_LDX_MEM | BPF_W, small positive offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): the store at `256` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=256 size=4`).
+/// - `:8504`, "BPF_LDX_MEM | BPF_W, large positive offset" (`{ { 16400, 0 } }`,
+///   `FLAG_LARGE_MEM`): the store at `16384` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=16384 size=4`).
+/// - `:8520`, "BPF_LDX_MEM | BPF_W, unaligned positive offset" (`{ { 32, 0 }
+///   }`, `FLAG_LARGE_MEM`): the store at `13` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=13 size=4`).
+/// - `:8566`, "BPF_LDX_MEM | BPF_DW, negative offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): `r1 += 512` moves the context pointer, which the store
+///   through it ends (`dereference of modified ctx ptr R1 off=512 disallowed`).
+/// - `:8582`, "BPF_LDX_MEM | BPF_DW, small positive offset" (`{ { 512, 0 } }`,
+///   `FLAG_LARGE_MEM`): the store at `256` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=256 size=8`).
+/// - `:8597`, "BPF_LDX_MEM | BPF_DW, large positive offset" (`{ { 32768, 0 }
+///   }`, `FLAG_LARGE_MEM`): the store at `32760` of the unmoved context lands
+///   past the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=32760 size=8`).
+/// - `:8612`, "BPF_LDX_MEM | BPF_DW, unaligned positive offset" (`{ { 32, 0 }
+///   }`, `FLAG_LARGE_MEM`): the store at `13` of the unmoved context lands past
+///   the 192 bytes of `struct __sk_buff` or off the `cb[]` words
+///   `sk_filter_is_valid_access` admits for a store (`invalid bpf_context
+///   access off=13 size=8`).
+///
+/// The uBPF reading takes the buffer of the row as `mem`, the bytes uBPF hands
+/// `r1`, every access landing inside them: uBPF loads each program. The kernel
+/// reading takes the socket filter context in `r1`, whose store the kernel ends
+/// for each program: the kernel reading spells the store through the moved
+/// context, and reads a store at a constant offset of the unmoved context as
+/// [`ended`].
+const _: () = {
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_negative_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 136;
+        let r1 = r1.wrapping_add(512);
+        store8(r1, -256, r2);
+        let mut r0 = load8(r1, -256);
+        'insn9: {
+            if r0 != r3 {
+                break 'insn9;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_negative_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 136;
+        let r1 = r1.wrapping_add(512);
+        store8(r1, -256, r2);
+        let mut r0 = load8(r1, -256);
+        'insn9: {
+            if r0 != r3 {
+                break 'insn9;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_small_positive_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 136;
+        store8(r1, 256, r2);
+        let mut r0 = load8(r1, 256);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_small_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 136;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_large_positive_offset(mem: &mut [u8; 4112]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 136;
+        store8(r1, 4096, r2);
+        let mut r0 = load8(r1, 4096);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_b_large_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 136;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_negative_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 34696;
+        let r1 = r1.wrapping_add(512);
+        store16(r1, -256, r2);
+        let mut r0 = load16(r1, -256);
+        'insn9: {
+            if r0 != r3 {
+                break 'insn9;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_negative_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 34696;
+        let r1 = r1.wrapping_add(512);
+        store16(r1, -256, r2);
+        let mut r0 = load16(r1, -256);
+        'insn9: {
+            if r0 != r3 {
+                break 'insn9;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_small_positive_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 34696;
+        store16(r1, 256, r2);
+        let mut r0 = load16(r1, 256);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_small_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 34696;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_large_positive_offset(mem: &mut [u8; 8208]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 34696;
+        store16(r1, 8192, r2);
+        let mut r0 = load16(r1, 8192);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_large_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 34696;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_unaligned_positive_offset(mem: &mut [u8; 32]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 34696;
+        store16(r1, 13, r2);
+        let mut r0 = load16(r1, 13);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_h_unaligned_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 34696;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_negative_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x85868788;
+        let r1 = r1.wrapping_add(512);
+        store32(r1, -256, r2);
+        let mut r0 = load32(r1, -256);
+        'insn9: {
+            if r0 != r3 {
+                break 'insn9;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_negative_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x85868788;
+        let r1 = r1.wrapping_add(512);
+        store32(r1, -256, r2);
+        let mut r0 = load32(r1, -256);
+        'insn9: {
+            if r0 != r3 {
+                break 'insn9;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_small_positive_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x85868788;
+        store32(r1, 256, r2);
+        let mut r0 = load32(r1, 256);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_small_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 0x85868788;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_large_positive_offset(mem: &mut [u8; 16400]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x85868788;
+        store32(r1, 16384, r2);
+        let mut r0 = load32(r1, 16384);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_large_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 0x85868788;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_unaligned_positive_offset(mem: &mut [u8; 32]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x85868788;
+        store32(r1, 13, r2);
+        let mut r0 = load32(r1, 13);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_w_unaligned_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        let _r3: u64 = 0x85868788;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_negative_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        let r1 = r1.wrapping_add(512);
+        store64(r1, -256, r2);
+        let mut r0 = load64(r1, -256);
+        'insn7: {
+            if r0 != r2 {
+                break 'insn7;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_negative_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r1 = r1.wrapping_add(512);
+        store64(r1, -256, r2);
+        let mut r0 = load64(r1, -256);
+        'insn7: {
+            if r0 != r2 {
+                break 'insn7;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_small_positive_offset(mem: &mut [u8; 512]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        store64(r1, 256, r2);
+        let mut r0 = load64(r1, 256);
+        'insn6: {
+            if r0 != r2 {
+                break 'insn6;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_small_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_large_positive_offset(mem: &mut [u8; 32768]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        store64(r1, 32760, r2);
+        let mut r0 = load64(r1, 32760);
+        'insn6: {
+            if r0 != r2 {
+                break 'insn6;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_large_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        ended()
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_unaligned_positive_offset(mem: &mut [u8; 32]) -> u64 {
+        let r1 = mem.as_mut_ptr();
+        let r2: u64 = 0x8182838485868788;
+        store64(r1, 13, r2);
+        let mut r0 = load64(r1, 13);
+        'insn6: {
+            if r0 != r2 {
+                break 'insn6;
+            }
+            r0 = 0;
+        }
+        r0
+    }
+
+    #[inline(never)]
+    fn bpf_ldx_mem_bpf_dw_unaligned_positive_offset_kernel(
+        context: &mut SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
+    ) -> u64 {
+        let _r1 = core::ptr::from_mut(context).cast::<u8>();
+        let _r2: u64 = 0x8182838485868788;
+        ended()
+    }
+
+    holds!(
+        bpf_ldx_mem_bpf_b_negative_offset,
+        bpf_ldx_mem_bpf_b_small_positive_offset,
+        bpf_ldx_mem_bpf_b_large_positive_offset,
+        bpf_ldx_mem_bpf_h_negative_offset,
+        bpf_ldx_mem_bpf_h_small_positive_offset,
+        bpf_ldx_mem_bpf_h_large_positive_offset,
+        bpf_ldx_mem_bpf_h_unaligned_positive_offset,
+        bpf_ldx_mem_bpf_w_negative_offset,
+        bpf_ldx_mem_bpf_w_small_positive_offset,
+        bpf_ldx_mem_bpf_w_large_positive_offset,
+        bpf_ldx_mem_bpf_w_unaligned_positive_offset,
+        bpf_ldx_mem_bpf_dw_negative_offset,
+        bpf_ldx_mem_bpf_dw_small_positive_offset,
+        bpf_ldx_mem_bpf_dw_large_positive_offset,
+        bpf_ldx_mem_bpf_dw_unaligned_positive_offset,
+        => [EBPF]
+    );
+    breaks!(
+        bpf_ldx_mem_bpf_b_negative_offset_kernel,
+        bpf_ldx_mem_bpf_b_small_positive_offset_kernel,
+        bpf_ldx_mem_bpf_b_large_positive_offset_kernel,
+        bpf_ldx_mem_bpf_h_negative_offset_kernel,
+        bpf_ldx_mem_bpf_h_small_positive_offset_kernel,
+        bpf_ldx_mem_bpf_h_large_positive_offset_kernel,
+        bpf_ldx_mem_bpf_h_unaligned_positive_offset_kernel,
+        bpf_ldx_mem_bpf_w_negative_offset_kernel,
+        bpf_ldx_mem_bpf_w_small_positive_offset_kernel,
+        bpf_ldx_mem_bpf_w_large_positive_offset_kernel,
+        bpf_ldx_mem_bpf_w_unaligned_positive_offset_kernel,
+        bpf_ldx_mem_bpf_dw_negative_offset_kernel,
+        bpf_ldx_mem_bpf_dw_small_positive_offset_kernel,
+        bpf_ldx_mem_bpf_dw_large_positive_offset_kernel,
+        bpf_ldx_mem_bpf_dw_unaligned_positive_offset_kernel,
+        => [LinuxSafe, XDP]
+    );
 };

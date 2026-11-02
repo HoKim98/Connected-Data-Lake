@@ -159,9 +159,10 @@ async fn dispatch(
             }
             Route::Register(key) => {
                 let request_fd = handle.as_raw_fd();
-                let websocket = handle.upgrade_ws().await?;
-                // The gateway descriptor stays borrowed until the resident
-                // guest completes its session and all pending eDMA receives.
+                // 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에 등록된다."
+                // Commit the registration before acknowledging its upgrade.
+                // The predecessor can retain requests until this successor
+                // is discoverable through the committed namespace.
                 wire::send(
                     fd,
                     &Request::Register {
@@ -171,6 +172,19 @@ async fn dispatch(
                     },
                 )
                 .await?;
+                let published: bool = wire::recv(fd).await?;
+                if !published {
+                    return reply(
+                        handle,
+                        consts::HTTP_UNAVAILABLE,
+                        consts::EMPTY_REPLY,
+                    )
+                    .await;
+                }
+                let websocket = handle.upgrade_ws().await?;
+                wire::send(fd, &true).await?;
+                // The gateway descriptor stays borrowed until the resident
+                // guest completes its session and all pending eDMA receives.
                 let _: bool = wire::recv(fd).await?;
                 let _ = websocket.close().await;
                 Ok(())
@@ -239,26 +253,39 @@ async fn dispatch(
                 if chunked {
                     wire::send_bytes(fd, consts::CHUNK_END).await?;
                 }
-                if websocket {
-                    // The native endpoint's HTTP upgrade travels through DATA.
-                    // Subsequent client frames remain byte-for-byte intact.
-                    loop {
-                        let mut bytes = Vec::new();
-                        let read = builtins::socket::recv(
-                            handle.as_raw_fd(),
-                            &mut bytes,
-                            u64::try_from(consts::CHUNK_BYTES)
-                                .map_err(|_| ErrorKind::InvalidInput)?,
-                            true,
-                        )
-                        .await?;
-                        if read == 0 {
-                            break;
-                        }
-                        wire::send_bytes(fd, &bytes).await?;
-                    }
+                if !websocket {
+                    wire::send_bytes(fd, &[]).await?;
                 }
-                wire::send_bytes(fd, &[]).await?;
+                // 교시: "REST API 및 WS 중계."
+                // WebSocket input and backend completion advance together.
+                // Each receive keeps its buffer until its eDMA completion.
+                if websocket {
+                    let upload = async {
+                        loop {
+                            let mut bytes = Vec::new();
+                            let count = builtins::socket::recv(
+                                handle.as_raw_fd(),
+                                &mut bytes,
+                                consts::CHUNK_BYTES as u64,
+                                true,
+                            )
+                            .await?;
+                            wire::send_bytes(fd, &bytes).await?;
+                            if count == 0 {
+                                return Ok::<_, wasm_direct_core::error::Error>(
+                                    (),
+                                );
+                            }
+                        }
+                    };
+                    let completed = wire::recv::<bool>(fd);
+                    let (uploaded, completed) =
+                        futures::join!(upload, completed);
+                    return uploaded.and(completed.map(|_| ()));
+                }
+                // 교시: "REST API 및 WS 중계."
+                // The completed HTTP body leaves only the owner's final
+                // response completion outstanding on this request.
                 let _: bool = wire::recv(fd).await?;
                 Ok(())
             }

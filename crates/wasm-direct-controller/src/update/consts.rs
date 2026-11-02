@@ -7,6 +7,9 @@ pub(super) const REPLIES: i32 = 1;
 pub(super) const GENERATIONS: i32 = 1;
 pub(super) const KIND: &str = "wasm-direct-controller-engine";
 pub(super) const RETIRE_MILLISECONDS: u64 = 100;
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
+#[cfg(windows)]
+pub(super) const WORKERS: usize = 1;
 
 #[cfg(windows)]
 pub(super) const PACKAGE_MANIFEST: &str = "controller-windows.json";

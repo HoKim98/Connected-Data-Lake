@@ -1,12 +1,12 @@
 //! One task owns the immutable store roots used by filesystem requests.
 mod consts;
 
+use crate::task::LocalJoinHandle;
 use alloc::{boxed::Box, collections::BTreeMap, string::String};
 use consts::*;
 use wasm_direct_core::{
     builtins,
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -29,12 +29,12 @@ impl Roots {
     pub async fn open(
         runtime: String,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
-        let owner = Self {
-            requests: requests.tx.detach(),
-        };
-        let work = spawn_local(run(requests, runtime));
-        Ok((owner, work))
+        let (requests, work) =
+            crate::task::owner(REQUEST_DEPTH, move |requests| {
+                run(requests, runtime)
+            })
+            .await?;
+        Ok((Self { requests }, work))
     }
 
     pub(crate) async fn store(&self, root: String) -> Result<Filesystem> {
@@ -47,7 +47,7 @@ impl Roots {
             }))
             .await;
         let result = match sent {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -102,7 +102,7 @@ async fn run(
     let write = requests.tx.close().await;
     for (filesystem, work) in memory {
         filesystem.close_memory().await?;
-        work.await?;
+        work.busy_join().await?;
     }
     result?;
     read?;

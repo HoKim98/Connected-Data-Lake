@@ -103,6 +103,25 @@ use crate::{
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FirstFit;
 
+/// Places the program entry on its first capable machine.
+/// Whole-region machines retain the entry's complete callee graph.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Entered;
+
+impl<P: Program + ?Sized> Placement<P> for Entered {
+    fn name(&self) -> &str {
+        "entered"
+    }
+
+    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
+        if asked.program.entry() == Some(asked.record) {
+            FirstFit.machine_for(asked)
+        } else {
+            Placed::Interpreted
+        }
+    }
+}
+
 impl<P: Program + ?Sized> Placement<P> for FirstFit {
     /// Names itself `"first-fit"`, which is the whole of the policy: a reader
     /// who sees this name knows the machine order is the decision.

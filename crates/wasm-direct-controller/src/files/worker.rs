@@ -8,9 +8,9 @@ use serde_json::Value;
 use wasm_direct_console::{Document, User};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
-    pipe::{TypedRx, TypedTx},
+    fd::RawFd,
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
-    runtime::spawn_local,
     thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
 };
 use wasm_direct_fs_websocket::Reply;
@@ -35,7 +35,7 @@ enum Command {
 }
 
 struct Start {
-    requests: TypedRx<Command>,
+    started: TypedTx<Result<TypedTx<Command, RawFd>>>,
 }
 
 // 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는 wasm-direct-core 의
@@ -45,13 +45,13 @@ struct Start {
 // must retain its own runtime so that it can complete those same queries.
 pub(crate) struct Operations {
     _pool: ThreadPool<Start>,
-    requests: TypedTx<Command>,
+    requests: TypedTx<Command, RawFd>,
     runtime: RuntimeBuilder,
 }
 
 impl Operations {
     pub(crate) async fn new(runtime: RuntimeBuilder) -> Result<Self> {
-        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await?;
+        let started = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         let pool = PoolBuilder {
             cpu_affinity: false,
             max_local_threads: WORKER_THREADS,
@@ -60,12 +60,16 @@ impl Operations {
         .build(worker)
         .await?;
         pool.send(Start {
-            requests: requests.rx,
+            started: started.tx,
         })
         .await?;
+        let answer = crate::task::receive(&started.rx).await;
+        let closed = started.rx.close().await;
+        let requests = answer??;
+        closed?;
         Ok(Self {
             _pool: pool,
-            requests: requests.tx,
+            requests,
             runtime,
         })
     }
@@ -94,7 +98,9 @@ impl Operations {
             })
             .await;
         let result = match submitted {
-            Ok(()) => reply.rx.next().await.and_then(|result| result),
+            Ok(()) => crate::task::receive(&reply.rx)
+                .await
+                .and_then(|result| result),
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -109,7 +115,7 @@ impl Operations {
         self.requests
             .send(Command::Barrier { complete: reply.tx })
             .await?;
-        let result = reply.rx.next().await;
+        let result = crate::task::receive(&reply.rx).await;
         let closed = reply.rx.close().await;
         result?;
         closed
@@ -127,7 +133,7 @@ impl Operations {
         self.requests
             .send(Command::Stop { complete: reply.tx })
             .await?;
-        let result = reply.rx.next().await;
+        let result = crate::task::receive(&reply.rx).await;
         let closed = reply.rx.close().await;
         result?;
         closed
@@ -139,15 +145,17 @@ impl Operations {
 // 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
 // 식으로 작업 큐를 구성해 처리해야 한다."
 async fn worker(args: ThreadArgs<Start>) -> Result<()> {
-    let Start { requests } = args.signal.next().await?;
-    let joined = builtins::pipe::pipe2(REPLY_DEPTH).await?;
-    spawn_local(async move {
-        let result = process(requests).await;
-        let _ = joined.tx.send(result).await;
-        let _ = joined.tx.close().await;
-    });
-    let complete = joined.rx.next().await?;
-    joined.rx.close().await?;
+    let Start { started } = args.signal.next().await?;
+    let complete = crate::task::run(async move {
+        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await;
+        let endpoint = requests.as_ref().map(|queue| queue.tx.detach());
+        let sent = started.send(endpoint.map_err(Clone::clone)).await;
+        let closed = started.close().await;
+        let requests = requests?;
+        sent.and(closed)?;
+        process(requests).await
+    })
+    .await;
     args.signal.close().await?;
     let complete = complete?;
     let sent = complete.send(true).await;
@@ -155,10 +163,10 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
     sent.and(closed)
 }
 
-async fn process(requests: TypedRx<Command>) -> Result<TypedTx<bool>> {
+async fn process(requests: TypedPipe2<Command>) -> Result<TypedTx<bool>> {
     loop {
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-        match requests.next().await? {
+        match requests.rx.next().await? {
             Command::Execute {
                 settings,
                 user,
@@ -216,7 +224,9 @@ async fn process(requests: TypedRx<Command>) -> Result<TypedTx<bool>> {
                 complete.close().await?;
             }
             Command::Stop { complete } => {
-                requests.close().await?;
+                let read = requests.rx.close().await;
+                let write = requests.tx.close().await;
+                read.and(write)?;
                 return Ok(complete);
             }
             Command::Barrier { complete } => {
@@ -254,7 +264,7 @@ async fn operation(
             .files(native.descriptor(), request, bytes.to_vec())
             .await;
         let closed = native.close().await;
-        let joined = work.await;
+        let joined = work.busy_join().await;
         let answer = answer?;
         closed?;
         joined?;

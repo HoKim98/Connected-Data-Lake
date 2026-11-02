@@ -3911,13 +3911,13 @@ const _: () = {
 
     #[inline(never)]
     fn create_and_stash(
-        some_nodes: &'static BpfMap,
         idx: i32,
         val: i32,
         plain_local_id: u64,
         node_data_id: u64,
     ) -> i32 {
-        let mapval = bpf_map_lookup_elem(some_nodes, (&raw const idx).cast());
+        let mapval =
+            bpf_map_lookup_elem(&raw const SOME_NODES, (&raw const idx).cast());
         if mapval.is_null() {
             return 1;
         }
@@ -3957,20 +3957,12 @@ const _: () = {
         plain_local_id: u64,
         node_data_id: u64,
     ) -> u64 {
-        let some_nodes = &SOME_NODES;
-        let ret =
-            create_and_stash(some_nodes, 0, 41, plain_local_id, node_data_id);
+        let ret = create_and_stash(0, 41, plain_local_id, node_data_id);
         if ret != 0 {
             return i64::from(ret).cast_unsigned();
         }
-        i64::from(create_and_stash(
-            some_nodes,
-            1,
-            42,
-            plain_local_id,
-            node_data_id,
-        ))
-        .cast_unsigned()
+        i64::from(create_and_stash(1, 42, plain_local_id, node_data_id))
+            .cast_unsigned()
     }
 
     #[inline(never)]
@@ -4446,12 +4438,15 @@ const _: () = {
     }
 
     pending!(
+        htab_map_free,
+        sk_map_free,
+        => [LinuxSafe, XDP]
+    );
+    pending!(
         test_htab_leak,
         test_percpu_htab_leak,
         test_sk_ls_leak,
         map_put,
-        htab_map_free,
-        sk_map_free,
         count_ref,
         => [LinuxSafe, XDP]
     );
@@ -5472,7 +5467,12 @@ const _: () = {
         0
     }
 
-    pending!(on_enter, on_exit, fexit_update => [LinuxSafe, XDP]);
+    pending!(fexit_update => [LinuxSafe, XDP]);
+    pending!(
+        on_enter,
+        on_exit,
+        => [LinuxSafe, XDP]
+    );
 
     #[inline(never)]
     fn trace_exit_creds(
@@ -5800,36 +5800,44 @@ const _: () = {
 
     const _: () = {
         #[inline(always)]
-        fn __on_update(
-            cgrp: &kernel::Cgroup,
-            map_a: &'static BpfMap,
-            map_b: &'static BpfMap,
-        ) {
-            let ptr =
-                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
+        fn __on_update(cgrp: &kernel::Cgroup) {
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_A,
+                Some(cgrp),
+                ptr::null_mut(),
+                1,
+            );
             if !ptr.is_null() {
                 store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
             }
-            let ptr =
-                bpf_cgrp_storage_get(map_b, Some(cgrp), ptr::null_mut(), 1);
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_B,
+                Some(cgrp),
+                ptr::null_mut(),
+                1,
+            );
             if !ptr.is_null() {
                 store64(ptr, 0, load64(ptr, 0).wrapping_add(1));
             }
         }
 
         #[inline(always)]
-        fn __on_enter(
-            cgrp: &kernel::Cgroup,
-            map_a: &'static BpfMap,
-            map_b: &'static BpfMap,
-        ) {
-            let ptr =
-                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
+        fn __on_enter(cgrp: &kernel::Cgroup) {
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_A,
+                Some(cgrp),
+                ptr::null_mut(),
+                1,
+            );
             if !ptr.is_null() {
                 store64(ptr, 0, 200);
             }
-            let ptr =
-                bpf_cgrp_storage_get(map_b, Some(cgrp), ptr::null_mut(), 1);
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_B,
+                Some(cgrp),
+                ptr::null_mut(),
+                1,
+            );
             if !ptr.is_null() {
                 store64(ptr, 0, 100);
             }
@@ -5853,7 +5861,7 @@ const _: () = {
                 ) else {
                     return 0;
                 };
-                __on_update(&cgrp, &MAP_A, &MAP_B);
+                __on_update(&cgrp);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
@@ -5862,8 +5870,6 @@ const _: () = {
                     rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
                 )
                 .get(),
-                &MAP_A,
-                &MAP_B,
             );
             0
         }
@@ -5887,7 +5893,7 @@ const _: () = {
                 ) else {
                     return 0;
                 };
-                __on_enter(&cgrp, &MAP_A, &MAP_B);
+                __on_enter(&cgrp);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
@@ -5896,8 +5902,6 @@ const _: () = {
                     rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
                 )
                 .get(),
-                &MAP_A,
-                &MAP_B,
             );
             0
         }
@@ -5917,27 +5921,36 @@ const _: () = {
         }
 
         #[inline(always)]
-        fn __on_enter(
-            cgrp: &kernel::Cgroup,
-            map_a: &'static BpfMap,
-            bss: &mut Bss,
-        ) {
-            let ptr =
-                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
+        fn __on_enter(cgrp: &kernel::Cgroup, bss: &mut Bss) {
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_A,
+                Some(cgrp),
+                ptr::null_mut(),
+                1,
+            );
             if ptr.is_null() {
                 return;
             }
-            let err = low32(bpf_cgrp_storage_delete(map_a, Some(cgrp)));
+            let err =
+                low32(bpf_cgrp_storage_delete(&raw const MAP_A, Some(cgrp)));
             if err != 0 {
                 return;
             }
-            let ptr =
-                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 0);
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_A,
+                Some(cgrp),
+                ptr::null_mut(),
+                0,
+            );
             if !ptr.is_null() {
                 return;
             }
-            let ptr =
-                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_A,
+                Some(cgrp),
+                ptr::null_mut(),
+                1,
+            );
             if ptr.is_null() {
                 return;
             }
@@ -5952,13 +5965,13 @@ const _: () = {
         }
 
         #[inline(always)]
-        fn __on_exit(
-            cgrp: &kernel::Cgroup,
-            map_a: &'static BpfMap,
-            bss: &mut Bss,
-        ) {
-            let ptr =
-                bpf_cgrp_storage_get(map_a, Some(cgrp), ptr::null_mut(), 1);
+        fn __on_exit(cgrp: &kernel::Cgroup, bss: &mut Bss) {
+            let ptr = bpf_cgrp_storage_get(
+                &raw const MAP_A,
+                Some(cgrp),
+                ptr::null_mut(),
+                1,
+            );
             if ptr.is_null() {
                 return;
             }
@@ -5979,7 +5992,6 @@ const _: () = {
             >,
             bss: &mut Bss,
         ) -> u64 {
-            let map_a = &MAP_A;
             let task = bpf_get_current_task_btf();
             if task.pid != bss.target_pid {
                 return 0;
@@ -5991,7 +6003,7 @@ const _: () = {
                 ) else {
                     return 0;
                 };
-                __on_enter(&cgrp, map_a, bss);
+                __on_enter(&cgrp, bss);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
@@ -6000,7 +6012,6 @@ const _: () = {
                     rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
                 )
                 .get(),
-                map_a,
                 bss,
             );
             0
@@ -6015,7 +6026,6 @@ const _: () = {
             >,
             bss: &mut Bss,
         ) -> u64 {
-            let map_a = &MAP_A;
             let task = bpf_get_current_task_btf();
             if task.pid != bss.target_pid {
                 return 0;
@@ -6027,7 +6037,7 @@ const _: () = {
                 ) else {
                     return 0;
                 };
-                __on_exit(&cgrp, map_a, bss);
+                __on_exit(&cgrp, bss);
                 bpf_cgroup_release(cgrp);
                 return 0;
             }
@@ -6036,7 +6046,6 @@ const _: () = {
                     rcu_pointer::<kernel::CssSet>(task.cgroups).dfl_cgrp,
                 )
                 .get(),
-                map_a,
                 bss,
             );
             0

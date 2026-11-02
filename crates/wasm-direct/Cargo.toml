@@ -63,6 +63,7 @@ machine-sources = [
 machine-targets = [
     "dep:naga",
     "dep:polyasm-format",
+    "dep:polylogy-graph",
     "dep:polytime",
     "dep:polytime-core",
     "dep:polytime-machine-device",
@@ -206,6 +207,7 @@ wasm-direct-fs = { workspace = true, features = ["clap", "std", "store"] }
 # Polytime
 naga = { workspace = true, optional = true, features = ["wgsl-in"] }
 polyasm-format = { workspace = true, optional = true }
+polylogy-graph = { workspace = true, optional = true }
 polytime = { workspace = true, optional = true, features = ["std"] }
 polytime-core = { workspace = true, optional = true }
 polytime-machine-device = { workspace = true, optional = true, features = [

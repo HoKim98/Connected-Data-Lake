@@ -1692,14 +1692,19 @@ const _: () = {
 /// the load of the three programs at the store.
 const _: () = {
     #[inline(never)]
-    fn skb_pull_data2(sk: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, len: u32) -> i64 {
+    fn skb_pull_data2(
+        sk: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        len: u32,
+    ) -> i64 {
         global();
-        bpf_skb_pull_data(ptr::from_ref(sk).cast::<u8>(), u64::from(len))
-            .cast_signed()
+        bpf_skb_pull_data(sk.cast::<u8>(), u64::from(len)).cast_signed()
     }
 
     #[inline(never)]
-    fn skb_pull_data1(sk: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>, len: u32) -> i64 {
+    fn skb_pull_data1(
+        sk: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
+        len: u32,
+    ) -> i64 {
         global();
         skb_pull_data2(sk, len)
     }
@@ -1713,25 +1718,28 @@ const _: () = {
         if 4 > packet.len() {
             return 2;
         }
-        skb_pull_data1(sk, 0);
+        skb_pull_data1(ptr::from_ref(sk), 0);
         store32(p, 0, 42);
         0
     }
 
     #[inline(never)]
-    fn xdp_pull_data2(x: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, len: u32) -> i64 {
+    fn xdp_pull_data2(
+        x: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        len: u32,
+    ) -> i64 {
         global();
         i64::from(
-            low32(bpf_xdp_pull_data(
-                ptr::from_ref(x).cast::<u8>(),
-                u64::from(len),
-            ))
-            .cast_signed(),
+            low32(bpf_xdp_pull_data(x.cast::<u8>(), u64::from(len)))
+                .cast_signed(),
         )
     }
 
     #[inline(never)]
-    fn xdp_pull_data1(x: &XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>, len: u32) -> i64 {
+    fn xdp_pull_data1(
+        x: *const XdpMd<BPF_PROG_TYPE_XDP, BPF_XDP>,
+        len: u32,
+    ) -> i64 {
         global();
         xdp_pull_data2(x, len)
     }
@@ -1745,7 +1753,7 @@ const _: () = {
         if 4 > packet.len() {
             return 1;
         }
-        xdp_pull_data1(x, 0);
+        xdp_pull_data1(ptr::from_ref(x), 0);
         store32(p, 0, 42);
         2
     }
@@ -1788,22 +1796,17 @@ const _: () = {
     static JMP_TABLE: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 1, 0);
 
     #[inline(never)]
-    fn tail_call(
-        sk: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
-    ) -> i64 {
+    fn tail_call(sk: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i64 {
         global();
-        bpf_tail_call(ptr::from_ref(sk).cast::<u8>(), jmp_table, 0);
+        let jmp_table = &raw const JMP_TABLE;
+        bpf_tail_call(sk.cast::<u8>(), jmp_table, 0);
         0
     }
 
     #[inline(never)]
-    fn static_tail_call(
-        sk: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        jmp_table: &'static BpfMap,
-    ) -> i64 {
+    fn static_tail_call(sk: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i64 {
         let ret = 0;
-        bpf_tail_call(ptr::from_ref(sk).cast::<u8>(), jmp_table, 0);
+        bpf_tail_call(ptr::from_ref(sk).cast::<u8>(), &raw const JMP_TABLE, 0);
         ret
     }
 
@@ -1812,12 +1815,11 @@ const _: () = {
         sk: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &mut [u8],
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         let p = packet.as_mut_ptr();
         if 4 > packet.len() {
             return 2;
         }
-        tail_call(sk, jmp_table);
+        tail_call(ptr::from_ref(sk));
         store32(p, 0, 42);
         0
     }
@@ -1827,12 +1829,11 @@ const _: () = {
         sk: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &mut [u8],
     ) -> u64 {
-        let jmp_table = &JMP_TABLE;
         let p = packet.as_mut_ptr();
         if 4 > packet.len() {
             return 2;
         }
-        let _ret = static_tail_call(sk, jmp_table);
+        let _ret = static_tail_call(sk);
         store32(p, 0, 42);
         0
     }
@@ -2172,8 +2173,8 @@ const _: () = {
     }
 
     #[inline(always)]
-    fn lookup(redir_map: &'static BpfMap, key: &u32) -> *mut u8 {
-        bpf_map_lookup_elem(redir_map, ptr::from_ref(key).cast())
+    fn lookup(key: &u32) -> *mut u8 {
+        bpf_map_lookup_elem(&raw const REDIR_MAP, ptr::from_ref(key).cast())
     }
 
     #[inline(always)]
@@ -2244,13 +2245,12 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_a: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let r0 = 'exit: {
             if load32(ctx, 60) != u64::from(DST_PORT) {
                 break 'exit 1;
             }
-            let sk = lookup(redir_map, key_server_a);
+            let sk = lookup(key_server_a);
             if sk.is_null() {
                 break 'exit 1;
             }
@@ -2266,7 +2266,6 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_a: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let r0 = 'exit: {
             if load32(ctx, 8) != 2 {
@@ -2278,7 +2277,7 @@ const _: () = {
             if load32(ctx, 40) != u64::from(DST_IP4) {
                 break 'exit 1;
             }
-            let sk = lookup(redir_map, key_server_a);
+            let sk = lookup(key_server_a);
             if sk.is_null() {
                 break 'exit 1;
             }
@@ -2294,7 +2293,6 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_a: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let r0 = 'exit: {
             if load32(ctx, 8) != 10 {
@@ -2310,7 +2308,7 @@ const _: () = {
             {
                 break 'exit 1;
             }
-            let sk = lookup(redir_map, key_server_a);
+            let sk = lookup(key_server_a);
             if sk.is_null() {
                 break 'exit 1;
             }
@@ -2326,8 +2324,7 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_a: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
-        let sk = lookup(redir_map, key_server_a);
+        let sk = lookup(key_server_a);
         if sk.is_null() {
             return bounded(1, 0, 1);
         }
@@ -2343,8 +2340,7 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_a: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
-        let sk = lookup(redir_map, key_server_a);
+        let sk = lookup(key_server_a);
         if sk.is_null() {
             return bounded(0, 0, 1);
         }
@@ -2381,10 +2377,9 @@ const _: () = {
         key_server_a: &u32,
         key_server_b: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let mut ret = 0;
-        let mut sk = lookup(redir_map, key_server_b);
+        let mut sk = lookup(key_server_b);
         'out: {
             if sk.is_null() {
                 break 'out;
@@ -2393,7 +2388,7 @@ const _: () = {
                 break 'out;
             }
             bpf_sk_release(sk.cast());
-            sk = lookup(redir_map, key_server_a);
+            sk = lookup(key_server_a);
             if sk.is_null() {
                 break 'out;
             }
@@ -2415,10 +2410,9 @@ const _: () = {
         key_server_a: &u32,
         key_server_b: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let mut ret = 0;
-        let mut sk = lookup(redir_map, key_server_a);
+        let mut sk = lookup(key_server_a);
         'out: {
             if sk.is_null() {
                 break 'out;
@@ -2427,7 +2421,7 @@ const _: () = {
                 break 'out;
             }
             bpf_sk_release(sk.cast());
-            sk = lookup(redir_map, key_server_b);
+            sk = lookup(key_server_b);
             if sk.is_null() {
                 break 'out;
             }
@@ -2448,7 +2442,6 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_b: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let mut ret = 0;
         let mut sk: *mut u8 = ptr::null_mut();
@@ -2457,7 +2450,7 @@ const _: () = {
                 printk_zero();
                 break 'out;
             }
-            sk = lookup(redir_map, key_server_b);
+            sk = lookup(key_server_b);
             if sk.is_null() {
                 break 'out;
             }
@@ -2491,7 +2484,6 @@ const _: () = {
         key_server_a: &u32,
         key_server_b: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let mut ret = 0;
         let mut sk1: *mut u8 = ptr::null_mut();
@@ -2502,7 +2494,7 @@ const _: () = {
             {
                 break 'out;
             }
-            sk1 = lookup(redir_map, key_server_a);
+            sk1 = lookup(key_server_a);
             if sk1.is_null() {
                 break 'out;
             }
@@ -2524,7 +2516,7 @@ const _: () = {
             if !ctx_sk(ctx.cast()).is_null() {
                 break 'out;
             }
-            sk2 = lookup(redir_map, key_server_b);
+            sk2 = lookup(key_server_b);
             if sk2.is_null() {
                 break 'out;
             }
@@ -2622,7 +2614,6 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_b: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let ctx = ptr::from_ref(context).cast::<u8>();
         let r0 = 'exit: {
             let v4 = load32(ctx, 8) == 2;
@@ -2699,7 +2690,7 @@ const _: () = {
                     break 'exit 0;
                 }
             }
-            let sk = lookup(redir_map, key_server_b);
+            let sk = lookup(key_server_b);
             if !sk.is_null() {
                 bpf_sk_assign(ctx, sk.cast(), 0);
                 bpf_sk_release(sk.cast());
@@ -2714,9 +2705,8 @@ const _: () = {
         context: &BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
         key_server_a: &u32,
     ) -> u64 {
-        let redir_map = &REDIR_MAP;
         let mut ret = 0;
-        let sk = lookup(redir_map, key_server_a);
+        let sk = lookup(key_server_a);
         'out: {
             if sk.is_null() {
                 break 'out;
@@ -2749,11 +2739,10 @@ const _: () = {
     #[inline(always)]
     fn select_server_a(
         ctx: *const BpfSkLookup<BPF_PROG_TYPE_SK_LOOKUP, BPF_SK_LOOKUP>,
-        redir_map: &'static BpfMap,
         key_server_a: &u32,
     ) -> u64 {
         let ctx = ctx.cast::<u8>();
-        let sk = lookup(redir_map, key_server_a);
+        let sk = lookup(key_server_a);
         if sk.is_null() {
             return 0;
         }
@@ -2813,8 +2802,7 @@ const _: () = {
         key_prog1: &i32,
         prog_done: &i32,
     ) -> u64 {
-        let _ =
-            select_server_a(ptr::from_ref(context), &REDIR_MAP, key_server_a);
+        let _ = select_server_a(ptr::from_ref(context), key_server_a);
         done(&RUN_MAP, key_prog1, prog_done);
         bounded(1, 0, 1)
     }
@@ -2826,8 +2814,7 @@ const _: () = {
         key_prog2: &i32,
         prog_done: &i32,
     ) -> u64 {
-        let _ =
-            select_server_a(ptr::from_ref(context), &REDIR_MAP, key_server_a);
+        let _ = select_server_a(ptr::from_ref(context), key_server_a);
         done(&RUN_MAP, key_prog2, prog_done);
         bounded(1, 0, 1)
     }
@@ -3838,7 +3825,6 @@ const _: () = {
         data_end: *const u8,
         tuple: *const u8,
         ipv4: bool,
-        server_map: &'static BpfMap,
     ) -> i32 {
         let skb = context.cast::<u8>();
         let zero: i32 = 0;
@@ -3862,8 +3848,11 @@ const _: () = {
             if dport != u64::from(4321_u16.to_be()) {
                 return 0;
             }
-            sk = (bpf_map_lookup_elem(server_map, ptr::from_ref(&zero).cast()))
-                .cast();
+            sk = (bpf_map_lookup_elem(
+                &raw const SERVER_MAP,
+                ptr::from_ref(&zero).cast(),
+            ))
+            .cast();
             if sk.is_null() {
                 return 2;
             }
@@ -3877,7 +3866,6 @@ const _: () = {
         data_end: *const u8,
         tuple: *const u8,
         ipv4: bool,
-        server_map: &'static BpfMap,
     ) -> i32 {
         let skb = context.cast::<u8>();
         let zero: i32 = 0;
@@ -3906,7 +3894,10 @@ const _: () = {
         if dport != u64::from(4321_u16.to_be()) {
             return 0;
         }
-        let sk = bpf_map_lookup_elem(server_map, ptr::from_ref(&zero).cast());
+        let sk = bpf_map_lookup_elem(
+            &raw const SERVER_MAP,
+            ptr::from_ref(&zero).cast(),
+        );
         if sk.is_null() {
             return 2;
         }
@@ -3922,7 +3913,6 @@ const _: () = {
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         packet: &[u8],
     ) -> u64 {
-        let server_map = &SERVER_MAP;
         let context = ptr::from_ref(context);
         let mut ipv4 = false;
         let mut tcp = false;
@@ -3932,9 +3922,9 @@ const _: () = {
         }
         let data_end = packet.as_ptr_range().end;
         let ret = if tcp {
-            handle_tcp(context, data_end, tuple, ipv4, server_map)
+            handle_tcp(context, data_end, tuple, ipv4)
         } else {
-            handle_udp(context, data_end, tuple, ipv4, server_map)
+            handle_udp(context, data_end, tuple, ipv4)
         };
         if ret == 0 { 0 } else { 2 }
     }
@@ -3970,13 +3960,11 @@ const _: () = {
     const DEST_PORT: u16 = 4443;
 
     #[inline(always)]
-    fn assign_sk(
-        skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        sk_map: &'static BpfMap,
-    ) -> i32 {
+    fn assign_sk(skb: *const SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> i32 {
         let skb = skb.cast::<u8>();
         let zero: i32 = 0;
-        let sk = bpf_map_lookup_elem(sk_map, ptr::from_ref(&zero).cast());
+        let sk =
+            bpf_map_lookup_elem(&raw const SK_MAP, ptr::from_ref(&zero).cast());
         if sk.is_null() {
             return 2;
         }
@@ -3991,7 +3979,6 @@ const _: () = {
         data_end: *const u8,
         th: *const u8,
         headers: &mut [u8; 20],
-        sk_map: &'static BpfMap,
     ) -> bool {
         if th.wrapping_add(20) > data_end {
             return true;
@@ -4006,7 +3993,7 @@ const _: () = {
         for i in 0..20_isize {
             store8(headers.as_mut_ptr(), i, load8(th, i));
         }
-        assign_sk(skb, sk_map) != 0
+        assign_sk(skb) != 0
     }
 
     #[inline(always)]
@@ -4015,7 +4002,6 @@ const _: () = {
         data_end: *const u8,
         uh: *const u8,
         headers: &mut [u8; 20],
-        sk_map: &'static BpfMap,
     ) -> bool {
         if uh.wrapping_add(8) > data_end {
             return true;
@@ -4026,7 +4012,7 @@ const _: () = {
         for i in 0..8_isize {
             store8(headers.as_mut_ptr(), i, load8(uh, i));
         }
-        assign_sk(skb, sk_map) != 0
+        assign_sk(skb) != 0
     }
 
     #[inline(never)]
@@ -4086,7 +4072,6 @@ const _: () = {
         packet: &[u8],
         headers: &mut [u8; 20],
     ) -> u64 {
-        let sk_map = &SK_MAP;
         let context = ptr::from_ref(context);
         let range = packet.as_ptr_range();
         let data_end = range.end;
@@ -4106,14 +4091,12 @@ const _: () = {
                     data_end,
                     iph.wrapping_add(20),
                     headers,
-                    sk_map,
                 ),
                 17 => maybe_assign_udp(
                     context,
                     data_end,
                     iph.wrapping_add(20),
                     headers,
-                    sk_map,
                 ),
                 _ => return 2,
             }
@@ -4128,14 +4111,12 @@ const _: () = {
                     data_end,
                     ip6h.wrapping_add(40),
                     headers,
-                    sk_map,
                 ),
                 17 => maybe_assign_udp(
                     context,
                     data_end,
                     ip6h.wrapping_add(40),
                     headers,
-                    sk_map,
                 ),
                 _ => return 2,
             }
@@ -4860,11 +4841,11 @@ const _: () = {
 
     #[inline(never)]
     fn needed_tcp_pkt<const EXPECTED_ATTACH_TYPE: u32>(
-        skb: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, EXPECTED_ATTACH_TYPE>,
+        skb: *const SkBuff<BPF_PROG_TYPE_CGROUP_SKB, EXPECTED_ATTACH_TYPE>,
         tcph: &mut [u8; 20],
     ) -> i32 {
         global();
-        let skb = ptr::from_ref(skb).cast::<u8>();
+        let skb = skb.cast::<u8>();
         let mut ip6h = [0_u8; 40];
         if load32(skb, 16) != 0xdd86 {
             return 0;
@@ -5043,7 +5024,7 @@ const _: () = {
             #[inline(never)]
             fn $name(context: &SkBuff<BPF_PROG_TYPE_CGROUP_SKB, $attach>) -> u64 {
                 let mut tcph = [0_u8; 20];
-                if needed_tcp_pkt(context, &mut tcph) == 0 {
+                if needed_tcp_pkt(ptr::from_ref(context), &mut tcph) == 0 {
                     return 1;
                 }
                 let count = (&raw mut G_PACKET_COUNT).cast::<u8>();

@@ -26,6 +26,8 @@ use wasm_direct_core::{
 use wasm_direct_fs::Filesystem;
 
 mod benchmark;
+#[cfg(windows)]
+pub(crate) mod catalog;
 mod consts;
 mod listing;
 #[cfg(not(windows))]
@@ -171,7 +173,13 @@ async fn locations(
             },
         );
     }
-    for resource in document.resources.values() {
+    #[cfg(windows)]
+    let mounted = catalog::mounted(&document.resources, &document.mounts)?;
+    #[cfg(windows)]
+    let resources = document.resources.values().chain(mounted.iter());
+    #[cfg(not(windows))]
+    let resources = document.resources.values();
+    for resource in resources {
         if scope.is_some_and(|scope| scope != resource.id) {
             continue;
         }

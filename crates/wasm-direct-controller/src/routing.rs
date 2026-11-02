@@ -2,6 +2,7 @@
 
 pub(crate) mod consts;
 
+use crate::task::LocalJoinHandle;
 use crate::{
     Settings,
     tool::{Job, Probe, Tools},
@@ -19,7 +20,6 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     fd::RawFd,
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -56,7 +56,7 @@ enum Operation {
 
 enum Command {
     Execute(Operation, TypedTx<Result<Value>>),
-    Close(TypedTx<()>),
+    Close(TypedTx<bool>),
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -71,12 +71,13 @@ impl Owner {
         settings: &Settings,
         machine: String,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let commands = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let owner = Self {
-            commands: commands.tx.detach(),
-        };
         let tools = settings.tools();
-        Ok((owner, spawn_local(run(commands, tools, machine))))
+        let (commands, work) =
+            crate::task::owner(consts::REQUESTS, move |commands| {
+                run(commands, tools, machine)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     pub(crate) async fn request(
@@ -112,7 +113,7 @@ impl Owner {
             Err(error) => Err(error),
         };
         let closed = replies.rx.close().await;
-        answer.and(closed)
+        answer.map(|_| ()).and(closed)
     }
 }
 
@@ -227,7 +228,10 @@ async fn run(
                     let _ = reply.close().await;
                 }
                 Command::Close(reply) => {
-                    let sent = reply.send(()).await;
+                    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로
+                    // 하는데"
+                    // A completion carries data so its receiver awaits it.
+                    let sent = reply.send(true).await;
                     return sent.and(reply.close().await);
                 }
             }

@@ -8,13 +8,14 @@ mod privileges;
 use crate::{Settings, files};
 use alloc::{format, rc::Rc, string::String};
 use consts::*;
+use core::future::Future;
 use serde_json::Value;
 use wasm_direct_console::{Document, User};
 use wasm_direct_core::{
     RuntimeBuilder, builtins, fd::RawFd, future::spawn_local, pipe::TypedTx,
     result::Result,
 };
-use wasm_direct_fs_websocket::{Command, Handler, Reply};
+use wasm_direct_fs_websocket::{Command, Handler, Reply, nvme::Namespace};
 
 pub struct Sessions {
     local: local::Sessions,
@@ -139,9 +140,22 @@ struct Owner {
 }
 
 impl Backend {
-    async fn open(mut owner: Owner) -> Result<Self> {
+    async fn open(
+        owner: impl Future<Output = Result<Owner>> + 'static,
+    ) -> Result<(Self, Option<Namespace>)> {
         let started = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         spawn_local(async move {
+            // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+            // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+            // Native roots and transport completions originate in this owner.
+            let mut owner = match owner.await {
+                Ok(owner) => owner,
+                Err(error) => {
+                    let _ = started.tx.send(Err(error)).await;
+                    let _ = started.tx.close().await;
+                    return;
+                }
+            };
             // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를
             // 가지는 서브시스템이기도 하다."
             let requests = match builtins::pipe::pipe2(REQUEST_DEPTH).await {
@@ -153,7 +167,10 @@ impl Backend {
                     return;
                 }
             };
-            let _ = started.tx.send(Ok(requests.tx.detach())).await;
+            let namespace =
+                owner.block.as_ref().map(|block| block.namespace.clone());
+            let _ =
+                started.tx.send(Ok((requests.tx.detach(), namespace))).await;
             let _ = started.tx.close().await;
             // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
             let complete = loop {
@@ -175,17 +192,19 @@ impl Backend {
                 let _ = complete.close().await;
             }
         });
-        let answer = started.rx.next().await;
+        let answer = crate::task::receive(&started.rx).await;
         let closed = started.rx.close().await;
-        let requests = answer??;
+        let (requests, namespace) = answer??;
         closed?;
-        Ok(Self { requests })
+        Ok((Self { requests }, namespace))
     }
 
     async fn close(&self) -> Result<()> {
         let reply = builtins::pipe::pipe2(REPLY_DEPTH).await?;
         let result = match self.requests.send(Request::Close(reply.tx)).await {
-            Ok(()) => reply.rx.next().await.and_then(|result| result),
+            Ok(()) => crate::task::receive(&reply.rx)
+                .await
+                .and_then(|result| result),
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -201,7 +220,9 @@ impl Handler for Backend {
             .send(Request::Execute(command, reply.tx))
             .await;
         let result = match submitted {
-            Ok(()) => reply.rx.next().await.and_then(|result| result),
+            Ok(()) => crate::task::receive(&reply.rx)
+                .await
+                .and_then(|result| result),
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -230,13 +251,36 @@ impl Owner {
         if self.remote.is_some() || self.block.is_some() {
             return Ok(());
         }
-        files::validate_location(
-            &self.settings,
-            &self.user,
-            &self.document,
-            &self.location,
-        )
-        .await
+        // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수
+        // 없다."
+        // The selected implementation supplies new mounted roots while this
+        // resident retains the session owner and every existing connection.
+        #[cfg(all(windows, feature = "lifecycle"))]
+        {
+            self.operations
+                .execute(
+                    &self.settings,
+                    &self.user,
+                    &self.document,
+                    Some(&self.location),
+                    &serde_json::json!({
+                        "operation":consts::ROOTS,"location":self.location,
+                    }),
+                    &[],
+                )
+                .await
+                .map(|_| ())
+        }
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        {
+            files::validate_location(
+                &self.settings,
+                &self.user,
+                &self.document,
+                &self.location,
+            )
+            .await
+        }
     }
 
     async fn execute(&mut self, mut command: Command) -> Result<Reply> {

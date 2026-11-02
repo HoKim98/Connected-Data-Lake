@@ -2813,14 +2813,10 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_HASH, 8, 1, 128, BPF_F_NO_PREALLOC);
 
     #[inline(always)]
-    fn smc_check(
-        smc_policy_ip: &'static BpfMap,
-        default_ip_strat_value: &bool,
-        src: u32,
-        dst: u32,
-    ) -> u64 {
+    fn smc_check(default_ip_strat_value: &bool, src: u32, dst: u32) -> u64 {
         let key: [u32; 2] = [src, dst];
-        let value = bpf_map_lookup_elem(smc_policy_ip, key.as_ptr().cast());
+        let value =
+            bpf_map_lookup_elem(&raw const SMC_POLICY_IP, key.as_ptr().cast());
         if value.is_null() {
             u64::from(*default_ip_strat_value)
         } else {
@@ -2917,9 +2913,7 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let ireq = trusted_argument::<kernel::InetRequestSock>(context, 1);
-        let smc_policy_ip = &SMC_POLICY_IP;
         smc_check(
-            smc_policy_ip,
             default_ip_strat_value,
             ireq.req.__req_common.skc_daddr,
             ireq.req.__req_common.skc_rcv_saddr,
@@ -2935,10 +2929,8 @@ const _: () = {
             ptr::from_ref(context).cast::<u8>(),
             0,
         );
-        let smc_policy_ip = &SMC_POLICY_IP;
         let common = &tp.inet_conn.icsk_inet.sk.__sk_common;
         smc_check(
-            smc_policy_ip,
             default_ip_strat_value,
             common.skc_rcv_saddr,
             common.skc_daddr,
@@ -5769,6 +5761,7 @@ const _: () = {
         hid_test_filter_output_report,
         => [LinuxSafe, XDP]
     );
+    pending!(hidraw_open => [LinuxSafe, XDP]);
     pending!(
         hid_first_event,
         __hid_subprog_first_event,
@@ -5784,7 +5777,6 @@ const _: () = {
         hid_test_insert1,
         hid_test_insert2,
         hid_test_insert3,
-        hidraw_open,
         hid_test_hidraw_raw_request,
         hid_test_infinite_loop_raw_request,
         hid_test_hidraw_output_report,

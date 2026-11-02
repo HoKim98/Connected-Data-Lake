@@ -2220,13 +2220,8 @@ const _: () = {
         0
     }
 
-    pending!(
-        force_clang_to_emit_btf_for_externs,
-        consume_first_item_only,
-        simplest_loop,
-        widening_stack_size_bug,
-        => [LinuxSafe, XDP]
-    );
+    holds!(force_clang_to_emit_btf_for_externs => [LinuxSafe, XDP]);
+    pending!(consume_first_item_only, simplest_loop, widening_stack_size_bug => [LinuxSafe, XDP]);
     breaks!(
         missing_null_check_fail,
         wrong_sized_read_fail,
@@ -2448,12 +2443,8 @@ const _: () = {
         0
     }
 
-    pending!(
-        force_clang_to_emit_btf_for_externs,
-        create_and_destroy,
-        valid_stack_reuse,
-        => [LinuxSafe, XDP]
-    );
+    holds!(force_clang_to_emit_btf_for_externs => [LinuxSafe, XDP]);
+    pending!(create_and_destroy, valid_stack_reuse => [LinuxSafe, XDP]);
     breaks!(
         destroy_fp0_fail,
         create_and_forget_to_destroy_fail,
@@ -3584,7 +3575,7 @@ const _: () = {
                     0
                 }
 
-                pending!(dump_task => [LinuxSafe, XDP]);
+                holds!(dump_task => [LinuxSafe, XDP]);
             };
         )+
     }
@@ -3636,7 +3627,8 @@ const _: () = {
                 let seq = kernel_pointer::<u8>(meta.seq);
                 let seq_num = meta.seq_num;
                 let map: *const kernel::BpfMap =
-                    trusted_argument::<kernel::BpfMap>(context, 1).as_ptr();
+                    nullable_argument::<kernel::BpfMap>(context, 1)
+                        .map_or(ptr::null(), Trusted::as_ptr);
                 let mut ret: i32 = 0;
                 if map.is_null() {
                     return 0;
@@ -3727,7 +3719,7 @@ const _: () = {
         0
     }
 
-    pending!(dump_bpf_hash_map => [LinuxSafe, XDP]);
+    holds!(dump_bpf_hash_map => [LinuxSafe, XDP]);
     breaks!(dump_bpf_hash_map_hashmap1 => [LinuxSafe, XDP]);
 };
 
@@ -3752,7 +3744,8 @@ const _: () = {
         let seq = kernel_pointer::<u8>(meta.seq);
         let seq_num = meta.seq_num;
         let map: *const kernel::BpfMap =
-            trusted_argument::<kernel::BpfMap>(context, 1).as_ptr();
+            nullable_argument::<kernel::BpfMap>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr);
         if map.is_null() {
             seq_printf(seq, b"      %%%%%% END %%%%%%\n\0", []);
             return 0;
@@ -3773,7 +3766,7 @@ const _: () = {
         0
     }
 
-    pending!(dump_bpf_map => [LinuxSafe, XDP]);
+    holds!(dump_bpf_map => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_bpf_link.c:8` to `:21`, `dump_bpf_link`: an
@@ -3794,7 +3787,8 @@ const _: () = {
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
         let link: *const kernel::BpfLink =
-            trusted_argument::<kernel::BpfLink>(context, 1).as_ptr();
+            nullable_argument::<kernel::BpfLink>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr);
         if link.is_null() {
             return 0;
         }
@@ -3986,7 +3980,8 @@ const _: () = {
         ended()
     }
 
-    pending!(dump_bpf_hash_map, sleepable_dummy_dump => [LinuxSafe, XDP]);
+    holds!(dump_bpf_hash_map => [LinuxSafe, XDP]);
+    pending!(sleepable_dummy_dump => [LinuxSafe, XDP]);
     breaks!(
         dump_bpf_hash_map_hashmap2,
         dump_bpf_hash_map_hashmap3,
@@ -4463,14 +4458,8 @@ const _: () = {
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
         let seq_num = meta.seq_num;
-        // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
-        // task the iterator visits.
-        let task: Option<&kernel::TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
-                context, 8,
-            )))
-            .as_ref()
-        };
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let Some(task) = task else {
             seq_printf(seq, b"%s\n\0", [address(info.as_ptr())]);
             return 0;
@@ -4523,14 +4512,8 @@ const _: () = {
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
         let seq_num = meta.seq_num;
-        // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
-        // task the iterator visits.
-        let task: Option<&kernel::TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
-                context, 8,
-            )))
-            .as_ref()
-        };
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let mut task_str1 = *b"aaaaaaaaaa";
         let mut task_str2 = MaybeUninit::<[u8; 10]>::uninit();
         let mut task_str3 = MaybeUninit::<[u8; 10]>::uninit();
@@ -4758,7 +4741,8 @@ const _: () = {
         0
     }
 
-    pending!(dump_task, dump_task_sleepable => [LinuxSafe, XDP]);
+    holds!(dump_task => [LinuxSafe, XDP]);
+    pending!(dump_task_sleepable => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_task_stack.c:12` to `:68`: `dump_task_stack`, an
@@ -4885,17 +4869,12 @@ const _: () = {
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
         let seq_num = meta.seq_num;
-        // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
-        // task the iterator visits.
-        let task: Option<&kernel::TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
-                context, 8,
-            )))
-            .as_ref()
-        };
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let fd = low32(load32(context, 16));
         let file: *const kernel::File =
-            trusted_argument::<kernel::File>(context, 3).as_ptr();
+            nullable_argument::<kernel::File>(context, 3)
+                .map_or(ptr::null(), Trusted::as_ptr);
         let Some(task) = task else {
             return 0;
         };
@@ -4956,14 +4935,8 @@ const _: () = {
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
         let seq_num = meta.seq_num;
-        // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
-        // task the iterator visits.
-        let task: Option<&kernel::TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
-                context, 8,
-            )))
-            .as_ref()
-        };
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let task = task.map_or(0, |task| address(ptr::from_ref(task)));
         store32(ptr.as_mut_ptr(), 8, u64::from(task_struct_id));
         store64(ptr.as_mut_ptr(), 0, task);
@@ -5012,16 +4985,11 @@ const _: () = {
         let context = ptr::from_ref(context).cast::<u8>();
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
-        // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
-        // task the iterator visits.
-        let task: Option<&kernel::TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<kernel::TaskStruct>(offset(load64(
-                context, 8,
-            )))
-            .as_ref()
-        };
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let vma: *const kernel::VmAreaStruct =
-            trusted_argument::<kernel::VmAreaStruct>(context, 2).as_ptr();
+            nullable_argument::<kernel::VmAreaStruct>(context, 2)
+                .map_or(ptr::null(), Trusted::as_ptr);
         let mut perm_str = *b"----\0";
         let Some(task) = task else {
             return 0;
@@ -5137,16 +5105,11 @@ const _: () = {
         let context = ptr::from_ref(context).cast::<u8>();
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
-        // SAFETY: the 8 bytes at 8 of the context hold null or the trusted
-        // task the iterator visits.
-        let task: Option<&kernel::TaskStruct> = unsafe {
-            ptr::with_exposed_provenance::<kernel::TaskStruct>(super::offset(
-                load64(context, 8),
-            ))
-            .as_ref()
-        };
+        let task = nullable_argument::<kernel::TaskStruct>(context, 1)
+            .map(Trusted::get);
         let vma: *const kernel::VmAreaStruct =
-            ptr::with_exposed_provenance(super::offset(load64(context, 16)));
+            nullable_argument::<kernel::VmAreaStruct>(context, 2)
+                .map_or(ptr::null(), Trusted::as_ptr);
         let Some(task) = task else {
             return 0;
         };
@@ -5374,10 +5337,11 @@ const _: () = {
         >,
     ) -> u64 {
         let sk_stg_map = &raw const SK_STG_MAP;
-        let sk_common = kernel_pointer::<kernel::SockCommon>(load64(
+        let sk_common = nullable_argument::<kernel::SockCommon>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        ))
+            1,
+        )
+        .map_or(ptr::null(), Trusted::as_ptr)
         .cast::<u8>();
         if sk_common.is_null() {
             return 0;
@@ -5522,7 +5486,9 @@ const _: () = {
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let sk_common: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 8)));
+            nullable_argument::<kernel::SockCommon>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr)
+                .cast();
         let mut cur_cc = MaybeUninit::<[u8; 16]>::uninit();
         let mut tp: *const u8 = ptr::null();
         if !sk_common.is_null() {
@@ -5563,7 +5529,7 @@ const _: () = {
         0
     }
 
-    pending!(change_tcp_cc => [LinuxSafe, XDP]);
+    holds!(change_tcp_cc => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_setsockopt_unix.c:16` to `:58`, `change_sndbuf`: an
@@ -5606,10 +5572,11 @@ const _: () = {
         sndbuf_setsockopt: &[i32; 5],
         sndbuf_getsockopt: &mut [i32; 5],
     ) -> u64 {
-        let unix_sk = kernel_pointer::<kernel::UnixSock>(load64(
+        let unix_sk = nullable_argument::<kernel::UnixSock>(
             ptr::from_ref(context).cast::<u8>(),
-            8,
-        ));
+            1,
+        )
+        .map_or(ptr::null(), Trusted::as_ptr);
         if unix_sk.is_null()
             || probe_ptr::<_, u8>(unix_sk, field!(UnixSock, addr)).is_null()
         {
@@ -5657,7 +5624,7 @@ const _: () = {
         0
     }
 
-    pending!(change_sndbuf => [LinuxSafe, XDP]);
+    holds!(change_sndbuf => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_sockmap.c:35` to `:59`, `copy`: an `iter/sockmap`
@@ -5708,7 +5675,7 @@ const _: () = {
         u64::from(ret != 0 && ret != -2)
     }
 
-    pending!(copy => [LinuxSafe, XDP]);
+    holds!(copy => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_tcp4.c:10` to `:233`, `dump_tcp4`: an `iter/tcp` program
@@ -6125,7 +6092,7 @@ const _: () = {
         0
     }
 
-    pending!(dump_tcp4 => [LinuxSafe, XDP]);
+    holds!(dump_tcp4 => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_tcp6.c:10` to `:249`, `dump_tcp6`: an `iter/tcp` program
@@ -6577,7 +6544,7 @@ const _: () = {
         0
     }
 
-    pending!(dump_tcp6 => [LinuxSafe, XDP]);
+    holds!(dump_tcp6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_udp4.c:10` to `:71` and `progs/bpf_iter_udp6.c:10` to
@@ -6784,7 +6751,7 @@ const _: () = {
         0
     }
 
-    pending!(dump_udp4, dump_udp6 => [LinuxSafe, XDP]);
+    holds!(dump_udp4, dump_udp6 => [LinuxSafe, XDP]);
 };
 
 /// `progs/bpf_iter_unix.c:17` to `:90`, `dump_unix`: an `iter/unix`
@@ -6939,7 +6906,7 @@ const _: () = {
         0
     }
 
-    pending!(dump_unix => [LinuxSafe, XDP]);
+    holds!(dump_unix => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgroup_iter.c:11` to `:38`, `cgroup_id_printer`: an
@@ -6990,7 +6957,7 @@ const _: () = {
         u64::from(*terminate_early != 0)
     }
 
-    pending!(cgroup_id_printer => [LinuxSafe, XDP]);
+    holds!(cgroup_id_printer => [LinuxSafe, XDP]);
 };
 
 /// `progs/cgroup_iter_memcg.c:12` to `:45`, `cgroup_memcg_query`: an
@@ -7034,7 +7001,7 @@ const _: () = {
         0
     }
 
-    pending!(cgroup_memcg_query => [LinuxSafe, XDP]);
+    holds!(cgroup_memcg_query => [LinuxSafe, XDP]);
 };
 
 /// `progs/kmem_cache_iter.c:38` to `:108` over `slab_hash` (8-byte keys,
@@ -7173,12 +7140,7 @@ const _: () = {
         0
     }
 
-    pending!(
-        slab_info_collector,
-        check_task_struct,
-        open_coded_iter,
-        => [LinuxSafe, XDP]
-    );
+    holds!(slab_info_collector, check_task_struct, open_coded_iter => [LinuxSafe, XDP]);
 };
 
 /// `progs/dmabuf_iter.c:23` to `:101` over `testbuf_hash` (32-byte keys,
@@ -7331,7 +7293,7 @@ const _: () = {
         0
     }
 
-    pending!(dmabuf_collector, iter_dmabuf_for_each => [LinuxSafe, XDP]);
+    holds!(dmabuf_collector, iter_dmabuf_for_each => [LinuxSafe, XDP]);
 };
 
 /// `progs/iters_css_task.c:21` to `:83`: `iter_css_task_for_each`, an
@@ -7436,7 +7398,7 @@ const _: () = {
         0
     }
 
-    pending!(iter_css_task_for_each, cgroup_id_printer => [LinuxSafe, XDP]);
+    holds!(iter_css_task_for_each, cgroup_id_printer => [LinuxSafe, XDP]);
 };
 
 /// `progs/sock_iter_batch.c:14` to `:131` with `progs/test_jhash.h`:
@@ -7596,7 +7558,9 @@ const _: () = {
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
         let sk_common: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 8)));
+            nullable_argument::<kernel::SockCommon>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr)
+                .cast();
         let mut sk = sk_common;
         if sk.is_null() {
             return 0;
@@ -7685,7 +7649,9 @@ const _: () = {
         let meta = trusted_argument::<kernel::BpfIterMeta>(context, 0);
         let seq = kernel_pointer::<u8>(meta.seq);
         let udp_sk: *const u8 =
-            ptr::with_exposed_provenance(offset(load64(context, 8)));
+            nullable_argument::<kernel::UdpSock>(context, 1)
+                .map_or(ptr::null(), Trusted::as_ptr)
+                .cast();
         let mut sk = udp_sk;
         if sk.is_null() {
             return 0;
@@ -7714,12 +7680,7 @@ const _: () = {
         0
     }
 
-    pending!(
-        iter_tcp_soreuse,
-        iter_tcp_destroy,
-        iter_udp_soreuse,
-        => [LinuxSafe, XDP]
-    );
+    holds!(iter_tcp_soreuse, iter_tcp_destroy, iter_udp_soreuse => [LinuxSafe, XDP]);
 };
 
 /// `progs/map_percpu_stats.c:8` to `:23`, `dump_bpf_map`: an
@@ -7754,5 +7715,5 @@ const _: () = {
         0
     }
 
-    pending!(dump_bpf_map => [LinuxSafe, XDP]);
+    holds!(dump_bpf_map => [LinuxSafe, XDP]);
 };

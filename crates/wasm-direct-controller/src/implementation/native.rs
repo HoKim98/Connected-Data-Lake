@@ -2,13 +2,13 @@
 
 use super::consts;
 use crate::Settings;
+use crate::task::LocalJoinHandle;
 use alloc::{string::String, vec::Vec};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::{AsRawFd, FromRawFd, RawFd},
-    future::{LocalJoinHandle, spawn_local},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -69,11 +69,12 @@ impl Native {
     pub(crate) async fn open(
         settings: Settings,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let requests = builtins::pipe::pipe2(consts::REQUESTS).await?;
-        let native = Self {
-            requests: requests.tx.detach(),
-        };
-        Ok((native, spawn_local(run(settings, requests))))
+        let (requests, work) =
+            crate::task::owner(consts::REQUESTS, move |requests| {
+                run(settings, requests)
+            })
+            .await?;
+        Ok((Self { requests }, work))
     }
 
     pub(crate) fn descriptor(&self) -> RawFd {
@@ -100,7 +101,7 @@ impl Native {
             }))
             .await
         {
-            Ok(()) => reply.rx.next().await,
+            Ok(()) => crate::task::receive(&reply.rx).await,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;

@@ -11,6 +11,7 @@ mod odd_store;
 pub(crate) mod packet;
 pub(crate) mod quad_comparison;
 mod reclaimed_seats;
+mod small_memory_copy;
 mod small_memory_set;
 mod spent_parameter;
 mod wide_switch;
@@ -30493,6 +30494,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         instruction: InstructionValue<'ctx>,
         order: usize,
     ) -> Result<()> {
+        if self.small_memory_copy(instruction, order)? {
+            return Ok(());
+        }
         let mut temporary = Vec::new();
         let destination = self.operand(instruction, 0, &mut temporary)?;
         let held_operands = self.holding(&[destination]);

@@ -192,7 +192,15 @@ pub async fn serve(
         // The process owns one release queue for its API and tray workers.
         #[cfg(feature = "lifecycle")]
         let (updates, updates_work) = if settings.subsystems.lifecycle() {
-            let (updates, work) = update::Updates::open(&settings).await?;
+            let (updates, work) = task::initialize(
+                settings.diagnostics.as_ref(),
+                update::Updates::open(
+                    &settings,
+                    #[cfg(windows)]
+                    &runtime,
+                ),
+            )
+            .await?;
             (Some(updates), Some(work))
         } else {
             (None, None)
@@ -207,7 +215,11 @@ pub async fn serve(
         let probes = if settings.subsystems.inventory()
             || settings.subsystems.routing()
         {
-            let (probes, workers) = tool::Probes::open(runtime.clone()).await?;
+            let (probes, workers) = task::initialize(
+                settings.diagnostics.as_ref(),
+                tool::Probes::open(runtime.clone()),
+            )
+            .await?;
             settings.probes = Some(probes.clone());
             Some((probes, workers))
         } else {
@@ -235,14 +247,18 @@ pub async fn serve(
             #[cfg(feature = "lifecycle")]
             let current = updates.clone();
             let task = task::run(async move {
-                let result = daemon::serve(
+                // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를
+                // 가지는 서브시스템이기도 하다."
+                // Construct the service in its owning task. The submission
+                // and resident futures retain its pinned allocation only.
+                let result = alloc::boxed::Box::pin(daemon::serve(
                     owned,
                     runtime,
                     #[cfg(windows)]
                     listener,
                     #[cfg(feature = "lifecycle")]
                     current,
-                )
+                ))
                 .await;
                 // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
                 if let Err(error) = &result {
@@ -272,14 +288,17 @@ pub async fn serve(
         // The deadline covers the resident tasks, release owner and engine
         // generations that end after a requested stop.
         #[cfg(windows)]
-        let deadline =
-            shutdown::Deadline::open(&shutdown, diagnostics.clone()).await?;
+        let deadline = task::initialize(
+            settings.diagnostics.as_ref(),
+            shutdown::Deadline::open(&shutdown, diagnostics.clone()),
+        )
+        .await?;
         let answer = answer.await;
         #[cfg(feature = "lifecycle")]
         let answer = match (updates, updates_work) {
             (Some(updates), Some(work)) => {
                 let closed = updates.close().await;
-                let joined = work.await;
+                let joined = work.busy_join().await;
                 answer.and(closed).and(joined)
             }
             _ => answer,
@@ -296,10 +315,10 @@ pub async fn serve(
         #[cfg(windows)]
         let answer = answer.and(deadline.close().await);
         let closed = shutdown.close().await;
-        let joined = shutdown_work.await;
+        let joined = shutdown_work.busy_join().await;
         let result = answer.and(closed).and(joined);
         let closed = preferences.close().await;
-        let joined = preferences_work.await;
+        let joined = preferences_work.busy_join().await;
         let result = result.and(closed).and(joined);
         if let Err(error) = &result {
             let _ = diagnostics
@@ -307,7 +326,7 @@ pub async fn serve(
                 .await;
         }
         let closed = diagnostics.close().await;
-        let joined = diagnostic_work.await;
+        let joined = diagnostic_work.busy_join().await;
         result.and(closed).and(joined)
     }
 }

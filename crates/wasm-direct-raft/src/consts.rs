@@ -4,16 +4,25 @@ pub const INITIAL_TERM: u64 = 0;
 pub const PEER_PORT: u16 = 17948;
 // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
 pub const READY_PORT: u16 = 17949;
-pub(crate) const ADMISSION_SOURCES: usize = 5;
+pub(crate) const ADMISSION_SOURCES: usize = 6;
 pub(crate) const ADMISSION_TICK: usize = 0;
 pub(crate) const ADMISSION_PROBE: usize = 1;
 pub(crate) const ADMISSION_SOCKET: usize = 2;
 pub(crate) const ADMISSION_SUBMISSION: usize = 3;
+// 교시: "모든 기능이 바로 수행되고"
+pub(crate) const ADMISSION_CONTROL: usize = 4;
+pub(crate) const ADMISSION_BATCH: usize = 8;
 pub const READY_RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 pub const RECOVERING_RESPONSE: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 pub const PROBE_BYTES: usize = 4096;
+// 교시: "고가용성(샤딩)과 견고성(RAFT)"
+pub const DRAIN_REQUEST: &[u8] = b"GET /drain ";
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+// 않게 하는 것을 포함한다."
+pub const HANDOFF_REQUEST: &[u8] = b"GET /handoff ";
+pub const PROBE_LINE_END: &[u8] = b"\r\n";
 pub const QUEUE_CAPACITY: i32 = 64;
 pub const REPLY_CAPACITY: i32 = 1;
 pub const FRAME_BYTES: usize = 262_144;

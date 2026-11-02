@@ -8289,14 +8289,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         )
     }
 
-    #[inline]
-    fn emit_XLoad8U32O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no XLoad8U32O64 unit")
-    }
+    crate::rtl::load!(emit_XLoad8U32O64, XLoad8U32O64, 8, false, false);
 
     #[inline]
     fn emit_XLoad8S32O64(
@@ -8340,23 +8333,9 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         bail!(Unsupported, "this Verilog design has no XLoad32LeO64 unit")
     }
 
-    #[inline]
-    fn emit_XLoad64LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no XLoad64LeO64 unit")
-    }
+    crate::rtl::load!(emit_XLoad64LeO64, XLoad64LeO64, 64, false, false);
 
-    #[inline]
-    fn emit_XStore8O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no XStore8O64 unit")
-    }
+    crate::rtl::store!(emit_XStore8O64, XStore8O64, 8, false, false);
 
     #[inline]
     fn emit_XStore16LeO64(
@@ -8376,14 +8355,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         bail!(Unsupported, "this Verilog design has no XStore32LeO64 unit")
     }
 
-    #[inline]
-    fn emit_XStore64LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no XStore64LeO64 unit")
-    }
+    crate::rtl::store!(emit_XStore64LeO64, XStore64LeO64, 64, false, false);
 
     #[inline]
     fn emit_XLoad8U32G64(
@@ -8804,8 +8776,13 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         &mut self,
         operands: &::polyasm_format::operands::carried::MemorySet<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        bail!(Unsupported, "this Verilog design has no MemorySet unit")
+        for register in [operands.destination.register, operands.fill.register, operands.count.register] {
+            self.register(register)?;
+        }
+        self.arm(|sink, options, position| {
+            crate::bulk::set(sink, options, position, operands.destination.register,
+                operands.fill.register, operands.count.register)
+        })
     }
 
     #[inline]
