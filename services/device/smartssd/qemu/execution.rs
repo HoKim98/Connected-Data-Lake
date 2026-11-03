@@ -2,8 +2,8 @@
 //! Retained Computational Programs invocations with bounded device execution.
 //!
 //! BQL owns admission, cancellation, and completion. Workers own only their
-//! endpoint invocation and retained RAM. A controller gate serializes memory
-//! commands while program management observes the invocation's live loans.
+//! endpoint invocation and retained RAM. Disjoint ranges execute concurrently;
+//! overlapping accesses wait for the owning invocation to finish.
 
 use crate::{
     copy, dispatch, ffi, Access, End, Endpoint, Mapping, Run, NAMESPACES,
@@ -17,7 +17,23 @@ extern "C" {
 
 struct Gate {
     controller: usize,
+    request: usize,
+    ranges: Option<Vec<Range>>,
     pending: Vec<usize>,
+}
+
+struct Range {
+    namespace: u32,
+    start: u64,
+    end: u64,
+}
+
+impl Range {
+    fn conflicts(&self, other: &Self) -> bool {
+        // A shared namespace owns one linear RAM mapping. Separate namespaces
+        // retain conservative ordering across possible backing aliases.
+        self.namespace != other.namespace || self.start < other.end && other.start < self.end
+    }
 }
 
 static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
@@ -27,6 +43,11 @@ pub(crate) unsafe fn defer(
     req: *mut NvmeRequest,
     admin: bool,
 ) -> bool {
+    // Compute commands obtain their retained ranges in start(). Other memory
+    // commands preserve controller-wide ordering with every active worker.
+    if !admin && unsafe { !(*req).ns.is_null() && (*(*req).ns).csi == 4
+        && (*req).cmd.opcode == 1
+        && dispatch::word(ptr::addr_of!((*req).cmd), 16) == 0 } { return false; }
     let mut gates = GATES.lock().unwrap();
     let Some(gate) = gates
         .iter_mut()
@@ -189,7 +210,7 @@ unsafe extern "C" fn completed(opaque: *mut c_void, ret: i32) {
             let mut gates = GATES.lock().unwrap();
             let index = gates
                 .iter()
-                .position(|g| g.controller == controller as usize)
+            .position(|g| g.request == req as usize)
                 .unwrap();
             gates.remove(index).pending
         };
@@ -252,6 +273,36 @@ pub(crate) unsafe fn start(
         );
         if status != 0 {
             return status;
+        }
+        let ranges = if let Some(span) = (*endpoint).span.filter(|_| payload.length == 0) {
+            let mut ranges = Vec::new();
+            let mut complete = false;
+            for index in 0..=256 {
+                let (mut namespace, mut start, mut length) = (0, 0, 0);
+                match span(invocation, index, &mut namespace, &mut start, &mut length) {
+                    0 => { complete = true; break; }
+                    1 => {
+                        let Some(end) = start.checked_add(length) else { break; };
+                        if length != 0 { ranges.push(Range { namespace, start, end }); }
+                    }
+                    _ => break,
+                }
+            }
+            complete.then_some(ranges)
+        } else { None };
+        {
+            let mut gates = GATES.lock().unwrap();
+            if let Some(gate) = gates.iter_mut().find(|gate| {
+                gate.controller == controller as usize && match (&gate.ranges, &ranges) {
+                    (Some(active), Some(incoming)) => active.iter()
+                        .any(|old| incoming.iter().any(|new| old.conflicts(new))),
+                    _ => true,
+                }
+            }) {
+                end(invocation);
+                gate.pending.push(copy::pending(controller, req, false, true));
+                return 0xffff;
+            }
         }
         owners.retain(|owner| {
             owner.ns == ns
@@ -329,6 +380,8 @@ pub(crate) unsafe fn start(
         (*req).aiocb = io.cast();
         GATES.lock().unwrap().push(Gate {
             controller: controller as usize,
+            request: req as usize,
+            ranges,
             pending: Vec::new(),
         });
         trace(req, c"begin", (&(*work).owners).len());

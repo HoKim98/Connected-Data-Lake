@@ -3,12 +3,12 @@ use crate::{
     filesystem::Filesystem,
     platform::fuse::{BACKGROUND, Session},
 };
-use alloc::{format, string::String, vec::Vec};
-use core::{mem, pin::pin, ptr, time::Duration};
+use alloc::{ffi::CString, format, string::String, vec::Vec};
+use core::pin::pin;
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
-    fd::{AsRawFd, FromRawFd, OwnedFd},
+    fd::{AsRawFd, OwnedFd},
     fs::FileOptions,
     futures::{
         StreamExt,
@@ -68,153 +68,52 @@ async fn mounted(id: u64) -> Result<bool> {
     }))
 }
 
-fn socket_pair() -> Result<(OwnedFd, OwnedFd)> {
-    let mut pair = [-1; 2];
-    // SAFETY: the kernel initializes two descriptors. Both close on exec;
-    // only the helper's sender becomes inheritable before process creation.
-    unsafe {
-        if libc::socketpair(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
-            0,
-            pair.as_mut_ptr(),
-        ) != 0
-        {
-            return Err(Error::last_os_error());
-        }
-        let receiver = OwnedFd::from_raw_fd(pair[0])?;
-        let sender = OwnedFd::from_raw_fd(pair[1])?;
-        if libc::fcntl(sender.as_raw_fd(), libc::F_SETFD, 0) < 0 {
-            return Err(Error::last_os_error());
-        }
-        Ok((receiver, sender))
-    }
-}
-
-/// The native setup crosses the FUSE mount helper's SCM_RIGHTS ABI once.
-/// A pending descriptor returns to the existing eDMA timer operation.
-fn try_receive_descriptor(socket: &OwnedFd) -> Result<Option<OwnedFd>> {
-    let mut byte = [0u8; 1];
-    let mut control = [0u64; 8];
-    let mut vector = libc::iovec {
-        iov_base: byte.as_mut_ptr().cast(),
-        iov_len: 1,
-    };
-    // SAFETY: all receive spans are owned and live through recvmsg; the control
-    // array is aligned to 8 bytes and its header is checked before its
-    // descriptor.
-    unsafe {
-        let mut message: libc::msghdr = mem::zeroed();
-        message.msg_iov = &mut vector;
-        message.msg_iovlen = 1;
-        message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = mem::size_of_val(&control);
-        let received = libc::recvmsg(
-            socket.as_raw_fd(),
-            &mut message,
-            libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC,
-        );
-        if received < 0 {
-            let error = Error::last_os_error();
-            return match error.kind() {
-                ErrorKind::WouldBlock | ErrorKind::Interrupted => Ok(None),
-                _ => Err(error),
-            };
-        }
-        if received == 0 {
-            return Err(ErrorKind::UnexpectedEof.into());
-        }
-        let mut descriptors = Vec::new();
-        let mut header = libc::CMSG_FIRSTHDR(&message);
-        while !header.is_null() {
-            if (*header).cmsg_level == libc::SOL_SOCKET
-                && (*header).cmsg_type == libc::SCM_RIGHTS
-            {
-                let length = (*header)
-                    .cmsg_len
-                    .saturating_sub(libc::CMSG_LEN(0) as usize);
-                let count = length / size_of::<i32>();
-                for index in 0..count {
-                    let raw = ptr::read_unaligned(
-                        libc::CMSG_DATA(header).cast::<i32>().add(index),
-                    );
-                    descriptors.push(OwnedFd::from_raw_fd(raw)?);
-                }
-            }
-            header = libc::CMSG_NXTHDR(&message, header);
-        }
-        if message.msg_flags & (libc::MSG_CTRUNC | libc::MSG_TRUNC) != 0
-            || descriptors.len() != 1
-        {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(descriptors.pop())
-    }
-}
-
-async fn receive_descriptor(socket: &OwnedFd) -> Result<OwnedFd> {
-    loop {
-        if let Some(fd) = try_receive_descriptor(socket)? {
-            return Ok(fd);
-        }
-        builtins::time::sleep(Duration::from_millis(1)).await?;
-    }
-}
-
 async fn mount(filesystem: &Filesystem, mountpoint: &str) -> Result<OwnedFd> {
-    let (receiver, sender) = socket_pair()?;
-    let options = if filesystem.read_only {
-        "ro,fsname=wasm-direct-fs,subtype=wasm-direct-fs"
-    } else {
-        "rw,fsname=wasm-direct-fs,subtype=wasm-direct-fs"
-    };
-    let helper = if builtins::fs::statx(
-        &wasm_direct_core::path::PathBuf::try_from("/usr/bin/fusermount3")?,
-    )
-    .await
-    .is_ok()
-    {
-        "/usr/bin/fusermount3"
-    } else {
-        "/bin/fusermount3"
-    };
-    let stdout = format!("{}/fuse-mount.out", filesystem.store.root());
-    let stderr = format!("{}/fuse-mount.err", filesystem.store.root());
-    let environment = format!("_FUSE_COMMFD={}", sender.as_raw_fd());
-    let process = builtins::process::spawn(
-        "/usr/bin/env",
-        &[&environment, helper, "-o", options, "--", mountpoint],
-        filesystem.store.root(),
-        &stdout,
-        &stderr,
+    use crate::consts;
+    use wasm_direct_core::path::PathBuf;
+    // 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는
+    // gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지
+    // 않는다."
+    let fd = builtins::fs::open_file(
+        &PathBuf::try_from(consts::FUSE_DEVICE)?,
+        FileOptions::default().read_write(),
     )
     .await?;
-    let receive = async {
-        sender.close().await?;
-        let fd = receive_descriptor(&receiver).await?;
-        loop {
-            match builtins::process::status(process).await? {
-                -1 => builtins::time::sleep(Duration::from_millis(1)).await?,
-                0 => return Ok(fd),
-                _ => return Err(ErrorKind::PermissionDenied.into()),
-            }
-        }
+    let target =
+        CString::new(mountpoint).map_err(|_| ErrorKind::InvalidInput)?;
+    let source = CString::new(consts::FUSE_SOURCE).unwrap();
+    let kind = CString::new(consts::FUSE_TYPE).unwrap();
+    // SAFETY: credential queries return the current native identity.
+    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let options = CString::new(format!(
+        "fd={},rootmode=40000,user_id={user},group_id={group},allow_other,max_read={}",
+        fd.as_raw_fd(), consts::WRITE_PART,
+    )).map_err(|_| ErrorKind::InvalidInput)?;
+    let flags = libc::MS_NOSUID
+        | libc::MS_NODEV
+        | libc::MS_RELATIME
+        | if filesystem.read_only {
+            libc::MS_RDONLY
+        } else {
+            0
+        };
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+    // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+    // SAFETY: Linux binds its mount ABI to the live eDMA FUSE descriptor.
+    let mounted = unsafe {
+        libc::mount(
+            source.as_ptr(),
+            target.as_ptr(),
+            kind.as_ptr(),
+            flags,
+            options.as_ptr().cast(),
+        )
     };
-    let deadline = builtins::time::sleep(Duration::from_secs(15));
-    let result = match select(pin!(receive), pin!(deadline)).await {
-        Either::Left((result, _)) => result,
-        Either::Right((result, _)) => {
-            result.and(Err(ErrorKind::TimedOut.into()))
-        }
-    };
-    let closed = receiver.close().await;
-    if result.is_err() {
-        let _ = builtins::process::terminate(process).await;
+    if mounted != 0 {
+        let error = Error::last_os_error();
+        let _ = fd.close().await;
+        return Err(error);
     }
-    let released = builtins::process::release(process).await;
-    let fd = result?;
-    closed?;
-    released?;
     Ok(fd)
 }
 

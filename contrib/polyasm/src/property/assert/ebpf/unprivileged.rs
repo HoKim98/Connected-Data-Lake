@@ -85,22 +85,22 @@ fn sk_lookup_tcp(
 /// `pseudo_btf_id_log_masks_address_unprivileged`: the kernel loads the program
 /// for it.
 const _: () = {
+    static BPF_PROG_ACTIVE: PerCpu<i32> = PerCpu::new();
+
     #[inline(never)]
     fn pseudo_btf_id_log_masks_address(
         _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        bpf_prog_active: &i32,
     ) -> u64 {
-        let _r1 = ptr::from_ref(bpf_prog_active);
+        let _r1 = &raw const BPF_PROG_ACTIVE;
         0
     }
 
     #[inline(never)]
     fn pseudo_btf_id_log_masks_address_unprivileged(
         _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        bpf_prog_active: &i32,
     ) -> u64 {
         unprivileged();
-        let _r1 = ptr::from_ref(bpf_prog_active);
+        let _r1 = &raw const BPF_PROG_ACTIVE;
         0
     }
 

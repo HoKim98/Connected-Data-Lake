@@ -306,7 +306,8 @@ pub async fn execute(
     if path == "/v1/files/sessions" && method == "POST" {
         let mut value: Value = serde_json::from_slice(&body)?;
         let target = string(&value["controller"])?;
-        if target != controller {
+        let local = target == controller;
+        if !local {
             let session = owner
                 .call(Call::PeerFilesystem {
                     controller: target.into(),
@@ -315,6 +316,33 @@ pub async fn execute(
                 .await?;
             value["connections"] =
                 serde_json::to_value(filesystem_connections(&session)?)?;
+        }
+        #[cfg(windows)]
+        if local {
+            // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한
+            // 마운트여야 한다."
+            // The resident session retains its registered source owner. Its
+            // pathname identifies the mounted native drive for every command.
+            let document = owner.call(Call::Document).await?;
+            if let Some(mount) = document["mounts"]
+                .get(string(&value["location"])?)
+                .filter(|mount| {
+                    mount["state"] == crate::consts::MOUNTED
+                        && mount["path"]
+                            .as_str()
+                            .is_some_and(|path| !path.is_empty())
+                })
+            {
+                let target = string(&mount["target"])?;
+                let path = value["path"].as_str().unwrap_or_default();
+                let path = if path.is_empty() {
+                    target.into()
+                } else {
+                    format!("{target}/{path}")
+                };
+                value["location"] = mount["resource"].clone();
+                value["path"] = Value::String(path);
+            }
         }
         return owner.call(Call::FilesCreate(value)).await;
     }

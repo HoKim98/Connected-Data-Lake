@@ -2,7 +2,7 @@
 //! helpers.
 mod consts;
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -62,7 +62,7 @@ pub async fn locations() -> Result<Vec<String>> {
     return Ok(vec!["/Volumes".to_string()]);
 }
 
-pub async fn destination(resource: &Resource) -> Result<String> {
+pub async fn destination(resource: &Resource, path: &str) -> Result<String> {
     let locations = locations().await?;
     let base = locations.first().ok_or(ErrorKind::AlreadyExists)?;
     #[cfg(windows)]
@@ -72,7 +72,18 @@ pub async fn destination(resource: &Resource) -> Result<String> {
         // 교시: "이 UUID 는 마운트 시의 디렉토리명 등 충돌이 발생하지 않아야
         // 하는 모든 곳에 사용하되, 별칭이나 human-readable UI/UX 등 표현법과는
         // 구분하라."
-        Ok(format!("{base}/{}", resource.uuid))
+        #[cfg(target_os = "linux")]
+        let uuid = if path.is_empty() {
+            resource.uuid.clone()
+        } else {
+            wasm_direct_console::identity::hardware(
+                consts::DIRECTORY_IDENTITY,
+                &[&resource.uuid, path],
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let uuid = resource.uuid.clone();
+        Ok(format!("{base}/{uuid}"))
     }
 }
 
@@ -267,6 +278,12 @@ async fn start_with(
     if request.read_only {
         args.push("--read-only".to_string());
     }
+    // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서 로그
+    // 파일은 하나 뿐이다."
+    #[cfg(target_os = "linux")]
+    if block {
+        args.push(format!("--controller={}", settings.listen));
+    }
     // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
     // 제거되도록 하라."
     #[cfg(windows)]
@@ -319,7 +336,8 @@ async fn start_with(
                 // 디렉토리 구성을 하여 마운트하라."
                 #[cfg(target_os = "linux")]
                 if !block {
-                    linux::desktop(settings, resource, &request.target).await?;
+                    linux::desktop(resource, &request.path, &request.target)
+                        .await?;
                 }
                 return Ok(());
             }
@@ -417,13 +435,25 @@ pub async fn stop(
     // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
     // 허용하고, 예외는 없다."
     let _ = kind;
+    #[cfg(target_os = "linux")]
+    let job: Option<Job> = if live.record.block {
+        wasm_direct_console::io::write(&live.control, consts::STOP).await?;
+        None
+    } else {
+        settings
+            .tools()
+            .probe(crate::tool::Probe::Unmount(target.clone()))
+            .await?;
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
     let job = if cfg!(windows) || live.record.block {
         wasm_direct_console::io::write(&live.control, consts::STOP).await?;
         None
     } else if cfg!(target_os = "macos") {
         Some(Job::new("diskutil", &["unmount", target]))
     } else {
-        Some(Job::new("fusermount3", &["-u", "--", target]))
+        None
     };
     if let Some(job) = job {
         let exit = settings.tools().run(job, consts::UNMOUNT_TIMEOUT).await;

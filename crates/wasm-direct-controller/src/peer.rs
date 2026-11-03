@@ -15,6 +15,7 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     fd::{AsRawFd, RawFd},
     futures::StreamExt,
+    pipe::TypedTx,
     result::Result,
 };
 use wasm_direct_http::{HttpServer, StaticHttpRouter};
@@ -148,7 +149,36 @@ async fn probe(endpoint: &Endpoint, timeout: u64) -> Result<Option<String>> {
     {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let mut probes = crate::task::Pending::new();
+    let reply = builtins::pipe::pipe2(crate::consts::TASK_COMPLETIONS).await?;
+    let endpoint = endpoint.clone();
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+    // 처리해야 한다."
+    // Selection has its own CQ. The core task remains scheduled until every
+    // admitted probe retires, including connects that outlive selection.
+    crate::task::spawn_local(async move {
+        probe_owner(endpoint, timeout, reply.tx).await;
+    });
+    let answer = crate::task::receive(&reply.rx).await;
+    let closed = reply.rx.close().await;
+    let answer = answer??;
+    closed?;
+    Ok(answer)
+}
+
+enum ProbeEvent {
+    Address(Result<Option<String>>),
+    Elapsed(Result<()>),
+}
+
+type ProbeWork = Pin<Box<dyn Future<Output = ProbeEvent>>>;
+type ProbeReply = TypedTx<Result<Option<String>>>;
+
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+// 예외는 없다."
+// Publishing a usable endpoint does not cancel another operation's storage.
+// The owner drains its original futures after closing the selection CQ.
+async fn probe_owner(endpoint: Endpoint, timeout: u64, reply: ProbeReply) {
+    let mut probes = crate::task::Pending::<ProbeWork>::new();
     for address in &endpoint.addresses {
         let Some(socket) = address.strip_prefix("http://") else {
             continue;
@@ -166,7 +196,7 @@ async fn probe(endpoint: &Endpoint, timeout: u64) -> Result<Option<String>> {
         let address = address.clone();
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
         // Each probe retains its I/O and reports through its completion pipe.
-        probes.push(crate::task::run(async move {
+        let work = crate::task::run(async move {
             let url = format!("{address}/peer/{}", endpoint.instance);
             let deadline = Deadline {
                 at: crate::tool::now_ms().await.saturating_add(timeout),
@@ -187,27 +217,6 @@ async fn probe(endpoint: &Endpoint, timeout: u64) -> Result<Option<String>> {
                 PROBE_BYTES,
             )
             .await;
-            // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
-            #[cfg(feature = "lifecycle-trace")]
-            {
-                let status = match &response {
-                    Ok(Some(response)) => format!(
-                        "HTTP {}, {} bytes",
-                        response.status,
-                        response.body.len()
-                    ),
-                    Ok(None) => "deadline elapsed".into(),
-                    Err(error) => format!("{error}"),
-                };
-                let bytes = format!("peer probe {address}: {status}\n");
-                let _ = builtins::pipe::write(
-                    bytes.as_bytes(),
-                    2,
-                    bytes.len() as u64,
-                    false,
-                )
-                .await;
-            }
             Ok(match response {
                 Ok(Some(response)) if response.status == 200 => {
                     serde_json::from_slice::<serde_json::Value>(&response.body)
@@ -220,15 +229,47 @@ async fn probe(endpoint: &Endpoint, timeout: u64) -> Result<Option<String>> {
                 }
                 _ => None,
             })
+        });
+        probes.push(Box::pin(async move {
+            ProbeEvent::Address(work.await)
         }));
     }
+    probes.push(Box::pin(async move {
+        ProbeEvent::Elapsed(
+            crate::time::sleep(Duration::from_millis(timeout)).await,
+        )
+    }));
+    let mut reply = Some(reply);
+    let mut failure = None;
     while let Some(result) = probes.next().await {
-        let result = result?;
-        if result.is_some() {
-            return Ok(result);
+        if reply.is_none() {
+            continue;
+        }
+        match result {
+            ProbeEvent::Address(Ok(Some(address))) => {
+                probe_reply(&mut reply, Ok(Some(address))).await;
+            }
+            ProbeEvent::Address(Ok(None)) => (),
+            ProbeEvent::Address(Err(cause)) => failure = Some(cause),
+            ProbeEvent::Elapsed(result) => {
+                let answer = match (failure.take(), result) {
+                    (Some(cause), _) | (_, Err(cause)) => Err(cause),
+                    (None, Ok(())) => Ok(None),
+                };
+                probe_reply(&mut reply, answer).await;
+            }
         }
     }
-    Ok(None)
+}
+
+async fn probe_reply(
+    reply: &mut Option<ProbeReply>,
+    answer: Result<Option<String>>,
+) {
+    if let Some(reply) = reply.take() {
+        let _ = reply.send(answer).await;
+        let _ = reply.close().await;
+    }
 }
 
 // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
@@ -343,31 +384,70 @@ pub async fn request(
     method: &str,
     body: &[u8],
 ) -> Result<Value> {
+    request_stopping(settings, token, url, method, body, None)
+        .await
+        .inspect_err(|cause| {
+            // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+            wasm_direct_core::tracing::warn!(
+                "controller HTTP {method} {url}: {cause}"
+            );
+        })
+}
+
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// Discovery retains every request owner until its cancellation completes.
+async fn request_stopping(
+    settings: &crate::Settings,
+    token: &str,
+    url: &str,
+    method: &str,
+    body: &[u8],
+    cancelled: Option<&crate::shutdown::Signal>,
+) -> Result<Value> {
     let authorization = format!("Bearer {token}");
-    let response = crate::relay::exchange(
+    // 교시: "token 관리는 Ops 의 영역" "이 릴레이는 VPN 홀펀칭
+    // 등에도 사용한다."
+    // The consumer account selects its opaque relay namespace while the
+    // destination controller checks the request's independently issued bearer.
+    let namespace = if settings.subsystems.accounts()
+        && url.strip_prefix(RELAY_ORIGIN).is_some_and(|path| {
+            path == RELAY_PATH
+                || path
+                    .strip_prefix(RELAY_PATH)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        }) {
+        Some(format!(
+            "Bearer {}",
+            wasm_direct_console::oidc::account_hint(token)?,
+        ))
+    } else {
+        None
+    };
+    let mut headers = alloc::vec![
+        (
+            "Authorization",
+            namespace.as_deref().unwrap_or(&authorization)
+        ),
+        ("Content-Type", "application/json"),
+    ];
+    if namespace.is_some() {
+        headers.push((crate::relay::CONTROLLER_AUTHORIZATION, &authorization));
+    }
+    let response = crate::relay::exchange_stopping(
         settings,
         Request {
             method,
             url,
-            headers: &[
-                ("Authorization", &authorization),
-                ("Content-Type", "application/json"),
-            ],
+            headers: &headers,
             body,
         },
-        None,
+        cancelled,
     )
-    .await
-    .inspect_err(|cause| {
-        // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
-        wasm_direct_core::tracing::warn!(
-            "controller HTTP {method} {url}: {cause}"
-        );
-    })?;
+    .await?;
     let value: Value = serde_json::from_slice(&response.body)?;
     if !(200..300).contains(&response.status) {
         bail!(
-            Other,
+            ConnectionAborted,
             "{}",
             value["error"]
                 .as_str()
@@ -390,7 +470,7 @@ async fn broker(
     if !wasm_direct_console::control::valid_id(controller) {
         bail!(InvalidInput, "invalid controller identity")
     }
-    let entries = controllers(settings, token).await?;
+    let entries = discover(settings, token, Some(controller)).await?;
     let entry = entries
         .into_iter()
         .find(|entry| entry.id == controller)
@@ -416,6 +496,18 @@ pub(crate) async fn controllers(
     settings: &crate::Settings,
     token: &str,
 ) -> Result<Vec<wasm_direct_console::control::ControllerInfo>> {
+    discover(settings, token, None).await
+}
+
+// 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
+// 제어가 즉각 가능하게 한다."
+// Each registration owns its exchange. A selected live peer retires other
+// discovery requests without inheriting their remote controller's lifetime.
+async fn discover(
+    settings: &crate::Settings,
+    token: &str,
+    selected: Option<&str>,
+) -> Result<Vec<wasm_direct_console::control::ControllerInfo>> {
     let value = request(
         settings,
         token,
@@ -425,12 +517,60 @@ pub(crate) async fn controllers(
     )
     .await?;
     let keys: Vec<String> = serde_json::from_value(value)?;
-    let mut entries = Vec::new();
+    let (cancelled, owner) = crate::shutdown::Signal::open().await?;
+    let mut pending = crate::task::Pending::new();
     for key in keys {
-        let address =
-            format!("{RELAY_ORIGIN}{RELAY_PATH}/{key}{RELAY_IDENTITY}");
-        let value = request(settings, token, &address, "GET", &[]).await?;
-        entries.push(serde_json::from_value(value)?);
+        let settings = settings.clone();
+        let token = token.to_owned();
+        let cancelled = cancelled.clone();
+        pending.push(crate::task::run(async move {
+            let address =
+                format!("{RELAY_ORIGIN}{RELAY_PATH}/{key}{RELAY_IDENTITY}");
+            let value = request_stopping(
+                &settings,
+                &token,
+                &address,
+                "GET",
+                &[],
+                Some(&cancelled),
+            )
+            .await?;
+            Ok(serde_json::from_value::<
+                wasm_direct_console::control::ControllerInfo,
+            >(value)?)
+        }));
+    }
+    let mut entries = Vec::new();
+    let mut selected_ready = false;
+    let mut failure = None;
+    let mut retired = Ok(());
+    while let Some(entry) = pending.next().await {
+        match entry {
+            Ok(entry) if selected.is_none_or(|id| id == entry.id) => {
+                entries.push(entry);
+                if selected.is_some() && !selected_ready {
+                    selected_ready = true;
+                    retired = cancelled.request().await.map(|_| ());
+                }
+            }
+            Ok(_) => {}
+            Err(cause) if !selected_ready => {
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                wasm_direct_core::tracing::warn!(
+                    "controller discovery: {cause}"
+                );
+                failure = Some(cause);
+            }
+            Err(_) => {}
+        }
+    }
+    let closed = cancelled.close().await;
+    let joined = owner.busy_join().await;
+    retired.and(closed).and(joined)?;
+    if entries.is_empty()
+        && let Some(cause) = failure
+    {
+        return Err(cause);
     }
     Ok(entries)
 }

@@ -278,6 +278,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Cgroup,
         >,
     ) -> u64 {
         sleepable();
@@ -298,6 +299,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Cgroup,
         >,
     ) -> u64 {
         let mut it = [0_u64; 2];
@@ -311,6 +313,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Cgroup,
         >,
     ) -> u64 {
         let mut it = [0_u64; 2];
@@ -2968,7 +2971,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn iter_buf_null_deref(
-        ctx: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER>,
+        ctx: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+            iter::BpfMapElem,
+        >,
     ) -> u64 {
         let key = load_kptr(ptr::from_ref(ctx).cast::<u8>(), 16);
         let _v = load32(key, 0);
@@ -2977,7 +2985,12 @@ const _: () = {
 
     #[inline(never)]
     fn iter_buf_null_check_ok(
-        ctx: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER>,
+        ctx: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+            iter::BpfMapElem,
+        >,
     ) -> u64 {
         let key = load_kptr(ptr::from_ref(ctx).cast::<u8>(), 16);
         if key.is_null() {
@@ -2989,7 +3002,12 @@ const _: () = {
 
     #[inline(never)]
     fn ptr_to_buf_reject_negative_const_offset(
-        ctx: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER>,
+        ctx: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+            iter::BpfMapElem,
+        >,
     ) -> u64 {
         let r0: u64 = 0;
         let mut r2 = load_kptr(ptr::from_ref(ctx).cast::<u8>(), 24);
@@ -3026,6 +3044,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
     ) -> u64 {
         ended();
@@ -3038,6 +3057,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         value_sum: &mut u32,
         value: Option<&[u8]>,
@@ -3359,7 +3379,7 @@ const _: () = {
                 ),
                 0,
             );
-            seen += 1;
+            seen = seen.wrapping_add(1);
         }
         bpf_iter_task_vma_destroy(it);
         *vmas_seen = seen;
@@ -3557,6 +3577,7 @@ const _: () = {
                         2,
                         BPF_PROG_TYPE_TRACING,
                         BPF_TRACE_ITER,
+                        iter::Task,
                     >,
                     count: &mut i32,
                 ) -> u64 {
@@ -3611,6 +3632,7 @@ const _: () = {
                     2,
                     BPF_PROG_TYPE_TRACING,
                     BPF_TRACE_ITER,
+                    iter::BpfMap,
                 >,
                 map1_id: &u32,
                 map2_id: &u32,
@@ -3687,6 +3709,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         key_sum: &mut u32,
     ) -> u64 {
@@ -3707,6 +3730,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         key_sum: &mut u32,
     ) -> u64 {
@@ -3737,6 +3761,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMap,
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
@@ -3781,6 +3806,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfLink,
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
@@ -3813,6 +3839,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         value_sum: &mut u32,
     ) -> u64 {
@@ -3868,6 +3895,7 @@ const _: () = {
                     4,
                     BPF_PROG_TYPE_TRACING,
                     BPF_TRACE_ITER,
+                    iter::BpfMapElem,
                 >,
                 in_test_mode: &bool,
                 key_sum_a: &mut u32,
@@ -3953,6 +3981,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
     ) -> u64 {
         sleepable();
@@ -3974,6 +4003,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
     ) -> u64 {
         sleepable();
@@ -4014,6 +4044,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         key_sum: &mut u32,
         val_sum: &mut u64,
@@ -4083,6 +4114,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         num_cpus: usize,
     ) -> (Option<&'a [u8; N]>, Option<&'a [[u8; 8]]>) {
@@ -4108,6 +4140,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         num_cpus: u32,
         key_sum: &mut u32,
@@ -4136,6 +4169,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         num_cpus: i32,
         bss: &mut Bss,
@@ -4184,6 +4218,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         key_sum: &mut u32,
         val_sum: &mut u64,
@@ -4225,6 +4260,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Ipv6Route,
         >,
         config_ipv6_subtrees: bool,
     ) -> u64 {
@@ -4348,6 +4384,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Netlink,
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
@@ -4448,6 +4485,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
         info: &[u8; 16],
         tid: &u32,
@@ -4495,6 +4533,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
         user_ptr: &u64,
         user_ptr_long: &u64,
@@ -4762,6 +4801,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
         entries: &mut [u64; 64],
     ) -> u64 {
@@ -4812,6 +4852,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
         entries: &mut [u64; 64],
         num_user_stacks: &mut i32,
@@ -4859,6 +4900,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::TaskFile,
         >,
         count: &mut i32,
         tgid: &i32,
@@ -4925,6 +4967,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
         task_struct_id: u32,
         ptr: &mut [u8; 16],
@@ -4976,6 +5019,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::TaskVma,
         >,
         d_path_buf: &mut [u8; 1024],
         pid: &u32,
@@ -5094,6 +5138,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::TaskVma,
         >,
         unique_tgid_cnt: &mut u32,
         address: &u64,
@@ -5175,6 +5220,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Ksym,
         >,
         last_sym_value: &mut u64,
     ) -> u64 {
@@ -5285,6 +5331,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfSkStorageMap,
         >,
     ) -> u64 {
         let sk_stg_map = &raw const SK_STG_MAP;
@@ -5301,6 +5348,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::TaskFile,
         >,
     ) -> u64 {
         let sk_stg_map = &raw const SK_STG_MAP;
@@ -5334,6 +5382,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Tcp,
         >,
     ) -> u64 {
         let sk_stg_map = &raw const SK_STG_MAP;
@@ -5390,6 +5439,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfSkStorageMap,
         >,
         val_sum: &mut u32,
         ipv6_sk_count: &mut u32,
@@ -5417,6 +5467,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfSkStorageMap,
         >,
     ) -> u64 {
         let ctx = ptr::from_ref(context).cast::<u8>();
@@ -5435,6 +5486,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfSkStorageMap,
         >,
     ) -> u64 {
         let ctx = ptr::from_ref(context).cast::<u8>();
@@ -5477,6 +5529,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Tcp,
         >,
         reuse_listen_hport: &u16,
         listen_hport: &u16,
@@ -5567,6 +5620,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Unix,
         >,
         sun_path: &[u8; 6],
         sndbuf_setsockopt: &[i32; 5],
@@ -5646,6 +5700,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Sockmap,
         >,
         elems: &mut u32,
         socks: &mut u32,
@@ -6032,6 +6087,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Tcp,
         >,
         config_hz: u32,
     ) -> u64 {
@@ -6484,6 +6540,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Tcp,
         >,
         config_hz: u32,
     ) -> u64 {
@@ -6638,6 +6695,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Udp,
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
@@ -6692,6 +6750,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Udp,
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
@@ -6798,6 +6857,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Unix,
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
@@ -6807,8 +6867,7 @@ const _: () = {
         let unix_sk = nullable_argument::<kernel::UnixSock>(context, 1)
             .map_or(ptr::null(), Trusted::as_ptr);
         let sockmap = &raw const SOCKMAP;
-        let sk: *const kernel::Sock =
-            field_of(unix_sk, field!(UnixSock, sk)).cast();
+        let sk: *const kernel::Sock = unix_sk.cast();
         if unix_sk.is_null() {
             return 0;
         }
@@ -6932,6 +6991,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Cgroup,
         >,
         terminate_early: &i32,
         terminal_cgroup: &u64,
@@ -6978,6 +7038,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Cgroup,
         >,
         memcg_query: &mut [u64; 5],
     ) -> u64 {
@@ -7031,6 +7092,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::KmemCache,
         >,
         r: Option<&mut [u8; 40]>,
         kmem_cache_seen: &mut i32,
@@ -7070,9 +7132,10 @@ const _: () = {
                 .cast_signed()
                 == 0
             {
+                let key = address(s);
                 bpf_map_update_elem(
                     slab_hash,
-                    (&raw const s).cast(),
+                    (&raw const key).cast(),
                     r.as_ptr(),
                     1,
                 );
@@ -7093,7 +7156,8 @@ const _: () = {
             *task_struct_found = -1;
             return 0;
         }
-        let name = bpf_map_lookup_elem(slab_hash, (&raw const s).cast());
+        let key = address(s);
+        let name = bpf_map_lookup_elem(slab_hash, (&raw const key).cast());
         if !name.is_null()
             && bpf_strncmp(name, 11, b"task_struct\0".as_ptr()).cast_signed()
                 == 0
@@ -7184,6 +7248,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Dmabuf,
         >,
     ) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
@@ -7297,7 +7362,10 @@ const _: () = {
 };
 
 /// `progs/iters_css_task.c:21` to `:83`: `iter_css_task_for_each`, an
-/// `lsm/file_mprotect` program that, for the task of the `.bss`
+/// `lsm/file_mprotect` program that returns its `ret` argument, the `int`
+/// return slot at 24 past the 3 arguments of `file_mprotect(struct
+/// vm_area_struct *vma, unsigned long reqprot, unsigned long prot)` in its
+/// context, for another task and, for the task of the `.bss`
 /// `target_pid`, takes `bpf_cgroup_from_id(cg_id)`, returns `-EPERM` (-1)
 /// for null, counts into `css_task_cnt` the processes of `&cgrp->self` that
 /// `bpf_for_each(css_task, task, css, CSS_TASK_ITER_PROCS)` (1) walks whose
@@ -7339,15 +7407,20 @@ const _: () = {
 
     #[inline(never)]
     fn iter_css_task_for_each(
-        _context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
-        ret: i32,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FileMprotect,
+        >,
         target_pid: &i32,
         css_task_cnt: &mut i32,
         cg_id: &u64,
     ) -> u64 {
+        let ret = load32(ptr::from_ref(context).cast::<u8>(), 24);
         let cur_task = bpf_get_current_task_btf();
         if cur_task.pid != *target_pid {
-            return bounded(i64::from(ret).cast_unsigned(), -4095, 0);
+            return bounded32(ret, -4095, 0);
         }
         let Some(cgrp) = bpf_cgroup_from_id(*cg_id) else {
             return bounded(u64::MAX, -4095, 0);
@@ -7369,6 +7442,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Cgroup,
         >,
         target_pid: &i32,
         css_task_cnt: &mut i32,
@@ -7547,8 +7621,8 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Tcp,
         >,
-        sock_btf_id: u32,
         sf: &u32,
         ss: &u32,
         ports: &[u16; 2],
@@ -7566,7 +7640,7 @@ const _: () = {
             return 0;
         }
         let sock_cookie = bpf_get_socket_cookie(sk);
-        sk = bpf_rdonly_cast(sk, u64::from(sock_btf_id));
+        sk = bpf_rdonly_cast(sk, kernel_type_id::<kernel::Sock>());
         let sock: *const kernel::Sock = sk.cast();
         if !selected(sock, *sf, *ss, true) {
             return 0;
@@ -7612,6 +7686,7 @@ const _: () = {
             3,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Tcp,
         >,
         destroy_cookie: &u64,
     ) -> u64 {
@@ -7639,8 +7714,8 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Udp,
         >,
-        sock_btf_id: u32,
         sf: &u32,
         ports: &[u16; 2],
         bucket: &mut [u32; 2],
@@ -7657,7 +7732,7 @@ const _: () = {
             return 0;
         }
         let sock_cookie = bpf_get_socket_cookie(sk);
-        sk = bpf_rdonly_cast(sk, u64::from(sock_btf_id));
+        sk = bpf_rdonly_cast(sk, kernel_type_id::<kernel::Sock>());
         let sock: *const kernel::Sock = sk.cast();
         if !selected(sock, *sf, 0, false) {
             return 0;
@@ -7696,6 +7771,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMap,
         >,
         target_id: &u32,
     ) -> u64 {

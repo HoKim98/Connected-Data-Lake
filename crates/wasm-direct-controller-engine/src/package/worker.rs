@@ -1,6 +1,6 @@
 //! A core worker owns native package deployment and its completion queue.
 
-use super::{Result, consts};
+use super::{Result, Retirement, consts};
 use alloc::{string::String, vec::Vec};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
@@ -15,7 +15,8 @@ struct Request {
     allow_unsigned: bool,
     defer_registration: bool,
     recover: bool,
-    complete: TypedTx<Result<()>>,
+    complete:
+        TypedTx<(Result<()>, wasm_direct_core::result::Result<Retirement>)>,
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -55,10 +56,16 @@ pub(super) async fn deploy(
     )
     .await;
     let closed = complete.rx.close().await;
+    let (result, retirement) = result?;
+    let finished = match retirement {
+        Ok(retirement) => retirement.wait().await,
+        Err(error) => Err(error),
+    };
     drop(workers);
-    result??;
+    result?;
     retired?;
     closed?;
+    finished?;
     Ok(())
 }
 
@@ -68,6 +75,7 @@ async fn run(
 ) -> wasm_direct_core::result::Result<()> {
     let request = args.signal.next().await?;
     args.signal.close().await?;
+    let retirement = Retirement::current();
     let result = super::deploy_native(
         &request.path,
         request.allow_unsigned,
@@ -75,7 +83,7 @@ async fn run(
         request.recover,
     )
     .await;
-    let sent = request.complete.send(result).await;
+    let sent = request.complete.send((result, retirement)).await;
     let closed = request.complete.close().await;
     sent.and(closed)
 }

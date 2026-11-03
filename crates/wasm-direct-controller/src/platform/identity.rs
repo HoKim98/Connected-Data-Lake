@@ -57,6 +57,45 @@ pub async fn machine_id() -> String {
         .unwrap_or_else(|| String::from("local"))
 }
 
+// 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를 지원하는
+// 경우 그 값을 그대로 사용하고"
+#[cfg(target_os = "linux")]
+pub(crate) async fn machine_uuid() -> String {
+    use wasm_direct_console::identity;
+
+    // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고,
+    // 그렇지 않다면 식별가능하고 불변하며 고유한 물리적 값들을 활용해
+    // 재현가능한 UUID 를 사용하라."
+    // An isolated container retains its native machine identity even when
+    // the host exposes its physical DMI attributes inside that container.
+    if let Some(value) =
+        polylogy_probe::sysfs::text(super::consts::CONTAINER_IDENTITY_PATH)
+            .await
+        && let Some(container) = value.lines().find_map(|line| {
+            line.strip_prefix(super::consts::CONTAINER_IDENTITY_FIELD)?
+                .strip_suffix('"')
+                .filter(|value| !value.is_empty())
+        })
+    {
+        let machine = machine_id().await;
+        return identity::native(&machine).unwrap_or_else(|| {
+            identity::hardware(
+                super::consts::CONTAINER_IDENTITY_KIND,
+                &[container],
+            )
+        });
+    }
+    if let Some(value) =
+        polylogy_probe::sysfs::text(super::consts::MACHINE_UUID_PATH).await
+        && let Some(uuid) = identity::native(&value)
+    {
+        return uuid;
+    }
+    let machine = machine_id().await;
+    identity::native(&machine)
+        .unwrap_or_else(|| identity::hardware("machine", &[&machine]))
+}
+
 pub fn volume_name(name: &str, mount: &str) -> String {
     let mount = mount.trim_end_matches(['/', '\\']);
     if mount.len() == 2

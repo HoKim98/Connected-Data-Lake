@@ -8,7 +8,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/wasm-direct/bin/wasm-direct-controller --subsystem lifecycle,inventory,filesystem,desktop,vpn,relay --config /etc/wasm-direct/controller.json --state /var/lib/wasm-direct-controller --no-tray daemon
+# 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다. 예외는 없다."
+ExecStart=/opt/wasm-direct/bin/wasm-direct-controller --subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay --config /etc/wasm-direct/controller.json --state /var/lib/wasm-direct-controller daemon
 RuntimeDirectory=wasm-direct-controller
 StateDirectory=wasm-direct-controller
 Environment=PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

@@ -1546,7 +1546,11 @@ fn change_property(
 }
 
 /// Loads the server keymap: GetKeyboardMapping over `min..=max`.
-async fn load_keymap(conn: &mut Conn, min: u8, max: u8) -> Result<Keymap> {
+pub(crate) async fn load_keymap(
+    conn: &mut Conn,
+    min: u8,
+    max: u8,
+) -> Result<Keymap> {
     let count = max - min + 1;
     conn.begin(101, 0, 8);
     conn.u8(min);

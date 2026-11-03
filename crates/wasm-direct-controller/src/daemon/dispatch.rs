@@ -328,7 +328,7 @@ pub fn wasm_direct_controller_dispatch(
             )
         {
             let response = workspace::local(host, user).await?;
-            return crate::files::catalog::local(response);
+            return crate::files::catalog::local(response).await;
         }
         // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
         // Preserve the already serialized workspace across this module.
@@ -337,7 +337,8 @@ pub fn wasm_direct_controller_dispatch(
             let controller = request.controller.clone();
             let response = workspace::response(host, request, user).await?;
             #[cfg(feature = "filesystem")]
-            return crate::files::catalog::workspace(response, &controller);
+            return crate::files::catalog::workspace(response, &controller)
+                .await;
             #[cfg(not(feature = "filesystem"))]
             return Ok(response);
         }

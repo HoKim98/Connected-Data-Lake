@@ -63,5 +63,8 @@ wasm-direct-core = { workspace = true, features = [
 wasm-direct-http = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security_Cryptography"] }

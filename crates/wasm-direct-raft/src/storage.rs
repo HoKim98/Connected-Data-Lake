@@ -1,5 +1,6 @@
 use alloc::{collections::BTreeMap, format, vec::Vec};
 use core::net::SocketAddr;
+use serde::Deserialize;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -9,10 +10,20 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    Config, consts,
-    engine::{Node, Record},
+    Config, HardState, Journal, consts,
+    engine::{Bootstrap, Node, Record, Snapshot},
     transport::Catalog,
 };
+
+// 교시: "모든 기능이 바로 수행되고"
+// Catalog discovery consumes the published consensus metadata. The owner
+// replays complete records, including every saved application and reply.
+#[derive(Deserialize)]
+struct CatalogRecord {
+    bootstrap: Bootstrap,
+    hard: HardState,
+    journal: Journal,
+}
 
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
 // 예외는 없다."
@@ -22,6 +33,11 @@ pub(crate) struct Storage {
     directory: PathBuf,
     committed: PathBuf,
     pending: PathBuf,
+    // 교시: "모든 기능이 바로 수행되고"
+    // The storage owner retains encoded records between durable writes.
+    // Every changed record is encoded again before the complete journal is
+    // written, flushed and published through the same atomic rename.
+    encoded: BTreeMap<u64, Vec<u8>>,
 }
 
 impl Storage {
@@ -39,10 +55,22 @@ impl Storage {
             endpoint,
             consts::JOURNAL_FILE,
         ))?;
-        let records: Vec<Record> =
+        let records: Vec<CatalogRecord> =
             serde_json::from_slice(&fs::read(&path).await?)?;
         let mut catalog = Vec::with_capacity(records.len());
         for record in records {
+            // 교시: "견고성(RAFT)"
+            // Apply the same term, journal and membership checks to the
+            // catalog fields before publishing their committed position.
+            let record = Record {
+                bootstrap: record.bootstrap,
+                hard: record.hard,
+                journal: record.journal,
+                snapshot: Snapshot {
+                    application: Vec::new(),
+                    completed: Vec::new(),
+                },
+            };
             record.check()?;
             catalog.push(Catalog {
                 committed: record.journal.base(),
@@ -79,14 +107,37 @@ impl Storage {
                 directory,
                 committed,
                 pending,
+                encoded: BTreeMap::new(),
             },
             records,
         ))
     }
 
-    pub(crate) async fn save(&self, nodes: &BTreeMap<u64, Node>) -> Result<()> {
-        let records: Vec<_> = nodes.values().map(|node| &node.record).collect();
-        let bytes = serde_json::to_vec(&records)?;
+    pub(crate) async fn save(
+        &mut self,
+        nodes: &BTreeMap<u64, Node>,
+    ) -> Result<()> {
+        // 교시: "견고성(RAFT)"
+        // Dirty terms, votes, entries, membership, snapshots and replies all
+        // enter this complete journal before the owner clears their flags.
+        for (partition, node) in nodes {
+            if node.dirty || !self.encoded.contains_key(partition) {
+                self.encoded
+                    .insert(*partition, serde_json::to_vec(&node.record)?);
+            }
+        }
+        let capacity = self.encoded.values().map(Vec::len).sum::<usize>()
+            + nodes.len()
+            + consts::JOURNAL_FRAME_BYTES;
+        let mut bytes = Vec::with_capacity(capacity);
+        bytes.push(consts::JOURNAL_ARRAY_OPEN);
+        for (index, partition) in nodes.keys().enumerate() {
+            if index != 0 {
+                bytes.push(consts::JOURNAL_RECORD_SEPARATOR);
+            }
+            bytes.extend_from_slice(&self.encoded[partition]);
+        }
+        bytes.push(consts::JOURNAL_ARRAY_CLOSE);
         let file = File::open(
             &self.pending,
             FileOptions::default().create().truncate().write_only(),

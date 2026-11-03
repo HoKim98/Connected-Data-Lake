@@ -16,6 +16,38 @@ pub(crate) const STUN_ATTRIBUTE_BYTES: usize = 4;
 pub(crate) const STUN_IPV4_ADDRESS_BYTES: usize = 8;
 pub(crate) const STUN_IPV4_FAMILY: u8 = 1;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod linux {
+    use core::{ffi::CStr, net::Ipv4Addr};
+
+    // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너 재시작 시
+    // 휘발되도록 보장되어야 한다."
+    pub(crate) const CURRENT_NETNS: &CStr = c"/proc/thread-self/ns/net";
+    pub(crate) const IP_FORWARD: &CStr = c"/proc/sys/net/ipv4/ip_forward";
+    pub(crate) const FORWARD_ENABLED: &[u8] = b"1\n";
+    pub(crate) const GATEWAY: Ipv4Addr = Ipv4Addr::new(169, 254, 0, 1);
+    pub(crate) const INNER_LINK: &CStr = c"local";
+    pub(crate) const INNER_WIREGUARD: &CStr = c"wireguard";
+    pub(crate) const LINK_INFO_BYTES: usize = 16;
+    pub(crate) const NETLINK_BYTES: usize = 1 << 20;
+    pub(crate) const NESTED: u16 = 0x8000;
+    pub(crate) const CREATE_EXCLUSIVE: u16 = 0x600;
+    pub(crate) const CREATE_REPLACE: u16 = 0x500;
+    pub(crate) const LINK_NAME: u16 = 3;
+    pub(crate) const LINK_MTU: u16 = 4;
+    pub(crate) const LINK_INFO: u16 = 18;
+    pub(crate) const LINK_NETNS_FD: u16 = 28;
+    pub(crate) const INFO_KIND: u16 = 1;
+    pub(crate) const INFO_DATA: u16 = 2;
+    pub(crate) const VETH_PEER: u16 = 1;
+    pub(crate) const HOST_PREFIX: u8 = 32;
+    pub(crate) const ROUTE_TABLE: u8 = 254;
+    pub(crate) const ROUTE_PROTOCOL: u8 = 4;
+    pub(crate) const ROUTE_LINK_SCOPE: u8 = 253;
+    pub(crate) const ROUTE_UNICAST: u8 = 1;
+    pub(crate) const ROUTE_ON_LINK: u32 = 4;
+}
+
 #[cfg(windows)]
 pub(crate) mod windows {
     pub(crate) const STUN_EVENTS: i32 = 4;

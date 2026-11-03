@@ -78,13 +78,13 @@ struct State {
 }
 
 impl State {
-    fn new(_settings: &Settings) -> Self {
+    async fn new(_settings: &Settings) -> Self {
         #[cfg(target_os = "linux")]
-        let gesture = _settings
-            .environment
-            .display
-            .as_ref()
-            .and_then(|_| super::input::Gesture::new().ok());
+        let gesture = if _settings.environment.display.is_some() {
+            super::input::Gesture::new(_settings).await.ok()
+        } else {
+            None
+        };
         #[cfg(windows)]
         let gesture = super::input::Gesture::new().ok();
         Self {
@@ -167,7 +167,7 @@ async fn complete<T: Send + Unpin>(reply: TypedTx<T>, value: T) -> Result<()> {
 }
 
 async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
-    let mut state = State::new(&settings);
+    let mut state = State::new(&settings).await;
     let mut retiring = crate::task::Retiring::new();
     let answer = loop {
         retiring.reap().await;
@@ -179,7 +179,7 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
             Command::Available(reply) => {
                 // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
                 // 구성해 처리해야 한다."
-                retiring.complete(reply, state.available());
+                retiring.complete(reply, state.available().await);
             }
             Command::Idle(reply) => {
                 let idle =
@@ -210,6 +210,10 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
         }
     };
     state.close(&settings, true).await;
+    #[cfg(target_os = "linux")]
+    if let Some(gesture) = state.gesture.take() {
+        gesture.close().await;
+    }
     let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
@@ -217,13 +221,22 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
 }
 
 impl State {
-    fn available(&mut self) -> bool {
-        if self
-            .gesture
-            .as_mut()
-            .is_some_and(|watch| watch.update().is_err())
-        {
-            self.gesture = None;
+    async fn available(&mut self) -> bool {
+        if let Some(watch) = self.gesture.as_mut() {
+            #[cfg(target_os = "linux")]
+            let answer = watch.update().await;
+            #[cfg(windows)]
+            let answer = watch.update();
+            if answer.is_err() {
+                #[cfg(target_os = "linux")]
+                if let Some(watch) = self.gesture.take() {
+                    watch.close().await;
+                }
+                #[cfg(windows)]
+                {
+                    self.gesture = None;
+                }
+            }
         }
         self.gesture.is_some()
     }
@@ -237,7 +250,7 @@ impl State {
         token: &str,
         request: Request,
     ) -> Result<Value> {
-        if !self.available()
+        if !self.available().await
             || !control::valid_id(&request.controller)
             || request.location.is_empty()
             || request.location.len() > EXPORT_LOCATION_BYTES
@@ -265,6 +278,9 @@ impl State {
         }
         let gesture = {
             let watch = self.gesture.as_mut().ok_or(ErrorKind::NotFound)?;
+            #[cfg(target_os = "linux")]
+            let value = watch.take().await?;
+            #[cfg(windows)]
             let value = watch.take()?;
             #[cfg(all(windows, feature = "desktop-trace"))]
             {
@@ -336,12 +352,12 @@ impl State {
         let result = async {
             // A projection may take time to mount. A new click or Escape
             // during that work invalidates the original drop.
-            if !self
-                .gesture
-                .as_mut()
-                .ok_or(ErrorKind::NotFound)?
-                .current(gesture)?
-            {
+            let current = self.gesture.as_mut().ok_or(ErrorKind::NotFound)?;
+            #[cfg(target_os = "linux")]
+            let current = current.current(gesture).await?;
+            #[cfg(windows)]
+            let current = current.current(gesture)?;
+            if !current {
                 return Ok(json!({"accepted":false,"cancelled":true}));
             }
             self.start(settings, &record, &completion, paths.len())
@@ -367,8 +383,10 @@ impl State {
         // 교시: "wasm-direct-core task spawn + pipe2"
         let root = settings.filesystem.root();
         let request = record.to_string();
-        let task =
-            spawn_local(async move { super::drag_files(root, &request).await });
+        let environment = settings.environment.clone();
+        let task = spawn_local(async move {
+            super::drag_files(root, &request, environment).await
+        });
         self.workers.push(Worker {
             task,
             record: record.into(),

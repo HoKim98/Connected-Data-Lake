@@ -1,10 +1,11 @@
 // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
 // "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
 export class AccountWorkspace {
-  constructor({escape, icon, request}) {
+  constructor({escape, icon, request, owner}) {
     this.escape = escape;
     this.icon = icon;
     this.request = request;
+    this.owner = owner;
     this.providers = [];
     this.links = [];
     this.shares = new Map();
@@ -77,7 +78,10 @@ export class AccountWorkspace {
 
   // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다."
   async read(origin, token = "") {
+    // 교시: "물론 Dev 도 누군가의 Ops 일 수 있다. 두 관계는 다대다 관계이자 독립이다."
+    const owner = this.owner(origin);
     const value = await this.json(`${origin}/v1/accounts`, "GET", undefined, token);
+    if (!owner || owner !== this.owner(origin)) throw new Error("The account connection changed. Reconnecting.");
     this.providers = value.providers;
     this.links = value.links;
     return value;

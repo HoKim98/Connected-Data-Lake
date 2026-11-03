@@ -1928,6 +1928,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Sockmap,
         >,
         zero: &i32,
     ) -> u64 {
@@ -4352,7 +4353,7 @@ const _: () = {
         let server_side = low32(load32(context, 16)).cast_signed();
         if server_side == 0 {
             let msk = kernel_pointer::<kernel::MptcpSock>(load64(context, 0));
-            *token = probe32(msk, field!(MptcpSock, token).cast_signed());
+            *token = btf_member(msk, field!(MptcpSock, token));
         }
         0
     }
@@ -4592,25 +4593,19 @@ const _: () = {
         if pid != *my_pid {
             return 0;
         }
-        let unix_sk = bpf_skc_to_unix_sock(probe_ptr(
-            sock,
-            field!(Socket, sk).cast_signed(),
-        ));
+        let sk: *const kernel::Sock = btf_member(sock, field!(Socket, sk));
+        let unix_sk =
+            bpf_skc_to_unix_sock(sk.cast()).cast::<kernel::UnixSock>();
         if unix_sk.is_null() {
             return 0;
         }
         let addr: *const kernel::UnixAddress =
-            probe_ptr(unix_sk, field!(UnixSock, addr).cast_signed());
-        if probe8(
-            addr,
-            (field!(UnixAddress, name) + field!(SockaddrUn, sun_path))
-                .cast_signed(),
-        ) != 0
-        {
+            btf_member(unix_sk, field!(UnixSock, addr));
+        let sun_path = field!(UnixAddress, name) + field!(SockaddrUn, sun_path);
+        if btf_member::<_, u8>(addr, sun_path) != 0 {
             return 0;
         }
-        let len = probe32(addr, field!(UnixAddress, len).cast_signed())
-            .cast_signed()
+        let len = btf_member::<_, i32>(addr, field!(UnixAddress, len))
             .wrapping_sub(2);
         path[0] = b'@';
         let mut i: i32 = 1;
@@ -4618,12 +4613,8 @@ const _: () = {
             if i >= 110 {
                 break;
             }
-            path[offset(u64::from(i.cast_unsigned()))] = probe8(
-                addr,
-                (field!(UnixAddress, name) + field!(SockaddrUn, sun_path))
-                    .cast_signed()
-                    + isize::try_from(i).unwrap_or(0),
-            );
+            path[offset(u64::from(i.cast_unsigned()))] =
+                btf_member(addr, sun_path + usize::try_from(i).unwrap_or(0));
             i += 1;
         }
         0
@@ -4646,10 +4637,10 @@ const _: () = {
 /// (`-EINVAL` -22 for another value) through `set_if_not_errno_or_zero` and
 /// `bpf_set_retval`, returning 0. The two `fentry` programs take the 1
 /// argument of `tcp_init_sock(struct sock *sk)` and `udp_init_sock(struct
-/// sock *sk)` as their context. The type id of `struct sock` and the ksym
-/// addresses read as arguments. `prog_tests/sk_bypass_prot_mem.c`
-/// states `ASSERT_OK_PTR(skel, "open_and_load")`: the kernel loads the three
-/// programs.
+/// sock *sk)` as their context. The type id of `struct sock` reads as an
+/// argument, and the two `int` ksyms as the [`PerCpu`] statics of the block.
+/// `prog_tests/sk_bypass_prot_mem.c` states `ASSERT_OK_PTR(skel,
+/// "open_and_load")`: the kernel loads the three programs.
 const _: () = {
     #[inline(never)]
     extern "C" fn drain_memory_per_cpu_fw_alloc(
@@ -4700,8 +4691,11 @@ const _: () = {
         memory_allocated
     }
 
+    static TCP_MEMORY_PER_CPU_FW_ALLOC: PerCpu<i32> = PerCpu::new();
+    static UDP_MEMORY_PER_CPU_FW_ALLOC: PerCpu<i32> = PerCpu::new();
+
     #[rustc_macro_transparency = "semiopaque"]
-    macro init_sock($($name:ident,)+) {
+    macro init_sock($($name:ident: $ksym:ident,)+) {
         $(
             #[inline(never)]
             fn $name(
@@ -4712,7 +4706,6 @@ const _: () = {
                 >,
                 activated: &mut bool,
                 memory_allocated: &mut i64,
-                memory_per_cpu_fw_alloc: *const u8,
                 nr_cpus: &i32,
                 sock_id: u32,
             ) -> u64 {
@@ -4725,7 +4718,7 @@ const _: () = {
                 }
                 *memory_allocated = get_memory_allocated(
                     sk,
-                    memory_per_cpu_fw_alloc,
+                    (&raw const $ksym).cast(),
                     *nr_cpus,
                     sock_id,
                 );
@@ -4737,7 +4730,10 @@ const _: () = {
         pending!($($name,)+ => [LinuxSafe, XDP]);
     }
 
-    init_sock!(fentry_tcp_init_sock, fentry_udp_init_sock,);
+    init_sock!(
+        fentry_tcp_init_sock: TCP_MEMORY_PER_CPU_FW_ALLOC,
+        fentry_udp_init_sock: UDP_MEMORY_PER_CPU_FW_ALLOC,
+    );
 
     #[inline(never)]
     fn sock_create(

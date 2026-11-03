@@ -1,5 +1,5 @@
 pub const LANES: usize = 8;
-pub const CHUNK: u64 = 256 << 10;
+pub const CHUNK: u64 = 1 << 20;
 const NETWORK: u32 = 10_000;
 
 #[derive(Clone, Copy)]

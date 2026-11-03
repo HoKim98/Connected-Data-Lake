@@ -2837,11 +2837,8 @@ const _: () = {
             ptr::from_ref(context).cast::<u8>(),
             0,
         ));
-        let sk = kernel_pointer::<kernel::Sock>(probe64(
-            sock,
-            field!(Socket, sk).cast_signed(),
-        ));
-        if probe8(sk, field!(Sock, __sk_common.skc_state).cast_signed()) == 10 {
+        let sk: *const kernel::Sock = btf_member(sock, field!(Socket, sk));
+        if btf_member::<_, u8>(sk, field!(Sock, __sk_common.skc_state)) == 10 {
             return 0;
         }
         *smc_cnt = smc_cnt.wrapping_add(1);
@@ -2862,7 +2859,11 @@ const _: () = {
             0,
         ));
         if !smc.is_null()
-            && probe64(smc, field!(SmcSock, listen_smc).cast_signed()) == 0
+            && btf_member::<_, *const kernel::SmcSock>(
+                smc,
+                field!(SmcSock, listen_smc),
+            )
+            .is_null()
         {
             *fallback_cnt = fallback_cnt.wrapping_add(1);
         }

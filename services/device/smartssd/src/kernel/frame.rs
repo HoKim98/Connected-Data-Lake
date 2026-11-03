@@ -5,6 +5,12 @@ use alloc::vec::Vec;
 use std::io;
 
 pub const STREAM: u32 = 1 << 31;
+pub(crate) const STREAM_HEADER_WORDS: usize = 16;
+pub(crate) const STREAM_REQUEST: usize = 2;
+pub(crate) const STREAM_DONE: usize = 8;
+pub(crate) const STREAM_STATUS: usize = 9;
+pub(crate) const STREAM_CHANGED: usize = 10;
+pub(crate) const STREAM_OUTPUT: usize = 12;
 
 #[derive(Clone, Copy)]
 pub struct Layout {
@@ -15,7 +21,7 @@ pub struct Layout {
 impl Layout {
     pub fn stream_stride(self) -> Option<usize> {
         if !(1..=128).contains(&self.words) || self.carried > self.words { return None; }
-        Some((32 + self.words * 16 * 8).next_multiple_of(64))
+        Some(STREAM_HEADER_WORDS * 8 + self.words.next_multiple_of(8) * 16 * 8)
     }
 
     pub fn stream_span(self, count: u32, stride: u32) -> Option<usize> {

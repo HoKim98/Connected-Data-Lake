@@ -63,9 +63,9 @@ const _: () = {
         sleepable_fmod_ret_accept:
             BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_MODIFY_RETURN>,
         sleepable_iter_accept:
-            BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER>,
+            BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER, iter::Task>,
         sleepable_lsm_accept:
-            BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+            BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC, lsm::Bpf>,
         sleepable_uprobe_accept: PtRegs<BPF_PROG_TYPE_KPROBE>,
         sleepable_raw_tracepoint_accept:
             BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_RAW_TP>

@@ -43,6 +43,8 @@ pub(crate) mod keysym {
     pub const MODE_SWITCH: u32 = 0xff7e;
 
     pub const NUM_LOCK: u32 = 0xff7f;
+    pub const PRINT: u32 = 0xff61;
+    pub const MENU: u32 = 0xff67;
 
     // Keypad
     pub const KP_ENTER: u32 = 0xff8d;
@@ -119,6 +121,7 @@ pub(crate) mod session {
     pub(crate) const EXPOSE: u8 = 12;
 
     pub(crate) const DESTROY_NOTIFY: u8 = 17;
+    pub(crate) const REPARENT_NOTIFY: u8 = 21;
     pub(crate) const CONFIGURE_NOTIFY: u8 = 22;
 
     pub(crate) const CLIENT_MESSAGE: u8 = 33;
@@ -159,4 +162,97 @@ pub(crate) mod wire {
 
     /// The event code of a generic event, which carries a length.
     pub const GENERIC_EVENT: u8 = 35;
+}
+
+// 교시: "wasm-direct-x11 는 장식이냐?"
+pub(crate) mod desktop {
+    pub const RANDR: &str = "RANDR";
+    pub const RANDR_VERSION: (u32, u32) = (1, 5);
+    pub const RANDR_MONITORS: u8 = 42;
+    pub const MONITOR_BYTES: usize = 24;
+}
+
+pub(crate) mod input {
+    pub const EXTENSION: &str = "XTEST";
+    pub const VERSION: (u8, u16) = (2, 2);
+    pub const KEY_PRESS: u8 = 2;
+    pub const KEY_RELEASE: u8 = 3;
+    pub const BUTTON_PRESS: u8 = 4;
+    pub const BUTTON_RELEASE: u8 = 5;
+    pub const MOTION: u8 = 6;
+    pub const UNICODE: u32 = 0x0100_0000;
+    pub const LATIN1_MAX: u32 = 255;
+    pub const TEXT_LEVELS: usize = 2;
+    pub const BUTTONS: [u8; 5] = [1, 2, 3, 8, 9];
+}
+
+pub(crate) mod observe {
+    pub const XFIXES: &str = "XFIXES";
+    pub const XINPUT: &str = "XInputExtension";
+    pub const CLIPBOARD: &str = "CLIPBOARD";
+    pub const SELECT_SELECTION: u8 = 2;
+    pub const SELECT_EVENTS: u8 = 46;
+    pub const QUERY_VERSION: u8 = 47;
+    pub const GESTURE_MASK: u32 = (1 << 13) | (1 << 15) | (1 << 16);
+    pub const ALL_MASTER_DEVICES: u16 = 1;
+}
+
+pub(crate) mod clipboard {
+    pub const SELECTION: &str = "CLIPBOARD";
+    pub const TARGETS: &str = "TARGETS";
+    pub const INCR: &str = "INCR";
+    pub const DATA: &str = "WASM_DIRECT_SELECTION";
+    pub const MAX_BYTES: usize = 1 << 20;
+    pub const CHUNK_BYTES: usize = 48 << 10;
+    pub const PROPERTY_NOTIFY: u8 = 28;
+    pub const SELECTION_CLEAR: u8 = 29;
+    pub const SELECTION_REQUEST: u8 = 30;
+    pub const SELECTION_NOTIFY: u8 = 31;
+    pub const PROPERTY_CHANGE: u32 = 1 << 22;
+}
+
+pub(crate) mod drag {
+    pub const SELECTION: &str = "XdndSelection";
+    pub const AWARE: &str = "XdndAware";
+    pub const PROXY: &str = "XdndProxy";
+    pub const ENTER: &str = "XdndEnter";
+    pub const POSITION: &str = "XdndPosition";
+    pub const STATUS: &str = "XdndStatus";
+    pub const DROP: &str = "XdndDrop";
+    pub const FINISHED: &str = "XdndFinished";
+    pub const COPY: &str = "XdndActionCopy";
+    pub const URI_LIST: &str = "text/uri-list";
+    pub const VERSION: u32 = 5;
+    pub const WINDOW_DEPTH: usize = 64;
+}
+
+pub(crate) mod tray {
+    pub const TRAY_SELECTION: &str = "_NET_SYSTEM_TRAY_S";
+    pub const TRAY_OPCODE: &str = "_NET_SYSTEM_TRAY_OPCODE";
+    pub const TRAY_VISUAL: &str = "_NET_SYSTEM_TRAY_VISUAL";
+    pub const XEMBED_INFO: &str = "_XEMBED_INFO";
+    pub const MANAGER: &str = "MANAGER";
+    pub const WM_PROTOCOLS: &str = "WM_PROTOCOLS";
+    pub const WM_DELETE: &str = "WM_DELETE_WINDOW";
+    pub const FONT: &[u8] = b"fixed";
+    pub const ICON_SIZE: u16 = 24;
+    pub const SIZE_HINT_WORDS: usize = 18;
+    pub const SIZE_HINT_FLAGS: u32 = (1 << 3) | (1 << 4);
+    pub const MENU_WIDTH: u16 = 168;
+    pub const MENU_ROW: u16 = 32;
+    pub const TEXT_INSET: i16 = 16;
+    pub const TEXT_BASELINE: i16 = 21;
+    pub const TEXT_CELL: i16 = 6;
+    pub const ABOUT_WIDTH: u16 = 420;
+    pub const ABOUT_HEIGHT: u16 = 180;
+    pub const ABOUT_LINE: i16 = 24;
+    pub const ABOUT_TOP: i16 = 42;
+    pub const CLOSE_TOP: i16 = 134;
+    pub const CLOSE_WIDTH: u16 = 88;
+    pub const BACKGROUND: u32 = 0xf8fafc;
+    pub const FOREGROUND: u32 = 0x0f172a;
+    pub const SELECTED: u32 = 0xe2e8f0;
+    pub const POINTER_EVENTS: u16 = (1 << 2) | (1 << 3) | (1 << 6);
+    pub const WINDOW_EVENTS: u32 =
+        (1 << 2) | (1 << 3) | (1 << 6) | (1 << 15) | (1 << 17);
 }

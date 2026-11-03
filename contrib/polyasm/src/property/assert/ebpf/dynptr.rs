@@ -2547,7 +2547,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn not_valid_dynptr(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let val: u64 = 0;
@@ -2557,7 +2562,12 @@ const _: () = {
 
     #[inline(never)]
     fn not_ptr_to_stack(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
         val: &mut [u8; 16],
     ) -> u64 {
         sleepable();
@@ -2567,7 +2577,12 @@ const _: () = {
 
     #[inline(never)]
     fn dynptr_data_null(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
         pid_tgid: u64,
         pid: &i32,
         value: Option<&mut [u8; 4]>,
@@ -2622,7 +2637,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn on_nanosleep_unreleased_ref(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FileOpen,
+        >,
         err: &mut i32,
     ) -> u64 {
         let task = bpf_get_current_task_btf();
@@ -2655,7 +2675,12 @@ const _: () = {
 
     #[inline(never)]
     fn use_file_dynptr_after_put_file(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FileOpen,
+        >,
     ) -> u64 {
         let task = bpf_get_current_task_btf();
         let file = bpf_get_task_exe_file(task);
@@ -2685,7 +2710,12 @@ const _: () = {
 
     #[inline(never)]
     fn use_file_dynptr_slice_after_put_file(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FileOpen,
+        >,
     ) -> u64 {
         let task = bpf_get_current_task_btf();
         let file = bpf_get_task_exe_file(task);
@@ -4927,7 +4957,12 @@ const _: () = {
 
     #[inline(never)]
     fn on_open_expect_fault(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FileOpen,
+        >,
         pid_tgid: u64,
         pid: &i32,
         tmp_buf: &mut [u8; 256_000],
@@ -5093,7 +5128,12 @@ const _: () = {
 
     #[inline(never)]
     fn on_open_validate_file_read(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FileOpen,
+        >,
         work: Option<&mut [u8; 16]>,
         pid_tgid: u64,
         pid: &i32,

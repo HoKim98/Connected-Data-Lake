@@ -1,5 +1,7 @@
 //! Local account bindings own their outbound console relay sessions.
 
+#[cfg(feature = "accounts")]
+mod account;
 pub(crate) mod consts;
 #[cfg(all(windows, feature = "lifecycle"))]
 pub(crate) mod implementation;
@@ -43,6 +45,14 @@ struct Registration {
 
 impl Registration {
     fn credential(&self) -> &str {
+        // 교시: "token 관리는 Ops 의 영역으로, 릴레이 서버는 token 값을
+        // 마치 Map<token, Map<key, V>> 에서의 token 취급할 뿐이다."
+        // The consumer account owns the namespace across OIDC token renewal.
+        // Each forwarded request retains its independently checked bearer.
+        #[cfg(feature = "accounts")]
+        if self.provider.is_some() {
+            return &self.subject;
+        }
         if self.token.is_empty() {
             &self.ticket
         } else {
@@ -58,7 +68,6 @@ struct Registered {
 
 enum Command {
     Bind(User, String),
-    Token(String, TypedTx<String>),
     Registered(String, u64),
     Close(TypedTx<bool>),
 }
@@ -226,14 +235,6 @@ impl Tunnels {
                                 );
                             }
                         }
-                        Command::Token(subject, reply) => {
-                            let token = sessions
-                                .get(&subject)
-                                .map(|account| account.token.clone())
-                                .unwrap_or_default();
-                            let _ = reply.send(token).await;
-                            let _ = reply.close().await;
-                        }
                         Command::Registered(subject, current) => {
                             if let Some(account) = sessions.get_mut(&subject)
                                 && account.serial == current
@@ -274,16 +275,6 @@ impl Tunnels {
 
     pub async fn bind(&self, user: User, token: String) -> Result<()> {
         self.0.send(Command::Bind(user, token)).await
-    }
-
-    async fn token(self, subject: &str) -> Result<String> {
-        let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-        self.0
-            .send(Command::Token(subject.into(), reply.tx))
-            .await?;
-        let token = crate::task::receive(&reply.rx).await;
-        reply.rx.close().await?;
-        token
     }
 
     async fn registered(self, subject: &str, serial: u64) -> Result<()> {
@@ -408,17 +399,12 @@ async fn registration(
 
 #[cfg(not(all(windows, feature = "lifecycle")))]
 async fn connect(
-    settings: &Settings,
-    identity: &Identity,
+    registration: &Registration,
     ledger: &Owner,
-    user: &User,
-    token: &str,
 ) -> Result<Client> {
-    let registration =
-        registration(settings, identity, ledger, user, token).await?;
-    let (client, registered) = open(&registration).await?;
+    let (client, registered) = open(registration).await?;
     let answer = async {
-        let subject = user.sub.clone();
+        let subject = registration.subject.clone();
         ledger
             .change(move |ledger| {
                 if ledger.relay_bindings.get(&subject)
@@ -502,77 +488,129 @@ async fn resident(
     }
     #[cfg(not(all(windows, feature = "lifecycle")))]
     {
-        let _ = token;
-        let stop = stopped.next().fuse();
-        futures::pin_mut!(stop);
-        loop {
-            let opening = async {
-                let token = owner.token(&user.sub).await?;
-                connect(&settings, &identity, &ledger, &user, &token).await
-            };
-            futures::pin_mut!(opening);
-            let result = match select(opening, &mut stop).await {
-                Either::Right(_) => break,
-                Either::Left((result, _)) => result,
-            };
-            match result {
-                Ok(mut client) => {
-                    let _ = owner.registered(&user.sub, serial).await;
-                    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의
-                    // 모든 제어가 즉각 가능하게 한다."
-                    let done = match Session::open().await {
-                        Ok(session) => {
-                            let link = session.link();
-                            let running = session.run(
-                                &mut client,
-                                Target {
-                                    address: settings.listen,
-                                    origin: settings
-                                        .config
-                                        .console_origin
-                                        .clone(),
-                                },
-                                async {},
-                            );
-                            futures::pin_mut!(running);
-                            match select(&mut running, &mut stop).await {
-                                Either::Left((result, _)) => {
-                                    if let Err(error) = result {
-                                        trace(&settings, error.kind()).await;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // Each admitted invocation keeps its credential while a successor
+        // registers. Retirement drains the predecessor's existing streams.
+        let result: Result<()> = async {
+            let registration =
+                registration(&settings, &identity, &ledger, &user, &token)
+                    .await?;
+            #[cfg(feature = "accounts")]
+            let mut account = account::Credential::new(
+                &registration,
+                &Target {
+                    address: settings.listen,
+                    origin: settings.config.console_origin.clone(),
+                },
+            )
+            .await?;
+            let result = async {
+                let stop = stopped.next().fuse();
+                futures::pin_mut!(stop);
+                loop {
+                    let opening = async {
+                        // 교시: "이 정보는 로컬 컨트롤러에 있다."
+                        // Restored bindings start with the local HTTP owner.
+                        // Its credential admission shares this reconnect loop.
+                        #[cfg(feature = "accounts")]
+                        if let Some(account) = &mut account {
+                            account.register().await?;
+                        }
+                        connect(&registration, &ledger).await
+                    };
+                    futures::pin_mut!(opening);
+                    let connected = match select(opening, &mut stop).await {
+                        Either::Right((shutdown, opening)) => {
+                            // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
+                            // 통해서만 가능하고, 예외는 없다."
+                            if let Ok(client) = opening.await {
+                                let _ = client.close().await;
+                            }
+                            return Ok(shutdown.unwrap_or(true));
+                        }
+                        Either::Left((connected, _)) => connected,
+                    };
+                    match connected {
+                        Ok(mut client) => {
+                            let _ = owner.registered(&user.sub, serial).await;
+                            let stopped = match Session::open().await {
+                                Ok(session) => {
+                                    let link = session.link();
+                                    let running = session.run(
+                                        &mut client,
+                                        Target {
+                                            address: settings.listen,
+                                            origin: settings
+                                                .config
+                                                .console_origin
+                                                .clone(),
+                                        },
+                                        async {},
+                                    );
+                                    futures::pin_mut!(running);
+                                    match select(&mut running, &mut stop).await
+                                    {
+                                        Either::Left((result, _)) => {
+                                            if let Err(error) = result {
+                                                trace(&settings, error.kind())
+                                                    .await;
+                                            }
+                                            None
+                                        }
+                                        Either::Right((shutdown, running)) => {
+                                            let shutdown =
+                                                shutdown.unwrap_or(true);
+                                            if shutdown {
+                                                let _ = link.stop().await;
+                                            } else {
+                                                let _ = link.retire().await;
+                                            }
+                                            let _ = running.await;
+                                            Some(shutdown)
+                                        }
                                     }
-                                    false
                                 }
-                                Either::Right((_, running)) => {
-                                    let _ = futures::future::join(
-                                        link.stop(),
-                                        running,
-                                    )
-                                    .await;
-                                    true
+                                Err(error) => {
+                                    trace(&settings, error.kind()).await;
+                                    None
                                 }
+                            };
+                            let _ = client.close().await;
+                            if let Some(shutdown) = stopped {
+                                return Ok(shutdown);
                             }
                         }
                         Err(error) => {
                             trace(&settings, error.kind()).await;
-                            false
                         }
-                    };
-                    let _ = client.close().await;
-                    if done {
-                        break;
+                    }
+                    let retry = builtins::time::sleep(Duration::from_secs(
+                        consts::RETRY_SECONDS,
+                    ));
+                    futures::pin_mut!(retry);
+                    if let Either::Right((shutdown, _)) =
+                        select(retry, &mut stop).await
+                    {
+                        return Ok(shutdown.unwrap_or(true));
                     }
                 }
-                Err(error) => {
-                    trace(&settings, error.kind()).await;
-                }
             }
-            let retry = builtins::time::sleep(Duration::from_secs(
-                consts::RETRY_SECONDS,
-            ));
-            futures::pin_mut!(retry);
-            if matches!(select(retry, &mut stop).await, Either::Right(_)) {
-                break;
+            .await;
+            // 교시: "컨트롤러 종료 시 자동으로 제거되도록 하라."
+            // Global Stop seals HTTP first and then closes the account owner.
+            // Ordinary retirement releases only this invocation's lease.
+            #[cfg(feature = "accounts")]
+            if !matches!(result, Ok(true))
+                && let Some(account) = account
+            {
+                account.close().await?;
             }
+            result.map(|_| ())
+        }
+        .await;
+        if let Err(error) = result {
+            trace(&settings, error.kind()).await;
         }
     }
     #[cfg(not(all(windows, feature = "lifecycle")))]

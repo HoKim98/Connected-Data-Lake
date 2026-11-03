@@ -346,9 +346,10 @@ impl Node {
     }
 
     pub(crate) fn campaign(&mut self) -> Result<()> {
-        if self.handing_off {
-            return Ok(());
-        }
+        // 교시: "견고성(RAFT)"
+        // A retiring voter still participates in ordinary elections until
+        // the committed membership removes it. Its latest durable suffix
+        // may be the only one that can bring the successor up to date.
         self.record.hard.term = self
             .record
             .hard
@@ -374,9 +375,6 @@ impl Node {
     // a caught-up peer wins the existing configuration's ordinary election.
     pub(crate) fn handoff(&mut self) -> Result<()> {
         self.handing_off = true;
-        if self.role == Role::Candidate {
-            self.follow(self.record.hard.term, None);
-        }
         self.reconfigure()
     }
 

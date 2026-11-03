@@ -5,8 +5,6 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(target_os = "linux")]
-use alloc::format;
 use alloc::vec::Vec;
 use core::time::Duration;
 use wasm_direct_core::{
@@ -81,24 +79,4 @@ async fn stopped(control: &str) -> Result<()> {
         }
         builtins::time::sleep(Duration::from_millis(50)).await?;
     }
-}
-
-#[cfg(target_os = "linux")]
-async fn command(root: &str, program: &str, args: &[&str]) -> Result<()> {
-    let stdout = format!("{root}/nvme-helper.out");
-    let stderr = format!("{root}/nvme-helper.err");
-    let process =
-        builtins::process::spawn(program, args, root, &stdout, &stderr).await?;
-    let result = loop {
-        let status = builtins::process::status(process).await?;
-        if status != -1 {
-            break status;
-        }
-        builtins::time::sleep(Duration::from_millis(10)).await?;
-    };
-    builtins::process::release(process).await?;
-    if result != 0 {
-        bail!(Other, "NVMe helper {program} exited with {result}");
-    }
-    Ok(())
 }

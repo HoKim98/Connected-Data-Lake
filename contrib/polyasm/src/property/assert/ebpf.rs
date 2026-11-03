@@ -583,7 +583,46 @@
 //!   attaches to; a load the source states before any attach reads the pointer
 //!   [`kernel_pointer`] makes of the 8 bytes of the field, the kernel holding
 //!   the bytes the program reaches against the map at attach
-//!   (`kernel/bpf/map_iter.c:100` to `:131`).
+//!   (`kernel/bpf/map_iter.c:100` to `:131`). The return slot of an `lsm`
+//!   program (`BPF_LSM_MAC`), the `int ret` its `BPF_PROG` names past the
+//!   arguments of the hook, reads from its context slot as an `int` argument,
+//!   [`load32`] at `8 * i` taken on its low 32 bits, signed, and the kernel
+//!   types the load as a scalar inside the range of the hook (`is_retval`,
+//!   `kernel/bpf/btf.c:6948`, through `get_func_retval_range`): `[-MAX_ERRNO,
+//!   0]` (`[-4095, 0]`), and `[0, 1]` for a hook of `bool_lsm_hooks`
+//!   (`bpf_lsm_get_retval_range`, `kernel/bpf/bpf_lsm.c:452`). The context of
+//!   an `lsm` and an `lsm_cgroup` program carries the hook its `SEC()` names
+//!   (`lsm/<hook>`, `lsm.s/<hook>`, `lsm_cgroup/<hook>`) as its fourth
+//!   parameter `HOOK`, the marker of [`lsm`] named after the `LSM_HOOK` line of
+//!   `include/linux/lsm_hook_defs.h` under the compiler identity
+//!   `polyasm_ebpf_lsm_<hook>` (`lsm/file_mprotect` reads
+//!   `BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC,
+//!   lsm::FileMprotect>`): the attach target the kernel reads from
+//!   `attach_btf_id` (the BTF function `bpf_lsm_<hook>`), the way
+//!   `EXPECTED_ATTACH_TYPE` carries the attach type. The compiler reads the
+//!   range of the return slot from the hook identity the way
+//!   `bpf_lsm_get_retval_range` reads it from `attach_btf_id`: `[0, 1]` for a
+//!   hook of `bool_lsm_hooks` (`kernel/bpf/bpf_lsm.c:422`), `[-MAX_ERRNO, 0]`
+//!   for every other `int` hook, and a `void` hook (`void_lsm_hooks`,
+//!   `kernel/bpf/bpf_lsm.c:436`) leaves the slot out of the context and admits
+//!   any exit of a `BPF_LSM_MAC` program (`program_returns_void`,
+//!   `kernel/bpf/verifier.c:17555`); an `lsm_cgroup` program exits inside `[0,
+//!   1]`, and inside `[1, 1]` on a `void` hook (`return_retval_range`,
+//!   `kernel/bpf/verifier.c:17444`). The context of an `iter` program carries
+//!   the target its `SEC()` names (`iter/<target>`, `iter.s/<target>`) as its
+//!   fourth parameter `HOOK`, the marker of [`iter`] named after the target
+//!   `bpf_iter_reg` registers (the `DEFINE_BPF_ITER_FUNC` line of the target)
+//!   under the compiler identity `polyasm_ebpf_iter_<target>` (`iter/tcp` reads
+//!   `BpfRawTracepointArgs<3, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER,
+//!   iter::Tcp>`): the attach target the kernel reads from `attach_btf_id` (the
+//!   BTF function `bpf_iter_<target>`, `bpf_iter_prog_supported`,
+//!   `kernel/bpf/bpf_iter.c:337`), the way the hook of an `lsm` program rides
+//!   on the same parameter. The compiler reads the helpers the program reaches
+//!   from the target identity the way `bpf_iter_get_func_proto`
+//!   (`kernel/bpf/bpf_iter.c:370`) reads them from `attach_btf_id`:
+//!   `bpf_setsockopt` and `bpf_getsockopt` for a `tcp` and a `unix` iterator
+//!   (`bpf_iter_tcp_get_func_proto`, `net/ipv4/tcp_ipv4.c:3617`;
+//!   `bpf_iter_unix_get_func_proto`, `net/unix/af_unix.c:3913`).
 //! - An access at a constant offset of the unmoved context that the program
 //!   type ends wherever it stands reads as [`ended`]: a field the type hides, a
 //!   size or an offset inside a field outside the accesses the field admits,
@@ -712,7 +751,15 @@
 //!   reaches it.
 //! - A kernel variable the program addresses (`__ksym`, the `ld_imm64` of
 //!   `BPF_PSEUDO_BTF_ID`) reads as a shared reference argument of its type,
-//!   under the kernel's own name.
+//!   under the kernel's own name. A per-CPU kernel variable (a symbol of
+//!   `.data..percpu`, which `__check_pseudo_btf_id` types `PTR_TO_BTF_ID |
+//!   MEM_PERCPU`) reads as a `static` of the block of type [`PerCpu`] (the
+//!   compiler identity `polyasm_ebpf_ksym_percpu`) of its type, a struct of
+//!   [`kernel`] for a struct (`static RUNQUEUES: PerCpu<kernel::Rq> =
+//!   PerCpu::new()`), under the kernel's name in upper case; the program hands
+//!   its address (`&raw const RUNQUEUES`) to [`bpf_per_cpu_ptr`] and
+//!   [`bpf_this_cpu_ptr`], and `bpf_ksym_exists` of a weak one reads as the
+//!   comparison of that address with zero.
 //! - The outgoing argument slots (`*(u64 *)(r11 - 8)` to `r11 - 56`) hold the
 //!   arguments 6 to 12 of the next local call, which reads them as the
 //!   parameters of the Rust function, and a local function reads its incoming
@@ -728,15 +775,19 @@
 //!   against that prototype alone; a `static` function (`static`, `__hidden`,
 //!   every local function of a program without BTF) opens without it and takes
 //!   the arguments of each call that reaches it: a pointer to a scalar or a
-//!   struct reads as a raw pointer the kernel takes as null or as memory of the
-//!   size of the pointee (a local `#[repr(C)]` struct of the fields the source
-//!   names), a pointer of the context type of the program or `__arg_ctx` as the
-//!   unmoved context, `__arg_nonnull` as a reference, `__arg_trusted` as a
-//!   reference to the kernel object, `__arg_trusted __arg_nullable` as an
-//!   `Option` of that reference, and `__arg_untrusted` as a raw pointer whose
-//!   loads read [`bpf_probe_read_kernel`], the probe load the kernel translates
-//!   them to. A global function the program calls on a dead path alone stays
-//!   outside the check, the way the kernel leaves it unwalked.
+//!   struct reads as a raw pointer to the pointee the source types, which the
+//!   kernel takes as null or as memory of the size of the pointee (a local
+//!   `#[repr(C)]` struct of the fields the source names, `*mut u32` for `u32
+//!   *`, `*mut i32` for `int *`, and `*mut U8` for `u8 *` and `unsigned char
+//!   *`, the byte [`U8`] of the compiler identity `polyasm_ebpf_u8`, apart from
+//!   the byte pointer `*mut u8` that spells `void *`), a pointer of the context
+//!   type of the program or `__arg_ctx` as the unmoved context, `__arg_nonnull`
+//!   as a reference, `__arg_trusted` as a reference to the kernel object,
+//!   `__arg_trusted __arg_nullable` as an `Option` of that reference, and
+//!   `__arg_untrusted` as a raw pointer whose loads read
+//!   [`bpf_probe_read_kernel`], the probe load the kernel translates them to. A
+//!   global function the program calls on a dead path alone stays outside the
+//!   check, the way the kernel leaves it unwalked.
 //! - A global variable of `.rodata` (`const volatile`), which the loader
 //!   freezes before the load, reads as a `const` of the value the program gives
 //!   it, and as a shared reference argument where the program takes its
@@ -992,16 +1043,20 @@
 //!   `container_of(node, T, field)` as `wrapping_sub` of that offset; the
 //!   constant `bpf_core_type_id_local(T)` the loader writes reads as an
 //!   argument of the body (`local_type_id`, or `<t>_id` where the program
-//!   allocates more than one type). A `struct bpf_spin_lock`, `struct
-//!   bpf_rb_root` or `struct bpf_list_head` global of a `.data.*` or `.bss.*`
-//!   section reads as a `&mut [u8; 4]` or `&mut [u8; 16]` argument under its
-//!   own name; a root or head global the program reaches through the Rust graph
-//!   functions reads as `&mut BpfRbRoot<T, NODE>` or `&mut BpfListHead<T,
-//!   NODE>` of its `__contains` (an array of them as the array, a struct that
-//!   holds one as its `#[repr(C)]` struct), and a `__kptr` global the program
-//!   swaps through [`bpf_kptr_xchg`] as `&mut Kptr<T>`. A `static` function the
-//!   compiler inlines into the program (`__always_inline`, the `static` helpers
-//!   of a C program) as an `#[inline(always)]` Rust function of the block.
+//!   allocates more than one type), and the constant
+//!   `bpf_core_type_id_kernel(T)` a program hands to [`bpf_rdonly_cast`]
+//!   (`bpf_core_cast(ptr, T)`, whose `btf_id__k` the kernel reads as a known
+//!   constant) reads as [`kernel_type_id`] of the struct of [`kernel`]. A
+//!   `struct bpf_spin_lock`, `struct bpf_rb_root` or `struct bpf_list_head`
+//!   global of a `.data.*` or `.bss.*` section reads as a `&mut [u8; 4]` or
+//!   `&mut [u8; 16]` argument under its own name; a root or head global the
+//!   program reaches through the Rust graph functions reads as `&mut
+//!   BpfRbRoot<T, NODE>` or `&mut BpfListHead<T, NODE>` of its `__contains` (an
+//!   array of them as the array, a struct that holds one as its `#[repr(C)]`
+//!   struct), and a `__kptr` global the program swaps through [`bpf_kptr_xchg`]
+//!   as `&mut Kptr<T>`. A `static` function the compiler inlines into the
+//!   program (`__always_inline`, the `static` helpers of a C program) as an
+//!   `#[inline(always)]` Rust function of the block.
 //! - An access or an argument the kernel ends from the BTF of a field or of a
 //!   pointer wherever it stands reads as [`ended`]: an access of a kptr field
 //!   of a size other than 8 (`kptr access size must be BPF_DW`), off its start
@@ -1144,10 +1199,24 @@
 //!   program beside a map that holds a `struct bpf_list_head`) read as a body
 //!   of [`ended`] alone.
 //! - A field of a kernel struct the loader relocates (CO-RE) stands at the
-//!   [`field`] offset of its member in the struct of [`kernel`], and a load
-//!   through a BTF pointer at such an offset reads [`bpf_probe_read_kernel`]. A
-//!   map a callback, a global function or a local function reaches reads as the
-//!   [`BpfMap`] static of the block, the map pointer its own `ld_imm64` loads.
+//!   [`field`] offset of its member in the struct of [`kernel`]. A load the
+//!   source spells as a probe read through a BTF pointer
+//!   (`bpf_probe_read_kernel`, `BPF_CORE_READ`, `bpf_core_read`) reads
+//!   [`bpf_probe_read_kernel`] at such an offset, into the frame bytes the
+//!   kernel holds as a scalar. A direct member load the source spells through a
+//!   BTF pointer the kernel holds untrusted (`sock->sk` and `skb->len` of a
+//!   pointer argument of an `fentry`, `fexit` or `fmod_ret` program and of an
+//!   `lsm` hook of `untrusted_lsm_hooks`, and of every pointer such a load or a
+//!   socket cast of it, `bpf_skc_to_unix_sock`, answers) reads [`btf_member`]
+//!   (the compiler identity `polyasm_ebpf_btf_member`) of the struct, the
+//!   member type and the [`field`] offset (`btf_member::<kernel::Socket, *const
+//!   kernel::Sock>(sock, field!(Socket, sk))`), the load `btf_struct_access`
+//!   types by its member: the scalar of a scalar member, the untrusted BTF
+//!   pointer of the struct a pointer member names, and the untrusted read-only
+//!   memory a pointer to a scalar names (`skb->head`, `U` the `*const` of that
+//!   scalar). A map a callback, a global function or a local function reaches
+//!   reads as the [`BpfMap`] static of the block, the map pointer its own
+//!   `ld_imm64` loads.
 //! - A packet the program reads again after a helper that ends its packet
 //!   pointers (`bpf_xdp_adjust_tail`, `bpf_xdp_adjust_meta`,
 //!   `bpf_xdp_pull_data`, `bpf_skb_pull_data`) reads as a second slice argument
@@ -11009,6 +11078,40 @@ struct PercpuKptr<T>(u64, core::marker::PhantomData<fn() -> T>);
 #[repr(transparent)]
 struct Uptr<T>(u64, core::marker::PhantomData<fn() -> T>);
 
+/// A per-CPU kernel variable (`__ksym` of a symbol of `.data..percpu`): the
+/// `ld_imm64` of `BPF_PSEUDO_BTF_ID` that names it holds the per-CPU pointer
+/// of `T` (`PTR_TO_BTF_ID | MEM_PERCPU`, `__check_pseudo_btf_id`,
+/// `kernel/bpf/verifier.c:18749`), which the program hands to
+/// [`bpf_per_cpu_ptr`] and [`bpf_this_cpu_ptr`] (`ARG_PTR_TO_PERCPU_BTF_ID`).
+/// Each answers the copy of one CPU (`RET_PTR_TO_MEM_OR_BTF_ID`,
+/// `kernel/bpf/verifier.c:11169`): the BTF pointer of `T` where `T` is a
+/// struct of [`kernel`], and the read-only memory of the size of `T`
+/// (`PTR_TO_MEM | MEM_RDONLY`, `mem_size`) for every other type. A load or a
+/// store through the per-CPU pointer itself ends the load (`R1 is
+/// ptr_rq access percpu memory: off=0`, `kernel/bpf/verifier.c:6040`).
+#[cfg_attr(
+    target_abi = "polyasm",
+    rustc_diagnostic_item = "polyasm_ebpf_ksym_percpu"
+)]
+#[repr(transparent)]
+struct PerCpu<T>(core::mem::MaybeUninit<T>);
+
+impl<T> PerCpu<T> {
+    /// The symbol, whose copies the kernel holds and the loader resolves.
+    const fn new() -> Self {
+        Self(core::mem::MaybeUninit::uninit())
+    }
+}
+
+/// A byte the source types as a scalar (`u8`, `__u8`, `unsigned char`): the
+/// pointee of a pointer argument of a global function, which
+/// `btf_prepare_func_args` (`kernel/bpf/btf.c:8255`) types as null or the 1
+/// byte of memory (`ARG_PTR_TO_MEM | PTR_MAYBE_NULL`, `mem_size` 1), apart
+/// from the byte pointer `*mut u8` that spells `void *`.
+#[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_ebpf_u8")]
+#[repr(transparent)]
+struct U8(u8);
+
 /// `struct bpf_spin_lock` (`include/uapi/linux/bpf.h`, 4 bytes): the lock
 /// of a map value or an allocated object, one per value, which the program
 /// reaches through [`bpf_spin_lock`] and [`bpf_spin_unlock`] alone
@@ -11313,6 +11416,17 @@ mod kernel {
         pub(super) val: i32,
     }
 
+    /// `struct bpf_fentry_test_t` (`net/bpf/test_run.c:536`, 8 bytes, aligned
+    /// to 8): `a` 0, the pointer to the next `struct bpf_fentry_test_t`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_fentry_test_t"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct BpfFentryTestT {
+        pub(super) a: u64,
+    }
+
     /// `struct bpf_htab` (`kernel/bpf/hashtab.c`, 832 bytes, aligned to 64):
     /// `map` 0, `ma` 272, `count` 752 (`atomic_t`), `n_buckets` 760,
     /// `elem_size` 764.
@@ -11550,6 +11664,44 @@ mod kernel {
         _at_40: [u8; 24],
     }
 
+    /// `struct bpf_testmod_btf_type_tag_1`
+    /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod.c:458`, 4 bytes,
+    /// aligned to 4): `a` 0.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_testmod_btf_type_tag_1"
+    )]
+    #[repr(C, align(4))]
+    pub(super) struct BpfTestmodBtfTypeTag1 {
+        pub(super) a: i32,
+    }
+
+    /// `struct bpf_testmod_btf_type_tag_2`
+    /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod.c:462`, 8 bytes,
+    /// aligned to 8): `p` 0, the `__user` pointer to `struct
+    /// bpf_testmod_btf_type_tag_1`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_testmod_btf_type_tag_2"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct BpfTestmodBtfTypeTag2 {
+        pub(super) p: u64,
+    }
+
+    /// `struct bpf_testmod_btf_type_tag_3`
+    /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod.c:466`, 8 bytes,
+    /// aligned to 8): `p` 0, the `__percpu` pointer to `struct
+    /// bpf_testmod_btf_type_tag_1`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_testmod_btf_type_tag_3"
+    )]
+    #[repr(C, align(8))]
+    pub(super) struct BpfTestmodBtfTypeTag3 {
+        pub(super) p: u64,
+    }
+
     /// `struct bpf_testmod_ctx`
     /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod_kfunc.h:90`, 24
     /// bytes, aligned to 8): `rcu` 0, `usage` 16 (`refcount_t`), the object
@@ -11563,6 +11715,31 @@ mod kernel {
         pub(super) rcu: CallbackHead,
         pub(super) usage: i32,
         _at_20: [u8; 4],
+    }
+
+    /// `struct bpf_testmod_struct_arg_1`
+    /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod.c:41`, 4 bytes,
+    /// aligned to 4): `a` 0.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_testmod_struct_arg_1"
+    )]
+    #[repr(C, align(4))]
+    pub(super) struct BpfTestmodStructArg1 {
+        pub(super) a: i32,
+    }
+
+    /// `struct bpf_testmod_struct_arg_3`
+    /// (`tools/testing/selftests/bpf/test_kmods/bpf_testmod.c:49`, 4 bytes,
+    /// aligned to 4): `a` 0, the flexible array `b` 4.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_bpf_testmod_struct_arg_3"
+    )]
+    #[repr(C, align(4))]
+    pub(super) struct BpfTestmodStructArg3 {
+        pub(super) a: i32,
+        pub(super) b: [i32; 0],
     }
 
     /// `struct bpf_testmod_test_read_ctx`
@@ -12792,6 +12969,19 @@ mod kernel {
         pub(super) map: BpfMap,
     }
 
+    /// `struct rq` (`kernel/sched/sched.h`, 3392 bytes, aligned to 64): `cpu`
+    /// 2856.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_btf_rq"
+    )]
+    #[repr(C, align(64))]
+    pub(super) struct Rq {
+        _at_0: [u8; 2856],
+        pub(super) cpu: i32,
+        _at_2860: [u8; 532],
+    }
+
     /// `struct rt6key` (`include/net/ip6_fib.h`, 20 bytes, aligned to 4):
     /// `addr` 0, `plen` 16.
     #[cfg_attr(
@@ -12868,7 +13058,7 @@ mod kernel {
 
     /// `struct skb_shared_info` (`include/linux/skbuff.h`, 320 bytes, aligned
     /// to 8): `meta_len` 1, `gso_size` 4, `frag_list` 8, `gso_type` 24, `tskey`
-    /// 28.
+    /// 28, `frags` 48 (17 `skb_frag_t` of 16 bytes).
     #[cfg_attr(
         target_abi = "polyasm",
         rustc_diagnostic_item = "polyasm_ebpf_btf_skb_shared_info"
@@ -12884,7 +13074,8 @@ mod kernel {
         _at_16: [u8; 8],
         pub(super) gso_type: u32,
         pub(super) tskey: u32,
-        _at_32: [u8; 288],
+        _at_32: [u8; 16],
+        pub(super) frags: [[u64; 2]; 17],
     }
 
     /// `struct smc_sock` (`net/smc/smc.h`, 1840 bytes, aligned to 8):
@@ -14009,6 +14200,16 @@ struct BpfPerfEventData<
 /// and `EXPECTED_ATTACH_TYPE` its expected attach type, which together fix
 /// the fields the kernel admits (`is_valid_access` of the program type) and
 /// the helpers it admits (`get_func_proto`).
+///
+/// `HOOK` holds the hook an `lsm` or `lsm_cgroup` program attaches to, the
+/// marker of [`lsm`] its `SEC()` names: the attach target the kernel reads
+/// from `attach_btf_id`, which fixes the range of the return slot and of the
+/// exit (`bpf_lsm_get_retval_range`, `kernel/bpf/bpf_lsm.c:452`) the way
+/// `EXPECTED_ATTACH_TYPE` fixes the attach type. It holds the target an `iter`
+/// program attaches to the same way, the marker of [`iter`] its `SEC()` names,
+/// which fixes the helpers the program reaches (`bpf_iter_get_func_proto`,
+/// `kernel/bpf/bpf_iter.c:370`). Every other program keeps `()`, its attach
+/// target spelled by `N` and the two attach parameters.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_ebpf_context_bpf_raw_tracepoint_args"
@@ -14018,8 +14219,501 @@ struct BpfRawTracepointArgs<
     const N: usize,
     const PROG_TYPE: u32,
     const EXPECTED_ATTACH_TYPE: u32 = 0,
+    HOOK = (),
 > {
     args: [u64; N],
+    hook: core::marker::PhantomData<HOOK>,
+}
+
+/// The hooks of `include/linux/lsm_hook_defs.h` the `lsm` and `lsm_cgroup`
+/// programs attach to, each the attach target the kernel reads from
+/// `attach_btf_id` (the BTF function `bpf_lsm_<hook>`). Each marker takes the
+/// name the `LSM_HOOK` line gives the hook, spelled as a Rust type
+/// (`file_mprotect` reads [`lsm::FileMprotect`]), carries the compiler
+/// identity `polyasm_ebpf_lsm_<hook>` (`polyasm_ebpf_lsm_file_mprotect`), and
+/// states the `LSM_HOOK` line of the 7.3 tree in its doc: the return type,
+/// the default answer and the arguments. [`BpfRawTracepointArgs`] carries the
+/// marker as its `HOOK` parameter, and the compiler reads the range of the
+/// return slot from the identity the way `bpf_lsm_get_retval_range`
+/// (`kernel/bpf/bpf_lsm.c:452`) reads it from `attach_btf_id`: `[0, 1]` for a
+/// hook of `bool_lsm_hooks` (`kernel/bpf/bpf_lsm.c:422`), the slot left out
+/// for a `void` hook (`void_lsm_hooks`, `kernel/bpf/bpf_lsm.c:436`), and
+/// `[-MAX_ERRNO, 0]` for every other hook.
+mod lsm {
+    /// `LSM_HOOK(int, 0, audit_rule_known, struct audit_krule *krule)`
+    /// (`include/linux/lsm_hook_defs.h:434`), a hook of `bool_lsm_hooks`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_audit_rule_known"
+    )]
+    pub(super) struct AuditRuleKnown;
+
+    /// `LSM_HOOK(int, 0, bdev_alloc_security, struct block_device *bdev)`
+    /// (`include/linux/lsm_hook_defs.h:475`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bdev_alloc_security"
+    )]
+    pub(super) struct BdevAllocSecurity;
+
+    /// `LSM_HOOK(void, LSM_RET_VOID, bdev_free_security, struct block_device
+    /// *bdev)` (`include/linux/lsm_hook_defs.h:476`), a `void` hook.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bdev_free_security"
+    )]
+    pub(super) struct BdevFreeSecurity;
+
+    /// `LSM_HOOK(int, 0, bdev_setintegrity, struct block_device *bdev, enum
+    /// lsm_integrity_type type, const void *value, size_t size)`
+    /// (`include/linux/lsm_hook_defs.h:477`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bdev_setintegrity"
+    )]
+    pub(super) struct BdevSetintegrity;
+
+    /// `LSM_HOOK(int, 0, bpf, int cmd, union bpf_attr *attr, unsigned int
+    /// size, bool kernel)` (`include/linux/lsm_hook_defs.h:441`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bpf"
+    )]
+    pub(super) struct Bpf;
+
+    /// `LSM_HOOK(int, 0, bpf_map, struct bpf_map *map, fmode_t fmode)`
+    /// (`include/linux/lsm_hook_defs.h:442`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bpf_map"
+    )]
+    pub(super) struct BpfMap;
+
+    /// `LSM_HOOK(int, 0, bpf_prog_load, struct bpf_prog *prog, union
+    /// bpf_attr *attr, struct bpf_token *token, bool kernel)`
+    /// (`include/linux/lsm_hook_defs.h:447`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bpf_prog_load"
+    )]
+    pub(super) struct BpfProgLoad;
+
+    /// `LSM_HOOK(int, 0, bpf_token_capable, const struct bpf_token *token,
+    /// int cap)` (`include/linux/lsm_hook_defs.h:454`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bpf_token_capable"
+    )]
+    pub(super) struct BpfTokenCapable;
+
+    /// `LSM_HOOK(int, 0, bpf_token_cmd, const struct bpf_token *token, enum
+    /// bpf_cmd cmd)` (`include/linux/lsm_hook_defs.h:453`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bpf_token_cmd"
+    )]
+    pub(super) struct BpfTokenCmd;
+
+    /// `LSM_HOOK(void, LSM_RET_VOID, bprm_committed_creds, const struct
+    /// linux_binprm *bprm)` (`include/linux/lsm_hook_defs.h:56`), a `void`
+    /// hook.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bprm_committed_creds"
+    )]
+    pub(super) struct BprmCommittedCreds;
+
+    /// `LSM_HOOK(int, 0, bprm_creds_for_exec, struct linux_binprm *bprm)`
+    /// (`include/linux/lsm_hook_defs.h:52`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_bprm_creds_for_exec"
+    )]
+    pub(super) struct BprmCredsForExec;
+
+    /// `LSM_HOOK(void, LSM_RET_VOID, file_free_security, struct file *file)`
+    /// (`include/linux/lsm_hook_defs.h:193`), a `void` hook.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_file_free_security"
+    )]
+    pub(super) struct FileFreeSecurity;
+
+    /// `LSM_HOOK(int, 0, file_mprotect, struct vm_area_struct *vma, unsigned
+    /// long reqprot, unsigned long prot)`
+    /// (`include/linux/lsm_hook_defs.h:206`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_file_mprotect"
+    )]
+    pub(super) struct FileMprotect;
+
+    /// `LSM_HOOK(int, 0, file_open, struct file *file)`
+    /// (`include/linux/lsm_hook_defs.h:215`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_file_open"
+    )]
+    pub(super) struct FileOpen;
+
+    /// `LSM_HOOK(int, 0, file_permission, struct file *file, int mask)`
+    /// (`include/linux/lsm_hook_defs.h:190`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_file_permission"
+    )]
+    pub(super) struct FilePermission;
+
+    /// `LSM_HOOK(int, 0, file_receive, struct file *file)`
+    /// (`include/linux/lsm_hook_defs.h:214`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_file_receive"
+    )]
+    pub(super) struct FileReceive;
+
+    /// `LSM_HOOK(int, -EINVAL, getprocattr, struct task_struct *p, const
+    /// char *name, char **value)` (`include/linux/lsm_hook_defs.h:301`), a
+    /// hook of `bpf_lsm_disabled_hooks`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_getprocattr"
+    )]
+    pub(super) struct Getprocattr;
+
+    /// `LSM_HOOK(void, LSM_RET_VOID, inet_csk_clone, struct sock *newsk,
+    /// const struct request_sock *req)` (`include/linux/lsm_hook_defs.h:366`),
+    /// a `void` hook.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_inet_csk_clone"
+    )]
+    pub(super) struct InetCskClone;
+
+    /// `LSM_HOOK(int, 0, inode_getattr, const struct path *path)`
+    /// (`include/linux/lsm_hook_defs.h:147`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_inode_getattr"
+    )]
+    pub(super) struct InodeGetattr;
+
+    /// `LSM_HOOK(int, 0, inode_getxattr, struct dentry *dentry, const char
+    /// *name)` (`include/linux/lsm_hook_defs.h:154`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_inode_getxattr"
+    )]
+    pub(super) struct InodeGetxattr;
+
+    /// `LSM_HOOK(int, 0, inode_rename, struct inode *old_dir, struct dentry
+    /// *old_dentry, struct inode *new_dir, struct dentry *new_dentry)`
+    /// (`include/linux/lsm_hook_defs.h:137`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_inode_rename"
+    )]
+    pub(super) struct InodeRename;
+
+    /// `LSM_HOOK(int, 0, inode_setxattr, struct mnt_idmap *idmap, struct
+    /// dentry *dentry, const char *name, const void *value, size_t size, int
+    /// flags)` (`include/linux/lsm_hook_defs.h:149`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_inode_setxattr"
+    )]
+    pub(super) struct InodeSetxattr;
+
+    /// `LSM_HOOK(int, 0, inode_unlink, struct inode *dir, struct dentry
+    /// *dentry)` (`include/linux/lsm_hook_defs.h:129`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_inode_unlink"
+    )]
+    pub(super) struct InodeUnlink;
+
+    /// `LSM_HOOK(int, 0, inode_xattr_skipcap, const char *name)`
+    /// (`include/linux/lsm_hook_defs.h:148`), a hook of `bool_lsm_hooks`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_inode_xattr_skipcap"
+    )]
+    pub(super) struct InodeXattrSkipcap;
+
+    /// `LSM_HOOK(int, 0, ismaclabel, const char *name)`
+    /// (`include/linux/lsm_hook_defs.h:304`), a hook of
+    /// `bpf_lsm_disabled_hooks`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_ismaclabel"
+    )]
+    pub(super) struct Ismaclabel;
+
+    /// `LSM_HOOK(int, 0, kernel_read_file, struct file *file, enum
+    /// kernel_read_file_id id, bool contents)`
+    /// (`include/linux/lsm_hook_defs.h:236`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_kernel_read_file"
+    )]
+    pub(super) struct KernelReadFile;
+
+    /// `LSM_HOOK(int, 0, kernfs_init_security, struct kernfs_node *kn_dir,
+    /// struct kernfs_node *kn)` (`include/linux/lsm_hook_defs.h:188`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_kernfs_init_security"
+    )]
+    pub(super) struct KernfsInitSecurity;
+
+    /// `LSM_HOOK(int, 0, mmap_file, struct file *file, unsigned long reqprot,
+    /// unsigned long prot, unsigned long flags)`
+    /// (`include/linux/lsm_hook_defs.h:202`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_mmap_file"
+    )]
+    pub(super) struct MmapFile;
+
+    /// `LSM_HOOK(int, -EINVAL, setprocattr, const char *name, void *value,
+    /// size_t size)` (`include/linux/lsm_hook_defs.h:303`), a hook of
+    /// `bpf_lsm_disabled_hooks`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_setprocattr"
+    )]
+    pub(super) struct Setprocattr;
+
+    /// `LSM_HOOK(int, 0, sk_alloc_security, struct sock *sk, int family,
+    /// gfp_t priority)` (`include/linux/lsm_hook_defs.h:358`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_sk_alloc_security"
+    )]
+    pub(super) struct SkAllocSecurity;
+
+    /// `LSM_HOOK(int, 0, socket_bind, struct socket *sock, struct sockaddr
+    /// *address, int addrlen)` (`include/linux/lsm_hook_defs.h:338`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_socket_bind"
+    )]
+    pub(super) struct SocketBind;
+
+    /// `LSM_HOOK(int, 0, socket_connect, struct socket *sock, struct sockaddr
+    /// *address, int addrlen)` (`include/linux/lsm_hook_defs.h:340`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_socket_connect"
+    )]
+    pub(super) struct SocketConnect;
+
+    /// `LSM_HOOK(int, 0, socket_create, int family, int type, int protocol,
+    /// int kern)` (`include/linux/lsm_hook_defs.h:334`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_socket_create"
+    )]
+    pub(super) struct SocketCreate;
+
+    /// `LSM_HOOK(int, 0, socket_post_create, struct socket *sock, int family,
+    /// int type, int protocol, int kern)`
+    /// (`include/linux/lsm_hook_defs.h:335`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_socket_post_create"
+    )]
+    pub(super) struct SocketPostCreate;
+
+    /// `LSM_HOOK(int, 0, socket_sendmsg, struct socket *sock, struct msghdr
+    /// *msg, int size)` (`include/linux/lsm_hook_defs.h:344`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_socket_sendmsg"
+    )]
+    pub(super) struct SocketSendmsg;
+
+    /// `LSM_HOOK(int, 0, task_alloc, struct task_struct *task, u64
+    /// clone_flags)` (`include/linux/lsm_hook_defs.h:218`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_task_alloc"
+    )]
+    pub(super) struct TaskAlloc;
+
+    /// `LSM_HOOK(void, LSM_RET_VOID, task_free, struct task_struct *task)`
+    /// (`include/linux/lsm_hook_defs.h:220`), a `void` hook.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_task_free"
+    )]
+    pub(super) struct TaskFree;
+
+    /// `LSM_HOOK(int, 0, userns_create, const struct cred *cred)`
+    /// (`include/linux/lsm_hook_defs.h:267`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_lsm_userns_create"
+    )]
+    pub(super) struct UsernsCreate;
+}
+
+/// The targets of `bpf_iter_reg` the `iter` programs attach to, each the attach
+/// target the kernel reads from `attach_btf_id` (the BTF function
+/// `bpf_iter_<target>`, `bpf_iter_prog_supported`,
+/// `kernel/bpf/bpf_iter.c:337`). Each marker takes the name of the target,
+/// spelled as a Rust type (`tcp` reads [`iter::Tcp`]), carries the compiler
+/// identity `polyasm_ebpf_iter_<target>` (`polyasm_ebpf_iter_tcp`), and states
+/// the `DEFINE_BPF_ITER_FUNC` line of the 7.3 tree in its doc: the target and
+/// the fields of `struct bpf_iter__<target>` past `meta`.
+/// [`BpfRawTracepointArgs`] carries the marker as its `HOOK` parameter, and the
+/// compiler reads the helpers the program reaches from the identity the way
+/// `bpf_iter_get_func_proto` (`kernel/bpf/bpf_iter.c:370`) reads them from
+/// `attach_btf_id`: the `get_func_proto` of the target, which admits
+/// `bpf_setsockopt` and `bpf_getsockopt` for `tcp` and `unix`.
+mod iter {
+    /// `DEFINE_BPF_ITER_FUNC(bpf_link, struct bpf_iter_meta *meta, struct
+    /// bpf_link *link)` (`kernel/bpf/link_iter.c:42`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_bpf_link"
+    )]
+    pub(super) struct BpfLink;
+
+    /// `DEFINE_BPF_ITER_FUNC(bpf_map, struct bpf_iter_meta *meta, struct
+    /// bpf_map *map)` (`kernel/bpf/map_iter.c:42`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_bpf_map"
+    )]
+    pub(super) struct BpfMap;
+
+    /// `DEFINE_BPF_ITER_FUNC(bpf_map_elem, struct bpf_iter_meta *meta, struct
+    /// bpf_map *map, void *key, void *value)` (`kernel/bpf/map_iter.c:169`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_bpf_map_elem"
+    )]
+    pub(super) struct BpfMapElem;
+
+    /// `DEFINE_BPF_ITER_FUNC(bpf_sk_storage_map, struct bpf_iter_meta *meta,
+    /// struct bpf_map *map, struct sock *sk, void *value)`
+    /// (`net/core/bpf_sk_storage.c:788`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_bpf_sk_storage_map"
+    )]
+    pub(super) struct BpfSkStorageMap;
+
+    /// `DEFINE_BPF_ITER_FUNC(cgroup, struct bpf_iter_meta *meta, struct cgroup
+    /// *cgroup)` (`kernel/bpf/cgroup_iter.c:284`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_cgroup"
+    )]
+    pub(super) struct Cgroup;
+
+    /// `DEFINE_BPF_ITER_FUNC(dmabuf, struct bpf_iter_meta *meta, struct dma_buf
+    /// *dmabuf)` (`kernel/bpf/dmabuf_iter.c:135`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_dmabuf"
+    )]
+    pub(super) struct Dmabuf;
+
+    /// `DEFINE_BPF_ITER_FUNC(ipv6_route, struct bpf_iter_meta *meta, struct
+    /// fib6_info *rt)` (`net/ipv6/route.c:6893`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_ipv6_route"
+    )]
+    pub(super) struct Ipv6Route;
+
+    /// `DEFINE_BPF_ITER_FUNC(kmem_cache, struct bpf_iter_meta *meta, struct
+    /// kmem_cache *s)` (`kernel/bpf/kmem_cache_iter.c:217`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_kmem_cache"
+    )]
+    pub(super) struct KmemCache;
+
+    /// `DEFINE_BPF_ITER_FUNC(ksym, struct bpf_iter_meta *meta, struct
+    /// kallsym_iter *ksym)` (`kernel/kallsyms.c:852`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_ksym"
+    )]
+    pub(super) struct Ksym;
+
+    /// `DEFINE_BPF_ITER_FUNC(netlink, struct bpf_iter_meta *meta, struct
+    /// netlink_sock *sk)` (`net/netlink/af_netlink.c:2762`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_netlink"
+    )]
+    pub(super) struct Netlink;
+
+    /// `DEFINE_BPF_ITER_FUNC(sockmap, struct bpf_iter_meta *meta, struct
+    /// bpf_map *map, void *key, struct sock *sk)` (`net/core/sock_map.c:720`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_sockmap"
+    )]
+    pub(super) struct Sockmap;
+
+    /// `DEFINE_BPF_ITER_FUNC(task, struct bpf_iter_meta *meta, struct
+    /// task_struct *task)` (`kernel/bpf/task_iter.c:175`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_task"
+    )]
+    pub(super) struct Task;
+
+    /// `DEFINE_BPF_ITER_FUNC(task_file, struct bpf_iter_meta *meta, struct
+    /// task_struct *task, u32 fd, struct file *file)`
+    /// (`kernel/bpf/task_iter.c:341`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_task_file"
+    )]
+    pub(super) struct TaskFile;
+
+    /// `DEFINE_BPF_ITER_FUNC(task_vma, struct bpf_iter_meta *meta, struct
+    /// task_struct *task, struct vm_area_struct *vma)`
+    /// (`kernel/bpf/task_iter.c:605`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_task_vma"
+    )]
+    pub(super) struct TaskVma;
+
+    /// `DEFINE_BPF_ITER_FUNC(tcp, struct bpf_iter_meta *meta, struct
+    /// sock_common *sk_common, uid_t uid)` (`net/ipv4/tcp_ipv4.c:3578`), whose
+    /// `bpf_iter_tcp_get_func_proto` (`net/ipv4/tcp_ipv4.c:3617`) admits
+    /// `bpf_setsockopt` and `bpf_getsockopt`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_tcp"
+    )]
+    pub(super) struct Tcp;
+
+    /// `DEFINE_BPF_ITER_FUNC(udp, struct bpf_iter_meta *meta, struct udp_sock
+    /// *udp_sk, uid_t uid, int bucket)` (`net/ipv4/udp.c:3863`).
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_udp"
+    )]
+    pub(super) struct Udp;
+
+    /// `DEFINE_BPF_ITER_FUNC(unix, struct bpf_iter_meta *meta, struct unix_sock
+    /// *unix_sk, uid_t uid)` (`net/unix/af_unix.c:3874`), whose
+    /// `bpf_iter_unix_get_func_proto` (`net/unix/af_unix.c:3913`) admits
+    /// `bpf_setsockopt` and `bpf_getsockopt`.
+    #[cfg_attr(
+        target_abi = "polyasm",
+        rustc_diagnostic_item = "polyasm_ebpf_iter_unix"
+    )]
+    pub(super) struct Unix;
 }
 
 /// `struct bpf_nf_ctx` (`include/net/netfilter/nf_bpf_link.h`, 16 bytes): the
@@ -14616,6 +15310,148 @@ fn field_of<T>(object: *const T, off: usize) -> *const u8 {
 #[inline(always)]
 fn kernel_pointer<T>(address: u64) -> *const T {
     core::ptr::with_exposed_provenance(offset(address))
+}
+
+/// `base->member`: the direct load the source spells of the member at the
+/// [`field`] offset `off` of the struct `T` of [`kernel`], through a BTF
+/// pointer the kernel holds untrusted (a pointer argument of an `fentry`,
+/// `fexit` or `fmod_ret` program and of an `lsm` hook of
+/// `untrusted_lsm_hooks`, and every pointer such a load or a socket cast of
+/// it, `bpf_skc_to_unix_sock`, answers), answering
+/// the member as `U`. `check_ptr_to_btf_access`
+/// (`kernel/bpf/verifier.c:5986`) admits the load where `btf_struct_access`
+/// (`kernel/bpf/btf.c:7432`) finds a member of the width of `U` at `off`, and
+/// types the register by that member: the scalar of a scalar member, the
+/// untrusted BTF pointer of the struct a pointer member names (`U` the
+/// `*const` of that struct of [`kernel`], `sock->sk` reading
+/// `btf_member::<kernel::Socket, *const kernel::Sock>(sock, field!(Socket,
+/// sk))`), and the untrusted read-only memory a pointer to a scalar names
+/// (`PTR_TO_MEM | MEM_RDONLY | PTR_UNTRUSTED`, `skb->head`, `U` the `*const`
+/// of that scalar). The JIT turns the load into the probe load of its width
+/// (`BPF_PROBE_MEM`), which answers zero where the address faults.
+#[cfg_attr(
+    target_abi = "polyasm",
+    rustc_diagnostic_item = "polyasm_ebpf_btf_member"
+)]
+#[inline(always)]
+fn btf_member<T, U: Member>(base: *const T, off: usize) -> U {
+    let mut word = 0_u64;
+    bpf_probe_read_kernel(
+        core::ptr::from_mut(&mut word).cast(),
+        u64::from(U::WIDTH),
+        field_of(base, off),
+    );
+    U::from_word(word)
+}
+
+/// The type of a kernel member [`btf_member`] loads: an integer of the
+/// width of the member, or the pointer the 8 bytes of a pointer member hold.
+trait Member {
+    /// The bytes of the member.
+    const WIDTH: u32;
+
+    /// The member the low [`Member::WIDTH`] bytes of `word` hold.
+    fn from_word(word: u64) -> Self;
+}
+
+impl Member for u8 {
+    const WIDTH: u32 = 1;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        low8(word)
+    }
+}
+
+impl Member for u16 {
+    const WIDTH: u32 = 2;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        low16(word)
+    }
+}
+
+impl Member for u32 {
+    const WIDTH: u32 = 4;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        low32(word)
+    }
+}
+
+impl Member for u64 {
+    const WIDTH: u32 = 8;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        word
+    }
+}
+
+impl Member for i8 {
+    const WIDTH: u32 = 1;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        low8(word).cast_signed()
+    }
+}
+
+impl Member for i16 {
+    const WIDTH: u32 = 2;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        low16(word).cast_signed()
+    }
+}
+
+impl Member for i32 {
+    const WIDTH: u32 = 4;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        low32(word).cast_signed()
+    }
+}
+
+impl Member for i64 {
+    const WIDTH: u32 = 8;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        word.cast_signed()
+    }
+}
+
+impl<T> Member for *const T {
+    const WIDTH: u32 = 8;
+
+    #[inline(always)]
+    fn from_word(word: u64) -> Self {
+        kernel_pointer(word)
+    }
+}
+
+/// `bpf_core_type_id_kernel(type)` (`tools/lib/bpf/bpf_core_read.h:230`): the
+/// BTF id of the struct `T` of [`kernel`] in the kernel BTF, the constant the
+/// loader writes into the `ld_imm64` of the program. The kernel reads it as a
+/// known constant where a kfunc takes it in an argument of the suffix `__k`
+/// (`is_kfunc_arg_constant`, `kernel/bpf/verifier.c:11421`), and
+/// [`bpf_rdonly_cast`] answers an untrusted pointer to the struct it names
+/// (`bpf_core_cast(ptr, type)`, `tools/lib/bpf/bpf_core_read.h:337`). The
+/// compiler reads the struct from the identity `polyasm_ebpf_btf_<struct>` of
+/// `T` (`polyasm_ebpf_btf_sock` for [`kernel::Sock`]), and the body answers 1,
+/// a nonzero id, as the value of the constant.
+#[cfg_attr(
+    target_abi = "polyasm",
+    rustc_diagnostic_item = "polyasm_ebpf_kernel_type_id"
+)]
+#[inline(always)]
+const fn kernel_type_id<T>() -> u64 {
+    1
 }
 
 /// The kernel object a raw pointer names, lent as the reference a kfunc

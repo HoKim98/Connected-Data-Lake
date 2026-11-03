@@ -4487,29 +4487,12 @@ const _: () = {
         BpfMap::new(BPF_MAP_TYPE_PERF_EVENT_ARRAY, 4, 4, 0, 0);
 
     #[inline(always)]
-    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
-        let mut word = 0_u64;
-        bpf_probe_read_kernel(
-            ptr::from_mut(&mut word).cast(),
-            u64::from(size),
-            field_of(pointer, off),
-        );
-        word
-    }
-
-    #[inline(always)]
     fn ifindex(xdp: *const kernel::XdpBuff) -> i32 {
-        let rxq = kernel_pointer::<kernel::XdpRxqInfo>(probe(
-            xdp,
-            field!(XdpBuff, rxq),
-            8,
-        ));
-        let dev = kernel_pointer::<kernel::NetDevice>(probe(
-            rxq,
-            field!(XdpRxqInfo, dev),
-            8,
-        ));
-        low32(probe(dev, field!(NetDevice, ifindex), 4)).cast_signed()
+        let rxq: *const kernel::XdpRxqInfo =
+            btf_member(xdp, field!(XdpBuff, rxq));
+        let dev: *const kernel::NetDevice =
+            btf_member(rxq, field!(XdpRxqInfo, dev));
+        btf_member(dev, field!(NetDevice, ifindex))
     }
 
     #[inline(never)]
@@ -7568,10 +7551,10 @@ const _: () = {
         if retval != 0 || *fexit_triggered {
             return 0;
         }
-        let head = probe(skb, field!(SkBuff, head), 8);
-        let iph = ptr::with_exposed_provenance::<u8>(offset(
-            head.wrapping_add(probe(skb, field!(SkBuff, network_header), 2)),
-        ));
+        let head: *const u8 = btf_member(skb, field!(SkBuff, head));
+        let network_header: u16 =
+            btf_member(skb, field!(SkBuff, network_header));
+        let iph = head.wrapping_add(usize::from(network_header));
         let version = (probe(iph, 0, 1) >> 4) & 0xf;
         if version != u64::from(tgt_ip_version.cast_unsigned()) {
             return 0;
@@ -7580,9 +7563,8 @@ const _: () = {
             || (version == 6 && probe(iph, 6, 1) == 17)
         {
             *fexit_triggered = true;
-            *transport_hdr =
-                low16(probe(skb, field!(SkBuff, transport_header), 2));
-            *network_hdr = low16(probe(skb, field!(SkBuff, network_header), 2));
+            *transport_hdr = btf_member(skb, field!(SkBuff, transport_header));
+            *network_hdr = btf_member(skb, field!(SkBuff, network_header));
         }
         0
     }
@@ -17853,11 +17835,11 @@ const _: () = {
         {
             return -1;
         }
-        *offset += 20;
+        *offset = offset.wrapping_add(20);
         if load8(iphdr, 0) & 0xf < 5 {
             return -1;
         }
-        *offset += ((load8(iphdr, 0) & 0xf) - 5) * 4;
+        *offset = offset.wrapping_add(((load8(iphdr, 0) & 0xf) - 5) * 4);
         0
     }
 
@@ -17872,7 +17854,7 @@ const _: () = {
         {
             return false;
         }
-        *offset += 4;
+        *offset = offset.wrapping_add(4);
         let dst = load16(ports, 0);
         store16(ports, 0, load16(ports, 2));
         store16(ports, 2, dst);
@@ -17923,7 +17905,7 @@ const _: () = {
                     {
                         return false;
                     }
-                    *offset += (load8(e, 1) + 1) * 8;
+                    *offset = offset.wrapping_add((load8(e, 1) + 1) * 8);
                 }
                 _ => {
                     *upper_proto = low8(load8(e, 0));
@@ -17947,7 +17929,7 @@ const _: () = {
         {
             return -1;
         }
-        *offset += 40;
+        *offset = offset.wrapping_add(40);
         if !pkt_skip_ipv6_extension_headers(
             dynptr,
             offset,
@@ -18199,7 +18181,7 @@ const _: () = {
     fn skip_next_hops(offset: &mut u64, n: i32) -> i32 {
         match n {
             1 => {
-                *offset += 4;
+                *offset = offset.wrapping_add(4);
                 -1
             }
             0 => -1,
@@ -18230,7 +18212,7 @@ const _: () = {
         {
             return 2;
         }
-        *offset += 4;
+        *offset = offset.wrapping_add(4);
         skip_next_hops(
             offset,
             low32(load8(encap, 49)).cast_signed()
@@ -18382,7 +18364,7 @@ const _: () = {
             inc(metrics, 16);
             return 0;
         }
-        *offset += 8;
+        *offset = offset.wrapping_add(8);
         if icmp[0] == 0 {
             inc(metrics, 21);
             return 0;
@@ -18435,7 +18417,7 @@ const _: () = {
             inc(metrics, 16);
             return 0;
         }
-        *offset += 8;
+        *offset = offset.wrapping_add(8);
         if icmp6[0] == 129 {
             inc(metrics, 21);
             return 0;
@@ -18497,7 +18479,7 @@ const _: () = {
             inc(metrics, 19);
             return 0;
         }
-        *offset += 20;
+        *offset = offset.wrapping_add(20);
         if (tcp[13] >> 1) & 1 != 0 {
             return 3;
         }
@@ -18535,7 +18517,7 @@ const _: () = {
             inc(metrics, 20);
             return 0;
         }
-        *offset += 8;
+        *offset = offset.wrapping_add(8);
         let tuplen = fill_tuple(
             tuple.as_mut_ptr(),
             info.hdr,

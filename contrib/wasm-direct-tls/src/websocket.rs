@@ -5,10 +5,12 @@
 
 #[cfg(windows)]
 mod owner;
+#[cfg(target_os = "linux")]
+mod linux;
 
 use alloc::{format, rc::Rc, vec::Vec};
 use core::net::{Ipv4Addr, SocketAddr};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use core::{
     cell::RefCell,
     ops::{Deref, DerefMut},
@@ -17,7 +19,7 @@ use core::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use wasm_direct_core::futures::future::poll_fn;
 use wasm_direct_core::{
     builtins,
@@ -33,8 +35,10 @@ use crate::{
 
 use crate::consts::websocket::{GUID, MAX_MESSAGE, READ_SIZE};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 type SharedWriter = Lock<Writer>;
+#[cfg(target_os = "linux")]
+type SharedWriter = linux::Output;
 #[cfg(windows)]
 type SharedWriter = owner::Output;
 
@@ -47,13 +51,13 @@ pub struct Message {
 
 // The writer has one owner while an eDMA send is pending. Other futures
 // register their wakers without retaining a RefCell borrow across an await.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 struct Lock<T> {
     value: RefCell<Option<T>>,
     waiting: RefCell<Vec<Waker>>,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl<T> Lock<T> {
     fn new(value: T) -> Self {
         Self {
@@ -80,13 +84,13 @@ impl<T> Lock<T> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 struct Guard<'a, T> {
     lock: &'a Lock<T>,
     value: Option<T>,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl<T> Deref for Guard<'_, T> {
     type Target = T;
 
@@ -95,14 +99,14 @@ impl<T> Deref for Guard<'_, T> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl<T> DerefMut for Guard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.value.as_mut().unwrap()
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         *self.lock.value.borrow_mut() = self.value.take();
@@ -113,7 +117,7 @@ impl<T> Drop for Guard<'_, T> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Lock<Writer> {
     async fn protect(&self, protection: Protection) -> Result<()> {
         self.lock().await.protection = Some(protection);
@@ -311,12 +315,27 @@ impl Client {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     fn new(fd: RawFd, masked: bool) -> Self {
         Self::from_writer(
             fd,
             masked,
             Lock::new(Writer {
+                fd,
+                protection: None,
+                masked,
+            }),
+        )
+    }
+
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    #[cfg(target_os = "linux")]
+    fn new(fd: RawFd, masked: bool) -> Self {
+        Self::from_writer(
+            fd,
+            masked,
+            linux::Output::new(Writer {
                 fd,
                 protection: None,
                 masked,
@@ -369,6 +388,14 @@ impl Client {
     // The session closes its transport before retiring pending receive work.
     pub fn take_socket(&mut self) -> Option<OwnedFd> {
         self.socket.take()
+    }
+
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+    // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+    // The caller retains this client while interrupting its native socket,
+    // then awaits the submitted operation before closing the descriptor.
+    pub fn socket_fd(&self) -> Option<RawFd> {
+        self.socket.as_ref().map(AsRawFd::as_raw_fd)
     }
 
     // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
@@ -468,14 +495,23 @@ impl Client {
                     let mut lines = head.split("\r\n");
                     let status = lines.next().unwrap_or("").split_ascii_whitespace().collect::<Vec<_>>();
                     let mut valid = status.first() == Some(&"HTTP/1.1") && status.get(1) == Some(&"101");
-                    let (mut upgraded, mut connected, mut accepted) = (false, false, false);
+                    let (mut upgraded, mut connected, mut accepted, mut negotiated) = (false, false, false, false);
                     for line in lines {
                         let Some((name, value)) = line.split_once(':') else { bail!(InvalidData, "invalid WebSocket response header"); };
                         let value = value.trim();
                         if name.eq_ignore_ascii_case("upgrade") { upgraded = value.eq_ignore_ascii_case("websocket"); }
                         if name.eq_ignore_ascii_case("connection") { connected = value.split(',').any(|part| part.trim().eq_ignore_ascii_case("upgrade")); }
                         if name.eq_ignore_ascii_case("sec-websocket-accept") { valid &= !accepted; accepted = value == accept; }
-                        if name.eq_ignore_ascii_case("sec-websocket-extensions") || name.eq_ignore_ascii_case("sec-websocket-protocol") { valid = false; }
+                        if name.eq_ignore_ascii_case("sec-websocket-extensions") { valid = false; }
+                        // 교시: "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?"
+                        // Kubernetes command streams select one offered channel protocol.
+                        if name.eq_ignore_ascii_case("sec-websocket-protocol") {
+                            valid &= !negotiated && !value.is_empty() && headers.iter().any(|(name, offered)| {
+                                name.eq_ignore_ascii_case("sec-websocket-protocol")
+                                    && offered.split(',').any(|protocol| protocol.trim() == value)
+                            });
+                            negotiated = true;
+                        }
                     }
                     if !(valid && upgraded && connected && accepted) { bail!(InvalidData, "the peer rejected the WebSocket upgrade"); }
                     reader.offset = end + 4;
@@ -514,7 +550,7 @@ impl Client {
             Some(socket) => socket.close().await,
             None => Ok(()),
         };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let closed = closed.and(self.writer.close().await);
         closed
     }
@@ -527,6 +563,13 @@ pub struct Sender<'a> {
 }
 
 impl Sender<'_> {
+    // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너 재시작 시
+    // 휘발되도록 보장되어야 한다."
+    // The receive owner retains its eDMA storage through the peer's close.
+    pub async fn close(&self) -> Result<()> {
+        self.writer.frame(crate::consts::websocket::CLOSE, &[]).await
+    }
+
     pub async fn send(&self, text: bool, bytes: &[u8]) -> Result<()> {
         if text {
             core::str::from_utf8(bytes)?;

@@ -178,7 +178,7 @@ case "$CDL_FORMAT" in
         ;;
     rpm)
         if [ "$CDL_FAMILY" = suse ]; then
-            as_root zypper --non-interactive install "$CDL_PACKAGE"
+            as_root zypper --non-interactive install --allow-unsigned-rpm "$CDL_PACKAGE"
         elif command -v dnf >/dev/null 2>&1; then
             as_root dnf install -y "$CDL_PACKAGE"
         elif command -v yum >/dev/null 2>&1; then

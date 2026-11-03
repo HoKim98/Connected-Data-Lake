@@ -2201,6 +2201,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
@@ -6317,26 +6318,16 @@ const _: () = {
 /// ors `local_port << 8` (68) into `cookie_value`, returning 1; the
 /// `fexit/inet_stream_connect` program reads `uaddr->sa_family` (2 bytes of
 /// `struct sockaddr`) and `sock->sk` (`struct socket`) through its BTF
-/// pointer arguments, the 4 arguments and the `int` return slot of its
-/// target forming its context, returns 0 for a family other than `AF_INET6`, at
-/// a null storage of `sock->sk` and at a `cookie_key` other than the cookie of
-/// `sock->sk`, and otherwise ors `0xF0` into `cookie_value`, returning 0.
+/// pointer arguments ([`btf_member`]), the 4 arguments and the `int` return
+/// slot of its target forming its context, returns 0 for a family other than
+/// `AF_INET6`, at a null storage of `sock->sk` and at a `cookie_key` other than
+/// the cookie of `sock->sk`, and otherwise ors `0xF0` into `cookie_value`,
+/// returning 0.
 /// `prog_tests/socket_cookie.c` states `ASSERT_OK_PTR(skel, "skel_open")` on
 /// `socket_cookie_prog__open_and_load`: the kernel loads the three programs.
 const _: () = {
     static SOCKET_COOKIES: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_SK_STORAGE, 4, 16, 0, BPF_F_NO_PREALLOC);
-
-    #[inline(always)]
-    fn probe<T>(pointer: *const T, off: usize, size: u32) -> u64 {
-        let mut word = 0_u64;
-        bpf_probe_read_kernel(
-            ptr::from_mut(&mut word).cast(),
-            u64::from(size),
-            field_of(pointer, off),
-        );
-        word
-    }
 
     #[inline(never)]
     fn set_cookie(
@@ -6406,17 +6397,17 @@ const _: () = {
             ptr::from_ref(context).cast::<u8>(),
             8,
         ));
-        if probe(uaddr, field!(Sockaddr, sa_family), 2) != 10 {
+        if btf_member::<_, u16>(uaddr, field!(Sockaddr, sa_family)) != 10 {
             return 0;
         }
-        let sk: *const u8 = kernel_pointer(probe(sock, field!(Socket, sk), 8));
+        let sk: *const kernel::Sock = btf_member(sock, field!(Socket, sk));
         let p =
             bpf_sk_storage_get(socket_cookies, sk.cast(), ptr::null_mut(), 0);
         if p.is_null() {
             return 0;
         }
-        let sk: *const u8 = kernel_pointer(probe(sock, field!(Socket, sk), 8));
-        if load64(p, 0) != bpf_get_socket_cookie(sk) {
+        let sk: *const kernel::Sock = btf_member(sock, field!(Socket, sk));
+        if load64(p, 0) != bpf_get_socket_cookie(sk.cast()) {
             return 0;
         }
         store32(p, 8, load32(p, 8) | 0xF0);

@@ -25,6 +25,7 @@ pub(super) struct Enrollments {
 pub(super) enum Command {
     Begin(User, String, bool, TypedTx<Result<bool>>),
     Read(String, TypedTx<Result<Value>>),
+    #[cfg(feature = "relay")]
     Registered(String, u64, Result<()>),
     #[cfg(feature = "inventory")]
     Discover(User, TypedTx<bool>),
@@ -193,6 +194,7 @@ pub(super) async fn run(
     let mut entries = BTreeMap::<String, Enrollment>::new();
     let mut registrations = BTreeMap::<u64, LocalJoinHandle<()>>::new();
     let mut retiring = crate::task::Retiring::new();
+    #[cfg(feature = "relay")]
     let mut next_attempt = 0_u64;
     let mut cancelled = false;
     let mut closing = None;
@@ -233,51 +235,58 @@ pub(super) async fn run(
                         answer(reply, Ok(true)).await;
                         continue;
                     }
-                    if entries.get(&user.sub).is_some_and(|entry| {
-                        entry.value.is_none() && entry.token == token
-                    }) {
-                        answer(reply, Ok(true)).await;
-                        continue;
-                    }
-                    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당
-                    // 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
-                    let replies = entries
-                        .remove(&user.sub)
-                        .map(|entry| entry.replies)
-                        .unwrap_or_default();
-                    next_attempt = next_attempt.wrapping_add(1);
-                    while registrations.contains_key(&next_attempt) {
+                    // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야
+                    // 한다."
+                    #[cfg(feature = "relay")]
+                    {
+                        if entries.get(&user.sub).is_some_and(|entry| {
+                            entry.value.is_none() && entry.token == token
+                        }) {
+                            answer(reply, Ok(true)).await;
+                            continue;
+                        }
+                        // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당
+                        // 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+                        let replies = entries
+                            .remove(&user.sub)
+                            .map(|entry| entry.replies)
+                            .unwrap_or_default();
                         next_attempt = next_attempt.wrapping_add(1);
-                    }
-                    let attempt = next_attempt;
-                    let registered = commands.tx.detach();
-                    let resident = state.clone();
-                    let subject = user.sub.clone();
-                    let current_token = token.clone();
-                    let work = spawn_local(async move {
-                        let result = crate::relay::register(
-                            &resident.settings,
-                            &resident.identity,
-                            &token,
-                        )
-                        .await;
-                        let _ = registered
-                            .send(Command::Registered(subject, attempt, result))
+                        while registrations.contains_key(&next_attempt) {
+                            next_attempt = next_attempt.wrapping_add(1);
+                        }
+                        let attempt = next_attempt;
+                        let registered = commands.tx.detach();
+                        let resident = state.clone();
+                        let subject = user.sub.clone();
+                        let current_token = token.clone();
+                        let work = spawn_local(async move {
+                            let result = crate::relay::register(
+                                &resident.settings,
+                                &resident.identity,
+                                &token,
+                            )
                             .await;
-                    });
-                    registrations.insert(attempt, work);
-                    entries.insert(
-                        user.sub.clone(),
-                        Enrollment {
-                            user,
-                            token: current_token,
-                            attempt,
-                            generation: None,
-                            value: None,
-                            replies,
-                        },
-                    );
-                    answer(reply, Ok(true)).await;
+                            let _ = registered
+                                .send(Command::Registered(
+                                    subject, attempt, result,
+                                ))
+                                .await;
+                        });
+                        registrations.insert(attempt, work);
+                        entries.insert(
+                            user.sub.clone(),
+                            Enrollment {
+                                user,
+                                token: current_token,
+                                attempt,
+                                generation: None,
+                                value: None,
+                                replies,
+                            },
+                        );
+                        answer(reply, Ok(true)).await;
+                    }
                 }
                 Command::Read(subject, reply) => {
                     match entries.get_mut(&subject) {
@@ -301,6 +310,7 @@ pub(super) async fn run(
                         });
                     }
                 }
+                #[cfg(feature = "relay")]
                 Command::Registered(subject, attempt, registration) => {
                     if let Some(work) = registrations.remove(&attempt) {
                         retiring.push(async move {

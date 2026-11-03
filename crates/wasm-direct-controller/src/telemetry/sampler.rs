@@ -1,13 +1,16 @@
-use super::{consts, native};
+use super::consts;
+#[cfg(target_os = "linux")]
+use super::linux::{Counters, sample};
+#[cfg(not(target_os = "linux"))]
+use super::native;
 use crate::Settings;
 use crate::task::LocalJoinHandle;
-#[cfg(not(windows))]
-use crate::tool::Job;
 use alloc::vec::Vec;
-#[cfg(not(windows))]
-use core::time::Duration;
+#[cfg(not(target_os = "linux"))]
 use sysinfo::{Disks, Networks, System};
-use wasm_direct_console::telemetry::{Disk, Network, Sample};
+#[cfg(not(target_os = "linux"))]
+use wasm_direct_console::telemetry::Network;
+use wasm_direct_console::telemetry::{Disk, Sample};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -16,6 +19,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
+#[cfg(not(target_os = "linux"))]
 struct Counters {
     system: System,
     networks: Networks,
@@ -34,7 +38,7 @@ enum Command {
     Close(TypedTx<bool>),
 }
 
-fn rate(bytes: u64, elapsed: u64) -> u64 {
+pub(super) fn rate(bytes: u64, elapsed: u64) -> u64 {
     let value = u128::from(bytes) * u128::from(consts::NANOSECONDS)
         / u128::from(elapsed.max(1));
     u64::try_from(value).unwrap_or(u64::MAX)
@@ -117,6 +121,7 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
     result.and(read).and(write)
 }
 
+#[cfg(not(target_os = "linux"))]
 async fn sample(
     settings: &Settings,
     counters: &mut Option<Counters>,
@@ -195,8 +200,9 @@ async fn sample(
     Ok(sample)
 }
 
-/// Only the one-shot native probe calls OS volume queries. A FUSE volume may
+/// Only the resident probe worker calls OS volume queries. A FUSE volume may
 /// need the resident controller to answer while the OS waits for its counters.
+#[cfg(not(target_os = "linux"))]
 pub fn disk_snapshot() -> Vec<Disk> {
     Disks::new_with_refreshed_list_specifics(
         sysinfo::DiskRefreshKind::nothing().with_storage(),
@@ -214,19 +220,38 @@ pub fn disk_snapshot() -> Vec<Disk> {
     .collect()
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) async fn volumes(
+    settings: &Settings,
+) -> Result<Vec<super::linux::Volume>> {
+    observations(settings).await
+}
+
 pub(crate) async fn disks(settings: &Settings) -> Result<Vec<Disk>> {
-    #[cfg(windows)]
-    let result = settings.tools().probe(crate::tool::Probe::Disks).await?;
-    #[cfg(not(windows))]
-    let executable = crate::platform::executable().await?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Ok(volumes(settings)
+            .await?
+            .into_iter()
+            .map(|volume| volume.disk)
+            .collect())
+    }
+    #[cfg(not(target_os = "linux"))]
+    observations(settings).await
+}
+
+async fn observations<T: serde::de::DeserializeOwned>(
+    settings: &Settings,
+) -> Result<T> {
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+    // The resident's eDMA worker owns native disk observations on each OS.
     let result = settings
         .tools()
-        .run(
-            Job::new(&executable, &["disk-snapshot"]),
-            Duration::from_secs(consts::DISK_SECONDS),
-        )
-        .await;
+        .probe(crate::tool::Probe::Disks {
+            #[cfg(target_os = "linux")]
+            tools: settings.tools(),
+        })
+        .await?;
     if !result.ok() {
         bail!(
             Other,

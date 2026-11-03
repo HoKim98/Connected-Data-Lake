@@ -1618,7 +1618,12 @@ const _: () = {
 
     #[inline(never)]
     fn lsm_file_permission_prog(
-        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FilePermission,
+        >,
     ) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
@@ -1627,7 +1632,12 @@ const _: () = {
 
     #[inline(never)]
     fn lsm_kernfs_init_security_prog(
-        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::KernfsInitSecurity,
+        >,
     ) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let _ = context;
@@ -1636,7 +1646,12 @@ const _: () = {
 
     #[inline(never)]
     fn lsm_kernfs_init_security_entry(
-        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::KernfsInitSecurity,
+        >,
     ) -> u64 {
         let jmp_table = &raw const JMP_TABLE;
         let context = core::ptr::from_ref(context).cast::<u8>();

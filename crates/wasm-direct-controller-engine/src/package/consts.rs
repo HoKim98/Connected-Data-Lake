@@ -26,3 +26,4 @@ pub(super) const URI_HEX: &[u8; 16] = b"0123456789ABCDEF";
 pub(super) const WORKERS: usize = 1;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const COMPLETION_END_BYTES: u64 = 1;
+pub(super) const RETIREMENT_MILLISECONDS: u64 = 10;

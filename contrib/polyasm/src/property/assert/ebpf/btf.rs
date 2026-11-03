@@ -324,12 +324,11 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
-        let r1: *const u8 = ptr::with_exposed_provenance(offset(load64(
+        let r1 = kernel_pointer::<kernel::SkbSharedInfo>(load64(
             core::ptr::from_ref(context).cast::<u8>(),
             0,
-        )));
-        let mut r2 = 0_u64;
-        bpf_probe_read_kernel((&raw mut r2).cast(), 8, r1.wrapping_add(48));
+        ));
+        let _r2: u64 = btf_member(r1, field!(SkbSharedInfo, frags));
         0
     }
 
@@ -1096,12 +1095,12 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
-        let arg = kernel_pointer::<u8>(load64(
+        let arg = kernel_pointer::<kernel::BpfTestmodBtfTypeTag2>(load64(
             ptr::from_ref(context).cast::<u8>(),
             0,
         ));
-        let mut p = 0_u64;
-        bpf_probe_read_kernel((&raw mut p).cast(), 8, arg);
+        let _p: *const kernel::BpfTestmodBtfTypeTag1 =
+            btf_member(arg, field!(BpfTestmodBtfTypeTag2, p));
         ended();
         0
     }
@@ -1141,12 +1140,12 @@ const _: () = {
             BPF_TRACE_FENTRY,
         >,
     ) -> u64 {
-        let arg = kernel_pointer::<u8>(load64(
+        let arg = kernel_pointer::<kernel::BpfTestmodBtfTypeTag3>(load64(
             ptr::from_ref(context).cast::<u8>(),
             0,
         ));
-        let mut p = 0_u64;
-        bpf_probe_read_kernel((&raw mut p).cast(), 8, arg);
+        let _p: *const kernel::BpfTestmodBtfTypeTag1 =
+            btf_member(arg, field!(BpfTestmodBtfTypeTag3, p));
         ended();
         0
     }
@@ -1212,14 +1211,15 @@ const _: () = {
 /// `const` ksym stands as read-only memory, so the store into it and its
 /// pass to a parameter of writable memory read as [`ended`].
 const _: () = {
+    static BPF_PROG_ACTIVE: PerCpu<i32> = PerCpu::new();
+
     #[inline(never)]
     fn handler1(
         _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        bpf_prog_active: &i32,
     ) -> u64 {
         let cpu = low32(bpf_get_smp_processor_id());
         let active = bpf_per_cpu_ptr(
-            ptr::from_ref(bpf_prog_active).cast(),
+            (&raw const BPF_PROG_ACTIVE).cast(),
             u64::from(cpu),
         );
         if !active.is_null() {
@@ -1231,9 +1231,8 @@ const _: () = {
     #[inline(never)]
     fn handler2(
         _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        bpf_prog_active: &i32,
     ) -> u64 {
-        let _active = bpf_this_cpu_ptr(ptr::from_ref(bpf_prog_active).cast());
+        let _active = bpf_this_cpu_ptr((&raw const BPF_PROG_ACTIVE).cast());
         ended();
         0
     }
@@ -1245,26 +1244,27 @@ const _: () = {
 /// program takes the copies of the ksyms `runqueues` (`struct rq`) and
 /// `bpf_prog_active` that `bpf_per_cpu_ptr` answers for the current CPU,
 /// and past the null check of the second alone loads the `int` it points
-/// to and the `cpu` of the first (3688 of `struct rq` on x86-64).
+/// to and the `cpu` of the first (2856 of `struct rq`).
 /// "null_check" of `prog_tests/ksyms_btf.c` states `CHECK(skel, "skel_open",
 /// "unexpected load of a prog missing null check")`: the kernel ends the
 /// load at the field load through the copy it holds possibly null.
 const _: () = {
+    static RUNQUEUES: PerCpu<kernel::Rq> = PerCpu::new();
+    static BPF_PROG_ACTIVE: PerCpu<i32> = PerCpu::new();
+
     #[inline(never)]
     fn handler(
         _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        runqueues: &u8,
-        bpf_prog_active: &i32,
     ) -> u64 {
         let cpu = low32(bpf_get_smp_processor_id());
-        let rq = bpf_per_cpu_ptr(ptr::from_ref(runqueues), u64::from(cpu));
+        let rq = bpf_per_cpu_ptr((&raw const RUNQUEUES).cast(), u64::from(cpu));
         let active = bpf_per_cpu_ptr(
-            ptr::from_ref(bpf_prog_active).cast(),
+            (&raw const BPF_PROG_ACTIVE).cast(),
             u64::from(cpu),
         );
         if !active.is_null() {
             let _active = load32(active, 0);
-            let _cpu = load32(rq, 3688);
+            let _cpu = load32(rq, field!(Rq, cpu).cast_signed());
         }
         0
     }
@@ -2779,12 +2779,7 @@ const _: () = {
         }
         let val = bpf_map_lookup_elem(map, ptr::from_ref(&key).cast());
         if !val.is_null() {
-            let mut mtu: u32 = 0;
-            bpf_probe_read_kernel(
-                (&raw mut mtu).cast(),
-                4,
-                field_of(dev, field!(NetDevice, mtu)),
-            );
+            let mtu: u32 = btf_member(dev, field!(NetDevice, mtu));
             let value =
                 random[2].wrapping_add(v.cast_unsigned()).wrapping_add(mtu);
             store32(val, 0, u64::from(value));
@@ -2839,8 +2834,9 @@ const _: () = {
             core::ptr::from_ref(context).cast::<u8>(),
             8,
         ));
-        let v = btf_load32(dev, field!(NetDevice, ifindex))
-            .wrapping_add(btf_load32(skb, field!(SkBuff, len)));
+        let v = btf_member::<_, i32>(dev, field!(NetDevice, ifindex))
+            .cast_unsigned()
+            .wrapping_add(btf_member::<_, u32>(skb, field!(SkBuff, len)));
         randmap(v.cast_signed(), dev, random)
     }
 
@@ -2861,8 +2857,9 @@ const _: () = {
             core::ptr::from_ref(context).cast::<u8>(),
             8,
         ));
-        let v = btf_load32(dev, field!(NetDevice, ifindex))
-            .wrapping_add(btf_load32(skb, field!(SkBuff, len)));
+        let v = btf_member::<_, i32>(dev, field!(NetDevice, ifindex))
+            .cast_unsigned()
+            .wrapping_add(btf_member::<_, u32>(skb, field!(SkBuff, len)));
         randmap(v.cast_signed(), dev, random)
     }
 
@@ -3447,7 +3444,7 @@ const _: () = {
 };
 
 /// `progs/test_ksyms_weak.c:36`, `pass_handler`: the `raw_tp/sys_enter`
-/// program stores `rq->cpu` (3688 of `struct rq` on x86-64) of
+/// program stores `rq->cpu` (2856 of `struct rq`) of
 /// `bpf_per_cpu_ptr(&runqueues, 0)` into the `int` global
 /// `out__existing_typed` past the null check and `bpf_ksym_exists`, the
 /// address of the typeless weak ksym `bpf_prog_active` and of the missing
@@ -3460,10 +3457,11 @@ const _: () = {
 /// "test_ksyms_weak__open_and_load")` and the same on the light skeleton:
 /// the kernel loads the program.
 const _: () = {
+    static RUNQUEUES: PerCpu<kernel::Rq> = PerCpu::new();
+
     #[inline(never)]
     fn pass_handler(
         _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        runqueues: &u8,
         bpf_prog_active: &u8,
         out_existing_typed: &mut i32,
         out_existing_typeless: &mut u64,
@@ -3475,9 +3473,10 @@ const _: () = {
         let bpf_task_acquire_exists = true;
         let bpf_testmod_test_mod_kfunc_exists = true;
         let invalid_kfunc_exists = false;
-        let rq = bpf_per_cpu_ptr(ptr::from_ref(runqueues), 0);
-        if !rq.is_null() && address(ptr::from_ref(runqueues)) != 0 {
-            *out_existing_typed = low32(load32(rq, 3688)).cast_signed();
+        let rq = bpf_per_cpu_ptr((&raw const RUNQUEUES).cast(), 0);
+        if !rq.is_null() && address(&raw const RUNQUEUES) != 0 {
+            *out_existing_typed =
+                low32(load32(rq, field!(Rq, cpu).cast_signed())).cast_signed();
         }
         *out_existing_typeless = address(ptr::from_ref(bpf_prog_active));
         *out_non_existent_typeless = bpf_link_fops1;
@@ -3514,10 +3513,11 @@ const _: () = {
 const _: () = {
     const X: i32 = 0;
 
+    static BPF_TESTMOD_KSYM_PERCPU: PerCpu<i32> = PerCpu::new();
+
     #[inline(never)]
     fn load(
         context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        bpf_testmod_ksym_percpu: &i32,
         out_bpf_testmod_ksym: &mut i32,
     ) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
@@ -3527,7 +3527,7 @@ const _: () = {
         }
         bpf_testmod_test_mod_kfunc(42);
         let value =
-            bpf_this_cpu_ptr(ptr::from_ref(bpf_testmod_ksym_percpu).cast());
+            bpf_this_cpu_ptr((&raw const BPF_TESTMOD_KSYM_PERCPU).cast());
         *out_bpf_testmod_ksym = low32(load32(value, 0)).cast_signed();
         0
     }
@@ -3549,7 +3549,7 @@ const _: () = {
 /// `bpf_prog_active` (`int`) into `out__runqueues_addr` and
 /// `out__bpf_prog_active_addr`; past the null check of each answer of
 /// `bpf_per_cpu_ptr` on the CPU `bpf_get_smp_processor_id()` answers, the
-/// `cpu` of the run queue (3688 of `struct rq` on x86-64) into `out__rq_cpu`
+/// `cpu` of the run queue (2856 of `struct rq`) into `out__rq_cpu`
 /// and the `int` into `out__bpf_prog_active`; the `cpu` of
 /// `bpf_per_cpu_ptr(&runqueues, 0)` past its null check into
 /// `out__cpu_0_rq_cpu`; and the same two fields of the answers of
@@ -3558,35 +3558,37 @@ const _: () = {
 /// `prog_tests/ksyms_btf.c` ("basic") states `CHECK(!skel, "skel_open",
 /// "failed to open and load skeleton\n")`: the kernel loads the program.
 const _: () = {
+    static RUNQUEUES: PerCpu<kernel::Rq> = PerCpu::new();
+    static BPF_PROG_ACTIVE: PerCpu<i32> = PerCpu::new();
+
     #[inline(never)]
     fn handler(
         _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        runqueues: &u8,
-        bpf_prog_active: &i32,
         out_addr: &mut [u64; 2],
         out: &mut [u32; 5],
     ) -> u64 {
-        out_addr[0] = address(ptr::from_ref(runqueues));
-        out_addr[1] = address(ptr::from_ref(bpf_prog_active));
+        let cpu_off = field!(Rq, cpu).cast_signed();
+        out_addr[0] = address(&raw const RUNQUEUES);
+        out_addr[1] = address(&raw const BPF_PROG_ACTIVE);
         let cpu = low32(bpf_get_smp_processor_id());
-        let rq = bpf_per_cpu_ptr(ptr::from_ref(runqueues), u64::from(cpu));
+        let rq = bpf_per_cpu_ptr((&raw const RUNQUEUES).cast(), u64::from(cpu));
         if !rq.is_null() {
-            out[0] = low32(load32(rq, 3688));
+            out[0] = low32(load32(rq, cpu_off));
         }
         let active = bpf_per_cpu_ptr(
-            ptr::from_ref(bpf_prog_active).cast(),
+            (&raw const BPF_PROG_ACTIVE).cast(),
             u64::from(cpu),
         );
         if !active.is_null() {
             out[1] = low32(load32(active, 0));
         }
-        let rq = bpf_per_cpu_ptr(ptr::from_ref(runqueues), 0);
+        let rq = bpf_per_cpu_ptr((&raw const RUNQUEUES).cast(), 0);
         if !rq.is_null() {
-            out[4] = low32(load32(rq, 3688));
+            out[4] = low32(load32(rq, cpu_off));
         }
-        let rq = bpf_this_cpu_ptr(ptr::from_ref(runqueues));
-        out[2] = low32(load32(rq, 3688));
-        let active = bpf_this_cpu_ptr(ptr::from_ref(bpf_prog_active).cast());
+        let rq = bpf_this_cpu_ptr((&raw const RUNQUEUES).cast());
+        out[2] = low32(load32(rq, cpu_off));
+        let active = bpf_this_cpu_ptr((&raw const BPF_PROG_ACTIVE).cast());
         out[3] = low32(load32(active, 0));
         0
     }
@@ -3618,9 +3620,11 @@ const _: () = {
     const SOFTIRQ_MASK: i32 = ((1 << 8) - 1) << 8;
     const SOFTIRQ_OFFSET: i32 = 1 << 8;
 
+    static __PREEMPT_COUNT: PerCpu<i32> = PerCpu::new();
+
     #[inline(always)]
-    fn get_preempt_count(__preempt_count: &i32) -> i32 {
-        let pcnt = bpf_this_cpu_ptr(ptr::from_ref(__preempt_count).cast());
+    fn get_preempt_count() -> i32 {
+        let pcnt = bpf_this_cpu_ptr((&raw const __PREEMPT_COUNT).cast());
         low32(load32(pcnt, 0)).cast_signed()
     }
 
@@ -3634,11 +3638,10 @@ const _: () = {
     #[inline(never)]
     fn trigger_all_contexts(
         _context: &Syscall<BPF_PROG_TYPE_SYSCALL>,
-        __preempt_count: &i32,
         count_task: &mut i32,
     ) -> u64 {
         sleepable();
-        let pcnt = get_preempt_count(__preempt_count);
+        let pcnt = get_preempt_count();
         let in_task = if CONFIG_PREEMPT_RT {
             let _tsk = bpf_get_current_task_btf();
             (pcnt & (NMI_MASK | HARDIRQ_MASK))
@@ -3661,10 +3664,9 @@ const _: () = {
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        __preempt_count: &i32,
         count_hardirq: &mut i32,
     ) -> u64 {
-        if get_preempt_count(__preempt_count) & HARDIRQ_MASK != 0 {
+        if get_preempt_count() & HARDIRQ_MASK != 0 {
             add_one(count_hardirq);
         }
         0
@@ -3677,10 +3679,9 @@ const _: () = {
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_FENTRY,
         >,
-        __preempt_count: &i32,
         count_softirq: &mut i32,
     ) -> u64 {
-        let pcnt = get_preempt_count(__preempt_count);
+        let pcnt = get_preempt_count();
         let in_serving_softirq = if CONFIG_PREEMPT_RT {
             let _tsk = bpf_get_current_task_btf();
             low32(ended()).cast_signed() & SOFTIRQ_MASK & SOFTIRQ_OFFSET
@@ -3928,7 +3929,7 @@ const _: () = {
                         core_read(parent, TASK_START_TIME, 8),
                     );
                     store32(ancestors_data, 64, u64::from(num_ancestors));
-                    num_ancestors += 1;
+                    num_ancestors = num_ancestors.wrapping_add(1);
                 }
             }
 

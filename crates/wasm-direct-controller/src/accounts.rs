@@ -141,6 +141,10 @@ impl Accounts {
                 .preferences
                 .clone()
                 .ok_or(ErrorKind::NotConnected)?,
+            // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+            #[cfg(target_os = "linux")]
+            controller: crate::platform::machine_uuid().await,
+            #[cfg(not(target_os = "linux"))]
             controller: crate::platform::machine_id().await,
             origin: settings.config.anonymous_link_origin.clone(),
             keys: BTreeMap::new(),

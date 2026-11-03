@@ -21,8 +21,12 @@ pub const RESCAN_SECONDS: u64 = 60;
 pub const UPDATE_SECONDS: u64 = 30 * 60;
 pub const ENV_UPDATE_SECONDS: &str = "WASM_DIRECT_CONTROLLER_UPDATE_SECONDS";
 pub const TOOL_POLL_MILLISECONDS: u64 = 25;
+// 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
+// 아무것도 하지 않고 무한히 대기만 하는 상태가 된다."
+pub const IDLE_REQUESTS: i32 = 1;
 pub(crate) const TASK_COMPLETIONS: i32 = 1;
 pub(crate) const TASK_COMPLETION_END_BYTES: u64 = 1;
+#[cfg(windows)]
 pub(crate) const REQUEST_WAIT_SECONDS: u64 = 1;
 // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
 // 순서대로 두어야 한다."
@@ -46,6 +50,8 @@ pub const ENV_PATH: &str = "PATH";
 pub const ENV_TEMP: &str = "TEMP";
 pub const ENV_SESSION: &str = "SESSIONNAME";
 pub const ENV_DISPLAY: &str = "DISPLAY";
+#[cfg(target_os = "linux")]
+pub const ENV_XAUTHORITY: &str = "XAUTHORITY";
 pub const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 pub const ENV_SSH_CONNECTION: &str = "SSH_CONNECTION";
 pub const ENV_PROGRAM_FILES: &str = "ProgramFiles";

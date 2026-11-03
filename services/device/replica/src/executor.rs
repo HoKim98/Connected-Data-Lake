@@ -12,7 +12,7 @@ use polytime_core::{
 };
 use polytime_plugin_signal::SignalPlugin;
 use wasm_direct_core::error::bail;
-use wasm_direct_service_device_smartssd::kernel::attach;
+use wasm_direct_service_device_smartssd::kernel::{attach, frame, shared};
 
 pub struct Executor<const WORDS: usize> {
     image: Arc<Executable>,
@@ -34,11 +34,14 @@ pub struct Executable {
 enum Body {
     Interpreted(Prepared),
     Kernel(attach::FrameImage),
+    Storage(Arc<shared::Image>),
     Native(fn(&[u64], &mut [u64])),
 }
 
 struct Memory {
     bytes: Vec<u8>,
+    session: Option<attach::FrameSession>,
+    storage: Option<shared::Session>,
     registers: [u64; 64],
     windows: Windows,
 }
@@ -66,6 +69,8 @@ impl<const WORDS: usize> Executor<WORDS> {
         if image.words != WORDS { return Err(io::ErrorKind::InvalidInput.into()); }
         let mut memory = Memory {
             bytes: vec![0; if matches!(image.program, Body::Interpreted(_)) { image.stack + (64 << 10) } else { 0 }], registers: [0; 64],
+            session: match &image.program { Body::Kernel(image) => Some(image.session()?), _ => None },
+            storage: match &image.program { Body::Storage(image) => Some(image.session()?), _ => None },
             windows: Windows { linear_bytes: image.stack as u64, stack_base: image.stack as u64,
                 stack_bytes: 64 << 10, read_only_bytes: image.data.len() as u64,
                 max_access_bytes: 64 },
@@ -82,12 +87,18 @@ impl<const WORDS: usize> Executor<WORDS> {
             self.steps.set(self.steps.get().saturating_add(1));
             return Ok(output);
         }
-        if let Body::Kernel(image) = &self.image.program {
+        if let Body::Kernel(_) = &self.image.program {
             let mut output = [0; WORDS];
-            image.invoke_parts(&input, &mut output)?;
+            self.memory.borrow_mut().session.as_mut().ok_or(io::ErrorKind::InvalidData)?
+                .invoke_parts(&input, &mut output)?;
             self.steps.set(self.steps.get().saturating_add(1));
             self.entries.set(self.entries.get().saturating_add(1));
             return Ok(output);
+        }
+        if let Body::Storage(_) = &self.image.program {
+            let mut frames = [input];
+            self.chain(&mut frames, 56)?;
+            return Ok(frames[0]);
         }
         let mut memory = self.memory.borrow_mut();
         memory.registers.fill(0);
@@ -110,6 +121,7 @@ impl<const WORDS: usize> Executor<WORDS> {
 
     pub fn activity(&self) -> (&'static str, u64) {
         (match self.image.program { Body::Kernel(_) => "owned_frame_kernel_calls",
+            Body::Storage(_) => "owned_frame_storage_calls",
             Body::Native(_) => "owned_frame_native_calls",
             Body::Interpreted(_) => "owned_frame_instructions" }, self.steps.get())
     }
@@ -117,8 +129,16 @@ impl<const WORDS: usize> Executor<WORDS> {
     pub fn chain(&self, frames: &mut [[u64; WORDS]], carried: usize) -> io::Result<()> {
         if frames.is_empty() { return Ok(()); }
         if frames.len() > 8 || carried > WORDS { return Err(io::ErrorKind::InvalidInput.into()); }
-        if let Body::Kernel(image) = &self.image.program {
-            image.invoke_chain(frames, carried)?;
+        if let Body::Storage(_) = &self.image.program {
+            self.memory.borrow_mut().storage.as_mut().ok_or(io::ErrorKind::InvalidData)?
+                .invoke(frames, carried)?;
+            self.steps.set(self.steps.get().saturating_add(frames.len() as u64));
+            self.entries.set(self.entries.get().saturating_add(1));
+            return Ok(());
+        }
+        if let Body::Kernel(_) = &self.image.program {
+            self.memory.borrow_mut().session.as_mut().ok_or(io::ErrorKind::InvalidData)?
+                .invoke_chain(frames, carried)?;
             self.steps.set(self.steps.get().saturating_add(frames.len() as u64));
             self.entries.set(self.entries.get().saturating_add(1));
             return Ok(());
@@ -141,6 +161,13 @@ impl<const WORDS: usize> Executor<WORDS> {
 }
 
 impl Executable {
+    pub unsafe fn storage<const WORDS: usize>(path: &std::path::Path, offset: u64,
+        count: u32, carried: usize) -> io::Result<Arc<Self>> {
+        let image = unsafe { shared::Image::open(path, offset, frame::Layout { words: WORDS, carried }, count) }?;
+        Ok(Arc::new(Self { program: Body::Storage(image), data: Vec::new(), words: WORDS,
+            input: 0, output: 0, stack: 0 }))
+    }
+
     pub fn native<const WORDS: usize>(step: fn(&[u64], &mut [u64])) -> Arc<Self> {
         Arc::new(Self { program: Body::Native(step), data: Vec::new(), words: WORDS,
             input: 0, output: 0, stack: 0 })

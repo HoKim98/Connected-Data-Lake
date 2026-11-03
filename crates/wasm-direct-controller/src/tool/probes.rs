@@ -73,13 +73,37 @@ impl Probes {
     }
 }
 
-fn observe(probe: Probe) -> Result<Exit> {
+async fn observe(probe: Probe) -> Result<Exit> {
     let stdout = match probe {
-        Probe::Disks => {
-            serde_json::to_string(&crate::telemetry::disk_snapshot())?
+        #[cfg(feature = "inventory")]
+        Probe::Disks {
+            #[cfg(target_os = "linux")]
+            tools,
+        } => {
+            #[cfg(target_os = "linux")]
+            let disks = crate::telemetry::linux::disks(&tools).await?;
+            #[cfg(target_os = "linux")]
+            let answer = serde_json::to_string(&disks)?;
+            #[cfg(not(target_os = "linux"))]
+            let answer =
+                serde_json::to_string(&crate::telemetry::disk_snapshot())?;
+            answer
         }
+        #[cfg(all(windows, feature = "inventory"))]
         Probe::Inventory => {
             serde_json::to_string(&crate::discovery::snapshot()?)?
+        }
+        #[cfg(all(
+            target_os = "linux",
+            any(feature = "filesystem", feature = "desktop")
+        ))]
+        Probe::Unmount(target) => {
+            // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+            // 제출+대기" The native detach can wait for FUSE while
+            // its source owner continues serving the filesystem
+            // queue on the main runtime.
+            crate::mount::linux::unmount(&target).await?;
+            alloc::string::String::new()
         }
     };
     Ok(Exit {
@@ -102,7 +126,7 @@ async fn run(args: ThreadArgs<Start>) -> Result<()> {
         loop {
             match commands.rx.next().await? {
                 Command::Read(probe, reply) => {
-                    let _ = reply.send(observe(probe)).await;
+                    let _ = reply.send(observe(probe).await).await;
                     let _ = reply.close().await;
                 }
                 Command::Close(reply) => {

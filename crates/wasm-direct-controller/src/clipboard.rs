@@ -100,7 +100,37 @@ async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
 async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut state = State::default();
     let (answer, closing) = loop {
-        match commands.rx.next().await {
+        #[cfg(target_os = "linux")]
+        let command = if state
+            .watch
+            .as_ref()
+            .is_some_and(|watch| watch.native.serving())
+        {
+            use wasm_direct_core::futures::future::{Either, select};
+            match select(
+                Box::pin(commands.rx.next()),
+                Box::pin(builtins::time::sleep(
+                    core::time::Duration::from_millis(NATIVE_TICK_MS),
+                )),
+            )
+            .await
+            {
+                Either::Left((command, _)) => command,
+                Either::Right((_, _)) => {
+                    if let Some(watch) = state.watch.as_mut() {
+                        if let Err(error) = watch.native.dispatch().await {
+                            break (Err(error), None);
+                        }
+                    }
+                    continue;
+                }
+            }
+        } else {
+            commands.rx.next().await
+        };
+        #[cfg(not(target_os = "linux"))]
+        let command = commands.rx.next().await;
+        match command {
             Ok(Command::Snapshot(settings, reply)) => {
                 complete(reply, state.snapshot(&settings).await).await
             }
@@ -447,15 +477,16 @@ impl State {
         let result = async {
             for _ in 0..SNAPSHOT_ATTEMPTS {
                 let before = current.native.revision().await?;
-                let value =
-                    match crate::desktop::input::clipboard_read(settings).await
-                    {
-                        Ok(value) => Some(value),
-                        Err(error) if *error.kind() == ErrorKind::NotFound => {
-                            None
-                        }
-                        Err(error) => return Err(error),
-                    };
+                #[cfg(target_os = "linux")]
+                let read = current.native.read().await;
+                #[cfg(not(target_os = "linux"))]
+                let read =
+                    crate::desktop::input::clipboard_read(settings).await;
+                let value = match read {
+                    Ok(value) => Some(value),
+                    Err(error) if *error.kind() == ErrorKind::NotFound => None,
+                    Err(error) => return Err(error),
+                };
                 let sequence = current.native.revision().await?;
                 if sequence != before {
                     continue;
@@ -504,6 +535,15 @@ impl State {
         if previous.is_some_and(|version| version != before.version) {
             bail!(AlreadyExists, "local clipboard changed during the transfer");
         }
+        #[cfg(target_os = "linux")]
+        let sequence = self
+            .watch
+            .as_mut()
+            .ok_or(ErrorKind::NotFound)?
+            .native
+            .set(&expected)
+            .await?;
+        #[cfg(not(target_os = "linux"))]
         let sequence = match &expected {
             Clipboard::Text(text) => {
                 crate::desktop::input::clipboard_set(settings, text).await?
@@ -511,8 +551,9 @@ impl State {
             Clipboard::Files(paths) => {
                 crate::desktop::input::clipboard_files(settings, paths).await?
             }
-        }
-        .unwrap_or_else(|| before.sequence.wrapping_add(1));
+        };
+        let sequence =
+            sequence.unwrap_or_else(|| before.sequence.wrapping_add(1));
         self.account(owner)?.current = None;
         self.committed(settings, owner, &expected, sequence).await
     }
@@ -720,10 +761,18 @@ impl State {
             for (kind, id) in expired {
                 if kind == "stages" {
                     if clipboard.is_none() {
-                        clipboard = Some(
+                        #[cfg(target_os = "linux")]
+                        let read = if let Some(watch) = &mut self.watch {
+                            watch.native.read().await
+                        } else {
                             crate::desktop::input::clipboard_read(settings)
-                                .await,
-                        );
+                                .await
+                        };
+                        #[cfg(not(target_os = "linux"))]
+                        let read =
+                            crate::desktop::input::clipboard_read(settings)
+                                .await;
+                        clipboard = Some(read);
                     }
                     let root = native_path(
                         &crate::files::clipboard_directory(settings, &owner)?

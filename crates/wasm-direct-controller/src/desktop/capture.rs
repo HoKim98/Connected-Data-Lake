@@ -1,9 +1,10 @@
 //! Native display enumeration and deterministic low-latency encoder plans.
-use crate::{Settings, tool::Job};
+use crate::Settings;
 #[cfg(any(windows, target_os = "macos"))]
 use alloc::format;
-use alloc::{string::ToString, vec::Vec};
-use core::time::Duration;
+#[cfg(any(windows, target_os = "macos"))]
+use alloc::string::ToString;
+use alloc::vec::Vec;
 use wasm_direct_console::desktop::Monitor;
 use wasm_direct_core::{
     error::{ErrorKind, bail},
@@ -108,70 +109,8 @@ pub async fn monitors(settings: &Settings) -> Result<Vec<Monitor>> {
                 .collect());
         }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let exit = settings
-            .tools()
-            .run(
-                Job::new("xrandr", &["--listmonitors"]),
-                Duration::from_secs(5),
-            )
-            .await;
-        if !exit.ok() {
-            bail!(
-                NotFound,
-                "screen capture requires the active desktop display session: {}",
-                exit.reason()
-            );
-        }
-        let mut list = Vec::new();
-        for line in exit.stdout.lines().skip(1) {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            if fields.len() < 3 {
-                continue;
-            }
-            let geometry = fields[2];
-            let Some((w, rest)) = geometry.split_once('x') else {
-                continue;
-            };
-            let at = rest
-                .char_indices()
-                .find(|(_, c)| *c == '+' || *c == '-')
-                .map(|(i, _)| i);
-            let Some(at) = at else {
-                continue;
-            };
-            let h = &rest[..at];
-            let coords = &rest[at..];
-            let split = coords
-                .char_indices()
-                .skip(1)
-                .find(|(_, c)| *c == '+' || *c == '-')
-                .map(|(i, _)| i);
-            let Some(split) = split else {
-                continue;
-            };
-            let parse =
-                |s: &str| s.split('/').next().unwrap_or("").parse::<u32>();
-            if let (Ok(width), Ok(height), Ok(x), Ok(y)) = (
-                parse(w),
-                parse(h),
-                coords[..split].parse(),
-                coords[split..].parse(),
-            ) {
-                list.push(Monitor {
-                    id: list.len().to_string(),
-                    name: fields.last().unwrap_or(&"Display").to_string(),
-                    width,
-                    height,
-                    x,
-                    y,
-                    primary: fields[1].contains('*'),
-                });
-            }
-        }
-        Ok(list)
-    }
+    #[cfg(target_os = "linux")]
+    super::linux::monitors(settings).await
 }
 pub fn bounds(monitors: &[Monitor], selected: &str) -> Result<Monitor> {
     let list = monitors

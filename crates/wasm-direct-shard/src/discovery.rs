@@ -85,7 +85,15 @@ impl Placement for Discovery {
         {
             return Err(ErrorKind::InvalidInput.into());
         }
-        self.place(&operation.namespace, &operation.key).await
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        // The owning task refreshes membership through members(). All queued
+        // partitions use that discovered view through their catalog and voter
+        // transitions, including while a retiring member hands over its work.
+        if self.members.is_none() {
+            self.current().await?;
+        }
+        self.place(&operation.namespace, &operation.key)
     }
 }
 
@@ -169,12 +177,7 @@ impl Discovery {
         Ok(())
     }
 
-    async fn place(
-        &mut self,
-        namespace: &[u8],
-        key: &[u8],
-    ) -> Result<Partition> {
-        self.current().await?;
+    fn place(&self, namespace: &[u8], key: &[u8]) -> Result<Partition> {
         let members = self.members.as_ref().ok_or(ErrorKind::NotFound)?;
         let mut replicas = Vec::new();
         for member in members

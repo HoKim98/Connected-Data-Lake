@@ -1,12 +1,15 @@
 //! Native GStreamer pipelines; process and stream ownership stay in core eDMA.
+#[cfg(not(target_os = "linux"))]
+use super::consts::DISCOVERY_TIMEOUT_SECONDS;
 use super::{
     capture,
     consts::{
-        DISCOVERY_TIMEOUT_SECONDS, GST_ENVIRONMENT, GST_PRELOAD_BYTES,
-        GST_PRELOAD_COUNT, H264_CAPS, SOURCE_PROBE_TIMEOUT_SECONDS,
+        GST_ENVIRONMENT, GST_PRELOAD_BYTES, GST_PRELOAD_COUNT, H264_CAPS,
     },
 };
-use crate::{Settings, driver, tool::Job};
+#[cfg(not(target_os = "linux"))]
+use crate::tool::Job;
+use crate::{Settings, driver};
 use alloc::{
     collections::BTreeSet,
     format,
@@ -14,6 +17,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+#[cfg(not(target_os = "linux"))]
 use core::time::Duration;
 use wasm_direct_console::desktop::{Capabilities, Encoder, Monitor, Options};
 use wasm_direct_core::{
@@ -203,6 +207,7 @@ pub(super) async fn arguments(
     Ok(arguments)
 }
 
+#[cfg(not(target_os = "linux"))]
 async fn job(program: &str, args: &[String]) -> Result<Job> {
     let args = arguments(program, args).await?;
     Ok(Job::new(
@@ -258,36 +263,42 @@ pub async fn program(settings: &Settings, name: &str) -> Result<String> {
 
 pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
     let monitors = capture::monitors(settings).await?;
-    let inspect = program(settings, "gst-inspect-1.0").await?;
-    let listing = settings
-        .tools()
-        .run(
-            job(&inspect, &[]).await?,
-            Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
-        )
-        .await;
-    if !listing.ok() {
-        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-        if let Some(diagnostics) = &settings.diagnostics {
-            diagnostics
-                .write(
-                    crate::platform::DiagnosticLevel::Error,
-                    format!("GStreamer discovery: {}", listing.reason()),
-                )
-                .await?;
+    #[cfg(target_os = "linux")]
+    let available = super::linux::elements(settings).await?;
+    #[cfg(not(target_os = "linux"))]
+    let available = {
+        let inspect = program(settings, "gst-inspect-1.0").await?;
+        let listing = settings
+            .tools()
+            .run(
+                job(&inspect, &[]).await?,
+                Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
+            )
+            .await;
+        if !listing.ok() {
+            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+            if let Some(diagnostics) = &settings.diagnostics {
+                diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format!("GStreamer discovery: {}", listing.reason()),
+                    )
+                    .await?;
+            }
+            bail!(
+                Other,
+                "cannot query GStreamer elements: {}",
+                listing.reason()
+            );
         }
-        bail!(
-            Other,
-            "cannot query GStreamer elements: {}",
-            listing.reason()
-        );
-    }
-    let available = listing
-        .stdout
-        .lines()
-        .filter_map(|line| line.split(':').nth(1))
-        .map(str::trim)
-        .collect::<Vec<_>>();
+        listing
+            .stdout
+            .lines()
+            .filter_map(|line| line.split(':').nth(1))
+            .map(|name| name.trim().to_string())
+            .collect::<Vec<_>>()
+    };
+    let available = available.iter().map(String::as_str).collect::<Vec<_>>();
     let mut encoders = Vec::new();
     for (codec, names) in [
         (
@@ -329,6 +340,9 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    let audio_sources = super::linux::audio_sources().await?;
+    #[cfg(not(target_os = "linux"))]
     let audio_sources = if cfg!(windows) {
         if available.contains(&"wasapi2src") {
             // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
@@ -357,18 +371,7 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
             Vec::new()
         }
     } else {
-        let exit = settings
-            .tools()
-            .run(
-                Job::new("pactl", &["list", "short", "sources"]),
-                Duration::from_secs(SOURCE_PROBE_TIMEOUT_SECONDS),
-            )
-            .await;
-        exit.stdout
-            .lines()
-            .filter_map(|line| line.split_whitespace().nth(1))
-            .map(str::to_string)
-            .collect()
+        Vec::new()
     };
     // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다."
     // Capture runs in the active desktop worker. Its parent's desktop is

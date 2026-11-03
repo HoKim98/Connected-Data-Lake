@@ -1,7 +1,22 @@
 <!-- codex-document-policy: structured -->
 
+Current package boundary: PLAN.md preserves the exact curl/jq/libnice/GTK3, enroll.sh and GStreamer-dependency corrections. B18 preserves complete official GStreamer packages and their native package-manager-resolved dependencies, including required transitive GTK/libnice, while removing the controller's unnecessary direct internal-tool requirements and enrollment payload/hooks. Restore any plugin bundle removed or split solely to suppress its dependencies. Preserve the single public Bourne installer and package-only user flow. Internal build and operational tooling remains distinct from installed controller requirements. A09 owns the existing wasm-direct-x11 Rust/eDMA implementation; B36 retains its independent console scope. Keep the original task IDs, estimates, first-start timestamps and completed states.
+
+Current runtime-program and environment rules: PLAN.md preserves the exact prohibition on unrequested controller helper programs and the explicit `gst-launch-1.0` permission. B18 owns removal of unrequested runtime helper dependencies from its package/background-operation paths while preserving actual functionality. B36 retains independent Routing/Resources correction and DGX Spark 37 global browser/KVM ownership. Other current workers use disjoint targets or contexts in that same existing visible browser under PLAN.md's current environment boundary. Preserve accepted DGX Spark 40 results and its existing state and connections; further operations there require renewed supplied-environment authority. Preserve original task IDs, estimates, first-start timestamps and completed states.
+
+Current console-alignment requirement: the exact user commands "라우팅 화면 정렬 상태 개판이네?" and "리소스 화면 정렬 상태 개판이네?" map to existing B36. Correct the actual Routing and Resources layout with full-width left-origin lists, consistent columns and controls, and wide/narrow viewport images in the supplied visible browser. Preserve the current task until its original completion, then use the existing frontend owner and original B36 start; retain all completed states and the fixed three-worker set.
+
+Current shell rule: the user's exact correction "내가 분명히 본쉘을 쓰라 하지 않았었나?" requires portable Bourne shell through `/bin/sh`, including `curl -fsSL https://get.mobilex.kr | sh` in the displayed and copied installer command. Apply PLAN.md's shell rule within the existing owned scope; preserve original commands, completed states, task IDs, fixed estimates and first-start timestamps.
+
+Current Kubernetes access rule: the user's exact instruction "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?" prohibits direct, remote, wrapped and repeated kubectl execution. Use the existing wasm-direct-tls and eDMA paths within the current registered task. Original command examples remain preserved text only. Task IDs, first-start timestamps, estimates, completed states and the fixed three-worker set stay unchanged.
+
 # P02 immutable source and dependency plan
 
+Current phase rule: the user's exact instruction "0.1 초 내 반응은 '최적화' 단계로 구분한다." classifies every 0.1-second clause below as optimization, gated on all applicable functions being runnable. Functional execution determines runnable status. The fixed three-worker set, forward-only task states, original task IDs, estimates and first-start timestamps follow PLAN.md; the original source mappings and plan text remain preserved.
+
+Current browser and OS rule: PLAN.md preserves the exact DGX Spark 37 instructions and the consumed one-time Windows-to-Linux transfer. The available machine makes Linux implementation primary and releases the former Windows-first prerequisite for existing Linux tasks. M01's existing worker, `panel_motion`, owns its single visible browser and KVM with unchanged network settings. Existing Windows desktop restrictions and the macOS, protected-source, signing, optimization, VSCode, WSL-controller, controller-DaemonSet and channel gates remain intact.
+
+Local Windows KVM use is prohibited while the supplied verification machine is available. Active KVM viewing and input use DGX Spark 37; preserve existing Windows controller connections.
 
 
 ## Effective instructions and fixed execution rules

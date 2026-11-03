@@ -13,6 +13,19 @@ pub(super) const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const MOUNTED: &str = "mounted";
 pub(super) const UNMOUNTED: &str = "unmounted";
 pub(super) const STOP: &[u8] = b"stop\n";
+#[cfg(target_os = "linux")]
+pub(super) const DIRECTORY_IDENTITY: &str = "directory-mount";
+#[cfg(target_os = "linux")]
+pub(super) const MOUNT_METADATA_DIRECTORY: &str = "/run/mount";
+#[cfg(target_os = "linux")]
+pub(super) const MOUNT_METADATA: &str = "/run/mount/utab";
+#[cfg(target_os = "linux")]
+pub(super) const GVFS_DAEMONS: [&str; 4] = [
+    "/usr/libexec/gvfsd",
+    "/usr/lib/gvfs/gvfsd",
+    "/usr/lib/x86_64-linux-gnu/gvfs/gvfsd",
+    "/usr/lib/aarch64-linux-gnu/gvfs/gvfsd",
+];
 #[cfg(windows)]
 pub(super) const TEMPORARY_PREFIX: &str = "DataPond-Mount-";
 #[cfg(windows)]

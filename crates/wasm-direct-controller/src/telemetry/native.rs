@@ -4,6 +4,7 @@ use alloc::{collections::BTreeMap, string::String};
 // 그 값을 그대로 사용하고, 그렇지 않다면 식별가능하고 불변하며 고유한 물리적
 // 값들을 활용해 재현가능한 UUID 를 사용하라." These volume queries run only in
 // the native inventory helper.
+#[cfg(not(target_os = "linux"))]
 pub(super) fn volume_id(path: &str) -> String {
     #[cfg(windows)]
     {

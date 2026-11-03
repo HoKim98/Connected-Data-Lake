@@ -1,6 +1,12 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub(crate) const INLINE_BYTES: usize = 4096;
 pub(crate) const WRITE_PART: usize = 1 << 20;
+#[cfg(target_os = "linux")]
+pub(crate) const FUSE_DEVICE: &str = "/dev/fuse";
+#[cfg(target_os = "linux")]
+pub(crate) const FUSE_SOURCE: &str = "wasm-direct-fs";
+#[cfg(target_os = "linux")]
+pub(crate) const FUSE_TYPE: &str = "fuse.wasm-direct-fs";
 #[cfg(windows)]
 pub(crate) const STDERR: i32 = 2;
 #[cfg(not(windows))]
@@ -16,3 +22,13 @@ pub(crate) const ENV_OWNER: &str = "WASM_DIRECT_FS_OWNER";
 pub(crate) const OWNER_INTERVAL: core::time::Duration =
     core::time::Duration::from_millis(100);
 pub(crate) const ENV_REMOTE_CONFIG: &str = "WASM_DIRECT_FS_REMOTE_CONFIG";
+#[cfg(target_os = "linux")]
+pub(crate) const ENV_CONTROLLER: &str = "WASM_DIRECT_CONTROLLER_LISTEN";
+#[cfg(target_os = "linux")]
+pub(crate) const DIAGNOSTIC_PATH: &str = "/v1/diagnostics";
+#[cfg(target_os = "linux")]
+pub(crate) const HEADER_HOST: &str = "Host";
+#[cfg(target_os = "linux")]
+pub(crate) const HEADER_CONTENT_TYPE: &str = "Content-Type";
+#[cfg(target_os = "linux")]
+pub(crate) const CONTENT_TYPE: &str = "application/json";

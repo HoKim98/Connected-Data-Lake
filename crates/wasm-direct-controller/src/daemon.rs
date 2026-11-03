@@ -17,15 +17,18 @@ mod workspace;
 use crate::discovery;
 #[cfg(feature = "filesystem")]
 use crate::mount;
-use crate::task::{LocalJoinHandle, spawn_local};
+#[cfg(feature = "relay")]
+use crate::task::LocalJoinHandle;
+use crate::task::spawn_local;
 use crate::{
     Settings, driver,
     ledger::{Ledger, shared_path},
     platform::native_path,
     relay,
 };
+#[cfg(feature = "relay")]
+use alloc::collections::BTreeMap;
 use alloc::{
-    collections::BTreeMap,
     format,
     rc::Rc,
     string::{String, ToString},
@@ -34,11 +37,10 @@ use alloc::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use core::time::Duration;
 use serde_json::{Value, json};
+#[cfg(feature = "relay")]
+use wasm_direct_console::control::{CommandState, Outcome, Report, Snapshot};
 use wasm_direct_console::{
-    Document, auth,
-    control::{CommandState, Operation, Outcome, Report, Snapshot},
-    model::Resource,
-    storage,
+    Document, auth, control::Operation, model::Resource, storage,
 };
 use wasm_direct_core::{
     builtins,
@@ -85,7 +87,7 @@ struct State {
     peers: crate::peer::Connections,
     #[cfg(feature = "vpn")]
     vpn: Option<crate::vpn::Sessions>,
-    #[cfg(all(windows, feature = "routing"))]
+    #[cfg(all(any(target_os = "linux", windows), feature = "routing"))]
     routing: Option<crate::routing::Owner>,
     ledger: crate::ledger::Owner,
     #[cfg(feature = "relay")]
@@ -104,6 +106,7 @@ struct State {
     #[cfg(feature = "filesystem")]
     mounts: Option<mounts::Mounts>,
     identity: relay::Identity,
+    #[cfg(feature = "relay")]
     reporting: Option<relay::Progress>,
     #[cfg(feature = "inventory")]
     telemetry: Option<crate::telemetry::Sampler>,
@@ -121,11 +124,16 @@ struct State {
 impl State {
     // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
     async fn reporting(&self) -> Result<Value> {
+        #[cfg(feature = "relay")]
         match &self.reporting {
             Some(reporting) => {
                 Ok(serde_json::to_value(reporting.snapshot().await?)?)
             }
             None => Ok(Value::Null),
+        }
+        #[cfg(not(feature = "relay"))]
+        {
+            Ok(Value::Null)
         }
     }
 
@@ -375,6 +383,17 @@ impl State {
         local: bool,
     ) -> Result<Value> {
         let user = self.principal(token, local).await?;
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        #[cfg(all(target_os = "linux", feature = "routing"))]
+        if path == crate::routing::consts::PATH {
+            return self
+                .routing
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?
+                .request(method, body)
+                .await;
+        }
         #[cfg(feature = "accounts")]
         if path == crate::accounts::PATH
             || path.starts_with(crate::accounts::PREFIX)
@@ -508,6 +527,16 @@ impl State {
                 .await?;
             return Ok(json!({"ok":true}));
         }
+        // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬
+        // 컨트롤러를 통해야 한다."
+        // Local account control retains the authenticated account bearer
+        // through the native request boundary and remote controller checks.
+        let credential = self.workspace.credential(&user.sub, token).await?;
+        let token = if local && token.is_empty() {
+            credential.as_deref().unwrap_or(token)
+        } else {
+            token
+        };
         self.execute(&user, path, method, Some(token), body).await
     }
 
@@ -1139,14 +1168,21 @@ impl State {
             Resources,
             method == "GET" && matches!(path, "/v1/resources" | "/v1/local")
         ) {
-            return Ok(serde_json::to_value(
-                self.ledger.document(user).await?,
-            )?);
+            let mut document =
+                serde_json::to_value(self.ledger.document(user).await?)?;
+            // 교시: "인지가능한 모든 리소스를 등록해야 하므로, 클러스터
+            // 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를
+            // 사용자가 직접 하는 경우가 없어야 한다."
+            #[cfg(all(target_os = "linux", feature = "filesystem"))]
+            crate::files::catalog::project(&mut document).await?;
+            return Ok(document);
         }
         Err(ErrorKind::NotFound.into())
     }
 }
 
+// 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+#[cfg(feature = "relay")]
 async fn bridge_pause(state: &State, ticks: usize) -> Result<()> {
     for _ in 0..ticks {
         if state.settings.shutdown.stopped().await? {
@@ -1158,6 +1194,7 @@ async fn bridge_pause(state: &State, ticks: usize) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "relay")]
 async fn command_interval(
     state: &State,
     finished: &crate::shutdown::Signal,
@@ -1173,6 +1210,7 @@ async fn command_interval(
     Ok(())
 }
 
+#[cfg(feature = "relay")]
 async fn publish_report(
     state: &State,
     user: &wasm_direct_console::User,
@@ -1208,6 +1246,7 @@ async fn publish_report(
     Ok(reply)
 }
 
+#[cfg(feature = "relay")]
 async fn execute_command(
     state: &State,
     user: &wasm_direct_console::User,
@@ -1289,12 +1328,14 @@ async fn execute_command(
     Ok(outcome)
 }
 
+#[cfg(feature = "relay")]
 struct Watching {
     stop: crate::shutdown::Signal,
     signal: LocalJoinHandle<Result<()>>,
     work: LocalJoinHandle<()>,
 }
 
+#[cfg(feature = "relay")]
 impl Watching {
     async fn open(
         state: Rc<State>,
@@ -1315,6 +1356,7 @@ impl Watching {
     }
 }
 
+#[cfg(feature = "relay")]
 fn watch_commands(
     state: Rc<State>,
     user: wasm_direct_console::User,
@@ -1356,6 +1398,7 @@ fn watch_commands(
     })
 }
 
+#[cfg(feature = "relay")]
 async fn bridge(state: Rc<State>) -> Result<()> {
     let reporting = state.reporting.as_ref().ok_or(ErrorKind::NotConnected)?;
     let mut revisions = BTreeMap::<String, u64>::new();
@@ -1948,14 +1991,15 @@ async fn supervise(state: Rc<State>) -> Result<()> {
 pub(crate) async fn serve(
     settings: Settings,
     runtime: wasm_direct_core::RuntimeBuilder,
-    #[cfg(windows)] listener: wasm_direct_core::fd::OwnedFd,
+    #[cfg(any(windows, target_os = "linux"))]
+    listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
 ) -> Result<()> {
     // 교시: "wasm-direct-core task spawn + pipe2 로"
     serve_owned(
         settings,
         runtime,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         listener,
         #[cfg(feature = "lifecycle")]
         updates,
@@ -1966,7 +2010,8 @@ pub(crate) async fn serve(
 async fn serve_owned(
     mut settings: Settings,
     runtime: wasm_direct_core::RuntimeBuilder,
-    #[cfg(windows)] listener: wasm_direct_core::fd::OwnedFd,
+    #[cfg(any(windows, target_os = "linux"))]
+    listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
 ) -> Result<()> {
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
@@ -2045,7 +2090,7 @@ async fn serve_owned(
     let (workspace, workspace_commands) = workspace::Workspace::open().await?;
     // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
     // 서브시스템이기도 하다."
-    #[cfg(all(windows, feature = "routing"))]
+    #[cfg(all(any(target_os = "linux", windows), feature = "routing"))]
     let (routing, routing_work) = if settings.subsystems.routing() {
         let (routing, work) = crate::task::initialize(
             settings.diagnostics.as_ref(),
@@ -2126,6 +2171,7 @@ async fn serve_owned(
         (None, None)
     };
     // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
+    #[cfg(feature = "relay")]
     let (reporting, reporting_work) = if settings.subsystems.relay() {
         let (reporting, work) = relay::Progress::open(settings.clone()).await?;
         (Some(reporting), Some(work))
@@ -2193,7 +2239,7 @@ async fn serve_owned(
         (None, None)
     };
     let state = Rc::new(State {
-        #[cfg(all(windows, feature = "routing"))]
+        #[cfg(all(any(target_os = "linux", windows), feature = "routing"))]
         routing,
         peer,
         peers: crate::peer::Connections::default(),
@@ -2204,6 +2250,7 @@ async fn serve_owned(
             None
         },
         identity,
+        #[cfg(feature = "relay")]
         reporting,
         #[cfg(feature = "inventory")]
         telemetry,
@@ -2312,14 +2359,14 @@ async fn serve_owned(
     // The dedicated HTTP task creates and consumes its multishot accept CQ.
     let handlers = state.clone();
     let server = async move {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let mut server = HttpServer::from_bound_socket(
             listener,
             crate::consts::LISTEN_BACKLOG,
             StaticHttpRouter::default(),
         )
         .await?;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let mut server: HttpServer<StaticHttpRouter> = HttpServer::bind(
             handlers.settings.listen,
             crate::consts::LISTEN_BACKLOG,
@@ -2337,11 +2384,14 @@ async fn serve_owned(
         );
         Ok(server)
     };
+    #[cfg(feature = "relay")]
     let reports = if state.settings.subsystems.relay() {
         futures::future::Either::Left(crate::task::run(bridge(state.clone())))
     } else {
         futures::future::Either::Right(core::future::pending::<Result<()>>())
     };
+    #[cfg(not(feature = "relay"))]
+    let reports = core::future::pending::<Result<()>>();
     let supervision = crate::task::run(supervise(state.clone()));
     let collection = {
         #[cfg(feature = "desktop")]
@@ -2395,16 +2445,14 @@ async fn serve_owned(
     let closing = async {
         // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
         // 순서대로 두어야 한다."
-        // The HTTP owner receives Stop directly while its background owners
-        // retain their admitted operations through completion.
-        #[cfg(windows)]
+        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+        // 제거되도록 하라."
+        // The HTTP owner receives Stop directly on its eDMA queue while
+        // background owners retain their admitted operations through completion.
         let stop = state.settings.shutdown.watch().await?;
         let (answer, closed, peer_closed, stopped) = {
             let service = local_connections.next().fuse();
-            #[cfg(windows)]
             let requested = stop.wait().fuse();
-            #[cfg(not(windows))]
-            let requested = core::future::pending::<Result<()>>().fuse();
             let peers = async {
                 match &peer_connections {
                     Some(peers) => peers.next().await,
@@ -2439,7 +2487,6 @@ async fn serve_owned(
                 state.settings.shutdown.request(),
             )
             .await?;
-            #[cfg(windows)]
             if !futures::future::FusedFuture::is_terminated(&requested) {
                 let _ = requested.await;
             }
@@ -2471,7 +2518,6 @@ async fn serve_owned(
             }
             (answer, closed, peer_closed, stopped)
         };
-        #[cfg(windows)]
         stop.close().await?;
         let mut owners_closed = Ok(());
         // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
@@ -2513,6 +2559,7 @@ async fn serve_owned(
         owners_closed = owners_closed.and(state.enrollments.close().await);
         owners_closed = owners_closed.and(enrollment_work.busy_join().await);
         phase!("reporting");
+        #[cfg(feature = "relay")]
         if let (Some(reporting), Some(work)) =
             (&state.reporting, reporting_work)
         {
@@ -2564,9 +2611,9 @@ async fn serve_owned(
                 owners_closed = owners_closed.and(work.busy_join().await);
             }
         }
-        phase!("file sessions");
         #[cfg(feature = "filesystem")]
         if let Some(files) = &state.files {
+            phase!("file sessions");
             files.close().await;
         }
         // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
@@ -2578,7 +2625,7 @@ async fn serve_owned(
         }
         phase!("HTTP connections");
         let local_closed = local_connections.close().await;
-        #[cfg(all(windows, feature = "routing"))]
+        #[cfg(all(any(target_os = "linux", windows), feature = "routing"))]
         if let (Some(routing), Some(work)) = (&state.routing, routing_work) {
             owners_closed = owners_closed.and(routing.close().await);
             owners_closed = owners_closed.and(work.busy_join().await);

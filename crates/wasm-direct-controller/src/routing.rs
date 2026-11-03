@@ -1,24 +1,31 @@
-//! The routing task owns Windows route reads and mutations.
+//! The routing task owns native route reads and mutations.
 
 pub(crate) mod consts;
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+use linux::{change, read};
 
 use crate::task::LocalJoinHandle;
-use crate::{
-    Settings,
-    tool::{Job, Probe, Tools},
-};
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
-use core::{net::IpAddr, time::Duration};
+#[cfg(windows)]
+use crate::tool::{Job, Probe};
+use crate::{Settings, tool::Tools};
+use alloc::string::String;
+#[cfg(windows)]
+use alloc::{format, string::ToString, vec, vec::Vec};
+use core::net::IpAddr;
+#[cfg(windows)]
+use core::time::Duration;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(windows)]
+use serde_json::json;
+#[cfg(windows)]
+use wasm_direct_core::error::bail;
 use wasm_direct_core::{
     builtins,
-    error::{ErrorKind, bail},
+    error::ErrorKind,
     fd::RawFd,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -45,6 +52,8 @@ enum Action {
 #[derive(Deserialize)]
 struct Change {
     operation: Action,
+    #[cfg(target_os = "linux")]
+    id: Option<String>,
     #[serde(flatten)]
     route: Route,
 }
@@ -118,6 +127,7 @@ impl Owner {
 }
 
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+#[cfg(windows)]
 async fn read(tools: &Tools, machine: &str) -> Result<Value> {
     let observed = tools.probe(Probe::Inventory).await?;
     let snapshot: Value = serde_json::from_str(&observed.stdout)?;
@@ -154,7 +164,8 @@ async fn read(tools: &Tools, machine: &str) -> Result<Value> {
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
 // 예외는 없다." "그 어떤 경우에도 내 화면에 터미널 창 따위를 띄우는 일이
 // 없어야 한다."
-async fn change(tools: &Tools, change: Change) -> Result<()> {
+#[cfg(windows)]
+async fn change(tools: &Tools, _machine: &str, change: Change) -> Result<()> {
     let Route {
         prefix,
         next_hop,
@@ -219,7 +230,7 @@ async fn run(
                 Command::Execute(operation, reply) => {
                     let result = async {
                         if let Operation::Change(change) = operation {
-                            self::change(&tools, change).await?;
+                            self::change(&tools, &machine, change).await?;
                         }
                         read(&tools, &machine).await
                     }

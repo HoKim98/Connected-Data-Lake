@@ -7170,11 +7170,10 @@ const _: () = {
         >,
         test8_result: &mut u64,
     ) -> u64 {
-        let arg: *const u8 =
-            ptr::with_exposed_provenance(offset(arg(context, 0)));
-        let mut a = 0_u64;
-        bpf_probe_read_kernel((&raw mut a).cast(), 8, arg);
-        if a == 0 {
+        let arg = kernel_pointer::<kernel::BpfFentryTestT>(arg(context, 0));
+        let a: *const kernel::BpfFentryTestT =
+            btf_member(arg, field!(BpfFentryTestT, a));
+        if a.is_null() {
             *test8_result = 1;
         }
         0
@@ -7342,11 +7341,10 @@ const _: () = {
         >,
         test8_result: &mut u64,
     ) -> u64 {
-        let arg: *const u8 =
-            ptr::with_exposed_provenance(offset(arg(context, 0)));
-        let mut a = 0_u64;
-        bpf_probe_read_kernel((&raw mut a).cast(), 8, arg);
-        if a == 0 {
+        let arg = kernel_pointer::<kernel::BpfFentryTestT>(arg(context, 0));
+        let a: *const kernel::BpfFentryTestT =
+            btf_member(arg, field!(BpfFentryTestT, a));
+        if a.is_null() {
             *test8_result = 1;
         }
         0
@@ -8188,11 +8186,9 @@ const _: () = {
         >,
         t6: &mut i32,
     ) -> u64 {
-        let a: *const u8 =
-            ptr::with_exposed_provenance(offset(slot(context, 0)));
-        let mut b0 = 0_i32;
-        bpf_probe_read_kernel((&raw mut b0).cast(), 4, a.wrapping_add(4));
-        *t6 = b0;
+        let a =
+            kernel_pointer::<kernel::BpfTestmodStructArg3>(slot(context, 0));
+        *t6 = btf_member(a, field!(BpfTestmodStructArg3, b));
         0
     }
 
@@ -8918,7 +8914,12 @@ const _: () = {
 
     #[inline(never)]
     fn test_int_hook(
-        context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::FileMprotect,
+        >,
         my_tid: &i32,
         lsm_res: &mut u64,
         pid_tgid: u64,
@@ -9513,10 +9514,12 @@ const _: () = {
         let mut i: u32 = 0;
         while i < 8 {
             if address(kfuncs[offset(u64::from(i))]) == addr {
-                kprobe_session_result[offset(u64::from(i))] += 1;
+                let idx = offset(u64::from(i));
+                kprobe_session_result[idx] =
+                    kprobe_session_result[idx].wrapping_add(1);
                 break;
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         if addr == address(kfuncs[4])
             || addr == address(kfuncs[5])
@@ -14010,7 +14013,12 @@ const _: () = {
 
     #[inline(never)]
     fn socket_post_create(
-        context: &BpfRawTracepointArgs<6, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+        context: &BpfRawTracepointArgs<
+            6,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_CGROUP,
+            lsm::SocketPostCreate,
+        >,
         nr_socket_post_create: &mut i32,
         nr_binddev: &mut i32,
         veth: &[u8; 16],
@@ -14038,7 +14046,6 @@ const _: () = {
             BPF_CGROUP_GETSOCKOPT,
         >,
         optval: &mut [u8],
-        tcp_sock_id: u32,
     ) -> u64 {
         let sk = kernel_pointer::<Socket>(load64(
             ptr::from_ref(context).cast::<u8>(),
@@ -14053,7 +14060,7 @@ const _: () = {
         {
             return bounded(1, 0, 1);
         }
-        let tp = bpf_rdonly_cast(sk, u64::from(tcp_sock_id));
+        let tp = bpf_rdonly_cast(sk, kernel_type_id::<kernel::TcpSock>());
         if range.start.wrapping_add(4) <= range.end {
             store32(
                 range.start,
@@ -14091,13 +14098,13 @@ const _: () = {
     #[inline(never)]
     fn skops_sockopt(
         context: &mut BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
-        bpf_sk: *const u8,
         counters: [&mut i32; 5],
         v4mapped_v6_ip_tos: &mut [i32; 4],
     ) -> u64 {
         let [nr_listen, nr_passive, nr_active, nr_connect, nr_fin_wait1] =
             counters;
         let skops = ptr::from_mut(context).cast::<u8>();
+        let bpf_sk = kernel_pointer::<Socket>(load64(skops, 184));
         if bpf_sk.is_null() {
             return bounded(1, 0, 1);
         }
@@ -14927,7 +14934,8 @@ const _: () = {
         let sk_stg_map = &raw const SK_STG_MAP;
         let pid = low32(pid_tgid >> 32);
         let timestamp = ktime_ns;
-        let flag = low32(btf_load(sk, field!(Sock, sk_bpf_cb_flags), 1));
+        let flag =
+            u32::from(btf_member::<_, u8>(sk, field!(Sock, sk_bpf_cb_flags)));
         if pid != bss.monitored_pid || flag == 0 {
             return 0;
         }
@@ -14943,12 +14951,12 @@ const _: () = {
     #[inline(never)]
     fn skops_sockopt(
         context: &BpfSockOps<BPF_PROG_TYPE_SOCK_OPS, BPF_CGROUP_SOCK_OPS>,
-        bpf_sk: *const u8,
         bss: &mut Bss,
         ktime_ns: u64,
         skb_shared_info_id: u32,
     ) -> u64 {
         let skops = ptr::from_ref(context).cast::<u8>();
+        let bpf_sk = kernel_pointer::<Socket>(load64(skops, 184));
         if bpf_sk.is_null() {
             return bounded(1, 0, 1);
         }

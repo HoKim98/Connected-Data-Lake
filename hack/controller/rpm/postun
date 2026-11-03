@@ -3,8 +3,14 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
+# 교시: "수동 업데이트와 삭제는 패키지 관리자에 의해 기능하므로,
+# 별도로 구현할 필요가 없다."
+
 set -eu
 
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
+    if [ "$1" -ge 1 ]; then
+        systemctl try-restart wasm-direct-controller.service
+    fi
 fi

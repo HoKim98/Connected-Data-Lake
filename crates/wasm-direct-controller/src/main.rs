@@ -1,5 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(not(feature = "host"))]
+mod consts;
+
 #[cfg(feature = "host")]
 extern crate alloc;
 
@@ -63,6 +66,15 @@ enum Command {
         path: String,
         #[arg(long)]
         allow_unsigned: bool,
+    },
+    // 교시: "내부용와 패키지용 구분도 못 하냐?"
+    #[cfg(all(target_os = "linux", feature = "lifecycle"))]
+    #[command(hide = true)]
+    PackageConfigure {
+        #[arg(long)]
+        template: PathBuf,
+        #[arg(long)]
+        destination: PathBuf,
     },
     /// Run a modec command with its saved session binding on stdin.
     #[cfg(feature = "modec")]
@@ -149,7 +161,7 @@ fn main() -> Result<()> {
             _ => false,
         };
         if resident {
-            return options.runtime.try_block_on(core::future::pending());
+            return options.runtime.try_block_on(idle());
         }
     }
     // 교시: "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로 특정
@@ -177,22 +189,22 @@ async fn run(options: Options) -> Result<()> {
     // 환경에서는 트레이 아이콘을 가져야 한다."
     // Claim the listener before loading configuration or creating log,
     // tray and subsystem owners. App activation retains its console action.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let (resident, activate) = match &options.command {
         None | Some(Command::Daemon) => (true, false),
-        #[cfg(feature = "lifecycle")]
+        #[cfg(all(windows, feature = "lifecycle"))]
         Some(Command::Activate) => (true, true),
         _ => (false, false),
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let listener = if resident {
         platform::activation::bind(options.listen).await?
     } else {
         None
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let active = resident && listener.is_none();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if active && !activate {
         return Ok(());
     }
@@ -203,6 +215,18 @@ async fn run(options: Options) -> Result<()> {
     }) = &options.command
     {
         return platform::package::install(path, *allow_unsigned).await;
+    }
+    #[cfg(all(target_os = "linux", feature = "lifecycle"))]
+    if let Some(Command::PackageConfigure {
+        template,
+        destination,
+    }) = &options.command
+    {
+        return configuration::package::install(
+            &platform::native_path(template)?,
+            &platform::native_path(destination)?,
+        )
+        .await;
     }
     #[cfg(feature = "modec")]
     if let Some(Command::Modec {
@@ -255,6 +279,28 @@ async fn run(options: Options) -> Result<()> {
     };
     let config = options.config.unwrap_or_else(|| state.join(consts::CONFIG));
     let loaded = configuration::load(&platform::native_path(&config)?).await?;
+    // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+    // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+    // The selected container listener owns its bind address. Local clients
+    // and browser streams keep a routable loopback address for that port.
+    #[cfg(target_os = "linux")]
+    let listen = match options.listen {
+        core::net::SocketAddr::V4(mut address)
+            if address.ip().is_unspecified() =>
+        {
+            address.set_ip(core::net::Ipv4Addr::LOCALHOST);
+            address.into()
+        }
+        core::net::SocketAddr::V6(mut address)
+            if address.ip().is_unspecified() =>
+        {
+            address.set_ip(core::net::Ipv6Addr::LOCALHOST);
+            address.into()
+        }
+        address => address,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let listen = options.listen;
     let settings = Settings {
         #[cfg(all(
             windows,
@@ -263,7 +309,13 @@ async fn run(options: Options) -> Result<()> {
         ))]
         native: None,
         processes: wasm_direct_controller::process::Processes::default(),
-        #[cfg(all(windows, feature = "inventory"))]
+        #[cfg(any(
+            feature = "inventory",
+            all(
+                target_os = "linux",
+                any(feature = "filesystem", feature = "desktop")
+            )
+        ))]
         probes: None,
         #[cfg(feature = "desktop")]
         clipboard: None,
@@ -282,7 +334,7 @@ async fn run(options: Options) -> Result<()> {
         config_path: platform::native_path(&config)?,
         preferences: None,
         state,
-        listen: options.listen,
+        listen,
         share_roots: options.share_root,
         rescan_secs: options.rescan_secs,
         update_secs: options.update_secs.unwrap_or(loaded.update_secs),
@@ -351,7 +403,7 @@ async fn run(options: Options) -> Result<()> {
             Box::pin(wasm_direct_controller::serve(
                 options.runtime,
                 settings,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 listener,
             ))
             .await
@@ -360,11 +412,26 @@ async fn run(options: Options) -> Result<()> {
         Command::Modec { .. } => unreachable!(),
         #[cfg(all(windows, feature = "lifecycle"))]
         Command::Activate | Command::PackageInstall { .. } => unreachable!(),
+        #[cfg(all(target_os = "linux", feature = "lifecycle"))]
+        Command::PackageConfigure { .. } => unreachable!(),
         #[cfg(feature = "lifecycle")]
         Command::StoreImport { .. } | Command::StoreCollect { .. } => {
             unreachable!()
         }
     }
+}
+
+// 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
+// 아무것도 하지 않고 무한히 대기만 하는 상태가 된다."
+async fn idle() -> wasm_direct_core::result::Result<()> {
+    let queue =
+        wasm_direct_core::builtins::pipe::pipe2::<u8>(consts::IDLE_REQUESTS)
+            .await?;
+    let result = queue.rx.next().await;
+    let read = queue.rx.close().await;
+    let write = queue.tx.close().await;
+    result?;
+    read.and(write)
 }
 
 // 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
@@ -377,7 +444,5 @@ fn main() -> wasm_direct_core::result::Result<()> {
         #[command(flatten)]
         runtime: wasm_direct_core::RuntimeBuilder,
     }
-    Options::parse()
-        .runtime
-        .try_block_on(core::future::pending())
+    Options::parse().runtime.try_block_on(idle())
 }

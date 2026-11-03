@@ -1,6 +1,9 @@
 //! File operations scoped to the registered filesystem or host volume.
-use crate::{Settings, platform::native_path, tool::Job};
+#[cfg(not(target_os = "linux"))]
+use crate::tool::Job;
+use crate::{Settings, platform::native_path};
 use alloc::{
+    boxed::Box,
     collections::BTreeMap,
     format,
     string::{String, ToString},
@@ -25,8 +28,10 @@ use wasm_direct_core::{
 };
 use wasm_direct_fs::Filesystem;
 
+#[cfg(target_os = "linux")]
+mod archive;
 mod benchmark;
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) mod catalog;
 mod consts;
 mod listing;
@@ -173,11 +178,12 @@ async fn locations(
             },
         );
     }
-    #[cfg(windows)]
-    let mounted = catalog::mounted(&document.resources, &document.mounts)?;
-    #[cfg(windows)]
+    #[cfg(any(target_os = "linux", windows))]
+    let mounted =
+        catalog::mounted(&document.resources, &document.mounts).await?;
+    #[cfg(any(target_os = "linux", windows))]
     let resources = document.resources.values().chain(mounted.iter());
-    #[cfg(not(windows))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     let resources = document.resources.values();
     for resource in resources {
         if scope.is_some_and(|scope| scope != resource.id) {
@@ -185,11 +191,11 @@ async fn locations(
         }
         // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼
         // 구성해야 한다."
-        // A mounted Windows subdirectory does not replace its volume's root.
+        // A mounted subdirectory retains its volume's original browsing root.
         let mount = document.mounts.values().find(|mount| {
             mount.resource == resource.id
                 && mount.state == "mounted"
-                && (cfg!(not(windows)) || mount.path.is_empty())
+                && mount.path.is_empty()
         });
         // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼
         // 구성해야 한다." Explicit mounts keep their own browsing root.
@@ -199,8 +205,9 @@ async fn locations(
         {
             continue;
         }
-        let virtual_filesystem =
-            resource.kind == ResourceKind::WasmDirectFs && mount.is_none();
+        let virtual_filesystem = resource.kind == ResourceKind::WasmDirectFs
+            && mount.is_none()
+            && resource.details["mountPoint"].as_str().is_none();
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // Browser I/O follows the mounted drive. Its WebSocket queue retains
@@ -756,11 +763,10 @@ async fn extract(
             let decoded = scratch.join("archive.tar");
             work::xz(&native_path(&source)?, &native_path(&decoded)?).await?;
             decoded
-        } else if archive.is_none() && archive_name.ends_with(".tar") {
-            let decoded = scratch.join("archive.tar");
-            work::copy(&native_path(&source)?, &native_path(&decoded)?).await?;
-            decoded
         } else {
+            // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+            // 가능하고, 예외는 없다." Read a plain archive directly through
+            // its eDMA file; extraction already owns a private destination.
             source
         };
         // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
@@ -794,43 +800,53 @@ async fn extract(
             false
         };
         if !plain {
-            let tool = if settings.tools().resolve("bsdtar").await.is_some() {
-                "bsdtar"
-            } else {
-                "tar"
-            };
-            let result = settings
-                .tools()
-                .run(
-                    Job::new(
-                        tool,
-                        &[
-                            "-xkf",
-                            &source.to_string_lossy(),
-                            "-C",
-                            &staging.to_string_lossy(),
-                            "--no-same-owner",
-                            "--no-same-permissions",
-                        ],
-                    ),
-                    ARCHIVE_TIMEOUT,
-                )
-                .await;
-            if !result.ok() {
-                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-                if let Some(diagnostics) = &settings.diagnostics {
-                    diagnostics
-                        .write(
-                            crate::platform::DiagnosticLevel::Error,
-                            format!("Archive extraction: {}", result.reason()),
-                        )
-                        .await?;
+            #[cfg(target_os = "linux")]
+            archive::extract(&native_path(&source)?, &native_path(&staging)?)
+                .await?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let tool = if settings.tools().resolve("bsdtar").await.is_some()
+                {
+                    "bsdtar"
+                } else {
+                    "tar"
+                };
+                let result = settings
+                    .tools()
+                    .run(
+                        Job::new(
+                            tool,
+                            &[
+                                "-xkf",
+                                &source.to_string_lossy(),
+                                "-C",
+                                &staging.to_string_lossy(),
+                                "--no-same-owner",
+                                "--no-same-permissions",
+                            ],
+                        ),
+                        ARCHIVE_TIMEOUT,
+                    )
+                    .await;
+                if !result.ok() {
+                    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                    if let Some(diagnostics) = &settings.diagnostics {
+                        diagnostics
+                            .write(
+                                crate::platform::DiagnosticLevel::Error,
+                                format!(
+                                    "Archive extraction: {}",
+                                    result.reason()
+                                ),
+                            )
+                            .await?;
+                    }
+                    bail!(
+                        InvalidData,
+                        "archive extraction failed: {}",
+                        result.reason()
+                    );
                 }
-                bail!(
-                    InvalidData,
-                    "archive extraction failed: {}",
-                    result.reason()
-                );
             }
         }
         let mut pending = alloc::vec![native_path(&staging)?];
@@ -1002,7 +1018,9 @@ pub async fn execute(
     // 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
     // An explicit destination resolves the desktop without adding it to
     // the root catalog used by filesystem browsing.
-    let mut value = execute_inner(
+    // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+    // 서브시스템이기도 하다."
+    let mut value = Box::pin(execute_inner(
         settings,
         user,
         document,
@@ -1010,7 +1028,7 @@ pub async fn execute(
         request,
         &bytes,
         &mut output,
-    )
+    ))
     .await?;
     if request["operation"] == "read" {
         value["contents"] = Value::String(STANDARD.encode(output));
@@ -1025,6 +1043,7 @@ pub(crate) async fn open_queue(
     _user: &User,
     document: &Document,
     location: &str,
+    runtime: wasm_direct_core::RuntimeBuilder,
 ) -> Result<Queue> {
     // 교시: "컨트롤러는 모든 권한을 무제한으로 여므로, 권한 제어나 접근 제한
     // 기능이 존재하면 안 된다."
@@ -1062,7 +1081,20 @@ pub(crate) async fn open_queue(
                 .unwrap_or(false);
         }
     }
-    location_queue(settings, source).await
+    #[cfg(target_os = "linux")]
+    {
+        let store = if source.virtual_filesystem {
+            Some(virtual_store(settings, &source).await?)
+        } else {
+            None
+        };
+        Queue::mounted(source, store, runtime).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = runtime;
+        location_queue(settings, source).await
+    }
 }
 
 async fn location_queue(
@@ -1103,7 +1135,7 @@ pub async fn execute_binary(
         return Ok(reply);
     }
     let mut data = Vec::new();
-    let metadata = execute_inner(
+    let metadata = Box::pin(execute_inner(
         settings,
         user,
         document,
@@ -1111,7 +1143,7 @@ pub async fn execute_binary(
         request,
         bytes,
         &mut data,
-    )
+    ))
     .await?;
     Ok(wasm_direct_fs_websocket::Reply { metadata, data })
 }
@@ -1255,11 +1287,15 @@ async fn execute_inner(
         return Ok(json!({"location":location,"directory":directory}));
     }
     if operation == "roots" {
+        #[cfg(not(target_os = "linux"))]
         let tools = settings.tools();
+        #[cfg(not(target_os = "linux"))]
         let archive = match tools.resolve("bsdtar").await {
             Some(path) => Some(path),
             None => tools.resolve("tar").await,
         };
+        #[cfg(target_os = "linux")]
+        let archive = Some(());
         let visible = catalog
             .iter()
             .filter(|location| {
@@ -1789,6 +1825,11 @@ async fn execute_inner(
             };
             // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
             let archive = scratch.join("archive.tar");
+            #[cfg(target_os = "linux")]
+            archive::create(&native_path(&source)?, &native_path(&archive)?)
+                .await?;
+            #[cfg(not(target_os = "linux"))]
+            {
             let parent = source.parent().ok_or(ErrorKind::InvalidInput)?;
             let entry = source
                 .file_name()
@@ -1825,6 +1866,7 @@ async fn execute_inner(
                 // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
                 // 부재/구현중 상태가 아니라면 사용할 수 없다."
                 bail!(InvalidData, "archive command failed: {}", result.reason());
+            }
             }
             let archive = if operation == "compress" {
                 let compressed = scratch.join("archive.tar.gz");

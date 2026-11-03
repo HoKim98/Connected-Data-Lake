@@ -12,7 +12,7 @@ use serde_json::Value;
 use wasm_direct_console::control;
 use wasm_direct_core::result::Result;
 
-pub(super) use consts::PATH;
+pub(super) use consts::{PATH, RESUME_MILLISECONDS};
 
 pub(super) fn info() -> Value {
     serde_json::json!({
@@ -71,25 +71,6 @@ impl Reply {
 impl Request {
     pub(super) fn key(&self, owner: &str) -> Result<String> {
         Ok(control::digest(&serde_json::to_vec(&(owner, self))?))
-    }
-
-    pub(super) fn retained(&self) -> bool {
-        if self.method == "GET" {
-            return false;
-        }
-        if self.path == consts::REMOTE
-            && let Some(operation) = self
-                .body
-                .as_ref()
-                .and_then(|body| body.get("operation"))
-                .and_then(|value| {
-                    serde_json::from_value::<control::Operation>(value.clone())
-                        .ok()
-                })
-        {
-            return operation.route().0 != "GET";
-        }
-        true
     }
 }
 

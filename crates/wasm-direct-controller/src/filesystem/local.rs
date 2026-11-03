@@ -223,12 +223,17 @@ impl Sessions {
             let runtime = self.runtime.clone();
             let operations = self.operations.clone();
             async move {
+                // 교시: "로컬/원격의 모든 등록된 디스크를 드라이브 문자
+                // 형태로 마운트할 수 있어야 한다."
+                let namespace = connections
+                    .first()
+                    .and_then(|connection| connection.namespace.clone());
                 let transport = if connections.is_empty() {
                     None
                 } else {
                     Some(
                         wasm_direct_fs_websocket::host::Session::open(
-                            runtime,
+                            runtime.clone(),
                             connections,
                         )
                         .await?,
@@ -268,7 +273,11 @@ impl Sessions {
                 {
                     Some(
                         crate::files::open_queue(
-                            &settings, &user, &document, &location,
+                            &settings,
+                            &user,
+                            &document,
+                            &location,
+                            runtime.clone(),
                         )
                         .await?,
                     )
@@ -319,7 +328,9 @@ impl Sessions {
                     operations,
                     queue,
                     block,
-                    remote: transport.as_ref().map(|session| session.remote()),
+                    remote: transport
+                        .as_ref()
+                        .map(|session| (session.remote(), namespace)),
                     transport,
                 };
                 owner.validate().await?;
@@ -401,12 +412,7 @@ impl Sessions {
                     authentication.as_ref(),
                 )
                 .await;
-            // The stream keeps the native descriptor through the owner's End.
-            let ended = self
-                .catalog
-                .request(|reply| Command::End(id.to_string(), fd, reply))
-                .await;
-            if let Err(error) = result.and(ended) {
+            if let Err(error) = result {
                 crate::relay::trace(format_args!(
                     "local filesystem queue ended: {error}"
                 ));
@@ -414,13 +420,17 @@ impl Sessions {
             websocket.close().await
         }
         .await;
-        if result.is_err() {
-            let _ = self
-                .catalog
-                .request(|reply| Command::End(id.to_string(), fd, reply))
-                .await;
-        }
-        result
+        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+        // 제거되도록 하라."
+        // HTTP retains the descriptor through one End, including a failed
+        // close frame after shutdown. The catalog can then finish its owner.
+        let ended = self
+            .catalog
+            .request(|reply| Command::End(id.to_string(), fd, reply))
+            .await;
+        let response = result?;
+        ended?;
+        Ok(response)
     }
 
     pub(super) async fn close(&self) -> Result<()> {

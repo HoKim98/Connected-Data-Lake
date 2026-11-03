@@ -370,15 +370,19 @@ impl Sessions {
                     bail!(InvalidInput, "desktop proxy requires a viewer")
                 }
                 let mut remote = Client::connect(&url).await?;
+                let remote_fd =
+                    remote.socket_fd().ok_or(ErrorKind::NotConnected)?;
                 let result = async {
                     let (mut receive, send) = remote.split();
                     send.send(
-                    true,
-                    &serde_json::to_vec(
-                        &json!({"role":"viewer","session":id,"secret":secret}),
-                    )?,
-                )
-                .await?;
+                        true,
+                        &serde_json::to_vec(&json!({
+                            "role":"viewer",
+                            "session":id,
+                            "secret":secret,
+                        }))?,
+                    )
+                    .await?;
                     let transmit = async {
                         while let Some(message) =
                             receiver.recv_limit(HTTP_CONTROL_FRAME).await?
@@ -400,8 +404,11 @@ impl Sessions {
                     let completed =
                         select(transmit.as_mut(), receive.as_mut()).await;
                     let _ = self.end(id, None).await;
-                    // The source receives the same explicit DELETE. Its client
-                    // remains owned until that source settles the pending read.
+                    // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은
+                    // 컨테이너 재시작 시 휘발되도록 보장되어야 한다."
+                    // The native peer socket ends with this HTTP bridge.
+                    // Retain both eDMA directions until interruption completes.
+                    crate::http::shutdown(remote_fd);
                     match completed {
                         Either::Left((answer, receive)) => {
                             let _ = receive.await;

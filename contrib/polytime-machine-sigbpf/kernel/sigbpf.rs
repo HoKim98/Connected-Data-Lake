@@ -2,19 +2,22 @@
 //! Linux admission and invocation of statically checked signal transitions.
 
 use core::{
+    cell::UnsafeCell,
     ffi::c_void,
     marker::PhantomData,
     mem,
     ptr::{self, NonNull},
 };
 use kernel::{
-    alloc::{KVVec, flags::GFP_KERNEL_ACCOUNT},
+    alloc::{KBox, KVVec, flags::GFP_KERNEL_ACCOUNT},
     bindings,
     prelude::*,
     sync::{
+        aref::ARef,
         atomic::{Acquire, Atomic, Full},
         rcu,
     },
+    task::Task,
     types::Opaque,
     uaccess::{UserPtr, UserSlice},
 };
@@ -165,6 +168,45 @@ impl Drop for RetainedInvocation {
     }
 }
 
+struct RetainedFrame {
+    operations: NonNull<sigbpf_ops>,
+    step: abi::FrameStep,
+}
+
+impl RetainedFrame {
+    fn new(channel: u32, words: usize) -> Result<Self> {
+        let slot = CHANNELS.get(channel as usize).ok_or(EINVAL)?;
+        let _guard = rcu::read_lock();
+        let operations = NonNull::new(ptr::with_exposed_provenance_mut::<sigbpf_ops>(
+            slot.load(Acquire))).ok_or(ENODEV)?;
+        // SAFETY: RCU retains the registered immutable object through the map
+        // reference acquisition. Its frame member has the declared frame ABI.
+        let step = unsafe {
+            if (*operations.as_ptr()).frame_words as usize != words { return Err(EINVAL); }
+            let step = ptr::addr_of!((*operations.as_ptr()).frame)
+                .cast::<Option<abi::FrameStep>>().read().ok_or(ENODEV)?;
+            if !bindings::bpf_struct_ops_get(operations.as_ptr().cast()) { return Err(ENODEV); }
+            step
+        };
+        Ok(Self { operations, step })
+    }
+
+    fn call(&self, frame: &mut abi::Frame) {
+        let _guard = rcu::read_lock();
+        // SAFETY: The retained map owns this callback and the caller owns all
+        // 256 initialized words throughout the bounded non-sleepable call.
+        unsafe { (self.step)(frame); }
+    }
+}
+
+impl Drop for RetainedFrame {
+    fn drop(&mut self) {
+        // SAFETY: new acquired the reference owned by this object. Every call
+        // borrows it and releases its RCU guard before this final put.
+        unsafe { bindings::bpf_struct_ops_put(self.operations.as_ptr().cast()) };
+    }
+}
+
 fn invoke(channel: u32, member: u32, arguments: [u64; 5]) -> Result<u64> {
     Ok(Invocation::new(channel, member)?.call(arguments))
 }
@@ -311,7 +353,109 @@ static FILES: Slot<bindings::file_operations> =
 // SAFETY: The zeroed descriptor is filled before device registration.
 static DEVICE: Slot<bindings::miscdevice> = Slot::new(unsafe { mem::zeroed() });
 
+struct FrameSession {
+    program: RetainedFrame,
+    words: usize,
+    workspace: KVVec<u64>,
+}
+
+struct FileContext {
+    owner: ARef<Task>,
+    session: UnsafeCell<Option<FrameSession>>,
+}
+
+unsafe extern "C" fn open_entry(_: *mut bindings::inode, file: *mut bindings::file) -> i32 {
+    let context = KBox::new(FileContext {
+        owner: ARef::from(&**kernel::current!()),
+        session: UnsafeCell::new(None),
+    }, GFP_KERNEL_ACCOUNT);
+    match context {
+        Ok(context) => {
+            // SAFETY: VFS owns this fresh file exclusively until open returns.
+            // release_entry recovers its allocation after every call finishes.
+            unsafe { (*file).private_data = KBox::into_raw(context).cast(); }
+            0
+        }
+        Err(_) => ENOMEM.to_errno(),
+    }
+}
+
+unsafe extern "C" fn release_entry(_: *mut bindings::inode, file: *mut bindings::file) -> i32 {
+    // SAFETY: Successful open installed exactly one allocation. VFS retains a
+    // file reference around each operation and calls release at its final put.
+    unsafe { drop(KBox::from_raw((*file).private_data.cast::<FileContext>())); }
+    0
+}
+
+#[inline(never)]
+unsafe fn session_ioctl(file: *mut bindings::file, command: u32, argument: usize) -> Result<isize> {
+    // SAFETY: open_entry installed this owner before exposing the file. The
+    // current VFS call keeps the file and its context alive until return.
+    let context = unsafe { &*(*file).private_data.cast::<FileContext>() };
+    if context.owner.as_ptr() != Task::current_raw() { return Err(EPERM); }
+    // SAFETY: The retained Task reference prevents address reuse. Only that
+    // task enters this cell; a task executes one syscall at a time. Duplicated
+    // and transferred descriptors retain the same owner and fail the check.
+    let session = unsafe { &mut *context.session.get() };
+    if command == 0x4008530b {
+        if session.is_some() { return Err(EBUSY); }
+        let mut header = [0_u8; 8];
+        UserSlice::new(UserPtr::from_addr(argument), header.len()).reader().read_slice(&mut header)?;
+        let channel = u32::from_ne_bytes(header[..4].try_into().unwrap());
+        let words = u32::from_ne_bytes(header[4..].try_into().unwrap()) as usize;
+        if !(1..=128).contains(&words) { return Err(EINVAL); }
+        let program = RetainedFrame::new(channel, words)?;
+        let size = words * 8 + 256;
+        let mut workspace = KVVec::with_capacity(size, GFP_KERNEL_ACCOUNT)?;
+        for _ in 0..size { workspace.push(0, GFP_KERNEL_ACCOUNT)?; }
+        *session = Some(FrameSession { program, words, workspace });
+        return Ok(0);
+    }
+    let session = session.as_mut().ok_or(ENODEV)?;
+    let mut header = [0_u8; 24];
+    UserSlice::new(UserPtr::from_addr(argument), header.len()).reader().read_slice(&mut header)?;
+    let carried = u32::from_ne_bytes(header[..4].try_into().unwrap()) as usize;
+    let count = u32::from_ne_bytes(header[4..8].try_into().unwrap()) as usize;
+    let words = session.words;
+    if carried > words || !(1..=8).contains(&count) { return Err(EINVAL); }
+    let address = |at| usize::try_from(u64::from_ne_bytes(header[at..at + 8].try_into().unwrap()))
+        .map_err(|_| EINVAL);
+    let mut reader = UserSlice::new(UserPtr::from_addr(address(8)?), count * words * 8).reader();
+    let mut writer = UserSlice::new(UserPtr::from_addr(address(16)?), count * words * 8).writer();
+    let (rows, storage) = session.workspace.split_at_mut(words * 8);
+    storage.fill(0);
+    // SAFETY: The tail consists of 256 initialized, aligned u64 words and is
+    // disjoint from all input/output rows. This task exclusively owns both.
+    let frame = unsafe { &mut *storage.as_mut_ptr().cast::<abi::Frame>() };
+    let input = if count == 1 { &mut frame.words[..words] } else { &mut rows[..count * words] };
+    let bytes = unsafe { core::slice::from_raw_parts_mut(input.as_mut_ptr().cast::<u8>(), count * words * 8) };
+    reader.read_slice(bytes)?;
+    {
+        let _guard = rcu::read_lock();
+        for row in 0..count {
+            let at = row * words;
+            if count > 1 {
+                frame.words[..words].copy_from_slice(&rows[at..at + words]);
+                if row > 0 {
+                    frame.words[..carried].copy_from_slice(&rows[at - words..at - words + carried]);
+                }
+                frame.words[words..words * 2].fill(0);
+            }
+            // SAFETY: The session owns the registered map, trampoline and all
+            // initialized frame words throughout this bounded RCU section.
+            unsafe { (session.program.step)(frame); }
+            if count > 1 { rows[at..at + words].copy_from_slice(&frame.words[words..words * 2]); }
+        }
+    }
+    let output = if count == 1 { &frame.words[words..words * 2] } else { &rows[..count * words] };
+    let bytes = unsafe { core::slice::from_raw_parts(output.as_ptr().cast::<u8>(), count * words * 8) };
+    writer.write_slice(bytes)?;
+    Ok(0)
+}
+
+#[inline(never)]
 fn ioctl(command: u32, argument: usize) -> Result<isize> {
+    if command == 0xc030530a { return frame_stream_ioctl(argument); }
     if command & 0xc000ffff == 0xc0005309 {
         return frame_chain_ioctl(argument, ((command >> 16) & 0x3fff) as usize);
     }
@@ -361,6 +505,21 @@ fn ioctl(command: u32, argument: usize) -> Result<isize> {
     let output = invoke(channel, member, arguments)?;
     request[40..48].copy_from_slice(&output.to_ne_bytes());
     writer.write_slice(&request)?;
+    Ok(0)
+}
+
+fn frame_stream_ioctl(argument: usize) -> Result<isize> {
+    let (mut reader, mut writer) = UserSlice::new(UserPtr::from_addr(argument), 48).reader_writer();
+    let mut header = [0_u8; 48];
+    reader.read_slice(&mut header)?;
+    let field = |at| u32::from_ne_bytes(header[at..at + 4].try_into().unwrap());
+    if field(20) != 0 || header[40..].iter().any(|byte| *byte != 0) { return Err(EINVAL); }
+    let address = usize::try_from(u64::from_ne_bytes(header[24..32].try_into().unwrap()))
+        .map_err(|_| EINVAL)?;
+    let completed = memory::frame_stream(address, field(0), field(4) as usize,
+        field(8) as usize, field(12), field(16))?;
+    header[32..40].copy_from_slice(&completed.to_ne_bytes());
+    writer.write_slice(&header)?;
     Ok(0)
 }
 
@@ -532,10 +691,15 @@ fn memory_ioctl(argument: usize) -> Result<isize> {
 }
 
 unsafe extern "C" fn ioctl_entry(
-    _: *mut bindings::file,
+    file: *mut bindings::file,
     command: u32,
     argument: usize,
 ) -> isize {
+    if matches!(command, 0x4008530b | 0x4018530c) {
+        // SAFETY: VFS retains the file created by open_entry for this call.
+        return unsafe { session_ioctl(file, command, argument) }
+            .unwrap_or_else(|error| error.to_errno() as isize);
+    }
     ioctl(command, argument).unwrap_or_else(|error| error.to_errno() as isize)
 }
 
@@ -551,6 +715,8 @@ impl kernel::Module for SigBpf {
         unsafe {
             FILES.get().write(bindings::file_operations {
                 owner: module.as_ptr(),
+                open: Some(open_entry),
+                release: Some(release_entry),
                 unlocked_ioctl: Some(ioctl_entry),
                 compat_ioctl: bindings::compat_ptr_ioctl,
                 ..mem::zeroed()

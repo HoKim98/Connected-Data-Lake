@@ -34,12 +34,18 @@
 mod consts;
 
 // Connection
+pub mod clipboard;
+pub mod desktop;
 pub mod display;
+pub mod drag;
 pub mod wire;
 
 // Window
+pub mod input;
 pub mod keysym;
+pub mod observe;
 pub mod session;
+pub mod tray;
 
 // Re-exports
 pub use self::{

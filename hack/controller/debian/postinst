@@ -3,15 +3,24 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
+# 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다. 예외는 없다."
+
 set -eu
 
 case "$1" in
     configure)
+        /opt/wasm-direct/bin/wasm-direct-controller package-configure \
+            --template /opt/wasm-direct/bin/configuration.json \
+            --destination /etc/wasm-direct/controller.json
         deb-systemd-helper unmask wasm-direct-controller.service >/dev/null
         deb-systemd-helper enable wasm-direct-controller.service >/dev/null
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload
-            deb-systemd-invoke start wasm-direct-controller.service
+            systemctl start wasm-direct-controller.service
+        fi
+        if [ ! -d /run/systemd/system ]; then
+            update-rc.d wasm-direct-controller defaults
+            /etc/init.d/wasm-direct-controller start
         fi
         ;;
 esac

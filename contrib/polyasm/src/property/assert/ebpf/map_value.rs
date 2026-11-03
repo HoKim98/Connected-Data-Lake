@@ -3342,7 +3342,12 @@ const _: () = {
 
     #[inline(never)]
     fn bprm(
-        _context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::BprmCommittedCreds,
+        >,
         foo: &i64,
         bart: &mut i64,
         random: u32,
@@ -3605,6 +3610,7 @@ const _: () = {
             4,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMapElem,
         >,
         num_cpus: &u32,
         num_off: &i32,

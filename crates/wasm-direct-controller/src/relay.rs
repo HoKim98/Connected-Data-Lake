@@ -1,23 +1,30 @@
 //! Persisted controller identity and outbound gateway reports over core eDMA.
 mod consts;
+pub(crate) use consts::CONTROLLER_AUTHORIZATION;
+// 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+#[cfg(feature = "relay")]
 mod progress;
 mod stop;
+#[cfg(feature = "relay")]
 mod stream;
 #[cfg(feature = "relay")]
 pub(crate) mod tunnel;
+#[cfg(feature = "relay")]
 pub(crate) use progress::Progress;
 use stop::Stop;
+#[cfg(feature = "relay")]
 pub(crate) use stream::Connection;
 
 use crate::Settings;
 use alloc::{format, string::String, vec::Vec};
 use core::{fmt, time::Duration};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "relay")]
 use wasm_direct_console::{
     User,
-    control::{self, ControllerInfo, Registration, Reply, Report},
-    storage,
+    control::{self, Registration, Reply, Report},
 };
+use wasm_direct_console::{control::ControllerInfo, storage};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -44,15 +51,13 @@ pub(crate) fn validate_session_expiration(
 pub(crate) async fn exchange(
     settings: &Settings,
     request: Request<'_>,
-    progress: Option<&Progress>,
 ) -> Result<wasm_direct_tls::Response> {
-    exchange_stopping(settings, request, progress, None).await
+    exchange_stopping(settings, request, None).await
 }
 
-async fn exchange_stopping(
+pub(crate) async fn exchange_stopping(
     settings: &Settings,
     request: Request<'_>,
-    _progress: Option<&Progress>,
     cancelled: Option<&crate::shutdown::Signal>,
 ) -> Result<wasm_direct_tls::Response> {
     let stop = Stop::with_cancel(
@@ -114,6 +119,9 @@ impl Identity {
     pub async fn info(&self) -> ControllerInfo {
         // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를
         // 지원하는 경우 그 값을 그대로 사용하고"
+        #[cfg(target_os = "linux")]
+        let machine = crate::platform::machine_uuid().await;
+        #[cfg(not(target_os = "linux"))]
         let machine = crate::platform::machine_id().await;
         ControllerInfo {
             id: self.id.clone(),
@@ -128,6 +136,7 @@ impl Identity {
     }
 }
 
+#[cfg(feature = "relay")]
 pub async fn register(
     settings: &Settings,
     identity: &Identity,
@@ -151,7 +160,6 @@ pub async fn register(
             ],
             body: &body,
         },
-        None,
     )
     .await?;
     if reply.status != 200 {
@@ -174,11 +182,13 @@ pub async fn register(
 
 #[derive(Serialize)]
 #[serde(untagged)]
+#[cfg(feature = "relay")]
 enum WireResult<'a> {
     Snapshot(control::SnapshotResult),
     Value(&'a serde_json::Value),
 }
 #[derive(Serialize)]
+#[cfg(feature = "relay")]
 struct WireOutcome<'a> {
     id: &'a str,
     state: control::CommandState,
@@ -186,6 +196,7 @@ struct WireOutcome<'a> {
     error: &'a Option<String>,
 }
 #[derive(Serialize)]
+#[cfg(feature = "relay")]
 struct WireReport<'a> {
     info: &'a ControllerInfo,
     snapshot: &'a Option<control::Snapshot>,
@@ -193,6 +204,7 @@ struct WireReport<'a> {
     telemetry: &'a wasm_direct_console::telemetry::Sample,
 }
 
+#[cfg(feature = "relay")]
 fn encode_report(
     report: &Report,
     telemetry: &wasm_direct_console::telemetry::Sample,
@@ -244,6 +256,7 @@ fn encode_report(
     })?)
 }
 
+#[cfg(feature = "relay")]
 pub(crate) async fn report(
     settings: &Settings,
     identity: &Identity,
@@ -263,6 +276,7 @@ pub(crate) async fn report(
         .await
 }
 
+#[cfg(feature = "relay")]
 pub(crate) async fn events(
     settings: &Settings,
     identity: &Identity,

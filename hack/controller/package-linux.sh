@@ -3,6 +3,8 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
+# 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다. 예외는 없다."
+
 # Prohibit errors
 set -eu
 umask 022
@@ -62,7 +64,9 @@ esac
 
 [ -d "$CDL_BIN" ] || fail 'A native binary directory is required.'
 [ -s "$CDL_CONFIG" ] || fail 'A public configuration file is required.'
-[ -d "$CDL_RUNTIME/opt/wasm-direct/lib" ] || fail 'The complete desktop runtime is required.'
+if [ -n "$CDL_RUNTIME" ]; then
+    [ -d "$CDL_RUNTIME/opt/wasm-direct/lib" ] || fail 'The selected bundled runtime is missing.'
+fi
 [ -n "$CDL_OUT" ] || fail 'An output directory is required.'
 case "$CDL_ARCH" in x86_64|aarch64) ;; *) fail 'Invalid Linux architecture.' ;; esac
 case "$CDL_VERSION" in ''|.*|*[!a-zA-Z0-9.+-]*) fail 'Invalid package version.' ;; esac
@@ -90,7 +94,7 @@ printf '[]\n' > "$CDL_MANIFEST"
 #   Assemble Installed Files                              #
 ###########################################################
 
-for CDL_KIND in wasm-direct-controller wasm-direct-fs-driver wasm-direct-nvme-driver; do
+for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct-fs-driver wasm-direct-nvme-driver; do
     [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
     CDL_SHA256=$(sha256sum "$CDL_BIN/$CDL_KIND")
     CDL_SHA256=${CDL_SHA256%% *}
@@ -105,33 +109,43 @@ for CDL_KIND in wasm-direct-controller wasm-direct-fs-driver wasm-direct-nvme-dr
         "$CDL_MANIFEST" > "$CDL_MANIFEST.next"
     mv "$CDL_MANIFEST.next" "$CDL_MANIFEST"
 done
-[ -x "$CDL_BIN/kubectl" ] || fail 'The kubectl executable is required.'
-[ -s "$CDL_RUNTIME/opt/wasm-direct/licenses/kubectl/LICENSE" ] \
-    || fail 'The kubectl license is required.'
-install -m 755 "$CDL_BIN/kubectl" "$CDL_PAYLOAD/opt/wasm-direct/bin/kubectl"
-install -m 755 "$CDL_DIRECTORY/enroll.sh" "$CDL_PAYLOAD/opt/wasm-direct/bin/controller-enroll"
-cp -a "$CDL_RUNTIME/opt/wasm-direct/lib" "$CDL_PAYLOAD/opt/wasm-direct/lib"
-cp -a "$CDL_RUNTIME/opt/wasm-direct/licenses/." "$CDL_PAYLOAD/opt/wasm-direct/licenses/"
+# 교시: "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?"
+# Native cluster access uses the controller's TLS/eDMA transport.
+if [ -n "$CDL_RUNTIME" ]; then
+    cp -a "$CDL_RUNTIME/opt/wasm-direct/lib" "$CDL_PAYLOAD/opt/wasm-direct/lib"
+    cp -a "$CDL_RUNTIME/opt/wasm-direct/licenses/." "$CDL_PAYLOAD/opt/wasm-direct/licenses/"
+fi
 install -m 644 "$CDL_DIRECTORY/../../LICENSE" \
     "$CDL_PAYLOAD/usr/share/doc/wasm-direct-controller/copyright"
 install -m 644 "$CDL_ASSETS/wasm-direct-controller.service" \
     "$CDL_PAYLOAD/usr/lib/systemd/system/wasm-direct-controller.service"
+if [ "$CDL_FORMAT" = deb ]; then
+    mkdir -p "$CDL_PAYLOAD/etc/init.d"
+    install -m 755 "$CDL_DIRECTORY/debian/init" \
+        "$CDL_PAYLOAD/etc/init.d/wasm-direct-controller"
+fi
 if [ "$CDL_FORMAT" = apk ]; then
     rm "$CDL_PAYLOAD/usr/lib/systemd/system/wasm-direct-controller.service"
     mkdir -p "$CDL_PAYLOAD/etc/init.d"
     install -m 755 "$CDL_DIRECTORY/alpine/init" "$CDL_PAYLOAD/etc/init.d/wasm-direct-controller"
 fi
-jq --slurpfile drivers "$CDL_MANIFEST" \
+CDL_CONFIG_TARGET=$CDL_PAYLOAD/opt/wasm-direct/bin/configuration.json
+if [ "$CDL_FORMAT" = apk ]; then
+    CDL_CONFIG_TARGET=$CDL_PAYLOAD/etc/wasm-direct/controller.json
+fi
+# 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 JSON 단일 파일에서
+# 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
+jq -c --slurpfile drivers "$CDL_MANIFEST" \
     '{consoleOrigin, issuer, clientId, controllerUrl, releaseManifest,
-      updateIntervalSeconds, vpn,
+      updateIntervalSeconds, logging, vpn,
       dataRoot: "/var/lib/wasm-direct-controller/data",
       controllerInstallation: {
         name: "wasm-direct-controller", state: "/var/lib/wasm-direct-controller",
         bin: "/opt/wasm-direct/bin",
-        subsystems: ["lifecycle", "inventory", "filesystem", "desktop", "vpn", "relay"]
+        subsystems: ["accounts", "lifecycle", "inventory", "filesystem", "desktop", "vpn", "relay"]
       }, drivers: $drivers[0]} | with_entries(select(.value != null))' \
-    "$CDL_CONFIG" > "$CDL_PAYLOAD/etc/wasm-direct/controller.json"
-CDL_CONFIG_SIZE=$(wc -c < "$CDL_PAYLOAD/etc/wasm-direct/controller.json")
+    "$CDL_CONFIG" > "$CDL_CONFIG_TARGET"
+CDL_CONFIG_SIZE=$(wc -c < "$CDL_CONFIG_TARGET")
 [ "$CDL_CONFIG_SIZE" -le 4096 ] || fail 'The installed configuration exceeds 4 KiB.'
 
 ###########################################################

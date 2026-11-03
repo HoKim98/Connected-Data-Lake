@@ -30,22 +30,6 @@ pub(super) const RESOURCE_PATHS: &[&str] = &[
     "/v1/remote",
 ];
 pub(super) const RESOURCE_RESPONSE: &[u8] = b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const ACCOUNT_LEASE_BYTES: usize = 32;
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const ACCOUNT_POST: &str = "POST";
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const ACCOUNT_DELETE: &str = "DELETE";
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const ACCOUNT_OK: u16 = 200;
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const HTTP_PREFIX: &str = "http://";
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const ORIGIN_HEADER: &str = "Origin";
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const CONTENT_TYPE_HEADER: &str = "Content-Type";
-#[cfg(all(windows, feature = "accounts", feature = "lifecycle"))]
-pub(super) const JSON_CONTENT_TYPE: &str = "application/json";
 // 교시: "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다."
 pub(super) const ORIGIN: &str = "https://relay.mobilex.kr";
 pub(super) const LOCAL: &str = "/local/";

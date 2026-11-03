@@ -71,7 +71,6 @@ async fn templates(settings: &crate::Settings) -> Result<Vec<Page>> {
             headers: &[],
             body: &[],
         },
-        None,
     )
     .await?;
     let config: serde_json::Value = serde_json::from_slice(&public.body)?;
@@ -87,7 +86,6 @@ async fn templates(settings: &crate::Settings) -> Result<Vec<Page>> {
             headers: &[],
             body: &[],
         },
-        None,
     )
     .await?;
     if response.status != 200 {

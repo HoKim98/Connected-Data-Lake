@@ -63,7 +63,7 @@ impl Controller {
             || state[at + 2] != u64::from(state[6] == 1)
             || state[57] != request || state[58] != 0 || state[59] != expected
             || state[60] != state[at + 4] || state[61] != state[at + 5]
-            || state[67] < 8 || state[67] > 256 << 10
+            || state[67] < 8 || state[67] > 1 << 20
             || offset + state[67] > state[62]
             || state[0] == 1 && phase == 5 && state[63] != ticket
         {
@@ -166,7 +166,7 @@ impl Controller {
             && words[57] == (ticket << 6) | (phase << 3) | lane as u64
             && words[58] == 0 && words[60] == words[at + 4] && words[61] == words[at + 5]
             && words[59] == if phase == 5 { 8 } else if sending && phase == 1 { words[66] } else { words[67] }
-            && words[67] >= 8 && words[67] <= 256 << 10 && start + words[67] <= words[62]
+            && words[67] >= 8 && words[67] <= 1 << 20 && start + words[67] <= words[62]
             && (!sending || phase != 5 || words[63] == ticket);
         if if beginning { phase != 0 || words[at + 2] != 0 } else { !receipt } {
             return u64::from(stopped && words[169] == 22);
@@ -194,7 +194,7 @@ impl Controller {
         let descriptor = if finished && another { 68 } else { 64 };
         let valid_command = words[descriptor] > 0 && words[descriptor] < 10_000
             && words[descriptor + 2] > 0 && words[descriptor + 2] <= words[descriptor + 3]
-            && words[descriptor + 3] <= 256 << 10 && words[descriptor + 3] & 4095 == 0
+            && words[descriptor + 3] <= 1 << 20 && words[descriptor + 3] & 4095 == 0
             && start + words[descriptor + 3] <= words[62];
         if issue && !valid_command { return u64::from(stopped && words[169] == 22); }
         let committed = !beginning && !held && !sending && phase == 3;
@@ -246,7 +246,7 @@ impl Command {
         if state[0] > 1 || (phase != 1 && phase != 3 && phase != 5)
             || state[at] >= state[1] || state[1] >= 1 << 32
             || state[2] == 0 || state[2] > 0x7f_ffff
-            || logical == 0 || logical > padded || padded > 256 << 10
+            || logical == 0 || logical > padded || padded > 1 << 20
             || padded & 4095 != 0 || file == 0 || file >= 10_000
             || offset + padded > state[62]
         {
@@ -291,7 +291,7 @@ impl Command {
             && words[at] < words[1] && words[1] < 1 << 32
             && words[2] > 0 && words[2] <= 0x7f_ffff
             && words[descriptor + 2] > 0 && words[descriptor + 2] <= words[descriptor + 3]
-            && words[descriptor + 3] <= 256 << 10 && words[descriptor + 3] & 4095 == 0
+            && words[descriptor + 3] <= 1 << 20 && words[descriptor + 3] & 4095 == 0
             && words[descriptor] > 0 && words[descriptor] < 10_000
             && start + words[descriptor + 3] <= words[62];
         if !eligible {

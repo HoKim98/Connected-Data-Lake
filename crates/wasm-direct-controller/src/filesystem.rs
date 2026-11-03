@@ -135,7 +135,10 @@ struct Owner {
     operations: Rc<files::Operations>,
     queue: Option<files::Queue>,
     block: Option<block::Block>,
-    remote: Option<wasm_direct_fs_websocket::host::Remote>,
+    remote: Option<(
+        wasm_direct_fs_websocket::host::Remote,
+        Option<Namespace>,
+    )>,
     transport: Option<wasm_direct_fs_websocket::host::Session>,
 }
 
@@ -167,8 +170,17 @@ impl Backend {
                     return;
                 }
             };
-            let namespace =
-                owner.block.as_ref().map(|block| block.namespace.clone());
+            // 교시: "로컬/원격의 모든 등록된 디스크를 드라이브 문자
+            // 형태로 마운트할 수 있어야 한다."
+            let namespace = owner
+                .block
+                .as_ref()
+                .map(|block| block.namespace.clone())
+                .or_else(|| {
+                    owner.remote.as_ref().and_then(|(_, namespace)| {
+                        namespace.clone()
+                    })
+                });
             let _ =
                 started.tx.send(Ok((requests.tx.detach(), namespace))).await;
             let _ = started.tx.close().await;
@@ -303,9 +315,14 @@ impl Owner {
         if let Some(block) = &mut self.block {
             return block.execute(command).await;
         }
-        if let Some(remote) = &self.remote {
-            let completion =
-                remote.execute(&command.metadata, command.data()).await?;
+        if let Some((remote, namespace)) = &self.remote {
+            // 교시: "마운트 드라이버는 NVMe-over-WebSocket,
+            // FS-over-WebSocket 만 허용하고, 예외는 없다."
+            let completion = if namespace.is_some() {
+                remote.nvme(command.entry, command.data()).await?
+            } else {
+                remote.execute(&command.metadata, command.data()).await?
+            };
             completion.result()?;
             let data = completion.data().to_vec();
             return Ok(Reply {

@@ -210,7 +210,11 @@ impl Driver {
         let count = u32::try_from(ring.capacity())
             .map_err(|_| io::ErrorKind::InvalidInput)?;
         let cq = count.checked_mul(4).ok_or(io::ErrorKind::InvalidInput)?;
-        let io = IoRing::builder().setup_cqsize(cq).build(count)?;
+        let io = IoRing::builder()
+            .setup_cqsize(cq)
+            .setup_coop_taskrun()
+            .setup_taskrun_flag()
+            .build(count)?;
         let mut targets = BTreeMap::new();
         for (id, target) in devices {
             if let Target::DirectFile(file) = &target {
@@ -966,7 +970,11 @@ impl Driver {
                 && !self.pending.values().any(|pending| {
                     matches!(pending.completion, Completion::Rdma { .. })
                 });
-            self.io.submit_and_wait(usize::from(wait))?;
+            let enter = {
+                let queue = self.io.submission();
+                wait || !queue.is_empty() || queue.cq_overflow() || queue.taskrun()
+            };
+            if enter { self.io.submit_and_wait(usize::from(wait))?; }
             self.collect();
             #[cfg(feature = "rdma")]
             self.collect_rdma()?;

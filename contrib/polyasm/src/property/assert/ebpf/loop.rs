@@ -2371,10 +2371,10 @@ const _: () = {
             let mut sgp = get_sgp(sgs, i);
             while !sgp.is_null() && n < 10 {
                 length1 = length1.wrapping_add(u64::from(length(sgp)));
-                n += 1;
+                n = n.wrapping_add(1);
                 sgp = sg_next(sgp);
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         let mut i: u32 = 0;
         while i < 6 && i < in_sgs {
@@ -2382,10 +2382,10 @@ const _: () = {
             let mut sgp = get_sgp(sgs, i);
             while !sgp.is_null() && n < 10 {
                 length2 = length2.wrapping_add(u64::from(length(sgp)));
-                n += 1;
+                n = n.wrapping_add(1);
                 sgp = sg_next(sgp);
             }
-            i += 1;
+            i = i.wrapping_add(1);
         }
         *run_once = 1;
         *result = low32(length2.wrapping_sub(length1)).cast_signed();
@@ -5214,7 +5214,7 @@ const _: () = {
         while bench_i < unsafe { ptr::from_ref(batch_iters).read_volatile() }
             && !may_goto(&mut count)
         {
-            bench_i += 1;
+            bench_i = bench_i.wrapping_add(1);
         }
         let elapsed_ns = end_ns.wrapping_sub(bench_start);
         // SAFETY: the `volatile` read of the 4 bytes of the global.
@@ -5224,7 +5224,7 @@ const _: () = {
             let idx = timing_idx[cpu];
             if idx < 4096 {
                 timing_samples[cpu][offset(u64::from(idx))] = elapsed_ns;
-                timing_idx[cpu] = idx + 1;
+                timing_idx[cpu] = idx.wrapping_add(1);
             }
         }
         0

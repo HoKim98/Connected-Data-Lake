@@ -5786,6 +5786,7 @@ const _: () = {
 
     static KFUNC_TIMER_MAP: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0).value::<TimerMapValue>();
+    static CSTR: [u8; 6] = *b"hello\0";
 
     #[inline(never)]
     fn test_stack_arg_scalar(_skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
@@ -5868,10 +5869,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn test_stack_arg_const_str(
-        _skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        cstr: &[u8; 6],
-    ) -> u64 {
+    fn test_stack_arg_const_str(_skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
         bpf_kfunc_call_stack_arg_const_str(
             1,
             2,
@@ -5882,7 +5880,7 @@ const _: () = {
             7,
             8,
             9,
-            cstr.as_ptr(),
+            CSTR.as_ptr(),
         )
     }
 

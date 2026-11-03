@@ -56,7 +56,8 @@ export class DashboardStudio {
     return this.loading;
   }
   page(id) {return this.draft?.id===id?this.draft:this.state.pages.find(page=>page.id===id);}
-  button(action,label,id="",variant="") {return `<button class="button ${variant}" data-action="dashboard-${action}" data-id="${this.escape(id)}"${this.saving?" disabled":""}>${label}</button>`;}
+  // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  button(action,label,id="",variant="") {return `<button class="button ${variant}" data-action="dashboard-${action}" data-id="${this.escape(id)}"${this.saving&&!["open","library"].includes(action)?" disabled":""}>${label}</button>`;}
   preview(page) {
     const rows=Math.max(12,...page.widgets.map(item=>item.y+item.h));
     return `<svg class="dashboard-preview" viewBox="0 0 240 ${rows*10}" aria-hidden="true">${page.widgets.map(item=>`<rect x="${item.x*20+2}" y="${item.y*10+2}" width="${item.w*20-4}" height="${item.h*10-4}" rx="3" class="preview-${item.kind}"></rect>`).join("")}</svg>`;
@@ -136,9 +137,13 @@ export class DashboardStudio {
     finally {this.saving=false;}
   }
   async action(name,id) {
-    name=name.replace(/^dashboard-/,"");if(this.saving)return;
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+    name=name.replace(/^dashboard-/,"");
     if(name==="open")return this.navigate("dashboards",id);
     if(name==="library")return this.navigate("dashboards","");
+    if(this.saving)return;
+    const route=location.href,panel=document.querySelector("#detail-body")?.firstElementChild;
+    const current=()=>panel?.isConnected&&!document.querySelector("#detail-panel").hidden;
     const page=this.page(id);
     if(name==="edit") {
       if(!page)return;if(this.draft?.id===id){this.render();return;}
@@ -147,7 +152,7 @@ export class DashboardStudio {
     }
     if(name==="cancel"){this.draft=null;this.dirty=false;this.closeDrawer();this.render();return;}
     if(name==="save") {
-      await this.commit({operation:"layout",id:this.draft.id,widgets:copy(this.draft.widgets)});this.draft=null;this.dirty=false;this.closeDrawer();this.render();this.notice("Dashboard saved.");return;
+      await this.commit({operation:"layout",id:this.draft.id,widgets:copy(this.draft.widgets)});this.draft=null;this.dirty=false;if(current())this.closeDrawer();this.render();this.notice("Dashboard saved.");return;
     }
     if(name==="add") {return this.drawer("Add widget",`<p class="detail-description">Choose the information to show on the dashboard.</p><div class="widget-catalog">${Object.entries(widgets).map(([kind,item])=>`<button class="widget-choice" data-action="dashboard-add-widget" data-id="${kind}"><span>${this.icon(item.icon)}</span><span><strong>${item.name}</strong><small>${item.description}</small></span>${this.icon("plus")}</button>`).join("")}</div>`);}
     if(name==="add-widget") {
@@ -179,12 +184,15 @@ export class DashboardStudio {
       edit={operation:"remove",id};
     }else return;
     await this.commit(edit);
-    if(name==="delete-confirm") {if(this.draft?.id===id){this.draft=null;this.dirty=false;}this.closeDrawer();await this.navigate("dashboards","");}
-    else {this.closeDrawer();this.render();}
+    if(current())this.closeDrawer();
+    if(name==="delete-confirm") {if(this.draft?.id===id){this.draft=null;this.dirty=false;}if(location.href===route)await this.navigate("dashboards","");else this.render();}
+    else this.render();
     this.notice("Dashboard settings saved.");
   }
   async submit(event) {
     const form=event.target;if(!["dashboard-create-form","dashboard-widget-form","dashboard-page-form"].includes(form.id))return;
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+    const current=()=>form.isConnected&&!document.querySelector("#detail-panel").hidden;
     event.preventDefault();if(this.saving)return;const data=new FormData(form),button=form.querySelector('[type="submit"]');button.disabled=true;
     try {
       if(form.id==="dashboard-widget-form") {
@@ -196,10 +204,10 @@ export class DashboardStudio {
         const page={...copy(this.creating),id:this.creationId,name};
         if(this.state.pages.length>=32)throw Error("Create up to 32 dashboards.");
         await this.commit({operation:"create",page,pin:data.has("pin")});if(this.copiedDraft){this.draft=null;this.dirty=false;}
-        this.closeDrawer();await this.navigate("dashboards",page.id);this.notice("Dashboard created.");
+        if(current()){this.closeDrawer();await this.navigate("dashboards",page.id);}else this.render();this.notice("Dashboard created.");
       }else {
         await this.commit({operation:"rename",id:form.dataset.id,name});if(this.draft?.id===form.dataset.id)this.draft.name=name;
-        this.closeDrawer();this.render();this.notice("Dashboard name saved.");
+        if(current())this.closeDrawer();this.render();this.notice("Dashboard name saved.");
       }
     }catch(error){this.notice(error.message,true);}finally{button.disabled=false;}
   }

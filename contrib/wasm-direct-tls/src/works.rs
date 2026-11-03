@@ -167,3 +167,65 @@ pub async fn request() -> Result<()> {
     bytes.push(b'\n');
     write_stdout(&bytes).await
 }
+
+// 교시: "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?"
+/// Opens the requested authenticated WebSocket and streams its messages.
+/// The request uses the same URL, headers and PEM fields as `request`.
+/// Optional `messages` carry UTF-8 `text` or binary `base64` frames first.
+#[export(namespace = "wasm-direct-tls", name = "websocket")]
+pub async fn websocket() -> Result<()> {
+    let input = read_stdin().await?;
+    let request: Value = ::serde_json::from_slice(&input)?;
+    let url = request["url"].as_str().ok_or(ErrorKind::InvalidInput)?;
+    let headers = headers(&request)?;
+    let headers: Vec<(&str, &str)> = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let ca = pem(&request, "ca")?;
+    let cert = pem(&request, "cert")?;
+    let key = pem(&request, "key")?;
+    let credentials = Credentials {
+        ca_pem: &ca,
+        client_cert_pem: &cert,
+        client_key_pem: &key,
+    };
+    let mut socket = crate::websocket::Client::connect_with_headers(
+        url,
+        Some(&credentials),
+        &headers,
+    )
+    .await?;
+    let result = async {
+        let (mut receiver, sender) = socket.split();
+        if let Some(messages) = request["messages"].as_array() {
+            for message in messages {
+                if let Some(text) = message["text"].as_str() {
+                    sender.send(true, text.as_bytes()).await?;
+                } else {
+                    let encoded = message["base64"]
+                        .as_str()
+                        .ok_or(ErrorKind::InvalidInput)?;
+                    let bytes = STANDARD
+                        .decode(encoded)
+                        .map_err(|_| ErrorKind::InvalidInput)?;
+                    sender.send(false, &bytes).await?;
+                }
+            }
+        }
+        while let Some(message) = receiver.recv().await? {
+            let value = json!({
+                "message": {
+                    "text": message.text,
+                    "base64": STANDARD.encode(&message.bytes),
+                },
+            });
+            let mut bytes = ::serde_json::to_vec(&value)?;
+            bytes.push(b'\n');
+            write_stdout(&bytes).await?;
+        }
+        Ok(())
+    }
+    .await;
+    result.and(socket.close().await)
+}

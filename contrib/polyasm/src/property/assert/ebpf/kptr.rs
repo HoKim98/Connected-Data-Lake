@@ -520,12 +520,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn write_func(p: *mut u8) -> i32 {
+    fn write_func(p: *mut i32) -> i32 {
         global();
         if p.is_null() {
             return 0;
         }
-        store32(p, 0, 42);
+        store32(p.cast(), 0, 42);
         42
     }
 
@@ -539,7 +539,7 @@ const _: () = {
         };
         ended();
         u64::from(
-            write_func(ptr::from_mut(v).cast::<u8>().wrapping_add(5))
+            write_func(ptr::from_mut(v).cast::<u8>().wrapping_add(5).cast())
                 .cast_unsigned(),
         )
     }
@@ -3350,7 +3350,12 @@ const _: () = {
 
     #[inline(never)]
     fn test_task_map_kptr(
-        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::InodeUnlink,
+        >,
     ) -> u64 {
         let task_ls_map = &raw const TASK_LS_MAP;
         let task = bpf_get_current_task_btf();
@@ -3363,7 +3368,12 @@ const _: () = {
 
     #[inline(never)]
     fn test_inode_map_kptr(
-        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::InodeUnlink,
+        >,
     ) -> u64 {
         let inode_ls_map = &raw const INODE_LS_MAP;
         let inode: *const u8 = trusted_argument::<kernel::Inode>(
@@ -4372,7 +4382,7 @@ const _: () = {
             0,
         ));
         if *target_map_id != 0
-            && low32(probe32(map, field!(BpfMap, id).cast_signed()))
+            && btf_member::<_, u32>(map, field!(BpfMap, id))
                 == target_map_id.cast_unsigned()
         {
             *target_map_ptr = address(map).cast_signed();
@@ -5056,7 +5066,12 @@ const _: () = {
 
     #[inline(never)]
     fn unlink_hook(
-        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::InodeUnlink,
+        >,
         bss: &mut Bss,
         pid_tgid: u64,
     ) -> u64 {
@@ -5115,7 +5130,12 @@ const _: () = {
 
     #[inline(never)]
     fn inode_rename(
-        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::InodeRename,
+        >,
         bss: &mut Bss,
     ) -> u64 {
         sleepable();
@@ -5162,7 +5182,12 @@ const _: () = {
 
     #[inline(never)]
     fn socket_bind(
-        context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketBind,
+        >,
         bss: &mut Bss,
         pid_tgid: u64,
     ) -> u64 {
@@ -5221,7 +5246,12 @@ const _: () = {
 
     #[inline(never)]
     fn socket_post_create(
-        context: &BpfRawTracepointArgs<6, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            6,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketPostCreate,
+        >,
         bss: &Bss,
         pid_tgid: u64,
     ) -> u64 {
@@ -5257,7 +5287,12 @@ const _: () = {
 
     #[inline(never)]
     fn exec(
-        context: &BpfRawTracepointArgs<1, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            1,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::BprmCommittedCreds,
+        >,
         bss: &Bss,
         pid_tgid: u64,
     ) -> u64 {
@@ -5573,7 +5608,12 @@ const _: () = {
 
     #[inline(never)]
     fn socket_post_create(
-        _ctx: &BpfRawTracepointArgs<6, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _ctx: &BpfRawTracepointArgs<
+            6,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketPostCreate,
+        >,
         nr_get_errs: &mut i32,
         nr_del_errs: &mut i32,
     ) -> u64 {
@@ -5757,34 +5797,23 @@ const _: () = {
         let context = ptr::from_ref(context).cast::<u8>();
         let sock = kernel_pointer::<kernel::Socket>(load64(context, 0));
         let uaddr = kernel_pointer::<kernel::Sockaddr>(load64(context, 8));
-        if btf_load(uaddr, field!(Sockaddr, sa_family), 2) != 10 {
+        if btf_member::<_, u16>(uaddr, field!(Sockaddr, sa_family)) != 10 {
             return 0;
         }
-        let sk = kernel_pointer::<kernel::Sock>(btf_load(
-            sock,
-            field!(Socket, sk),
-            8,
-        ));
+        let sk: *const kernel::Sock = btf_member(sock, field!(Socket, sk));
+        let cgroup: *const kernel::Cgroup =
+            btf_member(sk, field!(Sock, sk_cgrp_data.cgroup));
         let p = bpf_cgrp_storage_get(
             socket_cookies,
-            nullable_object(kernel_pointer::<kernel::Cgroup>(btf_load(
-                sk,
-                field!(Sock, sk_cgrp_data.cgroup),
-                8,
-            ))),
+            nullable_object(cgroup),
             ptr::null_mut(),
             0,
         );
         if p.is_null() {
             return 0;
         }
-        if load64(p, 0)
-            != bpf_get_socket_cookie(btf_pointer(btf_load(
-                sock,
-                field!(Socket, sk),
-                8,
-            )))
-        {
+        let sk: *const kernel::Sock = btf_member(sock, field!(Socket, sk));
+        if load64(p, 0) != bpf_get_socket_cookie(sk.cast()) {
             return 0;
         }
         store64(p, 8, load64(p, 8) | 0xF0);
@@ -6145,11 +6174,13 @@ const _: () = {
         if *sk_ptr != address(sk) {
             return 0;
         }
-        if btf_load(sk, field!(Sock, __sk_common.skc_cookie), 8) != *cookie {
+        if btf_member::<_, u64>(sk, field!(Sock, __sk_common.skc_cookie))
+            != *cookie
+        {
             return 0;
         }
         *cookie_found = cookie_found.wrapping_add(1);
-        *omem = low32(btf_load(sk, field!(Sock, sk_omem_alloc), 4));
+        *omem = btf_member(sk, field!(Sock, sk_omem_alloc));
         0
     }
 
@@ -6170,7 +6201,8 @@ const _: () = {
             0,
         ));
         if *cookie == 0
-            || btf_load(sk, field!(Sock, __sk_common.skc_cookie), 8) != *cookie
+            || btf_member::<_, u64>(sk, field!(Sock, __sk_common.skc_cookie))
+                != *cookie
         {
             return 0;
         }
@@ -6219,7 +6251,12 @@ const _: () = {
 
     #[inline(never)]
     fn socket_post_create(
-        context: &BpfRawTracepointArgs<6, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            6,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketPostCreate,
+        >,
         bench_pid: &u32,
         create_cnts: &mut i64,
         create_errs: &mut i64,

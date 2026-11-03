@@ -3,6 +3,8 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
+# 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다. 예외는 없다."
+
 # Prohibit errors
 set -eu
 umask 022
@@ -266,7 +268,11 @@ EOF
             -C "$CDL_ROOT" .
         gzip -n "$CDL_STAGE/mtree"
         mv "$CDL_STAGE/mtree.gz" "$CDL_ROOT/.MTREE"
-        bsdtar --uid 0 --gid 0 --zstd -cf "$CDL_PACKAGE" -C "$CDL_ROOT" .
+        (
+            CDPATH= cd -- "$CDL_ROOT"
+            bsdtar --uid 0 --gid 0 --zstd -cf "$CDL_PACKAGE" \
+                .PKGINFO .MTREE .INSTALL *
+        )
         ;;
     apk)
         [ -s "$CDL_APK_KEY" ] || fail 'An Alpine package signing key is required.'

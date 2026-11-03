@@ -654,7 +654,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn token_capable(
-        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::BpfTokenCapable,
+        >,
         my_pid: &i32,
         reject_capable: &i32,
         pid_tgid: u64,
@@ -671,7 +676,12 @@ const _: () = {
 
     #[inline(never)]
     fn token_cmd(
-        _context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::BpfTokenCmd,
+        >,
         my_pid: &i32,
         reject_cmd: &i32,
         pid_tgid: u64,
@@ -942,7 +952,12 @@ const _: () = {
 
     #[inline(never)]
     fn check_access(
-        context: &BpfRawTracepointArgs<3, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            3,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::BpfMap,
+        >,
     ) -> u64 {
         let data_input = &raw const DATA_INPUT;
         let ctx = core::ptr::from_ref(context).cast::<u8>();
@@ -1051,7 +1066,12 @@ const _: () = {
 
     #[inline(never)]
     fn inspect_prog_load(
-        context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::BpfProgLoad,
+        >,
         pid_tgid: u64,
         sig_keyring_serial_off: isize,
         bss: &mut Bss,

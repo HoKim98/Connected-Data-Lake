@@ -168,7 +168,8 @@ impl Endpoint {
             }
             if header[0] == 0xc2 && &header[8..12] == b"SIGF" && header[13] != 0 {
                 remote.frame_words = header[12];
-                remote.frame_stream = header[14] & 1 != 0;
+                remote.frame_stream = header[14] & 1 != 0
+                    && header[15] as usize == frame::STREAM_HEADER_WORDS && header[16] == 8;
             }
         }
         if remote.scalar == 0 && remote.memory == 0 && remote.frame_words == 0 {
@@ -540,6 +541,10 @@ impl Placement {
             program: self,
             rows: rows.bytes,
             set: None,
+            request: match &self.program {
+                Program::Frame(_) => vec![0; 2 + self.frame.unwrap().words * 16],
+                _ => Vec::new(),
+            },
         };
         if let Program::Remote(program) = &self.program {
             let (namespace, start) = rows.remote.ok_or_else(|| {
@@ -567,25 +572,85 @@ impl Placement {
         let set = program.range(namespace, start, length)?;
         // Atomic words retain the original mapping through all borrowed ports.
         let storage = unsafe { core::slice::from_raw_parts(storage.as_ptr().cast::<AtomicU64>(), storage.len()) };
-        Ok(Stream { program, storage, set, count, stride, words: layout.words })
+        Ok(Stream { program: StreamImage::Remote(program), storage, set: Some(set),
+            count, stride, words: layout.words, carried: layout.carried })
+    }
+
+    pub fn local_stream<'a>(&'a self, storage: &'a mut [u64], count: u32) -> io::Result<Stream<'a>> {
+        let Program::Frame(program) = &self.program else { return Err(io::ErrorKind::Unsupported.into()); };
+        let layout = self.frame.ok_or(io::ErrorKind::Unsupported)?;
+        let stride = layout.stream_stride().ok_or(io::ErrorKind::InvalidInput)? as u32;
+        let length = layout.stream_span(count, stride).ok_or(io::ErrorKind::InvalidInput)?;
+        if storage.as_ptr().addr() & 63 != 0 || storage.len() < length / 8 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let storage = &mut storage[..length / 8];
+        storage.fill(0);
+        // The exclusive original borrow owns every atomic cell through all
+        // returned ports and the synchronous pinned kernel epochs.
+        let storage = unsafe { core::slice::from_raw_parts(storage.as_ptr().cast::<AtomicU64>(), storage.len()) };
+        Ok(Stream { program: StreamImage::Local(program), storage, set: None,
+            count, stride, words: layout.words, carried: layout.carried })
+    }
+
+    fn queue_span(&self, count: u32, words: usize) -> io::Result<usize> {
+        let layout = self.frame.ok_or(io::ErrorKind::Unsupported)?;
+        let stride = layout.stream_stride().ok_or(io::ErrorKind::InvalidInput)? as u32;
+        let span = layout.stream_span(1, stride).ok_or(io::ErrorKind::InvalidInput)? / 8;
+        if !(1..=64).contains(&count) || span.checked_mul(count as usize)
+            .is_none_or(|total| total > words || total > (1 << 20) / 8) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(span)
+    }
+
+    /// Bind one independently scheduled stream to each disjoint queue extent.
+    ///
+    /// # Safety
+    /// Storage maps the specified namespace extent and remains exclusive to
+    /// these streams until every borrowed worker and port has finished.
+    pub unsafe fn streams<'a>(&'a self, storage: &'a mut [u64], namespace: u32,
+        start: u64, count: u32) -> io::Result<Vec<Stream<'a>>> {
+        let span = self.queue_span(count, storage.len())?;
+        let bytes = (span * count as usize * 8) as u64;
+        start.checked_add(bytes).ok_or(io::ErrorKind::InvalidInput)?;
+        storage.chunks_exact_mut(span).take(count as usize).enumerate()
+            .map(|(index, queue)| unsafe { self.stream(queue, namespace,
+                start + (index * span * 8) as u64, 1) }).collect()
+    }
+
+    pub fn local_streams<'a>(&'a self, storage: &'a mut [u64], count: u32)
+        -> io::Result<Vec<Stream<'a>>> {
+        let span = self.queue_span(count, storage.len())?;
+        storage.chunks_exact_mut(span).take(count as usize)
+            .map(|queue| self.local_stream(queue, 1)).collect()
     }
 }
 
+#[derive(Clone, Copy)]
+enum StreamImage<'a> {
+    Local(&'a attach::FrameImage),
+    Remote(&'a RemoteProgram),
+}
+
 pub struct Stream<'a> {
-    program: &'a RemoteProgram,
+    program: StreamImage<'a>,
     storage: &'a [AtomicU64],
-    set: u16,
+    set: Option<u16>,
     count: u32,
     stride: u32,
     words: usize,
+    carried: usize,
 }
 
 pub struct StreamRun<'a> {
-    program: &'a RemoteProgram,
+    program: StreamImage<'a>,
+    storage: &'a [AtomicU64],
     stop: &'a AtomicU64,
-    set: u16,
+    set: Option<u16>,
     count: u32,
     stride: u32,
+    carried: usize,
 }
 
 pub struct StreamStop<'a>(&'a AtomicU64);
@@ -602,40 +667,75 @@ pub struct StreamPort<'a> {
     storage: &'a [AtomicU64],
     stop: &'a AtomicU64,
     words: usize,
+    carried: usize,
     sequence: u64,
     previous: Vec<u64>,
     initialized: u8,
+    notice: Option<(&'a [AtomicU64], u32)>,
+}
+
+struct StreamFlight<'a> {
+    stop: &'a AtomicU64,
+    completed: bool,
+}
+
+impl Drop for StreamFlight<'_> {
+    fn drop(&mut self) {
+        if !self.completed { self.stop.store(2, Release); }
+    }
 }
 
 impl Stream<'_> {
+    pub fn host_notifications(&mut self) -> io::Result<()> {
+        if !matches!(self.program, StreamImage::Remote(_)) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.storage[3].store(super::shared::HOST_QUEUES, Release);
+        Ok(())
+    }
+
+    pub fn host_activity(&self) -> [u64; 2] {
+        [self.storage[6].load(Acquire), self.storage[7].load(Acquire)]
+    }
+
     pub fn split(&mut self) -> (StreamRun<'_>, Vec<StreamPort<'_>>, StreamStop<'_>) {
         self.storage[0].store(0, Release);
         for slot in self.storage[8..].chunks_exact(self.stride as usize / 8).take(self.count as usize) {
-            for word in &slot[..4] { word.store(0, Relaxed); }
+            for word in &slot[..frame::STREAM_HEADER_WORDS] { word.store(0, Relaxed); }
         }
         let stop = &self.storage[0];
         let ports = self.storage[8..].chunks_exact(self.stride as usize / 8)
             .take(self.count as usize).map(|storage| StreamPort { storage, stop,
-                words: self.words, sequence: 0, previous: vec![0; self.words * 8], initialized: 0 }).collect();
-        (StreamRun { program: self.program, stop, set: self.set, count: self.count,
-            stride: self.stride }, ports, StreamStop(stop))
+                words: self.words, carried: self.carried, sequence: 0,
+                previous: vec![0; self.words * 8], initialized: 0, notice: None }).collect();
+        (StreamRun { program: self.program, storage: self.storage, stop, set: self.set, count: self.count,
+            stride: self.stride, carried: self.carried }, ports, StreamStop(stop))
     }
 }
 
 impl Drop for Stream<'_> {
     fn drop(&mut self) {
         self.storage[0].store(1, Release);
-        let _ = self.program.release_range(self.set);
+        if let (StreamImage::Remote(program), Some(set)) = (self.program, self.set) {
+            let _ = program.release_range(set);
+        }
     }
 }
 
 impl StreamRun<'_> {
     pub fn run(self) -> io::Result<()> {
         while self.stop.load(Acquire) == 0 {
-            let mut command = Command::new(1, self.program.remote.namespace);
-            command.cdw2 = u32::from(self.program.index) | (u32::from(self.set) << 16);
-            command.cdw = [1, 0, self.count, self.stride | frame::STREAM, 0, 0];
-            if let Err(error) = command.submit(&self.program.remote.file, IO, &mut []) {
+            let outcome = match self.program {
+                StreamImage::Local(program) => program.serve_stream(self.storage, self.count,
+                    self.stride, self.carried),
+                StreamImage::Remote(program) => {
+                    let mut command = Command::new(1, program.remote.namespace);
+                    command.cdw2 = u32::from(program.index) | (u32::from(self.set.unwrap()) << 16);
+                    command.cdw = [1, 0, self.count, self.stride | frame::STREAM, 0, 0];
+                    command.submit(&program.remote.file, IO, &mut [])
+                }
+            };
+            if let Err(error) = outcome {
                 self.stop.store(2, Release);
                 return Err(error);
             }
@@ -644,41 +744,99 @@ impl StreamRun<'_> {
     }
 }
 
-impl StreamPort<'_> {
+impl<'a> StreamPort<'a> {
+    pub(crate) fn retained(storage: &'a [AtomicU64], header: &'a [AtomicU64],
+        layout: frame::Layout, index: u32) -> io::Result<Self> {
+        if header.len() != 8 || index >= 64 { return Err(io::ErrorKind::InvalidInput.into()); }
+        let stop = &header[0];
+        let bytes = layout.stream_stride().ok_or(io::ErrorKind::InvalidInput)?;
+        if storage.len() != bytes / 8 || stop.load(Acquire) != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let sequence = u64::from_le(storage[frame::STREAM_DONE].load(Acquire));
+        if u64::from_le(storage[0].load(Acquire)) != sequence {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(Self { storage, stop, words: layout.words, carried: layout.carried,
+            sequence, previous: vec![0; layout.words * 8], initialized: 0,
+            notice: (header[3].load(Acquire) == super::shared::HOST_QUEUES).then_some((header, index)) })
+    }
+
     pub fn invoke<const WORDS: usize>(&mut self, frames: &mut [[u64; WORDS]]) -> io::Result<()> {
+        self.invoke_with(frames, || Ok(()))
+    }
+
+    pub fn invoke_with<const WORDS: usize>(&mut self, frames: &mut [[u64; WORDS]],
+        mut progress: impl FnMut() -> io::Result<()>) -> io::Result<()> {
         if WORDS != self.words || frames.is_empty() || frames.len() > 8 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if self.stop.load(Acquire) != 0 { return Err(io::ErrorKind::BrokenPipe.into()); }
         self.sequence = self.sequence.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?;
+        let half = WORDS.next_multiple_of(8);
         for (row, input) in frames.iter().enumerate() {
-            for (word, value) in input.iter().enumerate() {
+            let copied = if row == 0 { 0 } else { self.carried };
+            for (word, value) in input.iter().enumerate().skip(copied) {
                 let previous = &mut self.previous[row * WORDS + word];
                 if self.initialized & (1 << row) == 0 || *previous != *value {
-                    self.storage[4 + row * WORDS * 2 + word].store(*value, Relaxed);
+                    self.storage[frame::STREAM_HEADER_WORDS + row * half * 2 + word].store(value.to_le(), Relaxed);
                     *previous = *value;
                 }
             }
             self.initialized |= 1 << row;
         }
-        self.storage[2].store(frames.len() as u64, Relaxed);
-        self.storage[0].store(self.sequence, Release);
+        self.storage[1].store((frames.len() as u64).to_le(), Relaxed);
+        self.storage[frame::STREAM_REQUEST].store(2_u64.to_le(), Relaxed);
+        self.storage[0].store(self.sequence.to_le(), Release);
+        if let Some((header, index)) = self.notice { super::shared::publish(header, index); }
+        let mut flight = StreamFlight { stop: self.stop, completed: false };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut spins = 0_u32;
-        while self.storage[1].load(Acquire) != self.sequence {
+        loop {
+            let completed = self.storage[frame::STREAM_DONE].load(Acquire);
+            if u64::from_le(completed) == self.sequence { break; }
             if self.stop.load(Acquire) != 0 { return Err(io::ErrorKind::BrokenPipe.into()); }
             spins = spins.wrapping_add(1);
-            if spins & 1023 == 0 && std::time::Instant::now() >= deadline {
+            if (spins & 1023 == 0 || self.notice.is_some() && spins >= 128)
+                && std::time::Instant::now() >= deadline {
                 self.stop.store(2, Release);
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            std::hint::spin_loop();
+            if spins & 63 == 8 { progress()?; }
+            if self.notice.is_some() && spins >= 128 {
+                // These retained host queues share their file-backed futex
+                // key with the device worker. Its changed predicate closes
+                // the publication-to-wait race through the completion word.
+                let expected = u32::from_ne_bytes(completed.to_ne_bytes()[..4].try_into().unwrap());
+                let timeout = libc::timespec { tv_sec: 0, tv_nsec: 1_000_000 };
+                unsafe { libc::syscall(libc::SYS_futex,
+                    self.storage[frame::STREAM_DONE].as_ptr().cast::<u32>(),
+                    libc::FUTEX_WAIT, expected, &timeout); }
+            } else { std::hint::spin_loop(); }
         }
-        let status = self.storage[3].load(Relaxed);
+        flight.completed = true;
+        let status = u64::from_le(self.storage[frame::STREAM_STATUS].load(Relaxed));
         if status != 0 { return Err(io::Error::from_raw_os_error(status as i32)); }
-        for (row, output) in frames.iter_mut().enumerate() {
-            for (word, value) in output.iter_mut().enumerate() {
-                *value = self.storage[4 + row * WORDS * 2 + WORDS + word].load(Relaxed);
+        let relative = u64::from_le(self.storage[frame::STREAM_OUTPUT].load(Relaxed)) == 2;
+        let changed = if relative {
+            [u64::from_le(self.storage[frame::STREAM_CHANGED].load(Relaxed)),
+                u64::from_le(self.storage[frame::STREAM_CHANGED + 1].load(Relaxed))]
+        } else { [u64::MAX; 2] };
+        for row in 0..frames.len() {
+            let (prior, pending) = frames.split_at_mut(row);
+            let output = &mut pending[0];
+            // The worker carries the preceding result into each input row.
+            // Format 2 publishes the cache lines changed by that invocation.
+            if relative && row > 0 {
+                output[..self.carried].copy_from_slice(&prior[row - 1][..self.carried]);
+            }
+            let mask = (changed[row / 4] >> ((row % 4) * 16)) as u16;
+            for (line, values) in output.chunks_mut(8).enumerate() {
+                if mask & (1 << line) == 0 { continue; }
+                let start = frame::STREAM_HEADER_WORDS + row * half * 2 + half + line * 8;
+                for (word, value) in values.iter_mut().enumerate() {
+                    *value = u64::from_le(self.storage[start + word].load(Relaxed));
+                }
             }
         }
         Ok(())
@@ -719,6 +877,7 @@ pub struct Work<'a> {
     program: &'a Placement,
     rows: &'a mut [u8],
     set: Option<u16>,
+    request: Vec<u64>,
 }
 
 impl Work<'_> {
@@ -755,8 +914,8 @@ impl Work<'_> {
             ));
         };
         match &self.program.program {
-            Program::Frame(image) => image.invoke_memory(&mut self.rows[..length], count, stride,
-                self.program.frame.unwrap().carried),
+            Program::Frame(image) => image.invoke_memory_buffered(&mut self.rows[..length], count, stride,
+                self.program.frame.unwrap().carried, &mut self.request),
             Program::Local(program) => attach::invoke_memory(
                 &program.device,
                 program.member,

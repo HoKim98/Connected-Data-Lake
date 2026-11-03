@@ -74,11 +74,6 @@ impl Host for Local<'_> {
                         &self.token,
                     )
                     .await?;
-                    // The predecessor retains its admitted bearer while the
-                    // account owner registers the successor's credential.
-                    if self.token.is_empty() {
-                        self.token = registration.credential().into();
-                    }
                     Ok(serde_json::to_vec(&Context {
                         origin: self.settings.config.console_origin.clone(),
                         address: self.settings.listen.to_string(),
@@ -196,61 +191,6 @@ async fn connect(host: &mut dyn Host, context: &Context) -> Result<Client> {
     }
 }
 
-// 교시: "token 이 일치하면 동일한 사용자 접근으로 간주한다."
-// "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-// wasm-direct-core task spawn + pipe2 로"
-// The relay invocation owns one local account credential through the final
-// stream completion. The account queue retains it across DLL generations.
-#[cfg(feature = "accounts")]
-struct Account {
-    token: String,
-    lease: String,
-}
-
-#[cfg(feature = "accounts")]
-impl Account {
-    async fn open(context: &Context) -> Result<Option<Self>> {
-        if context.registration.provider.is_none() {
-            return Ok(None);
-        }
-        let mut bytes = [0_u8; consts::ACCOUNT_LEASE_BYTES];
-        builtins::clock::fill_random(&mut bytes).await?;
-        let account = Self {
-            token: context.registration.credential().into(),
-            lease: wasm_direct_fs::hex(&bytes),
-        };
-        account.request(context, consts::ACCOUNT_POST).await?;
-        Ok(Some(account))
-    }
-
-    async fn request(&self, context: &Context, method: &str) -> Result<()> {
-        let url = format!(
-            "{}{}{}",
-            consts::HTTP_PREFIX,
-            context.address,
-            crate::accounts::RELAY,
-        );
-        let body = serde_json::to_vec(&serde_json::json!({
-            "subject":context.registration.subject,"token":self.token,
-            "lease":self.lease,
-        }))?;
-        let response = wasm_direct_tls::request(wasm_direct_tls::Request {
-            method,
-            url: &url,
-            headers: &[
-                (consts::ORIGIN_HEADER, &context.origin),
-                (consts::CONTENT_TYPE_HEADER, consts::JSON_CONTENT_TYPE),
-            ],
-            body: &body,
-        })
-        .await?;
-        if response.status != consts::ACCOUNT_OK {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(())
-    }
-}
-
 async fn serve(
     mut client: Client,
     context: &Context,
@@ -287,7 +227,17 @@ pub fn wasm_direct_controller_relay<'a>(
         let context: Context =
             serde_json::from_slice(&call(host, Call::Context).await?)?;
         #[cfg(feature = "accounts")]
-        let account = Account::open(&context).await?;
+        let account = super::account::Credential::open(
+            &context.registration,
+            &Target {
+                address: context
+                    .address
+                    .parse()
+                    .map_err(|_| ErrorKind::InvalidInput)?,
+                origin: context.origin.clone(),
+            },
+        )
+        .await?;
         let result = async {
             let mut reported = String::new();
             loop {
@@ -360,7 +310,7 @@ pub fn wasm_direct_controller_relay<'a>(
         .await;
         #[cfg(feature = "accounts")]
         if let Some(account) = account {
-            account.request(&context, consts::ACCOUNT_DELETE).await?;
+            account.close().await?;
         }
         result
     })

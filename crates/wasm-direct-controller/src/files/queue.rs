@@ -3,16 +3,21 @@
 use super::{Location, native_path};
 mod consts;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use consts::*;
 use serde_json::{Value, json};
+#[cfg(target_os = "linux")]
+use wasm_direct_core::{
+    RuntimeBuilder,
+    thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
+};
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind, bail},
     fd::{AsRawFd, RawFd},
     fs::{File, FileMetadata, FileOptions, FileType},
     path::PathBuf,
-    pipe::TypedTx,
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
 use wasm_direct_fs_driver::{
@@ -28,6 +33,15 @@ use wasm_direct_fs_websocket::{Reply, wire::MAX_DATA};
 pub(crate) struct Queue {
     requests: TypedTx<Request, RawFd>,
     virtual_filesystem: bool,
+    #[cfg(target_os = "linux")]
+    _worker: Option<ThreadPool<Start>>,
+}
+
+#[cfg(target_os = "linux")]
+struct Start {
+    source: Location,
+    store: Option<wasm_direct_fs::Filesystem>,
+    started: TypedTx<Result<TypedTx<Request, RawFd>>>,
 }
 
 enum Request {
@@ -53,44 +67,68 @@ impl Queue {
         store: Option<wasm_direct_fs::Filesystem>,
     ) -> Result<Self> {
         let virtual_filesystem = store.is_some();
-        let mut owner = Owner {
+        let (requests, _) = Self::owner(source, store).await?;
+        Ok(Self {
+            requests,
+            virtual_filesystem,
+            #[cfg(target_os = "linux")]
+            _worker: None,
+        })
+    }
+
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
+    // A mounted source can itself contain another mounted filesystem. Its
+    // native metadata waits belong to a core worker while the resident and
+    // the other source queues continue completing their WebSocket requests.
+    #[cfg(target_os = "linux")]
+    pub(super) async fn mounted(
+        source: Location,
+        store: Option<wasm_direct_fs::Filesystem>,
+        runtime: RuntimeBuilder,
+    ) -> Result<Self> {
+        let virtual_filesystem = store.is_some();
+        let started = builtins::pipe::pipe2(REPLY_DEPTH).await?;
+        let worker = PoolBuilder {
+            cpu_affinity: false,
+            max_local_threads: WORKER_THREADS,
+            rt: runtime,
+        }
+        .build(run)
+        .await?;
+        worker
+            .send(Start {
+                source,
+                store,
+                started: started.tx,
+            })
+            .await?;
+        let answer = crate::task::receive(&started.rx).await;
+        let closed = started.rx.close().await;
+        let requests = answer??;
+        closed?;
+        Ok(Self {
+            requests,
+            virtual_filesystem,
+            _worker: Some(worker),
+        })
+    }
+
+    async fn owner(
+        source: Location,
+        store: Option<wasm_direct_fs::Filesystem>,
+    ) -> Result<(
+        TypedTx<Request, RawFd>,
+        crate::task::LocalJoinHandle<Result<()>>,
+    )> {
+        let owner = Owner {
             root: native_path(&source.root)?,
             source,
             store,
         };
-        let (requests, _) =
-            crate::task::owner(REQUEST_DEPTH, move |requests| async move {
-                // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-                while let Ok(request) = requests.rx.next().await {
-                    match request {
-                        Request::Execute {
-                            metadata,
-                            data,
-                            completion,
-                        } => {
-                            let result = owner.execute(&metadata, &data).await;
-                            let _ = completion.send(result).await;
-                            let _ = completion.close().await;
-                        }
-                        Request::Close { completion } => {
-                            let read = requests.rx.close().await;
-                            let write = requests.tx.close().await;
-                            let closed = read.and(write);
-                            let _ = completion.send(closed).await;
-                            let _ = completion.close().await;
-                            return Ok(());
-                        }
-                    }
-                }
-                let read = requests.rx.close().await;
-                let write = requests.tx.close().await;
-                read.and(write)
-            })
-            .await?;
-        Ok(Self {
-            requests,
-            virtual_filesystem,
+        crate::task::owner(REQUEST_DEPTH, move |requests| {
+            process(owner, requests)
         })
+        .await
     }
 
     pub(crate) fn is_virtual(&self) -> bool {
@@ -126,6 +164,64 @@ impl Queue {
         completion.rx.close().await?;
         result
     }
+}
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+#[cfg(target_os = "linux")]
+async fn run(args: ThreadArgs<Start>) -> Result<()> {
+    let Start {
+        source,
+        store,
+        started,
+    } = args.signal.next().await?;
+    let result = crate::task::run(async move {
+        let owner = Owner {
+            root: native_path(&source.root)?,
+            source,
+            store,
+        };
+        let requests = builtins::pipe::pipe2(REQUEST_DEPTH).await;
+        let endpoint = requests.as_ref().map(|queue| queue.tx.detach());
+        let sent = started.send(endpoint.map_err(Clone::clone)).await;
+        let closed = started.close().await;
+        let requests = requests?;
+        sent.and(closed)?;
+        Box::pin(process(owner, requests)).await
+    })
+    .await;
+    let closed = args.signal.close().await;
+    result.and(closed)
+}
+
+async fn process(
+    mut owner: Owner,
+    requests: TypedPipe2<Request>,
+) -> Result<()> {
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    while let Ok(request) = requests.rx.next().await {
+        match request {
+            Request::Execute {
+                metadata,
+                data,
+                completion,
+            } => {
+                let result = owner.execute(&metadata, &data).await;
+                let _ = completion.send(result).await;
+                let _ = completion.close().await;
+            }
+            Request::Close { completion } => {
+                let read = requests.rx.close().await;
+                let write = requests.tx.close().await;
+                let closed = read.and(write);
+                let _ = completion.send(closed).await;
+                let _ = completion.close().await;
+                return Ok(());
+            }
+        }
+    }
+    let read = requests.rx.close().await;
+    let write = requests.tx.close().await;
+    read.and(write)
 }
 
 impl Owner {

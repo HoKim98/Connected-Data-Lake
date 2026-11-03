@@ -341,7 +341,13 @@ async fn apply(
     now: u64,
 ) -> Result<Answer> {
     match request {
-        Client::Health => read(client, Vec::new(), now).await,
+        // 교시: "모든 기능이 바로 수행되고"
+        // The resident owner answers its liveness request through this
+        // queue. Link reads and writes retain their durable RAFT operations.
+        Client::Health => Ok(Answer::new(
+            consts::HTTP_OK,
+            json!({(consts::FIELD_GUEST): consts::GUEST}),
+        )),
         Client::Get(key) => read(client, key.into_bytes(), now).await,
         Client::Put(key, link) => {
             put(client, key.into_bytes(), Mutation { now, link }).await

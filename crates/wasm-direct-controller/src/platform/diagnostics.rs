@@ -12,8 +12,6 @@ use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 use core::{
     fmt::{self, Write},
     net::SocketAddr,
-    pin::pin,
-    time::Duration,
 };
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
@@ -21,10 +19,7 @@ use wasm_direct_core::{
     error::ErrorKind,
     fd::RawFd,
     fs::{File, FileOptions},
-    futures::{
-        TryStreamExt,
-        future::{Either, select},
-    },
+    futures::TryStreamExt,
     path::{Path, PathBuf},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -136,23 +131,34 @@ impl Diagnostics {
         let path = directory.join(&name);
         File::create(&path, false).await?.close().await?;
         let owned_path = path.clone();
-        let opening = pin!(crate::task::owner(COMMANDS, move |commands| {
+        let opening = crate::task::owner(COMMANDS, move |commands| {
             run(owned_path, options, commands)
-        }));
-        let deadline = pin!(builtins::time::sleep(Duration::from_secs(
-            crate::consts::REQUEST_WAIT_SECONDS,
-        )));
+        });
+        // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+        // 구성해 처리해야 한다."
+        #[cfg(not(windows))]
+        let opened = opening.await;
         // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
         // Before publication, this task alone owns the diagnostic path.
         // Preserve a stalled or failed queue admission in that same file.
-        let opened = match select(opening, deadline).await {
-            Either::Left((result, _)) => result,
-            Either::Right((_, opening)) => {
-                let records = VecDeque::from([format!(
-                    "{LABEL_ERROR} diagnostic owner awaiting command queue{RECORD_END}"
-                )]);
-                let _ = persist(&path, &records).await;
-                opening.await
+        #[cfg(windows)]
+        let opened = {
+            use core::{pin::pin, time::Duration};
+            use wasm_direct_core::futures::future::{Either, select};
+
+            let opening = pin!(opening);
+            let deadline = pin!(builtins::time::sleep(Duration::from_secs(
+                crate::consts::REQUEST_WAIT_SECONDS,
+            )));
+            match select(opening, deadline).await {
+                Either::Left((result, _)) => result,
+                Either::Right((_, opening)) => {
+                    let records = VecDeque::from([format!(
+                        "{LABEL_ERROR} diagnostic owner awaiting command queue{RECORD_END}"
+                    )]);
+                    let _ = persist(&path, &records).await;
+                    opening.await
+                }
             }
         };
         let (commands, work) = match opened {

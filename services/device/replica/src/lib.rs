@@ -23,19 +23,29 @@ mod whole;
 #[allow(dead_code, unexpected_cfgs)]
 mod controller;
 use flow::{Extent, LANES, CHUNK};
-const REGION: usize = 16 << 20;
+const REGION: usize = 64 << 20;
 const NETWORK: u32 = 10_000;
 
 fn owned_controller() -> io::Result<Option<executor::Executor<96>>> {
     let native = env::var("SIGBPF_OWNED_NATIVE").is_ok_and(|mode| mode == "1");
     let program = env::var_os("SIGBPF_OWNED_CONTROLLER");
-    if program.is_none() && !native { return Ok(None); }
+    let storage = env::var_os("SIGBPF_OWNED_STORAGE");
+    if program.is_none() && storage.is_none() && !native { return Ok(None); }
     static IMAGE: OnceLock<Result<Arc<executor::Executable>, String>> = OnceLock::new();
     let image = IMAGE.get_or_init(|| (|| -> io::Result<_> {
         if native {
             return Ok(executor::Executable::native::<96>(|input, output| {
                 output.copy_from_slice(&controller::Controller::step(input.try_into().unwrap()));
             }));
+        }
+        if let Some(path) = storage {
+            let offset = env::var("SIGBPF_OWNED_STORAGE_OFFSET").map_err(io::Error::other)?
+                .parse::<u64>().map_err(io::Error::other)?;
+            let count = env::var("SIGBPF_OWNED_STORAGE_COUNT").map_err(io::Error::other)?
+                .parse::<u32>().map_err(io::Error::other)?;
+            // The supervisor retains admitted storage workers and their fixed
+            // shared RAM allocation through every child and endpoint session.
+            return unsafe { executor::Executable::storage::<96>(Path::new(&path), offset, count, 56) };
         }
         let program = program.ok_or(io::ErrorKind::InvalidInput)?;
         let relation = env::var_os("SIGBPF_OWNED_RELATION").ok_or(io::ErrorKind::InvalidInput)?;
@@ -100,7 +110,7 @@ fn arena() -> io::Result<Arena> {
     };
     if pointer == libc::MAP_FAILED { return Err(io::Error::last_os_error()); }
     let owner = Rc::new(Region(pointer.cast()));
-    unsafe { Arena::format_region(0x54494b56534e4150, owner.0.cast(), REGION, 2048, 16, owner.clone()) }
+    unsafe { Arena::format_region(0x54494b56534e4150, owner.0.cast(), REGION, 8192, 16, owner.clone()) }
         .map_err(|e| io::Error::other(format!("replica arena: {e:?}")))
 }
 
@@ -873,12 +883,17 @@ fn run(stream: &mut TcpStream, sending: bool, files: &[(PathBuf, u64)],
             transfer.complete(&mut completed, credit, record, context)?;
             moved = true;
         }
-        moved |= transfer.resume(credit, record, context)?;
+        transfer.driver.progress(false)?;
+        while let Some(reply) = transfer.client.completion()
+            .map_err(|e| io::Error::other(format!("{e:?}")))? {
+            completed.push(reply);
+        }
+        if completed.is_empty() { moved |= transfer.resume(credit, record, context)?; }
         if let Some(before) = publication_calls {
             event("cutover_reconsidered", transfer.flow.image().policy().generation,
                 transfer.flow.image().policy().channel, transfer.flow.words()[10] - before)?;
         }
-        if !moved { transfer.driver.wait_ready(5)?; }
+        if !moved && completed.is_empty() { transfer.driver.wait_ready(5)?; }
     }
     if !sending {
         for (file, (_, bytes)) in retained.iter().zip(files) { file.set_len(*bytes)?; }

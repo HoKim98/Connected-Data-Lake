@@ -37,8 +37,10 @@ desktop = [
     "dep:polyasm-format",
     "dep:polytime-backend-interpret",
     "dep:polytime-core",
+    "dep:tar",
     "dep:wasm-direct-fs-driver",
     "dep:wasm-direct-fs-websocket",
+    "dep:wasm-direct-x11",
     "host",
     "wasm-direct-controller-engine/desktop",
 ]
@@ -47,6 +49,7 @@ filesystem = [
     "dep:polyasm-format",
     "dep:polytime-backend-interpret",
     "dep:polytime-core",
+    "dep:tar",
     "dep:wasm-direct-fs-driver",
     "dep:wasm-direct-fs-websocket",
     "host",
@@ -134,9 +137,14 @@ wasm-direct-http = { workspace = true, optional = true, features = [
 ] }
 wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-vpn = { workspace = true, optional = true }
+wasm-direct-x11 = { workspace = true, optional = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
+
+# 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는 gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지 않는다."
+[target.'cfg(target_os = "linux")'.dependencies]
+tar = { version = "=0.4.46", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = [

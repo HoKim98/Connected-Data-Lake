@@ -9,4 +9,6 @@ pub(super) const FILESYSTEM: &[&str] =
 pub(super) const DESKTOP: &[&str] = &["remote-control"];
 pub(super) const VPN: &[&str] = &["vpn"];
 pub(super) const ROUTING: &[&str] = &["routing"];
+// 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
+pub(super) const RELAY: &[&str] = &["relay"];
 pub(super) const MODEC: &[&str] = &["modec"];

@@ -46,9 +46,14 @@ pub struct Descriptor {
 
 struct Active {
     tunnel: Tunnel,
+    // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너 재시작 시
+    // 휘발되도록 보장되어야 한다."
+    #[cfg(target_os = "linux")]
+    stored: Stored,
     #[cfg(windows)]
     icon: icon::Registration,
     descriptor: Descriptor,
+    observed_endpoint: Option<String>,
     options: Options,
     connections: BTreeMap<String, Connection>,
     proposals: BTreeMap<String, Pair>,
@@ -57,6 +62,28 @@ struct Active {
 }
 
 impl Active {
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수
+    // 없다." Keep the owned tunnel while publishing current native addresses.
+    fn endpoint(&mut self, endpoint: Endpoint) {
+        self.descriptor.endpoints =
+            self.observed_endpoint.iter().cloned().collect();
+        for address in &endpoint.addresses {
+            if let Some(address) = address
+                .strip_prefix("http://")
+                .and_then(|value| value.parse::<SocketAddrV4>().ok())
+                && !address.ip().is_loopback()
+                && *address.ip() != self.tunnel.address
+            {
+                let value = SocketAddrV4::new(*address.ip(), self.tunnel.port)
+                    .to_string();
+                if !self.descriptor.endpoints.contains(&value) {
+                    self.descriptor.endpoints.push(value);
+                }
+            }
+        }
+        self.descriptor.peer = endpoint;
+    }
+
     // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
     // 제거되도록 하라."
     async fn close(self) -> Result<()> {
@@ -116,31 +143,61 @@ fn preferences(settings: &Settings) -> Result<&crate::configuration::Owner> {
         .ok_or_else(|| ErrorKind::NotConnected.into())
 }
 
-async fn read_pair(settings: &Settings, id: &str) -> Result<Option<Pair>> {
-    let id = id.to_string();
-    preferences(settings)?
-        .read(move |state| {
-            Ok(state
-                .vpn
-                .as_ref()
-                .and_then(|vpn| vpn.pairs.get(&id))
-                .cloned())
-        })
-        .await
+async fn read_pair(
+    active: &Active,
+    settings: &Settings,
+    id: &str,
+) -> Result<Option<Pair>> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = settings;
+        return Ok(active.stored.pairs.get(id).cloned());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = active;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let id = id.to_string();
+        preferences(settings)?
+            .read(move |state| {
+                Ok(state
+                    .vpn
+                    .as_ref()
+                    .and_then(|vpn| vpn.pairs.get(&id))
+                    .cloned())
+            })
+            .await
+    }
 }
 
-async fn write_pair(settings: &Settings, id: &str, pair: Pair) -> Result<()> {
-    let id = id.to_string();
-    preferences(settings)?
-        .change(move |state| {
-            state
-                .vpn
-                .get_or_insert_with(Stored::default)
-                .pairs
-                .insert(id, pair);
-            Ok(())
-        })
-        .await
+async fn write_pair(
+    active: &mut Active,
+    settings: &Settings,
+    id: &str,
+    pair: Pair,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = settings;
+        active.stored.pairs.insert(id.to_string(), pair);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = active;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let id = id.to_string();
+        preferences(settings)?
+            .change(move |state| {
+                state
+                    .vpn
+                    .get_or_insert_with(Stored::default)
+                    .pairs
+                    .insert(id, pair);
+                Ok(())
+            })
+            .await
+    }
 }
 
 #[cfg(windows)]
@@ -180,16 +237,28 @@ async fn write_networks(
 }
 
 async fn write_preferences(
+    active: &mut Active,
     settings: &Settings,
     value: Preferences,
 ) -> Result<()> {
-    preferences(settings)?
-        .change(move |state| {
-            state.vpn.get_or_insert_with(Stored::default).preferences =
-                Some(value);
-            Ok(())
-        })
-        .await
+    #[cfg(target_os = "linux")]
+    {
+        let _ = settings;
+        active.stored.preferences = Some(value);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = active;
+    #[cfg(not(target_os = "linux"))]
+    {
+        preferences(settings)?
+            .change(move |state| {
+                state.vpn.get_or_insert_with(Stored::default).preferences =
+                    Some(value);
+                Ok(())
+            })
+            .await
+    }
 }
 
 #[derive(Deserialize)]
@@ -924,7 +993,8 @@ impl Owner {
         endpoint: Endpoint,
         mut config: Vpn,
     ) -> Result<Value> {
-        if let Some(active) = self.active.as_ref() {
+        if let Some(active) = self.active.as_mut() {
+            active.endpoint(endpoint);
             return Ok(serde_json::to_value(&active.descriptor)?);
         }
         // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수
@@ -940,13 +1010,17 @@ impl Owner {
                     headers: &[],
                     body: &[],
                 },
-                None,
             )
             .await?;
             let public: Value = serde_json::from_slice(&response.body)?;
             let published: Vpn = serde_json::from_value(public["vpn"].clone())?;
             config.stun_servers = published.stun_servers;
         }
+        // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너
+        // 재시작 시 휘발되도록 보장되어야 한다."
+        #[cfg(target_os = "linux")]
+        let stored = Stored::default();
+        #[cfg(not(target_os = "linux"))]
         let stored = preferences(settings)?
             .read(|state| Ok(state.vpn.clone().unwrap_or_default()))
             .await?;
@@ -975,13 +1049,17 @@ impl Owner {
             private_key[KEY_BYTES - 1] = private_key[KEY_BYTES - 1]
                 & PRIVATE_KEY_HIGH_MASK
                 | PRIVATE_KEY_HIGH_BIT;
-            let value = wasm_direct_fs::hex(&private_key);
-            preferences(settings)?
-                .change(move |state| {
-                    state.vpn.get_or_insert_with(Stored::default).key = value;
-                    Ok(())
-                })
-                .await?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let value = wasm_direct_fs::hex(&private_key);
+                preferences(settings)?
+                    .change(move |state| {
+                        state.vpn.get_or_insert_with(Stored::default).key =
+                            value;
+                        Ok(())
+                    })
+                    .await?;
+            }
         }
         let id = identity::hardware("vpn", &[&endpoint.controller]);
         let hash = Sha256::digest(id.as_bytes());
@@ -1045,42 +1123,29 @@ impl Owner {
                 return Err(error);
             }
         };
-        let mut endpoints = Vec::new();
-        if let Some(observation) = observation {
-            endpoints.push(observation.endpoint.to_string())
-        }
-        for address in &endpoint.addresses {
-            if let Some(address) = address
-                .strip_prefix("http://")
-                .and_then(|value| value.parse::<SocketAddrV4>().ok())
-            {
-                if !address.ip().is_loopback() {
-                    let value = SocketAddrV4::new(*address.ip(), tunnel.port)
-                        .to_string();
-                    if !endpoints.contains(&value) {
-                        endpoints.push(value)
-                    }
-                }
-            }
-        }
         let descriptor = Descriptor {
             id,
             public_key: wasm_direct_fs::hex(&tunnel.public_key),
             address: address.to_string(),
-            endpoints,
-            peer: endpoint,
+            endpoints: Vec::new(),
+            peer: endpoint.clone(),
         };
         self.active = Some(Active {
+            #[cfg(target_os = "linux")]
+            stored,
             tunnel,
             #[cfg(windows)]
             icon,
             descriptor,
+            observed_endpoint: observation
+                .map(|value| value.endpoint.to_string()),
             options,
             connections: BTreeMap::new(),
             proposals: BTreeMap::new(),
             #[cfg(windows)]
             learned: BTreeMap::new(),
         });
+        self.active.as_mut().unwrap().endpoint(endpoint);
         Ok(serde_json::to_value(
             &self.active.as_ref().unwrap().descriptor,
         )?)
@@ -1148,7 +1213,7 @@ impl Owner {
             .or(restored)
             .or_else(|| endpoints().next())
             .ok_or(ErrorKind::AddrNotAvailable)?;
-        let saved = read_pair(settings, &id).await?;
+        let saved = read_pair(active, settings, &id).await?;
         let preshared_key = saved
             .filter(|pair| {
                 pair.local_key == active.tunnel.public_key
@@ -1331,7 +1396,7 @@ impl Owner {
         let result = async {
             active.configure(preferences).await?;
             saving = true;
-            write_preferences(settings, preferences).await
+            write_preferences(active, settings, preferences).await
         }
         .await;
         if let Err(error) = result {
@@ -1341,7 +1406,8 @@ impl Owner {
                 ));
             }
             if saving {
-                let restored = write_preferences(settings, previous).await;
+                let restored =
+                    write_preferences(active, settings, previous).await;
                 if let Err(cause) = restored {
                     crate::relay::trace(format_args!(
                         "VPN stored option recovery: {cause}"
@@ -1540,7 +1606,7 @@ impl Owner {
             .ok_or(ErrorKind::NotFound)?
             .key;
         let id = pair_id(&active.descriptor.id, &peer.id);
-        let saved = read_pair(settings, &id).await?;
+        let saved = read_pair(active, settings, &id).await?;
         let pair = Pair {
             local_key: active.tunnel.public_key,
             remote_key: peer.public_key,
@@ -1559,7 +1625,9 @@ impl Owner {
         let connection = active.connections.get_mut(&peer.controller).unwrap();
         connection.key = preshared_key;
         connection.preshared_key = preshared_key.is_some();
-        if let Err(error) = write_pair(settings, &id, pair.clone()).await {
+        if let Err(error) =
+            write_pair(active, settings, &id, pair.clone()).await
+        {
             let restored = active
                 .tunnel
                 .configure_peer(
@@ -1585,7 +1653,7 @@ impl Owner {
                 preshared_key: previous,
                 ..pair
             });
-            let restored = write_pair(settings, &id, previous).await;
+            let restored = write_pair(active, settings, &id, previous).await;
             if let Err(cause) = restored {
                 crate::relay::trace(format_args!(
                     "VPN stored key recovery: {cause}"
@@ -1680,7 +1748,7 @@ impl Owner {
         }) else {
             return Ok(None);
         };
-        let committed = read_pair(settings, &id).await?;
+        let committed = read_pair(active, settings, &id).await?;
         let committed = committed
             .filter(|pair| {
                 pair.local_key == active.tunnel.public_key

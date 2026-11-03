@@ -241,7 +241,7 @@ impl<'a> Certificate<'a> {
             .ok_or_else(|| error!(InvalidData, "the signature is padded"))?
             .1;
         let (oid, parameters) = algorithm(algorithm_body)?;
-        let signature_kind = signature_kind(oid, parameters).ok();
+        let signature_kind = signature_kind(oid, parameters).ok().flatten();
 
         let mut reader = Der::new(tbs_body);
         if reader.peek() == Some(0xa0) {
@@ -578,55 +578,58 @@ fn key_kind(oid: &[u8], parameters: &[u8]) -> Result<KeyKind> {
 }
 
 /// Maps a signature identifier to the algorithm it names.
-fn signature_kind(oid: &[u8], parameters: &[u8]) -> Result<SignatureKind> {
+// 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+// An anchor contributes its key. Its unused signature algorithm remains
+// optional; the path walker requires each leaf and issuer signature kind.
+fn signature_kind(
+    oid: &[u8],
+    parameters: &[u8],
+) -> Result<Option<SignatureKind>> {
     match oid {
         // sha256WithRSAEncryption
         [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b] => {
-            Ok(SignatureKind::RsaPkcs1Sha256)
+            Ok(Some(SignatureKind::RsaPkcs1Sha256))
         }
         // sha384WithRSAEncryption
         [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c] => {
-            Ok(SignatureKind::RsaPkcs1Sha384)
+            Ok(Some(SignatureKind::RsaPkcs1Sha384))
         }
         // sha512WithRSAEncryption
         [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d] => {
-            Ok(SignatureKind::RsaPkcs1Sha512)
+            Ok(Some(SignatureKind::RsaPkcs1Sha512))
         }
         // id-RSASSA-PSS names its checksum in the parameters.
         [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a] => {
             let (body, _) = Der::new(parameters).expect(0x30)?;
             let mut body = Der::new(body);
             if body.peek() != Some(0xa0) {
-                bail!(Unsupported, "the padding requires a sum algorithm");
+                return Ok(None);
             }
             let (sum_algorithm, _) = body.expect(0xa0)?;
             let (sum_algorithm, _) = Der::new(sum_algorithm).expect(0x30)?;
             let (oid, _) = algorithm(sum_algorithm)?;
             match oid {
                 [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01] => {
-                    Ok(SignatureKind::RsaPssSha256)
+                    Ok(Some(SignatureKind::RsaPssSha256))
                 }
                 [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02] => {
-                    Ok(SignatureKind::RsaPssSha384)
+                    Ok(Some(SignatureKind::RsaPssSha384))
                 }
                 [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03] => {
-                    Ok(SignatureKind::RsaPssSha512)
+                    Ok(Some(SignatureKind::RsaPssSha512))
                 }
-                _ => bail!(
-                    Unsupported,
-                    "the padding names another sum algorithm"
-                ),
+                _ => Ok(None),
             }
         }
         // ecdsa-with-SHA256
         [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02] => {
-            Ok(SignatureKind::EcdsaSha256)
+            Ok(Some(SignatureKind::EcdsaSha256))
         }
         // ecdsa-with-SHA384
         [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03] => {
-            Ok(SignatureKind::EcdsaSha384)
+            Ok(Some(SignatureKind::EcdsaSha384))
         }
-        _ => bail!(Unsupported, "the certificate names another signature"),
+        _ => Ok(None),
     }
 }
 

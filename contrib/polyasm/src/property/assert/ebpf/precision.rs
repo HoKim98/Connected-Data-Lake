@@ -297,7 +297,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn bpf_neg_2(
-        _context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketConnect,
+        >,
     ) -> u64 {
         sleepable();
         let mut r0: u64 = 1;
@@ -307,7 +312,12 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_neg_3(
-        _context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketConnect,
+        >,
     ) -> u64 {
         sleepable();
         let mut r0: u64 = 10000;
@@ -317,7 +327,12 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_neg_4(
-        _context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketConnect,
+        >,
     ) -> u64 {
         sleepable();
         let mut r0: u64 = 1;
@@ -327,7 +342,12 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_neg_5(
-        _context: &BpfRawTracepointArgs<4, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            4,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::SocketConnect,
+        >,
     ) -> u64 {
         sleepable();
         let mut r0: u64 = 10000;

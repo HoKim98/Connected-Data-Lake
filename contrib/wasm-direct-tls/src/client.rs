@@ -27,6 +27,8 @@ use crate::{
     record,
 };
 
+#[cfg(target_os = "linux")]
+mod linux;
 mod lookup;
 mod meter;
 
@@ -88,8 +90,7 @@ enum Raced<T, W> {
     Halted(W),
 }
 
-/// Polls a piece of work and a halt; on a halt it hands the work back so
-/// the caller forgets it instead of dropping it mid-operation.
+/// Polls work and its halt while keeping submitted operation storage owned.
 struct Race<'h, W: Future + Unpin> {
     work: Option<W>,
     halt: Pin<Box<dyn Future<Output = ()> + 'h>>,
@@ -118,13 +119,12 @@ impl<W: Future + Unpin> Future for Race<'_, W> {
     }
 }
 
-/// Runs `work`, or answers `None` when `halt` comes first. Work the halt
-/// overtakes is forgotten together with everything it owns (its receive
-/// buffers, its pending host call), so every host completion lands in memory
-/// the guest keeps reserved; the caller closes the socket of that work.
+/// A native Linux halt interrupts an owned socket and retires the submitted
+/// completion before releasing its buffer. The caller retains socket closure.
 async fn settle<'a, T>(
     work: Pin<Box<dyn Future<Output = T> + 'a>>,
     halt: &dyn Halt,
+    socket: RawFd,
 ) -> Option<T> {
     if halt.halted() {
         return None;
@@ -137,7 +137,20 @@ async fn settle<'a, T>(
     {
         Raced::Done(value) => Some(value),
         Raced::Halted(work) => {
-            core::mem::forget(work);
+            // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+            // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+            // Keep the native receive and its eDMA slot alive through CQ.
+            #[cfg(target_os = "linux")]
+            {
+                linux::interrupt(socket);
+                let _ = work.await;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = socket;
+                // Other targets retain their existing host-owned lifetime.
+                core::mem::forget(work);
+            }
             None
         }
     }
@@ -145,8 +158,7 @@ async fn settle<'a, T>(
 
 /// Receives up to `count` bytes, or answers `Ok(None)` when `halt` ends the
 /// read first; an empty chunk marks a closed connection. Each receive owns a
-/// buffer of its own inside its future, so a receive the halt overtakes is
-/// forgotten with that buffer.
+/// buffer inside its future through completion of the admitted native read.
 async fn recv_some_halting(
     fd: RawFd,
     count: u64,
@@ -161,7 +173,7 @@ async fn recv_some_halting(
         let read = builtins::socket::recv(fd, &mut chunk, count, true).await;
         read.map(|_| chunk)
     });
-    settle(receive, halt).await.transpose()
+    settle(receive, halt, fd).await.transpose()
 }
 
 /// Fills a buffer with exactly the requested number of bytes, or answers
@@ -194,15 +206,36 @@ pub(crate) async fn recv_exact(
     Ok(true)
 }
 
-/// Opens a TCP connection, or answers `Ok(None)` when `halt` comes first. A
-/// connect the halt overtakes is forgotten, and any descriptor it produces
-/// stays with the host.
+/// Opens TCP while retaining an admitted connection attempt through its
+/// native completion. A halted attempt releases its returned descriptor.
 async fn connect_halting(
     address: SocketAddr,
     halt: &dyn Halt,
 ) -> Result<Option<OwnedFd>> {
+    if halt.halted() {
+        return Ok(None);
+    }
     let connect = Box::pin(builtins::socket::connect_tcp(address));
-    settle(connect, halt).await.transpose()
+    match (Race {
+        work: Some(connect),
+        halt: halt.halting(),
+    })
+    .await
+    {
+        Raced::Done(answer) => answer.map(Some),
+        Raced::Halted(connect) => {
+            // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
+            // 통해서만 가능하고, 예외는 없다."
+            // The connect owner consumes both connect and close completions.
+            #[cfg(target_os = "linux")]
+            if let Ok(socket) = connect.await {
+                socket.close().await?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            core::mem::forget(connect);
+            Ok(None)
+        }
+    }
 }
 
 /// Answers the post handshake messages of one record: a TLS 1.2 peer's
@@ -453,9 +486,9 @@ pub(crate) fn split_target(url: &str) -> Result<(bool, &str, u16, &str)> {
 
 /// Runs one request that ends early at a halt, anchored in the authorities
 /// of `credentials` when it carries them. Every phase gives way to the halt:
-/// name resolution, the TCP connect, the TLS handshake (forgotten whole with
-/// its receive buffers), the request slices and each response receive. On a
-/// halt the socket is closed explicitly and the answer is `Ok(None)`. A
+/// name resolution, the TCP connect, the TLS handshake, the request slices
+/// and each response receive. Linux retains admitted completions before
+/// closing the socket and answering `Ok(None)` at its halt. A
 /// `limit` ends the read once the decoded body grows past it, and the
 /// answer carries the head with an empty body.
 async fn exchange(
@@ -550,7 +583,7 @@ async fn exchange_once(
     let response = async {
         let mut session = if secure {
             let connect = Box::pin(handshake::connect(fd, host, credentials));
-            let Some(session) = settle(connect, halt).await else {
+            let Some(session) = settle(connect, halt, fd).await else {
                 return Ok(None);
             };
             Some(session?)

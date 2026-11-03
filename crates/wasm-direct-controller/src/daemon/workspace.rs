@@ -6,6 +6,8 @@ use super::State;
 use crate::task::{LocalJoinHandle, spawn_local};
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use serde_json::{Value, json};
+#[cfg(feature = "accounts")]
+use wasm_direct_console::control::ControllerInfo;
 use wasm_direct_console::{
     Document, User,
     control::{Controller, Snapshot},
@@ -26,15 +28,35 @@ pub(super) struct Workspace {
 
 pub(super) enum Command {
     Read(User, String, TypedTx<Value>),
+    Credential(String, Option<String>, TypedTx<Option<String>>),
     Execute(User, String, String, Vec<u8>, TypedTx<Result<Value>>),
     Published(String, Result<Value>),
+    #[cfg(feature = "accounts")]
+    Catalog(User, String, Result<Vec<ControllerInfo>>),
+    #[cfg(feature = "accounts")]
+    Collected(User, String, Result<Controller>),
     Close(TypedTx<bool>),
 }
 
 #[derive(Default)]
 struct Entry {
     document: Value,
+    credential: Option<String>,
     work: Option<LocalJoinHandle<()>>,
+    #[cfg(feature = "accounts")]
+    catalog: BTreeMap<String, ControllerInfo>,
+    #[cfg(feature = "accounts")]
+    controllers: BTreeMap<String, LocalJoinHandle<()>>,
+}
+
+impl Entry {
+    fn idle(&self) -> bool {
+        #[cfg(feature = "accounts")]
+        if !self.controllers.is_empty() {
+            return false;
+        }
+        self.work.is_none()
+    }
 }
 
 impl Workspace {
@@ -59,6 +81,30 @@ impl Workspace {
         let answer = answer?;
         closed?;
         Ok(answer)
+    }
+
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+    // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+    // Principal admission precedes this account-owned request. Its actual
+    // OIDC bearer stays separate from opaque relay registration tickets.
+    pub(super) async fn credential(
+        &self,
+        subject: &str,
+        token: &str,
+    ) -> Result<Option<String>> {
+        #[cfg(feature = "accounts")]
+        let credential = wasm_direct_console::oidc::account_hint(token)
+            .is_ok_and(|account| account == subject)
+            .then(|| token.into());
+        #[cfg(not(feature = "accounts"))]
+        let credential = {
+            let _ = token;
+            None
+        };
+        self.request(|reply| {
+            Command::Credential(subject.into(), credential, reply)
+        })
+        .await
     }
 
     // 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
@@ -93,7 +139,27 @@ impl Workspace {
         let mut document = self
             .request(|reply| Command::Read(user.clone(), token.into(), reply))
             .await?;
-        let local = state.ledger.document(user).await?;
+        let mut local = state.ledger.document(user).await?;
+        // 교시: "인지가능한 모든 리소스를 등록해야 하므로, 클러스터
+        // 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를
+        // 사용자가 직접 하는 경우가 없어야 한다."
+        // A restarted resident publishes its first native catalog before
+        // the browser reopens a filesystem queue from that workspace.
+        #[cfg(all(target_os = "linux", feature = "inventory"))]
+        if local.resources.is_empty()
+            && let Some(scanner) = &state.scanner
+        {
+            let observation = scanner.native().await?;
+            let owner = user.clone();
+            local = state
+                .ledger
+                .update(move |ledger| {
+                    let document = ledger.document(&owner);
+                    observation.apply(document);
+                    Ok(document.clone())
+                })
+                .await?;
+        }
         if document.is_null() {
             document = serde_json::to_value(Document {
                 owner: user.sub.clone(),
@@ -111,6 +177,19 @@ impl Workspace {
         controller["revoked"] = false.into();
         controller["snapshot"] =
             serde_json::to_value(Snapshot::from_document(&local, now))?;
+        // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
+        // stateless frontend 일 뿐이다."
+        controller["telemetry"] = Value::Null;
+        #[cfg(feature = "inventory")]
+        if state.telemetry.is_some() {
+            controller["telemetry"] =
+                serde_json::to_value(state.sample().await?)?;
+        }
+        // 교시: "마운트 시 드라이브 심볼 \"D:\" 등은 내 입장에서 편리하게
+        // 사용할 수 있는 형태를 의미한다." Native mounted roots appear
+        // beside their original source volume without manual registration.
+        #[cfg(all(target_os = "linux", feature = "filesystem"))]
+        crate::files::catalog::project(&mut controller["snapshot"]).await?;
         document["profile"] = serde_json::to_value(&local.profile)?;
         Ok(json!({"user":user,"profile":local.profile,"document":document}))
     }
@@ -126,14 +205,12 @@ fn path(subject: &str) -> String {
 
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 async fn collect(state: &State, user: User, token: &str) -> Result<Value> {
-    #[cfg(feature = "accounts")]
-    let document = if state.settings.subsystems.accounts() {
-        collect_accounts(state, &user, token).await?
-    } else {
-        collect_console(state, token).await?
-    };
-    #[cfg(not(feature = "accounts"))]
     let document = collect_console(state, token).await?;
+    publish(state, &user, &document).await?;
+    Ok(document)
+}
+
+async fn publish(state: &State, user: &User, document: &Value) -> Result<()> {
     document.as_object().ok_or(ErrorKind::InvalidData)?;
     #[cfg(feature = "inventory")]
     if state.settings.subsystems.inventory() {
@@ -156,8 +233,7 @@ async fn collect(state: &State, user: User, token: &str) -> Result<Value> {
         .filesystem
         .write(&path(&user.sub), &serde_json::to_vec(&document)?)
         .await?;
-    state.settings.filesystem.flush().await?;
-    Ok(document)
+    state.settings.filesystem.flush().await
 }
 
 async fn collect_console(state: &State, token: &str) -> Result<Value> {
@@ -175,56 +251,149 @@ async fn collect_console(state: &State, token: &str) -> Result<Value> {
 // 교시: "콘솔은 리소스 취합과 컨트롤러 중계, 그리고 관련된 필수 시설과
 // UI/UX 외엔 아무 기능도 없어야 한다."
 #[cfg(feature = "accounts")]
-async fn collect_accounts(
-    state: &State,
+async fn collect_controller(
+    settings: &crate::Settings,
     user: &User,
     token: &str,
-) -> Result<Value> {
-    use wasm_direct_core::futures::StreamExt;
-
-    let mut document = Document {
-        owner: user.sub.clone(),
-        ..Document::default()
+    info: ControllerInfo,
+) -> Result<Controller> {
+    // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계.
+    // REST API 및 WS 중계. Authorization Bearer token 헤더 필요."
+    let address = format!("{}/{}", consts::RELAY, info.machine);
+    let value = crate::peer::request(
+        settings,
+        token,
+        &format!("{address}{}", consts::LOCAL_PATH),
+        "GET",
+        &[],
+    )
+    .await?;
+    let local: Document = serde_json::from_value(value)?;
+    if local.owner != user.sub {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let native = crate::peer::request(
+        settings,
+        token,
+        &format!("{address}{}", consts::INFO_PATH),
+        "GET",
+        &[],
+    )
+    .await?;
+    // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+    if native["controllerId"].as_str() != Some(info.id.as_str()) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+    let telemetry = if native["capabilities"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item.as_str() == Some(consts::TELEMETRY_CAPABILITY))
+    }) {
+        Some(serde_json::from_value(
+            crate::peer::request(
+                settings,
+                token,
+                &format!("{address}{}", consts::TELEMETRY_PATH),
+                "GET",
+                &[],
+            )
+            .await?,
+        )?)
+    } else {
+        None
     };
-    let controllers = crate::peer::controllers(&state.settings, token).await?;
     let now = builtins::clock::wall_clock_now().await?.as_second();
-    let mut pending = crate::task::Pending::new();
-    for info in controllers
-        .into_iter()
-        .filter(|info| info.id != state.identity.id)
-    {
-        let settings = state.settings.clone();
-        let token = token.to_string();
-        let subject = user.sub.clone();
-        pending.push(crate::task::run(async move {
-            let url = format!("{}/{}/v1/local", consts::RELAY, info.machine);
-            let value =
-                crate::peer::request(&settings, &token, &url, "GET", &[])
-                    .await?;
-            let local: Document = serde_json::from_value(value)?;
-            if local.owner != subject {
-                return Err(ErrorKind::PermissionDenied.into());
-            }
-            Ok::<_, wasm_direct_core::error::Error>(Controller {
-                info,
-                last_seen: now,
-                snapshot: Snapshot::from_document(&local, now),
-                ..Controller::default()
-            })
-        }));
-    }
-    while let Some(controller) = pending.next().await {
-        let controller = controller?;
-        document
-            .controllers
-            .insert(controller.info.id.clone(), controller);
-    }
-    Ok(serde_json::to_value(document)?)
+    Ok(Controller {
+        info,
+        last_seen: now,
+        snapshot: Snapshot::from_document(&local, now),
+        telemetry,
+        ..Controller::default()
+    })
 }
 
-async fn answer<T: Send + Unpin>(reply: TypedTx<T>, value: T) {
-    let _ = reply.send(value).await;
-    let _ = reply.close().await;
+// 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
+// 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+#[cfg(feature = "accounts")]
+fn submit_controller(
+    entry: &mut Entry,
+    state: &Rc<State>,
+    user: &User,
+    token: &str,
+    info: ControllerInfo,
+    commands: &TypedTx<Command>,
+) {
+    if info.id == state.identity.id || entry.controllers.contains_key(&info.id)
+    {
+        return;
+    }
+    let id = info.id.clone();
+    let key = id.clone();
+    let settings = state.settings.clone();
+    let user = user.clone();
+    let token = token.to_string();
+    let completed = commands.detach();
+    let work = spawn_local(async move {
+        let result = collect_controller(&settings, &user, &token, info).await;
+        let _ = completed.send(Command::Collected(user, id, result)).await;
+    });
+    entry.controllers.insert(key, work);
+}
+
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+fn submit(
+    entry: &mut Entry,
+    state: &Rc<State>,
+    user: &User,
+    token: &str,
+    commands: &TypedTx<Command>,
+) {
+    #[cfg(feature = "accounts")]
+    if state.settings.subsystems.accounts() {
+        for info in entry.catalog.values().cloned().collect::<Vec<_>>() {
+            submit_controller(entry, state, user, token, info, commands);
+        }
+        if entry.work.is_none() {
+            let settings = state.settings.clone();
+            let user = user.clone();
+            let token = token.to_string();
+            let completed = commands.detach();
+            entry.work = Some(spawn_local(async move {
+                let result = crate::peer::controllers(&settings, &token).await;
+                let _ =
+                    completed.send(Command::Catalog(user, token, result)).await;
+            }));
+        }
+        return;
+    }
+    if entry.work.is_none() {
+        let state = state.clone();
+        let user = user.clone();
+        let token = token.to_string();
+        let completed = commands.detach();
+        entry.work = Some(spawn_local(async move {
+            let subject = user.sub.clone();
+            let result = collect(&state, user, &token).await;
+            let _ = completed.send(Command::Published(subject, result)).await;
+        }));
+    }
+}
+
+#[cfg(feature = "accounts")]
+async fn collection_error(
+    state: &State,
+    id: &str,
+    error: wasm_direct_core::error::Error,
+) {
+    if let Some(diagnostics) = &state.settings.diagnostics {
+        let _ = diagnostics
+            .write(
+                crate::platform::DiagnosticLevel::Error,
+                format_args!("{} {id}: {error}", consts::COLLECTION_FAILURE),
+            )
+            .await;
+    }
 }
 
 // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데,
@@ -243,11 +412,26 @@ pub(super) async fn run(
                 &path(subject),
             )
             .await?;
+            let document = document.unwrap_or_default();
+            #[cfg(feature = "accounts")]
+            let mut catalog = BTreeMap::new();
+            #[cfg(feature = "accounts")]
+            for controller in document["controllers"]
+                .as_object()
+                .into_iter()
+                .flat_map(|items| items.values())
+            {
+                let info: ControllerInfo =
+                    serde_json::from_value(controller["info"].clone())?;
+                catalog.insert(info.id.clone(), info);
+            }
             entries.insert(
                 subject.clone(),
                 Entry {
-                    document: document.unwrap_or_default(),
-                    work: None,
+                    document,
+                    #[cfg(feature = "accounts")]
+                    catalog,
+                    ..Entry::default()
                 },
             );
         }
@@ -263,27 +447,32 @@ pub(super) async fn run(
                         &body,
                     )
                     .await;
-                    answer(reply, result).await;
+                    retiring.complete(reply, result);
                 }
                 Command::Read(user, token, reply) => {
                     let entry = entries.entry(user.sub.clone()).or_default();
-                    answer(reply, entry.document.clone()).await;
+                    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이
+                    // 아니라 wasm-direct-core task spawn + pipe2 로
+                    // io_uring 이나 NVMe 와 같이 해당 작업담당자 task 를
+                    // 전용으로 만들어 작업을 비동기 제출+대기하는 식으로
+                    // 작업 큐를 구성해 처리해야 한다."
+                    // The account owner receives the next request while
+                    // this reply's task settles its send and close CQ.
+                    retiring.complete(reply, entry.document.clone());
                     // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
                     if state.settings.subsystems.relay()
                         && !token.is_empty()
-                        && entry.work.is_none()
                         && closing.is_none()
                     {
-                        let resident = state.clone();
-                        let published = commands.tx.detach();
-                        let subject = user.sub.clone();
-                        entry.work = Some(spawn_local(async move {
-                            let result = collect(&resident, user, &token).await;
-                            let _ = published
-                                .send(Command::Published(subject, result))
-                                .await;
-                        }));
+                        submit(entry, &state, &user, &token, &commands.tx);
                     }
+                }
+                Command::Credential(subject, credential, reply) => {
+                    let entry = entries.entry(subject).or_default();
+                    if credential.is_some() {
+                        entry.credential = credential;
+                    }
+                    retiring.complete(reply, entry.credential.clone());
                 }
                 Command::Published(subject, result) => {
                     let entry = entries.get_mut(&subject).unwrap();
@@ -300,12 +489,84 @@ pub(super) async fn run(
                         )),
                     }
                 }
+                #[cfg(feature = "accounts")]
+                Command::Catalog(user, token, result) => {
+                    let entry = entries.get_mut(&user.sub).unwrap();
+                    if let Some(work) = entry.work.take() {
+                        retiring.push(async move {
+                            work.busy_join().await;
+                            Ok(())
+                        });
+                    }
+                    match result {
+                        Ok(controllers) => {
+                            for info in controllers {
+                                entry
+                                    .catalog
+                                    .insert(info.id.clone(), info.clone());
+                                if closing.is_none() {
+                                    submit_controller(
+                                        entry,
+                                        &state,
+                                        &user,
+                                        &token,
+                                        info,
+                                        &commands.tx,
+                                    );
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            collection_error(&state, &user.sub, error).await
+                        }
+                    }
+                }
+                #[cfg(feature = "accounts")]
+                Command::Collected(user, id, result) => {
+                    let entry = entries.get_mut(&user.sub).unwrap();
+                    if let Some(work) = entry.controllers.remove(&id) {
+                        retiring.push(async move {
+                            work.busy_join().await;
+                            Ok(())
+                        });
+                    }
+                    // 교시: "인지가능한 모든 리소스를 등록해야 하므로,
+                    // 클러스터 등록이나 파일시스템 등록, 설정 가져오기,
+                    // 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
+                    // Each completed HTTP sample advances only its own
+                    // controller; discovery and other peers keep their tasks.
+                    match result {
+                        Ok(controller) => {
+                            if entry.document.is_null() {
+                                entry.document =
+                                    serde_json::to_value(Document {
+                                        owner: user.sub.clone(),
+                                        ..Document::default()
+                                    })?;
+                            }
+                            entry.document["controllers"][&id] =
+                                serde_json::to_value(controller)?;
+                        }
+                        Err(error) => {
+                            entry.catalog.remove(&id);
+                            if let Some(controllers) =
+                                entry.document["controllers"].as_object_mut()
+                            {
+                                controllers.remove(&id);
+                            }
+                            collection_error(&state, &id, error).await;
+                        }
+                    }
+                    if let Err(error) =
+                        publish(&state, &user, &entry.document).await
+                    {
+                        collection_error(&state, &user.sub, error).await;
+                    }
+                }
                 Command::Close(reply) => closing = Some(reply),
             }
-            if closing.is_some()
-                && entries.values().all(|entry| entry.work.is_none())
-            {
-                answer(closing.take().unwrap(), true).await;
+            if closing.is_some() && entries.values().all(Entry::idle) {
+                retiring.complete(closing.take().unwrap(), true);
                 return Ok(());
             }
         }

@@ -9,6 +9,8 @@ pub(super) const OFFER_LIMIT: usize = 256;
 pub(super) const OFFERS_BYTES: usize = 4 << 20;
 pub(super) const LEASE_LIMIT: usize = 4096;
 pub(super) const SNAPSHOT_ATTEMPTS: usize = 3;
+#[cfg(target_os = "linux")]
+pub(super) const NATIVE_TICK_MS: u64 = 50;
 #[cfg(windows)]
 pub(super) const COMMIT_TICK_MS: u64 = 4;
 pub(super) const MAINTAIN_TICK_SECONDS: u64 = 1;

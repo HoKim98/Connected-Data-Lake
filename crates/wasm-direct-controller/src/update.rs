@@ -1,6 +1,7 @@
 //! Release admission pins each controller generation through its active calls.
 
 mod consts;
+mod follower;
 #[cfg(windows)]
 mod package;
 #[cfg(windows)]
@@ -15,7 +16,13 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::{future::Future, pin::Pin, time::Duration};
+use core::{
+    cell::RefCell,
+    future::{Future, poll_fn},
+    pin::Pin,
+    task::Poll,
+    time::Duration,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use wasm_direct_console::{config::Driver, io};
@@ -29,10 +36,12 @@ use wasm_direct_core::{
 };
 
 use consts::{COMMANDS, GENERATIONS, KIND, REPLIES, RETIRE_MILLISECONDS};
+use follower::Follower;
 
 type Reply<T> = TypedTx<Result<T>>;
 type Preparation = Pin<Box<dyn Future<Output = Result<Prepared>>>>;
 type Completion = Pin<Box<dyn Future<Output = ()>>>;
+type Reception = Pin<Box<dyn Future<Output = Result<Arc<Generation>>>>>;
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
@@ -54,6 +63,7 @@ enum Command {
 enum Event {
     Command(Result<Command>),
     Completed,
+    Unfollowed(RawFd, Result<()>),
     Prepared(Result<Prepared>),
     Retire(Result<()>),
     Tick(Result<()>),
@@ -84,7 +94,7 @@ struct State {
     runtime: wasm_direct_core::RuntimeBuilder,
     process: Arc<Generation>,
     retired: Vec<Arc<Generation>>,
-    followers: BTreeMap<RawFd, TypedTx<Arc<Generation>>>,
+    followers: BTreeMap<RawFd, Follower>,
     diagnostics: Option<crate::platform::Diagnostics>,
     resident: String,
     // 교시: "실제 상주 컨트롤러 기능을 교체하도록 구현한다."
@@ -216,6 +226,7 @@ impl Updates {
             owner: self.clone(),
             key,
             receive: generations.rx,
+            pending: RefCell::new(None),
         })
     }
 
@@ -233,24 +244,46 @@ pub(crate) struct Generations {
     owner: Updates,
     key: RawFd,
     receive: TypedRx<Arc<Generation>>,
+    pending: RefCell<Option<Reception>>,
 }
 
 impl Generations {
     pub(crate) async fn next(&self) -> Result<Arc<Generation>> {
-        self.receive.next().await
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+        // This subscriber's owner retains the admitted native read when its
+        // surrounding selection ends. Close drains that same read before EOF.
+        poll_fn(|cx| {
+            let mut pending = self.pending.borrow_mut();
+            let receiving = pending.get_or_insert_with(|| {
+                let receive = self.receive.detach();
+                Box::pin(async move { receive.next().await })
+            });
+            match receiving.as_mut().poll(cx) {
+                Poll::Ready(result) => {
+                    pending.take();
+                    Poll::Ready(result)
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
     }
 
     pub(crate) async fn close(self) -> Result<()> {
+        // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+        // 한다." The owner can finish its admitted write while this subscriber
+        // drains the receiving endpoint. Both sides finish before the receiver
+        // closes.
         let removed = self
             .owner
-            .request(|reply| Command::Unfollow(self.key, reply))
-            .await;
-        // The sender is closed before draining queued module references.
-        if removed.is_ok() {
-            while let Ok(generation) = self.receive.next().await {
+            .request(|reply| Command::Unfollow(self.key, reply));
+        let drained = async {
+            while let Ok(generation) = self.next().await {
                 drop(generation);
             }
-        }
+        };
+        let (removed, ()) = futures::join!(removed, drained);
         let closed = self.receive.close().await;
         removed.and(closed)
     }
@@ -312,10 +345,12 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                     }
                 }
                 .fuse();
-                futures::pin_mut!(prepared, completed);
+                let unfollowed = follower::next(&mut state.followers).fuse();
+                futures::pin_mut!(prepared, completed, unfollowed);
                 futures::select! {
                     value = command => Event::Command(value),
                     _ = completed => Event::Completed,
+                    (key, value) = unfollowed => Event::Unfollowed(key, value),
                     value = prepared => Event::Prepared(value),
                     value = retired => Event::Retire(value),
                     value = tick => Event::Tick(value),
@@ -334,20 +369,17 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                     deliver(&mut completions, reply, Ok(state.process.clone()));
                 }
                 Event::Command(Ok(Command::Follow(sender, reply))) => {
-                    let result = sender.send(state.process.clone()).await;
-                    if result.is_ok() {
-                        state.followers.insert(sender.as_raw_fd(), sender);
-                    } else {
-                        let _ = sender.close().await;
-                    }
-                    deliver(&mut completions, reply, result);
+                    state.followers.insert(
+                        sender.as_raw_fd(),
+                        Follower::new(sender, state.process.clone()),
+                    );
+                    deliver(&mut completions, reply, Ok(()));
                 }
                 Event::Command(Ok(Command::Unfollow(key, reply))) => {
-                    let result = match state.followers.remove(&key) {
-                        Some(sender) => sender.close().await,
-                        None => Ok(()),
-                    };
-                    deliver(&mut completions, reply, result);
+                    match state.followers.get_mut(&key) {
+                        Some(follower) => follower.close(Some(reply)),
+                        None => deliver(&mut completions, reply, Ok(())),
+                    }
                 }
                 Event::Command(Ok(Command::Read(reply))) => {
                     deliver(&mut completions, reply, Ok(state.release(false)));
@@ -357,29 +389,26 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                 }
                 Event::Command(Err(error)) => break (Err(error), None),
                 Event::Completed => continue,
+                Event::Unfollowed(key, result) => {
+                    if let Some(follower) = state.followers.remove(&key)
+                        && let Some(reply) = follower.reply
+                    {
+                        deliver(&mut completions, reply, result);
+                    }
+                    continue;
+                }
                 Event::Retire(result) => {
                     if let Err(error) = result {
                         break (Err(error), None);
                     }
-                    if let Err(error) = state.retire().await {
-                        if let Some(diagnostics) = &state.diagnostics {
-                            let _ = diagnostics
-                                .write(
-                                    crate::platform::DiagnosticLevel::Error,
-                                    alloc::format!(
-                                        "controller retirement: {error}"
-                                    ),
-                                )
-                                .await;
-                        }
-                    }
+                    state.retire(&mut completions);
                     retiring = !state.retired.is_empty();
                     retired.set(retirement(retiring).fuse());
                     continue;
                 }
                 Event::Prepared(prepared) => {
                     state.work.take();
-                    let result = state.activate(prepared).await;
+                    let result = state.activate(prepared, &mut completions);
                     for reply in core::mem::take(&mut state.replies) {
                         let result = match &result {
                             Ok(release) => Ok(release.clone()),
@@ -443,13 +472,28 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
     for (_, reply) in state.queued {
         complete(reply, Err(ErrorKind::Interrupted.into())).await;
     }
-    for (_, sender) in state.followers {
-        let _ = sender.close().await;
+    for follower in state.followers.values_mut() {
+        follower.close(None);
+    }
+    while !state.followers.is_empty() {
+        let (key, result) = follower::next(&mut state.followers).await;
+        if let Some(follower) = state.followers.remove(&key)
+            && let Some(reply) = follower.reply
+        {
+            complete(reply, result).await;
+        }
     }
     state.retired.push(state.process);
     let cleaned = async {
         while !state.retired.is_empty() {
-            retire(&mut state.retired).await?;
+            retire(
+                &mut state.retired,
+                #[cfg(windows)]
+                &state.runtime,
+                state.diagnostics.clone(),
+                &mut completions,
+            );
+            while completions.next().await.is_some() {}
             if !state.retired.is_empty() {
                 builtins::time::sleep(Duration::from_millis(
                     RETIRE_MILLISECONDS,
@@ -471,8 +515,14 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
 }
 
 impl State {
-    async fn retire(&mut self) -> Result<()> {
-        retire(&mut self.retired).await
+    fn retire(&mut self, completions: &mut crate::task::Pending<Completion>) {
+        retire(
+            &mut self.retired,
+            #[cfg(windows)]
+            &self.runtime,
+            self.diagnostics.clone(),
+            completions,
+        );
     }
 
     // 교시: "30초 단위로 버전을 확인하게 하는 등 빠른 무중단 롤아웃
@@ -556,10 +606,8 @@ impl State {
         // worker. The resident release owner keeps accepting connection calls.
         #[cfg(windows)]
         {
-            self.work = Some(Box::pin(worker::prepare(
-                self.runtime.clone(),
-                operation,
-            )));
+            self.work =
+                Some(Box::pin(worker::submit(self.runtime.clone(), operation)));
         }
         #[cfg(not(windows))]
         {
@@ -568,9 +616,10 @@ impl State {
     }
 
     // Selection changes after readiness; existing calls retain their owner.
-    async fn activate(
+    fn activate(
         &mut self,
         prepared: Result<Prepared>,
+        completions: &mut crate::task::Pending<Completion>,
     ) -> Result<Release> {
         let prepared = prepared?;
         let updated = prepared.process.is_some();
@@ -582,8 +631,8 @@ impl State {
             {
                 self.implementation_package = prepared.package.clone();
             }
-            for sender in self.followers.values() {
-                sender.send(self.process.clone()).await?;
+            for follower in self.followers.values_mut() {
+                follower.publish(self.process.clone());
             }
             crate::relay::trace(alloc::format!(
                 "controller generation activated: {}",
@@ -595,7 +644,7 @@ impl State {
         {
             self.package = prepared.package;
         }
-        self.retire().await?;
+        self.retire(completions);
         Ok(self.release(updated))
     }
 
@@ -616,18 +665,50 @@ impl State {
     }
 }
 
-async fn retire(generations: &mut Vec<Arc<Generation>>) -> Result<()> {
+fn retire(
+    generations: &mut Vec<Arc<Generation>>,
+    #[cfg(windows)] runtime: &wasm_direct_core::RuntimeBuilder,
+    diagnostics: Option<crate::platform::Diagnostics>,
+    completions: &mut crate::task::Pending<Completion>,
+) {
     let mut index = 0;
     while index < generations.len() {
         if Arc::strong_count(&generations[index]) == 1 {
             let generation = generations.swap_remove(index);
             match Arc::try_unwrap(generation) {
-                Ok(process) => process.close().await?,
+                Ok(process) => {
+                    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
+                    // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                    // The last retained call has finished. Native module
+                    // teardown runs on a core worker, like module loading.
+                    #[cfg(windows)]
+                    let runtime = runtime.clone();
+                    let diagnostics = diagnostics.clone();
+                    completions.push(Box::pin(async move {
+                        #[cfg(windows)]
+                        let closed =
+                            worker::submit(runtime, move || process.close())
+                                .await;
+                        #[cfg(not(windows))]
+                        let closed = process.close().await;
+                        if let Err(error) = closed {
+                            if let Some(diagnostics) = diagnostics {
+                                let _ = diagnostics
+                                    .write(
+                                        crate::platform::DiagnosticLevel::Error,
+                                        alloc::format!(
+                                            "controller retirement: {error}"
+                                        ),
+                                    )
+                                    .await;
+                            }
+                        }
+                    }));
+                }
                 Err(generation) => generations.push(generation),
             }
         } else {
             index += 1;
         }
     }
-    Ok(())
 }

@@ -1,8 +1,10 @@
 //! File operations use a core worker while the resident serves mount queues.
 mod consts;
+#[cfg(target_os = "linux")]
+mod linux;
 
 use crate::Settings;
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use consts::*;
 use serde_json::Value;
 use wasm_direct_console::{Document, User};
@@ -153,7 +155,10 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
         let closed = started.close().await;
         let requests = requests?;
         sent.and(closed)?;
-        process(requests).await
+        // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+        // 서브시스템이기도 하다."
+        // The worker owns its operation state in pinned task storage.
+        Box::pin(process(requests)).await
     })
     .await;
     args.signal.close().await?;
@@ -182,27 +187,27 @@ async fn process(requests: TypedPipe2<Command>) -> Result<TypedTx<bool>> {
                 // 지원되어야 한다." Path setup also enters the mounted
                 // driver, so it belongs on this worker with the measured IO.
                 let result = if request["operation"] == "benchmark" {
-                    super::benchmark::execute(
+                    Box::pin(super::benchmark::execute(
                         &settings,
                         &document,
                         location.as_deref(),
                         &request,
                         &runtime,
-                    )
+                    ))
                     .await
                     .map(|metadata| Reply {
                         metadata,
                         data: Vec::new(),
                     })
                 } else {
-                    operation(
+                    Box::pin(operation(
                         &settings,
                         &user,
                         &document,
                         location.as_deref(),
                         &request,
                         &bytes,
-                    )
+                    ))
                     .await
                 };
                 // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
@@ -270,18 +275,32 @@ async fn operation(
         joined?;
         return crate::implementation::files::reply(answer);
     }
-    match location {
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
+    // The existing worker serializes browser operations; its Linux identity
+    // spans each submitted operation and returns before the next command.
+    #[cfg(target_os = "linux")]
+    let credentials =
+        linux::credentials(settings, document, location, request).await?;
+    let result = match location {
         Some(location) => {
-            super::execute_binary(
+            Box::pin(super::execute_binary(
                 settings, user, document, location, request, bytes,
-            )
+            ))
             .await
         }
-        None => super::execute(settings, user, document, request).await.map(
-            |metadata| Reply {
+        None => Box::pin(super::execute(settings, user, document, request))
+            .await
+            .map(|metadata| Reply {
                 metadata,
                 data: Vec::new(),
-            },
-        ),
-    }
+            }),
+    };
+    #[cfg(target_os = "linux")]
+    let restored = credentials
+        .map(crate::platform::credentials::Credentials::close)
+        .transpose();
+    let result = result?;
+    #[cfg(target_os = "linux")]
+    restored?;
+    Ok(result)
 }

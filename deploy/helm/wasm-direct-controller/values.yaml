@@ -1,32 +1,40 @@
 # Deployment addresses and credentials belong in a private --values file.
 image:
   repository: ""
-  tag: ""
-  pullPolicy: IfNotPresent
+  # 교시: "docker image tag 는 "latest" 고정이다. 예외는 없다."
+  tag: latest
+  pullPolicy: Always
 imagePullSecrets: []
 console:
   origin: ""
 keycloak:
   issuer: ""
   clientId: kubernetes
-  # Existing client credentials enroll the node into this account's workspace.
-  existingSecret: ""
-  secretKey: clientSecret
-  # Alternatively provide a user's short-lived token during enrollment.
-  accessTokenSecret: ""
-  accessTokenKey: access-token
 cluster:
   context: in-cluster
   namespace: default
-  register: true
-  # Optional node name for the shared cluster inventory. All nodes still
-  # discover their own filesystems, hardware and network topology.
-  discoveryNode: ""
 controller:
   port: 17832
   rescanSeconds: 120
   statePath: /var/lib/wasm-direct-controller
+  hostStatePath: /var/lib/wasm-direct-controller
   hostRoot: /host
+  # 교시: "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로 특정 서브시스템만 활성화하는 방식"
+  subsystems:
+    - accounts
+    - lifecycle
+    - inventory
+    - filesystem
+    - desktop
+    - vpn
+    - relay
+    - routing
+  releaseManifest: https://get.mobilex.kr/downloads/manifest.json
+  updateIntervalSeconds: 1800
+  logging:
+    maxFiles: 5
+    maxBytes: 65535
+    filter: warn
   extraArgs: []
 resources:
   requests:

@@ -1,13 +1,23 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod activation;
 mod consts;
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "inventory", feature = "filesystem", feature = "desktop")
+))]
+pub(crate) mod credentials;
 pub use consts::{ARCH, OS};
 mod diagnostics;
 pub(crate) use diagnostics::{DIAGNOSTIC_PATH, DiagnosticRecord};
 pub use diagnostics::{DiagnosticLevel, DiagnosticOptions, Diagnostics};
-#[cfg(feature = "lifecycle")]
+#[cfg(any(
+    feature = "lifecycle",
+    all(target_os = "linux", feature = "desktop")
+))]
 mod icon;
 mod identity;
+#[cfg(target_os = "linux")]
+pub(crate) use identity::machine_uuid;
 pub use identity::{machine_id, volume_name};
 mod environment;
 mod executable;
@@ -22,6 +32,8 @@ pub use executable::executable;
 pub(crate) mod path;
 #[cfg(all(windows, feature = "lifecycle"))]
 pub mod tray;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub mod tray_linux;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -50,34 +62,6 @@ pub fn native_path(path: &std::path::Path) -> Result<PathBuf> {
 // 교시: "추가 교시하기 전까지 WSL 는 컨트롤러 관여 금지다."
 pub fn default_listen() -> core::net::SocketAddr {
     (core::net::Ipv4Addr::LOCALHOST, crate::consts::LISTEN_PORT).into()
-}
-
-#[cfg(unix)]
-pub(crate) type EnvironmentUnit = u8;
-
-#[cfg(unix)]
-pub(crate) fn environment(
-    name: &core::ffi::CStr,
-) -> Option<Vec<EnvironmentUnit>> {
-    // SAFETY: The process environment is not modified by this adapter.
-    let value = unsafe { libc::getenv(name.as_ptr()) };
-    if value.is_null() {
-        return None;
-    }
-    Some(
-        unsafe { core::ffi::CStr::from_ptr(value) }
-            .to_bytes()
-            .to_vec(),
-    )
-}
-
-// 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
-// Windows inputs are provided by the parsed Environment value.
-#[cfg(unix)]
-pub(crate) fn variable(name: &core::ffi::CStr) -> Option<String> {
-    let value = environment(name)?;
-    let value = String::from_utf8(value).ok()?;
-    (!value.is_empty()).then_some(value)
 }
 
 #[cfg(target_os = "linux")]

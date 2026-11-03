@@ -192,6 +192,30 @@ pub unsafe extern "C" fn sigbpf_nvme_access(
         | (u8::from(job.written.contains(&namespace)) << 1)
 }
 
+/// Describe one retained memory range for the owning device scheduler.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sigbpf_nvme_span(
+    invocation: *const c_void,
+    index: usize,
+    namespace: *mut u32,
+    start: *mut u64,
+    length: *mut u64,
+) -> u8 {
+    if invocation.is_null() || namespace.is_null() || start.is_null() || length.is_null() {
+        return 2;
+    }
+    let job = unsafe { &*invocation.cast::<Invocation>() };
+    let Some(range) = job.execution.memory_ranges().get(index) else { return 0; };
+    // The invocation retains this immutable range set until end(). The caller
+    // supplies three exclusive scalar output locations for this call.
+    unsafe {
+        namespace.write(range.namespace);
+        start.write(range.start);
+        length.write(u64::from(range.length));
+    }
+    1
+}
+
 /// Release the program and range loans after completion or joined cancellation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sigbpf_nvme_end(invocation: *mut c_void) {

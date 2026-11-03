@@ -1,6 +1,18 @@
 <!-- codex-document-policy: structured -->
 
+Current runtime-program and environment rules: PLAN.md preserves the exact prohibition on unrequested controller helper programs and the explicit `gst-launch-1.0` permission. Apply them within each existing owned scope. DGX Spark 37 is the sole currently supplied verification machine. `panel_motion` retains its single visible browser's global KVM and lifecycle ownership; other existing owners use disjoint targets or contexts in that browser. Preserve DGX Spark 40's existing state and connections; further operations there require renewed environment authority. Keep independent package/runtime ownership, volatile VPN settings, original task IDs, estimates, first-start timestamps and completed states.
+
+Current shell rule: the user's exact correction "내가 분명히 본쉘을 쓰라 하지 않았었나?" requires portable Bourne shell through `/bin/sh`, including `curl -fsSL https://get.mobilex.kr | sh` in the displayed and copied installer command. Apply PLAN.md's shell rule within the existing owned scope; preserve original commands, completed states, task IDs, fixed estimates and first-start timestamps.
+
+Current Kubernetes access rule: the user's exact instruction "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?" prohibits direct, remote, wrapped and repeated kubectl execution. Use the existing wasm-direct-tls and eDMA paths within the current registered task. Original command examples remain preserved text only. Task IDs, first-start timestamps, estimates, completed states and the fixed three-worker set stay unchanged.
+
 # P03 deployment and service dependency plan
+
+Current phase rule: the user's exact instruction "0.1 초 내 반응은 '최적화' 단계로 구분한다." classifies every 0.1-second clause below as optimization, gated on all applicable functions being runnable. Functional execution determines runnable status. The fixed three-worker set, forward-only task states, original task IDs, estimates and first-start timestamps follow PLAN.md; the original source mappings and plan text remain preserved.
+
+Current browser and OS rule: PLAN.md preserves the exact DGX Spark 37 instructions. The available machine makes Linux implementation primary and releases the former Windows-first prerequisite for existing Linux tasks. That machine uses one visible browser with one KVM owner and unchanged network settings. Existing Windows desktop restrictions and the macOS, protected-source, signing, optimization, VSCode, WSL-controller, controller-DaemonSet and channel gates remain intact.
+
+Local Windows KVM use is prohibited while the supplied verification machine is available. Active KVM viewing and input use DGX Spark 37; preserve existing Windows controller connections.
 
 Original source: COMMANDS.txt C077-C113. The source appendix preserves every owned nonblank line.
 

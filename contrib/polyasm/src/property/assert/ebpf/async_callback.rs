@@ -169,7 +169,7 @@ const _: () = {
 
     arm!(
         timer_non_sleepable_prog: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY> => timer_cb;
-        timer_sleepable_prog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC> [sleepable] => timer_cb;
+        timer_sleepable_prog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC, lsm::FileOpen> [sleepable] => timer_cb;
         timer_sys_bpf_prog: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable] => timer_sys_bpf_cb;
         timer_sys_close_prog: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable] => timer_sys_close_cb;
         timer_btf_find_prog: Syscall<BPF_PROG_TYPE_SYSCALL> [sleepable] => timer_btf_find_cb;
@@ -268,7 +268,7 @@ const _: () = {
 
     arm!(
         wq_non_sleepable_prog: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
-        wq_sleepable_prog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC> [sleepable]
+        wq_sleepable_prog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC, lsm::FileOpen> [sleepable]
     );
 };
 
@@ -507,7 +507,7 @@ const _: () = {
 
     schedule!(
         task_work_non_sleepable_prog: BpfRawTracepointArgs<1, BPF_PROG_TYPE_TRACING, BPF_TRACE_FENTRY>,
-        task_work_sleepable_prog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC> [sleepable]
+        task_work_sleepable_prog: BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_MAC, lsm::FileOpen> [sleepable]
     );
 };
 
@@ -1550,7 +1550,7 @@ const _: () = {
     const HARDIRQ_MASK: i32 = ((1 << 4) - 1) << 24;
     const SOFTIRQ_MASK: i32 = ((1 << 8) - 1) << 8;
 
-    static __PREEMPT_COUNT: i32 = 0;
+    static __PREEMPT_COUNT: PerCpu<i32> = PerCpu::new();
     static ARRAY: BpfMap =
         BpfMap::new(BPF_MAP_TYPE_ARRAY, 4, 16, 1, 0).value::<Elem>();
     static mut PREEMPT_COUNT: i32 = 0;

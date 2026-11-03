@@ -1,4 +1,7 @@
 //! Read-only topology, local node and namespaced Kubernetes storage discovery.
+#[cfg(target_os = "linux")]
+mod identity;
+mod kubernetes;
 mod scanner;
 pub(crate) use scanner::Scanner;
 #[cfg(feature = "inventory-trace")]
@@ -8,10 +11,9 @@ mod windows;
 #[cfg(windows)]
 pub use windows::snapshot;
 
-use crate::{
-    Settings, platform,
-    tool::{Job, Tools},
-};
+#[cfg(not(any(windows, target_os = "linux")))]
+use crate::tool::Job;
+use crate::{Settings, platform};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
@@ -19,6 +21,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+#[cfg(not(any(windows, target_os = "linux")))]
 use core::time::Duration;
 use polylogy_graph::{
     Body, Edge, EdgeBody, Graph, Vertex, id,
@@ -29,10 +32,7 @@ use wasm_direct_console::{
     Document, Resource, ResourceKind, identity as uuid,
     model::{Cluster, valid_namespace},
 };
-use wasm_direct_core::{
-    error::{ErrorKind, bail},
-    result::Result,
-};
+use wasm_direct_core::{error::ErrorKind, result::Result};
 
 pub use crate::platform::machine_id;
 
@@ -64,11 +64,26 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
             graph = polylogy_probe::fragment::build(&observation);
         }
     }
-    // The node report needs CPU inventory and RAM, not a new usage sampler.
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고"
+    #[cfg(target_os = "linux")]
+    let system = crate::telemetry::linux::System::read().await?;
+    #[cfg(target_os = "linux")]
+    let (cpu_count, total_memory, available_memory) = (
+        system.cpu_count,
+        system.total_memory,
+        system.available_memory,
+    );
+    #[cfg(not(target_os = "linux"))]
     let system = sysinfo::System::new_with_specifics(
         sysinfo::RefreshKind::nothing()
             .with_cpu(sysinfo::CpuRefreshKind::nothing())
             .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (cpu_count, total_memory, available_memory) = (
+        u32::try_from(system.cpus().len()).unwrap_or(u32::MAX),
+        system.total_memory(),
+        system.available_memory(),
     );
     #[cfg(feature = "inventory-trace")]
     trace.mark("system");
@@ -79,14 +94,18 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
         .find(|v| matches!(v.body, Body::Machine(_)))
         .map_or(id.clone(), |v| v.id.clone());
     if graph.vertices.is_empty() {
+        #[cfg(target_os = "linux")]
+        let kernel = crate::telemetry::linux::kernel().await?;
+        #[cfg(not(target_os = "linux"))]
+        let kernel = sysinfo::System::kernel_version().unwrap_or_default();
         graph.upsert(Vertex::new(
             identity.clone(),
             Body::Machine(Machine {
                 machine_id: machine.clone(),
                 hostname: hostname.clone(),
                 arch: platform::ARCH.to_string(),
-                kernel: sysinfo::System::kernel_version().unwrap_or_default(),
-                cpus: u32::try_from(system.cpus().len()).unwrap_or(u32::MAX),
+                kernel,
+                cpus: cpu_count,
                 // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
                 product_uuid: Some(machine_uuid.clone()),
                 ..Machine::default()
@@ -103,21 +122,55 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
         machine: machine.clone(),
         labels: BTreeMap::new(),
         details: json!({"platform":platform::OS,"arch":platform::ARCH,
-            "cpuCount":system.cpus().len(),"memoryBytes":system.total_memory(),
-            "availableMemoryBytes":system.available_memory()}),
+            "cpuCount":cpu_count,"memoryBytes":total_memory,
+            "availableMemoryBytes":available_memory}),
     }];
     #[cfg(feature = "inventory-trace")]
     trace.mark("node");
-    for (name, data) in &sysinfo::Networks::new_with_refreshed_list() {
+    #[cfg(target_os = "linux")]
+    let networks = crate::telemetry::linux::interfaces(settings).await?;
+    #[cfg(target_os = "linux")]
+    let network_identities =
+        identity::networks(&machine_uuid, &networks).await?;
+    #[cfg(target_os = "linux")]
+    let networks = networks
+        .into_iter()
+        .map(|network| {
+            (
+                network.name,
+                network.mac,
+                network.addresses,
+                network.received,
+                network.transmitted,
+            )
+        })
+        .collect::<Vec<_>>();
+    #[cfg(not(target_os = "linux"))]
+    let networks = sysinfo::Networks::new_with_refreshed_list()
+        .iter()
+        .map(|(name, network)| {
+            (
+                name.clone(),
+                network.mac_address().to_string(),
+                network
+                    .ip_networks()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+                network.total_received(),
+                network.total_transmitted(),
+            )
+        })
+        .collect::<Vec<_>>();
+    for (name, mac, addresses, received, transmitted) in &networks {
         let id = id::net_interface(&machine, name);
-        let addresses: Vec<String> =
-            data.ip_networks().iter().map(ToString::to_string).collect();
-        let mac = data.mac_address().to_string();
         #[cfg(windows)]
         let interface_uuid = snapshot.topology["interfaces"][name]
             .as_str()
             .and_then(uuid::native);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let interface_uuid = network_identities.get(name).cloned();
+        #[cfg(not(any(target_os = "linux", windows)))]
         let interface_uuid = None;
         let interface_uuid = interface_uuid.unwrap_or_else(|| {
             // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
@@ -146,11 +199,16 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
             ));
         }
         resources.push(Resource {
-            id, uuid: interface_uuid, kind: ResourceKind::Network, name: name.clone(),
-            group: String::from("Local network"), namespace: String::from("default"),
-            machine: machine.clone(), labels: BTreeMap::new(),
+            id,
+            uuid: interface_uuid,
+            kind: ResourceKind::Network,
+            name: name.clone(),
+            group: String::from("Local network"),
+            namespace: String::from("default"),
+            machine: machine.clone(),
+            labels: BTreeMap::new(),
             details: json!({"mac":mac,"addresses":addresses,
-                "receivedBytes":data.total_received(),"transmittedBytes":data.total_transmitted()}),
+                "receivedBytes":received,"transmittedBytes":transmitted}),
         });
     }
     // 교시: "인지가능한 모든 리소스를 등록해야 하므로"
@@ -200,12 +258,16 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     trace.mark("interfaces");
     #[cfg(windows)]
     let disks = snapshot.volumes;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let disks = crate::telemetry::volumes(settings).await?;
+    #[cfg(not(any(windows, target_os = "linux")))]
     let disks = crate::telemetry::disks(settings).await?;
     #[cfg(feature = "inventory-trace")]
     trace.mark("storage");
     let mut volumes = BTreeMap::new();
     for disk in disks {
+        #[cfg(target_os = "linux")]
+        let (directory, disk) = (disk.directory, disk.disk);
         let identity = format!("block:{machine}/{}", disk.name);
         let identity = if volumes.contains_key(&identity) {
             format!("{identity}/{}", disk.mount_point)
@@ -219,7 +281,11 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
         // remain inventory entries; their contents belong to the parent tree.
         #[cfg(windows)]
         let filesystem_root = true;
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let filesystem_root = directory
+            && (disk.filesystem != "overlay"
+                || matches!(disk.mount_point.as_str(), "/" | "/host"));
+        #[cfg(not(any(windows, target_os = "linux")))]
         let filesystem_root = {
             let path = wasm_direct_core::path::PathBuf::try_from(
                 disk.mount_point.as_str(),
@@ -243,7 +309,25 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     // OS.
     #[cfg(windows)]
     let topology = snapshot.topology;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let topology = {
+        // 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는
+        // gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지
+        // 않는다."
+        let network = polylogy_probe::net::discover().await;
+        Value::Array(
+            network
+                .routes
+                .into_iter()
+                .map(|route| {
+                    json!({"dev": route.interface,
+                "dst": format!("{}/{}", route.destination, route.prefix),
+                "gateway": route.gateway.map(|address| address.to_string())})
+                })
+                .collect(),
+        )
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
     let topology = {
         let reading = settings
             .tools()
@@ -264,7 +348,9 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     }
     #[cfg(windows)]
     let blocks = Value::Array(snapshot.blocks);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let blocks = crate::telemetry::linux::blocks::read().await?;
+    #[cfg(not(any(windows, target_os = "linux")))]
     let blocks =
         {
             let reading = settings.tools().run(Job::new(
@@ -308,6 +394,9 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
                 .unwrap_or_else(|| format!("PhysicalDrive{}", block["Number"]));
             let identity = format!("block:{machine}/{name}");
             // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+            #[cfg(target_os = "linux")]
+            let block_uuid = identity::block(&machine_uuid, &block).await?;
+            #[cfg(not(target_os = "linux"))]
             let block_uuid = block["uuid"]
                 .as_str()
                 .and_then(uuid::native)
@@ -722,71 +811,35 @@ fn resource(
     }
 }
 
-pub async fn contexts(tools: &Tools) -> Result<Vec<String>> {
-    let exit = tools
-        .run(
-            Job::new("kubectl", &["config", "get-contexts", "-o", "name"]),
-            Duration::from_secs(15),
-        )
-        .await;
-    if !exit.ok() {
-        bail!(NotFound, "kubectl contexts: {}", exit.reason());
-    }
-    Ok(exit
-        .stdout
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_string)
-        .collect())
-}
-
 /// 교시: "인지가능한 모든 리소스를 등록해야 하므로, 클러스터 등록이나
 /// 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는
 /// 경우가 없어야 한다니까?"
 /// Discover the configured namespace of each cluster identity.
-/// Credential material remains in kubectl's existing configuration.
-async fn configured_clusters(tools: &Tools) -> Result<Vec<Cluster>> {
-    let exit = tools
-        .run(
-            Job::new("kubectl", &["config", "view", "-o", "json"]),
-            Duration::from_secs(15),
-        )
-        .await;
-    if !exit.ok() {
-        bail!(NotFound, "kubectl configuration: {}", exit.reason());
-    }
-    let config: Value = serde_json::from_str(&exit.stdout)?;
-    let current = config["current-context"].as_str().unwrap_or_default();
-    let mut contexts: Vec<_> = config["contexts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .collect();
+/// Credential material stays inside the scanner owner.
+fn configured_clusters(config: &kubernetes::Configuration) -> Vec<Cluster> {
+    let mut contexts: Vec<_> = config.contexts.iter().collect();
     contexts.sort_by_key(|entry| {
-        let name = entry["name"].as_str().unwrap_or_default();
-        (name != current, name)
+        let (name, _) = *entry;
+        (name != &config.current, name)
     });
     let mut identities = BTreeMap::new();
     let mut clusters = Vec::new();
-    for entry in contexts {
-        let Some(context) = entry["name"].as_str().filter(|s| !s.is_empty())
-        else {
+    for (context, entry) in contexts {
+        if context.is_empty() {
             continue;
-        };
-        let namespace = entry["context"]["namespace"]
+        }
+        let namespace = entry["namespace"]
             .as_str()
             .filter(|s| !s.is_empty())
             .unwrap_or("default");
         if !valid_namespace(namespace) {
             continue;
         }
-        let name = entry["context"]["cluster"].as_str().unwrap_or(context);
-        let server = config["clusters"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|cluster| cluster["name"].as_str() == Some(name))
-            .and_then(|cluster| cluster["cluster"]["server"].as_str())
+        let name = entry["cluster"].as_str().unwrap_or(context);
+        let server = config
+            .clusters
+            .get(name)
+            .and_then(|cluster| cluster["server"].as_str())
             .unwrap_or(name);
         if identities.insert((server, namespace), ()).is_none() {
             clusters.push(Cluster {
@@ -795,66 +848,23 @@ async fn configured_clusters(tools: &Tools) -> Result<Vec<Cluster>> {
             });
         }
     }
-    Ok(clusters)
+    clusters
 }
 
-pub async fn cluster(
-    tools: &Tools,
+async fn cluster(
+    config: &kubernetes::Configuration,
     cluster: &Cluster,
 ) -> Result<Vec<Resource>> {
-    if !valid_namespace(&cluster.namespace)
-        || !contexts(tools).await?.contains(&cluster.context)
-    {
-        bail!(
-            InvalidInput,
-            "registered context and namespace are required"
-        );
-    }
+    // 교시: "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?"
+    let access = config.access(&cluster.context)?;
     let mut resources = Vec::new();
-    let namespace = tools
-        .run(
-            Job::new(
-                "kubectl",
-                &[
-                    "--context",
-                    &cluster.context,
-                    "--request-timeout=15s",
-                    "get",
-                    "namespace",
-                    &cluster.namespace,
-                    "-o",
-                    "json",
-                ],
-            ),
-            Duration::from_secs(20),
-        )
-        .await;
-    let namespace: Value = serde_json::from_str(&namespace.stdout)?;
-    for (noun, kind, namespaced) in [
-        ("nodes", ResourceKind::Node, false),
-        ("storageclasses", ResourceKind::StorageClass, false),
-        ("persistentvolumes", ResourceKind::PersistentVolume, false),
-        (
-            "persistentvolumeclaims",
-            ResourceKind::PersistentVolumeClaim,
-            true,
-        ),
-    ] {
-        let mut args =
-            vec!["--context", &cluster.context, "--request-timeout=15s"];
-        if namespaced {
-            args.extend(["--namespace", &cluster.namespace]);
-        }
-        args.extend(["get", noun, "-o", "json"]);
-        let exit = tools
-            .run(Job::new("kubectl", &args), Duration::from_secs(20))
-            .await;
-        if !exit.ok() {
-            bail!(PermissionDenied, "cluster {noun}: {}", exit.reason());
-        }
-        let list: Value = serde_json::from_str(&exit.stdout)?;
+    let namespace =
+        kubernetes::get(&access, &kubernetes::namespace(&cluster.namespace))
+            .await?;
+    for (path, kind) in kubernetes::resources(&cluster.namespace) {
+        let list = kubernetes::get(&access, &path).await?;
         for item in list["items"].as_array().ok_or(ErrorKind::InvalidData)? {
-            if noun == "persistentvolumes"
+            if kind == ResourceKind::PersistentVolume
                 && item["spec"]["claimRef"]["namespace"]
                     .as_str()
                     .is_some_and(|namespace| namespace != cluster.namespace)
@@ -1096,17 +1106,13 @@ pub(crate) async fn native(settings: &Settings) -> Result<Observation> {
 
 async fn observe(
     settings: &Settings,
-    mut known: Vec<Cluster>,
+    _known: Vec<Cluster>,
 ) -> Result<Observation> {
-    let tools = settings.tools();
-    if let Ok(clusters) = configured_clusters(&tools).await {
-        // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-        // The current native configuration owns its complete cluster list.
-        known = clusters;
-    }
+    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+    let config = kubernetes::Configuration::read(settings).await?;
     let mut clusters = Vec::new();
-    for registered in known {
-        let resources = cluster(&tools, &registered).await;
+    for registered in configured_clusters(&config) {
+        let resources = cluster(&config, &registered).await;
         clusters.push((registered, resources));
     }
     Ok(Observation::Clusters(clusters))

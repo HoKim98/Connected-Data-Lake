@@ -3,6 +3,9 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
+# 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며,
+# 이 파일들은 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
+
 # Prohibit errors
 set -eu
 umask 077
@@ -141,7 +144,14 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
             *) fail "Invalid native package content: $CDL_PACKAGE" ;;
         esac
     fi
-    CDL_FILENAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
+    CDL_PUBLIC_ARCH=$CDL_ARCH
+    case "$CDL_PLATFORM:$CDL_FORMAT:$CDL_ARCH" in
+        linux:deb:x86_64) CDL_PUBLIC_ARCH=amd64 ;;
+        linux:deb:aarch64) CDL_PUBLIC_ARCH=arm64 ;;
+        linux:deb:armv7) CDL_PUBLIC_ARCH=armhf ;;
+        linux:deb:x86) CDL_PUBLIC_ARCH=i386 ;;
+    esac
+    CDL_FILENAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_PUBLIC_ARCH$CDL_EXTENSION
     if [ "$CDL_PLATFORM" = windows ]; then
         CDL_FILENAME=wasm-direct-installer-windows-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
     fi

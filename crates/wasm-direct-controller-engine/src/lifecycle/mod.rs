@@ -2,11 +2,15 @@
 
 mod consts;
 
+use alloc::vec::Vec;
 use core::{mem, ptr};
 use serde_json::{Value, json};
 use wasm_direct_core::{error::Error, result::Result};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, HANDLE, POINT},
+    Foundation::{
+        CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE, POINT,
+    },
     Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     },
@@ -27,6 +31,30 @@ use windows_sys::Win32::{
     },
 };
 
+// 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+// OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+// The Windows process snapshot accompanies the native tray ownership query.
+#[repr(C)]
+struct ProcessEntry {
+    size: u32,
+    usage: u32,
+    process: u32,
+    heap: usize,
+    module: u32,
+    threads: u32,
+    parent: u32,
+    priority: i32,
+    flags: u32,
+    name: [u16; consts::PROCESS_NAME_UNITS],
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> HANDLE;
+    fn Process32FirstW(snapshot: HANDLE, entry: *mut ProcessEntry) -> i32;
+    fn Process32NextW(snapshot: HANDLE, entry: *mut ProcessEntry) -> i32;
+}
+
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
 // 트레이 아이콘을 가져야 한다."
 pub(crate) fn status() -> Result<Value> {
@@ -40,6 +68,7 @@ pub(crate) fn status() -> Result<Value> {
     let thread = unsafe { GetWindowThreadProcessId(window, &mut owner) };
     Ok(json!({
         "process": process,
+        "instances": instances()?,
         "session": session,
         "thread": unsafe { GetCurrentThreadId() },
         "desktop": desktop()?,
@@ -51,6 +80,42 @@ pub(crate) fn status() -> Result<Value> {
             "menu": crate::tray::status(window),
         },
     }))
+}
+
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+// Windows reports every installed resident through the existing lifecycle
+// response. Reading the native snapshot leaves every process untouched.
+fn instances() -> Result<Vec<u32>> {
+    let snapshot =
+        unsafe { CreateToolhelp32Snapshot(consts::PROCESS_SNAPSHOT, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(Error::last_os_error());
+    }
+    let result = (|| {
+        // The ABI record contains integer fields and an owned UTF-16 buffer.
+        let mut entry: ProcessEntry = unsafe { mem::zeroed() };
+        entry.size = mem::size_of::<ProcessEntry>() as u32;
+        let mut instances = Vec::new();
+        let mut found = unsafe { Process32FirstW(snapshot, &mut entry) };
+        while found != 0 {
+            let length = entry
+                .name
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(entry.name.len());
+            let name = String::from_utf16_lossy(&entry.name[..length]);
+            if name.eq_ignore_ascii_case(consts::RESIDENT) {
+                instances.push(entry.process);
+            }
+            found = unsafe { Process32NextW(snapshot, &mut entry) };
+        }
+        if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+            return Err(Error::last_os_error());
+        }
+        Ok(instances)
+    })();
+    unsafe { CloseHandle(snapshot) };
+    result
 }
 
 // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."

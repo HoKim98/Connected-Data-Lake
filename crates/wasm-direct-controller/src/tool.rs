@@ -19,21 +19,40 @@ use wasm_direct_core::{builtins, path::PathBuf};
 
 #[cfg(not(windows))]
 mod consts;
-#[cfg(all(windows, feature = "inventory"))]
+#[cfg(any(
+    feature = "inventory",
+    all(target_os = "linux", any(feature = "filesystem", feature = "desktop"))
+))]
 mod probes;
 #[cfg(not(windows))]
 use consts::RUNNING;
 #[cfg(not(windows))]
 use polylogy_probe::sysfs;
-#[cfg(all(windows, feature = "inventory"))]
+#[cfg(any(
+    feature = "inventory",
+    all(target_os = "linux", any(feature = "filesystem", feature = "desktop"))
+))]
 pub use probes::Probes;
 
 /// Native observations owned by the running controller.
-#[cfg(all(windows, feature = "inventory"))]
+#[cfg(any(
+    feature = "inventory",
+    all(target_os = "linux", any(feature = "filesystem", feature = "desktop"))
+))]
 #[derive(Debug)]
 pub(crate) enum Probe {
-    Disks,
+    #[cfg(feature = "inventory")]
+    Disks {
+        #[cfg(target_os = "linux")]
+        tools: Tools,
+    },
+    #[cfg(all(windows, feature = "inventory"))]
     Inventory,
+    #[cfg(all(
+        target_os = "linux",
+        any(feature = "filesystem", feature = "desktop")
+    ))]
+    Unmount(String),
 }
 
 /// The directories a tool name resolves in, first match first.
@@ -112,7 +131,13 @@ pub(crate) async fn file(path: &str) -> bool {
 pub struct Tools {
     #[cfg(windows)]
     pub(crate) processes: crate::process::Processes,
-    #[cfg(all(windows, feature = "inventory"))]
+    #[cfg(any(
+        feature = "inventory",
+        all(
+            target_os = "linux",
+            any(feature = "filesystem", feature = "desktop")
+        )
+    ))]
     pub(crate) probes: Option<Probes>,
     pub dirs: Vec<String>,
     /// The directory the output files go to.
@@ -136,7 +161,13 @@ async fn unlink(path: &str) {
 }
 
 impl Tools {
-    #[cfg(all(windows, feature = "inventory"))]
+    #[cfg(any(
+        feature = "inventory",
+        all(
+            target_os = "linux",
+            any(feature = "filesystem", feature = "desktop")
+        )
+    ))]
     pub(crate) async fn probe(
         &self,
         probe: Probe,

@@ -25,6 +25,9 @@ pub struct Environment {
     pub session: Option<String>,
     #[arg(long = "host-display", env = consts::ENV_DISPLAY, hide = true)]
     pub display: Option<String>,
+    #[cfg(target_os = "linux")]
+    #[arg(long = "host-xauthority", env = consts::ENV_XAUTHORITY, hide = true)]
+    pub xauthority: Option<String>,
     #[arg(long = "host-wayland-display", env = consts::ENV_WAYLAND_DISPLAY, hide = true)]
     pub wayland_display: Option<String>,
     #[arg(long = "host-ssh-connection", env = consts::ENV_SSH_CONNECTION, hide = true)]

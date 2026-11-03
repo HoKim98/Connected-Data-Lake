@@ -44,6 +44,11 @@ pub const FIRST_INDEX: u64 = 1;
 pub const JOURNAL_ROOT: &str = "/tmp/wasm-direct-raft";
 pub const JOURNAL_FILE: &str = "journal.json";
 pub const JOURNAL_PENDING: &str = "journal.pending";
+// 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
+pub const JOURNAL_ARRAY_OPEN: u8 = b'[';
+pub const JOURNAL_ARRAY_CLOSE: u8 = b']';
+pub const JOURNAL_RECORD_SEPARATOR: u8 = b',';
+pub const JOURNAL_FRAME_BYTES: usize = 2;
 pub const DIRECTORY_MODE: u32 = 0o700;
 pub const REQUEST_TICKS: u64 = 100;
 pub const IO_MILLISECONDS: u64 = 10;

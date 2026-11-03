@@ -26,10 +26,11 @@ enum Command {
 
 impl Owner {
     pub(in crate::desktop) async fn open(
+        settings: &crate::Settings,
         monitor: Monitor,
         options: &Options,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
-        let controls = Controls::new(monitor, options)?;
+        let controls = Controls::new(settings, monitor, options).await?;
         let (commands, work) =
             crate::task::owner(INPUT_REQUESTS, move |commands| {
                 run(controls, commands)
@@ -81,21 +82,21 @@ async fn run(
             Ok(Command::Apply(input, reply)) => {
                 // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
                 // 구성해 처리해야 한다."
-                retiring.complete(reply, controls.apply(&input));
+                retiring.complete(reply, controls.apply(&input).await);
             }
             Ok(Command::Release(reply)) => {
-                controls.release();
+                controls.release().await;
                 retiring.complete(reply, Ok(()));
             }
             Ok(Command::Close(reply)) => {
-                controls.release();
+                controls.release().await;
                 complete(reply, Ok(())).await;
                 break Ok(());
             }
             Err(error) => break Err(error),
         }
     };
-    controls.release();
+    controls.close().await;
     let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;

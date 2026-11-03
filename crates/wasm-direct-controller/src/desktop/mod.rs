@@ -13,6 +13,8 @@ mod gstreamer;
 pub use gstreamer::configure_environment;
 pub(crate) mod http;
 pub(crate) mod input;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos_audio;
 mod media;
@@ -42,7 +44,8 @@ use wasm_direct_core::{
 /// A desktop export worker consumes one filesystem record and exits after
 /// the file manager accepts its copy operation.
 #[cfg(any(target_os = "linux", windows))]
-pub async fn drag_files(root: &'static str, request: &str) -> Result<()> {
+pub async fn drag_files(root: &'static str, request: &str,
+    environment: crate::platform::Environment) -> Result<()> {
     #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(deny_unknown_fields)]
     struct Export {
@@ -105,7 +108,7 @@ pub async fn drag_files(root: &'static str, request: &str) -> Result<()> {
             }
         }
         let transfer =
-            input::drag_files(&value.paths, value.x, value.y).await?;
+            input::drag_files(&environment, &value.paths, value.x, value.y).await?;
         storage::write(
             fs,
             &completion,
@@ -598,7 +601,7 @@ async fn stream(
     let monitor = capture::bounds(&cap.monitors, &start.options.monitor)?;
     *stage = "input";
     let (controls, controls_work) =
-        input::Owner::open(monitor.clone(), &start.options).await?;
+        input::Owner::open(settings, monitor.clone(), &start.options).await?;
     let result = async {
     *stage = "audio";
     let audio_source = if start.options.audio && !cap.audio_sources.is_empty() {

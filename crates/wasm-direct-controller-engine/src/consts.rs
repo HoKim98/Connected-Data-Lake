@@ -5,6 +5,8 @@ pub(crate) const GET: &str = "GET";
 pub(crate) const LOCAL: &str = "/v1/local";
 pub(crate) const RESOURCES: &str = "/v1/resources";
 pub(crate) const WORKSPACE: &str = "/v1/workspace";
+#[cfg(all(windows, feature = "filesystem"))]
+pub(crate) const MOUNTED: &str = "mounted";
 
 #[cfg(all(windows, feature = "routing"))]
 pub(crate) const ROUTING_PATH: &str = "/v1/routing";

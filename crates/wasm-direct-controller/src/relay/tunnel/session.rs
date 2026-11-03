@@ -117,17 +117,37 @@ fn head(bytes: &[u8], target: &Target) -> Result<Option<Vec<u8>>> {
     }) {
         return Ok(None);
     }
+    // 교시: "token 관리는 Ops 의 영역" "당연하겠지만, 유효한 사용자
+    // 검증은 각 로컬 컨트롤러에서 한다."
+    // The opaque relay namespace selects this socket. Its application bearer
+    // reaches the existing local account owner for signature and account
+    // checks.
+    let authorization = lines
+        .clone()
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case(crate::relay::CONTROLLER_AUTHORIZATION)
+                .then_some(value.trim())
+        });
     let mut head = format!("{request}\r\nHost: {}\r\n", target.address);
     for line in lines.take_while(|line| !line.is_empty()) {
         let (name, _) = line.split_once(':').ok_or(ErrorKind::InvalidData)?;
         if !name.eq_ignore_ascii_case("Host")
             && !name.eq_ignore_ascii_case("Origin")
             && !name
+                .eq_ignore_ascii_case(crate::relay::CONTROLLER_AUTHORIZATION)
+            && !(authorization.is_some()
+                && name.eq_ignore_ascii_case("Authorization"))
+            && !name
                 .eq_ignore_ascii_case(wasm_direct_console::auth::RELAY_HEADER)
         {
             head.push_str(line);
             head.push_str("\r\n");
         }
+    }
+    if let Some(authorization) = authorization {
+        head.push_str(&format!("Authorization: {authorization}\r\n"));
     }
     head.push_str(&format!(
         "Origin: {}\r\n{}: 1\r\n\r\n",
@@ -269,8 +289,10 @@ async fn forward(
                 Ok(())
             }
             .await;
-            // eDMA close settles the opposite pending receive before its
-            // storage and the implementation generation are released.
+            // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너
+            // 재시작 시 휘발되도록 보장되어야 한다."
+            // Retire the native receive before releasing its eDMA storage.
+            crate::http::shutdown(fd);
             let _ = socket.close().await;
             result
         };
@@ -520,6 +542,14 @@ impl Session {
             }
             .await;
             closed.await;
+            // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너
+            // 재시작 시 휘발되도록 보장되어야 한다."
+            // Finish the relay receive through its WebSocket close reply;
+            // closing a descriptor alone retains an admitted native receive.
+            if !ended {
+                let _ = sender.close().await;
+            }
+            crate::http::shutdown(socket.as_raw_fd());
             let _ = socket.close().await;
             for (_, stream) in streams {
                 stream.close().await;

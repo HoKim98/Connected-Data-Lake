@@ -31,23 +31,23 @@ use crate::{
     wire::{self, Request, SessionRequest},
 };
 
-type Work = Pin<Box<dyn Future<Output = ()>>>;
+type Work<T = ()> = Pin<Box<dyn Future<Output = T>>>;
 
 // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
 // Poll the owned request and session frames with the resident task's waker.
 // Each frame retains its sockets and buffers through the final completion.
-struct Pending {
-    entries: VecDeque<Work>,
+struct Pending<T = ()> {
+    entries: VecDeque<Work<T>>,
 }
 
-impl Pending {
+impl<T> Pending<T> {
     fn new() -> Self {
         Self {
             entries: VecDeque::new(),
         }
     }
 
-    fn push(&mut self, work: Work) {
+    fn push(&mut self, work: Work<T>) {
         self.entries.push_back(work);
     }
 
@@ -56,8 +56,8 @@ impl Pending {
     }
 }
 
-impl Stream for Pending {
-    type Item = ();
+impl<T> Stream for Pending<T> {
+    type Item = T;
 
     fn poll_next(
         self: Pin<&mut Self>,
@@ -66,8 +66,8 @@ impl Stream for Pending {
         let entries = &mut self.get_mut().entries;
         for _ in 0..entries.len() {
             let mut work = entries.pop_front().unwrap();
-            if work.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(Some(()));
+            if let Poll::Ready(value) = work.as_mut().poll(cx) {
+                return Poll::Ready(Some(value));
             }
             entries.push_back(work);
         }
@@ -733,20 +733,26 @@ async fn retire_superseded(
     let Some(current) = registry::get(client, token, key).await? else {
         return Ok(());
     };
+    // Each retained generation owns its retirement. A departed endpoint
+    // keeps its recorded generation while other live owners drain theirs.
+    let mut retiring = Pending::new();
     for record in generations {
         if record.generation != current.generation {
-            session_command(
+            retiring.push(Box::pin(session_command(
                 record.endpoint,
                 SessionRequest::Retire {
                     token: token.into(),
                     key: key.into(),
                     generation: record.generation,
                 },
-            )
-            .await?;
+            )));
         }
     }
-    Ok(())
+    let mut result = Ok(());
+    while let Some(answer) = retiring.next().await {
+        result = result.and(answer.map(|_| ()));
+    }
+    result
 }
 
 async fn reject_registration(socket: OwnedFd) {

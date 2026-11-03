@@ -93,7 +93,16 @@ impl State {
                 crate::peer::request(&self.settings, token.ok_or(ErrorKind::PermissionDenied)?,
                     &address, &method, &body).await
             }
-            Call::Document => Ok(serde_json::to_value(self.ledger.document(user).await?)?),
+            Call::Document => {
+                let mut document =
+                    serde_json::to_value(self.ledger.document(user).await?)?;
+                // 교시: "인지가능한 모든 리소스를 등록해야 하므로,
+                // 클러스터 등록이나 파일시스템 등록, 설정 가져오기,
+                // 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
+                #[cfg(all(target_os = "linux", feature = "filesystem"))]
+                crate::files::catalog::project(&mut document).await?;
+                Ok(document)
+            }
             Call::Activity => {
                 let subject = user.sub.clone();
                 let accounts = self.settings.subsystems.accounts();

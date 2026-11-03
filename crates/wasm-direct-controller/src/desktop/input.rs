@@ -28,6 +28,7 @@ use wasm_direct_core::{
 
 #[cfg(any(target_os = "linux", windows))]
 pub(super) async fn drag_files(
+    _environment: &crate::platform::Environment,
     paths: &[String],
     x: i32,
     y: i32,
@@ -38,7 +39,7 @@ pub(super) async fn drag_files(
     }
     #[cfg(target_os = "linux")]
     {
-        native::drag::run(paths, x, y).await?;
+        native::drag::run(_environment, paths, x, y).await?;
         Ok(Transfer)
     }
 }
@@ -59,6 +60,19 @@ pub enum Clipboard {
     Text(String),
     Files(Vec<String>),
 }
+// 교시: "wasm-direct-x11 는 장식이냐?"
+macro_rules! native_call {
+    ($call:expr) => {{
+        #[cfg(target_os = "linux")]
+        {
+            $call.await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            $call
+        }
+    }};
+}
 pub struct Controls {
     native: Option<NativeInput>,
     keys: BTreeSet<String>,
@@ -68,9 +82,17 @@ pub struct Controls {
     height: u32,
 }
 impl Controls {
-    pub fn new(monitor: Monitor, options: &Options) -> Result<Self> {
+    pub async fn new(
+        _settings: &crate::Settings,
+        monitor: Monitor,
+        options: &Options,
+    ) -> Result<Self> {
         let native = if options.input {
-            Some(NativeInput::new()?)
+            #[cfg(target_os = "linux")]
+            let native = Some(NativeInput::new(_settings).await?);
+            #[cfg(not(target_os = "linux"))]
+            let native = Some(NativeInput::new()?);
+            native
         } else {
             None
         };
@@ -84,9 +106,9 @@ impl Controls {
         })
     }
 
-    pub fn apply(&mut self, input: &Input) -> Result<()> {
+    pub async fn apply(&mut self, input: &Input) -> Result<()> {
         if matches!(input, Input::Release) {
-            self.release();
+            self.release().await;
             return Ok(());
         }
         let Some(native) = self.native.as_mut() else {
@@ -99,7 +121,7 @@ impl Controls {
                 {
                     bail!(InvalidInput, "relative pointer delta exceeds limit");
                 }
-                native.move_relative(*x, *y)?;
+                native_call!(native.move_relative(*x, *y))?;
             }
             Input::Pointer { x, y } => {
                 if !x.is_finite()
@@ -129,16 +151,16 @@ impl Controls {
                     0.0,
                     f64::from(self.monitor.height.saturating_sub(1)),
                 );
-                native.move_mouse(
+                native_call!(native.move_mouse(
                     self.monitor.x.saturating_add(px as i32),
                     self.monitor.y.saturating_add(py as i32),
-                )?;
+                ))?;
             }
             Input::Button { button, down } => {
                 if *button > INPUT_BUTTON_MAX {
                     bail!(InvalidInput, "invalid pointer button");
                 }
-                native.button(*button, *down)?;
+                native_call!(native.button(*button, *down))?;
                 if *down {
                     self.buttons.insert(*button);
                 } else {
@@ -146,7 +168,7 @@ impl Controls {
                 }
             }
             Input::Key { code, down } => {
-                native.key(code, *down)?;
+                native_call!(native.key(code, *down))?;
                 if *down {
                     self.keys.insert(code.clone());
                 } else {
@@ -157,7 +179,7 @@ impl Controls {
                 if text.len() > INPUT_TEXT_BYTES {
                     bail!(InvalidInput, "text input exceeds 64 KiB");
                 }
-                native.text(text)?;
+                native_call!(native.text(text))?;
             }
             Input::Scroll { x, y } => {
                 if x.unsigned_abs() > INPUT_SCROLL_LIMIT
@@ -165,14 +187,35 @@ impl Controls {
                 {
                     bail!(InvalidInput, "scroll delta exceeds limit");
                 }
-                native.scroll(*x, *y)?;
+                native_call!(native.scroll(*x, *y))?;
             }
             _ => bail!(InvalidInput, "not a keyboard/mouse operation"),
         }
         Ok(())
     }
 
-    pub fn release(&mut self) {
+    pub async fn release(&mut self) {
+        if let Some(native) = self.native.as_mut() {
+            for code in core::mem::take(&mut self.keys) {
+                let _ = native_call!(native.key(&code, false));
+            }
+            for button in core::mem::take(&mut self.buttons) {
+                let _ = native_call!(native.button(button, false));
+            }
+        }
+    }
+
+    pub async fn close(mut self) {
+        self.release().await;
+        #[cfg(target_os = "linux")]
+        if let Some(native) = self.native.take() {
+            native.close().await;
+        }
+    }
+}
+#[cfg(not(target_os = "linux"))]
+impl Drop for Controls {
+    fn drop(&mut self) {
         if let Some(native) = self.native.as_mut() {
             for code in core::mem::take(&mut self.keys) {
                 let _ = native.key(&code, false);
@@ -183,14 +226,9 @@ impl Controls {
         }
     }
 }
-impl Drop for Controls {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
-pub use native::{
-    ClipboardWatch, clipboard_files, clipboard_read, clipboard_set,
-};
+pub use native::{ClipboardWatch, clipboard_read};
+#[cfg(not(target_os = "linux"))]
+pub use native::{clipboard_files, clipboard_set};
 
 #[cfg(not(windows))]
 fn file_uri(path: &str) -> String {

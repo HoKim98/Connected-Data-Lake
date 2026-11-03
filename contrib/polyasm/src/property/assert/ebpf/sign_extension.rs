@@ -856,12 +856,11 @@ const _: () = {
         >,
         int_member: &mut i64,
     ) -> u64 {
-        let p = kernel_pointer::<u8>(load64(
+        let p = kernel_pointer::<kernel::BpfTestmodStructArg1>(load64(
             core::ptr::from_ref(context).cast(),
             0,
         ));
-        let mut a = 0_i32;
-        bpf_probe_read_kernel((&raw mut a).cast(), 4, p);
+        let a: i32 = btf_member(p, field!(BpfTestmodStructArg1, a));
         *int_member = i64::from(a);
         0
     }

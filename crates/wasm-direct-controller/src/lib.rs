@@ -42,7 +42,7 @@ pub mod platform;
 pub mod process;
 pub mod relay;
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
-#[cfg(all(windows, feature = "routing"))]
+#[cfg(all(any(target_os = "linux", windows), feature = "routing"))]
 mod routing;
 pub mod shutdown;
 mod subsystems;
@@ -72,7 +72,13 @@ pub struct Settings {
     ))]
     pub native: Option<implementation::Native>,
     pub processes: process::Processes,
-    #[cfg(all(windows, feature = "inventory"))]
+    #[cfg(any(
+        feature = "inventory",
+        all(
+            target_os = "linux",
+            any(feature = "filesystem", feature = "desktop")
+        )
+    ))]
     pub probes: Option<tool::Probes>,
     pub diagnostics: Option<platform::Diagnostics>,
     pub logging: platform::DiagnosticOptions,
@@ -107,7 +113,13 @@ impl Settings {
         tool::Tools {
             #[cfg(windows)]
             processes: self.processes.clone(),
-            #[cfg(all(windows, feature = "inventory"))]
+            #[cfg(any(
+                feature = "inventory",
+                all(
+                    target_os = "linux",
+                    any(feature = "filesystem", feature = "desktop")
+                )
+            ))]
             probes: self.probes.clone(),
             dirs: tool::default_dirs(self.environment.path.as_deref()),
             // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은
@@ -139,7 +151,7 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
     runtime.clone().try_block_on(alloc::boxed::Box::pin(serve(
         runtime,
         settings,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         None,
     )))
 }
@@ -150,7 +162,9 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 pub async fn serve(
     runtime: RuntimeBuilder,
     mut settings: Settings,
-    #[cfg(windows)] listener: Option<wasm_direct_core::fd::OwnedFd>,
+    #[cfg(any(windows, target_os = "linux"))] listener: Option<
+        platform::activation::Activation,
+    >,
 ) -> Result<()> {
     if settings.subsystems.is_empty() {
         return core::future::pending().await;
@@ -158,7 +172,7 @@ pub async fn serve(
     settings.validate()?;
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
     // Library callers acquire the same listener before creating owners.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let listener = match listener {
         Some(listener) => listener,
         None => match platform::activation::bind(settings.listen).await? {
@@ -166,7 +180,13 @@ pub async fn serve(
             None => return Ok(()),
         },
     };
-    {
+    #[cfg(any(windows, target_os = "linux"))]
+    let platform::activation::Activation {
+        listener,
+        #[cfg(target_os = "linux")]
+        owner,
+    } = listener;
+    let result = {
         let (shutdown, shutdown_work) = settings.shutdown.attach().await?;
         settings.shutdown = shutdown.clone();
         #[cfg(windows)]
@@ -211,9 +231,18 @@ pub async fn serve(
         platform::install_stop_handler(&settings)?;
         // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
         // 서브시스템이기도 하다."
-        #[cfg(all(windows, feature = "inventory"))]
+        #[cfg(any(
+            feature = "inventory",
+            all(
+                target_os = "linux",
+                any(feature = "filesystem", feature = "desktop")
+            )
+        ))]
         let probes = if settings.subsystems.inventory()
             || settings.subsystems.routing()
+            || (cfg!(target_os = "linux")
+                && (settings.subsystems.filesystem()
+                    || settings.subsystems.desktop()))
         {
             let (probes, workers) = task::initialize(
                 settings.diagnostics.as_ref(),
@@ -241,6 +270,26 @@ pub async fn serve(
                     result.and(closed)
                 })
             };
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+            // 환경에서는 트레이 아이콘을 가져야 한다."
+            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            let tray = {
+                let owned = settings.clone();
+                let runtime = runtime.clone();
+                task::run(async move {
+                    if !owned.subsystems.desktop()
+                        || (owned.environment.display.is_none()
+                            && owned.environment.wayland_display.is_none())
+                    {
+                        return Ok(());
+                    }
+                    let stopped = owned.shutdown.clone();
+                    let result =
+                        platform::tray_linux::run(owned, runtime).await;
+                    let closed = stopped.request().await.map(|_| ());
+                    result.and(closed)
+                })
+            };
             let owned = settings.clone();
             let service_shutdown = shutdown.clone();
             let startup_diagnostics = diagnostics.clone();
@@ -254,7 +303,7 @@ pub async fn serve(
                 let result = alloc::boxed::Box::pin(daemon::serve(
                     owned,
                     runtime,
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     listener,
                     #[cfg(feature = "lifecycle")]
                     current,
@@ -272,13 +321,19 @@ pub async fn serve(
                 let signaled = service_shutdown.request().await.map(|_| ());
                 result.and(signaled)
             });
-            #[cfg(all(windows, feature = "lifecycle"))]
+            #[cfg(any(
+                all(windows, feature = "lifecycle"),
+                all(target_os = "linux", feature = "desktop")
+            ))]
             let result = {
                 let (controller, tray) =
                     wasm_direct_core::futures::join!(task, tray);
                 controller.and(tray)
             };
-            #[cfg(not(all(windows, feature = "lifecycle")))]
+            #[cfg(not(any(
+                all(windows, feature = "lifecycle"),
+                all(target_os = "linux", feature = "desktop")
+            )))]
             let result = task.await;
             result
         };
@@ -303,7 +358,13 @@ pub async fn serve(
             }
             _ => answer,
         };
-        #[cfg(all(windows, feature = "inventory"))]
+        #[cfg(any(
+            feature = "inventory",
+            all(
+                target_os = "linux",
+                any(feature = "filesystem", feature = "desktop")
+            )
+        ))]
         let answer = match probes {
             Some((probes, workers)) => {
                 let closed = probes.close().await;
@@ -328,5 +389,8 @@ pub async fn serve(
         let closed = diagnostics.close().await;
         let joined = diagnostic_work.busy_join().await;
         result.and(closed).and(joined)
-    }
+    };
+    #[cfg(target_os = "linux")]
+    let result = result.and(owner.close().await);
+    result
 }

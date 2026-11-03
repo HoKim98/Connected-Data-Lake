@@ -15,6 +15,9 @@ pub const CHUNK_BYTES: usize = 64 << 10;
 pub const STREAMS: usize = 1024;
 pub const WIRE_BYTES: usize = 1 << 20;
 pub const WIRE_CANCEL: u64 = u64::MAX;
+// 교시: "REST API 및 WS 중계."
+pub const REQUEST_CLOSE_BYTES: u64 = 1;
+pub const REQUEST_CLOSE_MILLISECONDS: u64 = 10;
 pub const PACKET_HEADER: usize = 9;
 pub const LENGTH_BYTES: usize = 8;
 pub const OPEN: u8 = 1;

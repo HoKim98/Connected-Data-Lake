@@ -1,7 +1,10 @@
 //! Native Windows package deployment inside the controller process.
 
 mod consts;
+mod retirement;
 mod worker;
+
+pub use retirement::Retirement;
 
 use alloc::{string::String, vec::Vec};
 use core::{ffi::c_void, fmt, ptr::null_mut, time::Duration};
@@ -236,8 +239,8 @@ pub async fn install(
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
 // 끊기지 않게 하는 것을 포함한다."
-// Windows stages the package and registers it at the next activation. The
-// resident retains its PID, tray, sockets and mounted device owners.
+// Prepare the package and defer its registration while the resident owns
+// active connections. The selected DLL provides the new implementation.
 pub async fn update(
     path: &str,
     allow_unsigned: bool,

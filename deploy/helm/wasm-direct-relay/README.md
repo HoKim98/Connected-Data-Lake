@@ -24,7 +24,14 @@ The public Ingress forwards requests directly to the relay Service. Consumers
 retain their own account management and backend selection. The console's
 `relayServiceName` and `relayServicePort` reference this same independent Service.
 
-The wasm-direct gateway owns traffic restrictions. `runtime.extraArgs` forwards
-arguments supported by that gateway. Gateway restriction implementation,
-WebSocket closure handling, and shard and raft completion have separate entries
-in the [controller status](../../../../crates/wasm-direct-controller/STATUS.md).
+`runtime.extraArgs` forwards each entry as one gateway command-line argument.
+The installed gateway exposes `--addr`, `--backlog` and `--max-local-threads`
+for its HTTP listener and workers. `runtime.httpPort` and `runtime.workers`
+already supply the address and worker arguments.
+
+Traffic restrictions require gateway inputs for route-specific HTTP 405,
+connection duration, transfer bytes and bandwidth. These inputs remain the
+gateway prerequisite for D28 in the
+[controller status](../../../../crates/wasm-direct-controller/STATUS.md).
+The chart can forward each restriction once the executing gateway supplies its
+argument and enforcement behavior.

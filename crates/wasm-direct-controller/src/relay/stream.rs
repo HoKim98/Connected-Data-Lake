@@ -35,29 +35,47 @@ impl Connection {
             cancelled,
         )
         .await?;
-        let result = {
+        let result = async {
+            let authenticate = self.socket.is_none();
+            if authenticate {
+                if let Some(progress) = progress {
+                    progress.stage("stream-connect").await?;
+                }
+                let url = format!(
+                    "{}/api/agents/{}/{}/stream",
+                    settings
+                        .config
+                        .console_origin
+                        .replacen("http", "ws", 1),
+                    tenant(&user.sub),
+                    identity.id
+                );
+                let connecting = Box::pin(Client::connect(&url));
+                self.socket = Some(
+                    match select(connecting, stop.halting()).await {
+                        Either::Left((answer, _)) => answer?,
+                        Either::Right(((), connecting)) => {
+                            // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
+                            // 통해서만 가능하고, 예외는 없다."
+                            // Retain the constructor's storage through CQ.
+                            if let Ok(socket) = connecting.await {
+                                let _ = socket.close().await;
+                            }
+                            return Err(ErrorKind::Interrupted.into());
+                        }
+                    },
+                );
+            }
+            let fd = self.socket.as_ref().unwrap().socket_fd().unwrap();
             let work = async {
                 if stop.halted() {
                     return Err(ErrorKind::Interrupted.into());
                 }
-                if self.socket.is_none() {
+                if authenticate {
                     // 교시: "모든 검증은 Chrome headless 로 console.mobilex.kr
                     // 에 ho.kim 계정으로 접속해서 직접
                     // 화면과 로그를 보면서
                     // 제어하는 방식만 허용한다."
-                    if let Some(progress) = progress {
-                        progress.stage("stream-connect").await?;
-                    }
-                    let url = format!(
-                        "{}/api/agents/{}/{}/stream",
-                        settings
-                            .config
-                            .console_origin
-                            .replacen("http", "ws", 1),
-                        tenant(&user.sub),
-                        identity.id
-                    );
-                    self.socket = Some(Client::connect(&url).await?);
                     if let Some(progress) = progress {
                         progress.stage("stream-authenticate").await?;
                     }
@@ -101,7 +119,12 @@ impl Connection {
             match select(exchange, stop.halting()).await {
                 Either::Left((answer, _)) => answer,
                 Either::Right(((), exchange)) => {
-                    drop(exchange);
+                    // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은
+                    // 컨테이너 재시작 시 휘발되도록 보장되어야 한다."
+                    // Interrupt the native transport, then consume its eDMA
+                    // completion before releasing the exchange storage.
+                    crate::http::shutdown(fd);
+                    let _ = exchange.await;
                     Err(if stop.expired() {
                         ErrorKind::TimedOut
                     } else {
@@ -110,11 +133,8 @@ impl Connection {
                     .into())
                 }
             }
-        };
-        if result.is_err() {
-            // A dropped constructor submits its descriptor close to core.
-            wasm_direct_core::future::yield_now().await;
         }
+        .await;
         stop.finish().await;
         // A failed exchange cannot share its unread bytes with a later one.
         // The durable journal decides what is acknowledged after reconnecting.

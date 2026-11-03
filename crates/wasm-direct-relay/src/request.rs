@@ -1,4 +1,5 @@
 use alloc::{format, string::String, vec::Vec};
+use core::{cell::Cell, time::Duration};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -284,10 +285,52 @@ async fn dispatch(
                     return uploaded.and(completed.map(|_| ()));
                 }
                 // 교시: "REST API 및 WS 중계."
-                // The completed HTTP body leaves only the owner's final
-                // response completion outstanding on this request.
-                let _: bool = wire::recv(fd).await?;
-                Ok(())
+                // Request-body completion retains the browser's disconnect
+                // with its response. Both eDMA receives finish before the
+                // gateway descriptor and their buffers leave this owner.
+                let completed = Cell::new(false);
+                let response = async {
+                    let answer = wire::recv::<bool>(fd).await;
+                    completed.set(true);
+                    answer.map(|_| ())
+                };
+                let disconnected = async {
+                    while !completed.get() {
+                        let mut bytes = Vec::<u8>::new();
+                        let received = builtins::socket::recv(
+                            handle.as_raw_fd(),
+                            &mut bytes,
+                            consts::REQUEST_CLOSE_BYTES,
+                            true,
+                        )
+                        .await;
+                        if completed.get() {
+                            break;
+                        }
+                        match received {
+                            Ok(0) => return wire::cancel(fd).await,
+                            Ok(_) => {}
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    ErrorKind::WouldBlock
+                                        | ErrorKind::Interrupted
+                                ) => {}
+                            Err(error) => {
+                                let _ = wire::cancel(fd).await;
+                                return Err(error);
+                            }
+                        }
+                        builtins::time::sleep(Duration::from_millis(
+                            consts::REQUEST_CLOSE_MILLISECONDS,
+                        ))
+                        .await?;
+                    }
+                    Ok(())
+                };
+                let (response, disconnected) =
+                    futures::join!(response, disconnected);
+                response.and(disconnected)
             }
         }
     }

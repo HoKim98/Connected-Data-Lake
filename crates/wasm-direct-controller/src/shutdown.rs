@@ -4,21 +4,16 @@ mod consts;
 mod windows;
 
 use crate::task::LocalJoinHandle;
-#[cfg(windows)]
 use alloc::collections::BTreeMap;
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::RawFd,
-    pipe::{TypedPipe2, TypedTx},
+    fd::{AsRawFd, RawFd},
+    pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
 #[cfg(windows)]
-use wasm_direct_core::{
-    fd::AsRawFd,
-    futures::{self, FutureExt},
-    pipe::TypedRx,
-};
+use wasm_direct_core::futures::{self, FutureExt};
 
 #[derive(Clone, Default)]
 pub struct Signal {
@@ -30,9 +25,7 @@ pub struct Signal {
 enum Command {
     Read(TypedTx<bool>),
     Request(Option<TypedTx<bool>>),
-    #[cfg(windows)]
     Watch(RawFd, TypedTx<bool>, TypedTx<bool>),
-    #[cfg(windows)]
     Unwatch(RawFd, TypedTx<bool>),
     Close(TypedTx<bool>),
 }
@@ -41,20 +34,19 @@ enum Command {
 // task spawn + pipe2 로 io_uring 이나 NVMe 와 같이 해당 작업담당자 task 를
 // 전용으로 만들어 작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
 // 한다."
-#[cfg(windows)]
 pub(crate) struct Watch {
     owner: Signal,
     key: RawFd,
     stopped: TypedRx<bool>,
 }
 
-#[cfg(windows)]
 impl Watch {
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
     pub async fn wait(&self) -> Result<()> {
         self.stopped.next().await.map(|_| ())
     }
 
+    #[cfg(windows)]
     pub fn ready(&self) -> bool {
         windows::ready(self.stopped.as_raw_fd())
     }
@@ -137,7 +129,6 @@ impl Signal {
         self.submit(Command::Close).await.map(|_| ())
     }
 
-    #[cfg(windows)]
     pub(crate) async fn watch(&self) -> Result<Watch> {
         let pipe = builtins::pipe::pipe2(consts::REPLIES).await?;
         let key = pipe.tx.as_raw_fd();
@@ -278,7 +269,6 @@ async fn complete(reply: TypedTx<bool>, value: bool) {
 async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut stopped = false;
     let mut retiring = crate::task::Retiring::new();
-    #[cfg(windows)]
     let mut watchers = BTreeMap::<RawFd, TypedTx<bool>>::new();
     let result = async {
         loop {
@@ -296,10 +286,8 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                 }
                 Command::Request(reply) => {
                     let previous = core::mem::replace(&mut stopped, true);
-                    #[cfg(windows)]
                     let watched = core::mem::take(&mut watchers);
                     retiring.push(async move {
-                        #[cfg(windows)]
                         for (_, watched) in watched {
                             complete(watched, true).await;
                         }
@@ -309,7 +297,6 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                         Ok(())
                     });
                 }
-                #[cfg(windows)]
                 Command::Watch(key, watched, reply) => {
                     if stopped {
                         retiring.push(async move {
@@ -324,7 +311,6 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                         Ok(())
                     });
                 }
-                #[cfg(windows)]
                 Command::Unwatch(key, reply) => {
                     let watched = watchers.remove(&key);
                     retiring.push(async move {
@@ -336,7 +322,6 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                     });
                 }
                 Command::Close(reply) => {
-                    #[cfg(windows)]
                     for (_, watched) in core::mem::take(&mut watchers) {
                         complete(watched, true).await;
                     }

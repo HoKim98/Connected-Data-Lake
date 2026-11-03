@@ -203,7 +203,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn lsm_cgroup_set_retval_zero_valid(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_CGROUP,
+            lsm::SocketCreate,
+        >,
     ) -> u64 {
         let r1: u64 = 0;
         bpf_set_retval(
@@ -215,7 +220,12 @@ const _: () = {
 
     #[inline(never)]
     fn lsm_cgroup_set_retval_negative_valid(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_CGROUP,
+            lsm::SocketCreate,
+        >,
     ) -> u64 {
         let r1: u64 = (-12_i64).cast_unsigned();
         bpf_set_retval(
@@ -227,7 +237,12 @@ const _: () = {
 
     #[inline(never)]
     fn lsm_cgroup_set_retval_negative_invalid(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_CGROUP,
+            lsm::SocketCreate,
+        >,
     ) -> u64 {
         let r1: u64 = (-4096_i64).cast_unsigned();
         bpf_set_retval(
@@ -239,7 +254,12 @@ const _: () = {
 
     #[inline(never)]
     fn lsm_cgroup_set_retval_positive_invalid(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_CGROUP,
+            lsm::SocketCreate,
+        >,
     ) -> u64 {
         let r1: u64 = 1;
         bpf_set_retval(
@@ -371,7 +391,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn nonvoid_socket_clone(
-        _context: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_LSM, BPF_LSM_CGROUP>,
+        _context: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_CGROUP,
+            lsm::InetCskClone,
+        >,
         _newsk: *const u8,
         _req: *const u8,
     ) -> u64 {

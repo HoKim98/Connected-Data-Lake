@@ -101,6 +101,11 @@ enum Event {
         peer: NodeId,
         response: Result<Response>,
     },
+    Placement(Vec<u64>),
+    Withdrawal {
+        member: NodeId,
+        partitions: Vec<u64>,
+    },
     Received {
         socket: OwnedFd,
         packet: Result<Packet>,
@@ -141,7 +146,7 @@ struct Pending {
     request: Request,
     reply: Reply,
     expires: u64,
-    forwarding: bool,
+    forwarding: BTreeSet<SocketAddr>,
     redirect: Option<SocketAddr>,
     attempted: BTreeSet<SocketAddr>,
     proposed: Option<u64>,
@@ -179,6 +184,7 @@ struct Drain {
     member: Replica,
     peers: BTreeMap<NodeId, DrainPeer>,
     replies: Vec<OwnedFd>,
+    handed_over: bool,
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -205,12 +211,15 @@ struct Owner<A, P> {
     deliveries: Vec<Delivery>,
     ticks: u64,
     members: Vec<Replica>,
+    placing: bool,
     scans: BTreeMap<NodeId, Scan>,
     round: u64,
     discovered: u64,
     expected: BTreeMap<u64, Position>,
+    startup: Option<BTreeMap<u64, Position>>,
     ready: bool,
     departing: BTreeSet<NodeId>,
+    withdrawing: BTreeSet<NodeId>,
     departed: BTreeSet<NodeId>,
     departures: Vec<(NodeId, OwnedFd)>,
     drain: Option<Drain>,
@@ -296,12 +305,15 @@ pub(crate) async fn run<A: Application, P: Placement>(
         deliveries: Vec::new(),
         ticks: 0,
         members: Vec::new(),
+        placing: false,
         scans: BTreeMap::new(),
         round: 0,
         discovered: 0,
         expected: BTreeMap::new(),
+        startup: None,
         ready: false,
         departing: BTreeSet::new(),
+        withdrawing: BTreeSet::new(),
         departed: BTreeSet::new(),
         departures: Vec::new(),
         drain: None,
@@ -634,7 +646,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 request,
                 reply: Reply::Local(reply),
                 expires: self.ticks.saturating_add(self.config.request_ticks),
-                forwarding: false,
+                forwarding: BTreeSet::new(),
                 redirect: None,
                 attempted: BTreeSet::new(),
                 proposed: None,
@@ -739,6 +751,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
         };
         if self.scans.values().all(|scan| scan.complete) {
             self.discovered = self.round;
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+            // 연결이 끊기지 않게 하는 것을 포함한다."
+            // A complete startup catalog fixes the recovery prefix. Later
+            // committed requests keep replicating while this owner joins.
+            self.startup.get_or_insert_with(|| self.expected.clone());
         }
         for scan in self.scans.values_mut() {
             if scan.busy || scan.complete || self.ticks < scan.retry {
@@ -755,35 +772,26 @@ impl<A: Application, P: Placement> Owner<A, P> {
             let endpoint = scan.replica.endpoint;
             let maximum = self.config.frame_bytes;
             let storage = self.config.storage.clone();
-            let ready = self.ready;
             self.work.push(Box::pin(async move {
-                // 교시: "고가용성(샤딩)과 견고성(RAFT)"
-                // An established owner reads each member's current durable
-                // catalog without waiting behind that member's handover.
-                // Joining owners still introduce their learner over the peer
-                // queue. Every member supplies its complete catalog before
-                // the first voters for a new partition are created.
-                let published = if ready {
-                    Storage::catalog(&storage, endpoint).await.ok()
-                } else {
-                    None
-                };
-                let response = if let Some(entries) = published {
-                    Ok(Response::Catalog {
-                        entries,
-                        next: None,
-                    })
-                } else {
-                    match transport::exchange(endpoint, packet, maximum).await {
-                        Ok(response) => Ok(response),
-                        Err(error) => {
-                            match Storage::catalog(&storage, endpoint).await {
-                                Ok(entries) => Ok(Response::Catalog {
-                                    entries,
-                                    next: None,
-                                }),
-                                Err(_) => Err(error),
-                            }
+                // 교시: "모든 기능이 바로 수행되고"
+                // A live peer answers from its resident catalog through its
+                // handover. Its complete durable catalog remains available
+                // after the peer connection closes. Initial recovery still
+                // introduces every learner and receives every member's
+                // complete catalog before electing the first voters.
+                let response = match transport::exchange(
+                    endpoint, packet, maximum,
+                )
+                .await
+                {
+                    Ok(response) => Ok(response),
+                    Err(error) => {
+                        match Storage::catalog(&storage, endpoint).await {
+                            Ok(entries) => Ok(Response::Catalog {
+                                entries,
+                                next: None,
+                            }),
+                            Err(_) => Err(error),
                         }
                     }
                 };
@@ -810,6 +818,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
             let expected = self.expected.entry(id).or_default();
             if entry.committed.index > expected.index {
                 *expected = entry.committed;
+            }
+            // A partition first discovered after that catalog still owns
+            // its initial committed recovery prefix before readiness.
+            if let Some(startup) = &mut self.startup {
+                startup.entry(id).or_insert(entry.committed);
             }
             if !self.nodes.contains_key(&id) {
                 let mut record = Record::from_bootstrap(
@@ -977,10 +990,23 @@ impl<A: Application, P: Placement> Owner<A, P> {
 
     fn readiness(&mut self) -> Result<()> {
         let mut recovered = self.discovered != 0;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+        // 연결이 끊기지 않게 하는 것을 포함한다."
+        // A joining replica completes known departures before its first
+        // readiness response lets the Deployment retire another owner.
+        // Established replicas keep serving through these transitions.
+        recovered &= self
+            .departing
+            .iter()
+            .all(|member| self.departed.contains(member));
         for (id, node) in &mut self.nodes {
-            let reached = self.expected.get(id).is_none_or(|position| {
-                node.record.journal.base().index >= position.index
-            });
+            let reached = self
+                .startup
+                .as_ref()
+                .and_then(|startup| startup.get(id))
+                .is_none_or(|position| {
+                    node.record.journal.base().index >= position.index
+                });
             // 교시: "견고성(RAFT)"
             // Elections use the durable log, including entries awaiting a
             // commit notification. Service readiness still requires replay.
@@ -1017,22 +1043,12 @@ impl<A: Application, P: Placement> Owner<A, P> {
         }
         if self.ticks % self.config.placement_ticks == 0 {
             self.discover().await?;
-            let partitions: Vec<_> = self.nodes.keys().copied().collect();
-            for id in partitions {
-                let operation = self.nodes[&id].record.operation();
-                if let Ok(partition) = self.placement.locate(&operation).await {
-                    if partition.id != id {
-                        return Err(ErrorKind::InvalidData.into());
-                    }
-                    let node =
-                        self.nodes.get_mut(&id).ok_or(ErrorKind::NotFound)?;
-                    if node.desired != partition.replicas {
-                        node.dirty |= node.record.merge(&partition.replicas)?;
-                        node.desired = partition.replicas;
-                        node.id =
-                            local_id(&node.record.bootstrap, self.endpoint);
-                    }
-                }
+            if !self.placing {
+                self.placing = true;
+                let partitions = self.nodes.keys().copied().collect();
+                self.work.push(Box::pin(core::future::ready(
+                    Event::Placement(partitions),
+                )));
             }
         }
         Ok(())
@@ -1049,7 +1065,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 if !received {
                     let _ = socket.close().await;
                 } else if drain {
-                    self.begin_drain(socket).await?;
+                    self.begin_drain(socket)?;
                 } else if handoff {
                     self.handoff.get_or_insert_with(Vec::new).push(socket);
                 } else {
@@ -1085,6 +1101,90 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
                 Ok(())
             }
+            // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+            // 구성해 처리해야 한다."
+            // Placement shares the owner's bounded admission with submitted
+            // requests. Each partition still commits its own membership;
+            // one queued pass retains all remaining partitions.
+            Event::Placement(mut partitions) => {
+                if partitions.len() > consts::ADMISSION_BATCH {
+                    let remaining =
+                        partitions.split_off(consts::ADMISSION_BATCH);
+                    self.work.push(Box::pin(core::future::ready(
+                        Event::Placement(remaining),
+                    )));
+                } else {
+                    self.placing = false;
+                }
+                for id in partitions {
+                    let operation = self.nodes[&id].record.operation();
+                    if let Ok(partition) =
+                        self.placement.locate(&operation).await
+                    {
+                        if partition.id != id {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        let node = self
+                            .nodes
+                            .get_mut(&id)
+                            .ok_or(ErrorKind::NotFound)?;
+                        if node.desired != partition.replicas {
+                            node.dirty |=
+                                node.record.merge(&partition.replicas)?;
+                            node.desired = partition.replicas;
+                            node.id =
+                                local_id(&node.record.bootstrap, self.endpoint);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+            // 구성해 처리해야 한다."
+            // Withdrawal shares bounded admission with live requests. Its
+            // completion still waits for every partition's durable membership.
+            Event::Withdrawal {
+                member,
+                mut partitions,
+            } => {
+                if partitions.len() > consts::ADMISSION_BATCH {
+                    let remaining =
+                        partitions.split_off(consts::ADMISSION_BATCH);
+                    self.work.push(Box::pin(core::future::ready(
+                        Event::Withdrawal {
+                            member,
+                            partitions: remaining,
+                        },
+                    )));
+                } else {
+                    self.withdrawing.remove(&member);
+                }
+                for id in partitions {
+                    let operation = self.nodes[&id].record.operation();
+                    let partition = self.placement.locate(&operation).await?;
+                    if partition.id != id {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    let node =
+                        self.nodes.get_mut(&id).ok_or(ErrorKind::NotFound)?;
+                    // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+                    // The retiring voter remains a replication recipient until
+                    // it acknowledges its final committed configuration.
+                    if let Some(replica) = node
+                        .record
+                        .bootstrap
+                        .replicas
+                        .iter()
+                        .find(|replica| replica.id == member)
+                        .cloned()
+                    {
+                        node.learner(replica, true)?;
+                    }
+                    node.dirty |= node.record.merge(&partition.replicas)?;
+                    node.desired = partition.replicas;
+                }
+                Ok(())
+            }
             Event::Catalog {
                 round,
                 peer,
@@ -1099,10 +1199,31 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 scan.busy = false;
                 scan.retry =
                     self.ticks.saturating_add(consts::PEER_RETRY_TICKS);
-                if let Ok(Response::Catalog { entries, next }) = response {
-                    scan.after = next;
-                    scan.complete = next.is_none();
-                    scan.retry = self.ticks;
+                if let Ok(Response::Catalog { mut entries, next }) = response {
+                    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
+                    // 구성해 처리해야 한다."
+                    // Catalog recovery shares bounded owner admission with
+                    // requests and peer messages. Keep this scan busy until
+                    // its final entry reaches the same exclusive owner.
+                    if entries.len() > consts::ADMISSION_BATCH {
+                        let remaining =
+                            entries.split_off(consts::ADMISSION_BATCH);
+                        scan.busy = true;
+                        self.work.push(Box::pin(core::future::ready(
+                            Event::Catalog {
+                                round,
+                                peer,
+                                response: Ok(Response::Catalog {
+                                    entries: remaining,
+                                    next,
+                                }),
+                            },
+                        )));
+                    } else {
+                        scan.after = next;
+                        scan.complete = next.is_none();
+                        scan.retry = self.ticks;
+                    }
                     self.recovered(entries).await?;
                 }
                 Ok(())
@@ -1154,6 +1275,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 else {
                     return Ok(());
                 };
+                self.pending[index].forwarding.remove(&endpoint);
                 let disconnected =
                     response.as_ref().err().is_some_and(|error| {
                         matches!(
@@ -1167,7 +1289,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 match response {
                     Ok(Response::Redirect(endpoint)) => {
                         let pending = &mut self.pending[index];
-                        pending.forwarding = false;
                         pending.redirect = endpoint
                             .filter(|endpoint| *endpoint != self.endpoint);
                     }
@@ -1185,7 +1306,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     ))
                     | Err(_) => {
                         let pending = &mut self.pending[index];
-                        pending.forwarding = false;
                         pending.redirect = None;
                         // 교시: "모든 기능이 바로 수행되고"
                         // A lost connection to the still-known leader starts
@@ -1232,7 +1352,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
     async fn receive(&mut self, socket: OwnedFd, packet: Packet) -> Result<()> {
         match packet {
             Packet::Depart { member, complete } => {
-                self.withdraw(member.id).await?;
+                self.withdraw(member.id);
                 if complete {
                     // 교시: "견고성(RAFT)"
                     // The completed sender has handed over its catalog.
@@ -1278,7 +1398,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             expires: self
                                 .ticks
                                 .saturating_add(self.config.request_ticks),
-                            forwarding: false,
+                            forwarding: BTreeSet::new(),
                             redirect: None,
                             attempted: BTreeSet::new(),
                             proposed: None,
@@ -1489,7 +1609,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
     async fn drive(&mut self) -> Result<()> {
         self.scan_work();
         self.prepare().await?;
-        if self.handoff.is_some() {
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // A departing voter keeps voting and replicating its durable log while
+        // the successor's ordinary election owns all further proposals.
+        if self.handoff.is_some() || self.drain.is_some() {
             for node in self.nodes.values_mut() {
                 node.handoff()?;
             }
@@ -1672,49 +1796,55 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         self.response(socket, Response::Redirect(Some(leader)));
                         continue;
                     }
-                } else if !pending.forwarding {
+                } else if node.role == Role::Follower {
                     // 교시: "고가용성(샤딩)과 견고성(RAFT)"
                     // A completed failed exchange or redirect advances to
                     // another existing replica. The submitting owner retains
                     // the original request, deadline and response queue.
+                    // 교시: "모든 기능이 바로 수행되고"
+                    // A current follower asks its peers before learning the
+                    // new leader. Each copy retains the submitted identity;
+                    // remote followers redirect without forwarding it again.
                     let configuration = node.record.configuration()?;
-                    let destinations: Vec<_> = if pending.redirect.is_some()
-                        || leader.is_some()
-                        || !configuration.contains(node.id)
-                        || !pending.attempted.is_empty()
-                    {
-                        pending
-                            .redirect
-                            .into_iter()
-                            .chain(leader)
-                            .chain(
-                                node.record
-                                    .bootstrap
-                                    .replicas
-                                    .iter()
-                                    .filter(|replica| {
-                                        configuration.contains(replica.id)
-                                    })
-                                    .map(|replica| replica.endpoint),
-                            )
-                            .chain(
-                                node.desired
-                                    .iter()
-                                    .map(|replica| replica.endpoint),
-                            )
-                            .filter(|endpoint| *endpoint != self.endpoint)
-                            .collect()
+                    let destinations: Vec<_> = leader
+                        .into_iter()
+                        .chain(pending.redirect)
+                        .chain(
+                            node.record
+                                .bootstrap
+                                .replicas
+                                .iter()
+                                .filter(|replica| {
+                                    configuration.contains(replica.id)
+                                })
+                                .map(|replica| replica.endpoint),
+                        )
+                        .chain(
+                            node.desired.iter().map(|replica| replica.endpoint),
+                        )
+                        .filter(|endpoint| *endpoint != self.endpoint)
+                        .collect();
+                    let destination = if pending.forwarding.is_empty() {
+                        destinations
+                            .iter()
+                            .copied()
+                            .find(|endpoint| {
+                                !pending.attempted.contains(endpoint)
+                            })
+                            .or_else(|| {
+                                pending.attempted.clear();
+                                destinations.first().copied()
+                            })
                     } else {
-                        Vec::new()
+                        // 교시: "모든 기능이 바로 수행되고"
+                        // Current replicas can locate the successor while
+                        // an earlier exchange retains its eDMA buffers.
+                        // Every copy retains the same request identity;
+                        // consensus decides its one result and absolute expiry.
+                        destinations.iter().copied().find(|endpoint| {
+                            !pending.attempted.contains(endpoint)
+                        })
                     };
-                    let destination = destinations
-                        .iter()
-                        .copied()
-                        .find(|endpoint| !pending.attempted.contains(endpoint))
-                        .or_else(|| {
-                            pending.attempted.clear();
-                            destinations.first().copied()
-                        });
                     if let Some(destination) = destination {
                         let id = pending.id;
                         let packet = Packet::Request {
@@ -1723,7 +1853,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             request: pending.request.clone(),
                         };
                         let maximum = self.config.frame_bytes;
-                        pending.forwarding = true;
+                        pending.forwarding.insert(destination);
                         pending.attempted.insert(destination);
                         self.work.push(Box::pin(async move {
                             let response = transport::exchange(
@@ -1748,41 +1878,24 @@ impl<A: Application, P: Placement> Owner<A, P> {
     }
 
     // 교시: "고가용성(샤딩)과 견고성(RAFT)"
-    async fn withdraw(&mut self, member: NodeId) -> Result<()> {
+    fn withdraw(&mut self, member: NodeId) {
         if self.departing.insert(member) {
             self.placement
                 .exclude(&self.departing.iter().copied().collect::<Vec<_>>());
-            let operations: Vec<_> = self
-                .nodes
-                .iter()
-                .map(|(id, node)| (*id, node.record.operation()))
-                .collect();
-            for (id, operation) in operations {
-                let partition = self.placement.locate(&operation).await?;
-                let node =
-                    self.nodes.get_mut(&id).ok_or(ErrorKind::NotFound)?;
-                // 교시: "고가용성(샤딩)과 견고성(RAFT)"
-                // Keep the retiring voter as a replication recipient after
-                // its final configuration commits, until that voter receives
-                // the commit and acknowledges its completed departure.
-                if let Some(replica) = node
-                    .record
-                    .bootstrap
-                    .replicas
-                    .iter()
-                    .find(|replica| replica.id == member)
-                    .cloned()
-                {
-                    node.learner(replica, true)?;
-                }
-                node.dirty |= node.record.merge(&partition.replicas)?;
-                node.desired = partition.replicas;
-            }
+            self.withdrawing.insert(member);
+            let partitions = self.nodes.keys().copied().collect();
+            self.work
+                .push(Box::pin(core::future::ready(Event::Withdrawal {
+                    member,
+                    partitions,
+                })));
         }
-        Ok(())
     }
 
     fn withdrawn(&self, member: NodeId) -> Result<bool> {
+        if self.withdrawing.contains(&member) {
+            return Ok(false);
+        }
         for node in self.nodes.values() {
             let committed = &node.record.bootstrap.configuration;
             // Both sides of any committed joint membership must exclude the
@@ -1798,7 +1911,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
         Ok(self.discovered != 0)
     }
 
-    async fn begin_drain(&mut self, socket: OwnedFd) -> Result<()> {
+    fn begin_drain(&mut self, socket: OwnedFd) -> Result<()> {
         if self.drain.is_none() {
             let member = self
                 .members
@@ -1806,11 +1919,12 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 .find(|member| member.endpoint == self.endpoint)
                 .cloned()
                 .ok_or(ErrorKind::NotFound)?;
-            self.withdraw(member.id).await?;
+            self.withdraw(member.id);
             self.drain = Some(Drain {
                 member,
                 peers: BTreeMap::new(),
                 replies: Vec::new(),
+                handed_over: false,
             });
         }
         self.drain.as_mut().unwrap().replies.push(socket);
@@ -1820,7 +1934,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
     // 교시: "고가용성(샤딩)과 견고성(RAFT)"
     // Keep membership and journal ownership unchanged. The HTTP completion
     // follows the successor's election, applied durable prefix and every
-    // request already owned by this member.
+    // request already owned by this member. Later follower entries belong
+    // to that elected successor and keep replicating during the handover.
     fn handoff_work(&mut self) {
         if !self.ready
             || !self.pending.is_empty()
@@ -1829,8 +1944,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 node.role != Role::Follower
                     || node.leader.is_none_or(|leader| leader == node.id)
                     || node.record.journal.base().index
-                        != node.record.hard.commit
-                    || node.record.journal.last().index
                         != node.record.hard.commit
             })
         {
@@ -1868,54 +1981,67 @@ impl<A: Application, P: Placement> Owner<A, P> {
         else {
             return Ok(());
         };
-        let withdrawn = self.withdrawn(member)?;
-        let drain = self.drain.as_mut().unwrap();
-        // A peer that has already left discovery owns no live catalog route.
-        // Its durable partition membership still governs every quorum above.
-        drain.peers.retain(|id, _| {
-            self.members.iter().any(|replica| replica.id == *id)
-                && !self.departed.contains(id)
-        });
-        for replica in &self.members {
-            if replica.id != member && !self.departed.contains(&replica.id) {
-                drain.peers.entry(replica.id).or_insert_with(|| DrainPeer {
-                    replica: replica.clone(),
-                    busy: false,
-                    prepared: false,
-                    complete: false,
-                    retry: self.ticks,
-                });
-            }
-        }
-        let complete =
-            withdrawn && drain.peers.values().all(|peer| peer.prepared);
-        for (id, peer) in &mut drain.peers {
-            if peer.busy
-                || peer.complete
-                || self.ticks < peer.retry
-                || (peer.prepared && !complete)
-            {
-                continue;
-            }
-            peer.busy = true;
-            let endpoint = peer.replica.endpoint;
-            let maximum = self.config.frame_bytes;
-            let packet = Packet::Depart {
-                member: drain.member.clone(),
-                complete,
-            };
-            let peer = *id;
-            self.work.push(Box::pin(async move {
-                Event::Departure {
-                    peer,
-                    complete,
-                    response: transport::exchange(endpoint, packet, maximum)
-                        .await,
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+        // 연결이 끊기지 않게 하는 것을 포함한다."
+        // Final durable exclusion and every peer acknowledgement complete
+        // this handover. Later joins belong to the remaining owners while
+        // this member settles its already accepted requests and queues.
+        if !self.drain.as_ref().unwrap().handed_over {
+            let withdrawn = self.withdrawn(member)?;
+            let drain = self.drain.as_mut().unwrap();
+            // A peer that has already left discovery owns no live catalog
+            // route. Durable membership still governs every quorum above.
+            drain.peers.retain(|id, _| {
+                self.members.iter().any(|replica| replica.id == *id)
+                    && !self.departed.contains(id)
+            });
+            for replica in &self.members {
+                if replica.id != member && !self.departed.contains(&replica.id)
+                {
+                    drain.peers.entry(replica.id).or_insert_with(|| {
+                        DrainPeer {
+                            replica: replica.clone(),
+                            busy: false,
+                            prepared: false,
+                            complete: false,
+                            retry: self.ticks,
+                        }
+                    });
                 }
-            }));
+            }
+            let complete =
+                withdrawn && drain.peers.values().all(|peer| peer.prepared);
+            for (id, peer) in &mut drain.peers {
+                if peer.busy
+                    || peer.complete
+                    || self.ticks < peer.retry
+                    || (peer.prepared && !complete)
+                {
+                    continue;
+                }
+                peer.busy = true;
+                let endpoint = peer.replica.endpoint;
+                let maximum = self.config.frame_bytes;
+                let packet = Packet::Depart {
+                    member: drain.member.clone(),
+                    complete,
+                };
+                let peer = *id;
+                self.work.push(Box::pin(async move {
+                    Event::Departure {
+                        peer,
+                        complete,
+                        response: transport::exchange(
+                            endpoint, packet, maximum,
+                        )
+                        .await,
+                    }
+                }));
+            }
+            drain.handed_over =
+                complete && drain.peers.values().all(|peer| peer.complete);
         }
-        let handed_over =
-            complete && drain.peers.values().all(|peer| peer.complete);
+        let handed_over = self.drain.as_ref().unwrap().handed_over;
         // 교시: "고가용성(샤딩)과 견고성(RAFT)"
         // Keep accepting application requests while peers take ownership.
         // Close admission only after the committed handover has completed;
@@ -1937,6 +2063,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 // the library has settled every transport and queue future.
                 self.stopped = true;
             } else {
+                let drain = self.drain.as_mut().unwrap();
                 for socket in mem::take(&mut drain.replies) {
                     self.probe_response(socket, true);
                 }

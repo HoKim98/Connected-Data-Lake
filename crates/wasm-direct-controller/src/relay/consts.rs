@@ -6,3 +6,4 @@ pub(super) const LEASE_SECONDS: i64 = 3660;
 pub(super) const REQUEST_SECONDS: u64 = 30;
 pub(super) const RESPONSE_BYTES: usize = 32 << 20;
 pub(super) const HALT_MILLISECONDS: u64 = 100;
+pub(crate) const CONTROLLER_AUTHORIZATION: &str = "X-Controller-Authorization";

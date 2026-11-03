@@ -18,10 +18,13 @@ use crate::{
     wire::Status,
 };
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     sync::Arc,
     vec,
+    vec::Vec,
 };
+use core::{ptr, sync::atomic::{AtomicPtr, Ordering}};
 use std::{
     io,
     os::fd::{AsFd, OwnedFd},
@@ -33,6 +36,7 @@ pub mod attach;
 pub mod events;
 pub mod frame;
 pub mod offload;
+pub mod shared;
 #[cfg(feature = "subring")]
 pub mod trace;
 
@@ -103,8 +107,48 @@ impl Drop for Registration {
     }
 }
 
+struct FrameRequests(AtomicPtr<Vec<u64>>);
+
+struct FrameRequest<'a> {
+    owner: &'a FrameRequests,
+    words: Option<Box<Vec<u64>>>,
+}
+
+impl FrameRequests {
+    fn acquire(&self) -> FrameRequest<'_> {
+        let pointer = self.0.swap(ptr::null_mut(), Ordering::Acquire);
+        let words = if pointer.is_null() { Box::new(vec![0; 2050]) } else {
+            // The exchange transfers the sole owner of this initialized span.
+            unsafe { Box::from_raw(pointer) }
+        };
+        FrameRequest { owner: self, words: Some(words) }
+    }
+}
+
+impl Drop for FrameRequest<'_> {
+    fn drop(&mut self) {
+        let pointer = Box::into_raw(self.words.take().unwrap());
+        if self.owner.0.compare_exchange(ptr::null_mut(), pointer,
+            Ordering::Release, Ordering::Relaxed).is_err() {
+            // A concurrent owner already filled the reusable slot.
+            unsafe { drop(Box::from_raw(pointer)); }
+        }
+    }
+}
+
+impl Drop for FrameRequests {
+    fn drop(&mut self) {
+        let pointer = *self.0.get_mut();
+        if !pointer.is_null() {
+            // The final owner retains the slot and every borrow has ended.
+            unsafe { drop(Box::from_raw(pointer)); }
+        }
+    }
+}
+
 pub struct Kernel {
     device: Arc<attach::Device>,
+    frames: Arc<FrameRequests>,
     next_channel: u32,
     descriptors: [[u8; 32]; 3],
     diagnostic: String,
@@ -131,8 +175,11 @@ impl Kernel {
         frame[12] = 128;
         frame[13] = 8;
         frame[14] = 1;
+        frame[15] = self::frame::STREAM_HEADER_WORDS as u8;
+        frame[16] = 8;
         Ok(Self {
             device: Arc::new(device),
+            frames: Arc::new(FrameRequests(AtomicPtr::new(ptr::null_mut()))),
             next_channel: 1,
             descriptors: [descriptor, memory, frame],
             diagnostic: String::new(),
@@ -176,6 +223,7 @@ impl Kernel {
     pub(crate) fn worker(&self) -> Self {
         Self {
             device: self.device.clone(),
+            frames: self.frames.clone(),
             next_channel: 1,
             descriptors: self.descriptors,
             diagnostic: String::new(),
@@ -334,8 +382,16 @@ impl Runtime for Kernel {
                 // The shared control extent uses atomic words in both owners.
                 // Each request keeps its inputs fixed through its completion.
                 let cells = unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<AtomicU64>(), rows.len() / 8) };
-                image.serve_stream(cells, count, stride & !frame::STREAM, layout.carried)
-            } else { image.invoke_memory(rows, count, stride, layout.carried) };
+                if cells[3].load(std::sync::atomic::Ordering::Acquire) == shared::HOST_QUEUES {
+                    shared::serve(image, cells, count, stride & !frame::STREAM, *layout)
+                } else {
+                    image.serve_stream(cells, count, stride & !frame::STREAM, layout.carried)
+                }
+            } else {
+                let mut request = self.frames.acquire();
+                image.invoke_memory_buffered(rows, count, stride, layout.carried,
+                    request.words.as_mut().unwrap().as_mut_slice())
+            };
             return result.map_err(|error| {
                 self.diagnostic = error.to_string();
                 Status::INTERNAL

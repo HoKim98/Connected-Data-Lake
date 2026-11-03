@@ -1,11 +1,21 @@
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
 const nativeRequests = import("/assets/requests.js");
 
+// 교시: "token 관리는 Ops 의 영역으로, 릴레이 서버는 token 값을 마치 Map<token, Map<key, V>> 에서의 token 취급할 뿐이다."
+// The account UUID selects the relay namespace. The destination controller
+// receives the independently issued account bearer in its own header.
+export function controllerHeaders(authorization, namespace = "") {
+  if (!authorization) return {};
+  return namespace
+    ? {Authorization: `Bearer ${namespace}`, "X-Controller-Authorization": `Bearer ${authorization}`}
+    : {Authorization: `Bearer ${authorization}`};
+}
+
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
-export async function probeController(origin, machine = "", authorization = "") {
+export async function probeController(origin, machine = "", authorization = "", namespace = "", signal) {
   const response = await fetch(origin + "/v1/info", {
-    headers: authorization ? {Authorization: `Bearer ${authorization}`} : {},
-    signal: AbortSignal.timeout(3500),
+    headers: controllerHeaders(authorization, namespace),
+    signal: signal || AbortSignal.timeout(3500),
   });
   if (!response.ok) throw new Error("Connecting to the controller.");
   const info = await response.json();
@@ -13,12 +23,25 @@ export async function probeController(origin, machine = "", authorization = "") 
   return {origin, info, machine};
 }
 
+// 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+async function probeLocal(origins) {
+  const probes=origins.map(origin=>probeController(origin)
+    .then(found=>({found}),error=>({error})));
+  const failures=[];
+  for(const probe of probes) {
+    const {found,error}=await probe;
+    if(found)return found;
+    failures.push(error);
+  }
+  throw new AggregateError(failures,"Connecting to the controller.");
+}
+
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
 const configuration = document.querySelector("#workspace-data");
 const seed = configuration ? JSON.parse(configuration.textContent) : null;
 let initialReads;
 let initial = seed?.config?.accounts
-  ? Promise.any(seed.config.controllerOrigins.map(origin => probeController(origin)))
+  ? probeLocal(seed.config.controllerOrigins)
       .then(async found => { await prepareLocalReads(found); return {found}; }, error => ({error}))
   : undefined;
 // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
@@ -51,12 +74,13 @@ async function prepareLocalReads({origin, info}) {
   if (info.subsystems?.includes("inventory")) submit("/v1/dashboards", 120000);
   if (info.subsystems?.includes("desktop")) submit("/v1/desktop", 600000);
   submit("/v1/notifications", 120000);
-  initialReads = {origin, reads};
+  // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+  initialReads = {origin, controller: info.controllerId, reads};
 }
 
 // 교시: "다시 말해, 모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
-export function takeLocalRead(origin, path, credentials) {
-  if (credentials || origin !== initialReads?.origin) return;
+export function takeLocalRead(origin, controller, path, credentials) {
+  if (credentials || origin !== initialReads?.origin || controller !== initialReads.controller) return;
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
   const reads = initialReads.reads, read = reads.get(path);
   return read?.then(result => {
@@ -92,7 +116,7 @@ export async function discoverInstallers(manifest) {
 export async function discoverLocal(origins) {
   const started = initial;
   initial = undefined;
-  if (!started) return Promise.any(origins.map(origin => probeController(origin)));
+  if (!started) return probeLocal(origins);
   const result = await started;
   if (result.error) throw result.error;
   return result.found;

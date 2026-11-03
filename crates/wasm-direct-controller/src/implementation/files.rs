@@ -107,7 +107,15 @@ pub fn wasm_direct_controller_files(
     data: Vec<u8>,
 ) -> crate::engine::Answer<'static> {
     Box::pin(async move {
-        let request: Request = serde_json::from_slice(&request)?;
+        let mut request: Request = serde_json::from_slice(&request)?;
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        #[cfg(windows)]
+        crate::files::catalog::request(
+            &request.document,
+            &mut request.location,
+            &mut request.operation,
+        );
         let mut settings =
             request.context.settings(Native::borrowed(native)?).await?;
         // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라

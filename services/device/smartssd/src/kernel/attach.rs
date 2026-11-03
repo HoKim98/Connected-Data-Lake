@@ -36,8 +36,65 @@ pub struct FrameImage {
     words: usize,
 }
 
+/// A task-owned execution channel with its kernel workspace retained at open.
+pub struct FrameSession {
+    device: Device,
+    _link: OwnedFd,
+    words: usize,
+    _owner: core::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl FrameSession {
+    pub fn descriptor(&self) -> BorrowedFd<'_> { self.device.0.as_fd() }
+
+    fn invoke(&mut self, input: *const u64, output: *mut u64,
+        count: usize, carried: usize) -> io::Result<()> {
+        let request = [carried as u64 | ((count as u64) << 32), input as u64, output as u64];
+        // The exclusive session borrow retains both caller spans through this
+        // synchronous call. The kernel captures all inputs before any output.
+        if unsafe { libc::ioctl(self.device.0.as_raw_fd(), 0x4018530c as libc::c_ulong,
+            request.as_ptr()) } != 0 { return Err(io::Error::last_os_error()); }
+        Ok(())
+    }
+
+    pub fn invoke_parts(&mut self, input: &[u64], output: &mut [u64]) -> io::Result<()> {
+        if input.len() != self.words || output.len() != self.words {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.invoke(input.as_ptr(), output.as_mut_ptr(), 1, 0)
+    }
+
+    pub fn invoke_chain<const WORDS: usize>(&mut self, frames: &mut [[u64; WORDS]],
+        carried: usize) -> io::Result<()> {
+        if WORDS != self.words || !(1..=8).contains(&frames.len()) || carried > WORDS {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let pointer = frames.as_mut_ptr().cast();
+        self.invoke(pointer, pointer, frames.len(), carried)
+    }
+
+    pub(crate) fn invoke_words(&mut self, frames: &mut [u64], carried: usize) -> io::Result<()> {
+        if frames.len() % self.words != 0 || !(1..=8).contains(&(frames.len() / self.words))
+            || carried > self.words { return Err(io::ErrorKind::InvalidInput.into()); }
+        let count = frames.len() / self.words;
+        let pointer = frames.as_mut_ptr();
+        self.invoke(pointer, pointer, count, carried)
+    }
+}
+
 impl FrameImage {
     pub fn descriptor(&self) -> BorrowedFd<'_> { self._link.as_fd() }
+
+    pub fn session(&self) -> io::Result<FrameSession> {
+        let device = Device::open(Path::new("/dev/sigbpf"))?;
+        let link = self._link.as_fd().try_clone_to_owned()?;
+        let request = u64::from(self.channel) | ((self.words as u64) << 32);
+        // This fresh descriptor binds the retained program and calling task.
+        if unsafe { libc::ioctl(device.0.as_raw_fd(), 0x4008530b as libc::c_ulong,
+            &request) } != 0 { return Err(io::Error::last_os_error()); }
+        Ok(FrameSession { device, _link: link, words: self.words,
+            _owner: core::marker::PhantomData })
+    }
 
     pub fn retain(link: BorrowedFd<'_>, words: usize) -> io::Result<Self> {
         fn information(fd: BorrowedFd<'_>) -> io::Result<[u32; 64]> {
@@ -96,11 +153,17 @@ impl FrameImage {
     }
 
     pub fn invoke_parts(&self, input: &[u64], output: &mut [u64]) -> io::Result<()> {
+        let mut request = [0_u64; 257];
+        self.invoke_parts_buffered(input, output, &mut request)
+    }
+
+    pub fn invoke_parts_buffered(&self, input: &[u64], output: &mut [u64],
+        request: &mut [u64]) -> io::Result<()> {
         if input.len() != self.words || output.len() != self.words {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let length = 8 + self.words * 16;
-        let mut request = [0_u64; 257];
+        if request.len() < length / 8 { return Err(io::ErrorKind::InvalidInput.into()); }
         request[0] = u64::from(self.channel) | ((self.words as u64) << 32);
         request[1..1 + self.words].copy_from_slice(input);
         let command = 0xc0005308_u32 | ((length as u32) << 16);
@@ -126,6 +189,23 @@ impl FrameImage {
             return self.invoke_parts(&input, &mut frames[0]);
         }
         let mut request = vec![0_u64; length / 8];
+        self.invoke_chain_buffered(frames, carried, &mut request)
+    }
+
+    pub fn invoke_chain_buffered<const WORDS: usize>(&self, frames: &mut [[u64; WORDS]],
+        carried: usize, request: &mut [u64]) -> io::Result<()> {
+        let count = frames.len();
+        if self.words != WORDS || !(1..=8).contains(&count) || carried > WORDS {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if count == 1 {
+            let input = frames[0];
+            return self.invoke_parts_buffered(&input, &mut frames[0], request);
+        }
+        let length = 16 + count * WORDS * 16;
+        if length > 0x3fff || request.len() < length / 8 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         request[0] = u64::from(self.channel) | ((WORDS as u64) << 32);
         request[1] = carried as u64 | ((count as u64) << 32);
         for (row, frame) in frames.iter().enumerate() {
@@ -146,78 +226,30 @@ impl FrameImage {
 
     pub fn serve_stream(&self, storage: &[std::sync::atomic::AtomicU64], count: u32,
         stride: u32, carried: usize) -> io::Result<u64> {
-        use std::{sync::atomic::Ordering::{Acquire, Relaxed, Release}, time::{Duration, Instant}};
-        let stride = stride as usize;
-        let words = self.words;
-        let length = (count as usize).checked_mul(stride).and_then(|length| length.checked_add(64));
-        if !(1..=64).contains(&count) || carried > words || stride & 63 != 0
-            || stride < (32 + words * 16 * 8).next_multiple_of(64)
-            || !length.is_some_and(|length| length <= storage.len() * 8 && length <= 1 << 20) {
+        let layout = super::frame::Layout { words: self.words, carried };
+        if stride & super::frame::STREAM != 0 || storage.as_ptr().addr() & 63 != 0
+            || !layout.stream_span(count, stride).is_some_and(|length| length <= storage.len() * 8) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let deadline = Instant::now() + Duration::from_millis(100);
-        let mut rows = vec![0_u64; 2 + words * 2 * 8];
-        let mut completed = 0;
-        loop {
-            if storage[0].load(Acquire) != 0 { break; }
-            let mut progressed = false;
-            for index in 0..count as usize {
-                let start = 8 + index * stride / 8;
-                let slot = &storage[start..start + stride / 8];
-                let request = slot[0].load(Acquire);
-                if request == slot[1].load(Relaxed) { continue; }
-                let count = slot[2].load(Relaxed);
-                let result = if (1..=8).contains(&count) {
-                    let count = count as usize;
-                    let header = if count == 1 { 1 } else { 2 };
-                    let length = header * 8 + count * words * 16;
-                    rows[0] = u64::from(self.channel) | ((words as u64) << 32);
-                    if count > 1 { rows[1] = carried as u64 | ((count as u64) << 32); }
-                    for row in 0..count {
-                        for word in 0..words {
-                            rows[header + row * words * 2 + word] =
-                                slot[4 + row * words * 2 + word].load(Relaxed);
-                        }
-                    }
-                    // This worker retains one initialized private command span
-                    // across its bounded epoch and publishes each returned row.
-                    let outcome = if length <= 0x3fff {
-                        let command = (if count == 1 { 0xc0005308_u32 } else { 0xc0005309_u32 })
-                            | ((length as u32) << 16);
-                        let status = unsafe { libc::ioctl(self.device.0.as_raw_fd(),
-                            libc::c_ulong::from(command), rows.as_mut_ptr()) };
-                        if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-                    } else {
-                        let bytes = unsafe { core::slice::from_raw_parts_mut(
-                            rows[header..].as_mut_ptr().cast::<u8>(), count * words * 16) };
-                        self.invoke_memory(bytes, count as u32, (words * 16) as u32, carried).map(|_| ())
-                    };
-                    if let Err(error) = outcome { Err(error) } else {
-                        for row in 0..count {
-                            for word in 0..words {
-                                let target = &slot[4 + row * words * 2 + words + word];
-                                let value = rows[header + row * words * 2 + words + word];
-                                if target.load(Relaxed) != value { target.store(value, Relaxed); }
-                            }
-                        }
-                        Ok(count as u64)
-                    }
-                } else { Err(io::Error::from_raw_os_error(libc::EINVAL)) };
-                let status = match result {
-                    Ok(count) => { completed += count; 0 }
-                    Err(error) => error.raw_os_error().unwrap_or(libc::EIO) as u64,
-                };
-                slot[3].store(status, Relaxed);
-                slot[1].store(request, Release);
-                progressed = true;
-            }
-            if Instant::now() >= deadline { break; }
-            if !progressed { std::hint::spin_loop(); }
+        let mut request = [u64::from(self.channel) | ((self.words as u64) << 32),
+            carried as u64 | (u64::from(count) << 32), u64::from(stride),
+            storage.as_ptr() as u64, 0, 0];
+        // The registration and atomic mapping remain borrowed through the
+        // bounded kernel epoch; its owner pins the entire shared extent.
+        if unsafe { libc::ioctl(self.device.0.as_raw_fd(), 0xc030530a as libc::c_ulong,
+            request.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
         }
-        Ok(completed)
+        Ok(request[4])
     }
 
     pub fn invoke_memory(&self, rows: &mut [u8], count: u32, stride: u32, carried: usize) -> io::Result<u64> {
+        let mut request = vec![0_u64; 2 + (count as usize).min(8) * self.words * 2];
+        self.invoke_memory_buffered(rows, count, stride, carried, &mut request)
+    }
+
+    pub fn invoke_memory_buffered(&self, rows: &mut [u8], count: u32, stride: u32,
+        carried: usize, request: &mut [u64]) -> io::Result<u64> {
         let words = self.words;
         if !(1..=4096).contains(&count) || carried > words || (stride as usize) < words * 16 || stride & 7 != 0 {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -227,48 +259,39 @@ impl FrameImage {
             .filter(|length| *length <= rows.len() && *length <= 1 << 20)
             .ok_or(io::ErrorKind::InvalidInput)?;
         let rows = &mut rows[..length];
-        if count == 1 {
-            let mut input = [0_u64; 128];
-            let mut output = [0_u64; 128];
-            for (word, bytes) in input[..words].iter_mut().zip(rows[..words * 8].chunks_exact(8)) {
-                *word = u64::from_le_bytes(bytes.try_into().unwrap());
-            }
-            self.invoke_parts(&input[..words], &mut output[..words])?;
-            for (bytes, word) in rows[words * 8..words * 16].chunks_exact_mut(8).zip(&output[..words]) {
-                bytes.copy_from_slice(&word.to_le_bytes());
-            }
-            return Ok(1);
-        }
         let batch = ((0x3fff - 16) / (words * 16)).min(8).min(count as usize);
-        let mut request = vec![0_u64; 2 + batch * words * 2];
+        let required = if batch == 1 { 1 + words * 2 } else { 2 + batch * words * 2 };
+        if request.len() < required { return Err(io::ErrorKind::InvalidInput.into()); }
         let mut prefix = [0_u64; 128];
         for start in (0..count as usize).step_by(batch) {
-            let count = (count as usize - start).min(batch);
-            if start > 0 { request.fill(0); }
+            let group = (count as usize - start).min(batch);
+            let header = if group == 1 { 1 } else { 2 };
             request[0] = u64::from(self.channel) | ((words as u64) << 32);
-            request[1] = carried as u64 | ((count as u64) << 32);
-            for row in 0..count {
+            if group > 1 { request[1] = carried as u64 | ((group as u64) << 32); }
+            for row in 0..group {
                 let source = (start + row) * stride as usize;
-                let at = 2 + row * words * 2;
+                let at = header + row * words * 2;
                 for (word, bytes) in request[at..at + words].iter_mut()
                     .zip(rows[source..source + words * 8].chunks_exact(8)) {
                     *word = u64::from_le_bytes(bytes.try_into().unwrap());
                 }
                 if start > 0 && row == 0 { request[at..at + carried].copy_from_slice(&prefix[..carried]); }
             }
-            let extent = 16 + count * words * 16;
-            let command = 0xc0005309_u32 | ((extent as u32) << 16);
+            let extent = header * 8 + group * words * 16;
+            let command = (if group == 1 { 0xc0005308_u32 } else { 0xc0005309_u32 })
+                | ((extent as u32) << 16);
             // A command retains the registration and its exclusively borrowed rows.
             if unsafe { libc::ioctl(self.device.0.as_raw_fd(), libc::c_ulong::from(command), request.as_mut_ptr()) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-            for row in 0..count {
+            for row in 0..group {
                 let target = (start + row) * stride as usize + words * 8;
-                let at = 2 + row * words * 2 + words;
+                let at = header + row * words * 2 + words;
                 for (bytes, word) in rows[target..target + words * 8].chunks_exact_mut(8)
                     .zip(&request[at..at + words]) { bytes.copy_from_slice(&word.to_le_bytes()); }
-                prefix[..carried].copy_from_slice(&request[at..at + carried]);
             }
+            let last = header + (group - 1) * words * 2 + words;
+            prefix[..carried].copy_from_slice(&request[last..last + carried]);
         }
         Ok(count as u64)
     }

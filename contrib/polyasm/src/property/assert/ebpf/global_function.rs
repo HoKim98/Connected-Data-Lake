@@ -436,6 +436,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
     ) -> i32 {
         global();
@@ -448,6 +449,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::Task,
         >,
     ) -> i32 {
         global();
@@ -529,7 +531,12 @@ const _: () = {
 
     #[inline(never)]
     fn arg_tag_ctx_iter_task(
-        ctx: &BpfRawTracepointArgs<2, BPF_PROG_TYPE_TRACING, BPF_TRACE_ITER>,
+        ctx: &BpfRawTracepointArgs<
+            2,
+            BPF_PROG_TYPE_TRACING,
+            BPF_TRACE_ITER,
+            iter::Task,
+        >,
     ) -> u64 {
         let ctx = ptr::from_ref(ctx);
         let sum =
@@ -573,7 +580,7 @@ const _: () = {
 
     #[inline(never)]
     fn arg_tag_ctx_lsm(
-        ctx: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        ctx: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC, lsm::Bpf>,
     ) -> u64 {
         let ctx = ptr::from_ref(ctx);
         let mut ret = i64::from(
@@ -2489,19 +2496,19 @@ const _: () = {
     ) -> u64 {
         let mut index: u32 = 0;
         let v = foo(index, ptr::null_mut());
-        index += 1;
+        index = index.wrapping_add(1);
         save_value(index, v);
-        index += 1;
+        index = index.wrapping_add(1);
         let mut s = S { v: 100 };
         foo(index, &raw mut s);
-        index += 1;
+        index = index.wrapping_add(1);
         save_value(index, s.v);
-        index += 1;
+        index = index.wrapping_add(1);
         global_variable.v = 42;
         bar(index, ptr::from_mut(global_variable));
-        index += 1;
+        index = index.wrapping_add(1);
         save_value(index, global_variable.v);
-        index += 1;
+        index = index.wrapping_add(1);
         let mut v = MaybeUninit::<S>::uninit();
         let mut p = v.as_mut_ptr();
         baz(&raw mut p);

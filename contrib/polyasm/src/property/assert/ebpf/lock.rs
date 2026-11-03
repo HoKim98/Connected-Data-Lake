@@ -3382,7 +3382,12 @@ const _: () = {
 
     #[inline(never)]
     fn inproper_sleepable_kfunc(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
         key_serial: &i32,
         flags: &u64,
     ) -> u64 {

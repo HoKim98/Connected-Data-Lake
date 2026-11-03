@@ -216,6 +216,9 @@ pub struct Execution<P> {
 
 impl<P> Execution<P> {
     #[cfg(all(feature = "qemu", target_os = "linux"))]
+    pub(crate) fn memory_ranges(&self) -> &[MemoryRange] { &self.ranges }
+
+    #[cfg(all(feature = "qemu", target_os = "linux"))]
     pub(crate) fn work_limit<R: Runtime<Program = P>>(
         &self,
         runtime: &R,

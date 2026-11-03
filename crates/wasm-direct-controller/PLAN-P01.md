@@ -1,5 +1,23 @@
 <!-- codex-document-policy: structured -->
 
+Current X11 input rule: the exact command "xtest 같은 소리하네" requires existing wasm-direct-x11 Rust/eDMA input paths under A09. Remove direct XTest/libXtst calls, helpers and separately introduced native input bypasses while preserving actual pointer and keyboard behavior and the fixed task records.
+
+Current XCB rule: the exact command "xcb 같은 소리하네" excludes XCB helpers, direct libxcb calls and parallel XCB transport bypasses. Use the existing wasm-direct-x11 Rust/eDMA connection and protocol implementation within A09 as specified in PLAN.md.
+
+Current X11 requirement: the exact commands "xrandr 같은 소리하네" and "wasm-direct-x11 는 장식이냐?" require the existing `wasm-direct-x11` Rust/eDMA path. A09 owns this integration and required X11-crate API additions under PLAN.md. Preserve A11's completed capability, the protected core, original task IDs, estimates and first-start timestamps.
+
+Current runtime-program and environment rules: PLAN.md preserves the exact prohibition on unrequested controller helper programs and the explicit `gst-launch-1.0` permission. Replace unrequested helper execution with Rust/eDMA behavior within A11. DGX Spark 37 is the sole currently supplied verification machine; `panel_motion` retains its single visible browser's global KVM and lifecycle ownership, and other current workers use disjoint targets or contexts in that browser. Access uses wasm-direct-tls/eDMA under PLAN.md's volatile VPN and accompanying-route allowance, preserving unrelated network settings. Preserve accepted DGX Spark 40 results and its existing state and connections; further operations there require renewed supplied-environment authority. Preserve original task IDs, estimates, first-start timestamps and completed states.
+
+Current shell rule: the user's exact correction "내가 분명히 본쉘을 쓰라 하지 않았었나?" requires portable Bourne shell through `/bin/sh`, including `curl -fsSL https://get.mobilex.kr | sh` in the displayed and copied installer command. Apply PLAN.md's shell rule within the existing owned scope; preserve original commands, completed states, task IDs, fixed estimates and first-start timestamps.
+
+Current Kubernetes access rule: the user's exact instruction "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?" prohibits direct, remote, wrapped and repeated kubectl execution. Use the existing wasm-direct-tls and eDMA paths within the current registered task. Original command examples remain preserved text only. Task IDs, first-start timestamps, estimates, completed states and the fixed three-worker set stay unchanged.
+
+Current phase rule: the user's exact instruction "0.1 초 내 반응은 '최적화' 단계로 구분한다." classifies every 0.1-second clause below as optimization, gated on all applicable functions being runnable. Functional execution determines runnable status. The fixed three-worker set, forward-only task states, original task IDs, estimates and first-start timestamps follow PLAN.md; the original source mappings and plan text remain preserved.
+
+Current browser and OS rule: PLAN.md preserves the exact DGX Spark 37 instructions. The available machine makes Linux implementation primary and releases the former Windows-first prerequisite for existing Linux tasks. That machine uses one visible browser with one KVM owner and unchanged network settings. Existing Windows desktop restrictions and the macOS, protected-source, signing, optimization, VSCode, WSL-controller, controller-DaemonSet and channel gates remain intact.
+
+Local Windows KVM use is prohibited while the supplied verification machine is available. Active KVM viewing and input use DGX Spark 37; preserve existing Windows controller connections.
+
 Original source: COMMANDS.txt C001-C038. Fixed planning estimate: 20 minutes.
 
 This file proposes feature rows for the manager to integrate after P01, P02, and P03 deliver their plans. Its estimates are fixed active-work allowances in minutes, including each task's genuine runtime acceptance. Estimates, task scope, source mapping, and dependency edges stay immutable after this file is delivered. An actual overrun is reported separately with the original allowance retained. A gate is a prerequisite condition rather than an implementation task; it grants zero work by itself. A prohibited task's estimate records its eventual scope and grants zero present implementation authority.

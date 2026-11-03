@@ -12,6 +12,8 @@ use alloc::{
     vec::Vec,
 };
 use core::future::Future;
+#[cfg(feature = "lifecycle")]
+use core::time::Duration;
 use serde_json::Value;
 use wasm_direct_console::User;
 use wasm_direct_core::{
@@ -120,8 +122,9 @@ enum Completed {
     Browser {
         key: String,
         answer: Result<handoff::Reply>,
-        retained: bool,
     },
+    #[cfg(feature = "lifecycle")]
+    Resume(String, Result<handoff::Reply>),
 }
 
 struct Cache<T> {
@@ -210,22 +213,19 @@ impl Pending {
                 }
             }
             #[cfg(feature = "lifecycle")]
-            Completed::Browser {
-                key,
-                answer,
-                retained,
-            } => {
-                if retained {
-                    let size = match &answer {
-                        Ok(reply) => reply.len(),
-                        Err(error) => error.to_string().len(),
-                    };
-                    self.browser_completed.insert(
-                        key.clone(),
-                        answer.clone(),
-                        size,
-                    );
-                }
+            Completed::Browser { key, answer } => {
+                // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은
+                // 존재할 수 없다."
+                // A resumed read consumes the same completed operation.
+                let size = match &answer {
+                    Ok(reply) => reply.len(),
+                    Err(error) => error.to_string().len(),
+                };
+                self.browser_completed.insert(
+                    key.clone(),
+                    answer.clone(),
+                    size,
+                );
                 if let Some(replies) = self.browser.remove(&key) {
                     retiring.push(async move {
                         for reply in replies {
@@ -233,6 +233,14 @@ impl Pending {
                         }
                         Ok(())
                     });
+                }
+            }
+            #[cfg(feature = "lifecycle")]
+            Completed::Resume(key, answer) => {
+                if let Some(replies) = self.browser.get_mut(&key) {
+                    for reply in core::mem::take(replies) {
+                        retiring.complete(reply, answer.clone());
+                    }
                 }
             }
         }
@@ -389,6 +397,25 @@ pub(super) async fn run(
                         Ok(())
                     });
                 } else {
+                    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+                    // The operation keeps its owner while a pending browser
+                    // reply releases the HTTP connection for local controls.
+                    let resume_key = key.clone();
+                    start(
+                        &mut workers,
+                        &mut serial,
+                        commands.tx.detach(),
+                        async move {
+                            let answer = crate::time::sleep(
+                                Duration::from_millis(
+                                    handoff::RESUME_MILLISECONDS,
+                                ),
+                            )
+                            .await
+                            .map(|_| handoff::Reply::Resume);
+                            Completed::Resume(resume_key, answer)
+                        },
+                    );
                     match pending.browser.entry(key.clone()) {
                         Entry::Occupied(mut entry) => {
                             entry.get_mut().push(reply);
@@ -401,16 +428,11 @@ pub(super) async fn run(
                                 &mut serial,
                                 commands.tx.detach(),
                                 async move {
-                                    let retained = request.retained();
                                     let answer = handoff::execute(
                                         &state, &token, request, local,
                                     )
                                     .await;
-                                    Completed::Browser {
-                                        key,
-                                        answer,
-                                        retained,
-                                    }
+                                    Completed::Browser { key, answer }
                                 },
                             );
                         }

@@ -252,7 +252,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn acquire_release_user_key_reference(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let r1 = i64::from(-3_i32).cast_unsigned();
@@ -270,7 +275,12 @@ const _: () = {
 
     #[inline(never)]
     fn acquire_release_system_key_reference(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let r1: u64 = 1;
@@ -284,7 +294,12 @@ const _: () = {
 
     #[inline(never)]
     fn user_key_reference_without_check(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let r1 = i64::from(-3_i32).cast_unsigned();
@@ -302,7 +317,12 @@ const _: () = {
 
     #[inline(never)]
     fn system_key_reference_without_check(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let r1: u64 = 1;
@@ -316,7 +336,12 @@ const _: () = {
 
     #[inline(never)]
     fn release_with_null_key_pointer(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let r1 = ptr::null_mut::<u8>();
@@ -326,7 +351,12 @@ const _: () = {
 
     #[inline(never)]
     fn potential_reference_to_user_key(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let r1 = i64::from(-3_i32).cast_unsigned();
@@ -340,7 +370,12 @@ const _: () = {
 
     #[inline(never)]
     fn potential_reference_to_system_key(
-        _context: &BpfRawTracepointArgs<5, BPF_PROG_TYPE_LSM, BPF_LSM_MAC>,
+        _context: &BpfRawTracepointArgs<
+            5,
+            BPF_PROG_TYPE_LSM,
+            BPF_LSM_MAC,
+            lsm::Bpf,
+        >,
     ) -> u64 {
         sleepable();
         let r1: u64 = 1;

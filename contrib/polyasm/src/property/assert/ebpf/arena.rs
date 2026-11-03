@@ -604,6 +604,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMap,
         >,
         max_entries: u32,
     ) -> u64 {
@@ -626,6 +627,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMap,
         >,
     ) -> u64 {
         sleepable();
@@ -639,6 +641,7 @@ const _: () = {
             2,
             BPF_PROG_TYPE_TRACING,
             BPF_TRACE_ITER,
+            iter::BpfMap,
         >,
     ) -> u64 {
         sleepable();
@@ -5478,7 +5481,7 @@ macro libarena_rbtree() {
     #[inline(never)]
     fn rb_print_pop_up(
         rbnodep: *mut u64,
-        depthp: *mut u8,
+        depthp: *mut U8,
         stack: *mut [u32; 16],
         state: *mut u32,
         mut count: u64,
@@ -5489,7 +5492,7 @@ macro libarena_rbtree() {
             return -22;
         }
         let mut rbnode = load64(rbnodep.cast_const().cast(), 0);
-        let mut depth = low8(load8(depthp, 0));
+        let mut depth = low8(load8(depthp.cast_const().cast(), 0));
         let mut j: i32 = 0;
         while j < 16 && !may_goto(&mut count) {
             if low32(load32(state.cast_const().cast(), 0)) != 2 {
@@ -5508,7 +5511,7 @@ macro libarena_rbtree() {
             j += 1;
         }
         store64(rbnodep.cast(), 0, rbnode);
-        store8(depthp, 0, u64::from(depth));
+        store8(depthp.cast(), 0, u64::from(depth));
         0
     }
 
@@ -5547,7 +5550,7 @@ macro libarena_rbtree() {
                 }
                 let ret = rb_print_pop_up(
                     &raw mut rbnode,
-                    &raw mut depth,
+                    (&raw mut depth).cast(),
                     stack.as_mut_ptr(),
                     &raw mut state,
                     count,
@@ -5665,7 +5668,7 @@ macro libarena_rbtree() {
             }
             let ret = rb_print_pop_up(
                 &raw mut rbnode,
-                &raw mut depth,
+                (&raw mut depth).cast(),
                 stack.as_mut_ptr(),
                 &raw mut state,
                 count,

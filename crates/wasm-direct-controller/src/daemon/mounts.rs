@@ -173,7 +173,8 @@ impl Owner {
             || resource.details["IsReadOnly"].as_bool() == Some(true);
         // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
         if request.target.is_empty() {
-            request.target = mount::destination(&resource).await?;
+            request.target =
+                mount::destination(&resource, &request.path).await?;
         }
         if self
             .mounts

@@ -1,18 +1,26 @@
 //! Linux WireGuard configuration uses generic and route Netlink messages.
 
+mod namespace;
+
 use super::{Options, Peer};
+use crate::consts::linux::*;
 use alloc::{ffi::CString, vec, vec::Vec};
+use core::ffi::CStr;
 use core::net::Ipv4Addr;
+use namespace::Namespace;
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind, bail},
-    fd::{AsRawFd, FromRawFd, OwnedFd},
+    fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     result::Result,
 };
 
 pub(super) struct Interface {
     index: u32,
+    host_index: u32,
+    inner_index: u32,
     family: u16,
+    namespace: Namespace,
 }
 
 // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬 장치에 대한
@@ -30,25 +38,44 @@ impl Interface {
         if name.as_bytes().len() >= 16 {
             bail!(InvalidInput, "interface name exceeds Linux IFNAMSIZ")
         }
-        let mut message = vec![0; 16];
-        attribute(&mut message, 3, name.as_bytes_with_nul());
+        let namespace = Namespace::open().await?;
+        // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너
+        // 재시작 시 휘발되도록 보장되어야 한다."
+        // The source Netlink socket supplies WireGuard's UDP namespace.
+        // Its device belongs to the descriptor-owned namespace at creation.
+        let mut message = vec![0; LINK_INFO_BYTES];
+        attribute(&mut message, LINK_NAME, INNER_WIREGUARD.to_bytes_with_nul());
+        attribute(
+            &mut message,
+            LINK_NETNS_FD,
+            &(namespace.descriptor.as_raw_fd() as i32).to_ne_bytes(),
+        );
         let mut kind = Vec::new();
-        attribute(&mut kind, 1, b"wireguard\0");
-        attribute(&mut message, 18 | 0x8000, &kind);
-        match exchange(libc::NETLINK_ROUTE, 16, 0x600, &message).await {
-            Ok(_) => (),
-            Err(error) if *error.kind() == ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error),
-        }
-        // SAFETY: The NUL-terminated interface name remains live for this
-        // query.
-        let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
-        if index == 0 {
-            return Err(Error::last_os_error());
-        }
+        attribute(&mut kind, INFO_KIND, b"wireguard\0");
+        attribute(&mut message, LINK_INFO | NESTED, &kind);
+        exchange(libc::NETLINK_ROUTE, 16, CREATE_EXCLUSIVE, &message).await?;
+        let index = namespace_index(&namespace, INNER_WIREGUARD).await?;
+        let mut peer = vec![0; LINK_INFO_BYTES];
+        attribute(&mut peer, LINK_NAME, INNER_LINK.to_bytes_with_nul());
+        attribute(
+            &mut peer,
+            LINK_NETNS_FD,
+            &(namespace.descriptor.as_raw_fd() as i32).to_ne_bytes(),
+        );
+        let mut data = Vec::new();
+        attribute(&mut data, VETH_PEER | NESTED, &peer);
+        let mut info = Vec::new();
+        attribute(&mut info, INFO_KIND, b"veth\0");
+        attribute(&mut info, INFO_DATA | NESTED, &data);
+        let mut message = vec![0; LINK_INFO_BYTES];
+        attribute(&mut message, LINK_NAME, name.as_bytes_with_nul());
+        attribute(&mut message, LINK_INFO | NESTED, &info);
+        exchange(libc::NETLINK_ROUTE, 16, CREATE_EXCLUSIVE, &message).await?;
+        let host_index = self::host_index(&name).await?;
+        let inner_index = namespace_index(&namespace, INNER_LINK).await?;
         let mut query = vec![3, 1, 0, 0];
         attribute(&mut query, 2, b"wireguard\0");
-        let replies = exchange(libc::NETLINK_GENERIC, 16, 0, &query).await?;
+        let replies = namespace.generic(16, 0, &query).await?;
         let family = replies
             .iter()
             .find_map(|(_, body)| {
@@ -58,35 +85,51 @@ impl Interface {
                 })
             })
             .ok_or(ErrorKind::InvalidData)?;
-        let native = Self { index, family };
+        let native = Self {
+            index,
+            host_index,
+            inner_index,
+            family,
+            namespace,
+        };
         let result = async {
             let mut message = native.device(1);
             attribute(&mut message, 3, key);
             attribute(&mut message, 6, &port.to_ne_bytes());
-            exchange(libc::NETLINK_GENERIC, family, 0, &message).await?;
-            let mut message = link(index);
-            message[8..12].copy_from_slice(&1u32.to_ne_bytes());
-            message[12..16].copy_from_slice(&1u32.to_ne_bytes());
-            attribute(&mut message, 4, &options.mtu.to_ne_bytes());
-            exchange(libc::NETLINK_ROUTE, 16, 0, &message).await?;
-            let mut message = vec![libc::AF_INET as u8, 32, 0, 0];
-            message.extend_from_slice(&index.to_ne_bytes());
-            attribute(&mut message, 1, &address.octets());
-            attribute(&mut message, 2, &address.octets());
-            match exchange(libc::NETLINK_ROUTE, 20, 0x600, &message).await {
-                Ok(_) => (),
-                Err(error) if *error.kind() == ErrorKind::AlreadyExists => (),
-                Err(error) => return Err(error),
+            native.namespace.generic(family, 0, &message).await?;
+            for index in [index, inner_index] {
+                native
+                    .namespace
+                    .route(16, 0, &up(index, options.mtu))
+                    .await?;
             }
-            // 교시: "VPN 명세를 준수하라."
-            // WG_CMD_GET_DEVICE returns a multipart dump ending in NLMSG_DONE.
-            let replies = exchange(
-                libc::NETLINK_GENERIC,
-                family,
-                libc::NLM_F_DUMP as u16,
-                &native.device(0),
+            exchange(libc::NETLINK_ROUTE, 16, 0, &up(host_index, options.mtu))
+                .await?;
+            native
+                .namespace
+                .route(
+                    20,
+                    CREATE_EXCLUSIVE,
+                    &address_message(inner_index, GATEWAY),
+                )
+                .await?;
+            native
+                .namespace
+                .route(24, CREATE_EXCLUSIVE, &route(inner_index, address, None))
+                .await?;
+            exchange(
+                libc::NETLINK_ROUTE,
+                20,
+                CREATE_EXCLUSIVE,
+                &address_message(host_index, address),
             )
             .await?;
+            // 교시: "VPN 명세를 준수하라."
+            // WG_CMD_GET_DEVICE returns a multipart dump ending in NLMSG_DONE.
+            let replies = native
+                .namespace
+                .generic(family, libc::NLM_F_DUMP as u16, &native.device(0))
+                .await?;
             let mut public_key = None;
             let mut actual_port = None;
             for (_, message) in replies {
@@ -150,20 +193,26 @@ impl Interface {
         let mut peers = Vec::new();
         attribute(&mut peers, 1 | 0x8000, &values);
         attribute(&mut message, 8 | 0x8000, &peers);
-        exchange(libc::NETLINK_GENERIC, self.family, 0, &message).await?;
-        let mut message =
-            vec![libc::AF_INET as u8, 32, 0, 0, 254, 4, 253, 1, 0, 0, 0, 0];
-        attribute(&mut message, 1, &peer.address.octets());
-        attribute(&mut message, 4, &self.index.to_ne_bytes());
-        exchange(libc::NETLINK_ROUTE, 24, 0x500, &message).await?;
+        self.namespace.generic(self.family, 0, &message).await?;
+        self.namespace
+            .route(24, CREATE_REPLACE, &route(self.index, peer.address, None))
+            .await?;
+        exchange(
+            libc::NETLINK_ROUTE,
+            24,
+            CREATE_REPLACE,
+            &route(self.host_index, peer.address, Some(GATEWAY)),
+        )
+        .await?;
         Ok(())
     }
 
     // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
     pub(super) async fn configure(&self, mtu: u32) -> Result<()> {
-        let mut message = link(self.index);
-        attribute(&mut message, 4, &mtu.to_ne_bytes());
-        exchange(libc::NETLINK_ROUTE, 16, 0, &message).await?;
+        for index in [self.index, self.inner_index] {
+            self.namespace.route(16, 0, &up(index, mtu)).await?;
+        }
+        exchange(libc::NETLINK_ROUTE, 16, 0, &up(self.host_index, mtu)).await?;
         Ok(())
     }
 
@@ -183,8 +232,7 @@ impl Interface {
         let mut peers = Vec::new();
         attribute(&mut peers, 1 | 0x8000, &values);
         attribute(&mut message, 8 | 0x8000, &peers);
-        let result =
-            exchange(libc::NETLINK_GENERIC, self.family, 0, &message).await;
+        let result = self.namespace.generic(self.family, 0, &message).await;
         message.fill(0);
         peers.fill(0);
         values.fill(0);
@@ -193,9 +241,78 @@ impl Interface {
     }
 
     pub(super) async fn close(self) -> Result<()> {
-        exchange(libc::NETLINK_ROUTE, 17, 0, &link(self.index)).await?;
-        Ok(())
+        let removed =
+            self.namespace.route(17, 0, &link(self.inner_index)).await;
+        let wireguard = self.namespace.route(17, 0, &link(self.index)).await;
+        let closed = self.namespace.close().await;
+        removed.and(wireguard).map(|_| ()).and(closed)
     }
+}
+
+async fn host_index(name: &CStr) -> Result<u32> {
+    let mut message = vec![0; LINK_INFO_BYTES];
+    attribute(&mut message, LINK_NAME, name.to_bytes_with_nul());
+    index_reply(exchange(libc::NETLINK_ROUTE, 18, 0, &message).await?)
+}
+
+async fn namespace_index(namespace: &Namespace, name: &CStr) -> Result<u32> {
+    let mut message = vec![0; LINK_INFO_BYTES];
+    attribute(&mut message, LINK_NAME, name.to_bytes_with_nul());
+    index_reply(namespace.route(18, 0, &message).await?)
+}
+
+fn index_reply(replies: Vec<(u16, Vec<u8>)>) -> Result<u32> {
+    replies
+        .iter()
+        .find_map(|(_, value)| {
+            value
+                .get(4..8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u32::from_ne_bytes)
+        })
+        .ok_or(ErrorKind::NotFound.into())
+}
+
+fn up(index: u32, mtu: u32) -> Vec<u8> {
+    let mut message = link(index);
+    message[8..12].copy_from_slice(&1u32.to_ne_bytes());
+    message[12..16].copy_from_slice(&1u32.to_ne_bytes());
+    attribute(&mut message, LINK_MTU, &mtu.to_ne_bytes());
+    message
+}
+
+fn address_message(index: u32, address: Ipv4Addr) -> Vec<u8> {
+    let mut message = vec![libc::AF_INET as u8, HOST_PREFIX, 0, 0];
+    message.extend_from_slice(&index.to_ne_bytes());
+    attribute(&mut message, 1, &address.octets());
+    attribute(&mut message, 2, &address.octets());
+    message
+}
+
+fn route(index: u32, address: Ipv4Addr, gateway: Option<Ipv4Addr>) -> Vec<u8> {
+    let mut message = vec![
+        libc::AF_INET as u8,
+        HOST_PREFIX,
+        0,
+        0,
+        ROUTE_TABLE,
+        ROUTE_PROTOCOL,
+        if gateway.is_some() {
+            0
+        } else {
+            ROUTE_LINK_SCOPE
+        },
+        ROUTE_UNICAST,
+    ];
+    message.extend_from_slice(
+        &if gateway.is_some() { ROUTE_ON_LINK } else { 0 }.to_ne_bytes(),
+    );
+    attribute(&mut message, 1, &address.octets());
+    attribute(&mut message, 4, &index.to_ne_bytes());
+    if let Some(gateway) = gateway {
+        attribute(&mut message, 5, &gateway.octets());
+    }
+    message
 }
 
 fn link(index: u32) -> Vec<u8> {
@@ -237,6 +354,14 @@ async fn exchange(
     flags: u16,
     body: &[u8],
 ) -> Result<Vec<(u16, Vec<u8>)>> {
+    let socket = socket(protocol)?;
+    let result = exchange_on(socket.as_raw_fd(), kind, flags, body).await;
+    let closed = socket.close().await;
+    closed?;
+    result
+}
+
+fn socket(protocol: i32) -> Result<OwnedFd> {
     // SAFETY: Native socket bootstrap has no pointers or borrowed buffers.
     let raw = unsafe {
         libc::socket(
@@ -250,89 +375,86 @@ async fn exchange(
     }
     // SAFETY: The newly opened socket transfers to one owned descriptor.
     let socket: OwnedFd = unsafe { FromRawFd::from_raw_fd(raw)? };
-    let result = async {
-        let mut address: libc::sockaddr_nl = unsafe { core::mem::zeroed() };
-        address.nl_family = libc::AF_NETLINK as u16;
-        // SAFETY: The complete native sockaddr names the kernel Netlink peer.
-        if unsafe {
-            libc::connect(
-                raw,
-                (&raw const address).cast(),
-                core::mem::size_of_val(&address) as libc::socklen_t,
-            )
-        } != 0
-        {
-            return Err(Error::last_os_error());
-        }
-        let mut message = Vec::with_capacity(body.len() + 16);
-        message.extend_from_slice(&((body.len() + 16) as u32).to_ne_bytes());
-        message.extend_from_slice(&kind.to_ne_bytes());
-        message.extend_from_slice(&(flags | 5).to_ne_bytes());
-        message.extend_from_slice(&1u32.to_ne_bytes());
-        message.extend_from_slice(&0u32.to_ne_bytes());
-        message.extend_from_slice(body);
-        builtins::socket::send_exact(message.as_slice(), socket.as_raw_fd())
+    let mut address: libc::sockaddr_nl = unsafe { core::mem::zeroed() };
+    address.nl_family = libc::AF_NETLINK as u16;
+    // SAFETY: The complete native sockaddr names the kernel Netlink peer.
+    if unsafe {
+        libc::connect(
+            raw,
+            (&raw const address).cast(),
+            core::mem::size_of_val(&address) as libc::socklen_t,
+        )
+    } != 0
+    {
+        return Err(Error::last_os_error());
+    }
+    Ok(socket)
+}
+
+async fn exchange_on(
+    socket: RawFd,
+    kind: u16,
+    flags: u16,
+    body: &[u8],
+) -> Result<Vec<(u16, Vec<u8>)>> {
+    let mut message = Vec::with_capacity(body.len() + LINK_INFO_BYTES);
+    message.extend_from_slice(&((body.len() + 16) as u32).to_ne_bytes());
+    message.extend_from_slice(&kind.to_ne_bytes());
+    message.extend_from_slice(&(flags | 5).to_ne_bytes());
+    message.extend_from_slice(&1u32.to_ne_bytes());
+    message.extend_from_slice(&0u32.to_ne_bytes());
+    message.extend_from_slice(body);
+    builtins::socket::send_exact(message.as_slice(), socket).await?;
+    let mut replies = Vec::new();
+    loop {
+        let mut bytes = Vec::with_capacity(NETLINK_BYTES);
+        // 교시: "항상 io-uring 엔진을 사용하라."
+        // One Netlink datagram is one completion; the capacity is not an
+        // exact stream length for core's repeated receive operation.
+        builtins::socket::recv(socket, &mut bytes, NETLINK_BYTES as u64, true)
             .await?;
-        let mut replies = Vec::new();
-        loop {
-            let mut bytes = Vec::with_capacity(1 << 20);
-            // 교시: "항상 io-uring 엔진을 사용하라."
-            // One Netlink datagram is one completion; the capacity is not an
-            // exact stream length for core's repeated receive operation.
-            builtins::socket::recv(
-                socket.as_raw_fd(),
-                &mut bytes,
-                1 << 20,
-                true,
-            )
-            .await?;
-            let mut at = 0;
-            while at + 16 <= bytes.len() {
-                let length =
-                    u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
-                        as usize;
-                let kind = u16::from_ne_bytes(
-                    bytes[at + 4..at + 6].try_into().unwrap(),
-                );
-                if length < 16 || at + length > bytes.len() {
-                    bail!(InvalidData, "invalid Netlink message size")
-                }
-                let value = &bytes[at + 16..at + length];
-                if kind == 2 {
-                    let error = i32::from_ne_bytes(
-                        value
-                            .get(..4)
-                            .ok_or(ErrorKind::InvalidData)?
-                            .try_into()
-                            .unwrap(),
-                    );
-                    return if error == 0 {
-                        Ok(replies)
-                    } else {
-                        Err(Error::from_raw_os_error(-error))
-                    };
-                }
-                if kind == 3 {
-                    // 교시: "VPN 명세를 준수하라."
-                    let error = i32::from_ne_bytes(
-                        value
-                            .get(..4)
-                            .ok_or(ErrorKind::InvalidData)?
-                            .try_into()
-                            .unwrap(),
-                    );
-                    return if error == 0 {
-                        Ok(replies)
-                    } else {
-                        Err(Error::from_raw_os_error(-error))
-                    };
-                }
-                replies.push((kind, value.to_vec()));
-                at += (length + 3) & !3;
+        let mut at = 0;
+        while at + 16 <= bytes.len() {
+            let length =
+                u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
+                    as usize;
+            let kind =
+                u16::from_ne_bytes(bytes[at + 4..at + 6].try_into().unwrap());
+            if length < 16 || at + length > bytes.len() {
+                bail!(InvalidData, "invalid Netlink message size")
             }
+            let value = &bytes[at + 16..at + length];
+            if kind == 2 {
+                let error = i32::from_ne_bytes(
+                    value
+                        .get(..4)
+                        .ok_or(ErrorKind::InvalidData)?
+                        .try_into()
+                        .unwrap(),
+                );
+                return if error == 0 {
+                    Ok(replies)
+                } else {
+                    Err(Error::from_raw_os_error(-error))
+                };
+            }
+            if kind == 3 {
+                // 교시: "VPN 명세를 준수하라."
+                let error = i32::from_ne_bytes(
+                    value
+                        .get(..4)
+                        .ok_or(ErrorKind::InvalidData)?
+                        .try_into()
+                        .unwrap(),
+                );
+                return if error == 0 {
+                    Ok(replies)
+                } else {
+                    Err(Error::from_raw_os_error(-error))
+                };
+            }
+            replies.push((kind, value.to_vec()));
+            at += (length + 3) & !3;
         }
     }
-    .await;
-    socket.close().await?;
-    result
 }
