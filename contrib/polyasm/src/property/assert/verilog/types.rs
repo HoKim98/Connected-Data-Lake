@@ -284,7 +284,7 @@ const _: () = {
         }
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `svtypes/struct_array.sv:49` to `:110`, the 8-byte arrays above a 16-bit
@@ -626,7 +626,7 @@ const _: () = {
         asserted(increment(z3, 2) == -1);
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `svtypes/union_simple.sv:1`, `top`: the packed union `w_t` of the `int
@@ -1258,7 +1258,7 @@ const _: () = {
         asserted(range_case(1, 0x7e, 4) == (0, 0xff));
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `svtypes/array_assign.sv:6`, `top`: the array ternaries and copies of
@@ -1384,7 +1384,7 @@ const _: () = {
         asserted([f[3], f[2], f[1], f[0]] == [0x3, 0b1001, 0xf, 0xe]);
     }
 
-    pending!(array_assign_const_pattern_init => [Verilog]);
+    holds!(array_assign_const_pattern_init => [Verilog]);
 };
 
 /// `svtypes/array_assign_flat_multidim_pattern.ys`, `top`: the flat pattern

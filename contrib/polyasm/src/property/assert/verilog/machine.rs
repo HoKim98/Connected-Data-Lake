@@ -66,7 +66,7 @@ const _: () = {
 
     // `shallow_branch` runs 64 frames on its deeper path and `deep_branch`
     // 65.
-    pending!(sixty_four_frames, shallow_branch => [Verilog]);
+    holds!(sixty_four_frames, shallow_branch => [Verilog]);
     breaks!(sixty_five_frames, deep_branch => [Verilog]);
 };
 
@@ -277,7 +277,7 @@ const _: () = {
         minimum_by_minus_one,
         => [Verilog]
     );
-    pending!(euclid => [Verilog]);
+    holds!(euclid => [Verilog]);
 };
 
 /// The signed edges, the `SignedRelation`, `SignedChoice`, `Negate` and
@@ -363,7 +363,7 @@ const _: () = {
     }
 
     holds!(scans, scan_edges, complement => [Verilog]);
-    pending!(swaps => [Verilog]);
+    holds!(swaps => [Verilog]);
 };
 
 /// The memory port, `ADDRESS_BITS` and `DRIVEN_ADDRESS_BYTES` of

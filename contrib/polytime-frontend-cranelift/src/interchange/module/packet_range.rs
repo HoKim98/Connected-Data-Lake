@@ -7,14 +7,14 @@
 //! definitions and from allocated registers.
 
 use ::alloc::{string::String, vec::Vec};
-use ::cranelift_codegen_rustc::{
+use ::cranelift_codegen::{
     Context,
     ir::{
         ExtFuncData, ExternalName, InstructionData, Opcode, UserExternalName,
         ValueDef, types,
     },
 };
-use ::cranelift_module_rustc::FuncId;
+use ::cranelift_module::FuncId;
 
 use crate::{
     CraneliftFrontend,

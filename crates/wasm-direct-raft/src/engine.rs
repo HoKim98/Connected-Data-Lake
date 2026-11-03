@@ -288,6 +288,38 @@ pub(crate) struct Node {
 }
 
 impl Node {
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시
+    // 부하 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+    // Wire discovery includes the committed and pending voters, current
+    // learners and both RPC endpoints. Stored replica identities stay intact.
+    pub(crate) fn bootstrap(&self, peer: Option<NodeId>) -> Result<Bootstrap> {
+        let stored = &self.record.bootstrap;
+        let current = self.record.configuration()?;
+        let replicas = stored
+            .replicas
+            .iter()
+            .filter(|replica| {
+                replica.id == self.id
+                    || Some(replica.id) == peer
+                    || stored.configuration.contains(replica.id)
+                    || current.contains(replica.id)
+                    || self.desired.iter().any(|member| member.id == replica.id)
+                    || self
+                        .learners
+                        .iter()
+                        .any(|member| member.id == replica.id)
+            })
+            .cloned()
+            .collect();
+        Ok(Bootstrap {
+            partition: stored.partition,
+            namespace: stored.namespace.clone(),
+            key: stored.key.clone(),
+            configuration: stored.configuration.clone(),
+            replicas,
+        })
+    }
+
     pub(crate) fn new(
         id: NodeId,
         record: Record,
@@ -460,11 +492,58 @@ impl Node {
         self.append(Command::Request { id, request })
     }
 
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+    // 반응할 수 있도록 실시간성을 보장해라."
+    // The current term's committed entry establishes the read index. The
+    // owner additionally confirms this exact voting configuration through
+    // fresh heartbeat replies for each admitted group of reads.
+    pub(crate) fn read_configuration(&self) -> Result<Option<Configuration>> {
+        if self.role != Role::Leader
+            || self.successor.is_some()
+            || self.recovering
+            || self.record.journal.base().term != self.record.hard.term
+            || self.record.journal.base().index != self.record.hard.commit
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.quorum()?))
+    }
+
+    pub(crate) fn read_reply(&mut self, message: Message) -> Option<Term> {
+        let Message::Appended { term, .. } = message else {
+            return None;
+        };
+        if term > self.record.hard.term {
+            self.follow(term, None);
+        }
+        // A read heartbeat confirms leadership. Its older read index never
+        // rewinds the independent log-replication progress for this peer.
+        Some(term)
+    }
+
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
     // A joint entry uses both quorums immediately. The final entry is appended
     // only after that joint entry commits, and also commits with both quorums.
     pub(crate) fn reconfigure(&mut self) -> Result<()> {
         if self.role != Role::Leader {
+            return Ok(());
+        }
+        // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시
+        // 부하 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+        // A fully applied, unchanged membership requires no new transition.
+        // Pending entries and handovers retain both ordinary quorum checks.
+        let current = &self.record.bootstrap.configuration;
+        if !self.handing_off
+            && self.successor.is_none()
+            && self.catch_up.is_none()
+            && self.record.journal.last() == self.record.journal.base()
+            && current.outgoing().is_empty()
+            && current.incoming().len() == self.desired.len()
+            && self
+                .desired
+                .iter()
+                .all(|member| current.contains(member.id))
+        {
             return Ok(());
         }
         // 교시: "모든 기능이 바로 수행되고"
@@ -615,28 +694,38 @@ impl Node {
 
     pub(crate) fn acknowledge_applied(&mut self) -> Result<()> {
         let configuration = &self.record.bootstrap.configuration;
-        let current = self.record.configuration()?;
+        // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시
+        // 부하 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+        // A fully applied journal already owns the current configuration.
+        // Allocate a derived view only while entries remain unapplied.
+        let pending =
+            if self.record.journal.last() == self.record.journal.base() {
+                None
+            } else {
+                Some(self.record.configuration()?)
+            };
+        let current = pending.as_ref().unwrap_or(configuration);
         // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
         // A voter introduced by the pending joint configuration can become
         // leader and must finish committing that configuration. Removal
         // takes effect after both committed and current memberships exclude it.
-        if self.role == Role::Leader
+        let removed = self.role == Role::Leader
             && !configuration.contains(self.id)
             && !current.contains(self.id)
-            && self.record.journal.base().index == self.record.hard.commit
-        {
-            self.follow(self.record.hard.term, None);
-        }
+            && self.record.journal.base().index == self.record.hard.commit;
         // 교시: "모든 기능이 바로 수행되고"
         // A membership change already names the replacement voters. Its
         // first caught-up voter starts the ordinary election when that
         // configuration removes the leader. Term, vote and quorum handling
         // remain the same as a timer-started election.
-        if self.role == Role::Follower
+        let successor = self.role == Role::Follower
             && !self.recovering
             && current.incoming().first() == Some(&self.id)
-            && self.leader.is_some_and(|leader| !current.contains(leader))
-        {
+            && self.leader.is_some_and(|leader| !current.contains(leader));
+        if removed {
+            self.follow(self.record.hard.term, None);
+        }
+        if successor {
             self.campaign()?;
         }
         self.reconfigure()
@@ -1080,6 +1169,14 @@ impl Node {
             return Ok(Vec::new());
         }
         self.send_ready = false;
+        // 교시: "20 쓰레드에서 60초간 무한한 동시 부하 요청에서도 90% 가
+        // 10ms 내에, 99% 가 20ms 내에, 최악의 경우가 80ms 내에 반응할 수
+        // 있도록 실시간성을 보장해라."
+        // A background snapshot yields between bounded chunks while the
+        // same owner admits live requests. Every byte keeps its original
+        // committed position and normal peer acknowledgement.
+        let payload_bytes = (frame_bytes / consts::FRAME_PAYLOAD_DIVISOR)
+            .min(consts::REPLICATION_PAYLOAD_BYTES);
         let peers = self.peers()?;
         let mut messages = Vec::new();
         for id in peers.into_iter().filter(|id| *id != self.id) {
@@ -1131,9 +1228,7 @@ impl Node {
                             .ok_or(ErrorKind::InvalidData)?;
                         let end = snapshot
                             .offset
-                            .saturating_add(
-                                frame_bytes / consts::FRAME_PAYLOAD_DIVISOR,
-                            )
+                            .saturating_add(payload_bytes)
                             .min(snapshot.bytes.len());
                         Message::SnapshotChunk {
                             term: self.record.hard.term,

@@ -24,6 +24,17 @@ pub struct Config {
     pub max_token_bytes: usize,
     #[arg(long, default_value_t = consts::KEY_BYTES)]
     pub max_key_bytes: usize,
+    // 교시: "릴레이 서버는 원격데스크톱 등 고부하 연산을 맡을 수 없다.
+    // 관련 접속은 HTTP 405 로 우선 처리한다."
+    #[arg(long, default_values = consts::DATA_PATHS)]
+    pub data_path: Vec<String>,
+    // 교시: "시간 제한을 넘기거나 예기치 못한 대용량 전송이 오가는 경우에
+    // 강제로 연결을 끊으며, 이러한 설정과 임계치 등 일체를 helm values 로
+    // 설정한다."
+    #[arg(long, default_value_t = consts::REQUEST_MILLISECONDS)]
+    pub request_milliseconds: u64,
+    #[arg(long, default_value_t = consts::REQUEST_BYTES)]
+    pub request_bytes: u64,
 }
 
 impl Config {
@@ -37,6 +48,8 @@ impl Config {
             .map_err(|_| ErrorKind::InvalidInput)?;
         if config.max_token_bytes == 0
             || config.max_key_bytes == 0
+            || config.request_milliseconds == 0
+            || config.request_bytes == 0
             || !config.owner.ip().is_loopback()
         {
             return Err(ErrorKind::InvalidInput.into());

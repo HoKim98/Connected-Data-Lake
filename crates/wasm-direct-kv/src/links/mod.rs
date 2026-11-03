@@ -34,7 +34,10 @@ async fn response(handle: HttpHandle, answer: Answer) -> Result<HttpResponse> {
     response.append_header(consts::ALLOW_ORIGIN, consts::PUBLIC_ORIGIN);
     response.append_header(consts::ALLOW_METHODS, consts::METHODS);
     response.append_header(consts::ALLOW_HEADERS, consts::REQUEST_HEADERS);
-    response.append_header(consts::CONNECTION, consts::CLOSE);
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시 부하
+    // 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+    // Public records expose connection timing and retain reusable transport.
+    response.append_header(consts::TIMING_ORIGIN, consts::PUBLIC_ORIGIN);
     response.body(serde_json::to_vec(&answer.body)?).await
 }
 
@@ -143,7 +146,8 @@ async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
             let mut response = handle.response(consts::HTTP_REDIRECT).await?;
             response.append_header(consts::LOCATION, &link.destination);
             response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
-            response.append_header(consts::CONNECTION, consts::CLOSE);
+            response
+                .append_header(consts::TIMING_ORIGIN, consts::PUBLIC_ORIGIN);
             return response.body(Vec::new()).await;
         }
     }

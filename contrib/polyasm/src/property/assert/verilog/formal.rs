@@ -688,7 +688,7 @@ const _: () = {
         asserted(increment(Z3[2 - 1]) == 1);
     }
 
-    pending!(functions01 => [Verilog]);
+    holds!(functions01 => [Verilog]);
 };
 
 /// `sat/splice.ys`, the design `test` of `sat/splice.v`: the bytes of `a`
@@ -1032,7 +1032,7 @@ const _: () = {
         run(reset, up, down, cnt, true)
     }
 
-    pending!(counter => [Verilog]);
+    holds!(counter => [Verilog]);
     breaks!(counter_fail => [Verilog]);
 };
 
@@ -1511,7 +1511,7 @@ const _: () = {
         counter
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `verilog/sva-in-case-expr.ys`, the design `test`: the `always_comb`
@@ -2869,7 +2869,7 @@ const _: () = {
         bwmux,
         => [Verilog]
     );
-    pending!(and, or, xor, xnor, eq, ne, lt, le, gt, ge => [Verilog]);
+    holds!(and, or, xor, xnor, eq, ne, lt, le, gt, ge => [Verilog]);
 };
 
 /// `various/aiger2.ys`, the third design `test`: `submodule2` answers `y1 =

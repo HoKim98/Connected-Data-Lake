@@ -12,7 +12,7 @@ use ::cranelift_codegen::{
     Context,
     control::ControlPlane,
     ir::{
-        AbiParam, ExtFuncData, ExternalName, Function, InstBuilder, MemFlags,
+        AbiParam, ExtFuncData, ExternalName, Function, InstBuilder, MemFlagsData,
         Signature, UserExternalName, UserFuncName, condcodes::IntCC,
     },
     isa::{self, CallConv, OwnedTargetIsa},
@@ -33,25 +33,30 @@ use crate::{
 
 fn alias_region(
     name: &str,
+    function: &mut Function,
 ) -> Result<Option<::cranelift_codegen::ir::AliasRegion>> {
-    use ::cranelift_codegen::ir::AliasRegion;
+    use ::cranelift_codegen::ir::AliasRegionData;
 
-    match name {
-        "none" => Ok(None),
-        "heap" => Ok(Some(AliasRegion::Heap)),
-        "table" => Ok(Some(AliasRegion::Table)),
-        "vmctx" => Ok(Some(AliasRegion::Vmctx)),
+    let (user_id, description) = match name {
+        "none" => return Ok(None),
+        "heap" => (1, "heap"),
+        "table" => (2, "table"),
+        "vmctx" => (3, "vmctx"),
         _ => bail!(
             InvalidInput,
             "an alias region outside the known regions is named"
         ),
-    }
+    };
+    Ok(Some(function.dfg.alias_regions.insert(AliasRegionData {
+        user_id,
+        description: description.into(),
+    })))
 }
 
 /// Answers the memory flags every guest access is lowered under.
-pub(crate) fn flags(options: &CraneliftFrontendOptions) -> Result<MemFlags> {
+pub(crate) fn flags(options: &CraneliftFrontendOptions, function: &mut Function) -> Result<MemFlagsData> {
     let mut flags =
-        MemFlags::new().with_alias_region(alias_region(&options.alias_region)?);
+        MemFlagsData::new().with_alias_region(alias_region(&options.alias_region, function)?);
     if options.notrap_accesses {
         flags = flags.with_notrap();
     }
@@ -121,7 +126,7 @@ pub(crate) fn signature() -> Signature {
 
 struct Raiser<'a> {
     builder: FunctionBuilder<'a>,
-    flags: MemFlags,
+    flags: MemFlagsData,
     locals: Vec<Variable>,
     options: &'a CraneliftFrontendOptions,
     terminated: bool,
@@ -443,7 +448,7 @@ pub(crate) fn raise(
         signature(),
     );
     let mut context = FunctionBuilderContext::new();
-    let flags = flags(options)?;
+    let flags = flags(options, &mut function)?;
     {
         let mut builder = FunctionBuilder::new(&mut function, &mut context);
         let entry = builder.create_block();
@@ -472,7 +477,7 @@ pub(crate) fn raise(
             raiser.builder.ins().return_(&[zero]);
         }
         raiser.builder.seal_all_blocks();
-        raiser.builder.finalize();
+        raiser.builder.finalize(isa.frontend_config());
     }
     let mut context = Context::for_function(function);
     let mut plane = ControlPlane::default();

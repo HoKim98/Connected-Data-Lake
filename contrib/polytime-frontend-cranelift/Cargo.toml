@@ -26,8 +26,8 @@ default = ["polysrc"]
 # the interchange frontend is the Cranelift module the compiler defines each
 # codegen unit into, over the Cranelift the compiler vendors.
 hosted = [
-    "dep:cranelift-codegen-rustc",
-    "dep:cranelift-module-rustc",
+    "cranelift-codegen/std",
+    "cranelift-module/std",
     "std",
     "wasm-direct-core/edma-blocking",
 ]
@@ -66,18 +66,10 @@ cranelift-codegen = { workspace = true, optional = true, features = [
     "pulley",
     "x86",
 ] }
-# The Cranelift the compiler's Cranelift lane vendors, whose module trait the
-# interchange frontend implements for the compiler.
-cranelift-codegen-rustc = { workspace = true, optional = true, features = [
-    "std",
-] }
 cranelift-frontend = { workspace = true, optional = true, features = [
     "core",
 ] }
 cranelift-module = { workspace = true, optional = true, features = ["std"] }
-cranelift-module-rustc = { workspace = true, optional = true, features = [
-    "std",
-] }
 cranelift-object = { workspace = true, optional = true }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }

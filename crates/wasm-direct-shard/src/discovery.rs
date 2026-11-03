@@ -41,6 +41,7 @@ pub async fn local_member() -> Result<String> {
 // 서브시스템이기도 하다."
 /// The replication owner's eDMA request queue exclusively owns this placement.
 /// DNS discovery and its cached member list execute inside that guest task.
+#[derive(Clone)]
 pub struct Discovery {
     config: Config,
     members: Option<Membership>,

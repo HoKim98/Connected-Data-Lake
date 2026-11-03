@@ -1,3 +1,5 @@
+import { requestText } from "/assets/requests.js";
+
 // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
 // "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
 export class AccountWorkspace {
@@ -18,12 +20,12 @@ export class AccountWorkspace {
       error.authorization = token || body?.accessToken;
       throw error;
     });
-    const response = await fetch(url, {
+    const {response, body: text} = await requestText(url, {
       method,
       headers: {"Content-Type": "application/json", ...(token ? {Authorization: `Bearer ${token}`} : {})},
       ...(body === undefined ? {} : {body: JSON.stringify(body)}),
     });
-    const value = await response.json();
+    const value = JSON.parse(text);
     if (!response.ok) {
       const error = new Error(value.error || `The request failed (${response.status}).`);
       error.status = response.status;

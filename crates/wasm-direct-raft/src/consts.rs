@@ -4,14 +4,19 @@ pub const INITIAL_TERM: u64 = 0;
 pub const PEER_PORT: u16 = 17948;
 // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
 pub const READY_PORT: u16 = 17949;
-pub(crate) const ADMISSION_SOURCES: usize = 6;
+pub(crate) const ADMISSION_SOURCES: usize = 7;
 pub(crate) const ADMISSION_TICK: usize = 0;
 pub(crate) const ADMISSION_PROBE: usize = 1;
 pub(crate) const ADMISSION_SOCKET: usize = 2;
 pub(crate) const ADMISSION_SUBMISSION: usize = 3;
 // 교시: "모든 기능이 바로 수행되고"
 pub(crate) const ADMISSION_CONTROL: usize = 4;
+pub(crate) const ADMISSION_DISCOVERY: usize = 5;
 pub(crate) const ADMISSION_BATCH: usize = 8;
+// 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+// 반응할 수 있도록 실시간성을 보장해라."
+pub(crate) const SUBMISSION_BATCH: usize = 32;
+pub(crate) const READ_RETRY_TICKS: u64 = 1;
 pub const READY_RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 pub const RECOVERING_RESPONSE: &[u8] =
@@ -39,6 +44,10 @@ pub const RANDOM_BYTES: usize = 16;
 pub const ENTROPY_BYTES: usize = 8;
 pub const WORKERS_PER_QUEUE: usize = 8;
 pub const FRAME_PAYLOAD_DIVISOR: usize = 8;
+// 교시: "20 쓰레드에서 60초간 무한한 동시 부하 요청에서도 90% 가 10ms
+// 내에, 99% 가 20ms 내에, 최악의 경우가 80ms 내에 반응할 수 있도록
+// 실시간성을 보장해라."
+pub const REPLICATION_PAYLOAD_BYTES: usize = 32 << 10;
 pub const INITIAL_SEQUENCE: u64 = 1;
 pub const FIRST_INDEX: u64 = 1;
 pub const JOURNAL_ROOT: &str = "/tmp/wasm-direct-raft";
@@ -49,10 +58,16 @@ pub const JOURNAL_ARRAY_OPEN: u8 = b'[';
 pub const JOURNAL_ARRAY_CLOSE: u8 = b']';
 pub const JOURNAL_RECORD_SEPARATOR: u8 = b',';
 pub const JOURNAL_FRAME_BYTES: usize = 2;
+// 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+// 반응할 수 있도록 실시간성을 보장해라."
+pub const JOURNAL_COMPACT_MULTIPLIER: usize = 2;
 pub const DIRECTORY_MODE: u32 = 0o700;
 pub const REQUEST_TICKS: u64 = 100;
 pub const IO_MILLISECONDS: u64 = 10;
-pub const IO_ATTEMPTS: u64 = 1000;
+// 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+// 반응할 수 있도록 실시간성을 보장해라."
+pub const IO_TIMEOUT_MILLISECONDS: u64 = 10_000;
+pub const CONNECTION_IDLE_MILLISECONDS: u64 = 5_000;
 pub const SNAPSHOT_BYTES: usize = 67_108_864;
 pub const GROUP: &str = "raft";
 pub const ARG_DISCOVERY: &str = "raft-discovery";

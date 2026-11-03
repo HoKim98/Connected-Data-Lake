@@ -27,6 +27,7 @@ members = [
     "contrib/modec",
     "contrib/polyasm",
     "contrib/polyasm-format",
+    "contrib/polyasm-rust",
     "contrib/polydoom/*",
     "contrib/polylogy",
     "contrib/polylogy-control",
@@ -314,17 +315,12 @@ winit = { version = "=0.30", default-features = false }
 
 # for contribs :: polytime-backend-pulley (the Pulley interpreter
 # `3rd/wasmtime` serves, which steps the Pulley form)
-pulley-interpreter = { version = "=45.0", default-features = false }
-
-# for contribs :: polytime-frontend-cranelift and staging-mem2reg (the
-# Cranelift the compiler's Cranelift lane vendors)
-cranelift-codegen-rustc = { package = "cranelift-codegen", version = "=0.137", default-features = false }
-cranelift-module-rustc = { package = "cranelift-module", version = "=0.137", default-features = false }
+pulley-interpreter = { version = "=50.0", default-features = false }
 
 # for contribs :: polytime-frontend-cranelift (the module and object writer of
 # the Cranelift `3rd/wasmtime` serves, which carry PolyASM IR to a target)
-cranelift-module = { version = "=0.132", default-features = false }
-cranelift-object = { version = "=0.132", default-features = false }
+cranelift-module = { version = "=0.137", default-features = false }
+cranelift-object = { version = "=0.137", default-features = false }
 
 # for contribs :: wasm-direct-python
 rustpython-std = { version = "=0.6", default-features = false }
@@ -346,8 +342,8 @@ whisper-rs = { version = "=0.16", default-features = false }
 
 # for dylib
 corosensei = { version = "=0.3", default-features = false }
-cranelift-codegen = { version = "=0.132", default-features = false }
-cranelift-frontend = { version = "=0.132", default-features = false }
+cranelift-codegen = { version = "=0.137", default-features = false }
+cranelift-frontend = { version = "=0.137", default-features = false }
 dlmalloc = { version = "=0.2", default-features = false }
 gimli = { version = "=0.33", default-features = false }
 hyperlight-common = { version = "=0.13", default-features = false }
@@ -361,7 +357,7 @@ object = { version = "=0.39", default-features = false }
 wamr = { package = "wamr-rust-sdk", version = "=1.0", default-features = false }
 wasmer = { version = "=7.1", default-features = false }
 wasmer-types = { version = "=7.1", default-features = false }
-wasmtime = { version = "=45.0", default-features = false }
+wasmtime = { version = "=50.0", default-features = false }
 
 # for eDMA
 io-uring = { version = "=0.7", default-features = false }
@@ -425,8 +421,10 @@ arrow-schema = { path = "./3rd/arrow-rs/arrow-schema" }
 aws-sign-v4 = { path = "./3rd/aws-sign-v4" }
 bstr = { path = "./3rd/bstr" }
 cranelift-codegen = { path = "./3rd/wasmtime/cranelift/codegen" }
+cranelift-control = { path = "./3rd/wasmtime/cranelift/control" }
 cranelift-frontend = { path = "./3rd/wasmtime/cranelift/frontend" }
 cranelift-module = { path = "./3rd/wasmtime/cranelift/module" }
+cranelift-native = { path = "./3rd/wasmtime/cranelift/native" }
 cranelift-object = { path = "./3rd/wasmtime/cranelift/object" }
 dlmalloc = { path = "./3rd/dlmalloc-rs" }
 futures = { path = "./3rd/futures-rs/futures" }

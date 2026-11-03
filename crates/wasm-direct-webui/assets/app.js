@@ -5,7 +5,7 @@ import { FilesystemSession, DirectoryCatalog, PreviewCatalog, FileTable, Resourc
 import { DashboardStudio } from "/assets/dashboard.js";
 import { ModecWorkspace } from "/assets/modec.js";
 import * as presentation from "/assets/presentation.js";
-import { residentRequest } from "/assets/requests.js";
+import { requestText, residentRequest } from "/assets/requests.js";
 import { controllerHeaders, discoverInstallers, discoverLocal, probeController, takeLocalRead } from "/assets/discovery.js";
 import { editor } from "/assets/editor.js";
 const {icon, status, stateOf, capacity, aggregate, gauge, platformName} = presentation;
@@ -779,12 +779,13 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
     return value;
   }
   const authorization=await access();
-  const response=await fetch(url,{
+  const {response,body:text}=await requestText(url,{
     method,headers:{...controllerHeaders(authorization,route?.namespace),"Content-Type":"application/json"},
     ...(body===undefined?{}:{body:JSON.stringify(body)}),
     signal:deadline,
   }).catch(cause=>{throw new Error("The server connection failed. Check the connection and run the action again.",{cause});});
-  const result=await response.json().catch(()=>({}));
+  let result;
+  try {result=JSON.parse(text);}catch {result={};}
   if(!response.ok) {const error=new Error(result.error || `The request failed (${response.status}).`);error.status=response.status;error.authorization=authorization;throw error;}
   return result;
 }
@@ -958,11 +959,11 @@ async function detect(credentials) {
       // 교시: "https://relay.mobilex.kr/remote GET 으로 현재 사용자의 token 과 일치하는 key 목록을 조회한 다음, 그 중 하나를 활용하고, 하나도 없으면 설치 안내 페이지로 리디렉션한다."
       // Catalog completion and its candidate probes share this selection's
       // lifetime. Local discovery retires the remaining relay requests.
-      const response=await fetch("/remote",{headers:controllerHeaders(authorization,namespace),signal:attempt.remote.signal});
+      const {response,body:text}=await requestText("/remote",{headers:controllerHeaders(authorization,namespace),signal:attempt.remote.signal});
       if(!response.ok) {
         const error=new Error("Loading the controller connections.");error.status=response.status;error.authorization=authorization;throw error;
       }
-      const controllers=await response.json();
+      const controllers=JSON.parse(text);
       if(!Array.isArray(controllers))throw new Error("Loading the controller connections.");
       if(!controllers.length)return;
       const candidates=controllers.filter(key=>typeof key==="string" && key);

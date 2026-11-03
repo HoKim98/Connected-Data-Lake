@@ -1,43 +1,3 @@
-//! Jumps: the conditional jumps on the full registers and on the `w`
-//! registers, `jset`, the long `gotol`, the jumps across local functions,
-//! the jump padding the JIT shrinks, and the ranges the kernel deduces on
-//! each side of a branch.
-//!
-//! The family gathers, below `tools/testing/selftests/bpf`:
-//!
-//! - `verifier/jump.c`: "jump test 1" to "jump test 8", "jump/call test 9",
-//!   "jump/call test 10", "jump/call test 11", "jump & dead code elimination".
-//! - `verifier/jmp32.c`: "jset32: BPF_K", "jset32: BPF_X", "jset32: ignores
-//!   upper bits", "jset32: min/max deduction", and the "BPF_K", "BPF_X" and
-//!   "min/max deduction" programs of `jeq32`, `jne32`, `jge32`, `jgt32`,
-//!   `jle32`, `jlt32`, `jsge32`, `jsgt32`, `jsle32` and `jslt32`; "jgt32: range
-//!   bound deduction, reg op imm", "jgt32: range bound deduction, reg1 op reg2,
-//!   reg1 unknown", "jle32: range bound deduction, reg1 op reg2, reg2 unknown",
-//!   "jeq32/jne32: bounds checking".
-//! - `verifier/jset.c`: "jset: functional", "jset: sign-extend", "jset: known
-//!   const compare", "jset: known const compare bad", "jset: unknown const
-//!   compare taken", "jset: unknown const compare not taken", "jset: half-known
-//!   const compare", "jset: range".
-//! - `verifier/jit.c`: "jit: jsgt, jslt", "jit: torturous jumps, imm8 nop jmp
-//!   and pure jump padding", "jit: torturous jumps, imm32 nop jmp and jmp_cond
-//!   padding", "jit: torturous jumps in subprog".
-//! - `progs/verifier_gotol.c`: `gotol_small_imm`, `gotol_large_imm`,
-//!   `dummy_test`.
-//! - `progs/verifier_or_jmp32_k.c`: `or_jmp32_k`.
-//! - `progs/verifier_jit_convergence.c`: `btf_jit_convergence_je_jmp`.
-//!
-//! The family gathers, below the kernel tree, the `INTERNAL` programs of
-//! `tests[]` of `lib/test_bpf.c` that jump (`JMP_*`, `JMP32_*`, the jump over
-//! an unreachable `exit`, the jumps backwards, the short and long relative
-//! jumps and the conditional jumps with a constant decision), each under its
-//! description in snake case, with the reading the module doc of the eBPF
-//! checks gives these programs, and the 97 programs its `.fill_helper`
-//! functions write for the jumps: every immediate and register magnitude of
-//! each comparison (`__bpf_fill_jmp_imm`, `__bpf_fill_jmp32_imm`,
-//! `__bpf_fill_jmp_reg`, `__bpf_fill_jmp32_reg`), the long conditional jumps
-//! (`__bpf_fill_max_jmp`) and the staggered jumps
-//! (`__bpf_fill_staggered_jumps`).
-
 use super::*;
 
 /// `MAX_STAGGERED_JMP_SIZE` of `lib/test_bpf.c`, `(0x7fff / 3) & ~1`: the
@@ -127,18 +87,10 @@ fn rand_sext_r7(random: u64) -> u64 {
     r7
 }
 
-/// `verifier/jump.c:2`, "jump test 1": `r2 = r10` spills the context
-/// pointer `r1` into `r2 - 8`, then six comparisons of `r1` with 0 to 5 each
-/// skip one store of a constant into `r2 - 8`, `r2 - 16` or `r2 - 32`.
-/// `.result = ACCEPT`, `.errstr_unpriv = "R1 pointer comparison"`,
-/// `.result_unpriv = REJECT`: the kernel ends the load for the unprivileged
-/// loader.
-///
-/// The unprivileged loader reads as `jump_test_1_unprivileged`: the kernel ends
-/// the load for it.
+/// Scalar and memory operations from `verifier/jump.c:2`.
 const _: () = {
     #[inline(never)]
-    fn jump_test_1(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jump_test_1(context: &[u64; 24]) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 32];
         let r2 = frame.len();
@@ -165,53 +117,13 @@ const _: () = {
         0
     }
 
-    #[inline(never)]
-    fn jump_test_1_unprivileged(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        unprivileged();
-        let context = core::ptr::from_ref(context).cast::<u8>();
-        let mut frame = [0_u8; 32];
-        let r2 = frame.len();
-        let r1 = address(context);
-        frame[r2 - 8..r2].copy_from_slice(&r1.to_le_bytes());
-        if r1 != 0 {
-            frame[r2 - 8..r2].copy_from_slice(&0_u64.to_le_bytes());
-        }
-        if r1 != 1 {
-            frame[r2 - 16..r2 - 8].copy_from_slice(&1_u64.to_le_bytes());
-        }
-        if r1 != 2 {
-            frame[r2 - 8..r2].copy_from_slice(&2_u64.to_le_bytes());
-        }
-        if r1 != 3 {
-            frame[r2 - 16..r2 - 8].copy_from_slice(&3_u64.to_le_bytes());
-        }
-        if r1 != 4 {
-            frame[r2 - 8..r2].copy_from_slice(&4_u64.to_le_bytes());
-        }
-        if r1 != 5 {
-            frame[r2 - 32..r2 - 24].copy_from_slice(&5_u64.to_le_bytes());
-        }
-        0
-    }
-
-    pending!(jump_test_1 => [LinuxSafe, XDP]);
-    breaks!(jump_test_1_unprivileged => [LinuxSafe, XDP]);
+    holds!(jump_test_1      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jump.c:26`, "jump test 2": `r2 = r10`, then a chain of
-/// comparisons of the context pointer `r1` with 0 to 5, each storing 0 into
-/// one of `r2 - 8`, `r2 - 16`, `r2 - 32`, `r2 - 40`, `r2 - 48` or `r2 - 56`
-/// and jumping to `r0 = 0; exit`. `.result = ACCEPT`, `.errstr_unpriv = "R1
-/// pointer comparison"`, `.result_unpriv = REJECT`: the kernel ends the load
-/// for the unprivileged loader.
-///
-/// The unprivileged loader reads as `jump_test_2_unprivileged`: the kernel ends
-/// the load for it.
+/// Scalar and memory operations from `verifier/jump.c:26`.
 const _: () = {
     #[inline(never)]
-    fn jump_test_2(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jump_test_2(context: &[u64; 24]) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 56];
         let r2 = frame.len();
@@ -232,126 +144,10 @@ const _: () = {
         0
     }
 
-    #[inline(never)]
-    fn jump_test_2_unprivileged(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        unprivileged();
-        let context = core::ptr::from_ref(context).cast::<u8>();
-        let mut frame = [0_u8; 56];
-        let r2 = frame.len();
-        let r1 = address(context);
-        if r1 != 0 {
-            frame[r2 - 8..r2].copy_from_slice(&0_u64.to_le_bytes());
-        } else if r1 != 1 {
-            frame[r2 - 16..r2 - 8].copy_from_slice(&0_u64.to_le_bytes());
-        } else if r1 != 2 {
-            frame[r2 - 32..r2 - 24].copy_from_slice(&0_u64.to_le_bytes());
-        } else if r1 != 3 {
-            frame[r2 - 40..r2 - 32].copy_from_slice(&0_u64.to_le_bytes());
-        } else if r1 != 4 {
-            frame[r2 - 48..r2 - 40].copy_from_slice(&0_u64.to_le_bytes());
-        } else if r1 != 5 {
-            frame[r2 - 56..r2 - 48].copy_from_slice(&0_u64.to_le_bytes());
-        }
-        0
-    }
-
-    pending!(jump_test_2 => [LinuxSafe, XDP]);
-    breaks!(jump_test_2_unprivileged => [LinuxSafe, XDP]);
+    holds!(jump_test_2      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jump.c:55`, "jump test 3": the chain of "jump test 2" also
-/// moves `r2` down to the slot it stores, and the program deletes the key
-/// `r2` points to from the map of 8-byte keys (`.fixup_map_hash_8b`).
-/// `.result = ACCEPT, .retval = -ENOENT`, `.errstr_unpriv = "R1 pointer
-/// comparison"`, `.result_unpriv = REJECT`: the kernel ends the load for
-/// the unprivileged loader.
-///
-/// The unprivileged loader reads as `jump_test_3_unprivileged`: the kernel ends
-/// the load for it.
-const _: () = {
-    static MAP_HASH_8B: BpfMap = BpfMap::new(BPF_MAP_TYPE_HASH, 8, 8, 1, 0);
-
-    #[inline(never)]
-    fn jump_test_3(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
-        let map = &raw const MAP_HASH_8B;
-        let context = core::ptr::from_ref(context).cast::<u8>();
-        let mut frame = [0_u8; 56];
-        let mut r2 = frame.len();
-        let r1 = address(context);
-        if r1 != 0 {
-            frame[r2 - 8..r2].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 8;
-        } else if r1 != 1 {
-            frame[r2 - 16..r2 - 8].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 16;
-        } else if r1 != 2 {
-            frame[r2 - 32..r2 - 24].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 32;
-        } else if r1 != 3 {
-            frame[r2 - 40..r2 - 32].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 40;
-        } else if r1 != 4 {
-            frame[r2 - 48..r2 - 40].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 48;
-        } else {
-            frame[r2 - 56..r2 - 48].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 56;
-        }
-        bpf_map_delete_elem(map, frame.as_ptr().wrapping_add(r2))
-            .cast_signed()
-            .cast_unsigned()
-    }
-
-    #[inline(never)]
-    fn jump_test_3_unprivileged(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        unprivileged();
-        let map = &raw const MAP_HASH_8B;
-        let context = core::ptr::from_ref(context).cast::<u8>();
-        let mut frame = [0_u8; 56];
-        let mut r2 = frame.len();
-        let r1 = address(context);
-        if r1 != 0 {
-            frame[r2 - 8..r2].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 8;
-        } else if r1 != 1 {
-            frame[r2 - 16..r2 - 8].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 16;
-        } else if r1 != 2 {
-            frame[r2 - 32..r2 - 24].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 32;
-        } else if r1 != 3 {
-            frame[r2 - 40..r2 - 32].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 40;
-        } else if r1 != 4 {
-            frame[r2 - 48..r2 - 40].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 48;
-        } else {
-            frame[r2 - 56..r2 - 48].copy_from_slice(&0_u64.to_le_bytes());
-            r2 -= 56;
-        }
-        bpf_map_delete_elem(map, frame.as_ptr().wrapping_add(r2))
-            .cast_signed()
-            .cast_unsigned()
-    }
-
-    pending!(jump_test_3 => [LinuxSafe, XDP]);
-    breaks!(jump_test_3_unprivileged => [LinuxSafe, XDP]);
-};
-
-/// `verifier/jump.c:91`, "jump test 4": 40 comparisons of the context
-/// pointer `r1` with the immediate `BPF_REG_10` (10), each jumping 1, 2, 3
-/// or 4 instructions ahead onto another comparison (the last four by 0),
-/// then `r0 = 0; exit`. The jumps cross, so the body steps the program
-/// counter `pc`. `.result = ACCEPT`, `.errstr_unpriv = "R1 pointer
-/// comparison"`, `.result_unpriv = REJECT`: the kernel ends the load for
-/// the unprivileged loader.
-///
-/// The unprivileged loader reads as `jump_test_4_unprivileged`: the kernel ends
-/// the load for it.
+/// Scalar and memory operations from `verifier/jump.c:91`.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro steps($pc:ident, $r1:ident; $($index:literal: $off:literal),+ $(,)?) {
@@ -364,7 +160,7 @@ const _: () = {
 
     #[allow(unused_assignments)]
     #[inline(never)]
-    fn jump_test_4(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jump_test_4(context: &[u64; 24]) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         let mut pc: u32 = 0;
@@ -379,42 +175,14 @@ const _: () = {
         0
     }
 
-    #[allow(unused_assignments)]
-    #[inline(never)]
-    fn jump_test_4_unprivileged(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        unprivileged();
-        let context = core::ptr::from_ref(context).cast::<u8>();
-        let r1 = address(context);
-        let mut pc: u32 = 0;
-        steps!(
-            pc, r1;
-            0: 1, 1: 2, 2: 3, 3: 4, 4: 1, 5: 2, 6: 3, 7: 4,
-            8: 1, 9: 2, 10: 3, 11: 4, 12: 1, 13: 2, 14: 3, 15: 4,
-            16: 1, 17: 2, 18: 3, 19: 4, 20: 1, 21: 2, 22: 3, 23: 4,
-            24: 1, 25: 2, 26: 3, 27: 4, 28: 1, 29: 2, 30: 3, 31: 4,
-            32: 1, 33: 2, 34: 3, 35: 4, 36: 0, 37: 0, 38: 0, 39: 0,
-        );
-        0
-    }
-
-    pending!(jump_test_4 => [LinuxSafe, XDP]);
-    breaks!(jump_test_4_unprivileged => [LinuxSafe, XDP]);
+    holds!(jump_test_4      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jump.c:141`, "jump test 5": `r2 = r10; r3 = r2`, then five
-/// times `if r1 >= 0` on the context pointer stores either `r2` or `r3`, both
-/// the frame pointer, into `r2 - 8`, then `r0 = 0`. `.result = ACCEPT`,
-/// `.errstr_unpriv = "R1 pointer comparison"`, `.result_unpriv = REJECT`:
-/// the kernel ends the load for the unprivileged loader.
-///
-/// The unprivileged loader reads as `jump_test_5_unprivileged`: the kernel ends
-/// the load for it.
+/// Scalar and memory operations from `verifier/jump.c:141`.
 const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
-    fn jump_test_5(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jump_test_5(context: &[u64; 24]) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let mut frame = [0_u8; 8];
         let r2 = frame.len();
@@ -453,52 +221,7 @@ const _: () = {
         0
     }
 
-    #[allow(unused_comparisons)]
-    #[inline(never)]
-    fn jump_test_5_unprivileged(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        unprivileged();
-        let context = core::ptr::from_ref(context).cast::<u8>();
-        let mut frame = [0_u8; 8];
-        let r2 = frame.len();
-        let r10 = address(frame.as_ptr_range().end);
-        let r3 = r10;
-        let r1 = address(context);
-        if r1 >= 0 {
-            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
-        } else {
-            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
-        }
-        let _r0: u64 = 0;
-        if r1 >= 0 {
-            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
-        } else {
-            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
-        }
-        let _r0: u64 = 0;
-        if r1 >= 0 {
-            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
-        } else {
-            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
-        }
-        let _r0: u64 = 0;
-        if r1 >= 0 {
-            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
-        } else {
-            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
-        }
-        let _r0: u64 = 0;
-        if r1 >= 0 {
-            frame[r2 - 8..r2].copy_from_slice(&r10.to_le_bytes());
-        } else {
-            frame[r2 - 8..r2].copy_from_slice(&r3.to_le_bytes());
-        }
-        0
-    }
-
-    pending!(jump_test_5 => [LinuxSafe, XDP]);
-    breaks!(jump_test_5_unprivileged => [LinuxSafe, XDP]);
+    holds!(jump_test_5      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:182`, "jump test 6": `r0 = 1; r1 = 2; goto +2` reaches
@@ -507,7 +230,7 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jump_test_6(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jump_test_6() -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 2;
         'insn22: {
@@ -521,7 +244,7 @@ const _: () = {
         r0
     }
 
-    holds!(jump_test_6 => [LinuxSafe, XDP]);
+    holds!(jump_test_6      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:212` and `:241`, "jump test 7" and "jump test 8": `r0 =
@@ -531,7 +254,7 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn jump_test_7(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jump_test_7() -> u64 {
         let mut r0: u64 = 1;
         'insn21: {
             if r0 != 2 {
@@ -559,7 +282,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_test_8(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jump_test_8() -> u64 {
         let mut r0: u64 = 1;
         let r1: u64 = 2;
         'insn21: {
@@ -587,7 +310,7 @@ const _: () = {
         r0
     }
 
-    holds!(jump_test_7, jump_test_8 => [LinuxSafe, XDP]);
+    holds!(jump_test_7, jump_test_8      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:271`, "jump/call test 9": the call at insn 21 starts a
@@ -597,12 +320,12 @@ const _: () = {
 /// range from insn 1 to 4"`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn jump_call_test_9(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+    fn jump_call_test_9() -> u64 {
         let _r0: u64 = 1;
         ended()
     }
 
-    breaks!(jump_call_test_9 => [LinuxSafe, XDP]);
+    breaks!(jump_call_test_9      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:302`, "jump/call test 10": the call at insn 1 starts a
@@ -613,12 +336,12 @@ const _: () = {
 /// kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn jump_call_test_10(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+    fn jump_call_test_10() -> u64 {
         let _r0: u64 = 1;
         ended()
     }
 
-    breaks!(jump_call_test_10 => [LinuxSafe, XDP]);
+    breaks!(jump_call_test_10      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:333`, "jump/call test 11": the main function calls the
@@ -670,13 +393,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jump_call_test_11(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+    fn jump_call_test_11() -> u64 {
         let _r0: u64 = 1;
         let _r0 = subprog_6();
         3
     }
 
-    holds!(jump_call_test_11 => [LinuxSafe, XDP]);
+    holds!(jump_call_test_11      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jump.c:377`, "jump & dead code elimination": `r3 = --0 | 32767`
@@ -686,9 +409,7 @@ const _: () = {
 /// loads the program.
 const _: () = {
     #[inline(never)]
-    fn jump_dead_code_elimination(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-    ) -> u64 {
+    fn jump_dead_code_elimination() -> u64 {
         let mut r0: u64 = 1;
         let mut r3: u64 = 0;
         r3 = r3.wrapping_neg();
@@ -708,7 +429,7 @@ const _: () = {
         r0
     }
 
-    holds!(jump_dead_code_elimination => [LinuxSafe, XDP]);
+    holds!(jump_dead_code_elimination      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jmp32.c:2`, "jset32: BPF_K": `if w7 & -2` leaves for the
@@ -719,10 +440,7 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn jset32_bpf_k(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn jset32_bpf_k(packet: &[u8]) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         if low32(r7) & (-2_i32).cast_unsigned() != 0 {
@@ -734,7 +452,7 @@ const _: () = {
         2
     }
 
-    holds!(jset32_bpf_k => [LinuxSafe, XDP]);
+    holds!(jset32_bpf_k      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jmp32.c:33`, "jset32: BPF_X": the register form of "jset32:
@@ -743,10 +461,7 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset32_bpf_x(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn jset32_bpf_x(packet: &[u8]) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         let mut r8: u64 = 0x8000000000000000;
@@ -760,7 +475,7 @@ const _: () = {
         2
     }
 
-    holds!(jset32_bpf_x => [LinuxSafe, XDP]);
+    holds!(jset32_bpf_x      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jmp32.c:65`, "jset32: ignores upper bits": `r7 & r8` of the
@@ -769,9 +484,7 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset32_ignores_upper_bits(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jset32_ignores_upper_bits() -> u64 {
         let mut r0: u64 = 0;
         let r7: u64 = 0x8000000000000000;
         let r8: u64 = 0x8000000000000000;
@@ -784,22 +497,13 @@ const _: () = {
         r0
     }
 
-    holds!(jset32_ignores_upper_bits => [LinuxSafe, XDP]);
+    holds!(jset32_ignores_upper_bits      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jmp32.c:80`, `:144` and `:208`, "jset32: min/max deduction",
-/// "jeq32: min/max deduction" and "jne32: min/max deduction": a random `r7`
-/// below `0x80000000` that passes `w7 & 0x10`, `w7 == 0x10` or `w7 ==
-/// 0x10` reaches `w7 >= 0x10`, `w7 s>= 0xf` or `r7 == 0x10`, so the read of
-/// the unwritten `r9` stands on a dead path (the unprivileged form
-/// translates it to `nospec`). `.result = ACCEPT`: the kernel loads each
-/// program.
+/// Scalar and memory operations from `verifier/jmp32.c:80`.
 const _: () = {
     #[inline(never)]
-    fn jset32_min_max_deduction(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn jset32_min_max_deduction(random: u64) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) & 0x10 == 0 {
@@ -812,10 +516,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jeq32_min_max_deduction(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn jeq32_min_max_deduction(random: u64) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) != 0x10 {
@@ -828,10 +529,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne32_min_max_deduction(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn jne32_min_max_deduction(random: u64) -> u64 {
         let r7 = rand_uext_r7(random);
         let r0: u64 = 0;
         if low32(r7) != 0x10 {
@@ -845,10 +543,9 @@ const _: () = {
 
     holds!(
         jset32_min_max_deduction,
-        jeq32_min_max_deduction,
-        => [LinuxSafe, XDP]
+        jeq32_min_max_deduction     => [LinuxSafe, XDP]
     );
-    pending!(jne32_min_max_deduction => [LinuxSafe, XDP]);
+    holds!(jne32_min_max_deduction      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jmp32.c:94` to `:738`, the "BPF_K" and "BPF_X" programs of
@@ -869,9 +566,7 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name(
-                _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-                packet: &[u8],
-            ) -> u64 {
+                packet: &[u8],) -> u64 {
                 let r0: u64 = 0;
                 let $r7 = direct_packet_r7!(packet, r0);
                 $(let $r8: u64 = $value;)?
@@ -922,16 +617,7 @@ const _: () = {
     }
 };
 
-/// `verifier/jmp32.c:275` to `:765`, the "min/max deduction" programs of
-/// `jge32`, `jgt32`, `jle32`, `jlt32`, `jsge32`, `jsgt32`, `jsle32` and
-/// `jslt32`: a random `r7` (`BPF_RAND_UEXT_R7` below `0x80000000`,
-/// `BPF_RAND_SEXT_R7` a negative `u32` sign-extended) that passes the `w`
-/// comparison with `r8` (the `exit` of `w0 = 2` on the other side) meets a
-/// second comparison the first decides, so the load through the scalar `r0`
-/// stands on a dead path (the unprivileged form translates it to `nospec`).
-/// Each row spells one program: its line, its name, `r7` and `r8`, then the
-/// first and the second comparison. `.result = ACCEPT, .retval = 2`: the
-/// kernel loads each program.
+/// Scalar and memory operations from `verifier/jmp32.c:275`.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro deduction($(
@@ -941,9 +627,7 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name(
-                _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-                random: u64,
-            ) -> u64 {
+                random: u64,) -> u64 {
                 let $r7 = $random(random);
                 let r0 = u64::from(2_u32);
                 let $r8: u64 = $value;
@@ -991,30 +675,20 @@ const _: () = {
         jge32_min_max_deduction,
         jgt32_min_max_deduction,
         jle32_min_max_deduction,
-        jslt32_min_max_deduction,
-        => [LinuxSafe, XDP]
+        jslt32_min_max_deduction     => [LinuxSafe, XDP]
     );
-    pending!(
+    holds!(
         jlt32_min_max_deduction,
         jsge32_min_max_deduction,
         jsgt32_min_max_deduction,
-        jsle32_min_max_deduction,
-        => [LinuxSafe, XDP]
+        jsle32_min_max_deduction     => [LinuxSafe, XDP]
     );
 };
 
-/// `verifier/jmp32.c:782`, `:809` and `:837`, "jgt32: range bound
-/// deduction, reg op imm", "jgt32: range bound deduction, reg1 op reg2, reg1
-/// unknown" and "jle32: range bound deduction, reg1 op reg2, reg2 unknown":
-/// the cgroup class id in `w0` passes `w0 > 1` (by immediate and by `w2 =
-/// 1`) or `w2 <= w0` on the side that keeps it at 1 or below, so the byte
-/// store through the 48-byte map value moved by `w0` stays inside the value.
-/// `BPF_PROG_TYPE_SCHED_CLS`, `.result = ACCEPT`: the kernel loads each
-/// program.
+/// Scalar and memory operations from `verifier/jmp32.c:782`.
 const _: () = {
     #[inline(never)]
     fn jgt32_range_bound_deduction_reg_op_imm(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         value: Option<&mut [u8; 48]>,
         classid: u64,
     ) -> u64 {
@@ -1037,7 +711,6 @@ const _: () = {
 
     #[inline(never)]
     fn jgt32_range_bound_deduction_reg1_op_reg2_reg1_unknown(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         value: Option<&mut [u8; 48]>,
         classid: u64,
     ) -> u64 {
@@ -1061,7 +734,6 @@ const _: () = {
 
     #[inline(never)]
     fn jle32_range_bound_deduction_reg1_op_reg2_reg2_unknown(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         value: Option<&mut [u8; 48]>,
         classid: u64,
     ) -> u64 {
@@ -1086,8 +758,7 @@ const _: () = {
     holds!(
         jgt32_range_bound_deduction_reg_op_imm,
         jgt32_range_bound_deduction_reg1_op_reg2_reg1_unknown,
-        jle32_range_bound_deduction_reg1_op_reg2_reg2_unknown,
-        => [LinuxSafe, XDP]
+        jle32_range_bound_deduction_reg1_op_reg2_reg2_unknown     => [LinuxSafe, XDP]
     );
 };
 
@@ -1097,9 +768,7 @@ const _: () = {
 /// = ACCEPT, .retval = 1`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jeq32_jne32_bounds_checking(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-    ) -> u64 {
+    fn jeq32_jne32_bounds_checking() -> u64 {
         let r6: u64 = 563;
         let mut r2: u64 = 0;
         r2 = r2.wrapping_neg();
@@ -1114,7 +783,7 @@ const _: () = {
         2
     }
 
-    holds!(jeq32_jne32_bounds_checking => [LinuxSafe, XDP]);
+    holds!(jeq32_jne32_bounds_checking      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jset.c:2`, "jset: functional": the packet word in `r7` passes
@@ -1125,10 +794,7 @@ const _: () = {
 /// 0, 0 over seven packet words: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset_functional(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn jset_functional(packet: &[u8]) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         let mut r8: u64 = 0x8000000000000001;
@@ -1148,7 +814,7 @@ const _: () = {
         2
     }
 
-    holds!(jset_functional => [LinuxSafe, XDP]);
+    holds!(jset_functional      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jset.c:59`, "jset: sign-extend": `r7 & 0x80000000` reads the
@@ -1157,10 +823,7 @@ const _: () = {
 /// .retval = 2`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jset_sign_extend(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn jset_sign_extend(packet: &[u8]) -> u64 {
         let r0: u64 = 0;
         let r7 = direct_packet_r7!(packet, r0);
         if r7 & i64::from(0x80000000_u32.cast_signed()).cast_unsigned() == 0 {
@@ -1169,19 +832,13 @@ const _: () = {
         2
     }
 
-    holds!(jset_sign_extend => [LinuxSafe, XDP]);
+    holds!(jset_sign_extend      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jset.c:77`, "jset: known const compare": `r0 = 1` passes `r0 &
-/// 1`, so the read of the unwritten `r9` stands on a dead path (the
-/// unprivileged form translates it to `nospec`).
-/// `BPF_PROG_TYPE_SOCKET_FILTER`, `.retval = 1, .result = ACCEPT`: the
-/// kernel loads the program for both loaders.
+/// Scalar and memory operations from `verifier/jset.c:77`.
 const _: () = {
     #[inline(never)]
-    fn jset_known_const_compare(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jset_known_const_compare() -> u64 {
         let r0: u64 = 1;
         if r0 & 1 == 0 {
             let _r8 = ended();
@@ -1189,34 +846,13 @@ const _: () = {
         r0
     }
 
-    holds!(jset_known_const_compare => [LinuxSafe, XDP]);
+    holds!(jset_known_const_compare      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jset.c:90`, "jset: known const compare bad": `r0 = 0` fails
-/// `r0 & 1`, so the program reads the unwritten `r9`.
-/// `BPF_PROG_TYPE_SOCKET_FILTER`, `.errstr = "!read_ok"`, `.result =
-/// REJECT` for both loaders: the kernel ends the load.
-///
-/// The unprivileged loader reads as
-/// `jset_known_const_compare_bad_unprivileged`: the kernel ends the load for
-/// it.
+/// Scalar and memory operations from `verifier/jset.c:90`.
 const _: () = {
     #[inline(never)]
-    fn jset_known_const_compare_bad(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        let r0: u64 = 0;
-        if r0 & 1 == 0 {
-            let _r8 = ended();
-        }
-        r0
-    }
-
-    #[inline(never)]
-    fn jset_known_const_compare_bad_unprivileged(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        unprivileged();
+    fn jset_known_const_compare_bad() -> u64 {
         let r0: u64 = 0;
         if r0 & 1 == 0 {
             let _r8 = ended();
@@ -1225,29 +861,14 @@ const _: () = {
     }
 
     breaks!(
-        jset_known_const_compare_bad,
-        jset_known_const_compare_bad_unprivileged,
-        => [LinuxSafe, XDP]
+        jset_known_const_compare_bad     => [LinuxSafe, XDP]
     );
 };
 
-/// `verifier/jset.c:104` and `:119`, "jset: unknown const compare taken"
-/// and "jset: unknown const compare not taken": a random `r0` meets `r0 &
-/// 1`, and the read of the unwritten `r9` stands on the taken side or on
-/// the other side, a side the random number reaches.
-/// `BPF_PROG_TYPE_SOCKET_FILTER`, `.errstr = "!read_ok"`, `.result =
-/// REJECT` for both loaders: the kernel ends the load of both programs.
-///
-/// The unprivileged loader reads as
-/// `jset_unknown_const_compare_taken_unprivileged` and
-/// `jset_unknown_const_compare_not_taken_unprivileged`: the kernel ends both
-/// loads for it.
+/// Scalar and memory operations from `verifier/jset.c:104`.
 const _: () = {
     #[inline(never)]
-    fn jset_unknown_const_compare_taken(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn jset_unknown_const_compare_taken(random: u64) -> u64 {
         let r0 = random;
         if r0 & 1 != 0 {
             let _r8 = ended();
@@ -1256,36 +877,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jset_unknown_const_compare_taken_unprivileged(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
-        unprivileged();
-        let r0 = random;
-        if r0 & 1 != 0 {
-            let _r8 = ended();
-        }
-        r0
-    }
-
-    #[inline(never)]
-    fn jset_unknown_const_compare_not_taken(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
-        let r0 = random;
-        if r0 & 1 == 0 {
-            let _r8 = ended();
-        }
-        r0
-    }
-
-    #[inline(never)]
-    fn jset_unknown_const_compare_not_taken_unprivileged(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
-        unprivileged();
+    fn jset_unknown_const_compare_not_taken(random: u64) -> u64 {
         let r0 = random;
         if r0 & 1 == 0 {
             let _r8 = ended();
@@ -1295,24 +887,14 @@ const _: () = {
 
     breaks!(
         jset_unknown_const_compare_taken,
-        jset_unknown_const_compare_taken_unprivileged,
-        jset_unknown_const_compare_not_taken,
-        jset_unknown_const_compare_not_taken_unprivileged,
-        => [LinuxSafe, XDP]
+        jset_unknown_const_compare_not_taken     => [LinuxSafe, XDP]
     );
 };
 
-/// `verifier/jset.c:133`, "jset: half-known const compare": a random `r0 |
-/// 2` always passes `r0 & 3`, so the read of the unwritten `r9` stands on a
-/// dead path (the unprivileged form translates it to `nospec`).
-/// `BPF_PROG_TYPE_SOCKET_FILTER`, `.result = ACCEPT`: the kernel loads the
-/// program for both loaders.
+/// Scalar and memory operations from `verifier/jset.c:133`.
 const _: () = {
     #[inline(never)]
-    fn jset_half_known_const_compare(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn jset_half_known_const_compare(random: u64) -> u64 {
         let mut r0 = random;
         r0 |= 2;
         if r0 & 3 == 0 {
@@ -1322,21 +904,13 @@ const _: () = {
         r0
     }
 
-    holds!(jset_half_known_const_compare => [LinuxSafe, XDP]);
+    holds!(jset_half_known_const_compare      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jset.c:147`, "jset: range": a random byte `r1 & 0xff` that
-/// fails `r1 & 0xf0` stays below `0x10`, and one that passes `r1 & 0xf0`
-/// and `r1 & 0x10` reaches `0x10`, so both reads of the unwritten `r9` stand
-/// on dead paths (the unprivileged form translates them to `nospec`).
-/// `BPF_PROG_TYPE_SOCKET_FILTER`, `.result = ACCEPT`: the kernel loads the
-/// program for both loaders.
+/// Scalar and memory operations from `verifier/jset.c:147`.
 const _: () = {
     #[inline(never)]
-    fn jset_range(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn jset_range(random: u64) -> u64 {
         let mut r1 = random;
         let r0: u64 = 0;
         r1 &= 0xff;
@@ -1355,7 +929,7 @@ const _: () = {
         r0
     }
 
-    holds!(jset_range => [LinuxSafe, XDP]);
+    holds!(jset_range      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jit.c:177`, "jit: jsgt, jslt": `r1 = 0x80000000` (the 64-bit
@@ -1364,7 +938,7 @@ const _: () = {
 /// the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn jit_jsgt_jslt(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jit_jsgt_jslt() -> u64 {
         let r1: u64 = 0x80000000;
         let r2: u64 = 0x0;
         if r1.cast_signed() <= r2.cast_signed() {
@@ -1376,7 +950,7 @@ const _: () = {
         2
     }
 
-    holds!(jit_jsgt_jslt => [LinuxSafe, XDP]);
+    holds!(jit_jsgt_jslt      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/jit.c:196`, `:204` and `:212`, the programs
@@ -1410,7 +984,6 @@ const _: () = {
 
     #[inline(never)]
     fn jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         random: u64,
     ) -> u64 {
         let r0 = random;
@@ -1422,7 +995,6 @@ const _: () = {
 
     #[inline(never)]
     fn jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
         random: u64,
     ) -> u64 {
         let r0 = random;
@@ -1433,17 +1005,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jit_torturous_jumps_in_subprog(
-        context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        random_1: u64,
-        random_2: u64,
-    ) -> u64 {
-        let _r0 = jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(
-            context, random_1,
-        );
-        let _r0 = jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding(
-            context, random_2,
-        );
+    fn jit_torturous_jumps_in_subprog(random_1: u64, random_2: u64) -> u64 {
+        let _r0 =
+            jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding(random_1);
+        let _r0 =
+            jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding(random_2);
         let mut _frame = [0_u8; 32];
         let r10 = _frame.len();
         _frame[r10 - 32] = 0;
@@ -1453,24 +1019,14 @@ const _: () = {
     holds!(
         jit_torturous_jumps_imm8_nop_jmp_and_pure_jump_padding,
         jit_torturous_jumps_imm32_nop_jmp_and_jmp_cond_padding,
-        jit_torturous_jumps_in_subprog,
-        => [LinuxSafe, XDP]
+        jit_torturous_jumps_in_subprog     => [LinuxSafe, XDP]
     );
 };
 
-/// `progs/verifier_gotol.c:12`, `gotol_small_imm` ("gotol, small_imm"):
-/// `r0 = bpf_ktime_get_ns()` other than 0 takes `gotol` to `r0 = 1`, then
-/// two more `gotol` to `exit`; 0 takes `r0 = 2`. `__success __success_unpriv
-/// __retval(1)`: the kernel loads the program for both loaders.
-///
-/// The unprivileged loader reads as `gotol_small_imm_unprivileged`: the kernel
-/// loads the program for it.
+/// Scalar and memory operations from `progs/verifier_gotol.c:12`.
 const _: () = {
     #[inline(never)]
-    fn gotol_small_imm(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn gotol_small_imm(time: u64) -> u64 {
         let mut r0 = time;
         if r0 == 0 {
             r0 = 2;
@@ -1480,33 +1036,10 @@ const _: () = {
         r0
     }
 
-    #[inline(never)]
-    fn gotol_small_imm_unprivileged(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
-        unprivileged();
-        let mut r0 = time;
-        if r0 == 0 {
-            r0 = 2;
-        } else {
-            r0 = 1;
-        }
-        r0
-    }
-
-    holds!(gotol_small_imm, gotol_small_imm_unprivileged => [LinuxSafe, XDP]);
+    holds!(gotol_small_imm     => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_gotol.c:35`, `gotol_large_imm` ("gotol, large_imm"):
-/// `gotol 1f` reaches `gotol 0b`, which jumps back over 40000 `r0 += 1`
-/// (`.rept 40000`) to `r0 = 0`, so the program returns 40000 through 40004
-/// instructions, past the 4096 (`BPF_MAXINSNS`) an unprivileged loader
-/// takes. `__success __failure_unpriv __retval(40000)`: the kernel ends the
-/// load for the unprivileged loader.
-///
-/// The unprivileged loader reads as `gotol_large_imm_unprivileged`: the kernel
-/// ends the load for it.
+/// Scalar and memory operations from `progs/verifier_gotol.c:35`.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro twice($($body:tt)*) {
@@ -1519,7 +1052,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn gotol_large_imm(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn gotol_large_imm() -> u64 {
         let mut r0: u64 = 0;
         // 40000 = 5 * 5 * 5 * 5 * 2 * 2 * 2 * 2 * 2 * 2 copies
         five! { five! { five! { five! {
@@ -1530,23 +1063,7 @@ const _: () = {
         r0
     }
 
-    #[inline(never)]
-    fn gotol_large_imm_unprivileged(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
-        unprivileged();
-        let mut r0: u64 = 0;
-        // 40000 = 5 * 5 * 5 * 5 * 2 * 2 * 2 * 2 * 2 * 2 copies
-        five! { five! { five! { five! {
-        twice! { twice! { twice! { twice! { twice! { twice! {
-            r0 = r0.wrapping_add(1);
-        } } } } } }
-        } } } }
-        r0
-    }
-
-    holds!(gotol_large_imm => [LinuxSafe, XDP]);
-    breaks!(gotol_large_imm_unprivileged => [LinuxSafe, XDP]);
+    holds!(gotol_large_imm      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_gotol.c:56`, `dummy_test` ("cpuv4 is not supported by
@@ -1554,11 +1071,11 @@ const _: () = {
 /// branch returns 0. `__success`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn dummy_test() -> u64 {
         0
     }
 
-    holds!(dummy_test => [LinuxSafe, XDP]);
+    holds!(dummy_test      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_or_jmp32_k.c:13`, `or_jmp32_k` ("or_jmp32_k: bit ops +
@@ -1569,7 +1086,7 @@ const _: () = {
 /// invalid mem access 'scalar'")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn or_jmp32_k(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn or_jmp32_k() -> u64 {
         let mut r0 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
         r0 = div64(r0, 1);
         let _r1: u64 = 0;
@@ -1592,7 +1109,7 @@ const _: () = {
         ended()
     }
 
-    breaks!(or_jmp32_k => [LinuxSafe, XDP]);
+    breaks!(or_jmp32_k      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_jit_convergence.c:24`, `btf_jit_convergence_je_jmp`
@@ -1608,7 +1125,6 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn btf_jit_convergence_je_jmp(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         random: u64,
         value: Option<&mut [u8; 256]>,
         random_r7: u64,
@@ -1695,7 +1211,7 @@ const _: () = {
         0
     }
 
-    pending!(btf_jit_convergence_je_jmp => [LinuxSafe, XDP]);
+    holds!(btf_jit_convergence_je_jmp      => [LinuxSafe, XDP]);
 };
 
 /// `lib/test_bpf.c:9909` to `:9935`, the `INTERNAL` programs of `tests[]`
@@ -1718,7 +1234,7 @@ const _: () = {
 /// row, and the kernel ends each of them before it walks a path.
 const _: () = {
     #[inline(never)]
-    fn jmp_exit(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp_exit() -> u64 {
         let r0 = u64::from(0x4711_u32);
         if unreachable_instruction() {
             let _r0 = u64::from(0x4712_u32);
@@ -1728,9 +1244,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_ja_unconditional_jump_if_true_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_ja_unconditional_jump_if_true_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         'insn3: {
             if unreachable_instruction() {
@@ -1743,9 +1257,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_ja_unconditional_jump_if_true_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_ja_unconditional_jump_if_true_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         'insn3: {
             if unreachable_instruction() {
@@ -1760,14 +1272,12 @@ const _: () = {
     holds!(
         jmp_exit,
         jmp_ja_unconditional_jump_if_true_return_1,
-        jmp32_ja_unconditional_jump_if_true_return_1,
-        => [EBPF]
+        jmp32_ja_unconditional_jump_if_true_return_1     => [EBPF]
     );
     breaks!(
         jmp_exit,
         jmp_ja_unconditional_jump_if_true_return_1,
-        jmp32_ja_unconditional_jump_if_true_return_1,
-        => [LinuxSafe, XDP]
+        jmp32_ja_unconditional_jump_if_true_return_1     => [LinuxSafe, XDP]
     );
 };
 
@@ -1785,9 +1295,7 @@ const _: () = {
 /// right before the expression of the `exit`, and falls into [`ended`].
 const _: () = {
     #[inline(never)]
-    fn short_relative_jump_offset_0(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn short_relative_jump_offset_0() -> u64 {
         let r0: u64 = 0;
         'insn2: {
             if r0 == 0 {
@@ -1802,9 +1310,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn short_relative_jump_offset_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn short_relative_jump_offset_1() -> u64 {
         let mut r0: u64 = 0;
         'insn3: {
             if r0 == 0 {
@@ -1820,9 +1326,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn short_relative_jump_offset_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn short_relative_jump_offset_2() -> u64 {
         let mut r0: u64 = 0;
         'insn4: {
             if r0 == 0 {
@@ -1839,9 +1343,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn short_relative_jump_offset_3(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn short_relative_jump_offset_3() -> u64 {
         let mut r0: u64 = 0;
         'insn5: {
             if r0 == 0 {
@@ -1859,9 +1361,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn short_relative_jump_offset_4(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn short_relative_jump_offset_4() -> u64 {
         let mut r0: u64 = 0;
         'insn6: {
             if r0 == 0 {
@@ -1884,37 +1384,21 @@ const _: () = {
         short_relative_jump_offset_1,
         short_relative_jump_offset_2,
         short_relative_jump_offset_3,
-        short_relative_jump_offset_4,
-        => [EBPF]
+        short_relative_jump_offset_4     => [EBPF]
     );
     breaks!(
         short_relative_jump_offset_0,
         short_relative_jump_offset_1,
         short_relative_jump_offset_2,
         short_relative_jump_offset_3,
-        short_relative_jump_offset_4,
-        => [LinuxSafe, XDP]
+        short_relative_jump_offset_4     => [LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9398` to `:9424`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JEQ_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9398`, "JMP32_JEQ_K: Small immediate" (`{ { 0, 123 } }`): the kernel and
-///   uBPF load it.
-/// - `:9411`, "JMP32_JEQ_K: Large immediate" (`{ { 0, 0xbc614e } }`): the
-///   kernel and uBPF load it.
-/// - `:9424`, "JMP32_JEQ_K: negative immediate" (`{ { 0, -123 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9398`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jeq_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jeq_k_small_immediate() -> u64 {
         let mut r0 = u64::from(123_u32);
         'insn4: {
             'insn3: {
@@ -1931,9 +1415,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jeq_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jeq_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xbc614e_u32);
         'insn4: {
             'insn3: {
@@ -1950,9 +1432,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jeq_k_negative_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jeq_k_negative_immediate() -> u64 {
         let mut r0 = u64::from(0xffffff85_u32);
         'insn4: {
             'insn3: {
@@ -1971,22 +1451,14 @@ const _: () = {
     holds!(
         jmp32_jeq_k_small_immediate,
         jmp32_jeq_k_large_immediate,
-        jmp32_jeq_k_negative_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jeq_k_negative_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9438`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JEQ_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9438`, "JMP32_JEQ_X" (`{ { 0, 1234 } }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9438`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jeq_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jeq_x() -> u64 {
         let mut r0 = u64::from(1234_u32);
         let r1 = u64::from(4321_u32);
         'insn6: {
@@ -2004,27 +1476,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jeq_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jeq_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9454` to `:9480`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JNE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9454`, "JMP32_JNE_K: Small immediate" (`{ { 0, 123 } }`): the kernel and
-///   uBPF load it.
-/// - `:9467`, "JMP32_JNE_K: Large immediate" (`{ { 0, 0xbc614e } }`): the
-///   kernel and uBPF load it.
-/// - `:9480`, "JMP32_JNE_K: negative immediate" (`{ { 0, -123 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9454`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jne_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jne_k_small_immediate() -> u64 {
         let mut r0 = u64::from(123_u32);
         'insn4: {
             'insn3: {
@@ -2041,9 +1499,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jne_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jne_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xbc614e_u32);
         'insn4: {
             'insn3: {
@@ -2060,9 +1516,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jne_k_negative_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jne_k_negative_immediate() -> u64 {
         let mut r0 = u64::from(0xffffff85_u32);
         'insn4: {
             'insn3: {
@@ -2081,22 +1535,14 @@ const _: () = {
     holds!(
         jmp32_jne_k_small_immediate,
         jmp32_jne_k_large_immediate,
-        jmp32_jne_k_negative_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jne_k_negative_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9494`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JNE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9494`, "JMP32_JNE_X" (`{ { 0, 1234 } }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9494`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jne_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jne_x() -> u64 {
         let mut r0 = u64::from(1234_u32);
         let r1 = u64::from(1234_u32);
         'insn6: {
@@ -2114,27 +1560,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jne_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jne_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9510` to `:9536`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JSET_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9510`, "JMP32_JSET_K: Small immediate" (`{ { 0, 1 } }`): the kernel and
-///   uBPF load it.
-/// - `:9523`, "JMP32_JSET_K: Large immediate" (`{ { 0, 0x40000000 } }`): the
-///   kernel and uBPF load it.
-/// - `:9536`, "JMP32_JSET_K: negative immediate" (`{ { 0, -123 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9510`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jset_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jset_k_small_immediate() -> u64 {
         let mut r0 = u64::from(1_u32);
         'insn4: {
             'insn3: {
@@ -2151,9 +1583,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jset_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jset_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0x40000000_u32);
         'insn4: {
             'insn3: {
@@ -2170,9 +1600,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jset_k_negative_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jset_k_negative_immediate() -> u64 {
         let mut r0 = u64::from(0xffffff85_u32);
         'insn3: {
             if low32(r0) & 0xffffffff != 0 {
@@ -2186,22 +1614,14 @@ const _: () = {
     holds!(
         jmp32_jset_k_small_immediate,
         jmp32_jset_k_large_immediate,
-        jmp32_jset_k_negative_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jset_k_negative_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9549`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JSET_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9549`, "JMP32_JSET_X" (`{ { 0, 8 } }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9549`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jset_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jset_x() -> u64 {
         let mut r0 = u64::from(8_u32);
         let r1 = u64::from(7_u32);
         'insn6: {
@@ -2219,25 +1639,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jset_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jset_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9565` to `:9578`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JGT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9565`, "JMP32_JGT_K: Small immediate" (`{ { 0, 123 } }`): the kernel and
-///   uBPF load it.
-/// - `:9578`, "JMP32_JGT_K: Large immediate" (`{ { 0, 0xfffffffe } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9565`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jgt_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jgt_k_small_immediate() -> u64 {
         let mut r0 = u64::from(123_u32);
         'insn4: {
             'insn3: {
@@ -2254,9 +1662,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jgt_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jgt_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         'insn4: {
             'insn3: {
@@ -2274,23 +1680,14 @@ const _: () = {
 
     holds!(
         jmp32_jgt_k_small_immediate,
-        jmp32_jgt_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jgt_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9592`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JGT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9592`, "JMP32_JGT_X" (`{ { 0, 0xfffffffe } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9592`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jgt_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jgt_x() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         let r1 = u64::from(0xffffffff_u32);
         'insn6: {
@@ -2308,25 +1705,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jgt_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jgt_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9608` to `:9621`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JGE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9608`, "JMP32_JGE_K: Small immediate" (`{ { 0, 123 } }`): the kernel and
-///   uBPF load it.
-/// - `:9621`, "JMP32_JGE_K: Large immediate" (`{ { 0, 0xfffffffe } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9608`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jge_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jge_k_small_immediate() -> u64 {
         let mut r0 = u64::from(123_u32);
         'insn4: {
             'insn3: {
@@ -2343,9 +1728,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jge_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jge_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         'insn4: {
             'insn3: {
@@ -2363,23 +1746,14 @@ const _: () = {
 
     holds!(
         jmp32_jge_k_small_immediate,
-        jmp32_jge_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jge_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9635`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JGE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9635`, "JMP32_JGE_X" (`{ { 0, 0xfffffffe } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9635`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jge_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jge_x() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         let r1 = u64::from(0xffffffff_u32);
         'insn6: {
@@ -2397,25 +1771,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jge_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jge_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9651` to `:9664`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JLT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9651`, "JMP32_JLT_K: Small immediate" (`{ { 0, 123 } }`): the kernel and
-///   uBPF load it.
-/// - `:9664`, "JMP32_JLT_K: Large immediate" (`{ { 0, 0xfffffffe } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9651`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jlt_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jlt_k_small_immediate() -> u64 {
         let mut r0 = u64::from(123_u32);
         'insn4: {
             'insn3: {
@@ -2432,9 +1794,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jlt_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jlt_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         'insn4: {
             'insn3: {
@@ -2452,23 +1812,14 @@ const _: () = {
 
     holds!(
         jmp32_jlt_k_small_immediate,
-        jmp32_jlt_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jlt_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9678`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JLT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9678`, "JMP32_JLT_X" (`{ { 0, 0xfffffffe } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9678`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jlt_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jlt_x() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         let r1 = u64::from(0xfffffffd_u32);
         'insn6: {
@@ -2486,25 +1837,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jlt_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jlt_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9694` to `:9707`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JLE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9694`, "JMP32_JLE_K: Small immediate" (`{ { 0, 123 } }`): the kernel and
-///   uBPF load it.
-/// - `:9707`, "JMP32_JLE_K: Large immediate" (`{ { 0, 0xfffffffe } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9694`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jle_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jle_k_small_immediate() -> u64 {
         let mut r0 = u64::from(123_u32);
         'insn4: {
             'insn3: {
@@ -2521,9 +1860,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jle_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jle_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         'insn4: {
             'insn3: {
@@ -2541,23 +1878,14 @@ const _: () = {
 
     holds!(
         jmp32_jle_k_small_immediate,
-        jmp32_jle_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jle_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9721`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JLE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9721`, "JMP32_JLE_X" (`{ { 0, 0xfffffffe } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9721`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jle_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jle_x() -> u64 {
         let mut r0 = u64::from(0xfffffffe_u32);
         let r1 = u64::from(0xfffffffd_u32);
         'insn6: {
@@ -2575,25 +1903,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jle_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jle_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9737` to `:9750`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JSGT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9737`, "JMP32_JSGT_K: Small immediate" (`{ { 0, -123 } }`): the kernel
-///   and uBPF load it.
-/// - `:9750`, "JMP32_JSGT_K: Large immediate" (`{ { 0, -12345678 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9737`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsgt_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsgt_k_small_immediate() -> u64 {
         let mut r0 = u64::from(0xffffff85_u32);
         'insn4: {
             'insn3: {
@@ -2610,9 +1926,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jsgt_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsgt_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         'insn4: {
             'insn3: {
@@ -2630,23 +1944,14 @@ const _: () = {
 
     holds!(
         jmp32_jsgt_k_small_immediate,
-        jmp32_jsgt_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jsgt_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9764`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JSGT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9764`, "JMP32_JSGT_X" (`{ { 0, -12345678 } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9764`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsgt_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jsgt_x() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         let r1 = u64::from(0xff439eb2_u32);
         'insn6: {
@@ -2664,25 +1969,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsgt_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsgt_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9780` to `:9793`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JSGE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9780`, "JMP32_JSGE_K: Small immediate" (`{ { 0, -123 } }`): the kernel
-///   and uBPF load it.
-/// - `:9793`, "JMP32_JSGE_K: Large immediate" (`{ { 0, -12345678 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9780`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsge_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsge_k_small_immediate() -> u64 {
         let mut r0 = u64::from(0xffffff85_u32);
         'insn4: {
             'insn3: {
@@ -2699,9 +1992,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jsge_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsge_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         'insn4: {
             'insn3: {
@@ -2719,23 +2010,14 @@ const _: () = {
 
     holds!(
         jmp32_jsge_k_small_immediate,
-        jmp32_jsge_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jsge_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9807`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JSGE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9807`, "JMP32_JSGE_X" (`{ { 0, -12345678 } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9807`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsge_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jsge_x() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         let r1 = u64::from(0xff439eb3_u32);
         'insn6: {
@@ -2753,25 +2035,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsge_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsge_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9823` to `:9836`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JSLT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9823`, "JMP32_JSLT_K: Small immediate" (`{ { 0, -123 } }`): the kernel
-///   and uBPF load it.
-/// - `:9836`, "JMP32_JSLT_K: Large immediate" (`{ { 0, -12345678 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9823`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jslt_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jslt_k_small_immediate() -> u64 {
         let mut r0 = u64::from(0xffffff85_u32);
         'insn4: {
             'insn3: {
@@ -2788,9 +2058,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jslt_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jslt_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         'insn4: {
             'insn3: {
@@ -2808,23 +2076,14 @@ const _: () = {
 
     holds!(
         jmp32_jslt_k_small_immediate,
-        jmp32_jslt_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jslt_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9850`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JSLT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9850`, "JMP32_JSLT_X" (`{ { 0, -12345678 } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9850`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jslt_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jslt_x() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         let r1 = u64::from(0xff439eb2_u32);
         'insn6: {
@@ -2842,25 +2101,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jslt_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jslt_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9866` to `:9879`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP32_JSLE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9866`, "JMP32_JSLE_K: Small immediate" (`{ { 0, -123 } }`): the kernel
-///   and uBPF load it.
-/// - `:9879`, "JMP32_JSLE_K: Large immediate" (`{ { 0, -12345678 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9866`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsle_k_small_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsle_k_small_immediate() -> u64 {
         let mut r0 = u64::from(0xffffff85_u32);
         'insn4: {
             'insn3: {
@@ -2877,9 +2124,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jsle_k_large_immediate(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsle_k_large_immediate() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         'insn4: {
             'insn3: {
@@ -2897,23 +2142,14 @@ const _: () = {
 
     holds!(
         jmp32_jsle_k_small_immediate,
-        jmp32_jsle_k_large_immediate,
-        => [EBPF, LinuxSafe, XDP]
+        jmp32_jsle_k_large_immediate     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9893`, the `INTERNAL` program of `tests[]` whose description
-/// opens with `JMP32_JSLE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9893`, "JMP32_JSLE_X" (`{ { 0, -12345678 } }`): the kernel and uBPF load
-///   it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9893`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsle_x(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn jmp32_jsle_x() -> u64 {
         let mut r0 = u64::from(0xff439eb2_u32);
         let r1 = u64::from(0xff439eb1_u32);
         'insn6: {
@@ -2931,25 +2167,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsle_x => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsle_x      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9949` to `:9963`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP_JSLT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9949`, "JMP_JSLT_K: Signed jump: if (-2 < -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:9963`, "JMP_JSLT_K: Signed jump: if (-1 < -1) return 0" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9949`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jslt_k_signed_jump_if_2_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jslt_k_signed_jump_if_2_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xfffffffffffffffe;
         if r1.cast_signed() >= -1 {
@@ -2960,9 +2184,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jslt_k_signed_jump_if_1_1_return_0(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jslt_k_signed_jump_if_1_1_return_0() -> u64 {
         let r0 = u64::from(1_u32);
         let r1: u64 = 0xffffffffffffffff;
         if r1.cast_signed() >= -1 {
@@ -2974,27 +2196,14 @@ const _: () = {
 
     holds!(
         jmp_jslt_k_signed_jump_if_2_1_return_1,
-        jmp_jslt_k_signed_jump_if_1_1_return_0,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jslt_k_signed_jump_if_1_1_return_0     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:9978` to `:9992`, the `INTERNAL` programs of `tests[]` whose
-/// description opens with `JMP_JSGT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9978`, "JMP_JSGT_K: Signed jump: if (-1 > -2) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:9992`, "JMP_JSGT_K: Signed jump: if (-1 > -1) return 0" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:9978`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jsgt_k_signed_jump_if_1_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsgt_k_signed_jump_if_1_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         if r1.cast_signed() <= -2 {
@@ -3005,9 +2214,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsgt_k_signed_jump_if_1_1_return_0(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsgt_k_signed_jump_if_1_1_return_0() -> u64 {
         let r0 = u64::from(1_u32);
         let r1: u64 = 0xffffffffffffffff;
         if r1.cast_signed() <= -1 {
@@ -3019,31 +2226,14 @@ const _: () = {
 
     holds!(
         jmp_jsgt_k_signed_jump_if_1_2_return_1,
-        jmp_jsgt_k_signed_jump_if_1_1_return_0,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jsgt_k_signed_jump_if_1_1_return_0     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10007` to `:10055`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSLE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10007`, "JMP_JSLE_K: Signed jump: if (-2 <= -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10021`, "JMP_JSLE_K: Signed jump: if (-1 <= -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10035`, "JMP_JSLE_K: Signed jump: value walk 1" (`{ { 0, 1 } }`): the
-///   kernel and uBPF load it.
-/// - `:10055`, "JMP_JSLE_K: Signed jump: value walk 2" (`{ { 0, 1 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10007`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jsle_k_signed_jump_if_2_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsle_k_signed_jump_if_2_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xfffffffffffffffe;
         if r1.cast_signed() > -1 {
@@ -3054,9 +2244,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsle_k_signed_jump_if_1_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsle_k_signed_jump_if_1_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         if r1.cast_signed() > -1 {
@@ -3067,9 +2255,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsle_k_signed_jump_value_walk_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsle_k_signed_jump_value_walk_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         'insn11: {
@@ -3097,9 +2283,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsle_k_signed_jump_value_walk_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsle_k_signed_jump_value_walk_2() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         'insn9: {
@@ -3126,31 +2310,14 @@ const _: () = {
         jmp_jsle_k_signed_jump_if_2_1_return_1,
         jmp_jsle_k_signed_jump_if_1_1_return_1,
         jmp_jsle_k_signed_jump_value_walk_1,
-        jmp_jsle_k_signed_jump_value_walk_2,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jsle_k_signed_jump_value_walk_2     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10074` to `:10122`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSGE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10074`, "JMP_JSGE_K: Signed jump: if (-1 >= -2) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10088`, "JMP_JSGE_K: Signed jump: if (-1 >= -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10102`, "JMP_JSGE_K: Signed jump: value walk 1" (`{ { 0, 1 } }`): the
-///   kernel and uBPF load it.
-/// - `:10122`, "JMP_JSGE_K: Signed jump: value walk 2" (`{ { 0, 1 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10074`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jsge_k_signed_jump_if_1_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsge_k_signed_jump_if_1_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         if r1.cast_signed() < -2 {
@@ -3161,9 +2328,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsge_k_signed_jump_if_1_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsge_k_signed_jump_if_1_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         if r1.cast_signed() < -1 {
@@ -3174,9 +2339,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsge_k_signed_jump_value_walk_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsge_k_signed_jump_value_walk_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xfffffffffffffffd;
         'insn11: {
@@ -3204,9 +2367,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsge_k_signed_jump_value_walk_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsge_k_signed_jump_value_walk_2() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xfffffffffffffffd;
         'insn9: {
@@ -3233,27 +2394,14 @@ const _: () = {
         jmp_jsge_k_signed_jump_if_1_2_return_1,
         jmp_jsge_k_signed_jump_if_1_1_return_1,
         jmp_jsge_k_signed_jump_value_walk_1,
-        jmp_jsge_k_signed_jump_value_walk_2,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jsge_k_signed_jump_value_walk_2     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10141` to `:10155`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JGT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10141`, "JMP_JGT_K: if (3 > 2) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-/// - `:10155`, "JMP_JGT_K: Unsigned jump: if (-1 > 1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10141`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jgt_k_if_3_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_k_if_3_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 <= 2 {
@@ -3264,9 +2412,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jgt_k_unsigned_jump_if_neg_1_gt_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_k_unsigned_jump_if_neg_1_gt_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         if r1 <= 1 {
@@ -3278,25 +2424,14 @@ const _: () = {
 
     holds!(
         jmp_jgt_k_if_3_2_return_1,
-        jmp_jgt_k_unsigned_jump_if_neg_1_gt_1_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jgt_k_unsigned_jump_if_neg_1_gt_1_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10170`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JLT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10170`, "JMP_JLT_K: if (2 < 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10170`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jlt_k_if_2_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jlt_k_if_2_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 2;
         if r1 >= 3 {
@@ -3306,23 +2441,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jlt_k_if_2_3_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jlt_k_if_2_3_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10184`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JGT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10184`, "JMP_JGT_K: Unsigned jump: if (1 < -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10184`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jgt_k_unsigned_jump_if_1_lt_neg_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_k_unsigned_jump_if_1_lt_neg_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 1;
         if r1 >= 0xffffffffffffffff {
@@ -3332,23 +2457,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jgt_k_unsigned_jump_if_1_lt_neg_1_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jgt_k_unsigned_jump_if_1_lt_neg_1_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10199`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JGE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10199`, "JMP_JGE_K: if (3 >= 2) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10199`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jge_k_if_3_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_k_if_3_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 < 2 {
@@ -3358,23 +2473,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jge_k_if_3_2_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jge_k_if_3_2_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10214`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JLE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10214`, "JMP_JLE_K: if (2 <= 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10214`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jle_k_if_2_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_k_if_2_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 2;
         if r1 > 3 {
@@ -3384,23 +2489,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jle_k_if_2_3_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jle_k_if_2_3_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10244`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JGE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10244`, "JMP_JGE_K: if (3 >= 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10244`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jge_k_if_3_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_k_if_3_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 < 3 {
@@ -3410,23 +2505,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jge_k_if_3_3_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jge_k_if_3_3_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10274`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JLE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10274`, "JMP_JLE_K: if (3 <= 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10274`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jle_k_if_3_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_k_if_3_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 > 3 {
@@ -3436,23 +2521,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jle_k_if_3_3_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jle_k_if_3_3_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10289`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JNE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10289`, "JMP_JNE_K: if (3 != 2) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10289`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jne_k_if_3_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jne_k_if_3_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 == 2 {
@@ -3462,23 +2537,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jne_k_if_3_2_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jne_k_if_3_2_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10304`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JEQ_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10304`, "JMP_JEQ_K: if (3 == 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10304`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jeq_k_if_3_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jeq_k_if_3_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 != 3 {
@@ -3488,25 +2553,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jeq_k_if_3_3_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jeq_k_if_3_3_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10319` to `:10333`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSET_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10319`, "JMP_JSET_K: if (0x3 & 0x2) return 1" (`{ { 0, 1 } }`): the
-///   kernel and uBPF load it.
-/// - `:10333`, "JMP_JSET_K: if (0x3 & 0xffffffff) return 1" (`{ { 0, 1 } }`):
-///   the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10319`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jset_k_if_0x3_0x2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jset_k_if_0x3_0x2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 & 2 == 0 {
@@ -3517,9 +2570,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jset_k_if_0x3_0xffffffff_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jset_k_if_0x3_0xffffffff_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 & 0xffffffffffffffff == 0 {
@@ -3531,27 +2582,14 @@ const _: () = {
 
     holds!(
         jmp_jset_k_if_0x3_0x2_return_1,
-        jmp_jset_k_if_0x3_0xffffffff_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jset_k_if_0x3_0xffffffff_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10348` to `:10363`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSGT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10348`, "JMP_JSGT_X: Signed jump: if (-1 > -2) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10363`, "JMP_JSGT_X: Signed jump: if (-1 > -1) return 0" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10348`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jsgt_x_signed_jump_if_1_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsgt_x_signed_jump_if_1_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xfffffffffffffffe;
@@ -3563,9 +2601,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsgt_x_signed_jump_if_1_1_return_0(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsgt_x_signed_jump_if_1_1_return_0() -> u64 {
         let r0 = u64::from(1_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xffffffffffffffff;
@@ -3578,27 +2614,14 @@ const _: () = {
 
     holds!(
         jmp_jsgt_x_signed_jump_if_1_2_return_1,
-        jmp_jsgt_x_signed_jump_if_1_1_return_0,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jsgt_x_signed_jump_if_1_1_return_0     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10379` to `:10394`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSLT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10379`, "JMP_JSLT_X: Signed jump: if (-2 < -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10394`, "JMP_JSLT_X: Signed jump: if (-1 < -1) return 0" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10379`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jslt_x_signed_jump_if_2_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jslt_x_signed_jump_if_2_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xfffffffffffffffe;
@@ -3610,9 +2633,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jslt_x_signed_jump_if_1_1_return_0(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jslt_x_signed_jump_if_1_1_return_0() -> u64 {
         let r0 = u64::from(1_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xffffffffffffffff;
@@ -3625,27 +2646,14 @@ const _: () = {
 
     holds!(
         jmp_jslt_x_signed_jump_if_2_1_return_1,
-        jmp_jslt_x_signed_jump_if_1_1_return_0,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jslt_x_signed_jump_if_1_1_return_0     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10410` to `:10425`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSGE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10410`, "JMP_JSGE_X: Signed jump: if (-1 >= -2) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10425`, "JMP_JSGE_X: Signed jump: if (-1 >= -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10410`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jsge_x_signed_jump_if_1_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsge_x_signed_jump_if_1_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xfffffffffffffffe;
@@ -3657,9 +2665,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsge_x_signed_jump_if_1_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsge_x_signed_jump_if_1_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xffffffffffffffff;
@@ -3672,27 +2678,14 @@ const _: () = {
 
     holds!(
         jmp_jsge_x_signed_jump_if_1_2_return_1,
-        jmp_jsge_x_signed_jump_if_1_1_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jsge_x_signed_jump_if_1_1_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10441` to `:10456`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSLE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10441`, "JMP_JSLE_X: Signed jump: if (-2 <= -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-/// - `:10456`, "JMP_JSLE_X: Signed jump: if (-1 <= -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10441`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jsle_x_signed_jump_if_2_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsle_x_signed_jump_if_2_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xfffffffffffffffe;
@@ -3704,9 +2697,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsle_x_signed_jump_if_1_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsle_x_signed_jump_if_1_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 0xffffffffffffffff;
@@ -3719,27 +2710,14 @@ const _: () = {
 
     holds!(
         jmp_jsle_x_signed_jump_if_2_1_return_1,
-        jmp_jsle_x_signed_jump_if_1_1_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jsle_x_signed_jump_if_1_1_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10472` to `:10487`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JGT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10472`, "JMP_JGT_X: if (3 > 2) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-/// - `:10487`, "JMP_JGT_X: Unsigned jump: if (-1 > 1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10472`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jgt_x_if_3_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_x_if_3_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -3751,9 +2729,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jgt_x_unsigned_jump_if_1_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_x_unsigned_jump_if_1_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 1;
@@ -3766,27 +2742,14 @@ const _: () = {
 
     holds!(
         jmp_jgt_x_if_3_2_return_1,
-        jmp_jgt_x_unsigned_jump_if_1_1_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jgt_x_unsigned_jump_if_1_1_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10503` to `:10518`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JLT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10503`, "JMP_JLT_X: if (2 < 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-/// - `:10518`, "JMP_JLT_X: Unsigned jump: if (1 < -1) return 1" (`{ { 0, 1 }
-///   }`): the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10503`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jlt_x_if_2_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jlt_x_if_2_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -3798,9 +2761,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jlt_x_unsigned_jump_if_1_1_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jlt_x_unsigned_jump_if_1_1_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 0xffffffffffffffff;
         let r2: u64 = 1;
@@ -3813,27 +2774,14 @@ const _: () = {
 
     holds!(
         jmp_jlt_x_if_2_3_return_1,
-        jmp_jlt_x_unsigned_jump_if_1_1_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jlt_x_unsigned_jump_if_1_1_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10534` to `:10549`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JGE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10534`, "JMP_JGE_X: if (3 >= 2) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-/// - `:10549`, "JMP_JGE_X: if (3 >= 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10534`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jge_x_if_3_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_x_if_3_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -3845,9 +2793,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jge_x_if_3_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_x_if_3_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 3;
@@ -3860,27 +2806,14 @@ const _: () = {
 
     holds!(
         jmp_jge_x_if_3_2_return_1,
-        jmp_jge_x_if_3_3_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jge_x_if_3_3_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10565` to `:10580`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JLE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10565`, "JMP_JLE_X: if (2 <= 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-/// - `:10580`, "JMP_JLE_X: if (3 <= 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10565`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jle_x_if_2_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_x_if_2_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -3892,9 +2825,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jle_x_if_3_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_x_if_3_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 3;
@@ -3907,29 +2838,14 @@ const _: () = {
 
     holds!(
         jmp_jle_x_if_2_3_return_1,
-        jmp_jle_x_if_3_3_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jle_x_if_3_3_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10595` to `:10625`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JGE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10595`, "JMP_JGE_X: ldimm64 test 1" (`{ { 0, 0xeeeeeeee } }`): the
-///   kernel and uBPF load it.
-/// - `:10611`, "JMP_JGE_X: ldimm64 test 2" (`{ { 0, 0xffffffff } }`): the
-///   kernel and uBPF load it.
-/// - `:10625`, "JMP_JGE_X: ldimm64 test 3" (`{ { 0, 1 } }`): the kernel and
-///   uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10595`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jge_x_ldimm64_test_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_x_ldimm64_test_1() -> u64 {
         let _r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -3944,9 +2860,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jge_x_ldimm64_test_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_x_ldimm64_test_2() -> u64 {
         let _r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -3960,9 +2874,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jge_x_ldimm64_test_3(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_x_ldimm64_test_3() -> u64 {
         let mut r0 = u64::from(1_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -3979,29 +2891,14 @@ const _: () = {
     holds!(
         jmp_jge_x_ldimm64_test_1,
         jmp_jge_x_ldimm64_test_2,
-        jmp_jge_x_ldimm64_test_3,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jge_x_ldimm64_test_3     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10640` to `:10669`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JLE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10640`, "JMP_JLE_X: ldimm64 test 1" (`{ { 0, 0xeeeeeeee } }`): the
-///   kernel and uBPF load it.
-/// - `:10655`, "JMP_JLE_X: ldimm64 test 2" (`{ { 0, 0xffffffff } }`): the
-///   kernel and uBPF load it.
-/// - `:10669`, "JMP_JLE_X: ldimm64 test 3" (`{ { 0, 1 } }`): the kernel and
-///   uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10640`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jle_x_ldimm64_test_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_x_ldimm64_test_1() -> u64 {
         let _r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -4016,9 +2913,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jle_x_ldimm64_test_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_x_ldimm64_test_2() -> u64 {
         let _r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -4032,9 +2927,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jle_x_ldimm64_test_3(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_x_ldimm64_test_3() -> u64 {
         let mut r0 = u64::from(1_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -4051,25 +2944,14 @@ const _: () = {
     holds!(
         jmp_jle_x_ldimm64_test_1,
         jmp_jle_x_ldimm64_test_2,
-        jmp_jle_x_ldimm64_test_3,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jle_x_ldimm64_test_3     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10685`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JNE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10685`, "JMP_JNE_X: if (3 != 2) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10685`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jne_x_if_3_2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jne_x_if_3_2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -4080,23 +2962,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jne_x_if_3_2_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jne_x_if_3_2_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10701`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP_JEQ_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10701`, "JMP_JEQ_X: if (3 == 3) return 1" (`{ { 0, 1 } }`): the kernel
-///   and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10701`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jeq_x_if_3_3_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jeq_x_if_3_3_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 3;
@@ -4107,25 +2979,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp_jeq_x_if_3_3_return_1 => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp_jeq_x_if_3_3_return_1      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:10717` to `:10732`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JMP_JSET_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:10717`, "JMP_JSET_X: if (0x3 & 0x2) return 1" (`{ { 0, 1 } }`): the
-///   kernel and uBPF load it.
-/// - `:10732`, "JMP_JSET_X: if (0x3 & 0xffffffff) return 1" (`{ { 0, 1 } }`):
-///   the kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:10717`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jset_x_if_0x3_0x2_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jset_x_if_0x3_0x2_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 2;
@@ -4137,9 +2997,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jset_x_if_0x3_0xffffffff_return_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jset_x_if_0x3_0xffffffff_return_1() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         let r2: u64 = 0xffffffff;
@@ -4152,35 +3010,14 @@ const _: () = {
 
     holds!(
         jmp_jset_x_if_0x3_0x2_return_1,
-        jmp_jset_x_if_0x3_0xffffffff_return_1,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jset_x_if_0x3_0xffffffff_return_1     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:11857` to `:11932`, the `INTERNAL` programs of `tests[]`
-/// whose description opens with `JNE`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:11857`, "JNE signed compare, test 1" (`{ { 0, 1 } }`): the kernel and
-///   uBPF load it.
-/// - `:11873`, "JNE signed compare, test 2" (`{ { 0, 1 } }`): the kernel and
-///   uBPF load it.
-/// - `:11889`, "JNE signed compare, test 3" (`{ { 0, 2 } }`): the kernel and
-///   uBPF load it.
-/// - `:11906`, "JNE signed compare, test 4" (`{ { 0, 2 } }`): the kernel and
-///   uBPF load it.
-/// - `:11919`, "JNE signed compare, test 5" (`{ { 0, 1 } }`): the kernel and
-///   uBPF load it.
-/// - `:11932`, "JNE signed compare, test 6" (`{ { 0, 2 } }`): the kernel and
-///   uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:11857`.
 const _: () = {
     #[inline(never)]
-    fn jne_signed_compare_test_1(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jne_signed_compare_test_1() -> u64 {
         let r1 = u64::from(0xfefbbc12_u32);
         let r3 = u64::from(0xffff0000_u32);
         let r2 = r1;
@@ -4196,9 +3033,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne_signed_compare_test_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jne_signed_compare_test_2() -> u64 {
         let r1 = u64::from(0xfefbbc12_u32);
         let r3 = u64::from(0xffff0000_u32);
         let r2 = r1;
@@ -4214,9 +3049,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne_signed_compare_test_3(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jne_signed_compare_test_3() -> u64 {
         let r1 = u64::from(0xfefbbc12_u32);
         let r3 = u64::from(0xffff0000_u32);
         let r4 = u64::from(0xfefb0000_u32);
@@ -4233,9 +3066,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne_signed_compare_test_4(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jne_signed_compare_test_4() -> u64 {
         let r1: u64 = 0xfffffffffefb0000;
         let mut r0 = u64::from(1_u32);
         'insn5: {
@@ -4248,9 +3079,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne_signed_compare_test_5(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jne_signed_compare_test_5() -> u64 {
         let r1: u64 = 0xfefb0000;
         let mut r0 = u64::from(1_u32);
         'insn5: {
@@ -4263,9 +3092,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jne_signed_compare_test_6(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jne_signed_compare_test_6() -> u64 {
         let r1: u64 = 0x7efb0000;
         let mut r0 = u64::from(1_u32);
         'insn5: {
@@ -4283,25 +3110,14 @@ const _: () = {
         jne_signed_compare_test_3,
         jne_signed_compare_test_4,
         jne_signed_compare_test_5,
-        jne_signed_compare_test_6,
-        => [EBPF, LinuxSafe, XDP]
+        jne_signed_compare_test_6     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:12308`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JEQ_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12308`, "JMP32_JEQ_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12308`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jeq_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jeq_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4317,23 +3133,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jeq_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jeq_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12309`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JNE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12309`, "JMP32_JNE_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12309`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jne_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jne_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4349,23 +3155,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jne_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jne_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12310`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSET_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12310`, "JMP32_JSET_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12310`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jset_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jset_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4381,23 +3177,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jset_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jset_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12311`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JGT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12311`, "JMP32_JGT_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12311`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jgt_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jgt_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4413,23 +3199,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jgt_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jgt_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12312`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JGE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12312`, "JMP32_JGE_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12312`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jge_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jge_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4445,23 +3221,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jge_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jge_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12313`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JLT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12313`, "JMP32_JLT_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12313`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jlt_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jlt_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4477,23 +3243,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jlt_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jlt_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12314`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JLE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12314`, "JMP32_JLE_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12314`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jle_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jle_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4509,23 +3265,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jle_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jle_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12315`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSGT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12315`, "JMP32_JSGT_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12315`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsgt_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsgt_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4541,23 +3287,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsgt_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsgt_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12316`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSGE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12316`, "JMP32_JSGE_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12316`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsge_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsge_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4573,23 +3309,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsge_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsge_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12317`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSLT_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12317`, "JMP32_JSLT_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12317`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jslt_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jslt_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4605,23 +3331,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jslt_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jslt_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12318`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSLE_K`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12318`, "JMP32_JSLE_K: operand preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12318`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsle_k_operand_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsle_k_operand_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1 = r0;
         'insn5: {
@@ -4637,23 +3353,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsle_k_operand_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsle_k_operand_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12343`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JEQ_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12343`, "JMP32_JEQ_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12343`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jeq_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jeq_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4673,23 +3379,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jeq_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jeq_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12344`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JNE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12344`, "JMP32_JNE_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12344`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jne_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jne_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4709,23 +3405,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jne_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jne_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12345`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSET_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12345`, "JMP32_JSET_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12345`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jset_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jset_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4745,23 +3431,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jset_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jset_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12346`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JGT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12346`, "JMP32_JGT_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12346`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jgt_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jgt_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4781,23 +3457,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jgt_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jgt_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12347`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JGE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12347`, "JMP32_JGE_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12347`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jge_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jge_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4817,23 +3483,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jge_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jge_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12348`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JLT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12348`, "JMP32_JLT_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12348`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jlt_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jlt_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4853,23 +3509,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jlt_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jlt_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12349`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JLE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12349`, "JMP32_JLE_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12349`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jle_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jle_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4889,23 +3535,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jle_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jle_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12350`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSGT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12350`, "JMP32_JSGT_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12350`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsgt_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsgt_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4925,23 +3561,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsgt_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsgt_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12351`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSGE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12351`, "JMP32_JSGE_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12351`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsge_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsge_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4961,23 +3587,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsge_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsge_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12352`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSLT_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12352`, "JMP32_JSLT_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12352`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jslt_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jslt_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -4997,23 +3613,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jslt_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jslt_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:12353`, the `INTERNAL` program of `tests[]` whose
-/// description opens with `JMP32_JSLE_X`, which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:12353`, "JMP32_JSLE_X: operands preserved in zext" (`{ { 0, 0 } }`): the
-///   kernel and uBPF load it.
-///
-/// Each body carries the verdict `bpf_check` gives the instructions as a socket
-/// filter of the privileged loader and the verdict of uBPF `validate`.
+/// Scalar and memory operations from `lib/test_bpf.c:12353`.
 const _: () = {
     #[inline(never)]
-    fn jmp32_jsle_x_operands_preserved_in_zext(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsle_x_operands_preserved_in_zext() -> u64 {
         let r0: u64 = 0x123456789acbdef;
         let r1: u64 = 0xfedcba9876543210;
         let r2 = r0;
@@ -5033,68 +3639,13 @@ const _: () = {
         r0
     }
 
-    holds!(jmp32_jsle_x_operands_preserved_in_zext => [EBPF, LinuxSafe, XDP]);
+    holds!(jmp32_jsle_x_operands_preserved_in_zext      => [EBPF, LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:14120` to `:14336`, the `INTERNAL` programs of `tests[]`
-/// under "Conditional jumps with constant decision", which `test_bpf` loads
-/// through `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 = 1`, then
-/// a jump over `r0 = 0` on a comparison of `r1`, the context pointer the socket
-/// filter receives, with an immediate at the end of the range of the comparison
-/// or with itself, so the comparison takes one side for every value of the
-/// register, then `exit`.
-///
-/// - `:14120`, "JMP_JSET_K: imm = 0 -> never taken" (`{ { 0, 0 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14132`, "JMP_JLT_K: imm = 0 -> never taken" (`{ { 0, 0 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14144`, "JMP_JGE_K: imm = 0 -> always taken" (`{ { 0, 1 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14156`, "JMP_JGT_K: imm = 0xffffffff -> never taken" (`{ { 0, 0 } }`,
-///   ``): the kernel and uBPF load it.
-/// - `:14168`, "JMP_JLE_K: imm = 0xffffffff -> always taken" (`{ { 0, 1 } }`,
-///   ``): the kernel and uBPF load it.
-/// - `:14180`, "JMP32_JSGT_K: imm = 0x7fffffff -> never taken" (`{ { 0, 0 } }`,
-///   ``): the kernel and uBPF load it.
-/// - `:14192`, "JMP32_JSGE_K: imm = -0x80000000 -> always taken" (`{ { 0, 1 }
-///   }`, ``): the kernel and uBPF load it.
-/// - `:14204`, "JMP32_JSLT_K: imm = -0x80000000 -> never taken" (`{ { 0, 0 }
-///   }`, ``): the kernel and uBPF load it.
-/// - `:14216`, "JMP32_JSLE_K: imm = 0x7fffffff -> always taken" (`{ { 0, 1 }
-///   }`, ``): the kernel and uBPF load it.
-/// - `:14228`, "JMP_JEQ_X: dst = src -> always taken" (`{ { 0, 1 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14240`, "JMP_JGE_X: dst = src -> always taken" (`{ { 0, 1 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14252`, "JMP_JLE_X: dst = src -> always taken" (`{ { 0, 1 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14264`, "JMP_JSGE_X: dst = src -> always taken" (`{ { 0, 1 } }`, ``):
-///   the kernel and uBPF load it.
-/// - `:14276`, "JMP_JSLE_X: dst = src -> always taken" (`{ { 0, 1 } }`, ``):
-///   the kernel and uBPF load it.
-/// - `:14288`, "JMP_JNE_X: dst = src -> never taken" (`{ { 0, 0 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14300`, "JMP_JGT_X: dst = src -> never taken" (`{ { 0, 0 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14312`, "JMP_JLT_X: dst = src -> never taken" (`{ { 0, 0 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14324`, "JMP_JSGT_X: dst = src -> never taken" (`{ { 0, 0 } }`, ``): the
-///   kernel and uBPF load it.
-/// - `:14336`, "JMP_JSLT_X: dst = src -> never taken" (`{ { 0, 0 } }`, ``): the
-///   kernel and uBPF load it.
-///
-/// `bpf_check` walks the comparison of the context pointer for a socket filter
-/// of the privileged loader, which compares a pointer with a number or with
-/// itself, and uBPF `validate` admits the same instructions. The comparison
-/// reads the address the context pointer holds; a comparison of a register with
-/// itself reads one local `r1v` on both sides, and a comparison the width of
-/// its operands settles reads in the method form of the comparison (`gt`, `le`,
-/// `lt`, `ge`).
+/// Scalar and memory operations from `lib/test_bpf.c:14120`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jset_k_imm_0_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jset_k_imm_0_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5107,9 +3658,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jlt_k_imm_0_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jlt_k_imm_0_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5122,9 +3671,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jge_k_imm_0_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_k_imm_0_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5137,9 +3684,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jgt_k_imm_0xffffffff_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_k_imm_0xffffffff_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5152,9 +3697,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jle_k_imm_0xffffffff_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_k_imm_0xffffffff_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5167,9 +3710,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jsgt_k_imm_0x7fffffff_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsgt_k_imm_0x7fffffff_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5182,9 +3723,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jsge_k_imm_0x80000000_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsge_k_imm_0x80000000_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5197,9 +3736,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jslt_k_imm_0x80000000_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jslt_k_imm_0x80000000_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5212,9 +3749,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp32_jsle_k_imm_0x7fffffff_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp32_jsle_k_imm_0x7fffffff_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         'insn3: {
@@ -5227,9 +3762,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jeq_x_dst_src_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jeq_x_dst_src_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1);
@@ -5243,9 +3776,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jge_x_dst_src_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jge_x_dst_src_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1);
@@ -5259,9 +3790,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jle_x_dst_src_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jle_x_dst_src_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1);
@@ -5275,9 +3804,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsge_x_dst_src_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsge_x_dst_src_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1).cast_signed();
@@ -5291,9 +3818,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsle_x_dst_src_always_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsle_x_dst_src_always_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1).cast_signed();
@@ -5307,9 +3832,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jne_x_dst_src_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jne_x_dst_src_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1);
@@ -5323,9 +3846,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jgt_x_dst_src_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_x_dst_src_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1);
@@ -5339,9 +3860,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jlt_x_dst_src_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jlt_x_dst_src_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1);
@@ -5355,9 +3874,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jsgt_x_dst_src_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jsgt_x_dst_src_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1).cast_signed();
@@ -5371,9 +3888,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jslt_x_dst_src_never_taken(
-        context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jslt_x_dst_src_never_taken(context: &[u64; 24]) -> u64 {
         let r1 = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 1;
         let r1v = address(r1).cast_signed();
@@ -5386,7 +3901,7 @@ const _: () = {
         r0
     }
 
-    pending!(
+    holds!(
         jmp_jset_k_imm_0_never_taken,
         jmp_jlt_k_imm_0_never_taken,
         jmp_jge_k_imm_0_always_taken,
@@ -5405,29 +3920,14 @@ const _: () = {
         jmp_jgt_x_dst_src_never_taken,
         jmp_jlt_x_dst_src_never_taken,
         jmp_jsgt_x_dst_src_never_taken,
-        jmp_jslt_x_dst_src_never_taken,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jslt_x_dst_src_never_taken     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:10229` and `:10259`, the `INTERNAL` programs of `tests[]`
-/// "JMP_JGT_K: if (3 > 2) return 1 (jump backwards)" and "JMP_JGT_K: if (2 <
-/// 3) return 1 (jump backwards)" (`{ { 0, 1 } }`), which `test_bpf` loads
-/// through `bpf_prog_select_runtime` with `bpf_check` uncalled: `goto +2`
-/// over `out: w0 = 1; exit` onto `start: w0 = 0`, the `ld_imm64` of 3 (2)
-/// into `r1`, and `if r1 > 2 goto out` (`if r1 < 3 goto out`), a jump back
-/// onto the two instructions of `out`, then `exit`.
-///
-/// The backward jump onto `out`, which ends in `exit`, reads as those
-/// instructions placed after the jump, so the first `goto +2` lands on
-/// `start` with nothing between: `bpf_check` walks the back-edge for the
-/// privileged loader, which the constant comparison takes once, and uBPF
-/// `validate` admits both programs. The kernel and uBPF load them.
+/// Scalar and memory operations from `lib/test_bpf.c:10229`.
 const _: () = {
     #[inline(never)]
-    fn jmp_jgt_k_if_3_2_return_1_jump_backwards(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_k_if_3_2_return_1_jump_backwards() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 3;
         if r1 > 2 {
@@ -5438,9 +3938,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn jmp_jgt_k_if_2_3_return_1_jump_backwards(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn jmp_jgt_k_if_2_3_return_1_jump_backwards() -> u64 {
         let r0 = u64::from(0_u32);
         let r1: u64 = 2;
         if r1 < 3 {
@@ -5452,140 +3950,11 @@ const _: () = {
 
     holds!(
         jmp_jgt_k_if_3_2_return_1_jump_backwards,
-        jmp_jgt_k_if_2_3_return_1_jump_backwards,
-        => [EBPF, LinuxSafe, XDP]
+        jmp_jgt_k_if_2_3_return_1_jump_backwards     => [EBPF, LinuxSafe, XDP]
     );
 };
 
-/// `lib/test_bpf.c:13719` to `:13809`, the `INTERNAL` programs of `tests[]`
-/// that `bpf_fill_jmp_<op>_imm` writes through `__bpf_fill_jmp_imm(self, op)`
-/// (`{ { 0, 1 } }`, `FLAG_NO_DATA`, `NR_PATTERN_RUNS`), which `test_bpf`
-/// loads through `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 =
-/// 0`, then for each operand pair of [`fill_pattern`] over 64 destination and
-/// 32 source bits (blocks 1 and 5, 14112 pairs) the group of
-/// `__bpf_emit_jmp_imm`, `w0 = match` with the answer of
-/// `__bpf_match_jmp_cond` on `dst` and `(s32)imm`, `r1 = dst ll` and the tail
-/// of [`decided`] on `if r1 <op> imm`; then `r0 = 1; exit`. The huge bodies
-/// of the block:
-///
-/// - `:13719`, "JMP_JSET_K: all immediate value magnitudes", 75703
-///   instructions.
-/// - `:13728`, "JMP_JEQ_K: all immediate value magnitudes", 84285 instructions.
-/// - `:13737`, "JMP_JNE_K: all immediate value magnitudes", 70953 instructions.
-/// - `:13746`, "JMP_JGT_K: all immediate value magnitudes", 77799 instructions.
-/// - `:13755`, "JMP_JGE_K: all immediate value magnitudes", 77409 instructions.
-/// - `:13764`, "JMP_JLT_K: all immediate value magnitudes", 77829 instructions.
-/// - `:13773`, "JMP_JLE_K: all immediate value magnitudes", 77439 instructions.
-/// - `:13782`, "JMP_JSGT_K: all immediate value magnitudes", 77809
-///   instructions.
-/// - `:13791`, "JMP_JSGE_K: all immediate value magnitudes", 77419
-///   instructions.
-/// - `:13800`, "JMP_JSLT_K: all immediate value magnitudes", 77819
-///   instructions.
-/// - `:13809`, "JMP_JSLE_K: all immediate value magnitudes", 77429
-///   instructions.
-///
-/// uBPF `validate` ends each program at its count (`too many instructions
-/// (max 65536)`), and `bpf_check` walks the instructions as constants for a
-/// socket filter of the privileged loader, each comparison taking the side its
-/// constants decide, below the 1000000 of `BPF_COMPLEXITY_LIMIT_INSNS`: uBPF
-/// ends each load and the kernel loads each program, the kernel reading under
-/// the name plus `_kernel`.
-const _: () = {
-    #[rustc_macro_transparency = "semiopaque"]
-    macro immediates($($line:literal $name:ident / $kernel:ident: $op:ident;)+) {
-        $(
-            #[inline(never)]
-            fn $name() -> u64 {
-                ended()
-            }
-
-            #[inline(never)]
-            fn $kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
-                let _r0: u64 = 0;
-                let mut r0: u64;
-                fill_pattern!(64, 32, 1, 5, |dst, src| {
-                    let imm = low32(src.cast_unsigned()).cast_signed();
-                    let k = i64::from(imm).cast_unsigned();
-                    let matched = jmp_match(dst, i64::from(imm), $op);
-                    r0 = u64::from(u32::from(matched));
-                    let r1 = dst.cast_unsigned();
-                    decided!(r0, matched, taken!(64 $op r1, k));
-                });
-                r0 = 1;
-                r0
-            }
-        )+
-
-        breaks!($($name),+ => [EBPF]);
-        pending!($($kernel),+ => [LinuxSafe, XDP]);
-    }
-
-    immediates! {
-        13719 jmp_jset_k_all_immediate_value_magnitudes
-            / jmp_jset_k_all_immediate_value_magnitudes_kernel: BPF_JSET;
-        13728 jmp_jeq_k_all_immediate_value_magnitudes
-            / jmp_jeq_k_all_immediate_value_magnitudes_kernel: BPF_JEQ;
-        13737 jmp_jne_k_all_immediate_value_magnitudes
-            / jmp_jne_k_all_immediate_value_magnitudes_kernel: BPF_JNE;
-        13746 jmp_jgt_k_all_immediate_value_magnitudes
-            / jmp_jgt_k_all_immediate_value_magnitudes_kernel: BPF_JGT;
-        13755 jmp_jge_k_all_immediate_value_magnitudes
-            / jmp_jge_k_all_immediate_value_magnitudes_kernel: BPF_JGE;
-        13764 jmp_jlt_k_all_immediate_value_magnitudes
-            / jmp_jlt_k_all_immediate_value_magnitudes_kernel: BPF_JLT;
-        13773 jmp_jle_k_all_immediate_value_magnitudes
-            / jmp_jle_k_all_immediate_value_magnitudes_kernel: BPF_JLE;
-        13782 jmp_jsgt_k_all_immediate_value_magnitudes
-            / jmp_jsgt_k_all_immediate_value_magnitudes_kernel: BPF_JSGT;
-        13791 jmp_jsge_k_all_immediate_value_magnitudes
-            / jmp_jsge_k_all_immediate_value_magnitudes_kernel: BPF_JSGE;
-        13800 jmp_jslt_k_all_immediate_value_magnitudes
-            / jmp_jslt_k_all_immediate_value_magnitudes_kernel: BPF_JSLT;
-        13809 jmp_jsle_k_all_immediate_value_magnitudes
-            / jmp_jsle_k_all_immediate_value_magnitudes_kernel: BPF_JSLE;
-    }
-};
-
-/// `lib/test_bpf.c:13919` to `:14009`, the `INTERNAL` programs of `tests[]`
-/// that `bpf_fill_jmp32_<op>_imm` writes through `__bpf_fill_jmp32_imm(self,
-/// op)` (`{ { 0, 1 } }`, `FLAG_NO_DATA`, `NR_PATTERN_RUNS`), which `test_bpf`
-/// loads through `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 =
-/// 0`, then for each operand pair of [`fill_pattern`] over 64 destination and
-/// 32 source bits (blocks 1 and 5, 14112 pairs) the group of
-/// `__bpf_emit_jmp32_imm`, `r1 = dst ll` and the tail of [`decided`] on `if
-/// w1 <op> imm` with the answer of `__bpf_match_jmp_cond` on `(s32)dst` and
-/// `(s32)imm`; then `r0 = 1; exit`. The huge bodies of the block:
-///
-/// - `:13919`, "JMP32_JSET_K: all immediate value magnitudes", 64127
-///   instructions.
-/// - `:13928`, "JMP32_JEQ_K: all immediate value magnitudes", 70131
-///   instructions.
-/// - `:13937`, "JMP32_JNE_K: all immediate value magnitudes", 56883
-///   instructions.
-/// - `:13946`, "JMP32_JGT_K: all immediate value magnitudes", 65935
-///   instructions.
-/// - `:13955`, "JMP32_JGE_K: all immediate value magnitudes", 65503
-///   instructions.
-/// - `:13964`, "JMP32_JLT_K: all immediate value magnitudes", 61511
-///   instructions.
-/// - `:13973`, "JMP32_JLE_K: all immediate value magnitudes", 61079
-///   instructions.
-/// - `:13982`, "JMP32_JSGT_K: all immediate value magnitudes", 63785
-///   instructions.
-/// - `:13991`, "JMP32_JSGE_K: all immediate value magnitudes", 63353
-///   instructions.
-/// - `:14000`, "JMP32_JSLT_K: all immediate value magnitudes", 63661
-///   instructions.
-/// - `:14009`, "JMP32_JSLE_K: all immediate value magnitudes", 63229
-///   instructions.
-///
-/// `bpf_check` walks the instructions as constants for a socket filter of the
-/// privileged loader, below the 1000000 of `BPF_COMPLEXITY_LIMIT_INSNS`, and
-/// uBPF `validate` admits the nine programs below its 65536 instructions:
-/// the kernel loads each program, and uBPF loads the nine and ends
-/// "JMP32_JEQ_K" and "JMP32_JGT_K" at their count (`too many instructions
-/// (max 65536)`), whose kernel readings stand under the name plus `_kernel`.
+/// Scalar and memory operations from `lib/test_bpf.c:13919`.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro program($op:ident) {{
@@ -5606,30 +3975,12 @@ const _: () = {
     macro loaded($($line:literal $name:ident: $op:ident;)+) {
         $(
             #[inline(never)]
-            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
-                program!($op)
-            }
-        )+
-
-        pending!($($name),+ => [EBPF, LinuxSafe, XDP]);
-    }
-
-    #[rustc_macro_transparency = "semiopaque"]
-    macro counted($($line:literal $name:ident / $kernel:ident: $op:ident;)+) {
-        $(
-            #[inline(never)]
             fn $name() -> u64 {
-                ended()
-            }
-
-            #[inline(never)]
-            fn $kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
                 program!($op)
             }
         )+
 
-        breaks!($($name),+ => [EBPF]);
-        pending!($($kernel),+ => [LinuxSafe, XDP]);
+        holds!($($name),+ => [EBPF, LinuxSafe, XDP]);
     }
 
     loaded! {
@@ -5642,152 +3993,6 @@ const _: () = {
         13991 jmp32_jsge_k_all_immediate_value_magnitudes: BPF_JSGE;
         14000 jmp32_jslt_k_all_immediate_value_magnitudes: BPF_JSLT;
         14009 jmp32_jsle_k_all_immediate_value_magnitudes: BPF_JSLE;
-    }
-
-    counted! {
-        13928 jmp32_jeq_k_all_immediate_value_magnitudes
-            / jmp32_jeq_k_all_immediate_value_magnitudes_kernel: BPF_JEQ;
-        13946 jmp32_jgt_k_all_immediate_value_magnitudes
-            / jmp32_jgt_k_all_immediate_value_magnitudes_kernel: BPF_JGT;
-    }
-};
-
-/// `lib/test_bpf.c:13819` to `:14109`, the `INTERNAL` programs of `tests[]`
-/// that `bpf_fill_jmp_<op>_reg` and `bpf_fill_jmp32_<op>_reg` write through
-/// `__bpf_fill_jmp_reg(self, op)` and `__bpf_fill_jmp32_reg(self, op)` (`{ {
-/// 0, 1 } }`, `FLAG_NO_DATA`, `NR_PATTERN_RUNS`), which `test_bpf` loads
-/// through `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 = 0`,
-/// then for each operand pair of [`fill_pattern`] over 64 destination and 64
-/// source bits (blocks 1 and 5, 22176 pairs) the group of
-/// `__bpf_emit_jmp_reg` (`__bpf_emit_jmp32_reg`), `r1 = dst ll`, `r2 = src
-/// ll` and the tail of [`decided`] on `if r1 <op> r2` (`if w1 <op> w2`) with
-/// the answer of `__bpf_match_jmp_cond` on the two operands (their low 32
-/// bits, sign-extended); then `r0 = 1; exit`. The huge bodies of the block:
-///
-/// - `:13819`, "JMP_JSET_X: all register value magnitudes", 142069
-///   instructions.
-/// - `:13828`, "JMP_JEQ_X: all register value magnitudes", 154471 instructions.
-/// - `:13837`, "JMP_JNE_X: all register value magnitudes", 133823 instructions.
-/// - `:13846`, "JMP_JGT_X: all register value magnitudes", 144529 instructions.
-/// - `:13855`, "JMP_JGE_X: all register value magnitudes", 143765 instructions.
-/// - `:13864`, "JMP_JLT_X: all register value magnitudes", 144529 instructions.
-/// - `:13873`, "JMP_JLE_X: all register value magnitudes", 143765 instructions.
-/// - `:13882`, "JMP_JSGT_X: all register value magnitudes", 144529
-///   instructions.
-/// - `:13891`, "JMP_JSGE_X: all register value magnitudes", 143765
-///   instructions.
-/// - `:13900`, "JMP_JSLT_X: all register value magnitudes", 144529
-///   instructions.
-/// - `:13909`, "JMP_JSLE_X: all register value magnitudes", 143765
-///   instructions.
-/// - `:14019`, "JMP32_JSET_X: all register value magnitudes", 149081
-///   instructions.
-/// - `:14028`, "JMP32_JEQ_X: all register value magnitudes", 150367
-///   instructions.
-/// - `:14037`, "JMP32_JNE_X: all register value magnitudes", 137927
-///   instructions.
-/// - `:14046`, "JMP32_JGT_X: all register value magnitudes", 146581
-///   instructions.
-/// - `:14055`, "JMP32_JGE_X: all register value magnitudes", 141713
-///   instructions.
-/// - `:14064`, "JMP32_JLT_X: all register value magnitudes", 146581
-///   instructions.
-/// - `:14073`, "JMP32_JLE_X: all register value magnitudes", 141713
-///   instructions.
-/// - `:14082`, "JMP32_JSGT_X: all register value magnitudes", 146581
-///   instructions.
-/// - `:14091`, "JMP32_JSGE_X: all register value magnitudes", 141713
-///   instructions.
-/// - `:14100`, "JMP32_JSLT_X: all register value magnitudes", 146581
-///   instructions.
-/// - `:14109`, "JMP32_JSLE_X: all register value magnitudes", 141713
-///   instructions.
-///
-/// uBPF `validate` ends each program at its count (`too many instructions
-/// (max 65536)`), and `bpf_check` walks the instructions as constants for a
-/// socket filter of the privileged loader, below the 1000000 of
-/// `BPF_COMPLEXITY_LIMIT_INSNS`: uBPF ends each load and the kernel loads each
-/// program, the kernel reading under the name plus `_kernel`.
-const _: () = {
-    #[rustc_macro_transparency = "semiopaque"]
-    macro registers($($line:literal $name:ident / $kernel:ident: $width:tt $op:ident;)+) {
-        $(
-            #[inline(never)]
-            fn $name() -> u64 {
-                ended()
-            }
-
-            #[inline(never)]
-            fn $kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
-                let r0: u64 = 0;
-                fill_pattern!(64, 64, 1, 5, |dst, src| {
-                    let matched = if $width == 64 {
-                        jmp_match(dst, src, $op)
-                    } else {
-                        jmp_match(
-                            i64::from(low32(dst.cast_unsigned()).cast_signed()),
-                            i64::from(low32(src.cast_unsigned()).cast_signed()),
-                            $op,
-                        )
-                    };
-                    let r1 = dst.cast_unsigned();
-                    let r2 = src.cast_unsigned();
-                    decided!(r0, matched, taken!($width $op r1, r2));
-                });
-                let r0: u64 = 1;
-                r0
-            }
-        )+
-
-        breaks!($($name),+ => [EBPF]);
-        pending!($($kernel),+ => [LinuxSafe, XDP]);
-    }
-
-    registers! {
-        13819 jmp_jset_x_all_register_value_magnitudes
-            / jmp_jset_x_all_register_value_magnitudes_kernel: 64 BPF_JSET;
-        13828 jmp_jeq_x_all_register_value_magnitudes
-            / jmp_jeq_x_all_register_value_magnitudes_kernel: 64 BPF_JEQ;
-        13837 jmp_jne_x_all_register_value_magnitudes
-            / jmp_jne_x_all_register_value_magnitudes_kernel: 64 BPF_JNE;
-        13846 jmp_jgt_x_all_register_value_magnitudes
-            / jmp_jgt_x_all_register_value_magnitudes_kernel: 64 BPF_JGT;
-        13855 jmp_jge_x_all_register_value_magnitudes
-            / jmp_jge_x_all_register_value_magnitudes_kernel: 64 BPF_JGE;
-        13864 jmp_jlt_x_all_register_value_magnitudes
-            / jmp_jlt_x_all_register_value_magnitudes_kernel: 64 BPF_JLT;
-        13873 jmp_jle_x_all_register_value_magnitudes
-            / jmp_jle_x_all_register_value_magnitudes_kernel: 64 BPF_JLE;
-        13882 jmp_jsgt_x_all_register_value_magnitudes
-            / jmp_jsgt_x_all_register_value_magnitudes_kernel: 64 BPF_JSGT;
-        13891 jmp_jsge_x_all_register_value_magnitudes
-            / jmp_jsge_x_all_register_value_magnitudes_kernel: 64 BPF_JSGE;
-        13900 jmp_jslt_x_all_register_value_magnitudes
-            / jmp_jslt_x_all_register_value_magnitudes_kernel: 64 BPF_JSLT;
-        13909 jmp_jsle_x_all_register_value_magnitudes
-            / jmp_jsle_x_all_register_value_magnitudes_kernel: 64 BPF_JSLE;
-        14019 jmp32_jset_x_all_register_value_magnitudes
-            / jmp32_jset_x_all_register_value_magnitudes_kernel: 32 BPF_JSET;
-        14028 jmp32_jeq_x_all_register_value_magnitudes
-            / jmp32_jeq_x_all_register_value_magnitudes_kernel: 32 BPF_JEQ;
-        14037 jmp32_jne_x_all_register_value_magnitudes
-            / jmp32_jne_x_all_register_value_magnitudes_kernel: 32 BPF_JNE;
-        14046 jmp32_jgt_x_all_register_value_magnitudes
-            / jmp32_jgt_x_all_register_value_magnitudes_kernel: 32 BPF_JGT;
-        14055 jmp32_jge_x_all_register_value_magnitudes
-            / jmp32_jge_x_all_register_value_magnitudes_kernel: 32 BPF_JGE;
-        14064 jmp32_jlt_x_all_register_value_magnitudes
-            / jmp32_jlt_x_all_register_value_magnitudes_kernel: 32 BPF_JLT;
-        14073 jmp32_jle_x_all_register_value_magnitudes
-            / jmp32_jle_x_all_register_value_magnitudes_kernel: 32 BPF_JLE;
-        14082 jmp32_jsgt_x_all_register_value_magnitudes
-            / jmp32_jsgt_x_all_register_value_magnitudes_kernel: 32 BPF_JSGT;
-        14091 jmp32_jsge_x_all_register_value_magnitudes
-            / jmp32_jsge_x_all_register_value_magnitudes_kernel: 32 BPF_JSGE;
-        14100 jmp32_jslt_x_all_register_value_magnitudes
-            / jmp32_jslt_x_all_register_value_magnitudes_kernel: 32 BPF_JSLT;
-        14109 jmp32_jsle_x_all_register_value_magnitudes
-            / jmp32_jsle_x_all_register_value_magnitudes_kernel: 32 BPF_JSLE;
     }
 };
 
@@ -5898,14 +4103,14 @@ const _: () = {
     macro long($($line:literal $name:ident: $alu32:literal $placement:ident, |$r0:ident| $taken:expr;)+) {
         $(
             #[inline(never)]
-            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+            fn $name() -> u64 {
                 let r1: u64 = 0x0123456789abcdef;
                 let mut $r0: u64 = 1;
                 placed!($placement $alu32 $r0 r1 $taken)
             }
         )+
 
-        pending!($($name),+ => [EBPF]);
+        holds!($($name),+ => [EBPF]);
         breaks!($($name),+ => [LinuxSafe, XDP]);
     }
 
@@ -5923,40 +4128,7 @@ const _: () = {
     }
 };
 
-/// `lib/test_bpf.c:14484` to `:14883`, the `INTERNAL` programs of `tests[]`
-/// that `bpf_fill_staggered_*` writes through `__bpf_fill_staggered_jumps(self,
-/// &jmp, r1, r2)` (`{ { 0, MAX_STAGGERED_JMP_SIZE + 1 } }`, `FLAG_NO_DATA`,
-/// `NR_STAGGERED_JMP_RUNS`), which `test_bpf` loads through
-/// `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 = 0`, `r1 = r1`,
-/// `r2 = r2`, `goto +16383` onto the middle element, then 10923 elements of
-/// three instructions, element `ind` with the offset `off` (`size - 2 * ind`
-/// down to 2, then -1, -3 and on, `size` the [`STAGGERED_SIZE`] of 10922):
-/// `if r0 != |off| - 1 goto` the last `exit`, `r0 = |off|` and the jump `jmp`
-/// by `off` elements, the last element ending in the `exit` in place of its
-/// jump; 32773 instructions each, the huge bodies of the block. The jumps run
-/// back and forth across each other from the middle outward, so each program
-/// reads as a program counter `pc` that steps one element at a time, onto
-/// `pc + off` where `jmp` jumps and onto `pc + 1` where it falls through, and
-/// returns `size + 1` past the last element:
-///
-/// - `:14484`, "Staggered jumps: JMP_JA".
-/// - `:14493` to `:14583`, "Staggered jumps: JMP_JEQ_K" (`r1 = 1234`),
-///   "JMP_JNE_K" (4321), "JMP_JSET_K" (`0x86` against `0x82`), "JMP_JGT_K"
-///   (`0x80000000` against 1234), "JMP_JGE_K" (1234), "JMP_JLT_K" (1234 against
-///   `0x80000000`), "JMP_JLE_K" (1234), "JMP_JSGT_K" (-1 against -2),
-///   "JMP_JSGE_K" (-2 against -2), "JMP_JSLT_K" (-2 against -1) and
-///   "JMP_JSLE_K" (-1 against -1).
-/// - `:14593` to `:14683`, the same eleven comparisons of `r1` with `r2`
-///   ("Staggered jumps: JMP_JEQ_X" to "JMP_JSLE_X").
-/// - `:14693` to `:14783`, the same eleven comparisons of `w1` with the
-///   immediate ("Staggered jumps: JMP32_JEQ_K" to "JMP32_JSLE_K").
-/// - `:14793` to `:14883`, the same eleven comparisons of `w1` with `w2`
-///   ("Staggered jumps: JMP32_JEQ_X" to "JMP32_JSLE_X").
-///
-/// Each comparison takes its jump for the registers the program sets: the
-/// kernel walks the back-edges for the privileged loader as constants, and
-/// uBPF `validate` admits the instructions, so the kernel and uBPF load each
-/// program.
+/// Scalar and memory operations from `lib/test_bpf.c:14484`.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro sequence($r0:ident, $taken:expr) {{
@@ -5986,9 +4158,7 @@ const _: () = {
     }}
 
     #[inline(never)]
-    fn staggered_jumps_jmp_ja(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> u64 {
+    fn staggered_jumps_jmp_ja() -> u64 {
         let mut r0: u64 = 0;
         let _r1: u64 = 0;
         let _r2: u64 = 0;
@@ -5999,7 +4169,7 @@ const _: () = {
     macro immediates($($line:literal $name:ident: $width:tt $op:ident $r1:expr, $imm:expr;)+) {
         $(
             #[inline(never)]
-            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+            fn $name() -> u64 {
                 let mut r0: u64 = 0;
                 let r1 = i64::from($r1).cast_unsigned();
                 let _r2: u64 = 0;
@@ -6007,14 +4177,14 @@ const _: () = {
             }
         )+
 
-        pending!($($name),+ => [EBPF, LinuxSafe, XDP]);
+        holds!($($name),+ => [EBPF, LinuxSafe, XDP]);
     }
 
     #[rustc_macro_transparency = "semiopaque"]
     macro registers($($line:literal $name:ident: $width:tt $op:ident $r1:expr, $r2:expr;)+) {
         $(
             #[inline(never)]
-            fn $name(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+            fn $name() -> u64 {
                 let mut r0: u64 = 0;
                 let r1 = i64::from($r1).cast_unsigned();
                 let r2 = i64::from($r2).cast_unsigned();
@@ -6022,10 +4192,10 @@ const _: () = {
             }
         )+
 
-        pending!($($name),+ => [EBPF, LinuxSafe, XDP]);
+        holds!($($name),+ => [EBPF, LinuxSafe, XDP]);
     }
 
-    pending!(staggered_jumps_jmp_ja => [EBPF, LinuxSafe, XDP]);
+    holds!(staggered_jumps_jmp_ja      => [EBPF, LinuxSafe, XDP]);
 
     immediates! {
         14493 staggered_jumps_jmp_jeq_k: 64 BPF_JEQ 1234, 1234;

@@ -5,24 +5,11 @@ metadata:
   labels:
     {{- include "controller.labels" . | nindent 4 }}
 data:
-  # 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
-  configuration.json: |
-    {{- dict
-        "consoleOrigin" (required "console.origin is required" .Values.console.origin)
-        "issuer" .Values.keycloak.issuer
-        "clientId" .Values.keycloak.clientId
-        "controllerUrl" (printf "http://127.0.0.1:%v" .Values.controller.port)
-        "dataRoot" (printf "%s/data" .Values.controller.statePath)
-        "releaseManifest" .Values.controller.releaseManifest
-        "updateIntervalSeconds" .Values.controller.updateIntervalSeconds
-        "logging" .Values.controller.logging
-        "drivers" (list)
-        "controllerInstallation" (dict
-            "name" "wasm-direct-controller"
-            "state" .Values.controller.statePath
-            "bin" "/opt/wasm-direct/bin"
-            "subsystems" .Values.controller.subsystems)
-        | toJson | nindent 4 }}
+  config.yaml: |
+    consoleOrigin: {{ required "console.origin is required" .Values.console.origin | quote }}
+    issuer: {{ required "keycloak.issuer is required" .Values.keycloak.issuer | quote }}
+    clientId: {{ .Values.keycloak.clientId | quote }}
+    controllerUrl: {{ printf "http://127.0.0.1:%v" .Values.controller.port | quote }}
   kubeconfig: |
     apiVersion: v1
     kind: Config

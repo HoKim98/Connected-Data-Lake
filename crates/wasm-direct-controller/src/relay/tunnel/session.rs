@@ -332,6 +332,7 @@ impl Session {
         client: &mut Client,
         target: Target,
         closed: impl Future<Output = ()>,
+        #[cfg(target_os = "linux")] replacement: impl Future<Output = Result<()>>,
     ) -> Result<()> {
         let socket = client.take_socket().ok_or(ErrorKind::NotConnected)?;
         let mut receiver = client.take_receiver()?;
@@ -363,6 +364,8 @@ impl Session {
             futures::pin_mut!(command);
             let mut ended = false;
             let mut retiring = false;
+            #[cfg(target_os = "linux")]
+            let mut replacement = Some(replacement);
             let result = async {
                 loop {
                     let received = if workers.is_empty() {
@@ -392,6 +395,21 @@ impl Session {
                             );
                             let payload = &bytes[consts::PACKET_HEADER..];
                             match bytes[0] {
+                                // 교시: "무중단 배포에는 마운트나 VPN, 원격
+                                // 접속 등 일체 연결이 끊기지 않게 하는 것을
+                                // 포함한다."
+                                // The account owner starts a successor while
+                                // this session keeps every admitted stream.
+                                #[cfg(target_os = "linux")]
+                                consts::HANDOFF
+                                    if id == 0 && payload.is_empty() =>
+                                {
+                                    if let Some(replacement) =
+                                        replacement.take()
+                                    {
+                                        replacement.await?;
+                                    }
+                                }
                                 consts::OPEN => {
                                     if id == 0
                                         || streams.contains_key(&id)

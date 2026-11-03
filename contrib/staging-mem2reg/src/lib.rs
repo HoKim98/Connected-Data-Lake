@@ -39,7 +39,7 @@
 //! tuning choice is a field of [`Options`], and what the pass did is a
 //! [`Report`] the caller reads.
 
-extern crate cranelift_codegen_rustc as cranelift_codegen;
+extern crate cranelift_codegen;
 
 mod grid;
 mod live;

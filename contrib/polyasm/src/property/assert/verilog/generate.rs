@@ -413,7 +413,7 @@ const _: () = {
     }
 
     holds!(gen_test8, gen_test9 => [Verilog]);
-    pending!(gen_test7 => [Verilog]);
+    holds!(gen_test7 => [Verilog]);
 };
 
 /// The hierarchical names of generate blocks (IEEE 1800-2017 27.6), each
@@ -650,7 +650,7 @@ const _: () = {
     }
 
     holds!(loop_prefix_case_top, loop_var_shadow_top => [Verilog]);
-    pending!(local_loop_top => [Verilog]);
+    holds!(local_loop_top => [Verilog]);
 };
 
 /// `simple/repwhile.v:1`, `repwhile_test001`: the function `mylog2` counts
@@ -1082,7 +1082,7 @@ const _: () = {
         asserted(gold() == gate());
     }
 
-    pending!(for_decl_shadow => [Verilog]);
+    holds!(for_decl_shadow => [Verilog]);
 };
 
 /// `verilog/for_loop_signed_index.ys`, `signed_index`: the `reg signed i`

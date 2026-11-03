@@ -1,7 +1,7 @@
 //! The Cranelift module implementation: function, call and data encoding.
 
 use ::alloc::{format, string::String, vec, vec::Vec};
-use ::cranelift_codegen_rustc::{
+use ::cranelift_codegen::{
     CodegenError, Context,
     binemit::Reloc,
     control::ControlPlane,
@@ -15,7 +15,7 @@ use ::cranelift_codegen_rustc::{
     },
     isa::TargetIsa,
 };
-use ::cranelift_module_rustc::{
+use ::cranelift_module::{
     DataDescription, DataId, FuncId, Init, Linkage, Module, ModuleDeclarations,
     ModuleError, ModuleReloc, ModuleResult,
 };

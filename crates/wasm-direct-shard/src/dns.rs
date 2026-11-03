@@ -142,8 +142,15 @@ async fn query(server: IpAddr, name: &str, kind: u16) -> Result<Answer> {
 async fn exchange(fd: RawFd, question: &[u8]) -> Result<Vec<u8>> {
     let length =
         u16::try_from(question.len()).map_err(|_| ErrorKind::InvalidInput)?;
-    send(fd, length.to_be_bytes().as_slice()).await?;
-    send(fd, question).await?;
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시 부하
+    // 요청에서도 90% 가 10ms 내에, 99% 가 20ms 내에, 최악의 경우가
+    // 80ms 내에 반응할 수 있도록 실시간성을 보장해라."
+    // Send one complete DNS frame without a delayed partial-prefix write.
+    let mut frame =
+        Vec::with_capacity(consts::DNS_PREFIX_BYTES + question.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(question);
+    send(fd, &frame).await?;
     let length = receive(fd, consts::DNS_PREFIX_BYTES).await?;
     let length = usize::from(word(&length, 0)?);
     if length < consts::DNS_HEADER_BYTES {

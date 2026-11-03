@@ -797,7 +797,7 @@ const _: () = {
         (first, good)
     }
 
-    pending!(unreachable_case_sign => [Verilog]);
+    holds!(unreachable_case_sign => [Verilog]);
 };
 
 /// `various/muxpack.ys` (`muxpack.v`), the `muxpack` designs, each over the
@@ -2459,5 +2459,5 @@ const _: () = {
         asserted(top(sel_w, out) == top(sel_w, out));
     }
 
-    pending!(range_case => [Verilog]);
+    holds!(range_case => [Verilog]);
 };

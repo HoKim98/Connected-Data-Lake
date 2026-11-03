@@ -185,7 +185,7 @@ pub struct CraneliftFrontend {
     pub width: PointerWidth,
     /// The ISA every function of a codegen unit compiles through.
     #[cfg(feature = "hosted")]
-    isa: ::alloc::sync::Arc<dyn ::cranelift_codegen_rustc::isa::TargetIsa>,
+    isa: ::alloc::sync::Arc<dyn ::cranelift_codegen::isa::TargetIsa>,
     /// The namespace a codegen unit's anonymous declarations are named in.
     #[cfg(feature = "hosted")]
     pub namespace: ::alloc::string::String,

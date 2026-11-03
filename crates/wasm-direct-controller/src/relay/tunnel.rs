@@ -69,6 +69,8 @@ struct Registered {
 enum Command {
     Bind(User, String),
     Registered(String, u64),
+    #[cfg(target_os = "linux")]
+    Handoff(String, u64),
     Close(TypedTx<bool>),
 }
 
@@ -235,6 +237,24 @@ impl Tunnels {
                                 );
                             }
                         }
+                        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                        #[cfg(target_os = "linux")]
+                        Command::Handoff(subject, current) => {
+                            if closing.is_none()
+                                && let Some(account) = sessions.get_mut(&subject)
+                                && account.serial == current
+                            {
+                                serial += 1;
+                                let connection = start(
+                                    &settings, &identity, &ledger,
+                                    &account.user, &account.token, owner, serial,
+                                ).await?;
+                                account.previous.push(core::mem::replace(
+                                    &mut account.current, connection,
+                                ));
+                                account.serial = serial;
+                            }
+                        }
                         Command::Registered(subject, current) => {
                             if let Some(account) = sessions.get_mut(&subject)
                                 && account.serial == current
@@ -281,6 +301,13 @@ impl Tunnels {
         self.0
             .send(Command::Registered(subject.into(), serial))
             .await
+    }
+
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+    // 식으로 작업 큐를 구성해 처리해야 한다."
+    #[cfg(target_os = "linux")]
+    async fn handoff(self, subject: &str, serial: u64) -> Result<()> {
+        self.0.send(Command::Handoff(subject.into(), serial)).await
     }
 
     pub async fn close(self) -> Result<()> {
@@ -547,6 +574,8 @@ async fn resident(
                                                 .clone(),
                                         },
                                         async {},
+                                        #[cfg(target_os = "linux")]
+                                        owner.handoff(&user.sub, serial),
                                     );
                                     futures::pin_mut!(running);
                                     match select(&mut running, &mut stop).await

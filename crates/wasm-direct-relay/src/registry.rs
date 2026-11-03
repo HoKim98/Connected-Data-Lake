@@ -34,7 +34,7 @@ pub struct Registry {
 }
 
 impl Application for Registry {
-    async fn read(&mut self, operation: Operation) -> Result<Vec<u8>> {
+    async fn read(&self, operation: Operation) -> Result<Vec<u8>> {
         let token = core::str::from_utf8(&operation.namespace)?;
         let key = core::str::from_utf8(&operation.key)?;
         if key.is_empty() {

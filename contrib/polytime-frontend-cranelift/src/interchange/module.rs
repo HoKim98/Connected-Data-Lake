@@ -3,7 +3,7 @@
 //!
 //! The compiler lowers MIR to Cranelift IR and hands every function and data
 //! object to this module through Cranelift's own
-//! [`::cranelift_module_rustc::Module`] trait. Everything from there to the
+//! [`::cranelift_module::Module`] trait. Everything from there to the
 //! object's wire records is this frontend's: the closed atomic rewrite, the
 //! wide-instruction normalization and the Pulley compilation of each body
 //! ([`backend`]), the merge of every codegen unit of a crate (the [`Extend`]
@@ -24,8 +24,8 @@ use ::alloc::{
     sync::Arc,
     vec::Vec,
 };
-use ::cranelift_codegen_rustc::{Context, ir::FuncRef, isa::TargetIsa};
-use ::cranelift_module_rustc::{
+use ::cranelift_codegen::{Context, ir::FuncRef, isa::TargetIsa};
+use ::cranelift_module::{
     DataId, FuncId, Linkage, Module, ModuleDeclarations, ModuleError,
     ModuleReloc, ModuleRelocTarget,
 };

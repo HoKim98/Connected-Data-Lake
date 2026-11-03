@@ -9,7 +9,7 @@
 //! executable's own vocabulary.
 
 use ::alloc::{collections::BTreeMap, format, string::String, vec::Vec};
-use ::cranelift_codegen_rustc::{
+use ::cranelift_codegen::{
     binemit::Reloc,
     ir::{
         AbiParam as ClifAbiParam, ArgumentExtension, ArgumentPurpose, LibCall,
@@ -17,7 +17,7 @@ use ::cranelift_codegen_rustc::{
     },
     isa::CallConv,
 };
-use ::cranelift_module_rustc::Linkage as ClifLinkage;
+use ::cranelift_module::Linkage as ClifLinkage;
 use ::polyasm::object::{
     self, CallableKind, InterchangeFragment, RelocationTarget as Target, merge,
 };

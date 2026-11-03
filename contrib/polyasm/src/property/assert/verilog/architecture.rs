@@ -5476,7 +5476,7 @@ const _: () = {
         i2s_rx_ak5554,
         => [Verilog]
     );
-    pending!(
+    holds!(
         constant_division,
         osc_state_machine,
         mux_decoder,
@@ -6602,7 +6602,7 @@ const _: () = {
         run(&MEM, 18, 258);
     }
 
-    pending!(top, top_2, top_3 => [Verilog]);
+    holds!(top, top_2, top_3 => [Verilog]);
 };
 
 /// `arch/nanoxplore/mux.ys:4`, `:14`, `:24` and `:34` and
@@ -6976,7 +6976,7 @@ const _: () = {
     }
 
     holds!(mux4 => [Verilog]);
-    pending!(widemux => [Verilog]);
+    holds!(widemux => [Verilog]);
 };
 
 /// `arch/nexus/add_sub.ys:2`, `arch/nexus/logic.ys:2` and
@@ -9398,7 +9398,7 @@ const _: () = {
         (next, next.3)
     }
 
-    pending!(fastfir_dynamictaps => [Verilog]);
+    holds!(fastfir_dynamictaps => [Verilog]);
 };
 
 /// `arch/xilinx/dsp_preadder_sub.ys:1`, the design `top`: `P = (A - D) * B`
@@ -9447,7 +9447,7 @@ const _: () = {
         (o12, sub24(0) | sub24(24) << 24)
     }
 
-    pending!(simd => [Verilog]);
+    holds!(simd => [Verilog]);
 };
 
 /// `arch/xilinx/dynamic_upto_select.ys:1`, the design `top`: the one-word
@@ -9675,7 +9675,7 @@ const _: () = {
     }
 
     holds!(macc, macc2 => [Verilog]);
-    pending!(testbench, testbench_2 => [Verilog]);
+    holds!(testbench, testbench_2 => [Verilog]);
 };
 
 /// `arch/xilinx/mul.ys:2` and `:14`, the design `top` of `common/mul.v`:
@@ -11070,5 +11070,5 @@ const _: () = {
         rows(abcde)
     }
 
-    pending!(luttrees, luttrees_2, luttrees_3 => [Verilog]);
+    holds!(luttrees, luttrees_2, luttrees_3 => [Verilog]);
 };

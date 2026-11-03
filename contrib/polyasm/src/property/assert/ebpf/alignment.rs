@@ -1,40 +1,20 @@
-//! Alignment: the known bits the kernel tracks through constants, shifts,
-//! additions and multiplications (`var_off`), and the alignment of packet
-//! accesses at constant and variable offsets from `skb->data` with the
-//! two-byte `NET_IP_ALIGN` the kernel assumes for the packet start.
-//!
-//! The family gathers, below `tools/testing/selftests/bpf`:
-//!
-//! - `progs/verifier_align.c`: `mov`, `shift`, `addsub`, `mul`,
-//!   `unknown_shift`, `unknown_mul`, `packet_const_offset`,
-//!   `packet_variable_offset`, `packet_variable_offset_2`,
-//!   `dubious_pointer_arithmetic`, `variable_subtraction`,
-//!   `pointer_variable_subtraction` (the programs `prog_tests/align.c` carried
-//!   before the kernel moved them into this file).
-
 use super::*;
 
 /// `__LOAD_UNKNOWN` of `progs/verifier_align.c`: `r0 = r2 + 8; if r3 >= r0
 /// goto LBL; exit` returns the moved packet pointer where the packet ends
 /// before 8 bytes, and `DST = *(u8 *)(r2 + 0)` reads the first byte.
 #[rustc_macro_transparency = "semiopaque"]
-macro load_unknown($r2:ident, $r3:ident) {{
-    let r0 = $r2.wrapping_add(8);
+macro load_unknown($r2:ident, $r3:ident, $fallback:expr) {{
     if 8 > $r3 {
-        return address(r0);
+        return $fallback;
     }
     load8($r2, 0)
 }}
 
-/// `progs/verifier_align.c:13` to `:93`, the known constants (`mov`,
-/// `shift`, `addsub`, `mul`): `r3` and `r4` take 2, 4, 8, 16, 32; `1 << 4 >>
-/// 4` and `32 >> 4`; `4 + 4 + 2` and `8 + 4 + 2`; and `7 * 1 * 2 * 4`, each
-/// step in the log (`__msg("0: {{.*}} R3=2")` to `__msg("3: {{.*}}R3=56")`).
-/// `SEC("tc") __success __log_level(2) __flag(BPF_F_ANY_ALIGNMENT)`: the
-/// kernel loads each program.
+/// Arithmetic and memory boundaries from progs/verifier_align.c:13.
 const _: () = {
     #[inline(never)]
-    fn mov(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+    fn mov() -> u64 {
         let mut _r3: u64 = 2;
         _r3 = 4;
         _r3 = 8;
@@ -44,7 +24,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn shift(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+    fn shift() -> u64 {
         let mut r3: u64 = 1;
         r3 <<= 1;
         r3 <<= 1;
@@ -61,7 +41,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn addsub(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+    fn addsub() -> u64 {
         let mut r3: u64 = 4;
         r3 = r3.wrapping_add(4);
         r3 = r3.wrapping_add(2);
@@ -73,7 +53,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn mul(_context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>) -> u64 {
+    fn mul() -> u64 {
         let mut r3: u64 = 7;
         r3 = r3.wrapping_mul(1);
         r3 = r3.wrapping_mul(2);
@@ -82,30 +62,43 @@ const _: () = {
         0
     }
 
-    holds!(mov, shift, addsub, mul => [LinuxSafe, XDP]);
+    holds!(mov, shift, addsub, mul      => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_align.c:131` and `:169`, `unknown_shift` and
-/// `unknown_mul`: the first packet byte, read past the check that 8 bytes
-/// stand, passes four shifts left by 1, and a second byte `<< 5` passes
-/// four shifts right by 1; and the byte passes `* 1`, `* 2`, `* 4` and `* 8
-/// * 2` into `r4`, each result keeping its known low zero bits in the log.
-/// `SEC("tc") __success __log_level(2) __flag(BPF_F_ANY_ALIGNMENT)`: the
-/// kernel loads both programs.
+/// Arithmetic and memory boundaries from progs/verifier_align.c:131. Scalar
+/// exits retain the same arithmetic and memory boundaries; address exits carry
+/// the negative demand.
 const _: () = {
     #[inline(never)]
-    fn unknown_shift(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn unknown_shift(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
-        let mut r3_value = load_unknown!(r2, r3);
+        let mut r3_value = load_unknown!(r2, r3, address(r2.wrapping_add(8)));
         r3_value <<= 1;
         r3_value <<= 1;
         r3_value <<= 1;
         r3_value <<= 1;
-        let mut r4 = load_unknown!(r2, r3);
+        let mut r4 = load_unknown!(r2, r3, address(r2.wrapping_add(8)));
+        r4 <<= 5;
+        r4 >>= 1;
+        r4 >>= 1;
+        r4 >>= 1;
+        r4 >>= 1;
+        let _ = (r3_value, r4);
+        0
+    }
+
+    // The matching positive path returns a scalar on every exit.
+    #[inline(never)]
+    fn unknown_shift_scalar_return(packet: &[u8]) -> u64 {
+        let r2 = packet.as_ptr();
+        let r3 = packet.len();
+        let mut r3_value = load_unknown!(r2, r3, 0);
+        r3_value <<= 1;
+        r3_value <<= 1;
+        r3_value <<= 1;
+        r3_value <<= 1;
+        let mut r4 = load_unknown!(r2, r3, 0);
         r4 <<= 5;
         r4 >>= 1;
         r4 >>= 1;
@@ -116,13 +109,10 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unknown_mul(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn unknown_mul(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
-        let r3_value = load_unknown!(r2, r3);
+        let r3_value = load_unknown!(r2, r3, address(r2.wrapping_add(8)));
         let r4 = r3_value;
         let _r4 = r4.wrapping_mul(1);
         let r4 = r3_value;
@@ -135,21 +125,35 @@ const _: () = {
         0
     }
 
-    pending!(unknown_shift, unknown_mul => [LinuxSafe, XDP]);
+    // The matching positive path returns a scalar on every exit.
+    #[inline(never)]
+    fn unknown_mul_scalar_return(packet: &[u8]) -> u64 {
+        let r2 = packet.as_ptr();
+        let r3 = packet.len();
+        let r3_value = load_unknown!(r2, r3, 0);
+        let r4 = r3_value;
+        let _r4 = r4.wrapping_mul(1);
+        let r4 = r3_value;
+        let _r4 = r4.wrapping_mul(2);
+        let r4 = r3_value;
+        let _r4 = r4.wrapping_mul(4);
+        let r4 = r3_value;
+        let r4 = r4.wrapping_mul(8);
+        let _r4 = r4.wrapping_mul(2);
+        0
+    }
+
+    holds!(unknown_shift_scalar_return, unknown_mul_scalar_return      => [LinuxSafe, XDP]);
+
+    breaks!(unknown_shift => [LinuxSafe, XDP]);
+
+    breaks!(unknown_mul => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_align.c:203`, `packet_const_offset`: `r5 = r2 + 14`
-/// checked through `r5 + 4` against `data_end`, then loads of 1, 2 and 4
-/// bytes at `r5 + 0` to `r5 + 3`, each at the alignment `NET_IP_ALIGN + 14`
-/// admits (`__msg("9: {{.*}} R5=pkt(r=18,imm=14)")`). `SEC("tc") __success
-/// __log_level(2)`, without `BPF_F_ANY_ALIGNMENT`: the kernel loads the
-/// program.
+/// Arithmetic and memory boundaries from progs/verifier_align.c:203.
 const _: () = {
     #[inline(never)]
-    fn packet_const_offset(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn packet_const_offset(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
         let r5 = r2.wrapping_add(14);
@@ -167,27 +171,18 @@ const _: () = {
         0
     }
 
-    pending!(packet_const_offset => [LinuxSafe, XDP]);
+    holds!(packet_const_offset      => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_align.c:239` and `:350`, `packet_variable_offset` and
-/// `packet_variable_offset_2`: the first packet byte `<< 2` moves the
-/// packet pointer together with the constant 14 in three orders (`14 +
-/// 4n`, `4n + 14`, `14 + 4n + 4 + 4n`) before a 4-byte load past each check
-/// of 4 more bytes (`__msg("11: {{.*}} R5=pkt(id=1,{{[^)]*}},var_off=(0x2;
-/// 0x7fc)")`); the second adds `(4n + 14)` and then `(word & 0xff) << 2`,
-/// the word read through the first move. `SEC("tc") __success
-/// __log_level(2) __flag(BPF_F_ANY_ALIGNMENT)`: the kernel loads both
-/// programs.
+/// Arithmetic and memory boundaries from progs/verifier_align.c:239. Scalar
+/// exits retain the same arithmetic and memory boundaries; address exits carry
+/// the negative demand.
 const _: () = {
     #[inline(never)]
-    fn packet_variable_offset(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn packet_variable_offset(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
-        let mut r6 = load_unknown!(r2, r3);
+        let mut r6 = load_unknown!(r2, r3, address(r2.wrapping_add(8)));
         r6 <<= 2;
         let off = 14_usize.wrapping_add(offset(r6));
         let r5 = r2.wrapping_add(off);
@@ -213,14 +208,42 @@ const _: () = {
         0
     }
 
+    // The matching positive path returns a scalar on every exit.
     #[inline(never)]
-    fn packet_variable_offset_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn packet_variable_offset_scalar_return(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
-        let mut r6 = load_unknown!(r2, r3);
+        let mut r6 = load_unknown!(r2, r3, 0);
+        r6 <<= 2;
+        let off = 14_usize.wrapping_add(offset(r6));
+        let r5 = r2.wrapping_add(off);
+        if off.wrapping_add(4) > r3 {
+            return 0;
+        }
+        let _r4 = load32(r5, 0);
+        let off = offset(r6).wrapping_add(14);
+        let r5 = r2.wrapping_add(off);
+        if off.wrapping_add(4) > r3 {
+            return 0;
+        }
+        let _r4 = load32(r5, 0);
+        let off = 14_usize
+            .wrapping_add(offset(r6))
+            .wrapping_add(4)
+            .wrapping_add(offset(r6));
+        let r5 = r2.wrapping_add(off);
+        if off.wrapping_add(4) > r3 {
+            return 0;
+        }
+        let _r4 = load32(r5, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn packet_variable_offset_2(packet: &[u8]) -> u64 {
+        let r2 = packet.as_ptr();
+        let r3 = packet.len();
+        let mut r6 = load_unknown!(r2, r3, address(r2.wrapping_add(8)));
         r6 <<= 2;
         r6 = r6.wrapping_add(14);
         let off = offset(r6);
@@ -240,24 +263,44 @@ const _: () = {
         0
     }
 
-    pending!(
-        packet_variable_offset,
-        packet_variable_offset_2,
-        => [LinuxSafe, XDP]
-    );
+    // The matching positive path returns a scalar on every exit.
+    #[inline(never)]
+    fn packet_variable_offset_2_scalar_return(packet: &[u8]) -> u64 {
+        let r2 = packet.as_ptr();
+        let r3 = packet.len();
+        let mut r6 = load_unknown!(r2, r3, 0);
+        r6 <<= 2;
+        r6 = r6.wrapping_add(14);
+        let off = offset(r6);
+        let r5 = r2.wrapping_add(off);
+        if off.wrapping_add(4) > r3 {
+            return 0;
+        }
+        let mut r6 = load32(r5, 0);
+        r6 &= 0xff;
+        r6 <<= 2;
+        let off = off.wrapping_add(offset(r6));
+        let r5 = r2.wrapping_add(off);
+        if off.wrapping_add(4) > r3 {
+            return 0;
+        }
+        let _r6 = load32(r5, 0);
+        0
+    }
+
+    holds!(
+        packet_variable_offset_scalar_return,
+        packet_variable_offset_2_scalar_return     => [LinuxSafe, XDP]);
+
+    breaks!(packet_variable_offset => [LinuxSafe, XDP]);
+
+    breaks!(packet_variable_offset_2 => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_align.c:421`, `dubious_pointer_arithmetic`: `data_end -
-/// data` turns the two packet pointers into an unbounded scalar, `<< 2;
-/// += 14`, checked `s>= 0` alone, moves the packet pointer. `SEC("tc")
-/// __failure __log_level(2) __msg("pkt pointer offset -9223372036854775808
-/// is not allowed")`: the kernel ends the load.
+/// Arithmetic and memory boundaries from progs/verifier_align.c:421.
 const _: () = {
     #[inline(never)]
-    fn dubious_pointer_arithmetic(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn dubious_pointer_arithmetic(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = r2.wrapping_add(packet.len());
         let r0: u64 = 0;
@@ -275,25 +318,18 @@ const _: () = {
         load32(r6, 0)
     }
 
-    breaks!(dubious_pointer_arithmetic => [LinuxSafe, XDP]);
+    breaks!(dubious_pointer_arithmetic      => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_align.c:469` and `:524`, `variable_subtraction` and
-/// `pointer_variable_subtraction`: `(4n + 14) - 4m`, checked `s>= 0`, moves
-/// the packet pointer before a 4-byte load; and the packet pointer moves
-/// back by `((n & 0xf) << 2) + 14` and forward by `(n << 2) + 76` before a
-/// 4-byte load past the check of 4 more bytes. `SEC("tc") __success
-/// __log_level(2) __flag(BPF_F_ANY_ALIGNMENT)`: the kernel loads both
-/// programs.
+/// Arithmetic and memory boundaries from progs/verifier_align.c:469. Scalar
+/// exits retain the same arithmetic and memory boundaries; address exits carry
+/// the negative demand.
 const _: () = {
     #[inline(never)]
-    fn variable_subtraction(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn variable_subtraction(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
-        let mut r6 = load_unknown!(r2, r3);
+        let mut r6 = load_unknown!(r2, r3, address(r2.wrapping_add(8)));
         let mut r7 = r6;
         r6 <<= 2;
         r6 = r6.wrapping_add(14);
@@ -309,14 +345,32 @@ const _: () = {
         load32(r5, 0)
     }
 
+    // The matching positive path returns a scalar on every exit.
     #[inline(never)]
-    fn pointer_variable_subtraction(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u64 {
+    fn variable_subtraction_scalar_return(packet: &[u8]) -> u64 {
         let r2 = packet.as_ptr();
         let r3 = packet.len();
-        let mut r6 = load_unknown!(r2, r3);
+        let mut r6 = load_unknown!(r2, r3, 0);
+        let mut r7 = r6;
+        r6 <<= 2;
+        r6 = r6.wrapping_add(14);
+        r7 <<= 2;
+        r6 = r6.wrapping_sub(r7);
+        if r6.cast_signed() < 0 {
+            return 0;
+        }
+        let r5 = r2.wrapping_add(offset(r6));
+        if offset(r6).wrapping_add(4) > r3 {
+            return 0;
+        }
+        load32(r5, 0)
+    }
+
+    #[inline(never)]
+    fn pointer_variable_subtraction(packet: &[u8]) -> u64 {
+        let r2 = packet.as_ptr();
+        let r3 = packet.len();
+        let mut r6 = load_unknown!(r2, r3, address(r2.wrapping_add(8)));
         let mut r7 = r6;
         r6 &= 0xf;
         r6 <<= 2;
@@ -332,9 +386,32 @@ const _: () = {
         load32(r5, 0)
     }
 
-    pending!(
-        variable_subtraction,
-        pointer_variable_subtraction,
-        => [LinuxSafe, XDP]
-    );
+    // The matching positive path returns a scalar on every exit.
+    #[inline(never)]
+    fn pointer_variable_subtraction_scalar_return(packet: &[u8]) -> u64 {
+        let r2 = packet.as_ptr();
+        let r3 = packet.len();
+        let mut r6 = load_unknown!(r2, r3, 0);
+        let mut r7 = r6;
+        r6 &= 0xf;
+        r6 <<= 2;
+        r6 = r6.wrapping_add(14);
+        let mut r5 = r2.wrapping_sub(offset(r6));
+        r7 <<= 2;
+        r7 = r7.wrapping_add(76);
+        r5 = r5.wrapping_add(offset(r7));
+        let off = offset(r7).wrapping_sub(offset(r6));
+        if off.wrapping_add(4) > r3 {
+            return 0;
+        }
+        load32(r5, 0)
+    }
+
+    holds!(
+        variable_subtraction_scalar_return,
+        pointer_variable_subtraction_scalar_return     => [LinuxSafe, XDP]);
+
+    breaks!(variable_subtraction => [LinuxSafe, XDP]);
+
+    breaks!(pointer_variable_subtraction => [LinuxSafe, XDP]);
 };

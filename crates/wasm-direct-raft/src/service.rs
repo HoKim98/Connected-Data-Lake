@@ -16,7 +16,11 @@ use crate::consts;
 /// membership, replication, commit ordering and transport.
 #[allow(async_fn_in_trait)]
 pub trait Application {
-    async fn read(&mut self, operation: Operation) -> Result<Vec<u8>>;
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+    // 반응할 수 있도록 실시간성을 보장해라."
+    // A quorum-confirmed read observes committed application state. State
+    // changes continue through apply and its durable consensus log.
+    async fn read(&self, operation: Operation) -> Result<Vec<u8>>;
     async fn apply(&mut self, operation: Operation) -> Result<Vec<u8>>;
     async fn snapshot(&mut self) -> Result<Vec<u8>>;
     async fn restore(&mut self, snapshot: Vec<u8>) -> Result<()>;
@@ -28,7 +32,7 @@ pub trait Application {
 /// inside the two libraries.
 #[allow(async_fn_in_trait)]
 #[cfg(feature = "placement")]
-pub trait Placement {
+pub trait Placement: Clone + 'static {
     async fn locate(&mut self, operation: &Operation) -> Result<Partition>;
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
     async fn members(&mut self) -> Result<Vec<Replica>>;
@@ -266,8 +270,12 @@ pub(crate) async fn send(
     }
     let length =
         u32::try_from(bytes.len()).map_err(|_| ErrorKind::InvalidInput)?;
-    builtins::socket::send_exact(length.to_be_bytes().as_slice(), fd).await?;
-    builtins::socket::send_exact(bytes, fd).await
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+    // 반응할 수 있도록 실시간성을 보장해라."
+    let mut frame = Vec::with_capacity(consts::PREFIX_BYTES + bytes.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(bytes);
+    builtins::socket::send_exact(&frame, fd).await
 }
 
 pub(crate) async fn receive(fd: RawFd, maximum: usize) -> Result<Vec<u8>> {

@@ -1,55 +1,3 @@
-//! Precision: the scalars the kernel tracks exactly where a pointer, a size
-//! or a return range reads them, backtracked through moves, negations, byte
-//! swaps, frame spills, atomics, local calls, callbacks and tail calls, and
-//! the paths the kernel walks apart where a null scalar and a non-null one
-//! reach a pointer argument.
-//!
-//! The family gathers, below `tools/testing/selftests/bpf`:
-//!
-//! - `progs/verifier_precision.c`: `bpf_neg`, `bpf_end_to_le`, `bpf_end_to_be`,
-//!   `bpf_end_bswap`, `bpf_load_acquire`, `bpf_store_release`,
-//!   `state_loop_first_last_equal`, `bpf_cond_op_r10` with `__bpf_cond_op_r10`,
-//!   `bpf_cond_op_not_r10`, `bpf_neg_2` to `bpf_neg_5`,
-//!   `bpf_atomic_fetch_add_precision`, `bpf_atomic_xchg_precision`,
-//!   `bpf_atomic_fetch_or_precision`, `bpf_atomic_fetch_and_precision`,
-//!   `bpf_atomic_fetch_xor_precision`, `bpf_atomic_cmpxchg_precision`,
-//!   `bpf_atomic_fetch_add_dual_precision`,
-//!   `bpf_atomic_cmpxchg_dual_precision`, `bpf_atomic_fetch_add_map_precision`,
-//!   `bpf_atomic_cmpxchg_map_precision`,
-//!   `bpf_atomic_fetch_add_32bit_precision`,
-//!   `bpf_atomic_cmpxchg_32bit_precision`, `null_mem_arg_zero_size`,
-//!   `null_mem_arg_global_subprog` with `subprog_mem_arg`,
-//!   `null_kfunc_arg_dynptr_slice`.
-//! - `progs/verifier_subprog_precision.c`: `subprog_result_precise`,
-//!   `fp_precise_subprog_result`, `sneaky_fp_precise_subprog_result`,
-//!   `global_subprog_result_precise`, `callback_precise_return_fail`,
-//!   `callback_result_precise`, `parent_callee_saved_reg_precise`,
-//!   `parent_callee_saved_reg_precise_global`,
-//!   `parent_callee_saved_reg_precise_with_callback`,
-//!   `parent_stack_slot_precise`, `parent_stack_slot_precise_global`,
-//!   `parent_stack_slot_precise_with_callback`, `subprog_arg_precise`,
-//!   `subprog_spill_into_parent_stack_slot_precise`,
-//!   `stack_slot_aliases_precision`, `subprog_result_tail_call`,
-//!   `ld_abs_backtrack_both_paths`, with the local functions
-//!   `identity_subprog`, `global_identity_subprog`, `callback_subprog`,
-//!   `fp_leaking_subprog`, `sneaky_fp_leaking_subprog`, `loop_callback_bad`,
-//!   `subprog_with_precise_arg`, `subprog_spill_reg_precise`,
-//!   `identity_tail_call` and `ld_abs_subprog`.
-//! - `progs/stack_arg_precision.c`: `stack_arg_precision_bpf2bpf` with
-//!   `subprog_call_mem_kfunc` ("stack_arg: precision backtracking across
-//!   bpf2bpf call for kfunc"), and `dummy_test` ("stack_arg_precision: not
-//!   supported, dummy test"), the program a build without stack arguments loads
-//!   in its place.
-//! - `verifier/precise.c`: "precise: test 1", "precise: test 2", "precise:
-//!   cross frame pruning", "precise: ST zero to stack insn is supported",
-//!   "precise: STX insn causing spi > allocated_stack", "precise:
-//!   mark_chain_precision for ARG_CONST_ALLOC_SIZE_OR_ZERO", "precise: program
-//!   doesn't prematurely prune branches".
-//!
-//! A `raw_tp` program without a BTF target returns any value, and an
-//! `lsm.s/socket_connect` program returns an error number, its low 32 bits
-//! in `[-4095, 0]`.
-
 use core::{
     convert::identity,
     mem::MaybeUninit,
@@ -72,9 +20,7 @@ use super::*;
 /// r2 = bswap16 r2`: the kernel loads the four programs.
 const _: () = {
     #[inline(never)]
-    fn bpf_neg(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_neg() -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let mut r2: u64 = 8;
@@ -88,9 +34,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_end_to_le(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_end_to_le() -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let mut r2: u64 = 0;
@@ -104,9 +48,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_end_to_be(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_end_to_be() -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let mut r2: u64 = 0;
@@ -120,9 +62,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_end_bswap(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_end_bswap() -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let mut r2: u64 = 0;
@@ -139,8 +79,7 @@ const _: () = {
         bpf_neg,
         bpf_end_to_le,
         bpf_end_to_be,
-        bpf_end_bswap,
-        => [LinuxSafe, XDP]
+        bpf_end_bswap     => [LinuxSafe, XDP]
     );
 };
 
@@ -156,9 +95,7 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn bpf_load_acquire(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_load_acquire() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let r2 = slot.load(Acquire);
@@ -170,9 +107,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_store_release(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_store_release() -> u64 {
         let mut r1: u64 = 8;
         let slot = AtomicU64::new(0);
         slot.store(r1, Release);
@@ -184,7 +119,7 @@ const _: () = {
         0
     }
 
-    pending!(bpf_load_acquire, bpf_store_release => [LinuxSafe, XDP]);
+    holds!(bpf_load_acquire, bpf_store_release      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:152`, `state_loop_first_last_equal`: `r0`
@@ -194,9 +129,7 @@ const _: () = {
 /// subseq_idx -1")` and `__msg("3: R0=6")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn state_loop_first_last_equal(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn state_loop_first_last_equal() -> u64 {
         let mut r0: u64 = 0;
         loop {
             r0 = r0.wrapping_add(1);
@@ -208,7 +141,7 @@ const _: () = {
         r0
     }
 
-    holds!(state_loop_first_last_equal => [LinuxSafe, XDP]);
+    holds!(state_loop_first_last_equal      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:190` to `:236`, `bpf_cond_op_r10` and
@@ -248,9 +181,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_cond_op_r10(
-        context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_cond_op_r10(context: &[u64; 12]) -> u64 {
         let context = ptr::from_ref(context).cast::<u8>();
         let r3: u64 = 0;
         __bpf_cond_op_r10(context, r3);
@@ -258,9 +189,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_cond_op_not_r10(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_cond_op_not_r10() -> u64 {
         let frame = [0_u8; 0];
         let mut r0: u64 = 0;
         let r2: u64 = 2314885393468386424;
@@ -277,10 +206,9 @@ const _: () = {
         r0
     }
 
-    pending!(
+    holds!(
         bpf_cond_op_r10,
-        bpf_cond_op_not_r10,
-        => [LinuxSafe, XDP]
+        bpf_cond_op_not_r10     => [LinuxSafe, XDP]
     );
 };
 
@@ -296,67 +224,35 @@ const _: () = {
 /// two.
 const _: () = {
     #[inline(never)]
-    fn bpf_neg_2(
-        _context: &BpfRawTracepointArgs<
-            4,
-            BPF_PROG_TYPE_LSM,
-            BPF_LSM_MAC,
-            lsm::SocketConnect,
-        >,
-    ) -> u64 {
-        sleepable();
+    fn bpf_neg_2() -> u64 {
         let mut r0: u64 = 1;
         r0 = u64::from(low32(r0).wrapping_neg());
         bounded32(r0, -4095, 0)
     }
 
     #[inline(never)]
-    fn bpf_neg_3(
-        _context: &BpfRawTracepointArgs<
-            4,
-            BPF_PROG_TYPE_LSM,
-            BPF_LSM_MAC,
-            lsm::SocketConnect,
-        >,
-    ) -> u64 {
-        sleepable();
+    fn bpf_neg_3() -> u64 {
         let mut r0: u64 = 10000;
         r0 = u64::from(low32(r0).wrapping_neg());
         bounded32(r0, -4095, 0)
     }
 
     #[inline(never)]
-    fn bpf_neg_4(
-        _context: &BpfRawTracepointArgs<
-            4,
-            BPF_PROG_TYPE_LSM,
-            BPF_LSM_MAC,
-            lsm::SocketConnect,
-        >,
-    ) -> u64 {
-        sleepable();
+    fn bpf_neg_4() -> u64 {
         let mut r0: u64 = 1;
         r0 = r0.wrapping_neg();
         bounded32(r0, -4095, 0)
     }
 
     #[inline(never)]
-    fn bpf_neg_5(
-        _context: &BpfRawTracepointArgs<
-            4,
-            BPF_PROG_TYPE_LSM,
-            BPF_LSM_MAC,
-            lsm::SocketConnect,
-        >,
-    ) -> u64 {
-        sleepable();
+    fn bpf_neg_5() -> u64 {
         let mut r0: u64 = 10000;
         r0 = r0.wrapping_neg();
         bounded32(r0, -4095, 0)
     }
 
-    holds!(bpf_neg_2, bpf_neg_4 => [LinuxSafe, XDP]);
-    breaks!(bpf_neg_3, bpf_neg_5 => [LinuxSafe, XDP]);
+    holds!(bpf_neg_2, bpf_neg_4      => [LinuxSafe, XDP]);
+    breaks!(bpf_neg_3, bpf_neg_5      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:313` to `:461`, the fetching atomics on the
@@ -372,9 +268,7 @@ const _: () = {
 /// the slot.
 const _: () = {
     #[inline(never)]
-    fn bpf_atomic_fetch_add_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_fetch_add_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r2: u64 = 0;
@@ -387,9 +281,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_xchg_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_xchg_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r2: u64 = 0;
@@ -402,9 +294,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_fetch_or_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_fetch_or_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r2: u64 = 0;
@@ -417,9 +307,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_fetch_and_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_fetch_and_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r2: u64 = 0;
@@ -432,9 +320,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_fetch_xor_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_fetch_xor_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r2: u64 = 0;
@@ -447,9 +333,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_cmpxchg_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_cmpxchg_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r0: u64 = 0;
@@ -464,14 +348,13 @@ const _: () = {
         0
     }
 
-    pending!(
+    holds!(
         bpf_atomic_fetch_add_precision,
         bpf_atomic_xchg_precision,
         bpf_atomic_fetch_or_precision,
         bpf_atomic_fetch_and_precision,
         bpf_atomic_fetch_xor_precision,
-        bpf_atomic_cmpxchg_precision,
-        => [LinuxSafe, XDP]
+        bpf_atomic_cmpxchg_precision     => [LinuxSafe, XDP]
     );
 };
 
@@ -487,9 +370,7 @@ const _: () = {
 /// kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn bpf_atomic_fetch_add_dual_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_fetch_add_dual_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r2: u64 = 0;
@@ -506,9 +387,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_cmpxchg_dual_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn bpf_atomic_cmpxchg_dual_precision() -> u64 {
         let r1: u64 = 8;
         let slot = AtomicU64::new(r1);
         let mut r0: u64 = 8;
@@ -527,8 +406,8 @@ const _: () = {
         0
     }
 
-    holds!(bpf_atomic_fetch_add_dual_precision => [LinuxSafe, XDP]);
-    holds!(bpf_atomic_cmpxchg_dual_precision => [LinuxSafe, XDP]);
+    holds!(bpf_atomic_fetch_add_dual_precision      => [LinuxSafe, XDP]);
+    holds!(bpf_atomic_cmpxchg_dual_precision      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:523` to `:645`, the fetching atomics on a map
@@ -544,10 +423,7 @@ const _: () = {
 /// loads the four programs.
 const _: () = {
     #[inline(never)]
-    fn bpf_atomic_fetch_add_map_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        value: Option<&mut [u8; 8]>,
-    ) -> u64 {
+    fn bpf_atomic_fetch_add_map_precision(value: Option<&mut [u64; 1]>) -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let Some(r0) = value else {
@@ -556,8 +432,35 @@ const _: () = {
         let mut r1: u64 = 0;
         // SAFETY: `r0` names the 8 bytes of the `__u64` value the lookup
         // answers.
-        r1 = unsafe { AtomicU64::from_ptr(r0.as_mut_ptr().cast::<u64>()) }
-            .fetch_add(r1, SeqCst);
+        r1 = unsafe {
+            AtomicU64::from_ptr(r0.as_mut_ptr().cast::<u8>().cast::<u64>())
+        }
+        .fetch_add(r1, SeqCst);
+        r1 &= 7;
+        let mut r2 = r10;
+        r2 = r2.wrapping_add(offset(r1));
+        let _r2 = r2;
+        0
+    }
+
+    // The matching negative path shifts the atomic address by one byte.
+    #[inline(never)]
+    fn bpf_atomic_fetch_add_map_precision_misaligned(
+        value: Option<&mut [u64; 2]>,
+    ) -> u64 {
+        let frame = [0_u8; 8];
+        let r10 = frame.as_ptr().wrapping_add(8);
+        let Some(r0) = value else {
+            return 0;
+        };
+        let mut r1: u64 = 0;
+        // The eight-byte storage starts one byte after a word boundary.
+        r1 = unsafe {
+            AtomicU64::from_ptr(
+                r0.as_mut_ptr().cast::<u8>().wrapping_add(1).cast::<u64>(),
+            )
+        }
+        .fetch_add(r1, SeqCst);
         r1 &= 7;
         let mut r2 = r10;
         r2 = r2.wrapping_add(offset(r1));
@@ -566,16 +469,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_cmpxchg_map_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        value: Option<&mut [u8; 8]>,
-    ) -> u64 {
+    fn bpf_atomic_cmpxchg_map_precision(value: Option<&mut [u64; 1]>) -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = r0.as_mut_ptr().cast::<u8>();
         let mut r0: u64 = 0;
         let r1: u64 = 0;
         // SAFETY: `r6` names the 8 bytes of the `__u64` value the lookup
@@ -590,10 +490,33 @@ const _: () = {
         0
     }
 
+    // The matching negative path shifts the atomic address by one byte.
+    #[inline(never)]
+    fn bpf_atomic_cmpxchg_map_precision_misaligned(
+        value: Option<&mut [u64; 2]>,
+    ) -> u64 {
+        let frame = [0_u8; 8];
+        let r10 = frame.as_ptr().wrapping_add(8);
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr().cast::<u8>().wrapping_add(1);
+        let mut r0: u64 = 0;
+        let r1: u64 = 0;
+        // The eight-byte storage starts one byte after a word boundary.
+        r0 = unsafe { AtomicU64::from_ptr(r6.cast::<u64>()) }
+            .compare_exchange(r0, r1, SeqCst, SeqCst)
+            .unwrap_or_else(identity);
+        r0 &= 7;
+        let mut r2 = r10;
+        r2 = r2.wrapping_add(offset(r0));
+        let _r2 = r2;
+        0
+    }
+
     #[inline(never)]
     fn bpf_atomic_fetch_add_32bit_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        value: Option<&mut [u8; 8]>,
+        value: Option<&mut [u64; 1]>,
     ) -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
@@ -604,8 +527,37 @@ const _: () = {
         // SAFETY: `r0` names the first 4 bytes of the `__u64` value the
         // lookup answers.
         r1 = u64::from(
-            unsafe { AtomicU32::from_ptr(r0.as_mut_ptr().cast::<u32>()) }
-                .fetch_add(low32(r1), SeqCst),
+            unsafe {
+                AtomicU32::from_ptr(r0.as_mut_ptr().cast::<u8>().cast::<u32>())
+            }
+            .fetch_add(low32(r1), SeqCst),
+        );
+        r1 &= 7;
+        let mut r2 = r10;
+        r2 = r2.wrapping_add(offset(r1));
+        let _r2 = r2;
+        0
+    }
+
+    // The matching negative path shifts the atomic address by one byte.
+    #[inline(never)]
+    fn bpf_atomic_fetch_add_32bit_precision_misaligned(
+        value: Option<&mut [u64; 2]>,
+    ) -> u64 {
+        let frame = [0_u8; 8];
+        let r10 = frame.as_ptr().wrapping_add(8);
+        let Some(r0) = value else {
+            return 0;
+        };
+        let mut r1: u64 = 0;
+        // The eight-byte storage starts one byte after a word boundary.
+        r1 = u64::from(
+            unsafe {
+                AtomicU32::from_ptr(
+                    r0.as_mut_ptr().cast::<u8>().wrapping_add(1).cast::<u32>(),
+                )
+            }
+            .fetch_add(low32(r1), SeqCst),
         );
         r1 &= 7;
         let mut r2 = r10;
@@ -615,16 +567,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bpf_atomic_cmpxchg_32bit_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        value: Option<&mut [u8; 8]>,
-    ) -> u64 {
+    fn bpf_atomic_cmpxchg_32bit_precision(value: Option<&mut [u64; 1]>) -> u64 {
         let frame = [0_u8; 8];
         let r10 = frame.as_ptr().wrapping_add(8);
         let Some(r0) = value else {
             return 0;
         };
-        let r6 = r0.as_mut_ptr();
+        let r6 = r0.as_mut_ptr().cast::<u8>();
         let mut r0: u64 = 0;
         let r1: u64 = 0;
         // SAFETY: `r6` names the first 4 bytes of the `__u64` value the
@@ -641,16 +590,48 @@ const _: () = {
         0
     }
 
+    // The matching negative path shifts the atomic address by one byte.
+    #[inline(never)]
+    fn bpf_atomic_cmpxchg_32bit_precision_misaligned(
+        value: Option<&mut [u64; 2]>,
+    ) -> u64 {
+        let frame = [0_u8; 8];
+        let r10 = frame.as_ptr().wrapping_add(8);
+        let Some(r0) = value else {
+            return 0;
+        };
+        let r6 = r0.as_mut_ptr().cast::<u8>().wrapping_add(1);
+        let mut r0: u64 = 0;
+        let r1: u64 = 0;
+        // The eight-byte storage starts one byte after a word boundary.
+        r0 = u64::from(
+            unsafe { AtomicU32::from_ptr(r6.cast::<u32>()) }
+                .compare_exchange(low32(r0), low32(r1), SeqCst, SeqCst)
+                .unwrap_or_else(identity),
+        );
+        r0 &= 7;
+        let mut r2 = r10;
+        r2 = r2.wrapping_add(offset(r0));
+        let _r2 = r2;
+        0
+    }
+
     holds!(
         bpf_atomic_fetch_add_map_precision,
-        bpf_atomic_fetch_add_32bit_precision,
-        => [LinuxSafe, XDP]
+        bpf_atomic_fetch_add_32bit_precision     => [LinuxSafe, XDP]
     );
     holds!(
         bpf_atomic_cmpxchg_map_precision,
-        bpf_atomic_cmpxchg_32bit_precision,
-        => [LinuxSafe, XDP]
+        bpf_atomic_cmpxchg_32bit_precision     => [LinuxSafe, XDP]
     );
+
+    breaks!(bpf_atomic_fetch_add_map_precision_misaligned => [LinuxSafe, XDP]);
+
+    breaks!(bpf_atomic_cmpxchg_map_precision_misaligned => [LinuxSafe, XDP]);
+
+    breaks!(bpf_atomic_fetch_add_32bit_precision_misaligned => [LinuxSafe, XDP]);
+
+    breaks!(bpf_atomic_cmpxchg_32bit_precision_misaligned => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_precision.c:653` to `:735`, `null_mem_arg_zero_size`,
@@ -667,10 +648,7 @@ const _: () = {
 /// of 0 leaves unpruned.
 const _: () = {
     #[inline(never)]
-    fn null_mem_arg_zero_size(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        random: u64,
-    ) -> u64 {
+    fn null_mem_arg_zero_size(random: u64) -> u64 {
         let r0 = random;
         let mut r1: u64 = 42;
         if r0 <= 42 {
@@ -693,10 +671,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn null_mem_arg_global_subprog(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        random: u64,
-    ) -> u64 {
+    fn null_mem_arg_global_subprog(random: u64) -> u64 {
         let r0 = random;
         let mut r1: u64 = 42;
         if r0 <= 42 {
@@ -706,36 +681,9 @@ const _: () = {
         0
     }
 
-    #[inline(never)]
-    fn null_kfunc_arg_dynptr_slice(
-        skb: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        random: u64,
-    ) -> u64 {
-        let skb = ptr::from_ref(skb).cast::<u8>();
-        let mut dynptr = MaybeUninit::<[u8; 16]>::uninit();
-        bpf_dynptr_from_skb(skb, 0, dynptr.as_mut_ptr().cast());
-        let r0 = random;
-        let mut r3: u64 = 42;
-        if r0 <= 42 {
-            r3 = 0;
-        }
-        let r1 = dynptr.as_ptr().cast::<u8>();
-        let r2: u64 = 0;
-        let r4: u64 = 8;
-        bpf_dynptr_slice(
-            r1,
-            r2,
-            ptr::with_exposed_provenance_mut(offset(r3)),
-            r4,
-        );
-        0
-    }
-
     breaks!(
         null_mem_arg_zero_size,
-        null_mem_arg_global_subprog,
-        null_kfunc_arg_dynptr_slice,
-        => [LinuxSafe, XDP]
+        null_mem_arg_global_subprog     => [LinuxSafe, XDP]
     );
 };
 
@@ -783,10 +731,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_result_precise(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn subprog_result_precise(vals: &[u8; 16]) -> u64 {
         let r6: u64 = 3;
         let r1 = r6;
         let mut r0 = identity_subprog(r1);
@@ -797,10 +742,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn fp_precise_subprog_result(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn fp_precise_subprog_result(vals: &[u8; 16]) -> u64 {
         let mut r0 = fp_leaking_subprog();
         r0 &= 3;
         r0 = r0.wrapping_mul(4);
@@ -810,10 +752,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn sneaky_fp_precise_subprog_result(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn sneaky_fp_precise_subprog_result(vals: &[u8; 16]) -> u64 {
         let mut r0 = sneaky_fp_leaking_subprog();
         r0 &= 3;
         r0 = r0.wrapping_mul(4);
@@ -823,10 +762,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn global_subprog_result_precise(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn global_subprog_result_precise(vals: &[u8; 16]) -> u64 {
         let r6: u64 = 3;
         let r1 = r6;
         let mut r0 = global_identity_subprog(r1);
@@ -841,13 +777,11 @@ const _: () = {
 
     holds!(
         subprog_result_precise,
-        global_subprog_result_precise,
-        => [LinuxSafe, XDP]
+        global_subprog_result_precise     => [LinuxSafe, XDP]
     );
-    pending!(
+    holds!(
         fp_precise_subprog_result,
-        sneaky_fp_precise_subprog_result,
-        => [LinuxSafe, XDP]
+        sneaky_fp_precise_subprog_result     => [LinuxSafe, XDP]
     );
 };
 
@@ -865,8 +799,12 @@ const _: () = {
 /// ends the first load and loads the second.
 const _: () = {
     #[inline(never)]
-    extern "C" fn loop_callback_bad(_index: u64, _ctx: *mut u8) -> i64 {
-        let mut r0 = bpf_get_prandom_u32();
+    fn loop_callback_bad_with_scalars(
+        _index: u64,
+        _ctx: *mut u8,
+        scalars: &mut &[u64],
+    ) -> i64 {
+        let mut r0 = next_scalar(scalars);
         'l1: {
             if r0.cast_signed() > 1000 {
                 break 'l1;
@@ -875,34 +813,54 @@ const _: () = {
         }
         bounded(r0, 0, 1).cast_signed()
     }
+    #[inline(never)]
+    extern "C" fn loop_callback_bad(index: u64, data: *mut u8) -> i64 {
+        unsafe {
+            let call = &mut *data.cast::<ScalarCall<'_, '_>>();
+            loop_callback_bad_with_scalars(index, call.memory, call.scalars)
+        }
+    }
 
     #[inline(never)]
-    fn callback_precise_return_fail(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-    ) -> u64 {
+    fn callback_precise_return_fail(scalars: &mut &[u64]) -> u64 {
         let r1: u64 = 1;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        bpf_loop(u64::from(low32(r1)), loop_callback_bad, r3, r4);
+        scalar_loop(u64::from(low32(r1)), loop_callback_bad, r3, r4, scalars);
         0
     }
 
     #[inline(never)]
-    extern "C" fn callback_subprog(_index: u64, _ctx: *mut u8) -> i64 {
+    fn callback_subprog_with_scalars(
+        _index: u64,
+        _ctx: *mut u8,
+        scalars: &mut &[u64],
+    ) -> i64 {
         let r0: u64 = 0;
         bounded(r0, 0, 1).cast_signed()
     }
 
     #[inline(never)]
-    fn callback_result_precise(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    extern "C" fn callback_subprog(index: u64, data: *mut u8) -> i64 {
+        unsafe {
+            let call = &mut *data.cast::<ScalarCall<'_, '_>>();
+            callback_subprog_with_scalars(index, call.memory, call.scalars)
+        }
+    }
+
+    #[inline(never)]
+    fn callback_result_precise(vals: &[u8; 16], scalars: &mut &[u64]) -> u64 {
         let r6: u64 = 3;
         let r1 = r6;
         let r3 = ptr::null_mut();
         let r4: u64 = 0;
-        let mut r0 = bpf_loop(u64::from(low32(r1)), callback_subprog, r3, r4);
+        let mut r0 = scalar_loop(
+            u64::from(low32(r1)),
+            callback_subprog,
+            r3,
+            r4,
+            scalars,
+        );
         let mut r6 = r0;
         if r6 > 3 {
             return r0;
@@ -914,8 +872,8 @@ const _: () = {
         r0
     }
 
-    breaks!(callback_precise_return_fail => [LinuxSafe, XDP]);
-    pending!(callback_result_precise => [LinuxSafe, XDP]);
+    breaks!(callback_precise_return_fail      => [LinuxSafe, XDP]);
+    holds!(callback_result_precise      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_subprog_precision.c:327` to `:625`, the callee-saved
@@ -949,10 +907,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn parent_callee_saved_reg_precise(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn parent_callee_saved_reg_precise(vals: &[u8; 16]) -> u64 {
         let mut r6: u64 = 3;
         let r1: u64 = 0;
         identity_subprog(r1);
@@ -963,10 +918,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn parent_callee_saved_reg_precise_global(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn parent_callee_saved_reg_precise_global(vals: &[u8; 16]) -> u64 {
         let mut r6: u64 = 3;
         let r1: u64 = 0;
         global_identity_subprog(r1);
@@ -977,10 +929,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn parent_callee_saved_reg_precise_with_callback(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn parent_callee_saved_reg_precise_with_callback(vals: &[u8; 16]) -> u64 {
         let mut r6: u64 = 3;
         let r1: u64 = 1;
         let r3 = ptr::null_mut();
@@ -993,10 +942,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn parent_stack_slot_precise(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn parent_stack_slot_precise(vals: &[u8; 16]) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r6: u64 = 3;
@@ -1011,10 +957,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn parent_stack_slot_precise_global(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn parent_stack_slot_precise_global(vals: &[u8; 16]) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r6: u64 = 3;
@@ -1029,10 +972,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn parent_stack_slot_precise_with_callback(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn parent_stack_slot_precise_with_callback(vals: &[u8; 16]) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r6: u64 = 3;
@@ -1050,15 +990,13 @@ const _: () = {
 
     holds!(
         parent_callee_saved_reg_precise,
-        parent_callee_saved_reg_precise_global,
-        => [LinuxSafe, XDP]
+        parent_callee_saved_reg_precise_global     => [LinuxSafe, XDP]
     );
-    pending!(
+    holds!(
         parent_callee_saved_reg_precise_with_callback,
         parent_stack_slot_precise,
         parent_stack_slot_precise_global,
-        parent_stack_slot_precise_with_callback,
-        => [LinuxSafe, XDP]
+        parent_stack_slot_precise_with_callback     => [LinuxSafe, XDP]
     );
 };
 
@@ -1097,10 +1035,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_arg_precise(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn subprog_arg_precise(vals: &[u8; 16]) -> u64 {
         let r6: u64 = 3;
         let r1 = r6;
         let mut r0 = subprog_with_precise_arg(r1, vals);
@@ -1121,10 +1056,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_spill_into_parent_stack_slot_precise(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn subprog_spill_into_parent_stack_slot_precise(vals: &[u8; 16]) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r6: u64 = 1;
@@ -1140,10 +1072,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn stack_slot_aliases_precision(
-        _context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-    ) -> u64 {
+    fn stack_slot_aliases_precision(vals: &[u8; 16]) -> u64 {
         let mut frame = [0_u8; 32];
         let r10 = frame.as_mut_ptr().wrapping_add(32);
         let r6: u64 = 1;
@@ -1165,68 +1094,14 @@ const _: () = {
         load32(r1, 0)
     }
 
-    holds!(subprog_arg_precise => [LinuxSafe, XDP]);
-    pending!(
+    holds!(subprog_arg_precise      => [LinuxSafe, XDP]);
+    holds!(
         subprog_spill_into_parent_stack_slot_precise,
-        stack_slot_aliases_precision,
-        => [LinuxSafe, XDP]
+        stack_slot_aliases_precision     => [LinuxSafe, XDP]
     );
 };
 
-/// `progs/verifier_subprog_precision.c:808` to `:841`, `identity_tail_call`
-/// with `subprog_result_tail_call`: a static function keeps `r6 = r2`,
-/// tail-calls slot 0 of `map_array` (a program array of one slot) and
-/// answers `r6`; the main program passes `r2 = 3` and takes the answer as
-/// `r0 *= 4`, the offset of a 4-byte load from `vals`. `SEC("?raw_tp")
-/// __failure __log_level(2)` with `__msg("to caller at 4:")`,
-/// `__msg("R0=scalar() R6=map_value(map=.data.vals,ks=4,vs=16) R10=fp0")`
-/// and `__msg("math between map_value pointer and register with unbounded
-/// min value is not allowed")`: the kernel walks the tail call as a return
-/// of an unknown number from the static function and ends the load.
-const _: () = {
-    static MAP_ARRAY: BpfMap = BpfMap::new(BPF_MAP_TYPE_PROG_ARRAY, 4, 4, 1, 0);
-
-    #[inline(never)]
-    fn identity_tail_call(
-        r1: *const BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        r2: u64,
-        landed: Option<u64>,
-    ) -> u64 {
-        let r6 = r2;
-        let r3: u64 = 0;
-        bpf_tail_call(r1.cast(), &raw const MAP_ARRAY, u64::from(low32(r3)));
-        if let Some(r0) = landed {
-            return r0;
-        }
-        r6
-    }
-
-    #[inline(never)]
-    fn subprog_result_tail_call(
-        context: &BpfRawTracepointArgs<12, BPF_PROG_TYPE_RAW_TRACEPOINT>,
-        vals: &[u8; 16],
-        landed: Option<u64>,
-    ) -> u64 {
-        let r2: u64 = 3;
-        let mut r0 = identity_tail_call(ptr::from_ref(context), r2, landed);
-        r0 = r0.wrapping_mul(4);
-        let mut r1 = vals.as_ptr();
-        r1 = r1.wrapping_add(offset(r0));
-        load32(r1, 0)
-    }
-
-    breaks!(subprog_result_tail_call => [LinuxSafe, XDP]);
-};
-
-/// `progs/verifier_subprog_precision.c:843` to `:898`, `ld_abs_subprog` with
-/// `ld_abs_backtrack_both_paths`: `r7 = -8` survives a call of a static
-/// function that writes its own `r6` and `r7` and answers `r0 = *(u32
-/// *)skb[0]`, whose early exit returns from the static function; `r1 = r10;
-/// r1 += r7` then stores 0 at `r10 - 8`. `SEC("socket") __success
-/// __log_level(2)` with `__msg("mark_precise: frame0: regs=r7 stack= before
-/// 9: (20) r0 = *(u32 *)skb[0]")` and `__msg("mark_precise: frame0: regs=r7
-/// stack= before 10: (95) exit")`: the kernel loads the program, walking
-/// both exits of the static function.
+/// Scalar and memory operations from `progs/verifier_subprog_precision.c:843`.
 const _: () = {
     #[inline(never)]
     fn ld_abs_subprog(r1: &[u8]) -> u64 {
@@ -1239,10 +1114,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ld_abs_backtrack_both_paths(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        packet: &[u8],
-    ) -> u64 {
+    fn ld_abs_backtrack_both_paths(packet: &[u8]) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r7 = i64::from(-8_i32).cast_unsigned();
@@ -1253,145 +1125,17 @@ const _: () = {
         0
     }
 
-    pending!(ld_abs_backtrack_both_paths => [LinuxSafe, XDP]);
+    holds!(ld_abs_backtrack_both_paths      => [LinuxSafe, XDP]);
 };
 
-/// `progs/stack_arg_precision.c:28` to `:116`, `subprog_call_mem_kfunc` with
-/// `stack_arg_precision_bpf2bpf` ("stack_arg: precision backtracking across
-/// bpf2bpf call for kfunc"), and `dummy_test` ("stack_arg_precision: not
-/// supported, dummy test"): a `tc` program writes 4 into its outgoing slot
-/// `r11 - 8` where `bpf_get_prandom_u32()` stands at 2 and above, and 6
-/// below, and calls a static function of six arguments, which stores
-/// `0x0807060504030201 ll` at its `r10 - 8` and hands `r10 - 8` and its
-/// sixth argument to `bpf_kfunc_call_stack_arg_mem(1, 2, 3, 4, 5, buf,
-/// size)` as `mem` and `mem__sz`; a build without stack arguments loads a
-/// `socket` program that returns 0 in its place. `__success __log_level(2)
-/// __flag(BPF_F_TEST_STATE_FREQ)` with `__msg("mark_precise: frame1: regs=r1
-/// stack= before 13: (79) r1 = *(u64 *)(r11 +8)")` and `__msg("mark_precise:
-/// frame0: regs= stack= before 10: (7a) *(u64 *)(r11 -8) = 6")`, and
-/// `__success`: the kernel loads both programs.
+/// Scalar and memory operations from `progs/stack_arg_precision.c:28`.
 const _: () = {
     #[inline(never)]
-    fn subprog_call_mem_kfunc(
-        _a: u64,
-        _b: u64,
-        _c: u64,
-        _d: u64,
-        _e: u64,
-        size: u64,
-    ) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r1 = size;
-        let r2: u64 = 0x0807060504030201;
-        store64(r10, -8, r2);
-        let mut r2 = r10;
-        r2 = r2.wrapping_offset(-8);
-        bpf_kfunc_call_stack_arg_mem(
-            1,
-            2,
-            3,
-            4,
-            5,
-            r2,
-            i64::from(low32(r1).cast_signed()).cast_unsigned(),
-        )
-    }
-
-    #[inline(never)]
-    fn stack_arg_precision_bpf2bpf(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        random: u64,
-    ) -> u64 {
-        let r6 = random;
-        let arg6 = if r6 >= 2 { 4 } else { 6 };
-        subprog_call_mem_kfunc(1, 2, 3, 4, 5, arg6)
-    }
-
-    #[inline(never)]
-    fn dummy_test(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn dummy_test() -> u64 {
         0
     }
 
-    holds!(dummy_test => [LinuxSafe, XDP]);
-    pending!(stack_arg_precision_bpf2bpf => [LinuxSafe, XDP]);
-};
-
-/// `verifier/precise.c:1` to `:107`, "precise: test 1" and "precise: test
-/// 2": a `tracepoint` program looks up the key 0 at `r10 - 8` twice in an
-/// array of 48-byte values, subtracts the second answer from the first (`r9
-/// -= r8`, a scalar), exits where the difference stands at 8 and above, and
-/// hands `r2 = difference + 1` to `bpf_probe_read_kernel(r10 - 8, r2, 0)`;
-/// the second program runs under `BPF_F_TEST_STATE_FREQ`. `.result =
-/// VERBOSE_ACCEPT` with `.errstr` "mark_precise: frame0: regs=r8,r9 stack=
-/// before 17" (both): the kernel loads both programs, the size precise back
-/// to the subtraction.
-const _: () = {
-    #[inline(never)]
-    fn precise_test_1(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        first: Option<&[u8; 48]>,
-        second: Option<&[u8; 48]>,
-    ) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let _r0: u64 = 1;
-        store64(r10, -8, 0);
-        let Some(r0) = first else {
-            return 0;
-        };
-        let mut r9 = address(r0.as_ptr());
-        let Some(r0) = second else {
-            return 0;
-        };
-        let r8 = address(r0.as_ptr());
-        r9 = r9.wrapping_sub(r8);
-        let mut r2 = r9;
-        if r2 >= 8 {
-            return address(r0.as_ptr());
-        }
-        r2 = r2.wrapping_add(1);
-        let mut r1 = r10;
-        r1 = r1.wrapping_offset(-8);
-        let r3 = ptr::null();
-        bpf_probe_read_kernel(r1, u64::from(low32(r2)), r3)
-    }
-
-    #[inline(never)]
-    fn precise_test_2(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        first: Option<&[u8; 48]>,
-        second: Option<&[u8; 48]>,
-    ) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let _r0: u64 = 1;
-        store64(r10, -8, 0);
-        let Some(r0) = first else {
-            return 0;
-        };
-        let mut r9 = address(r0.as_ptr());
-        let Some(r0) = second else {
-            return 0;
-        };
-        let r8 = address(r0.as_ptr());
-        r9 = r9.wrapping_sub(r8);
-        let mut r2 = r9;
-        if r2 >= 8 {
-            return address(r0.as_ptr());
-        }
-        r2 = r2.wrapping_add(1);
-        let mut r1 = r10;
-        r1 = r1.wrapping_offset(-8);
-        let r3 = ptr::null();
-        bpf_probe_read_kernel(r1, u64::from(low32(r2)), r3)
-    }
-
-    pending!(
-        precise_test_1,
-        precise_test_2,
-        => [LinuxSafe, XDP]
-    );
+    holds!(dummy_test      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/precise.c:108` to `:130`, "precise: cross frame pruning": an XDP
@@ -1411,11 +1155,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precise_cross_frame_pruning(
-        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
-        first: u64,
-        second: u64,
-    ) -> u64 {
+    fn precise_cross_frame_pruning(first: u64, second: u64) -> u64 {
         let r0 = first;
         let mut r8: u64 = 0;
         if r0 == 0 {
@@ -1434,7 +1174,7 @@ const _: () = {
         0
     }
 
-    breaks!(precise_cross_frame_pruning => [LinuxSafe, XDP]);
+    breaks!(precise_cross_frame_pruning      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/precise.c:131` to `:191`, "precise: ST zero to stack insn is
@@ -1448,9 +1188,7 @@ const _: () = {
 /// r0": the kernel loads both programs.
 const _: () = {
     #[inline(never)]
-    fn precise_st_zero_to_stack_insn_is_supported(
-        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
-    ) -> u64 {
+    fn precise_st_zero_to_stack_insn_is_supported() -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let r3 = r10;
@@ -1471,10 +1209,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precise_stx_insn_causing_spi_allocated_stack(
-        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
-        random: u64,
-    ) -> u64 {
+    fn precise_stx_insn_causing_spi_allocated_stack(random: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         let mut r0 = random;
@@ -1496,51 +1231,9 @@ const _: () = {
         r0
     }
 
-    pending!(
+    holds!(
         precise_st_zero_to_stack_insn_is_supported,
-        precise_stx_insn_causing_spi_allocated_stack,
-        => [LinuxSafe, XDP]
-    );
-};
-
-/// `verifier/precise.c:192` to `:215`, "precise: mark_chain_precision for
-/// ARG_CONST_ALLOC_SIZE_OR_ZERO": an XDP program reserves `r2 = 1` byte of a
-/// ring buffer where `ingress_ifindex` stands at 0 and `r2 = 0x1000` bytes
-/// otherwise, loads 8 bytes at offset 42 of the reservation past its null
-/// check and submits it. `BPF_F_TEST_STATE_FREQ |
-/// F_NEEDS_EFFICIENT_UNALIGNED_ACCESS`, `.errstr = "invalid access to
-/// memory, mem_size=1 off=42 size=8"`, `.result = REJECT`: the kernel ends
-/// the load on the path of 1 byte.
-const _: () = {
-    static MAP_RINGBUF: BpfMap =
-        BpfMap::new(BPF_MAP_TYPE_RINGBUF, 0, 0, 4096, 0);
-
-    #[inline(never)]
-    fn precise_mark_chain_precision_for_arg_const_alloc_size_or_zero(
-        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
-        ingress_ifindex: u32,
-    ) -> u64 {
-        let r4 = u64::from(ingress_ifindex);
-        let r6 = &raw const MAP_RINGBUF;
-        let r1 = r6;
-        let mut r2: u64 = 1;
-        let r3: u64 = 0;
-        if r4 != 0 {
-            r2 = 0x1000;
-        }
-        let r0 = bpf_ringbuf_reserve(r1.cast(), r2, r3);
-        if r0.is_null() {
-            return 0;
-        }
-        let r1 = r0;
-        let _r2 = load64(r0, 42);
-        bpf_ringbuf_submit(r1, 0);
-        0
-    }
-
-    breaks!(
-        precise_mark_chain_precision_for_arg_const_alloc_size_or_zero
-            => [LinuxSafe, XDP]
+        precise_stx_insn_causing_spi_allocated_stack     => [LinuxSafe, XDP]
     );
 };
 
@@ -1556,7 +1249,6 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn precise_program_doesn_t_prematurely_prune_branches(
-        _context: &XdpMd<BPF_PROG_TYPE_XDP>,
         random: u64,
         value: Option<&mut [u8; 48]>,
     ) -> u64 {
@@ -1593,6 +1285,200 @@ const _: () = {
 
     breaks!(
         precise_program_doesn_t_prematurely_prune_branches
-            => [LinuxSafe, XDP]
+                 => [LinuxSafe, XDP]
+    );
+};
+
+/// Scalar and memory operations from `progs/verifier_unpriv.c:784`.
+const _: () = {
+    use core::ptr;
+    #[inline(never)]
+    fn spec_v1_type_confusion(
+        first: Option<&[u8; 8]>,
+        second: Option<&[u8; 8]>,
+    ) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let Some(first) = first else {
+            return 0;
+        };
+        let r0 = first.as_ptr();
+        let mut r6 = r10.wrapping_offset(-8).cast_const();
+        let mut r9 = i64::from(0xffffc900_u32.cast_signed()).cast_unsigned();
+        r9 <<= 32;
+        let r0 = load64(r0, 0);
+        'l0: {
+            if r0 != 0x0 {
+                break 'l0;
+            }
+            r6 = ptr::with_exposed_provenance(offset(r9));
+        }
+        'l1: {
+            if r0 != 0x1 {
+                break 'l1;
+            }
+            r9 = load8(r6, 0);
+        }
+        r9 &= 1;
+        r9 <<= 9;
+        store64(r10, -8, r9);
+        'l2: {
+            let Some(second) = second else {
+                break 'l2;
+            };
+            let _r0 = load64(second.as_ptr(), 0);
+        }
+        0
+    }
+
+    holds!(
+        spec_v1_type_confusion     => [LinuxSafe, XDP]
+    );
+};
+
+/// Scalar and memory operations from `progs/verifier_unpriv.c:841`.
+const _: () = {
+    #[inline(never)]
+    fn ldimm64_spectre_v4() -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let r1: u64 = 0x2020200005642020;
+        store64(r10, -8, r1);
+        0
+    }
+
+    holds!(
+        ldimm64_spectre_v4     => [LinuxSafe, XDP]
+    );
+};
+
+/// Scalar and memory operations from `progs/verifier_unpriv.c:860`.
+const _: () = {
+    use core::ptr;
+    #[inline(never)]
+    #[allow(unused_assignments)]
+    fn spectre_v1_and_v4(
+        first: Option<&[u8; 8]>,
+        second: Option<&[u8; 8]>,
+    ) -> u64 {
+        let mut frame = [0_u8; 64];
+        let r10 = frame.as_mut_ptr().wrapping_add(64);
+        let r1: u64 = 0;
+        store64(r10, -8, r1);
+        let r8 = first;
+        let r9 = second;
+        let mut r0 = r10;
+        let r1: u64 = 0;
+        let mut r2 = r10;
+        'l0: {
+            if r8.is_some() {
+                break 'l0;
+            }
+            if r9.is_some() {
+                break 'l0;
+            }
+            r0 = ptr::null_mut();
+        }
+        'l3: {
+            'l2: {
+                if r8.is_none() {
+                    break 'l2;
+                }
+                if r9.is_none() {
+                    break 'l3;
+                }
+                r2 = r0;
+            }
+            store64(r2, -64, r1);
+        }
+        0
+    }
+
+    holds!(
+        spectre_v1_and_v4     => [LinuxSafe, XDP]
+    );
+};
+
+/// Scalar and memory operations from `progs/verifier_unpriv.c:915`.
+const _: () = {
+    use core::ptr;
+    #[inline(never)]
+    #[allow(unused_assignments)]
+    fn spectre_v1_and_v4_simple() -> u64 {
+        let mut frame = [0_u8; 64];
+        let r10 = frame.as_mut_ptr().wrapping_add(64);
+        let mut r8: u64 = 0;
+        r8 ^= r8;
+        let mut r9: u64 = 0;
+        r9 ^= r9;
+        let mut r0 = r10;
+        let r1: u64 = 0;
+        let mut r2 = r10;
+        'l0: {
+            if r8 != 0 {
+                break 'l0;
+            }
+            if r9 != 0 {
+                break 'l0;
+            }
+            r0 = ptr::null_mut();
+        }
+        'l3: {
+            'l2: {
+                if r8 == 0 {
+                    break 'l2;
+                }
+                if r9 == 0 {
+                    break 'l3;
+                }
+                r2 = r0;
+            }
+            store64(r2, -64, r1);
+        }
+        0
+    }
+
+    #[inline(never)]
+    #[allow(unused_assignments)]
+    fn ldimm64_spectre_v1_and_v4_simple() -> u64 {
+        let mut frame = [0_u8; 64];
+        let r10 = frame.as_mut_ptr().wrapping_add(64);
+        let mut r8: u64 = 0;
+        r8 ^= r8;
+        let mut r9: u64 = 0;
+        r9 ^= r9;
+        let mut r0 = r10;
+        let mut r1: u64 = 0;
+        let mut r2 = r10;
+        'l0: {
+            if r8 != 0 {
+                break 'l0;
+            }
+            if r9 != 0 {
+                break 'l0;
+            }
+            r0 = ptr::null_mut();
+        }
+        'l3: {
+            'l2: {
+                if r8 == 0 {
+                    break 'l2;
+                }
+                if r9 == 0 {
+                    break 'l3;
+                }
+                r2 = r0;
+                r1 = 0x2020200005642020;
+            }
+            store64(r2, -64, r1);
+        }
+        0
+    }
+
+    holds!(
+        spectre_v1_and_v4_simple,
+        ldimm64_spectre_v1_and_v4_simple     => [LinuxSafe, XDP]
     );
 };

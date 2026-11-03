@@ -2199,7 +2199,7 @@ const _: () = {
         asserted(gold() == gate());
     }
 
-    pending!(param_int_types => [Verilog]);
+    holds!(param_int_types => [Verilog]);
 };
 
 /// `verilog/incdec.ys`: `expr_postsub_comb` subtracts `sub_val_m2` from the
@@ -2433,7 +2433,7 @@ const _: () = {
         asserted(gold() == gate());
     }
 
-    pending!(signext => [Verilog]);
+    holds!(signext => [Verilog]);
 };
 
 /// `various/port_sign_extend.ys`, `act` and `ref` of
@@ -2533,7 +2533,7 @@ const _: () = {
         asserted(r#ref() == act());
     }
 
-    pending!(port_sign_extend => [Verilog]);
+    holds!(port_sign_extend => [Verilog]);
 };
 
 /// `various/countbits.ys`, the design `top` of `various/countbits.sv`: the
@@ -2658,7 +2658,7 @@ const _: () = {
         asserted(onehot0(0x20));
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/constmsk_test.ys`, the module `test` of
@@ -5042,7 +5042,7 @@ const _: () = {
         asserted(b == *b" 3");
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `various/constcomment.ys`, the design `top1`, no port: `a = 8 /*foo*/ 'h

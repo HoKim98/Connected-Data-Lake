@@ -879,7 +879,7 @@ const _: () = {
         (y1, mem[usize::from(y1)])
     }
 
-    pending!(pingpong => [Verilog]);
+    holds!(pingpong => [Verilog]);
 };
 
 /// `various/check_4.ys`, the design `top`: the memory of `check_3.ys` and the

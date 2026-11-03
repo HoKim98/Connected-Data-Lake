@@ -1348,7 +1348,7 @@ const _: () = {
         w
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `techmap/abc9.ys`, the second design `top`: the `(* keep *)` wire `w = a
@@ -2692,7 +2692,7 @@ const _: () = {
         ]
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `techmap/dfflegalize_minsrst.ys`, the design `top`: twelve flip-flops on
@@ -2721,7 +2721,7 @@ const _: () = {
         ]
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `techmap/dfflegalize_inv.ys`, the first design `top`: the 72 cells `ff0`
@@ -3305,7 +3305,7 @@ const _: () = {
             | (ff8 << 16)
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `techmap/extractinv.ys`, the designs `ff4`, whose 4-bit `q` nothing
@@ -4078,7 +4078,7 @@ const _: () = {
         (y, un, mux_y)
     }
 
-    pending!(test => [Verilog]);
+    holds!(test => [Verilog]);
 };
 
 /// `techmap/aigmap.ys`, the third design `top`: `o = s ? j : i` and `p =
@@ -4987,7 +4987,7 @@ const _: () = {
         mx4_top(d, s, a)
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/whitebox_no_timing.ys`, the design `top` over `MX4` without the
@@ -5001,7 +5001,7 @@ const _: () = {
         mx4_top(d, s, a)
     }
 
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/wide_ports_equiv.ys`, the design `top`: `y = s ? {a[0],
@@ -5135,7 +5135,7 @@ const _: () = {
         multiplier6,
         => [Verilog]
     );
-    pending!(top => [Verilog]);
+    holds!(top => [Verilog]);
 };
 
 /// `abc_new/openroad/dffrsn_equiv.ys`, the design `top`: the 4-bit `qr`
@@ -6595,7 +6595,7 @@ const _: () = {
             }
         )+
 
-        pending!($($name),+ => [Verilog]);
+        holds!($($name),+ => [Verilog]);
     }
 
     priority_tests!(

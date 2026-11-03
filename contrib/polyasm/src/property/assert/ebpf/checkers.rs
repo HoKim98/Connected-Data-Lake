@@ -1,38 +1,3 @@
-//! The limits and the instruction set the two eBPF checkers share.
-//!
-//! Each block below names one check, the checker that states it, and the
-//! bodies on either side of the check: the holding sense for the bodies the
-//! checker admits and the contrary sense for the bodies it ends with an
-//! error.
-//!
-//! The limits stand as the two checkers state them: uBPF takes fewer than
-//! 65536 instructions, 8 frames, 512 bytes for the main frame and 256 bytes
-//! for each local function frame; the kernel takes 1000000 processed
-//! instructions, 16 frames and 512 bytes for the frames of one call chain.
-//! Both pass 5 arguments in registers R1 to R5. Each limit carries two bodies
-//! one step apart, so the check answers at the limit itself.
-//!
-//! A program both checkers judge reads twice, once per checker. The uBPF
-//! reading takes the name of the check and the inputs of the program as its
-//! arguments, the entry the scheme gives uBPF, which reads no program type,
-//! and carries the verdict of the eBPF lane. The kernel reading takes the
-//! same name plus `_kernel` and opens with the context of the program type
-//! the kernel test loads the program under: `struct __sk_buff` of
-//! `BPF_PROG_TYPE_SOCKET_FILTER` where the check names no program type, the
-//! type `test_verifier.c` loads a program under while `.prog_type` stays
-//! zero, and of `BPF_PROG_TYPE_SCHED_CLS` for the packet access, the type of
-//! the direct packet access programs (`progs/verifier_direct_packet_access.c`,
-//! `SEC("tc")`). Past the context the kernel reading takes the inputs of the
-//! uBPF reading, holds its instructions and calls the same local functions,
-//! and carries the verdicts of the Kernel Safe and Express Data Path lanes.
-//! The argument check reads the inputs from the context: the kernel enters a
-//! program with its context in R1, so its kernel reading loads the inputs
-//! from the fields of `struct __sk_buff` and hands them to a global function,
-//! whose arguments the kernel holds to R1 to R5
-//! (`btf_prepare_func_args`, `kernel/bpf/btf.c:8124`). A program one checker
-//! alone judges reads once, with the entry of that checker (`frame15` takes
-//! the context of the kernel).
-
 use core::{
     ptr,
     sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
@@ -58,11 +23,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn alu32_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        lhs: u32,
-        rhs: u32,
-    ) -> u32 {
+    fn alu32_kernel(lhs: u32, rhs: u32) -> u32 {
         lhs.wrapping_add(rhs).wrapping_sub(3).wrapping_mul(5)
             ^ (lhs & rhs)
             ^ (lhs | 9)
@@ -76,11 +37,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn alu64_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        lhs: u64,
-        rhs: i64,
-    ) -> u64 {
+    fn alu64_kernel(lhs: u64, rhs: i64) -> u64 {
         lhs.wrapping_add(rhs as u64) ^ ((rhs >> 7) as u64)
     }
 
@@ -90,10 +47,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn negate_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: i64,
-    ) -> i64 {
+    fn negate_kernel(value: i64) -> i64 {
         value.wrapping_neg()
     }
 
@@ -105,12 +59,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn swap_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        half: u16,
-        word: u32,
-        double: u64,
-    ) -> u64 {
+    fn swap_kernel(half: u16, word: u32, double: u64) -> u64 {
         u64::from(half.swap_bytes())
             ^ u64::from(word.swap_bytes())
             ^ double.swap_bytes()
@@ -122,7 +71,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn wide_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn wide_kernel() -> u64 {
         0x0123_4567_89AB_CDEF
     }
 
@@ -132,11 +81,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn signed_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        lhs: i32,
-        rhs: i32,
-    ) -> i32 {
+    fn signed_kernel(lhs: i32, rhs: i32) -> i32 {
         if lhs < rhs { lhs } else { rhs }
     }
 
@@ -152,10 +97,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unsigned_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn unsigned_kernel(value: u32) -> u32 {
         if value > 7 {
             1
         } else if value & 4 != 0 {
@@ -171,14 +113,11 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn local_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn local_kernel(value: u32) -> u32 {
         alu32(value, 1)
     }
 
-    holds!(alu32, alu64, negate, swap, wide, signed, unsigned, local => [
+    holds!(alu32, alu64, negate, swap, wide, signed, unsigned, local      => [
         EBPF,
     ]);
     holds!(
@@ -189,8 +128,7 @@ const _: () = {
         wide_kernel,
         signed_kernel,
         unsigned_kernel,
-        local_kernel,
-        => [LinuxSafe, XDP]
+        local_kernel     => [LinuxSafe, XDP]
     );
 };
 
@@ -205,10 +143,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn float_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: f32,
-    ) -> f32 {
+    fn float_kernel(value: f32) -> f32 {
         value * 2.0
     }
 
@@ -218,15 +153,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn swap128_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u128,
-    ) -> u128 {
+    fn swap128_kernel(value: u128) -> u128 {
         value.swap_bytes()
     }
 
-    breaks!(float, swap128 => [EBPF]);
-    breaks!(float_kernel, swap128_kernel => [LinuxSafe, XDP]);
+    breaks!(float, swap128      => [EBPF]);
+    breaks!(float_kernel, swap128_kernel      => [LinuxSafe, XDP]);
 };
 
 /// A backward jump onto itself and a backward edge with zero fixed bound end
@@ -240,7 +172,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn spin_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> ! {
+    fn spin_kernel() -> ! {
         loop {}
     }
 
@@ -254,10 +186,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unbounded_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        limit: u32,
-    ) -> u32 {
+    fn unbounded_kernel(limit: u32) -> u32 {
         let mut index = 0;
         while index < limit {
             index = index.wrapping_add(1);
@@ -277,7 +206,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn bounded_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u32 {
+    fn bounded_kernel() -> u32 {
         let mut sum = 0_u32;
         let mut index = 0_u32;
         while index < 16 {
@@ -287,10 +216,10 @@ const _: () = {
         sum
     }
 
-    breaks!(spin, unbounded => [EBPF]);
-    breaks!(spin_kernel, unbounded_kernel => [LinuxSafe, XDP]);
-    holds!(bounded => [EBPF]);
-    holds!(bounded_kernel => [LinuxSafe, XDP]);
+    breaks!(spin, unbounded      => [EBPF]);
+    breaks!(spin_kernel, unbounded_kernel      => [LinuxSafe, XDP]);
+    holds!(bounded      => [EBPF]);
+    holds!(bounded_kernel      => [LinuxSafe, XDP]);
 };
 
 /// A call reaches a local function or a helper the checker knows. A
@@ -309,10 +238,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn descend_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        depth: u32,
-    ) -> u32 {
+    fn descend_kernel(depth: u32) -> u32 {
         if depth == 0 {
             0
         } else {
@@ -332,10 +258,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn indirect_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn indirect_kernel(value: u32) -> u32 {
         let function: fn(u32) -> u32 = twice;
         function(value)
     }
@@ -350,15 +273,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn foreign_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn foreign_kernel(value: u32) -> u32 {
         polyasm_assert_ebpf_foreign(value)
     }
 
-    breaks!(descend, indirect, foreign => [EBPF]);
-    breaks!(descend_kernel, indirect_kernel, foreign_kernel => [
+    breaks!(descend, indirect, foreign      => [EBPF]);
+    breaks!(descend_kernel, indirect_kernel, foreign_kernel      => [
         LinuxSafe, XDP,
     ]);
 };
@@ -399,10 +319,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frame7_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn frame7_kernel(value: u32) -> u32 {
         depth6(value ^ 1)
     }
 
@@ -412,18 +329,12 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frame8_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn frame8_kernel(value: u32) -> u32 {
         depth7(value ^ 1)
     }
 
     #[inline(never)]
-    fn frame15(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn frame15(value: u32) -> u32 {
         depth14(value ^ 1)
     }
 
@@ -433,20 +344,17 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frame16_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn frame16_kernel(value: u32) -> u32 {
         depth15(value ^ 1)
     }
 
     // `frame7` runs 8 frames, `frame8` 9, `frame15` 16 and `frame16` 17.
-    holds!(frame7 => [EBPF]);
-    holds!(frame7_kernel => [LinuxSafe, XDP]);
-    breaks!(frame8 => [EBPF]);
-    holds!(frame8_kernel, frame15 => [LinuxSafe, XDP]);
-    breaks!(frame16 => [EBPF]);
-    breaks!(frame16_kernel => [LinuxSafe, XDP]);
+    holds!(frame7      => [EBPF]);
+    holds!(frame7_kernel      => [LinuxSafe, XDP]);
+    breaks!(frame8      => [EBPF]);
+    holds!(frame8_kernel, frame15      => [LinuxSafe, XDP]);
+    breaks!(frame16      => [EBPF]);
+    breaks!(frame16_kernel      => [LinuxSafe, XDP]);
 };
 
 /// Both checkers pass arguments in R1 to R5, so a function takes 5
@@ -469,7 +377,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn five_kernel(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u32 {
+    fn five_kernel(context: &[u64; 24]) -> u32 {
         let context = ptr::from_ref(context).cast::<u8>();
         five_global(
             low32(load32(context, 0)),
@@ -492,7 +400,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn six_kernel(context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u32 {
+    fn six_kernel(context: &[u64; 24]) -> u32 {
         let context = ptr::from_ref(context).cast::<u8>();
         six_global(
             low32(load32(context, 0)),
@@ -504,10 +412,10 @@ const _: () = {
         )
     }
 
-    holds!(five => [EBPF]);
-    holds!(five_kernel => [LinuxSafe, XDP]);
-    breaks!(six => [EBPF]);
-    breaks!(six_kernel => [LinuxSafe, XDP]);
+    holds!(five      => [EBPF]);
+    holds!(five_kernel      => [LinuxSafe, XDP]);
+    breaks!(six      => [EBPF]);
+    breaks!(six_kernel      => [LinuxSafe, XDP]);
 };
 
 /// The stack. uBPF gives the main frame 512 bytes and each local function
@@ -534,10 +442,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frame64_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u8,
-    ) -> u8 {
+    fn frame64_kernel(value: u8) -> u8 {
         let bytes = [value; 64];
         read64(&bytes)
     }
@@ -549,10 +454,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frame600_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u8,
-    ) -> u8 {
+    fn frame600_kernel(value: u8) -> u8 {
         let bytes = [value; 600];
         read600(&bytes)
     }
@@ -576,10 +478,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frames400and200_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u8,
-    ) -> u8 {
+    fn frames400and200_kernel(value: u8) -> u8 {
         let bytes = [value; 400];
         read400(&bytes) ^ callee200(value)
     }
@@ -591,10 +490,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frames300and300_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u8,
-    ) -> u8 {
+    fn frames300and300_kernel(value: u8) -> u8 {
         let bytes = [value; 300];
         read300(&bytes) ^ callee300(value)
     }
@@ -605,21 +501,18 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn frames64and300_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u8,
-    ) -> u8 {
+    fn frames64and300_kernel(value: u8) -> u8 {
         frame64(value) ^ callee300(value)
     }
 
-    holds!(frame64 => [EBPF]);
-    holds!(frame64_kernel => [LinuxSafe, XDP]);
-    breaks!(frame600, frames300and300 => [EBPF]);
-    breaks!(frame600_kernel, frames300and300_kernel => [LinuxSafe, XDP]);
-    holds!(frames400and200 => [EBPF]);
-    breaks!(frames400and200_kernel => [LinuxSafe, XDP]);
-    breaks!(frames64and300 => [EBPF]);
-    holds!(frames64and300_kernel => [LinuxSafe, XDP]);
+    holds!(frame64      => [EBPF]);
+    holds!(frame64_kernel      => [LinuxSafe, XDP]);
+    breaks!(frame600, frames300and300      => [EBPF]);
+    breaks!(frame600_kernel, frames300and300_kernel      => [LinuxSafe, XDP]);
+    holds!(frames400and200      => [EBPF]);
+    breaks!(frames400and200_kernel      => [LinuxSafe, XDP]);
+    breaks!(frames64and300      => [EBPF]);
+    holds!(frames64and300_kernel      => [LinuxSafe, XDP]);
 };
 
 /// Division. Both checkers admit an unsigned division and remainder, and an
@@ -633,10 +526,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn constant_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn constant_kernel(value: u32) -> u32 {
         (value / 7).wrapping_add(value % 5)
     }
 
@@ -646,11 +536,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn checked_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        lhs: u64,
-        rhs: u64,
-    ) -> u64 {
+    fn checked_kernel(lhs: u64, rhs: u64) -> u64 {
         lhs.checked_div(rhs).unwrap_or(0)
     }
 
@@ -660,18 +546,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unchecked_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        lhs: u32,
-        rhs: u32,
-    ) -> u32 {
+    fn unchecked_kernel(lhs: u32, rhs: u32) -> u32 {
         lhs / rhs
     }
 
-    holds!(constant, checked => [EBPF]);
-    holds!(constant_kernel, checked_kernel => [LinuxSafe, XDP]);
-    breaks!(unchecked => [EBPF]);
-    breaks!(unchecked_kernel => [LinuxSafe, XDP]);
+    holds!(constant, checked      => [EBPF]);
+    holds!(constant_kernel, checked_kernel      => [LinuxSafe, XDP]);
+    breaks!(unchecked      => [EBPF]);
+    breaks!(unchecked_kernel      => [LinuxSafe, XDP]);
 };
 
 /// Atomics. Both checkers admit add, and, or, xor, exchange and
@@ -693,7 +575,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn word_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u32 {
+    fn word_kernel() -> u32 {
         let cell = AtomicU32::new(1);
         cell.fetch_add(2, Relaxed);
         cell.fetch_and(7, Relaxed);
@@ -712,7 +594,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn double_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn double_kernel() -> u64 {
         let cell = AtomicU64::new(1);
         cell.fetch_add(2, Relaxed);
         cell.into_inner()
@@ -726,7 +608,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn byte_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u8 {
+    fn byte_kernel() -> u8 {
         let cell = AtomicU8::new(1);
         cell.fetch_add(2, Relaxed);
         cell.into_inner()
@@ -740,16 +622,16 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn maximum_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u32 {
+    fn maximum_kernel() -> u32 {
         let cell = AtomicU32::new(1);
         cell.fetch_max(9, Relaxed);
         cell.into_inner()
     }
 
-    holds!(word, double => [EBPF]);
-    holds!(word_kernel, double_kernel => [LinuxSafe, XDP]);
-    breaks!(byte, maximum => [EBPF]);
-    breaks!(byte_kernel, maximum_kernel => [LinuxSafe, XDP]);
+    holds!(word, double      => [EBPF]);
+    holds!(word_kernel, double_kernel      => [LinuxSafe, XDP]);
+    breaks!(byte, maximum      => [EBPF]);
+    breaks!(byte_kernel, maximum_kernel      => [LinuxSafe, XDP]);
 };
 
 /// Memory. A read through a bounds check the body states loads (kernel
@@ -768,10 +650,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn checked_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u16 {
+    fn checked_kernel(packet: &[u8]) -> u16 {
         match packet.get(..14) {
             Some(header) => u16::from_be_bytes([header[12], header[13]]),
             None => 0,
@@ -784,17 +663,14 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn unchecked_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SCHED_CLS>,
-        packet: &[u8],
-    ) -> u8 {
+    fn unchecked_kernel(packet: &[u8]) -> u8 {
         packet[12]
     }
 
-    holds!(checked => [EBPF]);
-    holds!(checked_kernel => [LinuxSafe, XDP]);
-    breaks!(unchecked => [EBPF]);
-    breaks!(unchecked_kernel => [LinuxSafe, XDP]);
+    holds!(checked      => [EBPF]);
+    holds!(checked_kernel      => [LinuxSafe, XDP]);
+    breaks!(unchecked      => [EBPF]);
+    breaks!(unchecked_kernel      => [LinuxSafe, XDP]);
 };
 
 /// Pointers. The kernel ends a program that turns a pointer into an integer
@@ -808,10 +684,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn leak_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: &u32,
-    ) -> usize {
+    fn leak_kernel(value: &u32) -> usize {
         (value as *const u32).expose_provenance()
     }
 
@@ -824,15 +697,13 @@ const _: () = {
 
     #[allow(dangling_pointers_from_locals)]
     #[inline(never)]
-    fn escape_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-    ) -> *const u32 {
+    fn escape_kernel() -> *const u32 {
         let local = 7_u32;
         &raw const local
     }
 
-    holds!(leak, escape => [EBPF]);
-    breaks!(leak_kernel, escape_kernel => [LinuxSafe, XDP]);
+    holds!(leak, escape      => [EBPF]);
+    breaks!(leak_kernel, escape_kernel      => [LinuxSafe, XDP]);
 };
 
 /// Program size. uBPF takes fewer than 65536 instructions (`too many
@@ -862,10 +733,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn large_kernel(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: u32,
-    ) -> u32 {
+    fn large_kernel(value: u32) -> u32 {
         let mut state = value;
         twice! { twice! { twice! { twice! {
         twice! { twice! { twice! { twice! {
@@ -892,7 +760,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn walked_kernel(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u32 {
+    fn walked_kernel() -> u32 {
         let mut sum = 0_u32;
         let mut index = 0_u32;
         while index < 2_000_000 {
@@ -902,8 +770,8 @@ const _: () = {
         sum
     }
 
-    breaks!(large => [EBPF]);
-    holds!(large_kernel => [LinuxSafe, XDP]);
-    holds!(walked => [EBPF]);
-    breaks!(walked_kernel => [LinuxSafe, XDP]);
+    breaks!(large      => [EBPF]);
+    holds!(large_kernel      => [LinuxSafe, XDP]);
+    holds!(walked      => [EBPF]);
+    breaks!(walked_kernel      => [LinuxSafe, XDP]);
 };

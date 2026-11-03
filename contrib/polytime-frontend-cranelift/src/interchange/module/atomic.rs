@@ -8,7 +8,7 @@
 //! helper is declared with, and the call that takes an atomic's place.
 
 use ::alloc::{format, string::String, vec, vec::Vec};
-use ::cranelift_codegen_rustc::{
+use ::cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
         AbiParam, AtomicRmwOp, Endianness, FuncRef, Function, Inst,

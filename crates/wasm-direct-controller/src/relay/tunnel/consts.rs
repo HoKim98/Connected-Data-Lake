@@ -10,6 +10,10 @@ pub(super) const DATA: u8 = 2;
 pub(super) const CLOSE: u8 = 3;
 pub(super) const HEARTBEAT: u8 = 4;
 pub(super) const CREDIT: u8 = 5;
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+#[cfg(target_os = "linux")]
+pub(super) const HANDOFF: u8 = 6;
 pub(super) const RETRY_MILLISECONDS: u64 = 1000;
 pub(super) const RETRY_SECONDS: u64 = 1;
 pub(super) const CREDENTIAL_MILLISECONDS: u64 = 1000;

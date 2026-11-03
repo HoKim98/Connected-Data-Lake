@@ -17,6 +17,16 @@ data:
     {{ .Values.relay.maxTokenBytes }}
     --max-key-bytes
     {{ .Values.relay.maxKeyBytes }}
+    {{- /* 교시: "관련 접속은 HTTP 405 로 우선 처리한다." */}}
+    {{- range .Values.relay.dataPaths }}
+    --data-path
+    {{ . }}
+    {{- end }}
+    {{- /* 교시: "시간 제한을 넘기거나 예기치 못한 대용량 전송이 오가는 경우에 강제로 연결을 끊으며, 이러한 설정과 임계치 등 일체를 helm values 로 설정한다." */}}
+    --request-milliseconds
+    {{ .Values.relay.requestMilliseconds | int64 }}
+    --request-bytes
+    {{ .Values.relay.requestBytes | int64 }}
     --shard-discovery
     {{ $name }}-peers
     --shard-peer-port

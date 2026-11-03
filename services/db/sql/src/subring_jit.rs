@@ -8,7 +8,7 @@ use core::{
 use cranelift_codegen::{
     Context,
     ir::{
-        AbiParam, Endianness, InstBuilder, MemFlags, Signature,
+        AbiParam, Endianness, InstBuilder, MemFlagsData as MemFlags, Signature,
         condcodes::IntCC, types,
     },
     isa,
@@ -308,7 +308,7 @@ impl Program {
             };
             body.ins().return_(&[status]);
             body.seal_all_blocks();
-            body.finalize();
+            body.finalize(isa.frontend_config());
         }
         Self::from_context(context, isa.as_ref(), packet_bytes)
     }
@@ -699,7 +699,7 @@ impl Program {
             let status = body.inst_results(call)[0];
             body.ins().return_(&[status]);
             body.seal_all_blocks();
-            body.finalize();
+            body.finalize(isa.frontend_config());
         }
         let mut program =
             Self::from_context(context, isa.as_ref(), packet_bytes)?;

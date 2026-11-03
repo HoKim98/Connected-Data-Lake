@@ -77,11 +77,11 @@ impl Store {
 // 교시: "샤딩과 RAFT의 경우, 각각 wasm-direct-shard, wasm-direct-raft
 // crate 로 library 를 만들어 의존성으로 사용한다."
 impl Application for Store {
-    async fn read(&mut self, operation: Operation) -> Result<Vec<u8>> {
+    async fn read(&self, operation: Operation) -> Result<Vec<u8>> {
         let now: u64 = serde_json::from_slice(&operation.payload)?;
         // 교시: "휘발성 등이 보장되어야 한다."
-        // Every replica retires elapsed links at the submitted clock value.
-        self.expire(now);
+        // Reads enforce the original absolute expiry. Committed mutations
+        // retire elapsed values before applying capacity and collision rules.
         let key = core::str::from_utf8(&operation.key)?;
         let answer = if key.is_empty() {
             Answer::new(

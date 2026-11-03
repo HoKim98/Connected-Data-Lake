@@ -16,6 +16,12 @@ pub enum Request {
     List {
         token: String,
     },
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    Handoff {
+        token: String,
+        key: String,
+    },
     Forward {
         token: String,
         key: String,
@@ -54,6 +60,12 @@ pub enum SessionRequest {
         key: String,
         generation: Generation,
     },
+    // 교시: "릴레이 서버는 컨트롤러와는 일절 관련없는 일반화된 구현이다."
+    Handoff {
+        token: String,
+        key: String,
+        generation: Generation,
+    },
 }
 
 pub async fn send_bytes(fd: RawFd, bytes: &[u8]) -> Result<()> {
@@ -62,8 +74,13 @@ pub async fn send_bytes(fd: RawFd, bytes: &[u8]) -> Result<()> {
     }
     let length =
         u64::try_from(bytes.len()).map_err(|_| ErrorKind::InvalidData)?;
-    builtins::socket::send_exact(&length.to_le_bytes(), fd).await?;
-    builtins::socket::send_exact(bytes, fd).await
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+    // 반응할 수 있도록 실시간성을 보장해라."
+    // Keep the unchanged wire frame together for its single eDMA send.
+    let mut frame = Vec::with_capacity(consts::LENGTH_BYTES + bytes.len());
+    frame.extend_from_slice(&length.to_le_bytes());
+    frame.extend_from_slice(bytes);
+    builtins::socket::send_exact(&frame, fd).await
 }
 
 pub async fn recv_bytes(fd: RawFd) -> Result<Vec<u8>> {

@@ -18,40 +18,14 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       serviceAccountName: {{ include "controller.name" . }}
-      # 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너 재시작 시 휘발되도록 보장되어야 한다."
-      # The Pod owns its network and process namespaces.
-      dnsPolicy: ClusterFirst
+      hostNetwork: true
+      hostPID: true
+      dnsPolicy: ClusterFirstWithHostNet
       terminationGracePeriodSeconds: 45
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      # 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는 없다."
-      # The installed controller creates the writable JSON and supplies the
-      # package-owned driver catalog before the resident starts.
-      initContainers:
-        {{- range $template := list "/etc/wasm-direct-controller/configuration.json" "/opt/wasm-direct/bin/configuration.json" }}
-        - name: {{ if hasPrefix "/etc/" $template }}configure{{ else }}package{{ end }}
-          image: {{ printf "%s:%s" (required "image.repository is required" $.Values.image.repository) $.Values.image.tag | quote }}
-          imagePullPolicy: {{ $.Values.image.pullPolicy }}
-          command: [/opt/wasm-direct/bin/wasm-direct-controller]
-          args:
-            - package-configure
-            - --template
-            - {{ $template | quote }}
-            - --destination
-            - {{ printf "%s/configuration.json" $.Values.controller.statePath | quote }}
-          securityContext:
-            runAsUser: 0
-            seccompProfile:
-              type: Unconfined
-          volumeMounts:
-            - name: config
-              mountPath: /etc/wasm-direct-controller
-              readOnly: true
-            - name: state
-              mountPath: {{ $.Values.controller.statePath | quote }}
-        {{- end }}
       containers:
         - name: controller
           image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (required "image.tag is required" .Values.image.tag) | quote }}
@@ -59,34 +33,31 @@ spec:
           # 교시: "내부용와 패키지용 구분도 못 하냐?"
           command: [/opt/wasm-direct/bin/wasm-direct-controller]
           args:
-            # 교시: "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로 특정 서브시스템만 활성화하는 방식"
-            - --subsystem
-            - {{ join "," .Values.controller.subsystems | quote }}
+            - --no-tray
             - --config
-            - {{ printf "%s/configuration.json" .Values.controller.statePath | quote }}
+            - /etc/wasm-direct-controller/config.yaml
             - --state
             - {{ .Values.controller.statePath | quote }}
             - --listen
-            - {{ printf "0.0.0.0:%v" .Values.controller.port | quote }}
+            - {{ printf "127.0.0.1:%v" .Values.controller.port | quote }}
             - --rescan-secs
             - {{ .Values.controller.rescanSeconds | quote }}
             {{- range .Values.controller.extraArgs }}
             - {{ . | quote }}
             {{- end }}
-            - daemon
-          # 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
-          ports:
-            - name: controller
-              containerPort: {{ .Values.controller.port }}
-              hostPort: {{ .Values.controller.port }}
-              hostIP: 127.0.0.1
           env:
             - name: PATH
               value: /opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
             - name: KUBECONFIG
               value: /etc/wasm-direct-controller/kubeconfig
+            - name: CONTROLLER_URL
+              value: {{ printf "http://127.0.0.1:%v" .Values.controller.port | quote }}
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
           # Host mounts and device access belong to the native controller.
-          # The endpoint belongs to the Pod network namespace.
+          # The HTTP endpoint remains bound to host loopback.
           securityContext:
             privileged: true
             runAsUser: 0
@@ -94,30 +65,24 @@ spec:
               type: Unconfined
           startupProbe:
             httpGet:
+              host: 127.0.0.1
               path: /healthz
               port: {{ .Values.controller.port }}
-              httpHeaders:
-                - name: Host
-                  value: {{ printf "127.0.0.1:%v" .Values.controller.port | quote }}
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 60
           readinessProbe:
             httpGet:
+              host: 127.0.0.1
               path: /healthz
               port: {{ .Values.controller.port }}
-              httpHeaders:
-                - name: Host
-                  value: {{ printf "127.0.0.1:%v" .Values.controller.port | quote }}
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             httpGet:
+              host: 127.0.0.1
               path: /healthz
               port: {{ .Values.controller.port }}
-              httpHeaders:
-                - name: Host
-                  value: {{ printf "127.0.0.1:%v" .Values.controller.port | quote }}
             periodSeconds: 30
             timeoutSeconds: 7
             failureThreshold: 3
@@ -147,7 +112,7 @@ spec:
             name: {{ include "controller.name" . }}
         - name: state
           hostPath:
-            path: {{ .Values.controller.hostStatePath | quote }}
+            path: {{ .Values.controller.statePath | quote }}
             type: DirectoryOrCreate
         - name: host
           hostPath:

@@ -45,10 +45,10 @@ use cranelift_codegen::{
     Context,
     control::ControlPlane,
     ir::{
-        AbiParam, AtomicRmwOp, Block, Function, InstBuilder, MemFlags,
+        AbiParam, AtomicRmwOp, Block, Function, InstBuilder, MemFlagsData as MemFlags,
         Signature, Type, Value, condcodes::IntCC, types,
     },
-    isa::{self, CallConv},
+    isa::{self, CallConv, TargetFrontendConfig},
     settings::{self, Configurable},
 };
 use cranelift_frontend::{
@@ -346,7 +346,7 @@ impl NativeImage {
         let mut function = Function::new();
         function.signature = signature;
         let mut context = FunctionBuilderContext::new();
-        lower(words, options, nonce, &mut function, &mut context)?;
+        lower(words, options, nonce, &mut function, &mut context, isa.frontend_config())?;
         let mut context = Context::for_function(function);
         let compiled = context
             .compile(&*isa, &mut ControlPlane::default())
@@ -1064,6 +1064,7 @@ fn lower(
     nonce: u64,
     function: &mut Function,
     context: &mut FunctionBuilderContext,
+    config: TargetFrontendConfig,
 ) -> Result<(), String> {
     if options.context_offset > i32::MAX as usize
         || options
@@ -2536,6 +2537,6 @@ fn lower(
     let zero = b.ins().iconst(types::I64, 0);
     b.ins().return_(&[zero]);
     b.seal_all_blocks();
-    b.finalize();
+    b.finalize(config);
     Ok(())
 }

@@ -2,7 +2,7 @@
 //! represents as register pairs.
 
 use ::alloc::vec::Vec;
-use ::cranelift_codegen_rustc::{
+use ::cranelift_codegen::{
     Context,
     cursor::{Cursor, FuncCursor},
     ir::{InstBuilder, Opcode, condcodes::IntCC, types},

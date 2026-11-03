@@ -13,12 +13,13 @@ export function controllerHeaders(authorization, namespace = "") {
 
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
 export async function probeController(origin, machine = "", authorization = "", namespace = "", signal) {
-  const response = await fetch(origin + "/v1/info", {
+  const {requestText} = await nativeRequests;
+  const {response, body} = await requestText(origin + "/v1/info", {
     headers: controllerHeaders(authorization, namespace),
     signal: signal || AbortSignal.timeout(3500),
   });
   if (!response.ok) throw new Error("Connecting to the controller.");
-  const info = await response.json();
+  const info = JSON.parse(body);
   if (info.controller !== true) throw new Error("Connecting to the controller.");
   return {origin, info, machine};
 }

@@ -16,4 +16,4 @@ as_conversions = "warn"
 
 [dependencies]
 # The Cranelift the compiler lane vendors, whose `Function` this pass rewrites.
-cranelift-codegen-rustc = { workspace = true, features = ["std"] }
+cranelift-codegen = { workspace = true, features = ["std"] }

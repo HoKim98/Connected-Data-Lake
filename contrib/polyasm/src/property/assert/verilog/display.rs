@@ -864,7 +864,7 @@ const _: () = {
         display(text, b"<<<END>>>", []);
     }
 
-    pending!(initial_display => [Verilog]);
+    holds!(initial_display => [Verilog]);
 };
 
 /// `fmt/always_full.v`, the module `always_full` under the targets
@@ -1100,7 +1100,7 @@ const _: () = {
         always_full(1, text);
     }
 
-    pending!(cxxrtl_always_full, always_full_equiv => [Verilog]);
+    holds!(cxxrtl_always_full, always_full_equiv => [Verilog]);
 };
 
 /// `fmt/always_display.v`, the module `m` under the targets
@@ -1150,7 +1150,7 @@ const _: () = {
         }
     }
 
-    pending!(
+    holds!(
         always_display_clk,
         always_display_clk_rst,
         always_display_star,
@@ -1242,7 +1242,7 @@ const _: () = {
         hex_signed(data, text);
     }
 
-    pending!(
+    holds!(
         roundtrip_dec_unsigned,
         roundtrip_dec_signed,
         roundtrip_hex_unsigned,
@@ -1290,7 +1290,7 @@ const _: () = {
         (next_a, next_b)
     }
 
-    pending!(cxxrtl_always_comb => [Verilog]);
+    holds!(cxxrtl_always_comb => [Verilog]);
 };
 
 /// `fmt/display_lm.v`, the modules `top`, `mid` and `bot` under the target
@@ -1323,5 +1323,5 @@ const _: () = {
         top(text);
     }
 
-    pending!(display_lm => [Verilog]);
+    holds!(display_lm => [Verilog]);
 };

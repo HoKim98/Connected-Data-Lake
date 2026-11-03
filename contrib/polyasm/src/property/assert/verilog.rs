@@ -33,22 +33,7 @@
 //! the verdict Yosys and the machine give it: the holding sense for a design
 //! Yosys synthesizes through every check its script runs and the machine
 //! admits, and the contrary sense for a design either one ends with an error.
-//! Under the cfg `polyasm_assert_pending` the crate compiles exactly where
-//! every verdict of the analysis agrees with the two checkers, so a crate
-//! compiled so states that the Always condition of the Verilog lane decides
-//! each of these designs the way Yosys and the machine decide it.
-//!
-//! The default build holds every `breaks!` requirement, so a crate compiled
-//! by default states that the analysis reads every design a checker ends as
-//! `NotAlways` on each lane the requirement names: the safety half of the
-//! specification stands checked in full there. A `holds!` requirement the
-//! analysis reads as `Always` stands in the default build beside them, and a
-//! `holds!` requirement the analysis leaves open stands in `pending!` of
-//! [`ebpf`], per body and per lane, with the design and its doc as the
-//! verdict spells them: `pending!` holds the requirement the way `holds!`
-//! holds it in a build under the cfg `polyasm_assert_pending` alone, and
-//! names the body in the default build. The requirement moves back into
-//! `holds!` once the analysis reads it as `Always`.
+//! Every positive and negative requirement is evaluated by the default build.
 //!
 //! A design reads as Rust in one fixed way:
 //!
@@ -460,7 +445,7 @@ mod technology;
 mod timing;
 mod types;
 
-use super::{ebpf::pending, *};
+use super::*;
 
 unsafe extern "C" {
     /// A construct every checker of the Verilog lane ends wherever it stands:

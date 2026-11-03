@@ -24,9 +24,15 @@ pub async fn send<T: Serialize>(fd: RawFd, value: &T) -> Result<()> {
     if bytes.len() > consts::FRAME_BYTES {
         return Err(ErrorKind::InvalidInput.into());
     }
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+    // 반응할 수 있도록 실시간성을 보장해라."
+    // Submit the complete frame through one eDMA operation. The receiver
+    // observes the same length and payload without a separate prefix send.
     let length = u32::try_from(bytes.len()).unwrap().to_be_bytes();
-    builtins::socket::send_exact(length.as_slice(), fd).await?;
-    builtins::socket::send_exact(bytes.as_slice(), fd).await
+    let mut frame = Vec::with_capacity(consts::PREFIX_BYTES + bytes.len());
+    frame.extend_from_slice(&length);
+    frame.extend_from_slice(&bytes);
+    builtins::socket::send_exact(&frame, fd).await
 }
 
 pub async fn recv<T: DeserializeOwned>(fd: RawFd) -> Result<T> {

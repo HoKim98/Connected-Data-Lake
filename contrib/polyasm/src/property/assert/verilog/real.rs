@@ -2330,7 +2330,7 @@ const _: () = {
         edges(Op::Sqrt, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         sqrt_dyn_edges,
         sqrt_rne_edges,
         sqrt_rna_edges,
@@ -2386,7 +2386,7 @@ const _: () = {
         edges(Op::Add, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         add_dyn_edges,
         add_rne_edges,
         add_rna_edges,
@@ -2438,7 +2438,7 @@ const _: () = {
         edges(Op::Sub, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         sub_dyn_edges,
         sub_rne_edges,
         sub_rna_edges,
@@ -2495,7 +2495,7 @@ const _: () = {
         edges(Op::Mul, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         mul_dyn_edges,
         mul_rne_edges,
         mul_rna_edges,
@@ -2550,7 +2550,7 @@ const _: () = {
         edges(Op::Div, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         div_dyn_edges,
         div_rne_edges,
         div_rna_edges,
@@ -2608,7 +2608,7 @@ const _: () = {
         edges(Op::Muladd, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         muladd_dyn_edges,
         muladd_rne_edges,
         muladd_rna_edges,
@@ -2661,7 +2661,7 @@ const _: () = {
         edges(Op::Altdiv, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         altdiv_dyn_edges,
         altdiv_rne_edges,
         altdiv_rna_edges,
@@ -2714,7 +2714,7 @@ const _: () = {
         edges(Op::Altsqrt, Some(Mode::Rtz), a, b, c, rm);
     }
 
-    pending!(
+    holds!(
         altsqrt_dyn_edges,
         altsqrt_rne_edges,
         altsqrt_rna_edges,
@@ -2749,5 +2749,5 @@ const _: () = {
         edges(Op::Max, None, a, b, c, rm);
     }
 
-    pending!(min_dyn_edges, max_dyn_edges => [Verilog]);
+    holds!(min_dyn_edges, max_dyn_edges => [Verilog]);
 };

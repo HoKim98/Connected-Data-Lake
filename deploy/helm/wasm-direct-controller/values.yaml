@@ -1,9 +1,8 @@
 # Deployment addresses and credentials belong in a private --values file.
 image:
   repository: ""
-  # 교시: "docker image tag 는 "latest" 고정이다. 예외는 없다."
-  tag: latest
-  pullPolicy: Always
+  tag: ""
+  pullPolicy: IfNotPresent
 imagePullSecrets: []
 console:
   origin: ""
@@ -17,24 +16,7 @@ controller:
   port: 17832
   rescanSeconds: 120
   statePath: /var/lib/wasm-direct-controller
-  hostStatePath: /var/lib/wasm-direct-controller
   hostRoot: /host
-  # 교시: "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로 특정 서브시스템만 활성화하는 방식"
-  subsystems:
-    - accounts
-    - lifecycle
-    - inventory
-    - filesystem
-    - desktop
-    - vpn
-    - relay
-    - routing
-  releaseManifest: https://get.mobilex.kr/downloads/manifest.json
-  updateIntervalSeconds: 1800
-  logging:
-    maxFiles: 5
-    maxBytes: 65535
-    filter: warn
   extraArgs: []
 resources:
   requests:

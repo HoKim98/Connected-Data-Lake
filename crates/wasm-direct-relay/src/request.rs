@@ -17,6 +17,7 @@ use crate::{
 
 enum Route {
     Register(String),
+    Handoff(String),
     List,
     Forward(String, String),
 }
@@ -72,6 +73,15 @@ fn route(handle: &HttpHandle, maximum: usize) -> Result<Option<Route>> {
     if path == consts::LIST && handle.method().to_string() == consts::GET {
         return Ok(Some(Route::List));
     }
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    if path == consts::LIST && handle.method().to_string() == consts::POST {
+        let value = handle
+            .query_str()
+            .and_then(|query| query.strip_prefix(consts::HANDOFF_QUERY))
+            .ok_or(ErrorKind::InvalidInput)?;
+        return Ok(Some(Route::Handoff(key(value, maximum)?)));
+    }
     if let Some(value) = path.strip_prefix(consts::LOCAL) {
         if value.contains('/') || handle.method().to_string() != consts::GET {
             return Ok(None);
@@ -94,7 +104,9 @@ pub async fn reply(handle: HttpHandle, status: u16, body: &[u8]) -> Result<()> {
     let mut response = handle.response(status).await?;
     response.append_header(consts::CONTENT_TYPE, consts::JSON);
     response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
-    response.append_header(consts::CONNECTION, consts::CONNECTION_CLOSE);
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시 부하
+    // 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+    // A completed JSON control response keeps its HTTP transport reusable.
     if status == consts::HTTP_UNAUTHORIZED {
         response.append_header(consts::AUTHENTICATE, consts::BEARER);
     }
@@ -130,6 +142,24 @@ pub async fn handle(handle: HttpHandle) -> Result<()> {
             .await;
         }
     };
+    // 교시: "릴레이 서버는 원격데스크톱 등 고부하 연산을 맡을 수 없다.
+    // 관련 접속은 HTTP 405 로 우선 처리한다."
+    if let Route::Forward(_, target) = &route {
+        let path = target.split('?').next().unwrap_or(target);
+        if config.data_path.iter().any(|prefix| {
+            path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        }) {
+            return reply(
+                handle,
+                consts::HTTP_METHOD_NOT_ALLOWED,
+                consts::EMPTY_REPLY,
+            )
+            .await;
+        }
+    }
     dispatch(handle, &config, token, route).await
 }
 
@@ -145,16 +175,26 @@ async fn dispatch(
     let fd = socket.as_raw_fd();
     let result = async {
         match route {
+            Route::Handoff(key) => {
+                wire::send(fd, &Request::Handoff { token, key }).await?;
+                let submitted: bool = wire::recv(fd).await?;
+                reply(
+                    handle,
+                    if submitted {
+                        consts::HTTP_OK
+                    } else {
+                        consts::HTTP_NOT_FOUND
+                    },
+                    consts::EMPTY_REPLY,
+                )
+                .await
+            }
             Route::List => {
                 wire::send(fd, &Request::List { token }).await?;
-                let mut keys = Vec::<String>::new();
-                loop {
-                    let key = wire::recv_bytes(fd).await?;
-                    if key.is_empty() {
-                        break;
-                    }
-                    keys.push(serde_json::from_slice(&key)?);
-                }
+                // 교시: "20 쓰레드에서 60초간 무한한 동시 부하 요청에서도
+                // 90% 가 10ms 내에, 99% 가 20ms 내에, 최악의 경우가 80ms
+                // 내에 반응할 수 있도록 실시간성을 보장해라."
+                let keys: Vec<String> = wire::recv(fd).await?;
                 reply(handle, consts::HTTP_OK, &serde_json::to_vec(&keys)?)
                     .await
             }

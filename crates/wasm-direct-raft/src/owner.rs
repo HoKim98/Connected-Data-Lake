@@ -21,8 +21,8 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    Application, Config, Envelope, Message, NodeId, Partition, Placement,
-    Position, Replica, Request, Service, consts,
+    Application, Config, Configuration, Envelope, Message, NodeId, Partition,
+    Placement, Position, Replica, Request, Service, Term, consts,
 };
 use crate::{
     engine::{
@@ -31,10 +31,11 @@ use crate::{
     },
     service::{Departure, Submission},
     storage::Storage,
-    transport::{self, Catalog, Packet, Response},
+    transport::{self, Catalog, Connection, Packet, Response},
 };
 
 type Work = Pin<Box<dyn Future<Output = Event>>>;
+type Discovery<P> = Pin<Box<dyn Future<Output = (P, Result<Vec<Replica>>)>>>;
 pub(crate) type Shutdown = Pin<Box<dyn Future<Output = Result<()>>>>;
 
 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
@@ -85,6 +86,11 @@ impl Stream for WorkQueue {
 }
 
 enum Event {
+    Exchanged {
+        endpoint: SocketAddr,
+        socket: Option<Connection>,
+        event: Box<Event>,
+    },
     Probe {
         socket: OwnedFd,
         received: bool,
@@ -116,13 +122,20 @@ enum Event {
         to: NodeId,
         response: Result<Response>,
     },
+    Read {
+        partition: u64,
+        round: u64,
+        from: NodeId,
+        to: NodeId,
+        response: Result<Response>,
+    },
     Forward {
         id: RequestId,
         endpoint: SocketAddr,
         response: Result<Response>,
     },
     Finished,
-    Responded,
+    Responded(Option<OwnedFd>),
     // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
     // 처리해야 한다."
     Shutdown(Result<()>),
@@ -151,6 +164,22 @@ struct Pending {
     attempted: BTreeSet<SocketAddr>,
     proposed: Option<u64>,
     discovery: u64,
+}
+
+// 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+// 반응할 수 있도록 실시간성을 보장해라."
+// Only requests admitted before these heartbeats share their confirmation.
+// Later reads obtain a fresh round; no response or leadership lease is cached.
+struct ReadRound {
+    id: u64,
+    term: Term,
+    position: Position,
+    configuration: Configuration,
+    requests: BTreeSet<RequestId>,
+    acknowledgements: Vec<NodeId>,
+    active: BTreeSet<NodeId>,
+    attempted: BTreeSet<NodeId>,
+    retry: u64,
 }
 
 struct Scan {
@@ -197,12 +226,16 @@ struct Owner<A, P> {
     application: A,
     initial: Vec<u8>,
     placement: P,
+    discovery: Option<Discovery<P>>,
     storage: Storage,
     nodes: BTreeMap<u64, Node>,
     pending: Vec<Pending>,
+    reads: BTreeMap<u64, ReadRound>,
+    read_sequence: u64,
     busy: BTreeSet<(u64, NodeId)>,
     replication: VecDeque<Replication>,
     active: BTreeMap<NodeId, usize>,
+    connections: BTreeMap<SocketAddr, Vec<Connection>>,
     work: WorkQueue,
     // 교시: "모든 기능이 바로 수행되고"
     // Readiness and completed replies retain their own admission queue while
@@ -294,12 +327,16 @@ pub(crate) async fn run<A: Application, P: Placement>(
         application,
         initial,
         placement,
+        discovery: None,
         storage,
         nodes,
         pending: Vec::new(),
+        reads: BTreeMap::new(),
+        read_sequence: consts::INITIAL_SEQUENCE,
         busy: BTreeSet::new(),
         replication: VecDeque::new(),
         active: BTreeMap::new(),
+        connections: BTreeMap::new(),
         work: WorkQueue::new(),
         control: WorkQueue::new(),
         deliveries: Vec::new(),
@@ -324,7 +361,8 @@ pub(crate) async fn run<A: Application, P: Placement>(
         stopping: false,
         stopped: false,
     };
-    owner.discover().await?;
+    let (placement, members) = owner.discovery().await;
+    owner.discovered_members(placement, members);
     owner.serve(listener, readiness, queue).await
 }
 
@@ -345,19 +383,23 @@ impl<A: Application, P: Placement> Owner<A, P> {
         let tick = builtins::time::sleep(duration).fuse();
         futures::pin_mut!(accepted, probe, submitted, tick);
         let mut admission = 0;
+        let mut advance = true;
         let result = 'serving: loop {
-            if let Err(error) = self.drive().await {
-                break Err(error);
+            if advance {
+                if let Err(error) = self.drive().await {
+                    break Err(error);
+                }
             }
             if self.stopped {
                 break Ok(());
             }
-            enum Ready {
+            enum Ready<P> {
                 Socket(Result<OwnedFd>),
                 Probe(Result<OwnedFd>),
                 Submission(Result<Submission>),
                 Tick(Result<()>),
                 Work(Event),
+                Discovery(P, Result<Vec<Replica>>),
             }
             let ready = {
                 let next_work = async {
@@ -376,7 +418,15 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     }
                 }
                 .fuse();
-                futures::pin_mut!(next_work, next_control);
+                let next_discovery = async {
+                    if let Some(discovery) = self.discovery.as_mut() {
+                        discovery.await
+                    } else {
+                        core::future::pending().await
+                    }
+                }
+                .fuse();
+                futures::pin_mut!(next_work, next_control, next_discovery);
                 // 교시: "모든 기능이 바로 수행되고"
                 // Replication completions share admission with peer requests
                 // and readiness while membership changes remain active.
@@ -401,6 +451,12 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             consts::ADMISSION_CONTROL => {
                                 next_control.as_mut().poll(cx).map(Ready::Work)
                             }
+                            consts::ADMISSION_DISCOVERY => next_discovery
+                                .as_mut()
+                                .poll(cx)
+                                .map(|(placement, members)| {
+                                    Ready::Discovery(placement, members)
+                                }),
                             _ => next_work.as_mut().poll(cx).map(Ready::Work),
                         };
                         if ready.is_ready() {
@@ -411,6 +467,21 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 })
                 .await
             };
+            // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한
+            // 동시 부하 요청에서도 5ms 내에 반응할 수 있도록 실시간성을
+            // 보장해라."
+            // Accepting a descriptor and finishing a sent response change no
+            // consensus state. All received packets, submissions and timers
+            // still advance through persistence before their replies leave.
+            advance = self.drain.is_some()
+                || self.handoff.is_some()
+                || self.stopping
+                || !matches!(
+                    &ready,
+                    Ready::Socket(Ok(_))
+                        | Ready::Probe(Ok(_))
+                        | Ready::Work(Event::Finished | Event::Responded(_))
+                );
             let outcome = match ready {
                 Ready::Probe(Ok(socket)) => {
                     self.control.push(Box::pin(async move {
@@ -473,24 +544,47 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     Ok(())
                 }
                 Ready::Socket(Ok(socket)) => {
-                    let maximum = self.config.frame_bytes;
-                    self.work.push(Box::pin(async move {
-                        let packet =
-                            transport::receive(socket.as_raw_fd(), maximum)
-                                .await;
-                        Event::Received { socket, packet }
-                    }));
+                    self.receive_socket(socket);
                     accepted.set(builtins::socket::accept(fd).fuse());
                     Ok(())
                 }
                 Ready::Submission(Ok(submission)) => {
                     self.submit(submission).await;
                     submitted.set(receiver.next().fuse());
+                    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하
+                    // 요청에서도 5ms 내에 반응할 수 있도록 실시간성을
+                    // 보장해라."
+                    // Admit already queued operations before the next durable
+                    // group write. Every operation retains its own identity,
+                    // quorum completion and reply owner; admission never waits
+                    // for a future request to fill the group.
+                    for _ in 1..consts::SUBMISSION_BATCH {
+                        match submitted.as_mut().now_or_never() {
+                            Some(Ok(submission)) => {
+                                self.submit(submission).await;
+                                submitted.set(receiver.next().fuse());
+                            }
+                            Some(Err(error)) => break 'serving Err(error),
+                            None => break,
+                        }
+                    }
                     Ok(())
                 }
                 Ready::Tick(Ok(())) => {
                     tick.set(builtins::time::sleep(duration).fuse());
                     self.tick().await
+                }
+                Ready::Discovery(placement, members) => {
+                    self.discovery = None;
+                    self.discovered_members(placement, members);
+                    if !self.placing {
+                        self.placing = true;
+                        let partitions = self.nodes.keys().copied().collect();
+                        self.work.push(Box::pin(core::future::ready(
+                            Event::Placement(partitions),
+                        )));
+                    }
+                    Ok(())
                 }
                 Ready::Work(event) => self.event(event).await,
                 Ready::Socket(Err(error))
@@ -510,6 +604,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 else {
                     break;
                 };
+                advance |=
+                    !matches!(&event, Event::Finished | Event::Responded(_));
                 if let Err(error) = self.event(event).await {
                     break 'serving Err(error);
                 }
@@ -519,6 +615,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 else {
                     break;
                 };
+                advance |=
+                    !matches!(&event, Event::Finished | Event::Responded(_));
                 if let Err(error) = self.event(event).await {
                     break 'serving Err(error);
                 }
@@ -576,6 +674,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
         if !tick.is_terminated() {
             let _ = tick.await;
         }
+        if let Some(discovery) = self.discovery.take() {
+            let _ = discovery.await;
+        }
         for pending in mem::take(&mut self.pending) {
             self.fail(pending.reply, Failure::Interrupted);
         }
@@ -596,17 +697,16 @@ impl<A: Application, P: Placement> Owner<A, P> {
         for socket in self.handoff.take().unwrap_or_default() {
             let _ = socket.close().await;
         }
-        while let Some(event) = self.work.next().await {
-            if let Event::Received { socket, .. }
-            | Event::Probe { socket, .. } = event
-            {
-                let _ = socket.close().await;
+        for (_, sockets) in mem::take(&mut self.connections) {
+            for socket in sockets {
+                let _ = socket.socket.close().await;
             }
         }
+        while let Some(event) = self.work.next().await {
+            close_event(event).await;
+        }
         while let Some(event) = self.control.next().await {
-            if let Event::Probe { socket, .. } = event {
-                let _ = socket.close().await;
-            }
+            close_event(event).await;
         }
         let replies = self
             .drain
@@ -681,9 +781,26 @@ impl<A: Application, P: Placement> Owner<A, P> {
     }
 
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
-    async fn discover(&mut self) -> Result<()> {
-        let Ok(mut members) = self.placement.members().await else {
-            return Ok(());
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시 부하
+    // 요청에서도 90% 가 10ms 내에, 99% 가 20ms 내에, 최악의 경우가
+    // 80ms 내에 반응할 수 있도록 실시간성을 보장해라."
+    // DNS owns its buffers while the existing owner continues serving its
+    // committed view. Only this owner installs a completed discovery result.
+    fn discovery(&self) -> Discovery<P> {
+        let mut placement = self.placement.clone();
+        Box::pin(async move {
+            let members = placement.members().await;
+            (placement, members)
+        })
+    }
+
+    fn discovered_members(
+        &mut self,
+        placement: P,
+        members: Result<Vec<Replica>>,
+    ) {
+        let Ok(mut members) = members else {
+            return;
         };
         members.sort_unstable_by_key(|replica| replica.id);
         if !members
@@ -691,8 +808,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .any(|replica| replica.endpoint == self.endpoint)
             && self.drain.is_none()
         {
-            return Ok(());
+            return;
         }
+        self.placement = placement;
         let departing: Vec<_> = self.departing.iter().copied().collect();
         for node in self.nodes.values_mut() {
             node.retain_learners(&members, &departing);
@@ -708,7 +826,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
         } else if self.round == self.discovered && self.drain.is_none() {
             self.scan();
         }
-        Ok(())
     }
 
     fn scan(&mut self) {
@@ -923,7 +1040,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 continue;
             }
             let entry = Catalog {
-                bootstrap: node.record.bootstrap.clone(),
+                bootstrap: node.bootstrap(None)?,
                 committed: node.record.journal.base(),
             };
             let bytes = serde_json::to_vec(&entry)?.len();
@@ -989,6 +1106,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
     }
 
     fn readiness(&mut self) -> Result<()> {
+        // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시
+        // 부하 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+        // Established, recovered members retain their accepted readiness.
+        // A newly recovering partition still follows the complete check.
+        if self.ready && self.nodes.values().all(|node| !node.recovering) {
+            return Ok(());
+        }
         let mut recovered = self.discovered != 0;
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
         // 연결이 끊기지 않게 하는 것을 포함한다."
@@ -1042,20 +1166,48 @@ impl<A: Application, P: Placement> Owner<A, P> {
             node.tick(&self.config, random ^ partition ^ node.id)?;
         }
         if self.ticks % self.config.placement_ticks == 0 {
-            self.discover().await?;
-            if !self.placing {
-                self.placing = true;
-                let partitions = self.nodes.keys().copied().collect();
-                self.work.push(Box::pin(core::future::ready(
-                    Event::Placement(partitions),
-                )));
+            if self.discovery.is_none() {
+                self.discovery = Some(self.discovery());
             }
         }
         Ok(())
     }
 
     async fn event(&mut self, event: Event) -> Result<()> {
+        // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+        // wasm-direct-core task spawn + pipe2"
+        // Only this owner receives, lends and retires peer connections.
+        let event = match event {
+            Event::Exchanged {
+                endpoint,
+                socket,
+                event,
+            } => {
+                if let Some(socket) = socket {
+                    let retired = self.members.iter().any(|member| {
+                        member.endpoint == endpoint
+                            && self.departed.contains(&member.id)
+                    });
+                    let connections =
+                        self.connections.entry(endpoint).or_default();
+                    if !self.stopping
+                        && !retired
+                        && connections.len() < consts::WORKERS_PER_QUEUE
+                    {
+                        connections.push(socket);
+                    } else {
+                        self.control.push(Box::pin(async move {
+                            let _ = socket.socket.close().await;
+                            Event::Finished
+                        }));
+                    }
+                }
+                *event
+            }
+            event => event,
+        };
         match event {
+            Event::Exchanged { .. } => unreachable!(),
             Event::Probe {
                 socket,
                 received,
@@ -1236,10 +1388,19 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 socket,
                 packet: Err(error),
             } => {
-                self.response(
-                    socket,
-                    Response::Failure(Failure::capture(&error)),
-                );
+                if matches!(
+                    error.kind(),
+                    ErrorKind::UnexpectedEof
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::TimedOut
+                ) {
+                    let _ = socket.close().await;
+                } else {
+                    self.response(
+                        socket,
+                        Response::Failure(Failure::capture(&error)),
+                    );
+                }
                 Ok(())
             }
             Event::Peer {
@@ -1261,6 +1422,35 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 self.config.snapshot_bytes,
                             )?;
                         }
+                    }
+                }
+                Ok(())
+            }
+            Event::Read {
+                partition,
+                round,
+                from,
+                to,
+                response,
+            } => {
+                let mut acknowledged = None;
+                if let Some(node) = self.nodes.get_mut(&partition)
+                    && let Ok(Response::Peer(envelope)) = response
+                    && envelope.to == from
+                    && envelope.from == to
+                {
+                    // A higher term takes effect even after its read has
+                    // completed. The normal owner persists it before replying.
+                    acknowledged = node.read_reply(envelope.message);
+                }
+                if let Some(read) = self.reads.get_mut(&partition)
+                    && read.id == round
+                {
+                    read.active.remove(&to);
+                    if acknowledged == Some(read.term)
+                        && !read.acknowledgements.contains(&to)
+                    {
+                        read.acknowledgements.push(to);
                     }
                 }
                 Ok(())
@@ -1342,8 +1532,15 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 Ok(())
             }
             Event::Finished => Ok(()),
-            Event::Responded => {
+            Event::Responded(socket) => {
                 self.responses -= 1;
+                if let Some(socket) = socket {
+                    if self.stopping {
+                        let _ = socket.close().await;
+                    } else {
+                        self.receive_socket(socket);
+                    }
+                }
                 Ok(())
             }
         }
@@ -1571,9 +1768,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 }
                             };
                             // 교시: "견고성(RAFT)과 휘발성 등이 보장되어야
-                            // 한다." Committed reads can retire expired
-                            // application values. Catch-up retains that same
-                            // applied state.
+                            // 한다." Applied values and their completed
+                            // outcomes remain durable together. Catch-up
+                            // retains that same applied state.
                             let result = if result.is_ok() {
                                 let snapshot =
                                     self.application.snapshot().await?;
@@ -1622,6 +1819,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
             self.flush().await?;
             self.apply().await?;
             self.flush().await?;
+            self.complete_reads().await?;
             self.dispatch()?;
             for node in self.nodes.values_mut() {
                 node.reconfigure()?;
@@ -1637,6 +1835,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
         self.finish_departures()?;
         self.drain_work()?;
         self.handoff_work();
+        self.confirm_reads()?;
+        self.complete_reads().await?;
         self.deliver();
         let maximum = self.config.frame_bytes;
         for (partition, node) in &mut self.nodes {
@@ -1653,7 +1853,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 self.replication.push_back(Replication {
                     partition: *partition,
                     endpoint,
-                    bootstrap: node.record.bootstrap.clone(),
+                    bootstrap: node.bootstrap(Some(envelope.to))?,
                     envelope,
                 });
             }
@@ -1668,7 +1868,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
     // simultaneous partition handovers within the receiving owner's admission
     // queue while preserving every queued message and its durable prefix.
     fn replicate(&mut self) -> Result<()> {
-        let maximum = self.config.frame_bytes;
+        if self.replication.is_empty() {
+            return Ok(());
+        }
         let capacity =
             consts::WORKERS_PER_QUEUE.min(self.config.queue_capacity as usize);
         // 교시: "모든 기능이 바로 수행되고"
@@ -1715,23 +1917,19 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 continue;
             }
             *active += 1;
-            self.work.push(Box::pin(async move {
-                let response = transport::exchange(
-                    replication.endpoint,
-                    Packet::Peer {
-                        bootstrap: replication.bootstrap,
-                        envelope: replication.envelope,
-                    },
-                    maximum,
-                )
-                .await;
-                Event::Peer {
+            self.exchange(
+                replication.endpoint,
+                Packet::Peer {
+                    bootstrap: replication.bootstrap,
+                    envelope: replication.envelope,
+                },
+                move |response| Event::Peer {
                     partition: replication.partition,
                     from,
                     to,
                     response,
-                }
-            }));
+                },
+            );
         }
         self.replication = waiting;
         Ok(())
@@ -1748,7 +1946,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
                 continue;
             };
-            if let Some(outcome) = node.record.outcome(&pending.id).cloned() {
+            // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도
+            // 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+            // Mutations retain their durable retry result. Every read follows
+            // its fresh quorum round and current committed application state.
+            if matches!(&pending.request, Request::Commit(_))
+                && let Some(outcome) = node.record.outcome(&pending.id).cloned()
+            {
                 self.respond(pending.reply, outcome);
                 continue;
             }
@@ -1772,6 +1976,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 // Retain each request identity while the complete log moves
                 // to the successor's ordinary election.
                 if node.successor.is_some() {
+                    waiting.push(pending);
+                    continue;
+                }
+                if matches!(&pending.request, Request::Read(_)) {
                     waiting.push(pending);
                     continue;
                 }
@@ -1852,28 +2060,172 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             partition: pending.partition.clone(),
                             request: pending.request.clone(),
                         };
-                        let maximum = self.config.frame_bytes;
                         pending.forwarding.insert(destination);
                         pending.attempted.insert(destination);
-                        self.work.push(Box::pin(async move {
-                            let response = transport::exchange(
-                                destination,
-                                packet,
-                                maximum,
-                            )
-                            .await;
+                        self.exchange(destination, packet, move |response| {
                             Event::Forward {
                                 id,
                                 endpoint: destination,
                                 response,
                             }
-                        }));
+                        });
                     }
                 }
             }
             waiting.push(pending);
         }
         self.pending = waiting;
+        Ok(())
+    }
+
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+    // 반응할 수 있도록 실시간성을 보장해라."
+    // Confirm the current leader after admitting this group. The existing
+    // Append exchange preserves term persistence and both joint majorities.
+    fn confirm_reads(&mut self) -> Result<()> {
+        let mut exchanges = Vec::new();
+        // The owner confirms only partitions with admitted read operations.
+        // Other partitions retain their independent replication and timers.
+        let partitions: BTreeSet<_> = self
+            .pending
+            .iter()
+            .filter(|pending| matches!(&pending.request, Request::Read(_)))
+            .map(|pending| pending.partition.id)
+            .collect();
+        for partition in &partitions {
+            let Some(node) = self.nodes.get(partition) else {
+                continue;
+            };
+            let Some(configuration) = node.read_configuration()? else {
+                continue;
+            };
+            if !self.reads.contains_key(partition) {
+                let requests: BTreeSet<_> = self
+                    .pending
+                    .iter()
+                    .filter(|pending| {
+                        pending.partition.id == *partition
+                            && pending.expires > self.ticks
+                            && matches!(&pending.request, Request::Read(_))
+                    })
+                    .map(|pending| pending.id)
+                    .collect();
+                if requests.is_empty() {
+                    continue;
+                }
+                let id = self.read_sequence;
+                self.read_sequence = self
+                    .read_sequence
+                    .checked_add(consts::FIRST_INDEX)
+                    .ok_or(ErrorKind::InvalidData)?;
+                self.reads.insert(
+                    *partition,
+                    ReadRound {
+                        id,
+                        term: node.record.hard.term,
+                        position: node.record.journal.base(),
+                        configuration,
+                        requests,
+                        acknowledgements: Vec::from([node.id]),
+                        active: BTreeSet::new(),
+                        attempted: BTreeSet::new(),
+                        retry: self
+                            .ticks
+                            .saturating_add(consts::READ_RETRY_TICKS),
+                    },
+                );
+            }
+            let read = self.reads.get_mut(partition).unwrap();
+            if self.ticks >= read.retry {
+                read.attempted.clear();
+                read.retry =
+                    self.ticks.saturating_add(consts::READ_RETRY_TICKS);
+            }
+            for replica in &node.record.bootstrap.replicas {
+                if replica.id == node.id
+                    || !read.configuration.contains(replica.id)
+                    || read.acknowledgements.contains(&replica.id)
+                    || read.active.contains(&replica.id)
+                    || !read.attempted.insert(replica.id)
+                {
+                    continue;
+                }
+                read.active.insert(replica.id);
+                let partition = *partition;
+                let round = read.id;
+                let from = node.id;
+                let to = replica.id;
+                let endpoint = replica.endpoint;
+                let packet = Packet::Peer {
+                    bootstrap: node.bootstrap(Some(to))?,
+                    envelope: Envelope {
+                        from,
+                        to,
+                        message: Message::Append {
+                            term: read.term,
+                            previous: read.position,
+                            entries: Vec::new(),
+                            commit: read.position.index,
+                        },
+                    },
+                };
+                exchanges.push((endpoint, packet, partition, round, from, to));
+            }
+        }
+        for (endpoint, packet, partition, round, from, to) in exchanges {
+            self.exchange(endpoint, packet, move |response| Event::Read {
+                partition,
+                round,
+                from,
+                to,
+                response,
+            });
+        }
+        Ok(())
+    }
+
+    async fn complete_reads(&mut self) -> Result<()> {
+        for (partition, read) in mem::take(&mut self.reads) {
+            let Some(node) = self.nodes.get(&partition) else {
+                continue;
+            };
+            if node.record.hard.term != read.term
+                || node.read_configuration()?.as_ref()
+                    != Some(&read.configuration)
+                || node.record.journal.base().index < read.position.index
+            {
+                continue;
+            }
+            if !read.configuration.has_quorum(&read.acknowledgements) {
+                if self.pending.iter().any(|pending| {
+                    read.requests.contains(&pending.id)
+                        && pending.expires > self.ticks
+                }) {
+                    self.reads.insert(partition, read);
+                }
+                continue;
+            }
+            // This snapshot is the committed application state after the
+            // fresh quorum confirmation. Previous durable records remain
+            // intact; an immutable read adds no state mutation to the log.
+            self.application
+                .restore(node.record.snapshot.application.clone())
+                .await?;
+            let mut waiting = Vec::new();
+            for pending in mem::take(&mut self.pending) {
+                if pending.partition.id == partition
+                    && pending.expires > self.ticks
+                    && read.requests.contains(&pending.id)
+                    && let Request::Read(operation) = &pending.request
+                {
+                    let result = self.application.read(operation.clone()).await;
+                    self.respond(pending.reply, Outcome::capture(result));
+                } else {
+                    waiting.push(pending);
+                }
+            }
+            self.pending = waiting;
+        }
         Ok(())
     }
 
@@ -1964,6 +2316,26 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 // Only then may catalog discovery stop contacting this peer.
                 self.departed.insert(member);
                 self.scans.remove(&member);
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+                // 연결이 끊기지 않게 하는 것을 포함한다."
+                // Release only idle consensus RPC transports after the
+                // member's durable exclusion. In-flight RPCs keep ownership
+                // until their reply; application sessions belong elsewhere.
+                if let Some(endpoint) = self
+                    .members
+                    .iter()
+                    .find(|replica| replica.id == member)
+                    .map(|replica| replica.endpoint)
+                    && let Some(connections) =
+                        self.connections.remove(&endpoint)
+                {
+                    for connection in connections {
+                        self.control.push(Box::pin(async move {
+                            let _ = connection.socket.close().await;
+                            Event::Finished
+                        }));
+                    }
+                }
                 for node in self.nodes.values_mut() {
                     node.retire(member);
                 }
@@ -2072,6 +2444,38 @@ impl<A: Application, P: Placement> Owner<A, P> {
         Ok(())
     }
 
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시 부하
+    // 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
+    // Reuse transport only. Each request still submits its own message and
+    // observes its own full reply, term and quorum outcome.
+    fn exchange(
+        &mut self,
+        endpoint: SocketAddr,
+        packet: Packet,
+        complete: impl FnOnce(Result<Response>) -> Event + 'static,
+    ) {
+        let socket = self.connections.get_mut(&endpoint).and_then(Vec::pop);
+        let maximum = self.config.frame_bytes;
+        self.work.push(Box::pin(async move {
+            let (response, socket) =
+                transport::exchange_owned(endpoint, packet, maximum, socket)
+                    .await;
+            Event::Exchanged {
+                endpoint,
+                socket,
+                event: Box::new(complete(response)),
+            }
+        }));
+    }
+
+    fn receive_socket(&mut self, socket: OwnedFd) {
+        let maximum = self.config.frame_bytes;
+        self.work.push(Box::pin(async move {
+            let packet = transport::receive(socket.as_raw_fd(), maximum).await;
+            Event::Received { socket, packet }
+        }));
+    }
+
     fn probe_response(&mut self, socket: OwnedFd, ready: bool) {
         self.control.push(Box::pin(async move {
             let response = if ready {
@@ -2128,19 +2532,48 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         // The caller owns both pipe ends. This detached writer
                         // completes its value and leaves release to the caller.
                         let _ = reply.send(outcome.result()).await;
+                        Event::Responded(None)
                     }
                     Delivery::Remote(socket, response) => {
-                        let _ = transport::send(
+                        let sent = transport::send(
                             socket.as_raw_fd(),
                             &response,
                             maximum,
                         )
                         .await;
-                        let _ = socket.close().await;
+                        if sent.is_ok() {
+                            Event::Responded(Some(socket))
+                        } else {
+                            let _ = socket.close().await;
+                            Event::Responded(None)
+                        }
                     }
                 }
-                Event::Responded
             }));
+        }
+    }
+}
+
+async fn close_event(mut event: Event) {
+    loop {
+        match event {
+            Event::Exchanged {
+                socket,
+                event: inner,
+                ..
+            } => {
+                if let Some(socket) = socket {
+                    let _ = socket.socket.close().await;
+                }
+                event = *inner;
+            }
+            Event::Received { socket, .. }
+            | Event::Probe { socket, .. }
+            | Event::Responded(Some(socket)) => {
+                let _ = socket.close().await;
+                break;
+            }
+            _ => break,
         }
     }
 }

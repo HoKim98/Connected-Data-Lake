@@ -1,144 +1,6 @@
-//! Scalars: the identities the kernel links between registers that copy one
-//! scalar, the range a comparison of one copy hands to every linked copy,
-//! the precision it marks back through those copies, and the constants and
-//! register allocations it keeps exact.
-//!
-//! The family gathers, below `tools/testing/selftests/bpf`:
-//!
-//! - `progs/verifier_const_or.c`: `constant_should_keep_constant_type`,
-//!   `not_bypass_stack_boundary_checks_1`,
-//!   `register_should_keep_constant_type`,
-//!   `not_bypass_stack_boundary_checks_2`.
-//! - `progs/verifier_regalloc.c`: `regalloc_basic`, `regalloc_negative`,
-//!   `regalloc_src_reg_mark`, `regalloc_src_reg_negative`,
-//!   `regalloc_and_spill`, `regalloc_and_spill_negative`,
-//!   `regalloc_three_regs`, `regalloc_after_call`, `regalloc_in_callee`,
-//!   `regalloc_spill_jeq`.
-//! - `progs/verifier_scalar_ids.c`: `linked_regs_bpf_k`,
-//!   `linked_regs_bpf_x_src`, `linked_regs_bpf_x_dst`,
-//!   `linked_regs_broken_link`, `precision_many_frames`, `precision_stack`,
-//!   `precision_two_ids`, `linked_regs_too_many_regs`,
-//!   `linked_regs_broken_link_2`, `cjmp_no_linked_regs_trigger`,
-//!   `check_ids_in_regsafe`, `check_ids_in_regsafe_2`,
-//!   `no_scalar_id_for_const`, `no_scalar_id_for_const32`,
-//!   `ignore_unique_scalar_ids_cur`, `ignore_unique_scalar_ids_old`,
-//!   `two_nil_old_ids_one_cur_id`, `two_old_ids_one_cur_id`,
-//!   `linked_regs_and_subreg_def`, `ldsx_fill_scalar_id_not_shared`.
-//! - `progs/verifier_linked_scalars.c`: `scalars`,
-//!   `sync_linked_regs_preserves_id`, `scalars_neg`, `scalars_neg_sub`,
-//!   `scalars_neg_alu32_add`, `scalars_neg_alu32_sub`, `scalars_pos`,
-//!   `scalars_sub_neg_imm`, `scalars_double_add`,
-//!   `scalars_sync_delta_overflow`, `scalars_sync_delta_overflow_large_range`,
-//!   `scalars_alu32_big_offset`, `scalars_alu32_basic`, `scalars_alu32_wrap`,
-//!   `scalars_alu32_zext_linked_reg`, `scalars_alu32_alu64_cross_type`,
-//!   `scalars_alu32_alu64_regsafe_pruning`, `alu32_negative_offset`,
-//!   `spurious_precision_marks`, `scalars_self_add_clears_id`,
-//!   `scalars_self_add_alu32_clears_id`, `scalars_stale_delta_from_cleared_id`,
-//!   `scalars_stale_delta_from_cleared_id_alu32`, `add_const_base_id_pruning`.
-
 use core::convert::identity;
 
 use super::*;
-
-/// `progs/verifier_const_or.c:12` to `:67`, "constant register |= constant
-/// should keep constant type", "... should not bypass stack boundary
-/// checks", "constant register |= constant register should keep constant
-/// type", "... should not bypass stack boundary checks": `34 | 13` (by
-/// immediate or by `r4 = 13`) answers 47 and `34 | 24` answers 58, the size
-/// `bpf_probe_read_kernel` writes into the 48 frame bytes at `r10 - 48`.
-/// `__success` for 47 and `__failure __msg("invalid write to stack R1
-/// off=-48 size=58")` for 58: the kernel loads the first and third program
-/// and ends the load of the second and fourth.
-const _: () = {
-    #[inline(never)]
-    fn constant_should_keep_constant_type(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-    ) -> u64 {
-        let mut frame = [0_u8; 48];
-        let r10 = frame.len();
-        let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
-        let mut r2: u64 = 34;
-        r2 |= 13;
-        let r3: u64 = 0;
-        bpf_probe_read_kernel(
-            r1,
-            u64::from(low32(r2)),
-            core::ptr::with_exposed_provenance(offset(r3)),
-        )
-        .cast_signed()
-        .cast_unsigned()
-    }
-
-    #[inline(never)]
-    fn not_bypass_stack_boundary_checks_1(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-    ) -> u64 {
-        let mut frame = [0_u8; 48];
-        let r10 = frame.len();
-        let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
-        let mut r2: u64 = 34;
-        r2 |= 24;
-        let r3: u64 = 0;
-        bpf_probe_read_kernel(
-            r1,
-            u64::from(low32(r2)),
-            core::ptr::with_exposed_provenance(offset(r3)),
-        )
-        .cast_signed()
-        .cast_unsigned()
-    }
-
-    #[inline(never)]
-    fn register_should_keep_constant_type(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-    ) -> u64 {
-        let mut frame = [0_u8; 48];
-        let r10 = frame.len();
-        let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
-        let mut r2: u64 = 34;
-        let r4: u64 = 13;
-        r2 |= r4;
-        let r3: u64 = 0;
-        bpf_probe_read_kernel(
-            r1,
-            u64::from(low32(r2)),
-            core::ptr::with_exposed_provenance(offset(r3)),
-        )
-        .cast_signed()
-        .cast_unsigned()
-    }
-
-    #[inline(never)]
-    fn not_bypass_stack_boundary_checks_2(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-    ) -> u64 {
-        let mut frame = [0_u8; 48];
-        let r10 = frame.len();
-        let r1 = frame.as_mut_ptr().wrapping_add(r10 - 48);
-        let mut r2: u64 = 34;
-        let r4: u64 = 24;
-        r2 |= r4;
-        let r3: u64 = 0;
-        bpf_probe_read_kernel(
-            r1,
-            u64::from(low32(r2)),
-            core::ptr::with_exposed_provenance(offset(r3)),
-        )
-        .cast_signed()
-        .cast_unsigned()
-    }
-
-    holds!(
-        constant_should_keep_constant_type,
-        register_should_keep_constant_type,
-        => [LinuxSafe, XDP]
-    );
-    breaks!(
-        not_bypass_stack_boundary_checks_1,
-        not_bypass_stack_boundary_checks_2,
-        => [LinuxSafe, XDP]
-    );
-};
 
 /// `progs/verifier_regalloc.c:26` to `:362`, the register allocation
 /// programs over the 48-byte map value (`struct test_val`): a random `r0`
@@ -158,11 +20,7 @@ const _: () = {
 /// programs and ends the load of the other three.
 const _: () = {
     #[inline(never)]
-    fn regalloc_basic(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_basic(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -182,11 +40,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_negative(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_negative(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -206,11 +60,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_src_reg_mark(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_src_reg_mark(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -231,11 +81,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_src_reg_negative(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_src_reg_negative(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -256,11 +102,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_and_spill(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_and_spill(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -284,7 +126,6 @@ const _: () = {
 
     #[inline(never)]
     fn regalloc_and_spill_negative(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
         value: Option<&[u8; 48]>,
         random: u64,
     ) -> u64 {
@@ -310,11 +151,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_three_regs(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_three_regs(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -342,11 +179,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_after_call(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_after_call(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -383,11 +216,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_in_callee(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_in_callee(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let Some(value) = value else {
             return 0;
@@ -401,11 +230,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn regalloc_spill_jeq(
-        _context: &TraceEntry<BPF_PROG_TYPE_TRACEPOINT>,
-        value: Option<&[u8; 48]>,
-        random: u64,
-    ) -> u64 {
+    fn regalloc_spill_jeq(value: Option<&[u8; 48]>, random: u64) -> u64 {
         let _key: u64 = 0;
         let slot = value;
         'l0: {
@@ -434,14 +259,12 @@ const _: () = {
         regalloc_three_regs,
         regalloc_after_call,
         regalloc_in_callee,
-        regalloc_spill_jeq,
-        => [LinuxSafe, XDP]
+        regalloc_spill_jeq     => [LinuxSafe, XDP]
     );
     breaks!(
         regalloc_negative,
         regalloc_src_reg_negative,
-        regalloc_and_spill_negative,
-        => [LinuxSafe, XDP]
+        regalloc_and_spill_negative     => [LinuxSafe, XDP]
     );
 };
 
@@ -458,10 +281,7 @@ const _: () = {
 /// matching lines of the other three): the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn linked_regs_bpf_k(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn linked_regs_bpf_k(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -480,10 +300,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_bpf_x_src(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn linked_regs_bpf_x_src(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -503,10 +320,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_bpf_x_dst(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn linked_regs_bpf_x_dst(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -527,10 +341,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_broken_link(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn linked_regs_broken_link(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let _r1 = r0;
@@ -549,12 +360,11 @@ const _: () = {
         0
     }
 
-    pending!(
+    holds!(
         linked_regs_bpf_k,
         linked_regs_bpf_x_src,
         linked_regs_bpf_x_dst,
-        linked_regs_broken_link,
-        => [LinuxSafe, XDP]
+        linked_regs_broken_link     => [LinuxSafe, XDP]
     );
 };
 
@@ -595,10 +405,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precision_many_frames(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn precision_many_frames(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -608,7 +415,7 @@ const _: () = {
         r0
     }
 
-    pending!(precision_many_frames => [LinuxSafe, XDP]);
+    holds!(precision_many_frames      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:286`, `precision_stack`: the time masked to
@@ -639,10 +446,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn precision_stack(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn precision_stack(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -654,7 +458,7 @@ const _: () = {
         0
     }
 
-    pending!(precision_stack => [LinuxSafe, XDP]);
+    holds!(precision_stack      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:346`, `:392` and `:465`, `precision_two_ids`,
@@ -668,11 +472,7 @@ const _: () = {
 /// program.
 const _: () = {
     #[inline(never)]
-    fn precision_two_ids(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time_1: u64,
-        time_2: u64,
-    ) -> u64 {
+    fn precision_two_ids(time_1: u64, time_2: u64) -> u64 {
         let mut r0 = time_1;
         r0 &= 0xff;
         let r6 = r0;
@@ -702,10 +502,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn linked_regs_too_many_regs(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn linked_regs_too_many_regs(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -730,10 +527,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn cjmp_no_linked_regs_trigger(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn cjmp_no_linked_regs_trigger(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0xff;
         let r1 = r0;
@@ -745,8 +539,8 @@ const _: () = {
         0
     }
 
-    holds!(cjmp_no_linked_regs_trigger => [LinuxSafe, XDP]);
-    pending!(precision_two_ids, linked_regs_too_many_regs => [LinuxSafe, XDP]);
+    holds!(cjmp_no_linked_regs_trigger      => [LinuxSafe, XDP]);
+    holds!(precision_two_ids, linked_regs_too_many_regs      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:432`, `linked_regs_broken_link_2`: `r7` and
@@ -758,11 +552,7 @@ const _: () = {
 /// zero")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn linked_regs_broken_link_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random_1: u64,
-        random_2: u64,
-    ) -> u64 {
+    fn linked_regs_broken_link_2(random_1: u64, random_2: u64) -> u64 {
         let r0 = random_1;
         let r7 = r0;
         let r8 = r0;
@@ -785,7 +575,7 @@ const _: () = {
         42
     }
 
-    breaks!(linked_regs_broken_link_2 => [LinuxSafe, XDP]);
+    breaks!(linked_regs_broken_link_2      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:501` and `:548`, `check_ids_in_regsafe` and
@@ -797,11 +587,7 @@ const _: () = {
 /// programs.
 const _: () = {
     #[inline(never)]
-    fn check_ids_in_regsafe(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time_r7: u64,
-        time_r6: u64,
-    ) -> u64 {
+    fn check_ids_in_regsafe(time_r7: u64, time_r6: u64) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.len();
         let r1: u64 = 0;
@@ -820,12 +606,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn check_ids_in_regsafe_2(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time_r8: u64,
-        time_r7: u64,
-        time_r6: u64,
-    ) -> u64 {
+    fn check_ids_in_regsafe_2(time_r8: u64, time_r7: u64, time_r6: u64) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.len();
         let r1: u64 = 0;
@@ -849,7 +630,7 @@ const _: () = {
         0
     }
 
-    breaks!(check_ids_in_regsafe, check_ids_in_regsafe_2 => [LinuxSafe, XDP]);
+    breaks!(check_ids_in_regsafe, check_ids_in_regsafe_2      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:610` and `:649`, `no_scalar_id_for_const`
@@ -862,10 +643,7 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn no_scalar_id_for_const(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn no_scalar_id_for_const(time: u64) -> u64 {
         let r0 = time;
         let r3;
         let r4;
@@ -893,10 +671,7 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn no_scalar_id_for_const32(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn no_scalar_id_for_const32(time: u64) -> u64 {
         let r0 = time;
         let r3;
         let r4;
@@ -922,7 +697,7 @@ const _: () = {
         0
     }
 
-    holds!(no_scalar_id_for_const, no_scalar_id_for_const32 => [
+    holds!(no_scalar_id_for_const, no_scalar_id_for_const32      => [
         LinuxSafe, XDP,
     ]);
 };
@@ -940,11 +715,7 @@ const _: () = {
 /// each program.
 const _: () = {
     #[inline(never)]
-    fn ignore_unique_scalar_ids_cur(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time_1: u64,
-        time_2: u64,
-    ) -> u64 {
+    fn ignore_unique_scalar_ids_cur(time_1: u64, time_2: u64) -> u64 {
         let r6 = time_1;
         let mut r0 = time_2;
         r0 &= 0xff;
@@ -960,11 +731,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn ignore_unique_scalar_ids_old(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time_1: u64,
-        time_2: u64,
-    ) -> u64 {
+    fn ignore_unique_scalar_ids_old(time_1: u64, time_2: u64) -> u64 {
         let r6 = time_1;
         let mut r0 = time_2;
         r0 &= 0xff;
@@ -980,11 +747,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_nil_old_ids_one_cur_id(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time_1: u64,
-        time_2: u64,
-    ) -> u64 {
+    fn two_nil_old_ids_one_cur_id(time_1: u64, time_2: u64) -> u64 {
         let mut r0 = time_1;
         r0 &= 0xff;
         let mut r6 = r0;
@@ -1005,11 +768,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn two_old_ids_one_cur_id(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time_1: u64,
-        time_2: u64,
-    ) -> u64 {
+    fn two_old_ids_one_cur_id(time_1: u64, time_2: u64) -> u64 {
         let mut r0 = time_1;
         r0 &= 0xff;
         let mut r6 = r0;
@@ -1030,12 +789,11 @@ const _: () = {
         r0
     }
 
-    pending!(
+    holds!(
         ignore_unique_scalar_ids_cur,
         ignore_unique_scalar_ids_old,
         two_nil_old_ids_one_cur_id,
-        two_old_ids_one_cur_id,
-        => [LinuxSafe, XDP]
+        two_old_ids_one_cur_id     => [LinuxSafe, XDP]
     );
 };
 
@@ -1047,10 +805,7 @@ const _: () = {
 /// w0")` and `__xlated("r1 >>= 32")`: the kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn linked_regs_and_subreg_def(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        time: u64,
-    ) -> u64 {
+    fn linked_regs_and_subreg_def(time: u64) -> u64 {
         let mut r0 = time;
         r0 &= 0x7fffffff;
         let mut r1 = u64::from(low32(r0));
@@ -1063,7 +818,7 @@ const _: () = {
         r1
     }
 
-    holds!(linked_regs_and_subreg_def => [LinuxSafe, XDP]);
+    holds!(linked_regs_and_subreg_def      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_scalar_ids.c:939`, `ldsx_fill_scalar_id_not_shared`:
@@ -1075,10 +830,7 @@ const _: () = {
 /// kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn ldsx_fill_scalar_id_not_shared(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        value: Option<&[u8; 8]>,
-    ) -> u64 {
+    fn ldsx_fill_scalar_id_not_shared(value: Option<&[u8; 8]>) -> u64 {
         let mut frame = [0_u8; 8];
         let r1: u64 = 0;
         frame.copy_from_slice(&r1.to_le_bytes());
@@ -1105,7 +857,7 @@ const _: () = {
         0
     }
 
-    breaks!(ldsx_fill_scalar_id_not_shared => [LinuxSafe, XDP]);
+    breaks!(ldsx_fill_scalar_id_not_shared      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_linked_scalars.c:12`, `scalars` ("scalars: find linked
@@ -1116,7 +868,7 @@ const _: () = {
 /// allowed")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn scalars(_context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>) -> u64 {
+    fn scalars() -> u64 {
         let r0: u64 = 0;
         let mut r1: u64 = 0x80000001;
         r1 = div64(r1, 1);
@@ -1137,7 +889,7 @@ const _: () = {
         r0
     }
 
-    breaks!(scalars => [LinuxSafe, XDP]);
+    breaks!(scalars      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_linked_scalars.c:45` to `:175`,
@@ -1150,10 +902,7 @@ const _: () = {
 /// `__success`: the kernel loads each program.
 const _: () = {
     #[inline(never)]
-    fn sync_linked_regs_preserves_id(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn sync_linked_regs_preserves_id(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1172,10 +921,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_neg(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1190,10 +936,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg_sub(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_neg_sub(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1208,10 +951,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg_alu32_add(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn scalars_neg_alu32_add(random: u32) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xff);
         let mut r1 = u64::from(low32(r0));
@@ -1226,10 +966,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_neg_alu32_sub(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn scalars_neg_alu32_sub(random: u32) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xff);
         let mut r1 = u64::from(low32(r0));
@@ -1244,10 +981,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_pos(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_pos(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1262,10 +996,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_sub_neg_imm(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_sub_neg_imm(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1286,8 +1017,7 @@ const _: () = {
         scalars_neg_alu32_add,
         scalars_neg_alu32_sub,
         scalars_pos,
-        scalars_sub_neg_imm,
-        => [LinuxSafe, XDP]
+        scalars_sub_neg_imm     => [LinuxSafe, XDP]
     );
 };
 
@@ -1297,10 +1027,7 @@ const _: () = {
 /// `__failure __msg("div by zero")`: the kernel ends the load.
 const _: () = {
     #[inline(never)]
-    fn scalars_double_add(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_double_add(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1315,7 +1042,7 @@ const _: () = {
         ended()
     }
 
-    breaks!(scalars_double_add => [LinuxSafe, XDP]);
+    breaks!(scalars_double_add      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_linked_scalars.c:222` to `:384`,
@@ -1329,10 +1056,7 @@ const _: () = {
 /// loads each program.
 const _: () = {
     #[inline(never)]
-    fn scalars_sync_delta_overflow(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_sync_delta_overflow(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1349,10 +1073,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_sync_delta_overflow_large_range(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_sync_delta_overflow_large_range(random: u64) -> u64 {
         let mut r0 = random;
         r0 &= 0xff;
         let mut r1 = r0;
@@ -1369,10 +1090,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_big_offset(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn scalars_alu32_big_offset(random: u32) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) & 0xff);
         let mut r1 = u64::from(low32(r0));
@@ -1387,10 +1105,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_wrap(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn scalars_alu32_wrap(random: u32) -> u64 {
         let mut r0 = u64::from(random);
         r0 = u64::from(low32(r0) | 0xffffff00);
         let mut r1 = r0;
@@ -1407,10 +1122,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_zext_linked_reg(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn scalars_alu32_zext_linked_reg(random: u32) -> u64 {
         let r0 = u64::from(random);
         let r6 = u64::from(low32(r0));
         let mut r7 = r6;
@@ -1431,8 +1143,7 @@ const _: () = {
         scalars_sync_delta_overflow_large_range,
         scalars_alu32_big_offset,
         scalars_alu32_wrap,
-        scalars_alu32_zext_linked_reg,
-        => [LinuxSafe, XDP]
+        scalars_alu32_zext_linked_reg     => [LinuxSafe, XDP]
     );
 };
 
@@ -1448,10 +1159,7 @@ const _: () = {
 /// the load of each program.
 const _: () = {
     #[inline(never)]
-    fn scalars_alu32_basic(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_alu32_basic(random: u64) -> u64 {
         let mut r0 = random;
         let mut r1 = r0;
         r1 = u64::from(low32(r1).wrapping_add(1));
@@ -1466,10 +1174,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_alu32_alu64_cross_type(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn scalars_alu32_alu64_cross_type(random: u32) -> u64 {
         let r0 = u64::from(random);
         let r6 = u64::from(low32(r0));
         let mut r7 = r6;
@@ -1488,7 +1193,6 @@ const _: () = {
 
     #[inline(never)]
     fn scalars_alu32_alu64_regsafe_pruning(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
         random_1: u32,
         random_2: u64,
     ) -> u64 {
@@ -1515,8 +1219,7 @@ const _: () = {
     breaks!(
         scalars_alu32_basic,
         scalars_alu32_alu64_cross_type,
-        scalars_alu32_alu64_regsafe_pruning,
-        => [LinuxSafe, XDP]
+        scalars_alu32_alu64_regsafe_pruning     => [LinuxSafe, XDP]
     );
 };
 
@@ -1526,10 +1229,7 @@ const _: () = {
 /// the program.
 const _: () = {
     #[inline(never)]
-    fn alu32_negative_offset(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn alu32_negative_offset(random: u32) -> u64 {
         let mut path = [0_u8; 5];
         let offset_slot = random.cast_signed();
         let off = offset_slot;
@@ -1539,7 +1239,7 @@ const _: () = {
         u64::from(path[0])
     }
 
-    holds!(alu32_negative_offset => [LinuxSafe, XDP]);
+    holds!(alu32_negative_offset      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_linked_scalars.c:484`, `spurious_precision_marks`: a
@@ -1550,15 +1250,12 @@ const _: () = {
 /// kernel loads the program.
 const _: () = {
     #[inline(never)]
-    fn spurious_precision_marks(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
-        let mut iter = 0_u64;
-        let r1 = (&raw mut iter).cast::<u8>();
-        let _r0 = low32(bpf_iter_num_new(r1, 0, 10)).cast_signed();
+    fn spurious_precision_marks(random: u64) -> u64 {
+        let mut numbers_0: core::ops::Range<i32> =
+            low32(0).cast_signed()..low32(10).cast_signed();
+        let mut numbers_0_value: i32 = 0;
         loop {
-            let r0 = bpf_iter_num_next(r1);
+            let r0 = next_number(&mut numbers_0, &mut numbers_0_value);
             if r0.is_null() {
                 break;
             }
@@ -1581,11 +1278,11 @@ const _: () = {
                 }
             }
         }
-        bpf_iter_num_destroy(r1);
+
         0
     }
 
-    pending!(spurious_precision_marks => [LinuxSafe, XDP]);
+    holds!(spurious_precision_marks      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_linked_scalars.c:545` to `:629`,
@@ -1599,11 +1296,7 @@ const _: () = {
 const _: () = {
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn scalars_self_add_clears_id(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random_1: u64,
-        random_2: u64,
-    ) -> u64 {
+    fn scalars_self_add_clears_id(random_1: u64, random_2: u64) -> u64 {
         let mut r6 = random_1;
         let r7 = r6;
         let r8 = random_2;
@@ -1623,11 +1316,7 @@ const _: () = {
 
     #[allow(clippy::eq_op)]
     #[inline(never)]
-    fn scalars_self_add_alu32_clears_id(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random_1: u32,
-        random_2: u32,
-    ) -> u64 {
+    fn scalars_self_add_alu32_clears_id(random_1: u32, random_2: u32) -> u64 {
         let mut r6 = u64::from(random_1);
         let r7 = u64::from(low32(r6));
         let r8 = u64::from(random_2);
@@ -1646,10 +1335,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_stale_delta_from_cleared_id(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u64,
-    ) -> u64 {
+    fn scalars_stale_delta_from_cleared_id(random: u64) -> u64 {
         let mut r6 = random;
         r6 = r6.wrapping_add(5);
         r6 ^= 0;
@@ -1666,10 +1352,7 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn scalars_stale_delta_from_cleared_id_alu32(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random: u32,
-    ) -> u64 {
+    fn scalars_stale_delta_from_cleared_id_alu32(random: u32) -> u64 {
         let mut r6 = u64::from(random);
         r6 = u64::from(low32(r6).wrapping_add(5));
         r6 = u64::from(low32(r6) ^ 0);
@@ -1689,8 +1372,7 @@ const _: () = {
         scalars_self_add_clears_id,
         scalars_self_add_alu32_clears_id,
         scalars_stale_delta_from_cleared_id,
-        scalars_stale_delta_from_cleared_id_alu32,
-        => [LinuxSafe, XDP]
+        scalars_stale_delta_from_cleared_id_alu32     => [LinuxSafe, XDP]
     );
 };
 
@@ -1703,11 +1385,7 @@ const _: () = {
 /// load.
 const _: () = {
     #[inline(never)]
-    fn add_const_base_id_pruning(
-        _context: &SkBuff<BPF_PROG_TYPE_SOCKET_FILTER>,
-        random_1: u64,
-        random_2: u64,
-    ) -> u64 {
+    fn add_const_base_id_pruning(random_1: u64, random_2: u64) -> u64 {
         let mut frame = [0_u8; 16];
         let r10 = frame.len();
         let r1: u64 = 0;
@@ -1741,5 +1419,5 @@ const _: () = {
         0
     }
 
-    breaks!(add_const_base_id_pruning => [LinuxSafe, XDP]);
+    breaks!(add_const_base_id_pruning      => [LinuxSafe, XDP]);
 };

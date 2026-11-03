@@ -1,3 +1,29 @@
+// 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+// "90% 가 10ms 내에, 99% 가 20ms 내에, 최악의 경우가 80ms 내에 반응할 수 있도록 실시간성을 보장해라."
+// Recover one interrupted read with the original authorization and deadline.
+// A completed HTTP reply or a submitted write keeps its original result.
+export async function requestText(url, options = {}) {
+  const method = options.method || "GET";
+  let recover = method === "GET" && options.body === undefined;
+  for (;;) {
+    options.signal?.throwIfAborted();
+    const started = performance.now();
+    try {
+      const response = await fetch(url, options);
+      const body = await response.text();
+      return {response, body};
+    } catch (error) {
+      console.warn("HTTP request interrupted", {
+        method, url, started: performance.timeOrigin + started,
+        ended: performance.timeOrigin + performance.now(), error: error.message,
+      });
+      options.signal?.throwIfAborted();
+      if (!recover || !(error instanceof TypeError)) throw error;
+      recover = false;
+    }
+  }
+}
+
 // 교시: "영어 사용을 원칙으로 한다."
 function result(status, value, authorization) {
   if (status < 200 || status >= 300) {

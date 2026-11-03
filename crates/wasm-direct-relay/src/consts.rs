@@ -8,6 +8,15 @@ pub const SESSION_PORT: u16 = 17945;
 pub const GENERATION_BYTES: usize = 16;
 pub const TOKEN_BYTES: usize = 4096;
 pub const KEY_BYTES: usize = 1024;
+// 교시: "릴레이 서버는 원격데스크톱 등 고부하 연산을 맡을 수 없다.
+// 관련 접속은 HTTP 405 로 우선 처리한다."
+pub const DATA_PATHS: &[&str] =
+    &["/v1/desktop/stream", "/v1/files/stream", "/v1/files/export"];
+// 교시: "시간 제한을 넘기거나 예기치 못한 대용량 전송이 오가는 경우에
+// 강제로 연결을 끊으며, 이러한 설정과 임계치 등 일체를 helm values 로
+// 설정한다."
+pub const REQUEST_MILLISECONDS: u64 = 1_800_000;
+pub const REQUEST_BYTES: u64 = 8 << 20;
 pub const COMMANDS: i32 = 256;
 pub const REPLIES: i32 = 1;
 pub const CHUNKS: i32 = 32;
@@ -25,11 +34,16 @@ pub const DATA: u8 = 2;
 pub const CLOSE: u8 = 3;
 pub const HEARTBEAT: u8 = 4;
 pub const CREDIT: u8 = 5;
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+pub const HANDOFF: u8 = 6;
 pub const HEARTBEAT_SECONDS: u64 = 20;
 pub const LOCAL: &str = "/local/";
 pub const REMOTE: &str = "/remote/";
 pub const LIST: &str = "/remote";
 pub const GET: &str = "GET";
+pub const POST: &str = "POST";
+pub const HANDOFF_QUERY: &str = "handoff=";
 pub const AUTHORIZATION: &str = "Authorization";
 pub const BEARER: &str = "Bearer";
 pub const CONTENT_TYPE: &str = "Content-Type";
@@ -37,7 +51,6 @@ pub const JSON: &str = "application/json";
 pub const CACHE_CONTROL: &str = "Cache-Control";
 pub const NO_STORE: &str = "no-store";
 pub const CONNECTION: &str = "Connection";
-pub const CONNECTION_CLOSE: &str = "close";
 pub const AUTHENTICATE: &str = "WWW-Authenticate";
 pub const UPGRADE: &str = "Upgrade";
 pub const WEBSOCKET: &str = "websocket";
@@ -73,4 +86,5 @@ pub const HTTP_OK: u16 = 200;
 pub const HTTP_BAD_REQUEST: u16 = 400;
 pub const HTTP_UNAUTHORIZED: u16 = 401;
 pub const HTTP_NOT_FOUND: u16 = 404;
+pub const HTTP_METHOD_NOT_ALLOWED: u16 = 405;
 pub const HTTP_UNAVAILABLE: u16 = 503;

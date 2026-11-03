@@ -32,6 +32,7 @@ enum Command {
     End,
     Stop,
     Retire,
+    Handoff,
 }
 
 pub struct Channel {
@@ -86,6 +87,12 @@ impl Link {
     // 하는 것을 포함한다."
     pub async fn retire(&self) -> Result<()> {
         self.send(Command::Retire).await
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    pub async fn handoff(&self) -> Result<()> {
+        self.send(Command::Handoff).await
     }
 
     pub async fn open(&self, head: Vec<u8>) -> Result<Channel> {
@@ -351,6 +358,9 @@ impl Session {
                         Command::End => { ended = true; break; }
                         Command::Stop => break,
                         Command::Retire => retiring = true,
+                        // The current owner keeps admitting and serving its
+                        // streams until the successor commits its registration.
+                        Command::Handoff => packet(fd, consts::HANDOFF, 0, &[]).await?,
                         Command::Frame(Frame { opcode: consts::WS_END, .. }) => break,
                         Command::Frame(Frame { opcode: consts::WS_PING, bytes }) => frame(fd, consts::WS_PONG, &bytes).await?,
                         Command::Frame(Frame { opcode: consts::WS_PONG, .. }) => {},

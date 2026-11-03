@@ -7,10 +7,12 @@ use alloc::{
     vec::Vec,
 };
 use core::{
+    cell::Cell,
     future::Future,
     net::SocketAddr,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 use wasm_direct_core::{
     builtins,
@@ -100,6 +102,11 @@ struct Prepared {
 enum Command {
     Request(Request, OwnedFd),
     Session(SessionRequest, OwnedFd),
+    Listed {
+        token: String,
+        sockets: Vec<OwnedFd>,
+        keys: Result<Vec<String>>,
+    },
     Closed {
         token: String,
         key: String,
@@ -118,6 +125,9 @@ enum Command {
         generation: Generation,
         reply: TypedTx<Option<Link>, RawFd>,
     },
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    Drain(TypedTx<bool>),
 }
 
 struct Listener {
@@ -173,12 +183,15 @@ async fn connection(
 
 async fn accept(
     listener: &OwnedFd,
+    endpoint: SocketAddr,
     queue: TypedTx<Command, RawFd>,
     session: bool,
+    stopping: TypedRx<bool, RawFd>,
 ) -> Result<()> {
     let mut workers = Pending::new();
     let next = builtins::socket::accept(listener.as_raw_fd()).fuse();
-    futures::pin_mut!(next);
+    let stopped = stopping.next().fuse();
+    futures::pin_mut!(next, stopped);
     let answer = loop {
         let completed = async {
             if workers.is_empty() {
@@ -190,6 +203,21 @@ async fn accept(
         .fuse();
         futures::pin_mut!(completed);
         futures::select_biased! {
+            _ = stopped => {
+                // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는 없다."
+                // Settle the admitted accept before releasing its descriptor.
+                let (accepted, wake) = futures::join!(
+                    next.as_mut(),
+                    builtins::socket::connect_tcp(endpoint),
+                );
+                if let Ok(socket) = wake {
+                    let _ = socket.close().await;
+                }
+                if let Ok(socket) = accepted {
+                    workers.push(Box::pin(connection(socket, queue, session)));
+                }
+                break Ok(());
+            },
             _ = completed => {},
             result = next => {
                 let socket = match result {
@@ -220,6 +248,9 @@ pub async fn run(config: Config) -> Result<()> {
     let (client, owner) =
         Service::open(config.raft, Registry::default(), placement).await?;
     let queue = builtins::pipe::pipe2(consts::COMMANDS).await?;
+    let local_stop = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let peer_stop = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let settled = builtins::pipe::pipe2(consts::REPLIES).await?;
     let listener = bind(config.owner).await?;
     let sessions = match bind(endpoint).await {
         Ok(sessions) => sessions,
@@ -228,32 +259,87 @@ pub async fn run(config: Config) -> Result<()> {
             let _ = listener.endpoint.close().await;
             let _ = queue.rx.close().await;
             let _ = queue.tx.close().await;
+            let _ = local_stop.rx.close().await;
+            let _ = local_stop.tx.close().await;
+            let _ = peer_stop.rx.close().await;
+            let _ = peer_stop.tx.close().await;
+            let _ = settled.rx.close().await;
+            let _ = settled.tx.close().await;
             return Err(error);
         }
     };
     // 교시: "분명히 반드시 guest 로만 작성한다고 했을텐데?"
     // The resident guest work retains the library owner's async frame.
-    let work = owner.run();
     let commands = queue.tx.detach();
+    let local_close = local_stop.tx.detach();
+    let peer_close = peer_stop.tx.detach();
+    let completion = settled.rx.detach();
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    let work = owner.run_with_shutdown(async move {
+        let drained = builtins::pipe::pipe2(consts::REPLIES).await?;
+        commands.send(Command::Drain(drained.tx)).await?;
+        let answer = drained.rx.next().await;
+        let closed = drained.rx.close().await;
+        answer?;
+        closed?;
+        local_close.send(true).await?;
+        peer_close.send(true).await?;
+        completion.next().await.map(|_: bool| ())
+    });
     let receiver = async {
         let (requests, sessions) = futures::join!(
-            accept(&listener.requests, commands, false),
-            accept(&sessions.requests, commands, true),
+            accept(
+                &listener.requests,
+                config.owner,
+                commands,
+                false,
+                local_stop.rx.detach()
+            ),
+            accept(
+                &sessions.requests,
+                endpoint,
+                commands,
+                true,
+                peer_stop.rx.detach()
+            ),
         );
         let _ = queue.tx.close().await;
         requests.and(sessions)
     };
     let registry = async {
-        let answer = serve(queue.rx.detach(), commands, client, endpoint).await;
+        let answer = serve(
+            queue.rx.detach(),
+            commands,
+            client,
+            endpoint,
+            config.request_milliseconds,
+            config.request_bytes,
+        )
+        .await;
         let _ = queue.rx.close().await;
         answer
     };
-    let (receiver, registry, owner) = futures::join!(receiver, registry, work);
+    let application = async {
+        let (receiver, registry) = futures::join!(receiver, registry);
+        let result = registry.and(receiver);
+        let completed = settled.tx.send(true).await;
+        result.and(completed)
+    };
+    let (application, owner) = futures::join!(application, work);
     let _ = listener.requests.close().await;
     let _ = listener.endpoint.close().await;
     let _ = sessions.requests.close().await;
     let _ = sessions.endpoint.close().await;
-    registry.and(receiver).and(owner)
+    let _ = local_stop.rx.close().await;
+    let _ = local_stop.tx.close().await;
+    let _ = peer_stop.rx.close().await;
+    let _ = peer_stop.tx.close().await;
+    let _ = settled.rx.close().await;
+    let _ = settled.tx.close().await;
+    let departure = owner?;
+    application?;
+    departure.complete().await
 }
 
 async fn serve(
@@ -261,6 +347,8 @@ async fn serve(
     queue: TypedTx<Command, RawFd>,
     client: Client,
     endpoint: SocketAddr,
+    request_milliseconds: u64,
+    request_bytes: u64,
 ) -> Result<()> {
     let mut tokens = BTreeMap::<String, BTreeMap<String, Entry>>::new();
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
@@ -271,9 +359,27 @@ async fn serve(
     let mut workers = Pending::new();
     let mut registrations = VecDeque::new();
     let mut registering = false;
+    let mut draining = false;
+    let mut drained: Option<TypedTx<bool>> = None;
+    let mut listings = BTreeMap::<String, Vec<OwnedFd>>::new();
     let request = requests.next().fuse();
     futures::pin_mut!(request);
     let answer = loop {
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+        // 않게 하는 것을 포함한다." Every session and its registry
+        // removal finishes before the accept owners close admission and
+        // the library acknowledges departure.
+        if tokens.is_empty()
+            && preparing.is_empty()
+            && registrations.is_empty()
+            && !registering
+            && listings.is_empty()
+            && workers.is_empty()
+            && let Some(reply) = drained.take()
+        {
+            let _ = reply.send(true).await;
+            let _ = reply.close().await;
+        }
         // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
         // 한다." Registration commits retain their order while the session
         // owner continues polling the existing tunnels and their completions.
@@ -281,24 +387,39 @@ async fn serve(
             registering = true;
             workers.push(Box::pin(prepare(registration, queue)));
         }
-        let completed = async {
-            if workers.is_empty() {
-                core::future::pending().await
-            } else {
-                workers.next().await
+        let command = {
+            let completed = async {
+                if workers.is_empty() {
+                    core::future::pending().await
+                } else {
+                    workers.next().await
+                }
             }
-        }
-        .fuse();
-        futures::pin_mut!(completed);
-        let command = futures::select_biased! {
-            _ = completed => continue,
-            command = request => match command {
-                Ok(command) => command,
-                Err(error) => break Err(error),
-            },
+            .fuse();
+            futures::pin_mut!(completed);
+            let command = futures::select_biased! {
+                _ = completed => continue,
+                command = request => command,
+            };
+            request.set(requests.next().fuse());
+            command
         };
-        request.set(requests.next().fuse());
+        let command = match command {
+            Ok(command) => command,
+            Err(_) if draining => break Ok(()),
+            Err(error) => break Err(error),
+        };
         match command {
+            Command::Drain(reply) => {
+                draining = true;
+                drained = Some(reply);
+                for entry in tokens.values().flat_map(BTreeMap::values) {
+                    let link = entry.link.clone();
+                    workers.push(Box::pin(async move {
+                        let _ = link.handoff().await;
+                    }));
+                }
+            }
             Command::Closed {
                 token,
                 key,
@@ -322,18 +443,79 @@ async fn serve(
                 }));
             }
             Command::Request(Request::List { token }, socket) => {
+                // 교시: "Relay 는 항상 20 쓰레드에서 60초간 무한한 동시
+                // 부하 요청에서도 90% 가 20ms 내에, 99% 가 40ms 내에,
+                // 최악의 경우가 160ms 내에 반응할 수 있도록 실시간성을
+                // 보장해라."
+                // Requests admitted during a read wait for the next fresh
+                // quorum and live-owner observation. Only requests admitted
+                // before that next read starts share its answer.
+                if let Some(waiting) = listings.get_mut(&token) {
+                    waiting.push(socket);
+                } else {
+                    listings.insert(token.clone(), Vec::new());
+                    workers.push(Box::pin(listed(
+                        client,
+                        queue,
+                        token,
+                        Vec::from([socket]),
+                    )));
+                }
+            }
+            Command::Listed {
+                token,
+                sockets,
+                keys,
+            } => {
+                let waiting = listings.remove(&token).unwrap_or_default();
+                if !waiting.is_empty() {
+                    listings.insert(token.clone(), Vec::new());
+                    workers
+                        .push(Box::pin(listed(client, queue, token, waiting)));
+                }
+                for socket in sockets {
+                    let keys = keys.as_ref().ok().cloned();
+                    workers.push(Box::pin(async move {
+                        if let Some(keys) = keys {
+                            let _ = wire::send(socket.as_raw_fd(), &keys).await;
+                        }
+                        let _ = socket.close().await;
+                    }));
+                }
+            }
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            Command::Request(Request::Handoff { token, key }, socket) => {
                 workers.push(Box::pin(async move {
-                    let _ = list(client, &token, &socket).await;
+                    let submitted =
+                        match registry::get(client, &token, &key).await {
+                            Ok(Some(record)) => session_command(
+                                record.endpoint,
+                                SessionRequest::Handoff {
+                                    token,
+                                    key,
+                                    generation: record.generation,
+                                },
+                            )
+                            .await
+                            .unwrap_or(false),
+                            _ => false,
+                        };
+                    let _ = wire::send(socket.as_raw_fd(), &submitted).await;
                     let _ = socket.close().await;
                 }));
             }
             Command::Request(Request::Register { token, key, fd }, socket) => {
-                registrations.push_back(Registration {
-                    token,
-                    key,
-                    fd,
-                    socket,
-                });
+                if draining {
+                    workers.push(Box::pin(reject_registration(socket)));
+                } else {
+                    registrations.push_back(Registration {
+                        token,
+                        key,
+                        fd,
+                        socket,
+                    });
+                }
             }
             Command::Prepared(prepared) => {
                 let Some(Prepared {
@@ -420,6 +602,12 @@ async fn serve(
                         generation,
                         link: link.unwrap(),
                     };
+                    if draining {
+                        let link = entry.link.clone();
+                        workers.push(Box::pin(async move {
+                            let _ = link.handoff().await;
+                        }));
+                    }
                     if let Some(old) = tokens
                         .entry(token.clone())
                         .or_default()
@@ -486,6 +674,8 @@ async fn serve(
                                     Some(fd),
                                     head,
                                     websocket,
+                                    request_milliseconds,
+                                    request_bytes,
                                 )
                                 .await;
                             } else {
@@ -536,6 +726,11 @@ async fn serve(
                         token,
                         key,
                         generation,
+                    }
+                    | SessionRequest::Handoff {
+                        token,
+                        key,
+                        generation,
                     } => (token, key, generation),
                 };
                 let link = tokens
@@ -558,7 +753,13 @@ async fn serve(
                         } => {
                             if let Some(link) = link {
                                 let _ = forward(
-                                    link, socket, None, head, websocket,
+                                    link,
+                                    socket,
+                                    None,
+                                    head,
+                                    websocket,
+                                    request_milliseconds,
+                                    request_bytes,
                                 )
                                 .await;
                             } else {
@@ -583,6 +784,15 @@ async fn serve(
                                 let _ = link.retire().await;
                             }
                             let _ = wire::send(socket.as_raw_fd(), &true).await;
+                            let _ = socket.close().await;
+                        }
+                        SessionRequest::Handoff { .. } => {
+                            let submitted = match link {
+                                Some(link) => link.handoff().await.is_ok(),
+                                None => false,
+                            };
+                            let _ = wire::send(socket.as_raw_fd(), &submitted)
+                                .await;
                             let _ = socket.close().await;
                         }
                     }
@@ -667,40 +877,118 @@ async fn resolve(
     answer
 }
 
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+async fn listed(
+    client: Client,
+    queue: TypedTx<Command, RawFd>,
+    token: String,
+    sockets: Vec<OwnedFd>,
+) {
+    let keys = list(client, &token).await;
+    let _ = queue
+        .send(Command::Listed {
+            token,
+            sockets,
+            keys,
+        })
+        .await;
+}
+
 // 교시: "WS 세션이 하나라도 살아있고", "동일한 사용자 접근으로 간주한다."
-async fn list(client: Client, token: &str, socket: &OwnedFd) -> Result<()> {
+async fn list(client: Client, token: &str) -> Result<Vec<String>> {
+    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
+    // 반응할 수 있도록 실시간성을 보장해라."
+    // Independent keys share the existing owner queue. Each still reads its
+    // committed generation and asks that generation's actual socket owner.
+    let mut pending = Pending::new();
     for (key, generations) in registry::list(client, token).await? {
-        let current = registry::get(client, token, &key).await?;
-        let live = match &current {
+        pending.push(Box::pin(list_entry(
+            client,
+            token.into(),
+            key,
+            generations,
+        )));
+    }
+    let mut keys = Vec::new();
+    let mut result = Ok(());
+    while let Some(answer) = pending.next().await {
+        match answer {
+            Ok(Some(key)) => keys.push(key),
+            Ok(None) => {}
+            Err(error) => result = result.and(Err(error)),
+        }
+    }
+    result?;
+    keys.sort_unstable();
+    Ok(keys)
+}
+
+async fn list_entry(
+    client: Client,
+    token: String,
+    key: String,
+    generations: Vec<Record>,
+) -> Result<Option<String>> {
+    // 교시: "WS 세션이 하나라도 살아있고", "20 쓰레드에서 60초간 무한한
+    // 동시 부하 요청에서도 90% 가 10ms 내에, 99% 가 20ms 내에, 최악의
+    // 경우가 80ms 내에 반응할 수 있도록 실시간성을 보장해라."
+    // The listed generation's live socket and the fresh committed generation
+    // are independent reads. Use the socket answer only for that exact
+    // committed generation; a replacement retains its own ownership query.
+    let listed = generations.last();
+    let alive = async {
+        match listed {
             Some(record) => {
                 session_command(
                     record.endpoint,
                     SessionRequest::Alive {
-                        token: token.into(),
+                        token: token.clone(),
                         key: key.clone(),
                         generation: record.generation,
                     },
                 )
-                // 교시: "WS 세션이 하나라도 살아있고"
-                // A failed ownership query retains the committed registration.
-                .await?
+                .await
             }
-            None => false,
-        };
-        if live {
-            wire::send(socket.as_raw_fd(), &key).await?;
-        } else {
-            if let Some(record) = current {
-                registry::remove(client, token, &key, record.generation)
-                    .await?;
-            }
-            for record in generations {
-                registry::remove(client, token, &key, record.generation)
-                    .await?;
-            }
+            None => Ok(false),
         }
+    };
+    let (current, alive) =
+        futures::join!(registry::get(client, &token, &key), alive);
+    let current = current?;
+    let live = match &current {
+        Some(record)
+            if listed.is_some_and(|listed| {
+                listed.generation == record.generation
+                    && listed.endpoint == record.endpoint
+            }) =>
+        {
+            alive?
+        }
+        Some(record) => {
+            session_command(
+                record.endpoint,
+                SessionRequest::Alive {
+                    token: token.clone(),
+                    key: key.clone(),
+                    generation: record.generation,
+                },
+            )
+            // 교시: "WS 세션이 하나라도 살아있고"
+            // A failed ownership query retains the committed registration.
+            .await?
+        }
+        None => false,
+    };
+    if live {
+        return Ok(Some(key));
     }
-    wire::send_bytes(socket.as_raw_fd(), &[]).await
+    if let Some(record) = current {
+        registry::remove(client, &token, &key, record.generation).await?;
+    }
+    for record in generations {
+        registry::remove(client, &token, &key, record.generation).await?;
+    }
+    Ok(None)
 }
 
 async fn session_command(
@@ -774,7 +1062,48 @@ async fn forward(
     fd: Option<RawFd>,
     head: Vec<u8>,
     websocket: bool,
+    request_milliseconds: u64,
+    request_bytes: u64,
 ) -> Result<()> {
+    // 교시: "시간 제한을 넘기거나 예기치 못한 대용량 전송이 오가는 경우에
+    // 강제로 연결을 끊으며, 이러한 설정과 임계치 등 일체를 helm values 로
+    // 설정한다." Both directions spend this request's allowance in the
+    // existing owner.
+    let remaining = Cell::new(request_bytes);
+    let stopped = Cell::new(false);
+    let admitted = |length: usize| -> Result<()> {
+        if stopped.get() {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let length =
+            u64::try_from(length).map_err(|_| ErrorKind::InvalidData)?;
+        let Some(next) = remaining.get().checked_sub(length) else {
+            stopped.set(true);
+            return Err(ErrorKind::InvalidData.into());
+        };
+        remaining.set(next);
+        Ok(())
+    };
+    if let Err(error) = admitted(head.len()) {
+        let _ = socket.close().await;
+        return Err(error);
+    }
+    let deadline = async {
+        let now = builtins::clock::wall_clock_now().await?;
+        let now = u64::try_from(now.as_millisecond())
+            .map_err(|_| ErrorKind::InvalidData)?;
+        Ok::<_, wasm_direct_core::error::Error>(
+            now.saturating_add(request_milliseconds),
+        )
+    }
+    .await;
+    let deadline = match deadline {
+        Ok(deadline) => deadline,
+        Err(error) => {
+            let _ = socket.close().await;
+            return Err(error);
+        }
+    };
     let channel = match link.open(head).await {
         Ok(channel) => channel,
         Err(error) => {
@@ -792,6 +1121,26 @@ async fn forward(
     let mut socket = Some(socket);
     let source = socket.as_ref().unwrap().as_raw_fd();
     let result = {
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        // Finish every submitted timer before releasing the request's frame.
+        let finished = Cell::new(false);
+        let expiry = async {
+            while !finished.get() {
+                let now = builtins::clock::wall_clock_now().await?;
+                let now = u64::try_from(now.as_millisecond())
+                    .map_err(|_| ErrorKind::InvalidData)?;
+                let rest = deadline.saturating_sub(now);
+                if rest == 0 {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                builtins::time::sleep(Duration::from_millis(
+                    rest.min(consts::REQUEST_CLOSE_MILLISECONDS),
+                ))
+                .await?;
+            }
+            Ok(())
+        }
+        .fuse();
         let upload = async {
             loop {
                 let bytes = wire::recv_bytes(source).await?;
@@ -804,12 +1153,14 @@ async fn forward(
                     // queue owned until its backend response finishes.
                     continue;
                 }
+                admitted(bytes.len())?;
                 channel.send(bytes).await?;
             }
         }
         .fuse();
         let download = async {
             while let Some(bytes) = channel.recv().await? {
+                admitted(bytes.len())?;
                 if let Some(fd) = fd {
                     builtins::socket::send_exact(&bytes, fd).await?;
                 } else {
@@ -819,21 +1170,32 @@ async fn forward(
             Ok(())
         }
         .fuse();
-        futures::pin_mut!(upload, download);
+        futures::pin_mut!(upload, download, expiry);
         let (uploaded, answer) = futures::select_biased! {
-            answer = download => (false, answer),
-            answer = upload => (true, answer),
+            answer = expiry => (None, answer),
+            answer = download => (Some(false), answer),
+            answer = upload => (Some(true), answer),
         };
-        if uploaded {
+        finished.set(true);
+        stopped.set(true);
+        let answer = if uploaded == Some(true) {
             if websocket || answer.is_err() {
                 let _ = channel.shutdown().await;
             }
             answer.and(download.await)
         } else {
+            // 교시: "시간 제한을 넘기거나 예기치 못한 대용량 전송이
+            // 오가는 경우에 강제로 연결을 끊으며"
+            // A deadline cancels this reverse stream, preserving its
+            // registration and every unrelated stream in the same
+            // session owner.
+            if uploaded.is_none() {
+                let _ = channel.shutdown().await;
+            }
             if fd.is_some() {
                 // 교시: "REST API 및 WS 중계."
-                // The backend's close frame already travelled in its DATA.
-                // Completing this byte stream adds no second protocol frame.
+                // This completion belongs to one request. Its edge retains
+                // the descriptor through its admitted eDMA receives.
                 let _ = wire::send(source, &true).await;
             } else {
                 let _ = wire::send_bytes(source, &[]).await;
@@ -841,8 +1203,15 @@ async fn forward(
             let _ = socket.take().unwrap().close().await;
             let _ = channel.shutdown().await;
             let _ = upload.await;
+            if uploaded.is_none() {
+                let _ = download.await;
+            }
             answer
+        };
+        if uploaded.is_some() {
+            let _ = expiry.await;
         }
+        answer
     };
     let _ = channel.close().await;
     if let Some(socket) = socket {
