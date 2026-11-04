@@ -82,27 +82,32 @@ impl Membership {
         key: &[u8],
         count: usize,
     ) -> Vec<&Member> {
-        // 교시: "token+key 값에 따라 고가용성(샤딩)과 견고성(RAFT)을 보장한다."
-        // Scalar selection retains the same deterministic rendezvous score
-        // and node-ID tie break throughout the guest's lowering path.
-        let mut selected: Vec<&Member> = Vec::new();
-        while selected.len() < count.min(self.members.len()) {
-            let mut owner: Option<&Member> = None;
-            let mut priority = 0;
-            for member in &self.members {
-                if selected.iter().any(|previous| previous.id == member.id) {
-                    continue;
-                }
-                let candidate = score(member.id, namespace, key);
-                if owner.is_none_or(|previous| {
-                    candidate > priority
-                        || (candidate == priority && member.id > previous.id)
-                }) {
-                    owner = Some(member);
-                    priority = candidate;
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라."
+        // Score each member once, preserving the existing rendezvous order
+        // and node-ID tie break. Only the requested prefix remains owned.
+        let count = count.min(self.members.len());
+        let mut selected: Vec<&Member> = Vec::with_capacity(count);
+        let mut priorities = Vec::with_capacity(count);
+        for member in &self.members {
+            let priority = score(member.id, namespace, key);
+            let index = selected
+                .iter()
+                .enumerate()
+                .position(|(index, previous)| {
+                    priority > priorities[index]
+                        || (priority == priorities[index]
+                            && member.id > previous.id)
+                })
+                .unwrap_or(selected.len());
+            if index < count {
+                selected.insert(index, member);
+                priorities.insert(index, priority);
+                if selected.len() > count {
+                    selected.pop();
+                    priorities.pop();
                 }
             }
-            selected.push(owner.unwrap());
         }
         selected
     }

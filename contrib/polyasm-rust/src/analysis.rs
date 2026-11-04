@@ -266,6 +266,7 @@ enum Region {
 #[derive(Copy, Clone, Eq, Hash, PartialEq)]
 struct MemoryAccess {
     address_only: bool,
+    erased: Option<ErasedPointer>,
     allocation: MemoryLayout,
     offset: u64,
     pointee: MemoryLayout,
@@ -283,6 +284,21 @@ struct MemoryAccess {
     /// The null the pointer may hold (`PTR_MAYBE_NULL`), or `None` for a
     /// pointer the kernel holds non-null.
     null: Option<Null>,
+}
+
+/// The typed view erased by a pointer cast at one fixed allocation offset.
+/// Lifetimes erase for code generation; type and const parameters stay open.
+#[derive(Copy, Clone, Eq, Hash, PartialEq)]
+struct ErasedPointer {
+    definition: DefId,
+    layout: MemoryLayout,
+    offset: i128,
+}
+
+fn erased_struct(ty: Ty<'_>) -> Option<DefId> {
+    let ty::Adt(definition, args) = ty.kind() else { return None; };
+    (definition.is_struct() && args.types().next().is_none()
+        && args.consts().next().is_none()).then_some(definition.did())
 }
 
 /// The null a pointer a helper answers may hold (`PTR_MAYBE_NULL`): the
@@ -341,7 +357,7 @@ impl MemoryAccess {
     }
 
     fn retarget(self, pointee: MemoryLayout) -> Self {
-        if self.pointee == pointee { self } else { Self { address_only: true, pointee, ..self } }
+        if self.pointee == pointee { self } else { Self { address_only: true, erased: None, pointee, ..self } }
     }
 
     fn permits_write(self, pointee: MemoryLayout) -> bool {
@@ -351,7 +367,7 @@ impl MemoryAccess {
     /// The access to the part at `offset` of the pointee; an address alone
     /// moves to the part with zero dereference authority.
     fn project(self, offset: u64, pointee: MemoryLayout) -> Option<Self> {
-        let projected = Self { offset: self.offset.checked_add(offset)?, pointee, ..self };
+        let projected = Self { offset: self.offset.checked_add(offset)?, pointee, erased: None, ..self };
         // The part keeps the null of its pointer, which its access reads.
         (projected.address_only || Self { null: None, ..projected }.permits(pointee))
             .then_some(projected)
@@ -362,7 +378,7 @@ impl MemoryAccess {
     }
 
     fn without_dereference_authority(self) -> Self {
-        Self { address_only: true, ..self }
+        Self { address_only: true, erased: None, ..self }
     }
 
     /// Whether the Linux verifier admits an atomic on the region
@@ -428,7 +444,7 @@ impl HirMemoryProvenance {
     }
 }
 
-#[derive(Copy, Clone, Eq, Hash, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 enum MemoryOrigin {
     Argument(Local),
     BranchMerged,
@@ -463,6 +479,7 @@ enum MemoryOrigin {
 #[derive(Copy, Clone, Eq, Hash, PartialEq)]
 enum MemoryProvenance {
     Proven { access: MemoryAccess, origin: MemoryOrigin },
+    Null,
     Unknown,
 }
 
@@ -476,7 +493,7 @@ impl MemoryProvenance {
     fn access(self) -> Option<MemoryAccess> {
         match self {
             Self::Proven { access, .. } => Some(access),
-            Self::Unknown => None,
+            Self::Null | Self::Unknown => None,
         }
     }
 
@@ -493,7 +510,7 @@ impl MemoryProvenance {
             Self::Proven { access, origin } => {
                 Self::Proven { access: access.retarget(pointee), origin }
             }
-            Self::Unknown => Self::Unknown,
+            Self::Null | Self::Unknown => self,
         }
     }
 
@@ -502,7 +519,7 @@ impl MemoryProvenance {
             Self::Proven { access, origin } => {
                 Self::Proven { access: access.restrict_write(writable), origin }
             }
-            Self::Unknown => Self::Unknown,
+            Self::Null | Self::Unknown => self,
         }
     }
 
@@ -511,7 +528,7 @@ impl MemoryProvenance {
             Self::Proven { access, origin } => {
                 Self::Proven { access: access.without_dereference_authority(), origin }
             }
-            Self::Unknown => Self::Unknown,
+            Self::Null | Self::Unknown => self,
         }
     }
 }
@@ -909,7 +926,8 @@ pub fn normalized_polyasm_statement_property_holds<'tcx>(
     if !accepts(architecture, capability) {
         return Some(false);
     }
-    match analyze_statement(tcx, instance, selection, &mut Visiting::default())?.warrant(capability)
+    let mut visiting = if capability == EBPF { Visiting::runtime_alu() } else { Visiting::default() };
+    match analyze_statement(tcx, instance, selection, &mut visiting)?.warrant(capability)
     {
         Warrant::Proven => Some(true),
         Warrant::Disproven => Some(false),
@@ -939,7 +957,8 @@ pub fn explain_normalized_polyasm_statement_rejection<'tcx>(
             "the requested property is not supported by this architecture",
         ));
     }
-    let report = analyze_statement(tcx, instance, selection, &mut Visiting::default())?;
+    let mut visiting = if capability == EBPF { Visiting::runtime_alu() } else { Visiting::default() };
+    let report = analyze_statement(tcx, instance, selection, &mut visiting)?;
     report.failure(capability).map(|failure| (failure.span, failure.reason))
 }
 
@@ -1639,6 +1658,7 @@ impl<'tcx> HirAnalyzer<'_, 'tcx> {
                     .map(|layout| {
                         HirMemoryProvenance::InBounds(MemoryAccess {
                             address_only: false,
+                            erased: None,
                             allocation: layout,
                             offset: 0,
                             pointee: layout,
@@ -1661,6 +1681,7 @@ impl<'tcx> HirAnalyzer<'_, 'tcx> {
                         .map(|layout| {
                             HirMemoryProvenance::FixedStatic(MemoryAccess {
                                 address_only: false,
+                                erased: None,
                                 allocation: layout,
                                 offset: 0,
                                 pointee: layout,
@@ -2642,7 +2663,7 @@ fn analyze_root<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> Option<Rep
         if std::env::var_os("POLYASM_TRACE_ANALYSIS").is_some() {
             eprintln!("PolyASM program rules: {}", tcx.def_path_str(instance.def_id()));
         }
-        check_program_type(tcx, instance, &mut report);
+        check_program_type(tcx, instance, &mut report, false);
         if std::env::var_os("POLYASM_TRACE_ANALYSIS").is_some() {
             eprintln!("PolyASM completed: {}", tcx.def_path_str(instance.def_id()));
         }
@@ -2653,6 +2674,8 @@ fn analyze_root<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> Option<Rep
         rustc_data_structures::sync::IntoDynSyncSend(Box::new(RootReports {
             root: report,
             exhaustive: None,
+            runtime_rules: visiting.runtime_rules,
+            runtime_alu: None,
         })),
     );
     report
@@ -2665,6 +2688,8 @@ fn analyze_root<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> Option<Rep
 struct RootReports {
     root: Option<Report>,
     exhaustive: Option<Option<Report>>,
+    runtime_rules: bool,
+    runtime_alu: Option<Option<Report>>,
 }
 
 /// The report that settles `capability` for the callable `instance`. Yosys
@@ -2680,6 +2705,27 @@ fn capability_report<'tcx>(
     capability: u32,
 ) -> Option<Report> {
     let report = analyze_root(tcx, instance)?;
+    if capability == EBPF {
+        let cached = tcx.caches.extension_instances.lock()
+            .get(&(std::any::TypeId::of::<RootReports>(), instance))
+            .and_then(|reports| reports.downcast_ref::<RootReports>())
+            .copied();
+        if let Some(cached) = cached && cached.runtime_rules {
+            if let Some(runtime) = cached.runtime_alu { return runtime; }
+            // The execution lane reads masked shifts and actual callback runs.
+            // Linux properties retain their independent transfer and caller bypass.
+            let mut visiting = Visiting::runtime_alu();
+            let runtime = analyze(tcx, instance, &mut visiting).map(|mut report| {
+                check_program_type(tcx, instance, &mut report, true);
+                report
+            });
+            if let Some(reports) = tcx.caches.extension_instances.lock()
+                .get_mut(&(std::any::TypeId::of::<RootReports>(), instance))
+                .and_then(|reports| reports.downcast_mut::<RootReports>())
+            { reports.runtime_alu = Some(runtime); }
+            return runtime;
+        }
+    }
     if capability != VERILOG || report.warrant(VERILOG) == Warrant::Proven {
         return Some(report);
     }
@@ -2723,12 +2769,12 @@ fn exhaustive_report<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> Optio
 /// `check_attach_btf_id` reads the program type of a program that loads with
 /// `BPF_F_SLEEPABLE` the same way, and `check_map_prog_compatibility` reads
 /// each map the program names.
-fn check_program_type<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>, report: &mut Report) {
-    if let Some(issue) = initialization::check(tcx, instance) {
+fn check_program_type<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>, report: &mut Report, runtime_alu: bool) {
+    if let Some(issue) = initialization::check(tcx, instance, runtime_alu) {
         let reject = if issue.certain { disprove } else { defer };
         reject(
             report,
-            EBPF | XDP | LINUX_SAFE,
+            issue.capabilities,
             issue.span,
             "this read requires initialized bytes on every reachable path",
         );
@@ -2838,17 +2884,47 @@ fn named_maps<'tcx>(
     Maps { tcx, instance, report }.visit_body(body);
 }
 
+/// MIR uses and address-taken storage determine which locals cross an edge.
+/// The result depends on the body, and all scalar and memory walks share it.
+struct LiveLocals(std::sync::Arc<[rustc_index::bit_set::DenseBitSet<Local>]>);
+
+fn live_locals<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    body: &Body<'tcx>,
+) -> std::sync::Arc<[rustc_index::bit_set::DenseBitSet<Local>]> {
+    use rustc_mir_dataflow::Analysis;
+    let key = (std::any::TypeId::of::<LiveLocals>(), instance);
+    if let Some(stored) = tcx.caches.extension_instances.lock().get(&key)
+        .and_then(|stored| stored.downcast_ref::<LiveLocals>()) {
+        return stored.0.clone();
+    }
+    let borrowed = borrowed_locals(body);
+    let mut cursor = rustc_mir_dataflow::impls::MaybeLiveLocals
+        .iterate_to_fixpoint(tcx, body, None).into_results_cursor(body);
+    let live: std::sync::Arc<[_]> = body.basic_blocks.indices().map(|block| {
+        cursor.seek_to_block_start(block);
+        let mut live = cursor.get().clone();
+        for local in body.args_iter().chain(borrowed.iter().copied()) { live.insert(local); }
+        live
+    }).collect();
+    tcx.caches.extension_instances.lock().insert(key,
+        rustc_data_structures::sync::IntoDynSyncSend(Box::new(LiveLocals(live.clone()))));
+    live
+}
+
 /// The bodies the call chain of one reading holds open, and the report of
 /// each callee the reading reads under each set of argument facts.
 #[derive(Default)]
 struct Visiting<'tcx> {
+    runtime_rules: bool,
     open: FxHashSet<DefId>,
     /// All callee reads of this root share scalar summaries and work accounting.
     bounds: std::rc::Rc<bounds::Context<'tcx>>,
     /// The reads a body the call chain holds open cut short. A callee report
     /// whose reading took none of them holds under every call chain.
     cut: u64,
-    callees: FxHashMap<(Instance<'tcx>, Facts), Report>,
+    callees: FxHashMap<(Instance<'tcx>, Facts<'tcx>), Report>,
     /// The report of each global function the reading reads, which the
     /// kernel checks once against its prototype alone.
     globals: FxHashMap<Instance<'tcx>, Report>,
@@ -2865,11 +2941,18 @@ struct Visiting<'tcx> {
     exhaustive: Option<std::rc::Rc<exhaustive::Reached<'tcx>>>,
 }
 
+impl<'tcx> Visiting<'tcx> {
+    fn runtime_alu() -> Self {
+        Self { bounds: std::rc::Rc::new(bounds::Context::runtime_alu()), ..Self::default() }
+    }
+}
+
 /// The facts a caller passes to a callee: the discriminant, the memory
 /// provenance and the scalar value of each argument, and the packet and
 /// byte-slice facts of the call.
-#[derive(Eq, Hash, PartialEq)]
-struct Facts {
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Facts<'tcx> {
+    functions: Vec<Option<Vec<Instance<'tcx>>>>,
     discriminants: Vec<Option<u128>>,
     /// The immediate each argument holds where the caller passes a constant
     /// integer, or an immediate it takes itself, in argument order.
@@ -2880,12 +2963,113 @@ struct Facts {
     values: Option<bounds::Arguments>,
 }
 
+#[derive(Clone, Copy)]
+struct CallInput {
+    argument: usize,
+    field: Option<usize>,
+}
+
+/// RustCall passes the closure environment followed by one tuple. The
+/// closure body takes that environment followed by each outer tuple field.
+fn call_inputs<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    callee: Instance<'tcx>,
+    called: DefId,
+    count: usize,
+) -> Option<Vec<CallInput>> {
+    if matches!(callee.def, ty::InstanceKind::Item(_))
+        && tcx.def_kind(callee.def_id()) == DefKind::Closure
+        && called != callee.def_id()
+        && tcx.fn_sig(called).skip_binder().abi() == rustc_abi::ExternAbi::RustCall
+    {
+        let fields = callee.args.as_closure().sig().skip_binder().inputs()[0]
+            .tuple_fields()
+            .len();
+        if count != 2 || tcx.instance_mir(callee.def).arg_count != fields + 1 {
+            return None;
+        }
+        Some(
+            std::iter::once(CallInput { argument: 0, field: None })
+                .chain((0..fields).map(|field| CallInput {
+                    argument: 1,
+                    field: Some(field),
+                }))
+                .collect(),
+        )
+    } else {
+        Some((0..count).map(|argument| CallInput { argument, field: None }).collect())
+    }
+}
+
+fn call_operands<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    body: &Body<'tcx>,
+    arguments: &[rustc_span::Spanned<Operand<'tcx>>],
+    inputs: &[CallInput],
+) -> Option<Vec<rustc_span::Spanned<Operand<'tcx>>>> {
+    inputs
+        .iter()
+        .map(|input| {
+            let argument = arguments.get(input.argument)?;
+            let Some(field) = input.field else { return Some(argument.clone()); };
+            let ty = monomorphize(tcx, instance, argument.node.ty(&body.local_decls, tcx));
+            let ty::Tuple(fields) = ty.kind() else { return None; };
+            let field_ty = *fields.get(field)?;
+            let projection = [ProjectionElem::Field(rustc_abi::FieldIdx::from_usize(field), field_ty)];
+            let node = match &argument.node {
+                Operand::Copy(place) => Operand::Copy(place.project_deeper(&projection, tcx)),
+                Operand::Move(place) => Operand::Move(place.project_deeper(&projection, tcx)),
+                _ => return None,
+            };
+            Some(rustc_span::Spanned { node, span: argument.span })
+        })
+        .collect()
+}
+
+impl<'tcx> Facts<'tcx> {
+    fn for_call(self, inputs: &[CallInput]) -> Self {
+        Self {
+            functions: inputs.iter().map(|input| {
+                input.field.is_none()
+                    .then(|| self.functions.get(input.argument).cloned().flatten())
+                    .flatten()
+            }).collect(),
+            discriminants: inputs
+                .iter()
+                .map(|input| input.field.is_none()
+                    .then(|| self.discriminants.get(input.argument).copied().flatten())
+                    .flatten())
+                .collect(),
+            immediates: inputs
+                .iter()
+                .map(|input| input.field.is_none()
+                    .then(|| self.immediates.get(input.argument).copied().flatten())
+                    .flatten())
+                .collect(),
+            provenance: inputs
+                .iter()
+                .map(|input| {
+                    if input.field.is_none() {
+                        self.provenance.get(input.argument).copied().unwrap_or(MemoryProvenance::Unknown)
+                    } else {
+                        MemoryProvenance::Unknown
+                    }
+                })
+                .collect(),
+            packet: self.packet.map(|arguments| arguments.remap(inputs)),
+            slices: self.slices.map(|arguments| arguments.remap(inputs)),
+            values: self.values.map(|arguments| arguments.remap(inputs)),
+        }
+    }
+}
+
 /// The report of a callee under the facts its caller passes. A callee the
 /// reading already read under the same facts answers the same report.
 fn analyze_callee<'tcx>(
     tcx: TyCtxt<'tcx>,
     callee: Instance<'tcx>,
-    mut facts: Facts,
+    mut facts: Facts<'tcx>,
     visiting: &mut Visiting<'tcx>,
 ) -> Option<Report> {
     if matches!(callee.def, ty::InstanceKind::Item(_))
@@ -2895,6 +3079,7 @@ fn analyze_callee<'tcx>(
         let used = used_arguments(tcx.instance_mir(callee.def));
         for (index, used) in used.iter().enumerate() {
             if !used {
+                if let Some(value) = facts.functions.get_mut(index) { *value = None; }
                 if let Some(value) = facts.discriminants.get_mut(index) { *value = None; }
                 if let Some(value) = facts.immediates.get_mut(index) { *value = None; }
                 if let Some(value) = facts.provenance.get_mut(index) { *value = MemoryProvenance::Unknown; }
@@ -2911,6 +3096,7 @@ fn analyze_callee<'tcx>(
     let cut = visiting.cut;
     let (_, facts) = &key;
     let report = analyze_mir(MirAnalysis {
+        argument_functions: Some(&facts.functions),
         argument_discriminants: Some(&facts.discriminants),
         argument_immediates: Some(&facts.immediates),
         argument_provenance: Some(&facts.provenance),
@@ -3035,7 +3221,9 @@ fn check_global_call<'tcx>(
             ty::RawPtr(pointee, _)
                 if !kernel::is_kernel_object(tcx, pointee)
                     && !matches!(pointee.kind(), ty::Uint(ty::UintTy::U8))
-                    && null_operand(tcx, instance, body, location, &argument.node) =>
+                    && (null_operand(tcx, instance, body, location, &argument.node)
+                        || operand_memory_provenance(tcx, instance, &argument.node, provenance)
+                            == MemoryProvenance::Null) =>
             {
                 true
             }
@@ -3044,7 +3232,8 @@ fn check_global_call<'tcx>(
                     layout.bytes > 0
                         && access.is_some_and(|access| {
                             let (low, high) = access.extent();
-                            low >= 0
+                            !access.address_only
+                                && low >= 0
                                 && high + i128::from(layout.bytes)
                                     <= i128::from(access.allocation.bytes)
                                 && match access.region {
@@ -3075,6 +3264,7 @@ fn analyze<'tcx>(
     visiting: &mut Visiting<'tcx>,
 ) -> Option<Report> {
     analyze_mir(MirAnalysis {
+        argument_functions: None,
         argument_discriminants: None,
         argument_immediates: None,
         argument_provenance: None,
@@ -3456,6 +3646,7 @@ fn analyze_statement<'tcx>(
     visiting: &mut Visiting<'tcx>,
 ) -> Option<Report> {
     analyze_mir(MirAnalysis {
+        argument_functions: None,
         argument_discriminants: None,
         argument_immediates: None,
         argument_provenance: None,
@@ -3558,6 +3749,7 @@ fn memory_provenance_entries<'tcx>(
                             | MemoryOrigin::Kernel => MemoryOrigin::Argument(argument),
                         },
                     },
+                    Some(MemoryProvenance::Null) => MemoryProvenance::Null,
                     Some(MemoryProvenance::Unknown) | None => MemoryProvenance::Unknown,
                 };
             initial.set(argument.as_usize(), passed);
@@ -3599,6 +3791,7 @@ fn memory_provenance_entries<'tcx>(
                     MemoryProvenance::Proven {
                         access: MemoryAccess {
                             address_only: false,
+                            erased: None,
                             pointee: layout,
                             writable: mutability == hir::Mutability::Mut,
                             instruction: None,
@@ -3656,6 +3849,7 @@ fn memory_provenance_entries<'tcx>(
             MemoryProvenance::Proven {
                 access: MemoryAccess {
                     address_only: false,
+                    erased: None,
                     allocation,
                     offset: 0,
                     pointee: layout,
@@ -3681,6 +3875,7 @@ fn memory_provenance_entries<'tcx>(
                 MemoryProvenance::Proven {
                     access: MemoryAccess {
                         address_only: false,
+                        erased: None,
                         allocation: pointee,
                         offset: 0,
                         pointee,
@@ -3708,11 +3903,38 @@ fn memory_provenance_entries<'tcx>(
             continue;
         };
         let data = &body.basic_blocks[block];
+        let mut comparisons: FxHashMap<Local, (Null, bool)> = FxHashMap::default();
         for (statement_index, statement) in data.statements.iter().enumerate() {
             let location = Location { block, statement_index };
+            let compared = if let StatementKind::Assign(assignment) = &statement.kind {
+                let held = |operand: &Operand<'tcx>| operand.place()
+                    .and_then(|place| place.as_local())
+                    .and_then(|local| comparisons.get(&local).copied());
+                match &assignment.1 {
+                    Rvalue::Use(operand, _) => held(operand),
+                    Rvalue::UnaryOp(UnOp::Not, operand) => held(operand)
+                        .map(|(null, inverted)| (null, !inverted)),
+                    Rvalue::BinaryOp(operation @ (BinOp::Eq | BinOp::Ne), operands) => {
+                        let zero = |operand: &Operand<'tcx>| constant_integer(tcx, instance, operand)
+                            .is_some_and(|(value, _, _)| value == 0);
+                        let pointer = if zero(&operands.1) { Some(&operands.0) }
+                            else if zero(&operands.0) { Some(&operands.1) } else { None };
+                        pointer.and_then(|pointer| operand_memory_provenance(tcx, instance, pointer, &state)
+                            .access().and_then(|access| access.null))
+                            .map(|null| (null, *operation == BinOp::Ne))
+                    }
+                    _ => None,
+                }
+            } else { None };
             transfer_memory_statement(
                 tcx, instance, body, borrowed, ranges, location, statement, &mut state,
             );
+            if let StatementKind::Assign(assignment) = &statement.kind {
+                comparisons.remove(&assignment.0.local);
+                if assignment.0.projection.is_empty() && let Some(compared) = compared {
+                    comparisons.insert(assignment.0.local, compared);
+                }
+            }
         }
         if let TerminatorKind::Call { func, args, destination, target: Some(target), .. } =
             &data.terminator().kind
@@ -3744,7 +3966,12 @@ fn memory_provenance_entries<'tcx>(
             &data.terminator().kind,
             &mut state,
         );
-        let check = tests.get(&block).and_then(|test| null_check(body, block, *test));
+        let check = tests.get(&block).and_then(|test| null_check(body, block, *test))
+            .or_else(|| {
+                let TerminatorKind::SwitchInt { discr, targets } = &data.terminator().kind else { return None };
+                let (null, inverted) = *comparisons.get(&discr.place()?.as_local()?)?;
+                Some((null, null_sides(targets, inverted)?))
+            });
         for successor in data.terminator().successors() {
             // `mark_ptr_or_null_regs`: the side of a null check where the
             // pointer holds null holds every copy of it as the scalar zero,
@@ -3760,7 +3987,7 @@ fn memory_provenance_entries<'tcx>(
                         if access.null.is_some_and(|held| held.id == null.id) =>
                     {
                         Some(if null_side {
-                            MemoryProvenance::Unknown
+                            MemoryProvenance::Null
                         } else {
                             MemoryProvenance::Proven {
                                 access: MemoryAccess { null: None, ..access },
@@ -3775,7 +4002,7 @@ fn memory_provenance_entries<'tcx>(
             let outgoing = narrowed.as_ref().unwrap_or(&state);
             let entry = &mut entries[successor.as_usize()];
             let changed = if let Some(entry) = entry {
-                meet_memory_provenance(tcx, entry, outgoing)
+                meet_memory_provenance(tcx, successor, body.local_decls.len(), entry, outgoing)
             } else {
                 *entry = Some(outgoing.clone());
                 true
@@ -3826,7 +4053,10 @@ fn null_check(
             };
         }
     }
-    let inverted = inverted?;
+    Some((null, null_sides(targets, inverted?)?))
+}
+
+fn null_sides(targets: &rustc_middle::mir::SwitchTargets, inverted: bool) -> Option<Vec<(BasicBlock, bool)>> {
     let mut sides = Vec::new();
     let mut listed = Vec::new();
     for (value, target) in targets.iter() {
@@ -3844,7 +4074,7 @@ fn null_check(
         _ => return None,
     };
     sides.push((targets.otherwise(), otherwise != inverted));
-    Some((null, sides))
+    Some(sides)
 }
 
 /// The report of `is_null` on a register whose provenance stays open, read by
@@ -4068,7 +4298,10 @@ fn transfer_memory_terminator<'tcx>(
                     .set(destination.local.as_usize(), moved.unwrap_or(MemoryProvenance::Unknown));
             }
         }
-        TerminatorKind::Drop { place, .. } => {
+        TerminatorKind::Drop { place, .. }
+            if monomorphize(tcx, instance, place.ty(&body.local_decls, tcx).ty)
+                .needs_drop(tcx, ty::TypingEnv::fully_monomorphized()) =>
+        {
             clear_local_allocation(place.local, provenance);
         }
         TerminatorKind::InlineAsm { .. } => provenance.open_all(),
@@ -4114,6 +4347,7 @@ fn socket_register<'tcx>(
     Some(MemoryProvenance::Proven {
         access: MemoryAccess {
             address_only: false,
+            erased: None,
             allocation: MemoryLayout { align: MAP_VALUE_ALIGNMENT, bytes: sock.bytes() },
             offset: 0,
             pointee,
@@ -4215,6 +4449,7 @@ fn iterator_buffer<'tcx>(
     Some(MemoryProvenance::Proven {
         access: MemoryAccess {
             address_only: false,
+            erased: None,
             allocation: if raw {
                 MemoryLayout { align: MAP_VALUE_ALIGNMENT, bytes: LINUX_MAX_VARIABLE_OFFSET }
             } else {
@@ -4257,6 +4492,7 @@ fn btf_object<'tcx>(
     Some(MemoryProvenance::Proven {
         access: MemoryAccess {
             address_only: false,
+            erased: None,
             allocation: layout,
             offset: 0,
             pointee: layout,
@@ -4294,6 +4530,7 @@ fn kernel_object<'tcx>(
     Some(MemoryProvenance::Proven {
         access: MemoryAccess {
             address_only: false,
+            erased: None,
             allocation: layout,
             offset: 0,
             pointee: layout,
@@ -4333,6 +4570,7 @@ fn kernel_memory<'tcx>(
     Some(MemoryProvenance::Proven {
         access: MemoryAccess {
             address_only: false,
+            erased: None,
             allocation: MemoryLayout { align: MAP_VALUE_ALIGNMENT, bytes },
             offset: 0,
             pointee,
@@ -4419,6 +4657,7 @@ fn map_lookup<'tcx>(
         Some(MemoryProvenance::Proven {
             access: MemoryAccess {
                 address_only,
+                erased: None,
                 allocation,
                 offset: 0,
                 pointee,
@@ -4490,6 +4729,7 @@ fn percpu_answer<'tcx>(
         Some(MemoryProvenance::Proven {
             access: MemoryAccess {
                 address_only: false,
+                erased: None,
                 allocation,
                 offset: 0,
                 pointee,
@@ -4693,6 +4933,19 @@ fn retarget_pointer<'tcx>(
     target: Ty<'tcx>,
     provenance: MemoryProvenance,
 ) -> MemoryProvenance {
+    if provenance == MemoryProvenance::Null { return provenance; }
+    if let MemoryProvenance::Proven { access, origin } = provenance
+        && let Some(erased) = access.erased
+        && erased_struct(target) == Some(erased.definition)
+        && memory_layout(tcx, target) == Some(erased.layout)
+        && access.extent() == (erased.offset, erased.offset)
+    {
+        return MemoryProvenance::Proven {
+            access: MemoryAccess { address_only: false, erased: None,
+                pointee: erased.layout, ..access },
+            origin,
+        };
+    }
     // A pointer read as a pointer to its own pointee keeps its access as it
     // stands, a moved address among them.
     if source == Some(target)
@@ -4717,7 +4970,7 @@ fn retarget_pointer<'tcx>(
                         origin,
                     }
                 }
-                (MemoryProvenance::Proven { .. } | MemoryProvenance::Unknown, _) => {
+                (MemoryProvenance::Proven { .. } | MemoryProvenance::Null | MemoryProvenance::Unknown, _) => {
                     MemoryProvenance::Unknown
                 }
             };
@@ -4786,6 +5039,26 @@ fn retarget_pointer<'tcx>(
             access: MemoryAccess { pointee: layout, ..access },
             origin,
         };
+    }
+    if let MemoryProvenance::Proven { access, origin } = provenance
+        && matches!(access.region, Region::Stack | Region::Value)
+        && let Some(layout) = memory_layout(tcx, target)
+    {
+        let erased = access.erased.or_else(|| {
+            let source = source?;
+            let definition = erased_struct(source)?;
+            let original = memory_layout(tcx, source)?;
+            let (low, high) = access.extent();
+            (low == high && access.permits(original)).then_some(ErasedPointer {
+                definition, layout: original, offset: low,
+            })
+        });
+        if erased.is_some() {
+            return MemoryProvenance::Proven {
+                access: MemoryAccess { address_only: true, erased, pointee: layout, ..access },
+                origin,
+            };
+        }
     }
     provenance.without_dereference_authority()
 }
@@ -4957,14 +5230,31 @@ fn release_moved_operands<'a, 'tcx: 'a>(
 
 fn meet_memory_provenance(
     tcx: TyCtxt<'_>,
+    block: BasicBlock,
+    local_count: usize,
     current: &mut Locals<MemoryProvenance>,
     incoming: &Locals<MemoryProvenance>,
 ) -> bool {
-    current.join(incoming, |current, incoming| {
+    let mut changed = current.join_indexed(incoming, |local, current, incoming| {
         if *current == *incoming || *current == MemoryProvenance::Unknown {
             return *current;
         }
         match (*current, *incoming) {
+            // A phi of one actual null and one allocation keeps the latter's
+            // access on its non-null branch. Its identity belongs to this
+            // block and local, apart from the input and call-site identities.
+            (MemoryProvenance::Null, MemoryProvenance::Proven { access, origin })
+            | (MemoryProvenance::Proven { access, origin }, MemoryProvenance::Null) => {
+                let id = block.as_usize().checked_mul(local_count)
+                    .and_then(|offset| offset.checked_add(local))
+                    .and_then(|id| u32::try_from(id).ok())
+                    .filter(|id| *id < ARGUMENT_NULL / 2);
+                id.map_or(MemoryProvenance::Unknown, |id| MemoryProvenance::Proven {
+                    access: MemoryAccess { null: Some(Null {
+                        id: ARGUMENT_NULL / 2 + id, elided: false,
+                    }), ..access }, origin,
+                })
+            }
             // The kernel walks each path apart, so a register that holds one
             // map on one path and another on the next meets each check on
             // each path with the map of that path; two maps the loader
@@ -5027,7 +5317,21 @@ fn meet_memory_provenance(
             }
             _ => MemoryProvenance::Unknown,
         }
-    })
+    });
+    // Re-entering a phi creates its current value. Copies carried around a
+    // backedge can name an earlier value of that phi, so their null identity
+    // stays open instead of narrowing with the new iteration's pointer.
+    if let Some(first) = block.as_usize().checked_mul(local_count)
+        .filter(|first| *first < (ARGUMENT_NULL / 2) as usize)
+    {
+        let first = first + (ARGUMENT_NULL / 2) as usize;
+        let stale: Vec<_> = current.stated().filter_map(|(local, fact)| {
+            let id = fact.access()?.null?.id as usize;
+            (id >= first && id - first < local_count && id - first != local).then_some(local)
+        }).collect();
+        for local in stale { current.set(local, MemoryProvenance::Unknown); changed = true; }
+    }
+    changed
 }
 
 fn clear_local_allocation(local: Local, provenance: &mut Locals<MemoryProvenance>) {
@@ -5060,7 +5364,7 @@ fn clear_indirect_local_value(place: Place<'_>, provenance: &mut Locals<MemoryPr
         MemoryProvenance::Proven { origin: MemoryOrigin::BranchMerged, .. } => {
             provenance.open_all();
         }
-        MemoryProvenance::Proven { .. } | MemoryProvenance::Unknown => {}
+        MemoryProvenance::Proven { .. } | MemoryProvenance::Null | MemoryProvenance::Unknown => {}
     }
 }
 
@@ -5252,6 +5556,7 @@ fn assigned_memory_provenance<'tcx>(
 }
 
 struct MirAnalysis<'a, 'tcx> {
+    argument_functions: Option<&'a [Option<Vec<Instance<'tcx>>>]>,
     /// The discriminant each argument holds where the caller passes a
     /// payload-free enum constant, in argument order.
     argument_discriminants: Option<&'a [Option<u128>]>,
@@ -5273,6 +5578,7 @@ struct MirAnalysis<'a, 'tcx> {
 
 fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
     let MirAnalysis {
+        argument_functions,
         argument_discriminants,
         argument_immediates,
         argument_provenance,
@@ -5294,14 +5600,55 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
         // This optimizer query yields a boolean and stays clear of memory and
         // of user code. Its result is deliberately unspecified, so a
         // reading checks both successors of every branch that consumes it.
-        // The query leaves every hardware schedule open.
+        // Both answers preserve memory and scalar execution. A precise
+        // target-independent clock remains open.
         let mut report = Report::new(1);
-        disprove(
+        defer(
             &mut report,
-            ALL & !WASM,
+            STATIC_CLOCK | POINTER_ACCELERATORS,
             tcx.def_span(instance.def_id()),
             "an optimizer-dependent query has no target-independent hardware schedule",
         );
+        report.cycles = None;
+        return Some(report);
+    }
+    if tcx.is_intrinsic(instance.def_id(), sym::saturating_add)
+        || tcx.is_intrinsic(instance.def_id(), sym::saturating_sub)
+    {
+        let ty = instance.args.type_at(0);
+        if !matches!(ty.kind(), ty::Int(_) | ty::Uint(_))
+            || memory_layout(tcx, ty).is_none_or(|layout| layout.bytes == 0 || layout.bytes > 16)
+        {
+            return Some(bodyless_callee_report(tcx.def_span(instance.def_id()),
+                "saturating arithmetic requires a concrete integer layout"));
+        }
+        // Addition/subtraction, overflow detection and a selection of the
+        // signed or unsigned limit form a finite integer gate network.
+        let mut report = Report::new(0);
+        defer(&mut report, ALL & !(VERILOG | WASM | RUST | NATIVE | LLVM_BRIDGE
+            | STATIC_MEMORY | STATIC_MEMORY_UPPER), tcx.def_span(instance.def_id()),
+            "saturating arithmetic retains an open machine schedule outside integer gate and software lowering");
+        report.cycles = None;
+        return Some(report);
+    }
+    if tcx.is_intrinsic(instance.def_id(), sym::raw_eq) {
+        let mut report = Report::new(0);
+        if let Some(bytes) = slice_arguments.and_then(|arguments|
+            arguments.raw_equality(tcx, instance.args.type_at(0)))
+        {
+            // Every byte of both fixed regions participates in the equality
+            // network; padding, open initialization and open extents retain
+            // an unresolved memory requirement.
+            report.instructions = bytes.saturating_mul(2).saturating_add(1);
+            report.processed = report.instructions;
+            defer(&mut report, ALL & !(VERILOG | WASM | RUST | NATIVE | LLVM_BRIDGE
+                | STATIC_MEMORY | STATIC_MEMORY_UPPER), tcx.def_span(instance.def_id()),
+                "raw byte equality retains an open schedule outside fixed memory and integer gate lowering");
+        } else {
+            defer_unknown_effects(&mut report, tcx.def_span(instance.def_id()),
+                "raw byte equality requires two fully initialized fixed byte ranges");
+        }
+        report.cycles = None;
         return Some(report);
     }
     if tcx.is_intrinsic(instance.def_id(), sym::ptr_offset_from)
@@ -5320,6 +5667,15 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
             ));
         }
         let mut report = Report::new(2);
+        if slice_arguments.and_then(|arguments| {
+            arguments.pointer_distance(
+                layout.bytes,
+                tcx.data_layout.pointer_size().bits(),
+                tcx.is_intrinsic(instance.def_id(), sym::ptr_offset_from_unsigned),
+            )
+        }).is_some() {
+            return Some(report);
+        }
         disprove(
             &mut report,
             ALL & !(WASM | RUST | NATIVE | LLVM_BRIDGE),
@@ -5447,6 +5803,11 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
     let instantiated = instantiated_reachable_blocks(tcx, instance, body, &discriminants);
     let context = std::rc::Rc::clone(&visiting.bounds);
     let ranges = bounds::Ranges::analyze(tcx, instance, body, values, slice_arguments, &context, 0);
+    visiting.runtime_rules |= ranges.memory().runtime_rules();
+    if ranges.memory().open_address_storage() {
+        defer(&mut report, XDP | LINUX_SAFE, body.span,
+            "address-dependent stored bytes require a closed memory and call summary");
+    }
     // The steps that meet a rule of the kernel with an address the body holds
     // as an integer, the register the kernel keeps typed as a pointer.
     let mut held: FxHashMap<Location, Vec<bounds::Held>> = FxHashMap::default();
@@ -5837,7 +6198,13 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                         let bytes = ranges.operand(location, &copy.count)
                             .and_then(|value| value.scalar()).and_then(|value| value.known())
                             .zip(element).and_then(|(count, layout)| count.checked_mul(layout.bytes));
-                        if let (Some(element), Some(bytes),
+                        if let Some(bytes) = slice_witness.copy_bytes(location) {
+                            let operations = bytes.saturating_mul(2);
+                            instructions = instructions.saturating_add(operations);
+                            processed = processed.saturating_add(operations.saturating_mul(runs(block)));
+                            defer_schedule(&mut report, span,
+                                "a memory copy has a bounded extent and an open instruction schedule");
+                        } else if let (Some(element), Some(bytes),
                             MemoryProvenance::Proven { access: src, origin: src_origin },
                             MemoryProvenance::Proven { access: dst, origin: dst_origin }) =
                             (element, bytes, source, target)
@@ -6008,7 +6375,13 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
             }
             TerminatorKind::Call { func, args, destination, target, fn_span, .. } => {
                 let spelled = literals.get(fn_span).filter(|spelled| spelled.len() == args.len());
-                let direct_callee = named_callee(tcx, instance, body, func);
+                let direct_callee = named_callee(tcx, instance, body, func).or_else(|| {
+                    let functions = handed_functions(tcx, instance, body, func, argument_functions)?;
+                    let [callee] = functions.as_slice() else { return None; };
+                    (matches!(callee.def, ty::InstanceKind::Item(_))
+                        && tcx.def_kind(callee.def_id()) != DefKind::Closure)
+                        .then_some((callee.def_id(), callee.args))
+                });
                 if let Some((def_id, call_args)) = direct_callee
                     && is_polyasm_static_invoke_marker(tcx, def_id)
                 {
@@ -6141,12 +6514,17 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                 }) {
                     continue;
                 }
-                if let Some((def_id, _)) = direct_callee
+                if let Some((def_id, call_args)) = direct_callee
                     && instructions::is_execute(tcx, def_id)
                 {
-                    instructions::check(
-                        tcx, instance, body, args, &provenance, terminator_span, &mut report,
-                    );
+                    if instructions::is_input(tcx, def_id) {
+                        instructions::check_input(tcx, instance, body, call_args, args,
+                            &provenance, &ranges, location, terminator_span, &mut report);
+                    } else {
+                        instructions::check(
+                            tcx, instance, body, args, &provenance, terminator_span, &mut report,
+                        );
+                    }
                     continue;
                 }
                 // `check_alu_op`: a division or a remainder by the immediate
@@ -6199,11 +6577,50 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                     );
                 }
                 let Some((def_id, call_args)) = direct_callee else {
-                    disprove_unknown_effects(
-                        &mut report,
-                        terminator_span,
-                        "an indirect call has no statically identifiable callee body",
-                    );
+                    let adapter = handed_functions(tcx, instance, body, func, argument_functions)
+                        .and_then(|functions| {
+                            let [callee] = functions.as_slice() else { return None; };
+                            let ty::InstanceKind::Shim(ty::ShimKind::ClosureOnce { .. }) = callee.def
+                                else { return None; };
+                            let ty::Closure(_, closure_args) = callee.args.type_at(0).kind()
+                                else { return None; };
+                            let scalar = |ty: Ty<'_>| matches!(ty.kind(),
+                                ty::Bool | ty::Char | ty::Int(_) | ty::Uint(_));
+                            (closure_args.as_closure().upvar_tys().is_empty()
+                                && args.iter().all(|argument| scalar(monomorphize(tcx, instance,
+                                    argument.node.ty(&body.local_decls, tcx))))
+                                && scalar(monomorphize(tcx, instance,
+                                    destination.ty(&body.local_decls, tcx).ty)))
+                                .then_some(*callee)
+                        });
+                    if let Some(callee) = adapter
+                        && let Some(mut callee_report) = analyze(tcx, callee, visiting)
+                    {
+                        // The compiler's FnOnce adapter owns the zero-sized
+                        // closure and the actual RustCall tuple. Its own MIR
+                        // performs ABI normalization. Scalar arguments have
+                        // every value here, so the report covers every caller
+                        // input without manufacturing a capture or memory fact.
+                        callee_report.processed = callee_report.processed.saturating_mul(runs(block));
+                        if callee_report.exposed {
+                            disprove(&mut report, XDP | LINUX_SAFE, terminator_span,
+                                "this closure adapter returns address-dependent integer bits with an open caller value");
+                        }
+                        merge_callee_report(&mut report, callee_report, terminator_span);
+                    } else {
+                        disprove_unknown_effects(&mut report, terminator_span,
+                            "an indirect call has no statically identifiable callee body");
+                    }
+                    if unbounded(block)
+                        && target.is_some_and(|target| components.scc(target) == components.scc(block))
+                    {
+                        disprove(&mut report, EBPF | XDP | LINUX_SAFE, terminator_span,
+                            "a backward call edge has no compiler-checked finite iteration bound for eBPF/XDP");
+                    }
+                    if target.is_none_or(|target| components.scc(target) == components.scc(block)) {
+                        disprove_schedule(&mut report, terminator_span,
+                            "this call does not have a forward-returning control-flow edge");
+                    }
                     continue;
                 };
                 let call_args = monomorphize(tcx, instance, call_args);
@@ -6266,10 +6683,13 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                         }
                         Some(kernel::Helper::Arena(_)) => (0..args.len()).any(passes),
                         Some(kernel::Helper::Runner) => false,
-                        None => {
-                            (tcx.intrinsic(def_id).is_some() || kernel::is_global(tcx, def_id))
-                                && (0..args.len()).any(passes)
+                        None if tcx.intrinsic(def_id).is_some() => {
+                            args.iter().enumerate().any(|(index, argument)| {
+                                passes(index) && matches!(monomorphize(tcx, instance,
+                                    argument.node.ty(&body.local_decls, tcx)).kind(), ty::Int(_) | ty::Uint(_))
+                            })
                         }
+                        None => kernel::is_global(tcx, def_id) && (0..args.len()).any(passes),
                     };
                     if scalar {
                         disprove(
@@ -6281,7 +6701,16 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                     }
                 }
                 let helper_of = kernel::helper(tcx, def_id);
-                if packet_witness.intrinsic(block) {
+                if instructions::is_alu(tcx, def_id) {
+                    if args.iter().any(|argument| ranges.operand(location, &argument.node)
+                        .is_some_and(|value| value.holds_pointer()))
+                    {
+                        disprove(&mut report, XDP | LINUX_SAFE, terminator_span,
+                            "this scalar ALU instruction consumes address-dependent integer bits");
+                    }
+                    visiting.runtime_rules = true;
+                    instructions::check_alu(tcx, call_args, terminator_span, &mut report);
+                } else if packet_witness.intrinsic(block) {
                     disprove(
                         &mut report,
                         ALL & !(EBPF | XDP | LINUX_SAFE),
@@ -6601,6 +7030,9 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                     // (`check_ptr_to_btf_access`), apart from the helper.
                     check_member_load(tcx, &ranges, location, &load, &mut report, terminator_span);
                 } else if let Some(helper) = helper_of {
+                    if matches!(helper, kernel::Helper::Kernel(_, "loop", _)) {
+                        visiting.runtime_rules = true;
+                    }
                     check_helper_call(
                         tcx,
                         instance,
@@ -6613,7 +7045,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                         &mut report,
                         terminator_span,
                     );
-                    if let kernel::Helper::Kernel(_, _, prototype) = helper
+                    if let kernel::Helper::Kernel(_, name, prototype) = helper
                         && prototype.arguments.len() == args.len()
                     {
                         for (index, argument) in prototype.arguments.iter().enumerate() {
@@ -6623,9 +7055,11 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                                     instance,
                                     body,
                                     &args[index].node,
+                                    argument_functions,
                                     arguments,
                                     args,
                                     &provenance,
+                                    (name == "loop").then_some(slice_witness.callback(block)),
                                     runs(block),
                                     visiting,
                                     &mut report,
@@ -6733,6 +7167,8 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                             step.is_some_and(|(low, high, _)| within((low, high)))
                         } else {
                             moved.is_some_and(|access| within(access.extent()))
+                                || step.and_then(|(low, high, _)| ranges.memory().arguments(block)
+                                    .and_then(|arguments| arguments.moved_offset(low, high))).is_some_and(within)
                         };
                         if !sane {
                             disprove(
@@ -6798,6 +7234,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                             require(&mut report, kernel::CAP_PERFMON, terminator_span, reason);
                         }
                     } else if kernel::is_global(tcx, callee.def_id()) {
+                        visiting.runtime_rules = true;
                         // `check_func_call` of a global function: the call
                         // passes arguments that match the prototype, and the
                         // kernel checks the function once on its own, its
@@ -6830,10 +7267,15 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                                 "recursive or unresolved call graphs have no finite static schedule",
                             );
                         }
-                    } else if let Some(mut callee_report) = analyze_callee(
+                    } else if let Some(inputs) = direct_callee
+                        .and_then(|(called, _)| call_inputs(tcx, callee, called, args.len()))
+                        && let Some(mut callee_report) = analyze_callee(
                         tcx,
                         callee,
                         Facts {
+                            functions: args.iter().map(|argument| {
+                                handed_functions(tcx, instance, body, &argument.node, argument_functions)
+                            }).collect(),
                             discriminants: args
                                 .iter()
                                 .map(|argument| match &argument.node {
@@ -6892,7 +7334,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                             packet: packet_witness.arguments(block).cloned(),
                             slices: slice_witness.arguments(block).cloned(),
                             values: ranges.arguments(block),
-                        },
+                        }.for_call(&inputs),
                         visiting,
                     ) {
                         callee_report.processed =
@@ -7085,6 +7527,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                     true,
                 );
                 let facts = Facts {
+                    functions: vec![None],
                     discriminants: vec![None],
                     immediates: vec![None],
                     provenance: vec![address],
@@ -8036,7 +8479,8 @@ fn check_kernel_call<'tcx>(
                 }
                 continue;
             }
-            kernel::Argument::Fixed(bytes) | kernel::Argument::Object(bytes) => (true, *bytes),
+            kernel::Argument::Fixed(bytes) | kernel::Argument::Output(bytes)
+            | kernel::Argument::Object(bytes) => (true, *bytes),
             kernel::Argument::MapKey
             | kernel::Argument::MapValue
             | kernel::Argument::MapValueWritten
@@ -8191,7 +8635,7 @@ fn check_kernel_call<'tcx>(
                         // alone (`BPF_F_WRONLY_PROG`), which the body holds as
                         // bytes it leaves unread (`MaybeUninit`), holds none.
                         Some("read from map forbidden")
-                    } else if matches!(argument, kernel::Argument::Fixed(_))
+                    } else if matches!(argument, kernel::Argument::Fixed(_) | kernel::Argument::Output(_))
                         && effective_alignment(access) < largest
                     {
                         Some(
@@ -8364,15 +8808,17 @@ fn check_callback<'tcx>(
     instance: Instance<'tcx>,
     body: &Body<'tcx>,
     callback: &Operand<'tcx>,
+    argument_functions: Option<&[Option<Vec<Instance<'tcx>>>]>,
     handed: &[kernel::Handed],
     args: &[rustc_span::Spanned<Operand<'tcx>>],
     provenance: &Locals<MemoryProvenance>,
+    loop_states: Option<Option<&slices::Callback>>,
     runs: u64,
     visiting: &mut Visiting<'tcx>,
     report: &mut Report,
     span: Span,
 ) {
-    let Some(callbacks) = handed_functions(tcx, instance, body, callback) else {
+    let Some(callbacks) = handed_functions(tcx, instance, body, callback, argument_functions) else {
         disprove(
             report,
             XDP | LINUX_SAFE,
@@ -8431,6 +8877,7 @@ fn check_callback<'tcx>(
             Some(MemoryProvenance::Proven {
                 access: MemoryAccess {
                     address_only: false,
+                    erased: None,
                     allocation: layout,
                     offset: 0,
                     pointee: layout,
@@ -8471,6 +8918,7 @@ fn check_callback<'tcx>(
             pointee.map_or(MemoryProvenance::Unknown, |pointee| MemoryProvenance::Proven {
                 access: MemoryAccess {
                     address_only: false,
+                    erased: None,
                     allocation: MemoryLayout { align: MAP_VALUE_ALIGNMENT, bytes },
                     offset: 0,
                     pointee,
@@ -8486,6 +8934,7 @@ fn check_callback<'tcx>(
             })
         };
         let facts = Facts {
+            functions: vec![None; handed.len()],
             discriminants: vec![None; handed.len()],
             immediates: vec![None; handed.len()],
             provenance: handed
@@ -8529,6 +8978,33 @@ fn check_callback<'tcx>(
             slices: None,
             values: None,
         };
+        let entries = match loop_states {
+            Some(Some(states)) if states.function == callee.def_id() && states.complete => {
+                states.entries.iter().cloned().map(Some).collect::<Vec<_>>()
+            }
+            // An open iteration sequence supplies an open memory state,
+            // covering every callback entry instead of reusing the first.
+            Some(_) => vec![Some(slices::Arguments::unknown(handed.len()))],
+            None => vec![None],
+        };
+        for entry in entries {
+            let mut facts = facts.clone();
+            if let Some(entry) = entry {
+                let integers = entry.integers();
+                facts.immediates = integers.iter().map(|value| value.map(u128::from)).collect();
+                facts.values = Some(bounds::Arguments::constants(&integers));
+                facts.slices = Some(entry);
+            }
+            if let Some(memory) = &facts.slices
+                && let Some(issue) = initialization::callback(
+                    tcx, callee, &facts.provenance, facts.values.as_ref(), memory,
+                    visiting.bounds.runtime_semantics(),
+                )
+            {
+                let reject = if issue.certain { disprove } else { defer };
+                reject(report, issue.capabilities, issue.span,
+                    "this callback read requires initialized bytes on every reachable path");
+            }
         // `push_async_cb`: the kernel walks a timer callback apart from the
         // call that arms it, from the registers the callback takes, and
         // prunes a walk of the callback whose entry state equals the entry
@@ -8576,46 +9052,60 @@ fn check_callback<'tcx>(
                 "recursive or unresolved call graphs have no finite static schedule",
             ),
         }
+        }
+    }
+}
+
+/// The compiler identity carried by a reified function or a capture-free
+/// closure. The instance matches the ordinary code generation resolution.
+fn reified_function<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    body: &Body<'tcx>,
+    operand: &Operand<'tcx>,
+) -> Option<Instance<'tcx>> {
+    let typing_env = ty::TypingEnv::fully_monomorphized();
+    let operand_ty = monomorphize(tcx, instance, operand.ty(&body.local_decls, tcx));
+    match *operand_ty.kind() {
+        ty::FnDef(def_id, args) => {
+            Instance::resolve_for_fn_ptr(tcx, typing_env, def_id, args.no_bound_vars()?)
+        }
+        ty::Closure(def_id, args) if args.as_closure().upvar_tys().is_empty() => {
+            Some(Instance::resolve_closure(tcx, def_id, args, ty::ClosureKind::FnOnce))
+        }
+        ty::FnPtr(..) => {
+            let Operand::Constant(constant) = operand else { return None; };
+            let constant = monomorphize(tcx, instance, constant.const_);
+            let ConstValue::Scalar(Scalar::Ptr(pointer, _)) =
+                constant.eval(tcx, typing_env, DUMMY_SP).ok()? else { return None; };
+            let (provenance, _) = pointer.prov_and_relative_offset();
+            match tcx.try_get_global_alloc(provenance.alloc_id())? {
+                GlobalAlloc::Function { instance } => Some(instance),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
 /// The functions `operand` holds where each value the body writes into it
 /// reifies a function item (`BPF_PSEUDO_FUNC`, the `ld_imm64` of a function
-/// of the program): a constant function, or a local of the body, apart from
-/// its arguments and from the locals whose address it takes, that each of its
-/// assignments writes with such a function or with a copy of another such
-/// local.
+/// of the program): a constant function, a caller-supplied set, or a local
+/// whose complete set of assignments carries such functions. Address-taken
+/// storage and unknown assignments keep the target set open.
 fn handed_functions<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
     body: &Body<'tcx>,
     operand: &Operand<'tcx>,
+    arguments: Option<&[Option<Vec<Instance<'tcx>>>]>,
 ) -> Option<Vec<Instance<'tcx>>> {
-    let reified = |operand: &Operand<'tcx>| -> Option<Instance<'tcx>> {
-        let Operand::Constant(constant) = operand else {
-            return None;
-        };
-        let constant = monomorphize(tcx, instance, constant.const_);
-        let typing_env = ty::TypingEnv::fully_monomorphized();
-        match *constant.ty().kind() {
-            ty::FnDef(def_id, args) => {
-                Instance::try_resolve(tcx, typing_env, def_id, args.no_bound_vars()?).ok().flatten()
-            }
-            ty::FnPtr(..) => match constant.eval(tcx, typing_env, DUMMY_SP).ok()? {
-                ConstValue::Scalar(Scalar::Ptr(pointer, _)) => {
-                    let (pointer_provenance, _) = pointer.prov_and_relative_offset();
-                    match tcx.try_get_global_alloc(pointer_provenance.alloc_id())? {
-                        GlobalAlloc::Function { instance } => Some(instance),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    };
+    if !matches!(monomorphize(tcx, instance, operand.ty(&body.local_decls, tcx)).kind(),
+        ty::FnDef(..) | ty::FnPtr(..) | ty::Closure(..)) {
+        return None;
+    }
     let mut locals = match operand {
-        Operand::Constant(_) => return reified(operand).map(|function| vec![function]),
+        Operand::Constant(_) => return reified_function(tcx, instance, body, operand).map(|function| vec![function]),
         Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
             vec![place.local]
         }
@@ -8628,11 +9118,13 @@ fn handed_functions<'tcx>(
         if !seen.insert(local) {
             continue;
         }
-        if local == RETURN_PLACE || local.as_usize() <= body.arg_count || borrowed.contains(&local)
-        {
+        if local == RETURN_PLACE || borrowed.contains(&local) {
             return None;
         }
-        let mut assigned = false;
+        let mut assigned = local.as_usize() <= body.arg_count;
+        if assigned {
+            functions.extend(arguments?.get(local.as_usize() - 1)?.as_ref()?.iter().copied());
+        }
         for data in body.basic_blocks.iter() {
             for statement in &data.statements {
                 let StatementKind::Assign(assignment) = &statement.kind else {
@@ -8647,18 +9139,19 @@ fn handed_functions<'tcx>(
                 }
                 assigned = true;
                 match value {
-                    Rvalue::Cast(
-                        CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _),
-                        source,
-                        _,
-                    ) => functions.push(reified(source)?),
+                    Rvalue::Cast(kind, source, _)
+                        if matches!(kind, CastKind::PointerCoercion(
+                            PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_), _)) =>
+                    {
+                        functions.push(reified_function(tcx, instance, body, source)?);
+                    }
                     Rvalue::Use(Operand::Copy(source) | Operand::Move(source), _)
                         if source.projection.is_empty() =>
                     {
                         locals.push(source.local);
                     }
                     Rvalue::Use(constant @ Operand::Constant(_), _) => {
-                        functions.push(reified(constant)?)
+                        functions.push(reified_function(tcx, instance, body, constant)?)
                     }
                     _ => return None,
                 }
@@ -8675,7 +9168,11 @@ fn handed_functions<'tcx>(
             return None;
         }
     }
-    Some(functions)
+    let mut unique = Vec::new();
+    for function in functions {
+        if !unique.contains(&function) { unique.push(function); }
+    }
+    (!unique.is_empty()).then_some(unique)
 }
 
 /// Whether `operand` holds null at `location`: the constant zero, or a local
@@ -10708,27 +11205,26 @@ fn is_atomic_operation(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     tcx.opt_item_name(def_id).is_some_and(|name| name.as_str().contains("atomic"))
 }
 
-// Scalar byte reversal has a closed BPF lowering for these exact integer
-// types alone. Support follows these types and stays away from storage size
-// (e.g. pointers or aggregates), other intrinsics and device timing models.
+// Byte reversal is a fixed permutation of integer bits. Both interchange
+// frontends split a 128-bit value into two Bswap64 operations and exchange
+// their halves. Each resulting eBPF END has a legal 64-bit immediate.
 fn bswap_report<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, args: ty::GenericArgsRef<'tcx>) -> Report {
     let span = tcx.def_span(def_id);
-    if !matches!(
-        args.type_at(0).kind(),
-        ty::Uint(ty::UintTy::U16 | ty::UintTy::U32 | ty::UintTy::U64)
-            | ty::Int(ty::IntTy::I16 | ty::IntTy::I32 | ty::IntTy::I64)
-    ) {
+    let bytes = memory_layout(tcx, args.type_at(0)).map(|layout| layout.bytes);
+    if !matches!(args.type_at(0).kind(), ty::Uint(_) | ty::Int(_))
+        || !matches!(bytes, Some(1 | 2 | 4 | 8 | 16)) {
         return bodyless_callee_report(
             span,
-            "PolyASM byte-swap witness requires an exact 16-, 32-, or 64-bit integer type",
+            "byte reversal requires a concrete integer of 8 through 128 bits",
         );
     }
     let mut report = Report::new(0);
-    disprove(
+    let bpf = EBPF | XDP | LINUX_SAFE;
+    defer(
         &mut report,
-        ALL & !(EBPF | XDP | LINUX_SAFE),
+        ALL & !(bpf | VERILOG | WASM | RUST | NATIVE | LLVM_BRIDGE | STATIC_MEMORY | STATIC_MEMORY_UPPER),
         span,
-        "this scalar byte-swap warrant is limited to BPF properties and has no exact clock model",
+        "byte reversal retains an open schedule outside integer gate and scalar software lowering",
     );
     report.cycles = None;
     report
@@ -10748,15 +11244,17 @@ fn bswap_report<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, args: ty::GenericArgsRef
 fn bit_report<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, args: ty::GenericArgsRef<'tcx>) -> Report {
     let span = tcx.def_span(def_id);
     if !matches!(args.type_at(0).kind(), ty::Uint(_) | ty::Int(_))
-        || memory_layout(tcx, args.type_at(0)).is_none_or(|layout| layout.bytes > 8)
+        || memory_layout(tcx, args.type_at(0)).is_none_or(|layout| layout.bytes == 0 || layout.bytes > 16)
     {
         return bodyless_callee_report(
             span,
-            "a bit count, reversal or rotation requires an integer of at most 64 bits",
+            "a bit count, reversal or rotation requires an integer of at most 128 bits",
         );
     }
     let mut report = Report::new(1);
-    disprove(
+    let bpf = memory_layout(tcx, args.type_at(0)).filter(|layout| layout.bytes <= 8)
+        .map_or(0, |_| EBPF | XDP | LINUX_SAFE);
+    defer(
         &mut report,
         ALL & !(VERILOG
             | WASM
@@ -10765,9 +11263,7 @@ fn bit_report<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, args: ty::GenericArgsRef<'
             | LLVM_BRIDGE
             | STATIC_MEMORY
             | STATIC_MEMORY_UPPER
-            | EBPF
-            | XDP
-            | LINUX_SAFE),
+            | bpf),
         span,
         "a bit count, reversal or rotation is one instruction of the software lanes, a run of scalar instructions of the eBPF lanes and one gate network of the Verilog design alone",
     );
@@ -11305,10 +11801,9 @@ fn analyze_rvalue<'tcx>(
                 // `PTR_TO_FUNC`: a helper argument of a callback, a call
                 // through it, a store, a comparison and an exit each read the
                 // rule of that register where they stand.
-                let function = matches!(
-                    kind,
-                    CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _)
-                ) && matches!(operand, Operand::Constant(_));
+                let function = matches!(kind, CastKind::PointerCoercion(
+                    PointerCoercion::ReifyFnPointer(_) | PointerCoercion::ClosureFnPointer(_), _))
+                    && reified_function(tcx, instance, body, operand).is_some();
                 let register = if scalar
                     || function
                     || one_pointer(tcx, source_ty) && one_pointer(tcx, target_ty)
@@ -11327,7 +11822,8 @@ fn analyze_rvalue<'tcx>(
                 };
                 disprove(
                     report,
-                    ALL & !(WASM | RUST | NATIVE | LLVM_BRIDGE | register),
+                    ALL & !(WASM | RUST | NATIVE | LLVM_BRIDGE | register
+                        | if function { EBPF | VERILOG } else { 0 }),
                     span,
                     "this cast does not preserve a compiler-proven memory provenance",
                 );
@@ -11677,7 +12173,7 @@ fn analyze_place_access<'tcx>(
                         disprove_invalid_pointer_layout(report, span);
                     }
                 }
-                MemoryProvenance::Proven { .. } | MemoryProvenance::Unknown => {
+                MemoryProvenance::Proven { .. } | MemoryProvenance::Null | MemoryProvenance::Unknown => {
                     disprove(
                         report,
                         EBPF | XDP
@@ -11885,6 +12381,7 @@ fn place_address_provenance<'tcx>(
         MemoryProvenance::Proven {
             access: MemoryAccess {
                 address_only: false,
+                erased: None,
                 allocation: frame_slot(layout),
                 offset: 0,
                 pointee: layout,
@@ -11940,7 +12437,7 @@ fn place_address_provenance<'tcx>(
                     access,
                     origin,
                 }),
-                MemoryProvenance::Unknown => MemoryProvenance::Unknown,
+                MemoryProvenance::Null | MemoryProvenance::Unknown => MemoryProvenance::Unknown,
             };
             ty = element;
             continue;
@@ -11958,7 +12455,7 @@ fn place_address_provenance<'tcx>(
                     MemoryProvenance::Proven { access, origin }
                 })
             }
-            MemoryProvenance::Unknown => MemoryProvenance::Unknown,
+            MemoryProvenance::Null | MemoryProvenance::Unknown => MemoryProvenance::Unknown,
         };
         ty = field_ty;
     }
@@ -11994,6 +12491,9 @@ fn operand_memory_provenance<'tcx>(
         Operand::Constant(constant) => {
             let constant = monomorphize(tcx, instance, constant.const_);
             let typing_env = ty::TypingEnv::fully_monomorphized();
+            if constant.ty().is_raw_ptr() && constant.try_eval_bits(tcx, typing_env) == Some(0) {
+                return MemoryProvenance::Null;
+            }
             // A thin pointer names its allocation at its offset, and a slice
             // or a string names the start of its allocation, read as its
             // first element.
@@ -12032,6 +12532,7 @@ fn operand_memory_provenance<'tcx>(
                     return MemoryProvenance::Proven {
                         access: MemoryAccess {
                             address_only: false,
+                            erased: None,
                             allocation: MemoryLayout {
                                 align: memory.inner().align.bytes(),
                                 bytes: memory.inner().size().bytes(),
@@ -12062,6 +12563,7 @@ fn operand_memory_provenance<'tcx>(
                 MemoryProvenance::Proven {
                     access: MemoryAccess {
                         address_only: false,
+                        erased: None,
                         allocation: MemoryLayout { align: align.bytes(), bytes: bytes.bytes() },
                         offset: offset.bytes(),
                         pointee,
@@ -12127,6 +12629,7 @@ fn captured_frame_slot<'tcx>(
     Some(MemoryProvenance::Proven {
         access: MemoryAccess {
             address_only: false,
+            erased: None,
             allocation: layout,
             offset: 0,
             pointee: layout,
@@ -12347,6 +12850,13 @@ fn check_held(
     root: bool,
 ) {
     let reason = match step {
+        bounds::Held::FillWidth(false) => {
+            defer(report, XDP | LINUX_SAFE, span, "a register fill may read part of a pointer spill after the memory states merge");
+            return;
+        }
+        bounds::Held::FillWidth(true) => "a pointer register fill requires an eight-byte read of the complete eight-byte spill",
+        bounds::Held::SpillWidth => "a pointer register spill requires the complete eight-byte eBPF slot",
+        bounds::Held::CallerFrameSpill => "the Linux verifier rejects a stack pointer spilled into the caller's frame",
         bounds::Held::Lost => {
             "the walk reads an address the program holds as an integer as a scalar past this step, while the kernel keeps its pointer register"
         }

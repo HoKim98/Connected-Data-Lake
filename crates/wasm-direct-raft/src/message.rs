@@ -56,6 +56,14 @@ pub enum Message {
         term: Term,
         last: Position,
         configuration: Configuration,
+        #[cfg_attr(
+            feature = "serde",
+            serde(deserialize_with = "crate::bytes::deserialize")
+        )]
+        #[cfg_attr(
+            feature = "compact",
+            serde(serialize_with = "crate::bytes::serialize")
+        )]
         data: Vec<u8>,
     },
     Installed {
@@ -67,6 +75,14 @@ pub enum Message {
         last: Position,
         configuration: Configuration,
         offset: u64,
+        #[cfg_attr(
+            feature = "serde",
+            serde(deserialize_with = "crate::bytes::deserialize")
+        )]
+        #[cfg_attr(
+            feature = "compact",
+            serde(serialize_with = "crate::bytes::serialize")
+        )]
         data: Vec<u8>,
         done: bool,
     },

@@ -11,125 +11,136 @@ use crate::prelude::*;
 use std::fmt;
 use std::rc::Rc;
 
-/// The locals one chunk holds.
-const CHUNK: usize = 64;
+/// The locals one chunk holds, and chunks one shared page holds.
+const CHUNK: usize = 8;
+const PAGE: usize = 32;
 
-/// The value that states nothing of a local: every local of a fresh state
-/// holds it, and a scan over the stated values passes it.
 pub(super) trait Open: Clone + PartialEq {
     fn open() -> Self;
 }
 
 impl<T: Clone + PartialEq> Open for Option<T> {
-    fn open() -> Self {
-        None
-    }
+    fn open() -> Self { None }
 }
 
 #[derive(Clone)]
 struct Chunk<T> {
-    values: Vec<T>,
-    /// Bit `slot` stands where `values[slot]` differs from the open value.
+    values: [T; CHUNK],
     stated: u64,
 }
 
-impl<T: Open> Chunk<T> {
+#[derive(Clone)]
+struct Page<T> {
+    chunks: [Rc<Chunk<T>>; PAGE],
+    stated: u64,
+}
+
+impl<T: Open> Page<T> {
     fn open() -> Rc<Self> {
-        Rc::new(Self { values: vec![T::open(); CHUNK], stated: 0 })
+        let chunk = Rc::new(Chunk {
+            values: std::array::from_fn(|_| T::open()), stated: 0,
+        });
+        Rc::new(Self { chunks: std::array::from_fn(|_| chunk.clone()), stated: 0 })
     }
 }
 
-/// Writes `value` into `slot` of a chunk, which a chunk other copies share
-/// takes as a copy of its own first.
-fn put<T: Open>(chunk: &mut Rc<Chunk<T>>, slot: usize, value: T) {
-    let chunk = Rc::make_mut(chunk);
-    if value == T::open() {
-        chunk.stated &= !(1 << slot);
-    } else {
-        chunk.stated |= 1 << slot;
-    }
+fn put<T: Open>(page: &mut Rc<Page<T>>, part: usize, slot: usize, value: T) {
+    let page = Rc::make_mut(page);
+    let chunk = Rc::make_mut(&mut page.chunks[part]);
+    if value == T::open() { chunk.stated &= !(1 << slot); }
+    else { chunk.stated |= 1 << slot; }
     chunk.values[slot] = value;
+    if chunk.stated == 0 { page.stated &= !(1 << part); }
+    else { page.stated |= 1 << part; }
 }
 
-/// The value of each local of one body.
+/// Each copy shares pages, then chunks, until a write changes their values.
 #[derive(Clone)]
 pub(super) struct Locals<T> {
-    chunks: Vec<Rc<Chunk<T>>>,
+    pages: Vec<Rc<Page<T>>>,
     len: usize,
 }
 
 impl<T: Open> Locals<T> {
-    /// The state of `len` locals, each holding the open value.
     pub(super) fn new(len: usize) -> Self {
-        if len == 0 {
-            return Self { chunks: Vec::new(), len };
+        Self {
+            pages: if len == 0 { Vec::new() } else { vec![Page::open(); len.div_ceil(CHUNK * PAGE)] },
+            len,
         }
-        let open = Chunk::open();
-        Self { chunks: vec![open; len.div_ceil(CHUNK)], len }
     }
 
     pub(super) fn get(&self, index: usize) -> Option<&T> {
-        (index < self.len).then(|| &self.chunks[index / CHUNK].values[index % CHUNK])
+        (index < self.len).then(|| &self[index])
     }
 
     pub(super) fn set(&mut self, index: usize, value: T) {
         assert!(index < self.len, "local {index} of {} locals", self.len);
-        let chunk = &mut self.chunks[index / CHUNK];
-        if chunk.values[index % CHUNK] != value {
-            put(chunk, index % CHUNK, value);
+        if self[index] != value {
+            put(&mut self.pages[index / (CHUNK * PAGE)], index / CHUNK % PAGE, index % CHUNK, value);
         }
     }
 
-    /// Gives every local the open value.
     pub(super) fn open_all(&mut self) {
-        if self.chunks.iter().all(|chunk| chunk.stated == 0) {
-            return;
-        }
-        let open = Chunk::open();
-        for chunk in &mut self.chunks {
-            if chunk.stated != 0 {
-                *chunk = Rc::clone(&open);
-            }
+        if self.pages.iter().all(|page| page.stated == 0) { return; }
+        let open = Page::open();
+        for page in &mut self.pages {
+            if page.stated != 0 { *page = open.clone(); }
         }
     }
 
-    /// Replaces each stated value with the value `rewrite` answers for it,
-    /// where it answers one.
-    pub(super) fn rewrite(&mut self, mut rewrite: impl FnMut(&T) -> Option<T>) {
-        for chunk in &mut self.chunks {
-            for slot in Slots(chunk.stated) {
-                if let Some(value) = rewrite(&chunk.values[slot])
-                    && value != chunk.values[slot]
-                {
-                    put(chunk, slot, value);
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
+        for (index, page) in self.pages.iter_mut().enumerate() {
+            for part in Slots(page.stated) {
+                for slot in Slots(page.chunks[part].stated) {
+                    if !keep((index * PAGE + part) * CHUNK + slot) {
+                        put(page, part, slot, T::open());
+                    }
                 }
             }
         }
     }
 
-    /// Each stated value with the index of its local, lowest first.
+    pub(super) fn rewrite(&mut self, mut rewrite: impl FnMut(&T) -> Option<T>) {
+        for page in &mut self.pages {
+            for part in Slots(page.stated) {
+                for slot in Slots(page.chunks[part].stated) {
+                    if let Some(value) = rewrite(&page.chunks[part].values[slot])
+                        && value != page.chunks[part].values[slot]
+                    { put(page, part, slot, value); }
+                }
+            }
+        }
+    }
+
     pub(super) fn stated(&self) -> impl Iterator<Item = (usize, &T)> {
-        self.chunks.iter().enumerate().flat_map(|(at, chunk)| {
-            Slots(chunk.stated).map(move |slot| (at * CHUNK + slot, &chunk.values[slot]))
+        self.pages.iter().enumerate().flat_map(|(at, page)| {
+            Slots(page.stated).flat_map(move |part| {
+                let chunk = &page.chunks[part];
+                Slots(chunk.stated).map(move |slot|
+                    ((at * PAGE + part) * CHUNK + slot, &chunk.values[slot]))
+            })
         })
     }
 
-    /// Joins each value of `other` into the value of the same local, and
-    /// answers whether some value changed. `join` answers the value it is
-    /// given for two equal values and the open value for two open values,
-    /// so a chunk both states share and a pair of open values stay as they
-    /// are.
     pub(super) fn join(&mut self, other: &Self, mut join: impl FnMut(&T, &T) -> T) -> bool {
+        self.join_indexed(other, |_, lhs, rhs| join(lhs, rhs))
+    }
+
+    pub(super) fn join_indexed(
+        &mut self, other: &Self, mut join: impl FnMut(usize, &T, &T) -> T,
+    ) -> bool {
         let mut changed = false;
-        for (chunk, incoming) in self.chunks.iter_mut().zip(&other.chunks) {
-            if Rc::ptr_eq(chunk, incoming) {
-                continue;
-            }
-            for slot in Slots(chunk.stated | incoming.stated) {
-                let joined = join(&chunk.values[slot], &incoming.values[slot]);
-                if joined != chunk.values[slot] {
-                    put(chunk, slot, joined);
-                    changed = true;
+        for (index, (page, incoming)) in self.pages.iter_mut().zip(&other.pages).enumerate() {
+            if Rc::ptr_eq(page, incoming) { continue; }
+            for part in Slots(page.stated | incoming.stated) {
+                if Rc::ptr_eq(&page.chunks[part], &incoming.chunks[part]) { continue; }
+                for slot in Slots(page.chunks[part].stated | incoming.chunks[part].stated) {
+                    let joined = join((index * PAGE + part) * CHUNK + slot,
+                        &page.chunks[part].values[slot], &incoming.chunks[part].values[slot]);
+                    if joined != page.chunks[part].values[slot] {
+                        put(page, part, slot, joined);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -139,32 +150,34 @@ impl<T: Open> Locals<T> {
 
 impl<T> std::ops::Index<usize> for Locals<T> {
     type Output = T;
-
     fn index(&self, index: usize) -> &T {
         assert!(index < self.len, "local {index} of {} locals", self.len);
-        &self.chunks[index / CHUNK].values[index % CHUNK]
+        &self.pages[index / (CHUNK * PAGE)].chunks[index / CHUNK % PAGE].values[index % CHUNK]
     }
 }
 
 impl<T: PartialEq> PartialEq for Locals<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len
-            && self.chunks.iter().zip(&other.chunks).all(|(lhs, rhs)| {
-                Rc::ptr_eq(lhs, rhs) || (lhs.stated == rhs.stated && lhs.values == rhs.values)
-            })
+        self.len == other.len && self.pages.iter().zip(&other.pages).all(|(lhs, rhs)| {
+            Rc::ptr_eq(lhs, rhs) || (lhs.stated == rhs.stated
+                && Slots(lhs.stated).all(|part| {
+                    let (lhs, rhs) = (&lhs.chunks[part], &rhs.chunks[part]);
+                    Rc::ptr_eq(lhs, rhs) || (lhs.stated == rhs.stated && lhs.values == rhs.values)
+                }))
+        })
     }
 }
-
 impl<T: Eq> Eq for Locals<T> {}
 
 impl<T: fmt::Debug> fmt::Debug for Locals<T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_map()
-            .entries(self.chunks.iter().enumerate().flat_map(|(at, chunk)| {
-                Slots(chunk.stated).map(move |slot| (at * CHUNK + slot, &chunk.values[slot]))
-            }))
-            .finish()
+        formatter.debug_map().entries(self.pages.iter().enumerate().flat_map(|(at, page)| {
+            Slots(page.stated).flat_map(move |part| {
+                let chunk = &page.chunks[part];
+                Slots(chunk.stated).map(move |slot|
+                    ((at * PAGE + part) * CHUNK + slot, &chunk.values[slot]))
+            })
+        })).finish()
     }
 }
 

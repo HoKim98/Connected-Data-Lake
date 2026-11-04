@@ -26,8 +26,7 @@ use crate::{
 };
 use crate::{
     engine::{
-        Bootstrap, Command, Completion, Failure, Node, Outcome, Record,
-        RequestId, Role,
+        Bootstrap, Command, Failure, Node, Outcome, Record, RequestId, Role,
     },
     service::{Departure, Submission},
     storage::Storage,
@@ -236,6 +235,10 @@ struct Owner<A, P> {
     replication: VecDeque<Replication>,
     active: BTreeMap<NodeId, usize>,
     connections: BTreeMap<SocketAddr, Vec<Connection>>,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // A completed remote request identifies a reusable route, not a cached
+    // result or a consensus leader. Every later operation still reaches quorum.
+    routes: BTreeMap<u64, SocketAddr>,
     work: WorkQueue,
     // 교시: "모든 기능이 바로 수행되고"
     // Readiness and completed replies retain their own admission queue while
@@ -249,6 +252,7 @@ struct Owner<A, P> {
     round: u64,
     discovered: u64,
     expected: BTreeMap<u64, Position>,
+    catalogued: BTreeMap<u64, (Position, Configuration)>,
     startup: Option<BTreeMap<u64, Position>>,
     ready: bool,
     departing: BTreeSet<NodeId>,
@@ -337,6 +341,7 @@ pub(crate) async fn run<A: Application, P: Placement>(
         replication: VecDeque::new(),
         active: BTreeMap::new(),
         connections: BTreeMap::new(),
+        routes: BTreeMap::new(),
         work: WorkQueue::new(),
         control: WorkQueue::new(),
         deliveries: Vec::new(),
@@ -347,6 +352,7 @@ pub(crate) async fn run<A: Application, P: Placement>(
         round: 0,
         discovered: 0,
         expected: BTreeMap::new(),
+        catalogued: BTreeMap::new(),
         startup: None,
         ready: false,
         departing: BTreeSet::new(),
@@ -362,7 +368,15 @@ pub(crate) async fn run<A: Application, P: Placement>(
         stopped: false,
     };
     let (placement, members) = owner.discovery().await;
-    owner.discovered_members(placement, members);
+    // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+    // Recovered local records join the first discovered placement as well.
+    if owner.discovered_members(placement, members) {
+        owner.placing = true;
+        let partitions = owner.nodes.keys().copied().collect();
+        owner.work.push(Box::pin(core::future::ready(
+            Event::Placement(partitions),
+        )));
+    }
     owner.serve(listener, readiness, queue).await
 }
 
@@ -576,8 +590,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
                 Ready::Discovery(placement, members) => {
                     self.discovery = None;
-                    self.discovered_members(placement, members);
-                    if !self.placing {
+                    let changed = self.discovered_members(placement, members);
+                    if changed && !self.placing {
                         self.placing = true;
                         let partitions = self.nodes.keys().copied().collect();
                         self.work.push(Box::pin(core::future::ready(
@@ -713,7 +727,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .as_mut()
             .map(|drain| mem::take(&mut drain.replies))
             .unwrap_or_default();
-        match result {
+        let closed = self.storage.close().await;
+        match result.and(closed) {
             Ok(()) => Ok(Departure { replies }),
             Err(error) => {
                 for socket in replies {
@@ -798,9 +813,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
         &mut self,
         placement: P,
         members: Result<Vec<Replica>>,
-    ) {
+    ) -> bool {
         let Ok(mut members) = members else {
-            return;
+            return false;
         };
         members.sort_unstable_by_key(|replica| replica.id);
         if !members
@@ -808,9 +823,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .any(|replica| replica.endpoint == self.endpoint)
             && self.drain.is_none()
         {
-            return;
+            return false;
         }
         self.placement = placement;
+        let changed = members != self.members;
+        if changed {
+            self.routes.clear();
+        }
         let departing: Vec<_> = self.departing.iter().copied().collect();
         for node in self.nodes.values_mut() {
             node.retain_learners(&members, &departing);
@@ -820,12 +839,21 @@ impl<A: Application, P: Placement> Owner<A, P> {
         self.departed.retain(|id| self.departing.contains(id));
         self.placement
             .exclude(&self.departing.iter().copied().collect::<Vec<_>>());
-        if members != self.members {
+        if changed
+            || ((!self.ready || self.departing.len() != self.departed.len())
+                && self.scans.values().all(|scan| scan.complete))
+        {
             self.members = members;
             self.scan();
-        } else if self.round == self.discovered && self.drain.is_none() {
-            self.scan();
         }
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+        // 실시간성을 보장해라."
+        // Recovery repeats the catalog until live peers have admitted this
+        // learner and its committed prefix has arrived. An active catalog
+        // keeps its pagination and in-flight replies across discovery ticks.
+        // Pending departures refresh committed catalog positions as well.
+        // Every operation still uses its current durable quorum and state.
+        changed || departing.len() != self.departing.len()
     }
 
     fn scan(&mut self) {
@@ -921,7 +949,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
         }
     }
 
-    async fn recovered(&mut self, entries: Vec<Catalog>) -> Result<()> {
+    async fn recovered(
+        &mut self,
+        peer: NodeId,
+        entries: Vec<Catalog>,
+    ) -> Result<()> {
         let local = self
             .members
             .iter()
@@ -931,6 +963,23 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .ok_or(ErrorKind::NotFound)?;
         for entry in entries {
             let id = entry.bootstrap.partition;
+            // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+            // A current voter reports its applied durable membership. Keep
+            // this catalog separate from the local term, vote and journal:
+            // metadata owners never rewrite consensus from discovery.
+            if entry.bootstrap.configuration.contains(peer)
+                && self.catalogued.get(&id).is_none_or(|(position, _)| {
+                    entry.committed.index > position.index
+                })
+            {
+                self.catalogued.insert(
+                    id,
+                    (
+                        entry.committed,
+                        entry.bootstrap.configuration.clone(),
+                    ),
+                );
+            }
             let previous = self.expected.get(&id).copied();
             let expected = self.expected.entry(id).or_default();
             if entry.committed.index > expected.index {
@@ -1039,6 +1088,15 @@ impl<A: Application, P: Placement> Owner<A, P> {
             if after.is_some_and(|after| *id <= after) {
                 continue;
             }
+            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+            // 실시간성을 보장해라."
+            // Existing catalog cursors bound one owner's background work.
+            // The next page retains every partition and committed position
+            // while ordinary request admission runs between pages.
+            if entries.len() == consts::CATALOG_ENTRIES {
+                next = entries.last().map(|entry| entry.bootstrap.partition);
+                break;
+            }
             let entry = Catalog {
                 bootstrap: node.bootstrap(None)?,
                 committed: node.record.journal.base(),
@@ -1058,7 +1116,18 @@ impl<A: Application, P: Placement> Owner<A, P> {
             // through its final commit acknowledgement. Catalog reads leave
             // that ownership intact until the departure completes.
             if !self.departing.contains(&member.id) {
-                node.learner(member.clone(), recovering)?;
+                // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+                // Catalog metadata locates every shard. Only its current
+                // voters and assigned successors recover application bytes;
+                // other members forward through the ordinary quorum path.
+                let assigned = node
+                    .record
+                    .bootstrap
+                    .configuration
+                    .contains(member.id)
+                    || node.record.configuration()?.contains(member.id)
+                    || node.desired.iter().any(|peer| peer.id == member.id);
+                node.learner(member.clone(), recovering && assigned)?;
             }
             size += bytes;
             entries.push(entry);
@@ -1110,7 +1179,23 @@ impl<A: Application, P: Placement> Owner<A, P> {
         // 부하 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
         // Established, recovered members retain their accepted readiness.
         // A newly recovering partition still follows the complete check.
-        if self.ready && self.nodes.values().all(|node| !node.recovering) {
+        if self.ready
+            && self.nodes.iter().all(|(id, node)| {
+                !node.recovering
+                    || (!node
+                        .record
+                        .bootstrap
+                        .configuration
+                        .contains(node.id)
+                        && !node.desired.iter().any(|peer| peer.id == node.id))
+                    || remote_configuration(
+                        node,
+                        self.expected.get(id),
+                        self.catalogued.get(id),
+                    )
+                    .is_some()
+            })
+        {
             return Ok(());
         }
         let mut recovered = self.discovered != 0;
@@ -1148,11 +1233,37 @@ impl<A: Application, P: Placement> Owner<A, P> {
             {
                 node.recovering = false;
             }
-            recovered &= reached && committed;
+            // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+            // Readiness waits for each locally owned shard's durable prefix
+            // and membership. Metadata-only shards keep forwarding to their
+            // real voters; existing local records remain intact on disk.
+            if (configuration.contains(node.id) || desired.contains(&node.id))
+                && remote_configuration(
+                    node,
+                    self.expected.get(id),
+                    self.catalogued.get(id),
+                )
+                .is_none()
+            {
+                recovered &= reached && committed;
+            }
         }
         // 교시: "견고성(RAFT)"
         // The readiness endpoint opens the product's traffic only after the
         // discovered state and the new voting membership reach stable storage.
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." The next existing catalog round announces
+        // completed recovery. Peers release temporary learner
+        // replication while retaining every voter, pending departure
+        // and the ordinary configured replication factor.
+        if !self.ready && recovered {
+            for scan in self.scans.values_mut() {
+                if !scan.busy {
+                    scan.complete = false;
+                    scan.after = None;
+                }
+            }
+        }
         self.ready |= recovered;
         Ok(())
     }
@@ -1376,7 +1487,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         scan.complete = next.is_none();
                         scan.retry = self.ticks;
                     }
-                    self.recovered(entries).await?;
+                    self.recovered(peer, entries).await?;
                 }
                 Ok(())
             }
@@ -1479,11 +1590,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 match response {
                     Ok(Response::Redirect(endpoint)) => {
                         let pending = &mut self.pending[index];
+                        self.routes.remove(&pending.partition.id);
                         pending.redirect = endpoint
                             .filter(|endpoint| *endpoint != self.endpoint);
                     }
                     Ok(Response::Result(outcome)) => {
                         let pending = self.pending.remove(index);
+                        self.routes.insert(pending.partition.id, endpoint);
                         self.respond(pending.reply, outcome);
                     }
                     // 교시: "견고성(RAFT)"
@@ -1496,6 +1609,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     ))
                     | Err(_) => {
                         let pending = &mut self.pending[index];
+                        if self.routes.get(&pending.partition.id)
+                            == Some(&endpoint)
+                        {
+                            self.routes.remove(&pending.partition.id);
+                        }
                         pending.redirect = None;
                         // 교시: "모든 기능이 바로 수행되고"
                         // A lost connection to the still-known leader starts
@@ -1721,6 +1839,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
             }
             saved?;
             for node in self.nodes.values_mut() {
+                node.persisted = node.record.hard;
                 node.dirty = false;
             }
         }
@@ -1755,16 +1874,21 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         {
                             return Err(ErrorKind::InvalidData.into());
                         }
-                        if node.record.outcome(&id).is_none() {
+                        if node.record.result(&id, &request).is_none() {
                             let previous =
                                 node.record.snapshot.application.clone();
                             self.application.restore(previous.clone()).await?;
-                            let result = match request {
+                            let result = match &request {
                                 Request::Read(operation) => {
-                                    self.application.read(operation).await
+                                    self.application
+                                        .read(operation.clone())
+                                        .await
                                 }
-                                Request::Commit(operation) => {
-                                    self.application.apply(operation).await
+                                Request::Commit(operation)
+                                | Request::Sequence { operation, .. } => {
+                                    self.application
+                                        .apply(operation.clone())
+                                        .await
                                 }
                             };
                             // 교시: "견고성(RAFT)과 휘발성 등이 보장되어야
@@ -1785,13 +1909,15 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 self.application.restore(previous).await?;
                                 result
                             };
-                            node.record.snapshot.completed.push(Completion {
+                            node.record.complete(
                                 id,
-                                outcome: Outcome::capture(result),
-                            });
+                                &request,
+                                Outcome::capture(result),
+                            );
                         }
                     }
                 }
+                node.retain_applied(entry);
                 node.record
                     .journal
                     .compact(index)
@@ -1816,13 +1942,28 @@ impl<A: Application, P: Placement> Owner<A, P> {
             }
         }
         loop {
-            self.flush().await?;
+            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+            // 실시간성을 보장해라."
+            // The committed state transition updates this owner's memory.
+            // Persist its term, vote, log, applied state and outcome together
+            // before releasing any queued reply. Established-term append I/O
+            // can overlap the next local journal write below.
             self.apply().await?;
             self.flush().await?;
             self.complete_reads().await?;
             self.dispatch()?;
             for node in self.nodes.values_mut() {
                 node.reconfigure()?;
+            }
+            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+            // 실시간성을 보장해라."
+            // An established term submits peer appends alongside its local
+            // journal write. flush retains received acknowledgements until
+            // local persistence completes; committed responses still follow
+            // the durable applied state. A new term waits for its vote flush.
+            if self.nodes.values().any(|node| node.dirty) {
+                self.queue_replication(true)?;
+                self.replicate()?;
             }
             self.flush().await?;
             if self.nodes.values().all(|node| {
@@ -1838,13 +1979,34 @@ impl<A: Application, P: Placement> Owner<A, P> {
         self.confirm_reads()?;
         self.complete_reads().await?;
         self.deliver();
+        self.queue_replication(false)?;
+        self.replicate()?;
+        Ok(())
+    }
+
+    fn queue_replication(&mut self, stable_term: bool) -> Result<()> {
         let maximum = self.config.frame_bytes;
         for (partition, node) in &mut self.nodes {
-            for envelope in node.outbound(maximum)? {
-                let key = (*partition, envelope.to);
-                if self.busy.contains(&key) {
-                    continue;
+            if stable_term
+                && (node.record.hard.term != node.persisted.term
+                    || node.record.hard.voted_for != node.persisted.voted_for)
+            {
+                continue;
+            }
+            for mut envelope in node.outbound(maximum, |to| {
+                !self.busy.contains(&(*partition, to))
+            })? {
+                // 교시: "견고성(RAFT)"
+                // Overlapped appends advertise only the persisted commit.
+                // New entries still require the complete configured quorum
+                // and local journal flush before application replies leave.
+                if stable_term
+                    && let Message::Append { commit, .. } =
+                        &mut envelope.message
+                {
+                    *commit = (*commit).min(node.persisted.commit);
                 }
+                let key = (*partition, envelope.to);
                 let endpoint = node
                     .record
                     .endpoint(envelope.to)
@@ -1858,7 +2020,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 });
             }
         }
-        self.replicate()?;
         Ok(())
     }
 
@@ -1950,8 +2111,9 @@ impl<A: Application, P: Placement> Owner<A, P> {
             // 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
             // Mutations retain their durable retry result. Every read follows
             // its fresh quorum round and current committed application state.
-            if matches!(&pending.request, Request::Commit(_))
-                && let Some(outcome) = node.record.outcome(&pending.id).cloned()
+            if !matches!(&pending.request, Request::Read(_))
+                && let Some(outcome) =
+                    node.record.result(&pending.id, &pending.request)
             {
                 self.respond(pending.reply, outcome);
                 continue;
@@ -1994,10 +2156,34 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
             } else {
                 pending.proposed = None;
-                let leader =
-                    node.leader.and_then(|id| node.record.endpoint(id));
+                // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+                // A current voter's committed catalog already identifies a
+                // retired metadata copy. Route that copy to those voters
+                // without changing its durable term, vote, log or membership.
+                let routing = remote_configuration(
+                    node,
+                    self.expected.get(&pending.partition.id),
+                    self.catalogued.get(&pending.partition.id),
+                );
+                let current = |endpoint: &SocketAddr| {
+                    routing.is_none_or(|configuration| {
+                        node.record.bootstrap.replicas.iter().any(|replica| {
+                            replica.endpoint == *endpoint
+                                && configuration.contains(replica.id)
+                        })
+                    })
+                };
+                let route = self
+                    .routes
+                    .get(&pending.partition.id)
+                    .copied()
+                    .filter(current);
+                let leader = node
+                    .leader
+                    .and_then(|id| node.record.endpoint(id))
+                    .filter(current);
                 if matches!(&pending.reply, Reply::Remote(_)) {
-                    if let Some(leader) = leader {
+                    if let Some(leader) = route.or(leader) {
                         let Reply::Remote(socket) = pending.reply else {
                             unreachable!()
                         };
@@ -2013,10 +2199,14 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     // A current follower asks its peers before learning the
                     // new leader. Each copy retains the submitted identity;
                     // remote followers redirect without forwarding it again.
-                    let configuration = node.record.configuration()?;
-                    let destinations: Vec<_> = leader
+                    let configuration = match routing {
+                        Some(configuration) => configuration.clone(),
+                        None => node.record.configuration()?,
+                    };
+                    let destinations: Vec<_> = route
                         .into_iter()
                         .chain(pending.redirect)
+                        .chain(leader)
                         .chain(
                             node.record
                                 .bootstrap
@@ -2031,6 +2221,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             node.desired.iter().map(|replica| replica.endpoint),
                         )
                         .filter(|endpoint| *endpoint != self.endpoint)
+                        .filter(current)
                         .collect();
                     let destination = if pending.forwarding.is_empty() {
                         destinations
@@ -2043,6 +2234,19 @@ impl<A: Application, P: Placement> Owner<A, P> {
                                 pending.attempted.clear();
                                 destinations.first().copied()
                             })
+                    } else if pending.redirect.or(route).or(leader).is_some_and(
+                        |endpoint| {
+                            node.desired.iter().any(|replica| {
+                                replica.endpoint == endpoint
+                            }) && pending.forwarding.contains(&endpoint)
+                        },
+                    ) {
+                        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+                        // 실시간성을 보장해라."
+                        // The current assigned leader owns this in-flight
+                        // request. Its response, failure or changed leadership
+                        // advances the original request without duplicate work.
+                        None
                     } else {
                         // 교시: "모든 기능이 바로 수행되고"
                         // Current replicas can locate the successor while
@@ -2248,13 +2452,28 @@ impl<A: Application, P: Placement> Owner<A, P> {
         if self.withdrawing.contains(&member) {
             return Ok(false);
         }
-        for node in self.nodes.values() {
+        for (id, node) in &self.nodes {
             let committed = &node.record.bootstrap.configuration;
+            let current = node.record.configuration()?;
+            // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+            // A shard's actual voters commit retirement. An owner retaining
+            // only routing metadata waits for that durable catalog position;
+            // its old local record remains intact. Current or assigned voters
+            // still require their own applied log below before acknowledging.
+            if remote_configuration(
+                node,
+                self.expected.get(id),
+                self.catalogued.get(id),
+            )
+            .is_some_and(|configuration| !configuration.contains(member))
+            {
+                continue;
+            }
             // Both sides of any committed joint membership must exclude the
             // retiring member. A later join has its own durable quorum and
             // does not extend that member's request ownership.
             if committed.contains(member)
-                || node.record.configuration()?.contains(member)
+                || current.contains(member)
                 || node.record.journal.base().index != node.record.hard.commit
             {
                 return Ok(false);
@@ -2471,7 +2690,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
     fn receive_socket(&mut self, socket: OwnedFd) {
         let maximum = self.config.frame_bytes;
         self.work.push(Box::pin(async move {
-            let packet = transport::receive(socket.as_raw_fd(), maximum).await;
+            let packet =
+                transport::receive_request(socket.as_raw_fd(), maximum).await;
             Event::Received { socket, packet }
         }));
     }
@@ -2576,6 +2796,23 @@ async fn close_event(mut event: Event) {
             _ => break,
         }
     }
+}
+
+// 교시: "고가용성(샤딩)과 견고성(RAFT)"
+// A current voter's applied catalog identifies a former owner's routing-only
+// copy after its removal commits. Keep that copy's term, vote and journal
+// intact; assigned owners still recover and apply their own durable prefix.
+fn remote_configuration<'a>(
+    node: &Node,
+    expected: Option<&Position>,
+    catalogued: Option<&'a (Position, Configuration)>,
+) -> Option<&'a Configuration> {
+    let (position, configuration) = catalogued?;
+    (!node.desired.iter().any(|peer| peer.id == node.id)
+        && !configuration.contains(node.id)
+        && position.index >= node.record.hard.commit
+        && expected.is_none_or(|expected| position.index >= expected.index))
+    .then_some(configuration)
 }
 
 fn endpoint(config: &Config) -> Result<SocketAddr> {

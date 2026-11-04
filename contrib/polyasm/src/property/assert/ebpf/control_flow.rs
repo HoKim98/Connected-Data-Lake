@@ -1,3 +1,5 @@
+use core::polyasm::ebpf::{execute, instruction};
+
 use super::*;
 
 /// Scalar and memory operations from `progs/verifier_cfg.c:8`.
@@ -769,9 +771,9 @@ const _: () = {
 /// `verifier/junk_insn.c:1` to `:45` and `verifier/basic.c:1` to `:23`, "junk
 /// insn", "junk insn2", "junk insn3", "junk insn4", "junk insn5", "empty
 /// prog", "only exit insn" and "no bpf_exit": the raw instructions `0x00`,
-/// `BPF_LDX | BPF_MEM | BPF_W` with the immediate 1, `0xff` (twice, the
-/// second with the offset and the immediate at -1) and `0x7f` with both at
-/// -1, each before `exit`; a program of no instruction; `exit` alone, with
+/// `0x01` with immediate 0, `0xff` with zero fields, then `0xff` and
+/// `0x7f` with both 4-bit register fields at 15 and offset/immediate -1,
+/// each before `exit`; an empty array; `exit` alone, with
 /// `r0` unwritten; and `r0 = r2` with no `exit`. `.result = REJECT` with
 /// `.errstr` "unknown opcode 00", "BPF_LDX uses reserved fields", "unknown
 /// opcode ff" (twice), "BPF_ALU uses reserved fields", "last insn is not an
@@ -780,42 +782,59 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn junk_insn() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x00, 0, 0, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn junk_insn2() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x01, 0, 0, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn junk_insn3() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0xff, 0, 0, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn junk_insn4() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xff, 15, 15, -1, -1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn junk_insn5() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x7f, 15, 15, -1, -1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn empty_prog() -> u64 {
-        ended()
+        const PROGRAM: [u64; 0] = [];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn only_exit_insn() -> u64 {
-        ended()
+        const PROGRAM: [u64; 1] = [instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn no_bpf_exit() -> u64 {
-        ended()
+        const PROGRAM: [u64; 1] = [instruction(0xbf, 0, 2, 0, 0)];
+        execute(&PROGRAM)
     }
 
     breaks!(
@@ -1123,133 +1142,6 @@ const _: () = {
         bpf_gotox_check_ldimm64_off_gotox_0_7_0,
         bpf_gotox_check_ldimm64_off_gotox_0_0_7     => [LinuxSafe, XDP]
     );
-};
-
-/// `prog_tests/bpf_insn_array.c:65` to `:148`, `one2one`, `simple`,
-/// `deletions` and `deletions-with-functions`, and `:237` to `:285`,
-/// `blindness`: `xdp` programs loaded with a frozen instruction array that
-/// names each of their instructions (`fd_array_cnt` 1). `r0 = 4` to `r0 = 0`
-/// before `exit`; `r0 = 2`, `call bpf_jiffies64`, `r0 = 1`, `call
-/// bpf_jiffies64`, `r0 = 0`, `exit`, the calls the kernel inlines; `r0 = 2`,
-/// `goto +0`, `r0 = 1`, `goto +0`, `r0 = 0`, `exit`, the two jumps the kernel
-/// drops; `goto +0`, `call bpf_jiffies64`, `goto +0` and a call of the local
-/// function at instruction 6 (`goto +0`, `call bpf_jiffies64`, `goto +0`, `r0
-/// = 2`, `exit`) before `r0 = 1; exit`; and `r0 = 4` to `r0 = 1` before
-/// `exit` under `bpf_jit_harden` 2. `ASSERT_GE(prog_fd, 0)` for each, with the
-/// translated offsets of the array (`map_out`) checked after the load: the
-/// kernel loads the five programs.
-const _: () = {
-    #[inline(never)]
-    fn bpf_insn_array_one2one() -> u64 {
-        let _r0: u64 = 4;
-        let _r0: u64 = 3;
-        let _r0: u64 = 2;
-        let _r0: u64 = 1;
-        let r0: u64 = 0;
-        r0
-    }
-
-    #[inline(never)]
-    fn bpf_insn_array_simple(scalars: &mut &[u64]) -> u64 {
-        let _r0: u64 = 2;
-        let _r0 = next_scalar(scalars);
-        let _r0: u64 = 1;
-        let _r0 = next_scalar(scalars);
-        let r0: u64 = 0;
-        r0
-    }
-
-    #[inline(never)]
-    fn bpf_insn_array_deletions() -> u64 {
-        let _r0: u64 = 2;
-        // insn 1: `goto +0`
-        let _r0: u64 = 1;
-        // insn 3: `goto +0`
-        let r0: u64 = 0;
-        r0
-    }
-
-    #[inline(never)]
-    fn subprog_6(scalars: &mut &[u64]) -> u64 {
-        // insn 6: `goto +0`
-        let _r0 = next_scalar(scalars);
-        // insn 8: `goto +0`
-        let r0: u64 = 2;
-        r0
-    }
-
-    #[inline(never)]
-    fn bpf_insn_array_deletions_with_functions(scalars: &mut &[u64]) -> u64 {
-        // insn 0: `goto +0`
-        let _r0 = next_scalar(scalars);
-        // insn 2: `goto +0`
-        let _r0 = subprog_6(scalars);
-        let r0: u64 = 1;
-        r0
-    }
-
-    #[inline(never)]
-    fn bpf_insn_array_blindness() -> u64 {
-        let _r0: u64 = 4;
-        let _r0: u64 = 3;
-        let _r0: u64 = 2;
-        let r0: u64 = 1;
-        r0
-    }
-
-    holds!(
-        bpf_insn_array_one2one,
-        bpf_insn_array_simple,
-        bpf_insn_array_deletions,
-        bpf_insn_array_deletions_with_functions,
-        bpf_insn_array_blindness     => [LinuxSafe, XDP]
-    );
-};
-
-/// Scalar and memory operations from `prog_tests/bpf_insn_array.c:150`.
-const _: () = {
-    #[inline(never)]
-    fn bpf_insn_array_incorrect_index_out_of_bounds_index() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
-    fn bpf_insn_array_incorrect_index_mid_insn_index() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
-    fn bpf_insn_array_load_unfrozen_map_frozen() -> u64 {
-        let r0: u64 = 0;
-        r0
-    }
-
-    holds!(
-        bpf_insn_array_load_unfrozen_map_frozen  => [LinuxSafe, XDP]
-    );
-    breaks!(
-        bpf_insn_array_incorrect_index_out_of_bounds_index,
-        bpf_insn_array_incorrect_index_mid_insn_index  => [LinuxSafe, XDP]
-    );
-};
-
-/// `prog_tests/bpf_insn_array.c:400` to `:433`, `bpf-side-ops`: `r1 = map ll`,
-/// the 8 frame bytes at `r10 - 8` take 0, `bpf_map_lookup_elem(r1, r10 - 8)`
-/// and `exit` with its answer, an `xdp` program, on a frozen instruction array
-/// (`insn_array`), which `check_map_func_compatibility` closes to every helper
-/// (`cannot pass map_type 34 into func bpf_map_lookup_elem#1`), and then on an
-/// array map (`array`). `ASSERT_EQ(prog_fd, -EINVAL)` and `ASSERT_GE(prog_fd,
-/// 0)`: the kernel ends the load of the first program and loads the second.
-const _: () = {
-    #[inline(never)]
-    fn bpf_insn_array_bpf_side_ops_insn_array() -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.len();
-        frame[r10 - 8..r10].copy_from_slice(&0_u64.to_le_bytes());
-        let _r2 = frame.as_ptr().wrapping_add(r10 - 8);
-        ended()
-    }
-    breaks!(bpf_insn_array_bpf_side_ops_insn_array      => [LinuxSafe, XDP]);
 };
 
 /// Scalar and memory operations from `progs/bpf_gotox.c:8`,

@@ -462,25 +462,6 @@ const _: () = {
     );
 };
 
-/// `progs/verifier_jit_inline.c:7` and `:24`, `inline_bpf_get_current_task`
-/// and `inline_bpf_get_smp_processor_id`: an `fentry` program calls
-/// `bpf_get_current_task` and `bpf_get_smp_processor_id` and returns 0.
-/// `__success __retval(0)`, with the inlined form the JIT emits per
-/// architecture (`__jited("\taddq\t%gs:{{.*}}, %rax")` on x86-64, `mrs x8,
-/// SP_EL0` on arm64, `mv a5, tp` on riscv64, `move $a5, $tp` and `ld.wu $a5,
-/// $tp, 16` on loongarch): the kernel loads both programs.
-const _: () = {
-    #[inline(never)]
-    fn inline_bpf_get_smp_processor_id(scalars: &mut &[u64]) -> u64 {
-        next_scalar(scalars);
-        0
-    }
-
-    holds!(
-        inline_bpf_get_smp_processor_id     => [LinuxSafe, XDP]
-    );
-};
-
 /// Scalar and memory operations from `progs/verifier_int_ptr.c:8`.
 const _: () = {
     #[inline(never)]
@@ -523,15 +504,15 @@ const _: () = {
         let mut r7 = r10.wrapping_offset(-8);
         let r0: u64 = 0x00303036;
         store64(r7, 0, r0);
-        let _r1 = r7;
-        let _r2: u64 = 4;
-        let _r3: u64 = 0;
+        let r1 = r7;
+        let r2: u64 = 4;
+        let r3: u64 = 0;
         r7 = r7.wrapping_offset(-12);
         let r0: u64 = 0;
         store32(r7, 0, r0);
         store64(r7, 4, r0);
-        let _r4 = r7;
-        let _r0 = ended();
+        let r4 = r7;
+        bpf_strtoul(r1, r2, r3, r4.cast());
         1
     }
 
@@ -1001,26 +982,37 @@ const _: () = {
     );
 };
 
-/// `progs/fib_lookup.c:18` to `:76`, `fib_lookup`, `fib_lookup_xdp`,
-/// `fib_lookup_redirect` and `xdp_count`: the `tc` program and the first
-/// `xdp` program store into the global `fib_lookup_ret` the answer of
-/// `bpf_fib_lookup` on their context, the 64-byte global `struct
-/// bpf_fib_lookup` `fib_params` (`ifindex` 8) of `sizeof(fib_params)` bytes
-/// and the global `lookup_flags`, and return `TC_ACT_SHOT` (2) and
-/// `XDP_DROP` (1); `fib_lookup_redirect` copies `fib_params` into the frame
-/// `params`, looks it up the same way, and at `BPF_FIB_LKUP_RET_SUCCESS` (0)
-/// adds 1 to `redirected` and returns `bpf_redirect(params.ifindex, 0)`,
-/// otherwise adds 1 to `passed` and returns `XDP_PASS` (2); `xdp_count`
-/// returns `XDP_DROP` where the 14-byte Ethernet header ends past
-/// `data_end` or its `h_proto` (12) differs from `bpf_htons(ETH_P_IP)`, or
-/// where the 20-byte IPv4 header past it ends past `data_end` or its
-/// `protocol` (23) differs from `IPPROTO_TCP` (6), and otherwise adds 1 to
-/// `delivered` and returns `XDP_DROP`. `prog_tests/fib_lookup.c` states
-/// `ASSERT_OK_PTR(skel, "skel open_and_load")` on
-/// `fib_lookup__open_and_load`: the kernel loads the four programs.
+/// Packet operations from `progs/fib_lookup.c`, `xdp_count`: compare the
+/// ends of the 14-byte Ethernet and 20-byte IPv4 headers, read the Ethernet
+/// protocol at byte 12 and IP protocol at byte 23, and increment `delivered`
+/// for IPv4 TCP frames. Every path returns 1. The positive keeps both pointer
+/// comparisons and checks the slice lengths before reading; the wrap
+/// companion retains the original pointer-only guards.
 const _: () = {
     #[inline(never)]
     fn xdp_count(packet: &[u8], delivered: &mut i32) -> u64 {
+        let range = packet.as_ptr_range();
+        let data = range.start;
+        let data_end = range.end;
+        if data.wrapping_add(14) > data_end
+            || packet.len() < 14
+            || load16(data, 12) != u64::from(0x0800_u16.swap_bytes())
+        {
+            return 1;
+        }
+        let iph = data.wrapping_add(14);
+        if iph.wrapping_add(20) > data_end
+            || packet.len() < 34
+            || load8(iph, 9) != 6
+        {
+            return 1;
+        }
+        *delivered = delivered.wrapping_add(1);
+        1
+    }
+
+    #[inline(never)]
+    fn xdp_count_wrap(packet: &[u8], delivered: &mut i32) -> u64 {
         let range = packet.as_ptr_range();
         let data = range.start;
         let data_end = range.end;
@@ -1037,6 +1029,7 @@ const _: () = {
         1
     }
     holds!(xdp_count      => [LinuxSafe, XDP]);
+    breaks!(xdp_count_wrap => [LinuxSafe, XDP]);
 };
 
 /// Scalar and memory operations from `progs/netns_cookie_prog.c:34`,

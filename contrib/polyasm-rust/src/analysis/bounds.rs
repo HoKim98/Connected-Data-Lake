@@ -333,6 +333,8 @@ impl Offset {
 }
 
 impl Scalar {
+    pub(super) fn bit_width(self) -> u32 { self.bits }
+
     pub(super) fn top(bits: u32) -> Self {
         let reg = if bits >= 64 {
             Register::UNKNOWN
@@ -442,6 +444,24 @@ impl Scalar {
         Self { id, offset, ..self }
     }
 
+    pub(super) fn anonymous(self) -> Self { self.with_id(0) }
+
+    /// Two completed walks of the same current value: retain the path's
+    /// identity and intersect its numeric facts with the memory summary.
+    /// Stores and joins combine separate values through `union` instead.
+    pub(super) fn current_read(self, memory: Self) -> Self {
+        if self.bits != memory.bits { return self }
+        match self.register().meet(memory.register()) {
+            Some(reg) => Self { reg, ..if self.id != 0 { self } else { memory } },
+            None => self.union(memory, false).anonymous(),
+        }
+    }
+
+    pub(super) fn byte_slice(self, first: u64, bytes: u64) -> Self {
+        let value = if first == 0 { self } else { self.shift(Alu::Rsh, Some(first * 8)) };
+        value.cast((bytes * 8) as u32, false)
+    }
+
     pub(super) fn union(self, other: Self, widen: bool) -> Self {
         let linked = self.id == other.id && self.offset == other.offset;
         Self {
@@ -503,6 +523,9 @@ impl Scalar {
     /// remainder or right shift, then keeps its low bits.
     fn alu(self, op: Alu, other: Self) -> Self {
         let bits = self.bits;
+        if matches!(op, Alu::Sub) && let Some(value) = self.difference(other) {
+            return Self::constant(bits, value);
+        }
         let reg = match bits {
             64 => self.reg.alu(op, other.register(), false),
             32 => self.reg.alu(op, other.register(), true),
@@ -522,6 +545,32 @@ impl Scalar {
             }
         };
         Self { bits, reg, id: 0, offset: Offset::None }
+    }
+
+    fn difference(self, other: Self) -> Option<u64> {
+        if self.bits != other.bits || self.id == 0 || self.id != other.id { return None; }
+        if self.offset == other.offset { return Some(0); }
+        let modular = match self.bits {
+            64 => matches!(self.offset, Offset::None | Offset::Add64(_))
+                && matches!(other.offset, Offset::None | Offset::Add64(_)),
+            32 => !self.offset.extends() && !other.offset.extends(),
+            _ => false,
+        };
+        modular.then(|| (self.offset.delta() - other.offset.delta()) as u64 & full(self.bits))
+    }
+
+    pub(super) fn ordered_difference(self, other: Self) -> Option<u64> {
+        let value = self.difference(other)?;
+        let low = i128::from(self.umin()) - i128::from(other.umax());
+        let high = i128::from(self.umax()) - i128::from(other.umin());
+        let wrapped = i128::from(value) - (1i128 << self.bits);
+        (i128::from(value) >= low && i128::from(value) <= high
+            && (wrapped < low || wrapped > high)).then_some(value)
+    }
+
+    pub(super) fn shifted_index(self, delta: i64) -> Self {
+        let value = self.alu(Alu::Add, Self::constant(self.bits, delta as u64));
+        self.add_link(delta, value)
     }
 
     /// A shift by `amount`, the masked amount of a MIR shift.
@@ -647,8 +696,7 @@ impl Scalar {
 
     /// The byte at `index` of the little-endian bytes of the value.
     fn byte(self, index: u8) -> Self {
-        let shifted = self.shift(Alu::Rsh, Some(8 * u64::from(index)));
-        shifted.cast(8, false).with_id(0)
+        self.byte_slice(u64::from(index), 1)
     }
 }
 
@@ -795,6 +843,31 @@ impl Value {
             Self::Scalar(scalar) => Some(*scalar),
             Self::Byte(source, index) => Some(source.byte(*index)),
             _ => None,
+        }
+    }
+
+    fn with_memory(self, memory: Self) -> Self {
+        match (&self, &memory) {
+            (Self::Scalar(value), Self::Scalar(actual)) if value.bits == actual.bits => {
+                // Both walks describe this read. Keep the current path's
+                // range and identity when the memory summary also covers
+                // other loop visits or call inputs.
+                Self::Scalar(value.current_read(*actual))
+            }
+            // A byte keeps its source and position when that representation
+            // also captures the current memory range. A narrower current
+            // load contributes its range and identity to the scalar read.
+            (Self::Byte(source, index), Self::Scalar(actual)) if actual.bits == 8 => {
+                let byte = source.byte(*index);
+                let current = byte.current_read(*actual);
+                if current.register() == byte.register() { self }
+                else { Self::Scalar(current) }
+            }
+            (Self::Fields(values), Self::Fields(actual)) if values.len() == actual.len() => {
+                Self::Fields(values.iter().zip(actual.iter())
+                    .map(|(value, actual)| value.clone().with_memory(actual.clone())).collect())
+            }
+            _ => memory,
         }
     }
 
@@ -1516,6 +1589,40 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn retain(&mut self, live: &rustc_index::bit_set::DenseBitSet<Local>) {
+        let mut retained = live.clone();
+        loop {
+            let mut changed = false;
+            for (local, condition) in &self.conditions {
+                if retained.contains(*local) {
+                    for (index, _) in self.locals.stated() {
+                        let dependency = Local::from_usize(index);
+                        if condition.reads(dependency) { changed |= retained.insert(dependency); }
+                    }
+                }
+            }
+            if !changed { break; }
+        }
+        self.locals.retain(|index| retained.contains(Local::from_usize(index)));
+        self.conditions.retain(|(local, _)| retained.contains(*local));
+        let mut ids = Vec::new();
+        for (_, value) in self.locals.stated() { value.ids(&mut ids); }
+        loop {
+            let mut changed = false;
+            for extension in &self.extensions {
+                if ids.contains(&extension.wide) || ids.contains(&extension.source) {
+                    for id in [extension.wide, extension.source] {
+                        if id != 0 && !ids.contains(&id) { ids.push(id); changed = true; }
+                    }
+                }
+            }
+            if !changed { break; }
+        }
+        self.facts.retain(|fact| ids.contains(&fact.lhs) && ids.contains(&fact.rhs));
+        self.apart.retain(|(a, b)| !a.names(&|id| !ids.contains(&id)) && !b.names(&|id| !ids.contains(&id)));
+        self.bounds.retain(|bound| ids.contains(&bound.id));
+        self.extensions.retain(|extension| ids.contains(&extension.wide) && ids.contains(&extension.source));
+    }
     fn join(&self, other: &Self, widen: bool) -> Self {
         let mut locals = self.locals.clone();
         locals.join(&other.locals, |a, b| a.join(b, widen));
@@ -1591,6 +1698,29 @@ impl State {
         find(signed).or_else(|| {
             find(!signed)
                 .filter(|(low, high)| *low >= 0 && *high <= i128::from(signed_max(scalar.bits)))
+        }).or_else(|| {
+            // A subregister and a wider register name the same numeric
+            // value only while the whole value fits both representations.
+            // Extended expressions and modular offsets retain separate facts.
+            (scalar.offset == Offset::None).then(|| self.bounds.iter().find_map(|bound| {
+                if bound.id != scalar.id || bound.offset != Offset::None
+                    || bound.bits == scalar.bits || bound.low < 0 { return None; }
+                let common = scalar.bits.min(bound.bits);
+                let (mut low, mut high) = (bound.low, bound.high);
+                if scalar.bits < bound.bits && scalar.reg.umax() <= full(common) {
+                    // A 64-to-32 cast can keep a register identity even when
+                    // its high half is live. Its retained full-width range,
+                    // rather than the truncated subregister range, decides
+                    // whether this stored value is numerically unchanged.
+                    low = low.max(i128::from(scalar.reg.umin()));
+                    high = high.min(i128::from(scalar.reg.umax()));
+                }
+                if low > high || high > i128::from(full(common))
+                    || (scalar.bits > bound.bits && scalar.umax() > full(common))
+                    || (signed && high > i128::from(signed_max(scalar.bits)))
+                { return None; }
+                Some((low, high))
+            })).flatten()
         })
     }
 
@@ -1798,9 +1928,26 @@ pub(super) struct Arguments {
 }
 
 impl Arguments {
-    pub(super) fn scalar(&self, index: usize) -> Option<Scalar> {
-        self.values.get(index)?.scalar()
+    pub(super) fn constants(values: &[Option<u64>]) -> Self {
+        Self {
+            values: values.iter().map(|value| value.map_or(Value::Top,
+                |value| Value::Scalar(Scalar::constant(64, value)))).collect(),
+            facts: Vec::new(),
+        }
     }
+    pub(super) fn remap(&self, inputs: &[super::CallInput]) -> Self {
+        Self {
+            values: inputs.iter().map(|input| {
+                let value = self.values.get(input.argument);
+                match input.field {
+                    Some(field) => match value { Some(Value::Fields(fields)) => fields.get(field).cloned().unwrap_or(Value::Top), _ => Value::Top },
+                    None => value.cloned().unwrap_or(Value::Top),
+                }
+            }).collect(),
+            facts: self.facts.clone(),
+        }
+    }
+    pub(super) fn value(&self, index: usize) -> Option<&Value> { self.values.get(index) }
     pub(super) fn retain_used(&mut self, used: &[bool]) {
         for (value, used) in self.values.iter_mut().zip(used) {
             if !used { *value = Value::Top; }
@@ -1835,6 +1982,13 @@ pub(super) enum Held {
     /// to a local of the body: a spill into a frame slot of a caller, or a
     /// store into the region the pointer names.
     Stored,
+    /// Pointer registers occupy one complete eight-byte eBPF stack slot.
+    SpillWidth,
+    /// A callee spills a stack pointer into another function's frame.
+    CallerFrameSpill,
+    /// A register fill reads part of a complete pointer spill. The flag
+    /// distinguishes a certain pointer slot from a merged register category.
+    FillWidth(bool),
 }
 
 /// Whether some path from `from` reads `local` before a write of the whole
@@ -1941,6 +2095,7 @@ fn read_again(body: &Body<'_>, borrowed: &[Local], from: Location, local: Local)
 
 /// The walks of one analysis share their callee answers and their budget.
 pub(super) struct Context<'tcx> {
+    runtime_alu: bool,
     /// The answer of each callee under the arguments of a call, and the
     /// frame slot of the caller each argument names as the callee leaves it
     /// ([`Ranges::written`]).
@@ -1951,8 +2106,9 @@ pub(super) struct Context<'tcx> {
     /// precise ([`parameters`]).
     parameters: RefCell<FxHashMap<Instance<'tcx>, Rc<[bool]>>>,
     retained: RefCell<FxHashMap<Instance<'tcx>, Vec<bool>>>,
+    links: RefCell<FxHashMap<Instance<'tcx>, Vec<(usize, usize)>>>,
     retained_depth: Cell<usize>,
-    memories: RefCell<FxHashMap<(Instance<'tcx>, Option<super::slices::Arguments>, Option<Arguments>), super::slices::Witness>>,
+    memories: RefCell<FxHashMap<(Instance<'tcx>, Option<super::slices::Arguments>, Option<Arguments>), Rc<super::slices::Witness>>>,
 }
 
 impl Default for Context<'_> {
@@ -1964,15 +2120,23 @@ impl Default for Context<'_> {
 impl<'tcx> Context<'tcx> {
     pub(super) fn new() -> Self {
         Self {
+            runtime_alu: false,
             answers: RefCell::default(),
             visiting: RefCell::default(),
             remaining: RefCell::new(TOTAL_BUDGET),
             parameters: RefCell::default(),
             retained: RefCell::default(),
+            links: RefCell::default(),
             retained_depth: Cell::new(0),
             memories: RefCell::default(),
         }
     }
+
+    pub(super) fn runtime_alu() -> Self {
+        Self { runtime_alu: true, ..Self::new() }
+    }
+
+    pub(super) fn runtime_semantics(&self) -> bool { self.runtime_alu }
 }
 
 struct BorrowedLocals(Vec<Local>);
@@ -2271,11 +2435,15 @@ impl Reach {
                 TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => func,
                 _ => unreachable!(),
             };
-            let retained = func.const_fn_def().and_then(|(definition, generic_args)| {
+            let callee = func.const_fn_def().and_then(|(definition, generic_args)| {
                 let generic_args = monomorphize(tcx, instance, generic_args);
                 Instance::try_resolve(tcx, ty::TypingEnv::fully_monomorphized(), definition, generic_args)
                     .ok().flatten()
-            }).map(|callee| retained_parameters(tcx, callee, context));
+            });
+            let retained = callee.map(|callee| retained_parameters(tcx, callee, context));
+            let links = callee.and_then(|callee| context.links.borrow().get(&callee).cloned())
+                .filter(|_| retained.as_ref().is_some_and(|values| values.len() == args.len()));
+            let mut inputs = vec![None; args.len() + 1];
             for (index, argument) in args.iter().enumerate() {
                 let Some(source) = operand(&argument.node) else { continue };
                 let ty = monomorphize(tcx, instance, argument.node.ty(&body.local_decls, tcx));
@@ -2284,6 +2452,7 @@ impl Reach {
                 match source {
                     Some(source) => {
                         sources.push(source);
+                        inputs[index] = Some(source);
                         if retained.as_ref().and_then(|retained| retained.get(index)).copied().unwrap_or(true) {
                             classes.escape(source);
                         }
@@ -2295,12 +2464,23 @@ impl Reach {
                 && carries(destination.ty(&body.local_decls, tcx).ty)
             {
                 match derefs(destination) {
-                    0 => sources.push(value(destination.local)),
+                    0 => {
+                        sources.push(value(destination.local));
+                        inputs[args.len()] = Some(value(destination.local));
+                    }
                     _ => kept = false,
                 }
             }
-            for pair in sources.windows(2) {
-                classes.join(pair[0], pair[1]);
+            if kept && let Some(links) = links {
+                for (left, right) in links {
+                    if let (Some(left), Some(right)) = (inputs[left], inputs[right]) {
+                        classes.join(left, right);
+                    }
+                }
+            } else {
+                for pair in sources.windows(2) {
+                    classes.join(pair[0], pair[1]);
+                }
             }
             if !kept && let Some(&source) = sources.first() {
                 classes.open(source);
@@ -2393,6 +2573,19 @@ fn retained_parameters<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>, contex
     let reach = Reach::new(tcx, instance, body, &borrowed.0, context);
     context.retained_depth.set(context.retained_depth.get() - 1);
     let result: Vec<_> = body.args_iter().map(|local| reach.escaped(reach.value(local))).collect();
+    let nodes: Vec<_> = body.args_iter().chain(std::iter::once(RETURN_PLACE))
+        .map(|local| reach.value(local)).collect();
+    if nodes.iter().all(|node| !reach.open[reach.class[*node] as usize]) {
+        let mut links = Vec::new();
+        for left in 0..nodes.len() {
+            for right in left + 1..nodes.len() {
+                if reach.class[nodes[left]] == reach.class[nodes[right]] {
+                    links.push((left, right));
+                }
+            }
+        }
+        context.links.borrow_mut().insert(instance, links);
+    }
     context.retained.borrow_mut().insert(instance, result.clone());
     result
 }
@@ -2422,7 +2615,7 @@ pub(super) struct Walker<'a, 'tcx> {
     /// last names, as the callee leaves it ([`Ranges::written`]), in the
     /// identities of this body.
     written: RefCell<Vec<Option<Value>>>,
-    memory: super::slices::Witness,
+    memory: Rc<super::slices::Witness>,
 }
 
 /// The states a walk leaves at the entry of each block.
@@ -2455,6 +2648,9 @@ struct Walked {
 }
 
 impl<'a, 'tcx> Ranges<'a, 'tcx> {
+    pub(super) fn live(&self) -> std::sync::Arc<[rustc_index::bit_set::DenseBitSet<Local>]> {
+        super::live_locals(self.walker.tcx, self.walker.instance, self.walker.body)
+    }
     pub(super) fn analyze(
         tcx: TyCtxt<'tcx>,
         instance: Instance<'tcx>,
@@ -2468,10 +2664,11 @@ impl<'a, 'tcx> Ranges<'a, 'tcx> {
         borrowed.visit_body(body);
         let reach = Reach::new(tcx, instance, body, &borrowed.0, context);
         let named = borrowed.0.iter().map(|local| named_blocks(body, *local)).collect();
+        let memory_arguments = memory;
         let memory_key = (instance, memory.cloned(), arguments.cloned());
         let cached_memory = context.memories.borrow().get(&memory_key).cloned();
         let memory = cached_memory.unwrap_or_else(|| {
-            let witness = super::slices::analyze(super::slices::Analysis { arguments: memory, scalars: arguments, body, instance, tcx });
+            let witness = Rc::new(super::slices::analyze(super::slices::Analysis { runtime: context.runtime_alu, arguments: memory, scalars: arguments, numeric: None, body, instance, tcx }));
             context.memories.borrow_mut().insert(memory_key, witness.clone());
             witness
         });
@@ -2506,11 +2703,34 @@ impl<'a, 'tcx> Ranges<'a, 'tcx> {
         // answers its value alone, and the body it reads checks itself apart.
         if depth == 0 && complete {
             ranges.refine_loops();
+            let numeric = |location, operand: &Operand<'tcx>| ranges.exact_operand(location, operand);
+            let memory = super::slices::analyze(super::slices::Analysis {
+                runtime: context.runtime_alu,
+                arguments: memory_arguments, scalars: arguments, numeric: Some(&numeric), body, instance, tcx,
+            });
+            let scalar_reads_changed = memory.scalar_reads_changed(&ranges.walker.memory);
+            ranges.walker.memory = Rc::new(memory);
+            if scalar_reads_changed {
+                // A complete numeric walk supplies bounds for every reachable
+                // input path. Current memory cells carry those values through
+                // loads; one further walk propagates the loaded values to the
+                // following arithmetic and branches.
+                let Walked { entries, returned, echo, written, complete } = ranges.walker.walk(arguments);
+                ranges.entries = entries;
+                ranges.returned = returned;
+                ranges.echo = echo;
+                ranges.written = written;
+                ranges.complete = complete;
+                ranges.exact = None;
+                ranges.states.borrow_mut().clear();
+                ranges.exact_states.borrow_mut().clear();
+                if complete { ranges.refine_loops(); }
+            }
         }
         ranges
     }
 
-    pub(super) fn memory(&self) -> &super::slices::Witness { &self.walker.memory }
+    pub(super) fn memory(&self) -> &Rc<super::slices::Witness> { &self.walker.memory }
 
     /// The states the checked operations of the body read
     /// ([`Ranges::assertion`]), a check of the body alone, outside the
@@ -3186,6 +3406,11 @@ impl<'a, 'tcx> Ranges<'a, 'tcx> {
     /// The value of `operand` before the statement at `location`.
     pub(super) fn operand(&self, location: Location, operand: &Operand<'tcx>) -> Option<Value> {
         let state = self.state_at(location)?;
+        Some(self.walker.operand(&state, operand, location))
+    }
+
+    fn exact_operand(&self, location: Location, operand: &Operand<'tcx>) -> Option<Value> {
+        let state = self.exact_state_at(location)?;
         Some(self.walker.operand(&state, operand, location))
     }
 
@@ -4379,6 +4604,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         location: Location,
         held: &mut Vec<(Location, Held)>,
     ) {
+        if let Some(fault) = self.memory.spill_fault(location) {
+            held.push((location, fault));
+        }
         let written = match &statement.kind {
             StatementKind::Assign(assignment) => {
                 let (place, rvalue) = &**assignment;
@@ -4472,7 +4700,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     .is_some_and(|(bits, _)| bits < pointer) => {}
             _ => {
                 let through = matches!(place.projection.first(), Some(ProjectionElem::Deref));
-                if through && !matches!(before.locals[place.local.as_usize()], Value::Frame(_)) {
+                if through && self.memory.spill_fault(location).is_some() {
+                } else if through && self.memory.stored_address(location) {
+                    // The byte-addressed memory walk retains the spill and
+                    // propagates overlapping writes and address-dependent bits.
+                } else if through && !matches!(before.locals[place.local.as_usize()], Value::Frame(_)) {
                     held.push((location, Held::Stored));
                 } else if !self.read(after, place, location).holds_pointer() {
                     let next = Location {
@@ -4550,6 +4782,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
     /// address the program holds as an integer: the answer of the body, and
     /// the slots a call or a drop may write.
     fn held_terminator(&self, state: &State, location: Location, held: &mut Vec<(Location, Held)>) {
+        if let Some(fault) = self.memory.spill_fault(location) {
+            held.push((location, fault));
+        }
         let terminator = self.body.basic_blocks[location.block].terminator();
         let (written, target) = match &terminator.kind {
             TerminatorKind::Return => {
@@ -4579,6 +4814,30 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         }
     }
 
+    fn memory_scalar(&self, state: &State, location: Location) -> Option<Value> {
+        fn constrained(value: &Value, state: &State) -> Value {
+            match value {
+                Value::Scalar(original) => {
+                    let mut scalar = *original;
+                    for signed in [false, true] {
+                        if let Some((low, high)) = state.bound(scalar, signed) {
+                            let narrowed = refine(BinOp::Ge, scalar,
+                                Scalar::constant(scalar.bits, low as u64), true, signed)
+                                .and_then(|(scalar, _)| refine(BinOp::Le, scalar,
+                                    Scalar::constant(scalar.bits, high as u64), true, signed));
+                            if let Some((next, _)) = narrowed { scalar = next; }
+                        }
+                    }
+                    Value::Scalar(scalar)
+                }
+                Value::Fields(fields) => Value::Fields(fields.iter()
+                    .map(|value| constrained(value, state)).collect()),
+                value => value.clone(),
+            }
+        }
+        self.memory.scalar_value(location).map(|value| constrained(value, state))
+    }
+
     fn statement(
         &self,
         state: &mut State,
@@ -4590,8 +4849,49 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 let (place, rvalue) = &**assignment;
                 self.fill(state, rvalue, location);
                 let (mut value, condition) = self.rvalue(state, rvalue, location);
-                if let Some(exposure) = self.memory.exposed_value(location)
+                if let Some(actual) = self.memory_scalar(state, location) {
+                    let loaded = match rvalue {
+                        Rvalue::Use(operand, _) => operand.place().is_some_and(|place|
+                            place.is_indirect() || place.projection.iter().any(|projection|
+                                matches!(projection, ProjectionElem::Index(_) | ProjectionElem::ConstantIndex { .. }))),
+                        Rvalue::CopyForDeref(place) => place.is_indirect(),
+                        _ => false,
+                    };
+                    value = match (&value, &actual) {
+                        (Value::Scalar(generic), Value::Scalar(stored))
+                            if loaded && generic.id == site(location, LOAD)
+                                && generic.bits == stored.bits =>
+                        {
+                            // A fresh unknown load has its own site identity.
+                            // The current byte cell supplies the stored value's
+                            // identity; later Copy/Move reads keep their existing
+                            // path identity through `with_memory` instead.
+                            Value::Scalar(stored.current_read(*generic))
+                        }
+                        _ => value.with_memory(actual),
+                    };
+                }
+                // This path can hold a null raw pointer while another visit
+                // to the same cast holds an allocation address. A full-width
+                // cast of the current null keeps its scalar zero; a partial
+                // pointer read keeps the separate address-byte rules below.
+                let null_address = match rvalue {
+                    Rvalue::Cast(CastKind::PointerExposeProvenance | CastKind::Transmute,
+                        operand, target) => {
+                        let pointer_bits = self.tcx.data_layout.pointer_size().bits() as u32;
+                        matches!(self.monomorphize(operand.ty(&self.body.local_decls, self.tcx)).kind(), ty::RawPtr(..))
+                            && self.integer_bits(self.monomorphize(*target))
+                                .is_some_and(|(bits, _)| bits == pointer_bits)
+                            && self.operand(state, operand, location).scalar()
+                                .is_some_and(|value| value.bits == pointer_bits && value.known() == Some(0))
+                    }
+                    _ => false,
+                };
+                if self.memory.possible_address(location) && !null_address {
+                    value = Value::Pointer(false, None);
+                } else if let Some(exposure) = self.memory.exposed_value(location)
                     && !value.holds_pointer()
+                    && !null_address
                 {
                     let pointer = self.tcx.data_layout.pointer_size().bits() as u32;
                     value = Value::Relative(Relative {
@@ -4824,6 +5124,59 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         None
     }
 
+    /// A raw pointer and the aggregate fields that carry its complete
+    /// representation. Each wrapper has one nonzero field at byte zero.
+    fn pointer_representation(&self, mut ty: Ty<'tcx>) -> Option<(Ty<'tcx>, Vec<(usize, usize)>)> {
+        let mut path = Vec::new();
+        for _ in 0..8 {
+            if let ty::Pat(base, pattern) = *ty.kind()
+                && matches!(*pattern, ty::PatternKind::NotNull)
+            {
+                ty = base;
+            }
+            if ty.is_raw_ptr() {
+                return Some((ty, path));
+            }
+            let ty::Adt(definition, args) = ty.kind() else { return None };
+            if !definition.is_struct() { return None }
+            let layout = self.tcx.layout_of(
+                ty::TypingEnv::fully_monomorphized().as_query_input(ty),
+            ).ok()?;
+            let fields = &definition.non_enum_variant().fields;
+            let mut part = None;
+            for (index, field) in fields.iter_enumerated() {
+                let field = self.monomorphize(field.ty(self.tcx, args).skip_norm_wip());
+                let size = super::memory_layout(self.tcx, field)?.bytes;
+                if size == 0 { continue }
+                if part.is_some() || size != layout.size.bytes()
+                    || layout.fields.offset(index.as_usize()).bytes() != 0
+                { return None }
+                part = Some((index.as_usize(), field));
+            }
+            let (index, inner) = part?;
+            path.push((index, fields.len()));
+            ty = inner;
+        }
+        None
+    }
+
+    fn pointer_transmute(&self, mut value: Value, source: Ty<'tcx>, target: Ty<'tcx>) -> Option<Value> {
+        let (from, source_path) = self.pointer_representation(source)?;
+        let (to, target_path) = self.pointer_representation(target)?;
+        if from.builtin_deref(true) != to.builtin_deref(true) { return None }
+        for (index, count) in source_path {
+            let Value::Fields(fields) = value else { return None };
+            if fields.len() != count { return None }
+            value = fields.get(index)?.clone();
+        }
+        for (index, count) in target_path.into_iter().rev() {
+            let mut fields = vec![Value::Top; count];
+            fields[index] = value;
+            value = Value::Fields(fields.into());
+        }
+        Some(value)
+    }
+
     fn whole_integer_place(&self, place: Place<'tcx>) -> bool {
         let tcx = self.tcx;
         let mut outer = self.monomorphize(self.body.local_decls[place.local].ty);
@@ -4884,6 +5237,17 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             state.locals.set(local.as_usize(), clobbered);
         }
         state.locals.rewrite(Value::without_slots);
+    }
+
+    /// A store through one caller slot reaches the alias class of its
+    /// reference. Independent exclusive references retain their current
+    /// fields, while aliases and escaped storage keep open values.
+    fn clobber_written_slot(&self, state: &mut State, reference: Local, block: BasicBlock) {
+        let argument = rustc_span::Spanned {
+            node: Operand::Copy(Place::from(reference)),
+            span: self.body.span,
+        };
+        self.clobber_reached(state, &[argument], true, block);
     }
 
     /// Reads as unknown each borrowed local and each frame slot of a caller
@@ -5059,7 +5423,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 }
                 let value = self.extended(state, value, id);
                 let held = self.label(value, id);
-                self.clobber_borrowed(state);
+                self.clobber_written_slot(state, place.local, location.block);
                 state.locals.set(local, Value::Slot(Rc::new(held)));
             }
             // A store through a reference to a frame slot into a field of the
@@ -5092,7 +5456,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 let value = self.extended(state, value, id);
                 let part = self.label(value, id);
                 let spilled = with_field(&held, fields, part);
-                self.clobber_borrowed(state);
+                self.clobber_written_slot(state, place.local, location.block);
                 state.locals.set(
                     local,
                     spilled.map_or_else(
@@ -5741,6 +6105,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 let target = self.monomorphize(*target);
                 let source = self.monomorphize(operand.ty(&self.body.local_decls, tcx));
                 let value = self.operand(state, operand, location).bytes_read();
+                if *kind == CastKind::Transmute
+                    && let Some(represented) = self.pointer_transmute(value.clone(), source, target)
+                {
+                    return (represented, None);
+                }
                 // `&[T; N] as &[T]`: the slice holds the `N` elements of the
                 // array, and a struct whose tail field is the array unsizes
                 // to the struct of the slice tail with that length as its
@@ -5825,6 +6194,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                         ) && target.is_raw_ptr() =>
                     {
                         (fields[0].clone(), None)
+                    }
+                    (CastKind::Transmute, value, None, Some((bits, _)))
+                        if let Some(scalar) = self.stored_integer(&value, source)
+                            && scalar.bits == bits =>
+                    {
+                        (Value::Scalar(scalar), None)
                     }
                     (
                         CastKind::IntToInt,
@@ -6104,7 +6479,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 // frame slots the kernel spills each register into.
                 let elements: Vec<Value> = operands
                     .iter()
-                    .map(|operand| self.operand(state, operand, location).anonymous())
+                    .map(|operand| self.operand(state, operand, location))
                     .collect();
                 if elements.iter().any(Value::holds_pointer) {
                     return (Value::Fields(elements.into()), None);
@@ -6132,9 +6507,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 (value, None)
             }
             Rvalue::Aggregate(kind, operands) => {
+                // Constructing an aggregate copies or moves each current value.
+                // Its fields retain the source identity and displacement, so
+                // wrapping a scalar or slice preserves its branch relations.
                 let values: Rc<[Value]> = operands
                     .iter()
-                    .map(|operand| self.operand(state, operand, location).anonymous())
+                    .map(|operand| self.operand(state, operand, location))
                     .collect();
                 let value = match **kind {
                     AggregateKind::Tuple => Value::Fields(values),
@@ -6890,9 +7268,14 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     }
                 }
                 let ty = self.monomorphize(destination.ty(&self.body.local_decls, self.tcx).ty);
-                let answer = self.memory.call_value(location.block)
+                let memory = self.memory_scalar(&next, location).or_else(||
+                    self.memory.call_value(location.block)
                     .and_then(|value| self.integer_bits(ty).map(|(bits, _)| Value::Scalar(Scalar::constant(bits, value))))
-                    .unwrap_or(answer);
+                );
+                let answer = match memory {
+                    Some(memory) => answer.with_memory(memory),
+                    None => answer,
+                };
                 let answer = if matches!(answer, Value::Top) { self.top_of(ty, 0) } else { answer };
                 if answer.holds_pointer() {
                     self.pointers.set(true);
@@ -6941,8 +7324,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             }
             TerminatorKind::Drop { place, target, .. } => {
                 let mut next = state.clone();
-                self.clobber_borrowed(&mut next);
-                self.write(&mut next, *place, Value::Top, location);
+                if monomorphize(self.tcx, self.instance, place.ty(&self.body.local_decls, self.tcx).ty)
+                    .needs_drop(self.tcx, ty::TypingEnv::fully_monomorphized())
+                {
+                    self.clobber_borrowed(&mut next);
+                    self.write(&mut next, *place, Value::Top, location);
+                }
                 edges.push((*target, next));
             }
             TerminatorKind::InlineAsm { targets, .. } => {
@@ -6970,6 +7357,13 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             | TerminatorKind::UnwindResume
             | TerminatorKind::UnwindTerminate(_)
             | TerminatorKind::CoroutineDrop => {}
+        }
+        if matches!(terminator.kind, TerminatorKind::SwitchInt { .. })
+            && let Some(targets) = self.memory.switch_targets(location.block)
+        {
+            // The completed memory walk retains every incoming path and
+            // every finite scalar alternative of this switch.
+            edges.retain(|(target, _)| targets.contains(target));
         }
         edges
     }
@@ -7063,6 +7457,63 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             return Some(Value::Top);
         };
         let generic_args = monomorphize(tcx, self.instance, generic_args);
+        if super::instructions::is_alu(tcx, def_id) {
+            let Some((opcode, immediate)) = super::instructions::alu_encoding(tcx, generic_args)
+                .filter(|&(opcode, immediate)| super::instructions::supported_alu(opcode, immediate))
+            else {
+                return Some(Value::Scalar(Scalar::top(64)));
+            };
+            let bits = if opcode & 7 == 7 { 64 } else { 32 };
+            let left = values.first().and_then(Value::scalar)
+                .map_or_else(|| Scalar::top(bits), |value| value.cast(bits, false));
+            let source = if opcode & 8 != 0 {
+                values.get(1).and_then(Value::scalar).unwrap_or_else(|| Scalar::top(64))
+            } else {
+                Scalar::constant(64, immediate as i64 as u64)
+            };
+            let right = source.cast(bits, false);
+            if self.context.runtime_alu
+                && let Some(value) = left.known().zip(source.known())
+                    .and_then(|(left, right)| super::instructions::alu_value(opcode, immediate, left, right))
+            {
+                return Some(Value::Scalar(Scalar::constant(64, value)));
+            }
+            let value = match opcode & 0xf0 {
+                0x00 => left.alu(Alu::Add, right),
+                0x10 => left.alu(Alu::Sub, right),
+                0x20 => left.alu(Alu::Mul, right),
+                0x40 => left.alu(Alu::Or, right),
+                0x50 => left.alu(Alu::And, right),
+                0x60 | 0x70 | 0xc0 => {
+                    let amount = if self.context.runtime_alu {
+                        source.known().map(|amount| amount & u64::from(bits - 1))
+                    } else {
+                        source.known().filter(|&amount| amount < u64::from(bits))
+                    };
+                    let Some(amount) = amount else {
+                        // Linux opens the destination register before its
+                        // ordinary ALU32 zero extension on this path.
+                        return Some(Value::Scalar(if self.context.runtime_alu {
+                            Scalar::top(bits).cast(64, false)
+                        } else { Scalar::top(64) }));
+                    };
+                    let operation = match opcode & 0xf0 {
+                        0x60 => Alu::Lsh,
+                        0x70 => Alu::Rsh,
+                        _ => Alu::Arsh,
+                    };
+                    left.shift(operation, Some(amount))
+                }
+                0x80 => left.negate(),
+                0xa0 => left.alu(Alu::Xor, right),
+                0xb0 => right,
+                // Linux's scalar transfer retains an open register for DIV/MOD.
+                _ => return Some(Value::Scalar(if self.context.runtime_alu {
+                    Scalar::top(bits).cast(64, false)
+                } else { Scalar::top(64) })),
+            };
+            return Some(Value::Scalar(value.cast(64, false)));
+        }
         if super::instructions::is_execute(tcx, def_id) {
             // The instruction pass reads the immutable program separately.
             // The portable machine returns a scalar and writes its own stack.
@@ -7071,6 +7522,37 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         if branch_weight(tcx, def_id) {
             // A branch weight: the condition it weighs, unchanged.
             return Some(values.first().cloned().unwrap_or(Value::Top));
+        }
+        if tcx.is_intrinsic(def_id, sym::is_val_statically_known) {
+            return Some(Value::Scalar(Scalar::top(1)));
+        }
+        if tcx.is_intrinsic(def_id, sym::saturating_add)
+            || tcx.is_intrinsic(def_id, sym::saturating_sub)
+        {
+            let ty = generic_args.types().next()?;
+            let (bits, signed) = self.integer_bits(ty)?;
+            let [Value::Scalar(lhs), Value::Scalar(rhs)] = values else { return Some(Value::Top); };
+            if lhs.bits != bits || rhs.bits != bits { return Some(Value::Top); }
+            let add = tcx.is_intrinsic(def_id, sym::saturating_add);
+            let result = if signed {
+                let clamp = |value: i128| value.clamp(i128::from(signed_min(bits)),
+                    i128::from(signed_max(bits))) as i64;
+                let (low, high) = if add {
+                    (i128::from(lhs.smin()) + i128::from(rhs.smin()),
+                     i128::from(lhs.smax()) + i128::from(rhs.smax()))
+                } else {
+                    (i128::from(lhs.smin()) - i128::from(rhs.smax()),
+                     i128::from(lhs.smax()) - i128::from(rhs.smin()))
+                };
+                Scalar::srange(bits, clamp(low), clamp(high))
+            } else if add {
+                Scalar::urange(bits, lhs.umin().saturating_add(rhs.umin()).min(full(bits)),
+                    lhs.umax().saturating_add(rhs.umax()).min(full(bits)))
+            } else {
+                Scalar::urange(bits, lhs.umin().saturating_sub(rhs.umax()),
+                    lhs.umax().saturating_sub(rhs.umin()))
+            };
+            return Some(Value::Scalar(result));
         }
         // Atomic integer operations read the original slot value and leave
         // their actual arithmetic result there. Slots supplied by an open
@@ -7486,6 +7968,15 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             _ => (callee, values, false),
         };
         let resolved = callee.def_id();
+        let original_count = values.len();
+        let mapping = if untupled {
+            (0..values.len()).map(|argument| super::CallInput { argument, field: None }).collect()
+        } else {
+            let Some(mapping) = super::call_inputs(tcx, callee, def_id, values.len()) else { return Some(Value::Top); };
+            mapping
+        };
+        let mapped = Arguments { values: values.to_vec(), facts: Vec::new() }.remap(&mapping);
+        let values = mapped.values.as_slice();
         // A global function answers a scalar the caller reads as unknown
         // (`check_func_call`).
         if !matches!(callee.def, ty::InstanceKind::Item(_))
@@ -7514,9 +8005,13 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             if untupled {
                 return Vec::new();
             }
-            written.iter().map(|slot| caller(slot.clone())).collect()
+            let mut result = vec![None; original_count];
+            for (input, slot) in mapping.iter().zip(written) {
+                if input.field.is_none() { result[input.argument] = caller(slot.clone()); }
+            }
+            result
         };
-        let mut memory = if untupled { None } else { block.and_then(|block| self.memory.arguments(block)).cloned() };
+        let mut memory = if untupled { None } else { block.and_then(|block| self.memory.arguments(block)).map(|arguments| arguments.remap(&mapping)) };
         if let Some(memory) = &mut memory { memory.retain_used(&super::used_arguments(tcx.instance_mir(callee.def))); }
         let key = (callee, arguments.clone(), memory.clone());
         if let Some((answer, written)) = self.context.answers.borrow().get(&key) {
@@ -7625,7 +8120,7 @@ fn overflowing(
     };
     let (lhs_min, lhs_max) = within(lhs_min, lhs_max, lhs_bound);
     let (rhs_min, rhs_max) = within(rhs_min, rhs_max, rhs_bound);
-    let (result, low, high) = match op {
+    let (result, mut low, mut high) = match op {
         BinOp::AddWithOverflow => (lhs.alu(Alu::Add, rhs), lhs_min + rhs_min, lhs_max + rhs_max),
         BinOp::SubWithOverflow => (lhs.alu(Alu::Sub, rhs), lhs_min - rhs_max, lhs_max - rhs_min),
         _ => {
@@ -7644,6 +8139,12 @@ fn overflowing(
             )
         }
     };
+    if op == BinOp::SubWithOverflow && let Some(value) = lhs.difference(rhs) {
+        let period = 1i128 << bits;
+        let possibilities: Vec<_> = [i128::from(value), i128::from(value) - period]
+            .into_iter().filter(|value| *value >= low && *value <= high).collect();
+        if let [value] = possibilities.as_slice() { low = *value; high = *value; }
+    }
     let (minimum, maximum) = if signed {
         (signed_min(bits) as i128, signed_max(bits) as i128)
     } else {

@@ -1,20 +1,16 @@
-use core::{mem::MaybeUninit, ptr};
+use core::{
+    polyasm::ebpf::{execute_with, instruction},
+    ptr,
+};
 
 use super::*;
 
-/// `progs/raw_tp_null_fail.c:9` to `:79`, the arguments of tracepoints: the
-/// first argument of `bpf_testmod_test_raw_tp_null_tp` and the second of
-/// `sched_pi_setprio` (`pi_task`), both nullable, loaded through with no
-/// null check; `info`, the second argument of `signal_generate`, compared
-/// with 1 in a `raw_tp` and a `tp_btf` program, and loaded through past `if
-/// r1 == 0`, as is the second argument of `signal_deliver` with no check,
-/// the kernel typing both as scalars; and the nullable first argument of
-/// `sched_process_wait` loaded through with no null check and past one.
-/// `__failure __msg("R1 invalid mem access 'trusted_ptr_or_null_'")`
-/// (twice), `__success` (twice), `__failure __msg("R1 invalid mem access
-/// 'scalar'")` (twice), `__failure __msg("R1 invalid mem access
-/// 'trusted_ptr_or_null_'")` and `__success`: the kernel loads the third,
-/// the fourth and the eighth program and ends the other five.
+/// Scalar and nullable-memory operations from progs/raw_tp_null_fail.c.
+/// Two scalar inputs are compared with 1. The encoded address accesses keep
+/// all 64 input bits and read four bytes, with a zero branch in the generate
+/// case. Raw-pointer inputs perform an eight-byte or four-byte read; the
+/// checked optional reference performs its four-byte read in the Some branch.
+/// Every completed path returns 0.
 const _: () = {
     #[inline(never)]
     fn test_raw_tp_null_sched_pi_setprio_arg_2(pi_task: *const u8) -> u64 {
@@ -47,17 +43,25 @@ const _: () = {
 
     #[inline(never)]
     fn test_tp_btf_signal_generate_info_no_deref(info: u64) -> u64 {
-        let r1 = info;
-        if r1 != 0 {
-            let _r1 = ended();
-        }
-        0
+        const PROGRAM: [u64; 5] = [
+            instruction(0xbf, 1, 0, 0, 0),
+            instruction(0x15, 1, 0, 1, 0),
+            instruction(0x61, 1, 1, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute_with::<0, 5, 0>(&PROGRAM, info, &[])
     }
 
     #[inline(never)]
     fn test_tp_btf_signal_deliver_info_no_deref(info: u64) -> u64 {
-        let _r1 = info;
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0xbf, 1, 0, 0, 0),
+            instruction(0x61, 1, 1, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute_with::<0, 4, 0>(&PROGRAM, info, &[])
     }
 
     #[inline(never)]
@@ -67,9 +71,21 @@ const _: () = {
         0
     }
 
+    #[inline(never)]
+    fn test_raw_tp_null_sched_process_wait_arg_1_checked(
+        pid: Option<&u32>,
+    ) -> u64 {
+        if let Some(pid) = pid {
+            let r1 = ptr::from_ref(pid).cast::<u8>();
+            let _r1 = load32(r1, 0);
+        }
+        0
+    }
+
     holds!(
         test_raw_tp_signal_generate_info_scalar,
-        test_tp_btf_signal_generate_info_scalar     => [LinuxSafe, XDP]
+        test_tp_btf_signal_generate_info_scalar,
+        test_raw_tp_null_sched_process_wait_arg_1_checked => [LinuxSafe, XDP]
     );
     breaks!(
         test_raw_tp_null_sched_pi_setprio_arg_2,

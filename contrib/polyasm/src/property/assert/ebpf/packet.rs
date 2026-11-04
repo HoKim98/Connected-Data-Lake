@@ -18,6 +18,19 @@ const _: () = {
 
     #[inline(never)]
     fn direct_packet_access_test1(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 <= r3 && length >= 8 {
+            let _r0 = load8(r2, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn direct_packet_access_test1_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -56,12 +69,6 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn direct_packet_access_test3() -> u64 {
-        let _r2 = ended();
-        0
-    }
-
-    #[inline(never)]
     fn direct_packet_access_test4_write(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
@@ -79,9 +86,7 @@ const _: () = {
         direct_packet_access_test2,
         direct_packet_access_test4_write     => [LinuxSafe, XDP]
     );
-    breaks!(
-        direct_packet_access_test3     => [LinuxSafe, XDP]
-    );
+    breaks!(direct_packet_access_test1_wrap => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_direct_packet_access.c:115` to `:249`, "direct packet
@@ -99,6 +104,20 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn pkt_end_reg_good_access(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r3 < r0 || length < 8 {
+            return 1;
+        }
+        let _r0 = load8(r2, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn pkt_end_reg_good_access_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -139,6 +158,26 @@ const _: () = {
 
     #[inline(never)]
     fn test8_double_test_variant_1(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if length < 8 {
+            return 1;
+        }
+        if r3 < r0 {
+            if r0 <= r3 {
+                let _r0 = load8(r2, 0);
+            }
+            return 1;
+        }
+        let _r0 = load8(r2, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn test8_double_test_variant_1_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -155,6 +194,23 @@ const _: () = {
 
     #[inline(never)]
     fn test9_double_test_variant_2(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r3 < r0 || length < 8 {
+            return 1;
+        }
+        if r0 <= r3 {
+            let _r0 = load8(r2, 0);
+        }
+        let _r0 = load8(r2, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn test9_double_test_variant_2_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -186,6 +242,11 @@ const _: () = {
         pkt_end_reg_good_access,
         test8_double_test_variant_1,
         test9_double_test_variant_2     => [LinuxSafe, XDP]
+    );
+    breaks!(
+        pkt_end_reg_good_access_wrap,
+        test8_double_test_variant_1_wrap,
+        test9_double_test_variant_2_wrap => [LinuxSafe, XDP]
     );
     breaks!(
         pkt_end_reg_bad_access,
@@ -265,6 +326,23 @@ const _: () = {
 
     #[inline(never)]
     fn _0_const_imm_good_access(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(22);
+        if r0 > r3 || length < 22 {
+            return 0;
+        }
+        let mut r5: u64 = 12;
+        r5 >>= 4;
+        let r6 = r2.wrapping_add(offset(r5));
+        let _r0 = load8(r6, 0);
+        1
+    }
+
+    #[inline(never)]
+    fn _0_const_imm_good_access_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -285,6 +363,7 @@ const _: () = {
         access_test13_branches_good_access,
         _0_const_imm_good_access     => [LinuxSafe, XDP]
     );
+    breaks!(_0_const_imm_good_access_wrap => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_direct_packet_access.c:365` to `:436`, "direct packet
@@ -550,6 +629,19 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test25_marking_on_good_access(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 < r3 && length >= 9 {
+            let _r0 = load8(r2, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test25_marking_on_good_access_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -574,6 +666,19 @@ const _: () = {
 
     #[inline(never)]
     fn test27_marking_on_good_access(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r3 > r0 && length >= 9 {
+            let _r0 = load8(r2, 0);
+        }
+        1
+    }
+
+    #[inline(never)]
+    fn test27_marking_on_good_access_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -607,6 +712,20 @@ const _: () = {
 
     #[inline(never)]
     fn reg_pkt_end_in_subprog(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r6 = packet.start;
+        let r2 = packet.end;
+        let r3 = r6.wrapping_add(8);
+        let r0 = reg_pkt_end_in_subprog__1(r2, r3);
+        if r0 != 0 && length >= 8 {
+            let _r0 = load8(r6, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn reg_pkt_end_in_subprog_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r6 = packet.start;
         let r2 = packet.end;
@@ -623,6 +742,11 @@ const _: () = {
         test27_marking_on_good_access,
         reg_pkt_end_in_subprog,
         => [LinuxSafe, XDP]
+    );
+    breaks!(
+        test25_marking_on_good_access_wrap,
+        test27_marking_on_good_access_wrap,
+        reg_pkt_end_in_subprog_wrap => [LinuxSafe, XDP]
     );
     breaks!(
         test26_marking_on_bad_access,

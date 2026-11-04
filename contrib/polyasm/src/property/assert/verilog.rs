@@ -643,11 +643,12 @@ const _: () = {
     breaks!(count, bounded, spin => [StaticClock]);
 };
 
-/// Calls. Yosys ends a recursive function over a runtime argument (`Deep
-/// recursion in AST simplifier`), the machine ends a call through a register
-/// (`this Verilog design has no CallIndirect call stack`) and a call of a
-/// function outside the image (`no host call`), and Yosys ends the import of
-/// a foreign function (`import "DPI-C"`, `syntax error`).
+/// Calls. An identified local function target resolves like a direct local
+/// call. A function pointer supplied as an input keeps an open target, and the
+/// machine ends that register call (`this Verilog design has no CallIndirect
+/// call stack`). Yosys ends recursion over a runtime argument (`Deep recursion
+/// in AST simplifier`) and a foreign import (`import "DPI-C"`, `syntax error`);
+/// the machine ends a call of a function outside the image (`no host call`).
 const _: () = {
     #[inline(never)]
     fn descend(depth: u32) -> u32 {
@@ -669,6 +670,11 @@ const _: () = {
         function(value)
     }
 
+    #[inline(never)]
+    fn indirect_input(value: u32, function: fn(u32) -> u32) -> u32 {
+        function(value)
+    }
+
     unsafe extern "C" {
         safe fn polyasm_assert_verilog_foreign(value: u32) -> u32;
     }
@@ -683,8 +689,8 @@ const _: () = {
         twice(value) ^ 1
     }
 
-    holds!(local => [Verilog]);
-    breaks!(descend, indirect, foreign => [Verilog]);
+    holds!(indirect, local => [Verilog]);
+    breaks!(descend, indirect_input, foreign => [Verilog]);
 };
 
 /// The return stack. The machine holds 64 records for one call chain

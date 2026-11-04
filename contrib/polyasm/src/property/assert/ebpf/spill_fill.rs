@@ -1,4 +1,7 @@
-use core::mem::MaybeUninit;
+use core::{
+    mem::MaybeUninit,
+    polyasm::ebpf::{execute_with, instruction},
+};
 
 use super::*;
 
@@ -201,16 +204,21 @@ const _: () = {
 
     #[inline(never)]
     fn addr_offset_to_buffer_start(packet: &[u8]) -> u64 {
-        let r2 = packet.as_ptr();
-        let r3 = packet.len();
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
+        let range = packet.as_ptr_range();
+        let r2 = range.start;
+        let r3 = range.end;
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r4 = u64::from(20_u32);
         store32(r10, -8, r4);
         store32(r10, -4, r4);
         let r4 = load32(r10, -4);
-        let r0 = offset(r4);
-        if r0 <= r3 {
+        let mut r0 = r2;
+        r0 = r0.wrapping_add(offset(r4));
+        'exit: {
+            if r0 > r3 {
+                break 'exit;
+            }
             let _r0 = load32(r2, 0);
         }
         0
@@ -454,12 +462,14 @@ const _: () = {
 /// `stack_load_preserves_const_precision_subreg`: the 2-byte global
 /// `two_byte_buf` moves by the fill of the constant 1 the program stores
 /// with `BPF_ST_MEM` at `r10 - 8` and spills from `r0 = 1` at `r10 - 16`
-/// (8 bytes, or 4 bytes for the second program, which then loads both
-/// slots whole), and the byte store lands on its second byte
+/// (8-byte stores and reloads in the first program, 4-byte stores and reloads
+/// in the subregister program), and the byte store lands on its second byte
 /// (`__msg("10: R1=map_value(map=.data.two_byte_,ks=4,vs=2,imm=1) R2=1")`
 /// and the precision lines of the log). `SEC("raw_tp") __log_level(2)
 /// __flag(BPF_F_TEST_STATE_FREQ) __success`: the kernel loads both
 /// programs.
+/// The subregister original returns 0 after its two byte stores. The
+/// companion with wider reads preserves the two extra load64 operations.
 const _: () = {
     #[inline(never)]
     fn stack_load_preserves_const_precision(two_byte_buf: &mut [u8; 2]) -> u64 {
@@ -490,12 +500,31 @@ const _: () = {
         store8(buffer.wrapping_add(offset(r2)), 0, r2);
         let r2 = load32(r10, -16);
         store8(buffer.wrapping_add(offset(r2)), 0, r2);
+        0
+    }
+
+    // Both wide reads include the four unwritten upper bytes of their slots.
+    #[inline(never)]
+    fn stack_load_preserves_const_precision_subreg_wide_read(
+        two_byte_buf: &mut [u8; 2],
+    ) -> u64 {
+        let mut frame = MaybeUninit::<[u8; 16]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(16);
+        store32(r10, -8, 1);
+        let r0: u64 = 1;
+        store32(r10, -16, r0);
+        let buffer = two_byte_buf.as_mut_ptr();
+        let r2 = load32(r10, -8);
+        store8(buffer.wrapping_add(offset(r2)), 0, r2);
+        let r2 = load32(r10, -16);
+        store8(buffer.wrapping_add(offset(r2)), 0, r2);
         let _r2 = load64(r10, -8);
         let _r2 = load64(r10, -16);
         0
     }
 
     holds!(stack_load_preserves_const_precision, stack_load_preserves_const_precision_subreg => [LinuxSafe, XDP]);
+    breaks!(stack_load_preserves_const_precision_subreg_wide_read => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_spill_fill.c:819` to `:1041`, the ranges and identities
@@ -893,16 +922,41 @@ const _: () = {
     breaks!(partial_fill_from_cleaned_pointer_spill => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_spill_fill.c:1406`, `imprecise_scalar_spill_half_dead`:
-/// `r6` holds 0 or 100500 by a random comparison with 42, spills at
-/// `r10 - 8`, and the 4-byte fill of the high half at `r10 - 4` moves the
-/// 1-byte global `single_byte_buf` before a 1-byte load. The kernel reads
-/// the dead high half of the spill as unknown bytes. `SEC("raw_tp")
-/// __failure __msg("access may be outside object bounds")
-/// __flag(BPF_F_TEST_STATE_FREQ)`: the kernel ends the load.
+/// `progs/verifier_spill_fill.c`, `imprecise_scalar_spill_half_dead` on
+/// Linux master: `r6` holds 0 or 100500 after comparing the scalar input
+/// with 42. Two `goto +0` checkpoints surround the spill at `r10 - 8`,
+/// followed by a 4-byte refill at `r10 - 4` and a byte read through the
+/// resulting offset into the one-byte input. Flags 8 retain the checkpoints;
+/// Linux opens the dead high half's range and rejects the buffer access.
+/// The runtime high half is zero on both branches. The Rust companion keeps
+/// the memory operations, and the masked instruction companion adds an
+/// explicit `AND64 r7, 0` after the refill to close the offset range.
 const _: () = {
     #[inline(never)]
     fn imprecise_scalar_spill_half_dead(
+        single_byte_buf: &[u8; 1],
+        random: u64,
+    ) -> u64 {
+        const PROGRAM: [u64; 13] = [
+            instruction(0x25, 0, 0, 2, 42),
+            instruction(0xb7, 6, 0, 0, 0),
+            instruction(0x05, 0, 0, 1, 0),
+            instruction(0xb7, 6, 0, 0, 100500),
+            instruction(0x05, 0, 0, 0, 0),
+            instruction(0x7b, 10, 6, -8, 0),
+            instruction(0x05, 0, 0, 0, 0),
+            instruction(0x61, 7, 10, -4, 0),
+            instruction(0x18, 1, 2, 0, 0),
+            instruction(0, 0, 0, 0, 0),
+            instruction(0x0f, 1, 7, 0, 0),
+            instruction(0x71, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute_with::<8, 13, 1>(&PROGRAM, random, single_byte_buf)
+    }
+
+    #[inline(never)]
+    fn imprecise_scalar_spill_half_dead_rust(
         single_byte_buf: &[u8; 1],
         random: u64,
     ) -> u64 {
@@ -917,6 +971,33 @@ const _: () = {
         load8(r1, 0)
     }
 
+    #[inline(never)]
+    fn imprecise_scalar_spill_half_dead_masked(
+        single_byte_buf: &[u8; 1],
+        random: u64,
+    ) -> u64 {
+        const PROGRAM: [u64; 14] = [
+            instruction(0x25, 0, 0, 2, 42),
+            instruction(0xb7, 6, 0, 0, 0),
+            instruction(0x05, 0, 0, 1, 0),
+            instruction(0xb7, 6, 0, 0, 100500),
+            instruction(0x05, 0, 0, 0, 0),
+            instruction(0x7b, 10, 6, -8, 0),
+            instruction(0x05, 0, 0, 0, 0),
+            instruction(0x61, 7, 10, -4, 0),
+            instruction(0x57, 7, 0, 0, 0),
+            instruction(0x18, 1, 2, 0, 0),
+            instruction(0, 0, 0, 0, 0),
+            instruction(0x0f, 1, 7, 0, 0),
+            instruction(0x71, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute_with::<8, 14, 1>(&PROGRAM, random, single_byte_buf)
+    }
+
+    holds!(imprecise_scalar_spill_half_dead => [EBPF]);
+    holds!(imprecise_scalar_spill_half_dead_rust => [LinuxSafe, XDP]);
+    holds!(imprecise_scalar_spill_half_dead_masked => [EBPF, LinuxSafe, XDP]);
     breaks!(imprecise_scalar_spill_half_dead => [LinuxSafe, XDP]);
 };
 

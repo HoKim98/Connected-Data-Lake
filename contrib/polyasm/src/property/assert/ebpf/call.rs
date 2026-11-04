@@ -592,6 +592,9 @@ const _: () = {
 };
 
 /// Scalar and memory operations from `progs/verifier_bpf_fastcall.c:601`.
+/// Positive variants start with eight initialized zero bytes. The
+/// uninitialized companions preserve the branch at 42, the conditional
+/// eight-byte store, each scalar-input read and the final eight-byte load.
 const _: () = {
     #[inline(never)]
     fn helper_call_does_not_prevent_bpf_fastcall(scalars: &mut &[u64]) -> u64 {
@@ -626,6 +629,23 @@ const _: () = {
 
     #[inline(never)]
     fn jump_to_call(random: u64, scalars: &mut &[u64]) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let r0 = random;
+        let r1: u64 = 1;
+        'l0: {
+            if r0 == 42 {
+                break 'l0;
+            }
+            store64(r10, -8, r1);
+        }
+        let r0 = next_scalar(scalars);
+        let _r1 = load64(r10, -8);
+        r0
+    }
+
+    #[inline(never)]
+    fn jump_to_call_uninitialized(random: u64, scalars: &mut &[u64]) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let r0 = random;
@@ -643,6 +663,23 @@ const _: () = {
 
     #[inline(never)]
     fn jump_to_fill(random: u64, scalars: &mut &[u64]) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let mut r0 = random;
+        let r1: u64 = 1;
+        'l0: {
+            if r0 == 42 {
+                break 'l0;
+            }
+            store64(r10, -8, r1);
+            r0 = next_scalar(scalars);
+        }
+        let _r1 = load64(r10, -8);
+        r0
+    }
+
+    #[inline(never)]
+    fn jump_to_fill_uninitialized(random: u64, scalars: &mut &[u64]) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r0 = random;
@@ -660,6 +697,26 @@ const _: () = {
 
     #[inline(never)]
     fn unconditional_jump_to_fill(random: u64, scalars: &mut &[u64]) -> u64 {
+        let mut frame = [0_u8; 8];
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let mut r0 = random;
+        let r1: u64 = 1;
+        'l1: {
+            if r0 == 42 {
+                break 'l1;
+            }
+            store64(r10, -8, r1);
+            r0 = next_scalar(scalars);
+        }
+        let _r1 = load64(r10, -8);
+        r0
+    }
+
+    #[inline(never)]
+    fn unconditional_jump_to_fill_uninitialized(
+        random: u64,
+        scalars: &mut &[u64],
+    ) -> u64 {
         let mut frame = MaybeUninit::<[u8; 8]>::uninit();
         let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
         let mut r0 = random;
@@ -681,6 +738,11 @@ const _: () = {
         jump_to_call,
         jump_to_fill,
         unconditional_jump_to_fill     => [LinuxSafe, XDP]
+    );
+    breaks!(
+        jump_to_call_uninitialized,
+        jump_to_fill_uninitialized,
+        unconditional_jump_to_fill_uninitialized => [LinuxSafe, XDP]
     );
 };
 
@@ -3199,6 +3261,27 @@ const _: () = {
         spill(r4, r2);
         let mut r5: u64 = 0;
         'insn15: {
+            if r0 > r3 || packet.len() < 8 {
+                break 'insn15;
+            }
+            r5 = 1;
+            let r2 = fill(r4);
+            store32(r2, 0, 0);
+        }
+        r5
+    }
+
+    // Preserve the original comparison for an empty slice at usize::MAX - 7.
+    #[inline(never)]
+    fn subprog_7_flag_wrap(packet: &mut [u8], r4: *mut u8) -> u64 {
+        let range = packet.as_mut_ptr_range();
+        let r2 = range.start;
+        let r3 = range.end;
+        let mut r0 = r2;
+        r0 = r0.wrapping_add(8);
+        spill(r4, r2);
+        let mut r5: u64 = 0;
+        'insn15: {
             if r0 > r3 {
                 break 'insn15;
             }
@@ -3226,8 +3309,46 @@ const _: () = {
         r0
     }
 
+    // Keep the caller's spill, returned flag, fill, and conditional write.
+    #[inline(never)]
+    fn calls_pkt_ptr_spill_into_caller_stack_3_wrap(packet: &mut [u8]) -> u64 {
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let mut r4 = r10;
+        r4 = r4.wrapping_offset(-8);
+        let r0 = subprog_7_flag_wrap(packet, r4);
+        'insn6: {
+            if r0 == 0 {
+                break 'insn6;
+            }
+            let r4 = fill(r10.wrapping_offset(-8));
+            store32(r4, 0, 0);
+        }
+        r0
+    }
+
     #[inline(never)]
     fn subprog_7_direct(packet: &mut [u8], r4: *mut u8) -> u64 {
+        let range = packet.as_mut_ptr_range();
+        let r2 = range.start;
+        let r3 = range.end;
+        let mut r0 = r2;
+        r0 = r0.wrapping_add(8);
+        spill(r4, r2);
+        let mut r5: u64 = 0;
+        'insn14: {
+            if r0 > r3 || packet.len() < 8 {
+                break 'insn14;
+            }
+            r5 = 1;
+            store32(r2, 0, 0);
+        }
+        r5
+    }
+
+    // Preserve the original comparison for an empty slice at usize::MAX - 7.
+    #[inline(never)]
+    fn subprog_7_direct_wrap(packet: &mut [u8], r4: *mut u8) -> u64 {
         let range = packet.as_mut_ptr_range();
         let r2 = range.start;
         let r3 = range.end;
@@ -3262,6 +3383,24 @@ const _: () = {
         r0
     }
 
+    // Keep the caller's spill, returned flag, fill, and conditional write.
+    #[inline(never)]
+    fn calls_pkt_ptr_spill_into_caller_stack_4_wrap(packet: &mut [u8]) -> u64 {
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let mut r4 = r10;
+        r4 = r4.wrapping_offset(-8);
+        let r0 = subprog_7_direct_wrap(packet, r4);
+        'insn6: {
+            if r0 == 0 {
+                break 'insn6;
+            }
+            let r4 = fill(r10.wrapping_offset(-8));
+            store32(r4, 0, 0);
+        }
+        r0
+    }
+
     holds!(
         calls_pkt_ptr_spill_into_caller_stack_scalar_return,
         calls_pkt_ptr_spill_into_caller_stack_3,
@@ -3269,6 +3408,11 @@ const _: () = {
     breaks!(calls_pkt_ptr_spill_into_caller_stack_2      => [LinuxSafe, XDP]);
 
     breaks!(calls_pkt_ptr_spill_into_caller_stack => [LinuxSafe, XDP]);
+
+    breaks!(
+        calls_pkt_ptr_spill_into_caller_stack_3_wrap,
+        calls_pkt_ptr_spill_into_caller_stack_4_wrap => [LinuxSafe, XDP]
+    );
 };
 
 /// Scalar and memory operations from `verifier/calls.c:2069`.

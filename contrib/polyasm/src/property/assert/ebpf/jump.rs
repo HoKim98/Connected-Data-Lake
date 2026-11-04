@@ -4128,41 +4128,70 @@ const _: () = {
     }
 };
 
-/// Scalar and memory operations from `lib/test_bpf.c:14484`.
+/// Encoded staggered jumps from Linux lib/test_bpf.c:
+/// __bpf_fill_staggered_jumps and its 45 Staggered jumps entries.
+/// The four-instruction preamble and 10923 three-instruction groups occupy
+/// 32773 slots. The final group's third slot is EXIT. Every successful path
+/// visits each group once, executes 32773 slots, and returns 10923.
 const _: () = {
-    #[rustc_macro_transparency = "semiopaque"]
-    macro sequence($r0:ident, $taken:expr) {{
-        let mut pc: i64 = STAGGERED_SIZE / 2;
-        loop {
-            let off = if pc < STAGGERED_SIZE / 2 {
-                STAGGERED_SIZE.wrapping_sub(pc.wrapping_mul(2))
-            } else {
-                STAGGERED_SIZE
-                    .wrapping_sub(pc.wrapping_mul(2))
-                    .wrapping_sub(1)
-            };
-            let loc = off.unsigned_abs();
-            if $r0 != loc.wrapping_sub(1) {
-                return $r0;
+    use core::polyasm::ebpf::{execute, instruction};
+
+    const STAGGERED_LEN: usize = 4 + 3 * (STAGGERED_SIZE as usize + 1);
+
+    const BPF_JEQ: u8 = 0x10;
+    const BPF_JGT: u8 = 0x20;
+    const BPF_JGE: u8 = 0x30;
+    const BPF_JSET: u8 = 0x40;
+    const BPF_JNE: u8 = 0x50;
+    const BPF_JSGT: u8 = 0x60;
+    const BPF_JSGE: u8 = 0x70;
+    const BPF_JLT: u8 = 0xa0;
+    const BPF_JLE: u8 = 0xb0;
+    const BPF_JSLT: u8 = 0xc0;
+    const BPF_JSLE: u8 = 0xd0;
+
+    const fn staggered(jump: u64, r1: i32, r2: i32) -> [u64; STAGGERED_LEN] {
+        let mut program = [0; STAGGERED_LEN];
+        program[0] = instruction(0xb7, 0, 0, 0, 0);
+        program[1] = instruction(0xb7, 1, 0, 0, r1);
+        program[2] = instruction(0xb7, 2, 0, 0, r2);
+        program[3] =
+            instruction(0x05, 0, 0, (3 * STAGGERED_SIZE / 2) as i16, 0);
+
+        let mut ind = 0;
+        let mut off = STAGGERED_SIZE;
+        while ind <= STAGGERED_SIZE {
+            if off == 0 {
+                off -= 1;
             }
-            $r0 = loc;
-            if pc == STAGGERED_SIZE {
-                return $r0;
-            }
-            pc = if $taken {
-                pc.wrapping_add(off)
-            } else {
-                pc.wrapping_add(1)
-            };
+            let loc = off.abs() as i32;
+            let base = (4 + 3 * ind) as usize;
+            program[base] = instruction(
+                0x55,
+                0,
+                0,
+                (3 * (STAGGERED_SIZE - ind) + 1) as i16,
+                loc - 1,
+            );
+            program[base + 1] = instruction(0xb7, 0, 0, 0, loc);
+            // Copy the selected branch and replace only its relative offset.
+            program[base + 2] = (jump & !(0xffff_u64 << 16))
+                | (((3 * (off - 1)) as i16 as u16 as u64) << 16);
+            ind += 1;
+            off -= 2;
         }
-    }}
+
+        program[STAGGERED_LEN - 1] = instruction(0x95, 0, 0, 0, 0);
+        program
+    }
 
     #[inline(never)]
     fn staggered_jumps_jmp_ja() -> u64 {
-        let mut r0: u64 = 0;
-        let _r1: u64 = 0;
-        let _r2: u64 = 0;
-        sequence!(r0, true)
+        const PROGRAM: [u64; STAGGERED_LEN] =
+            staggered(instruction(0x05, 0, 0, 0, 0), 0, 0);
+        let result = execute(&PROGRAM);
+        assert!(result == (STAGGERED_SIZE + 1) as u64);
+        result
     }
 
     #[rustc_macro_transparency = "semiopaque"]
@@ -4170,10 +4199,20 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name() -> u64 {
-                let mut r0: u64 = 0;
-                let r1 = i64::from($r1).cast_unsigned();
-                let _r2: u64 = 0;
-                sequence!(r0, taken!($width $op r1, i64::from($imm).cast_unsigned()))
+                const PROGRAM: [u64; STAGGERED_LEN] = staggered(
+                    instruction(
+                        $op | if $width == 32 { 0x06 } else { 0x05 },
+                        1,
+                        0,
+                        0,
+                        $imm,
+                    ),
+                    $r1,
+                    0,
+                );
+                let result = execute(&PROGRAM);
+                assert!(result == (STAGGERED_SIZE + 1) as u64);
+                result
             }
         )+
 
@@ -4185,10 +4224,20 @@ const _: () = {
         $(
             #[inline(never)]
             fn $name() -> u64 {
-                let mut r0: u64 = 0;
-                let r1 = i64::from($r1).cast_unsigned();
-                let r2 = i64::from($r2).cast_unsigned();
-                sequence!(r0, taken!($width $op r1, r2))
+                const PROGRAM: [u64; STAGGERED_LEN] = staggered(
+                    instruction(
+                        $op | 0x08 | if $width == 32 { 0x06 } else { 0x05 },
+                        1,
+                        2,
+                        0,
+                        0,
+                    ),
+                    $r1,
+                    $r2,
+                );
+                let result = execute(&PROGRAM);
+                assert!(result == (STAGGERED_SIZE + 1) as u64);
+                result
             }
         )+
 

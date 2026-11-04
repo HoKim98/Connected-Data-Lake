@@ -16,6 +16,8 @@ pub(crate) const ADMISSION_BATCH: usize = 8;
 // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
 // 반응할 수 있도록 실시간성을 보장해라."
 pub(crate) const SUBMISSION_BATCH: usize = 32;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const CATALOG_ENTRIES: usize = 32;
 pub(crate) const READ_RETRY_TICKS: u64 = 1;
 pub const READY_RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -32,6 +34,8 @@ pub const QUEUE_CAPACITY: i32 = 64;
 pub const REPLY_CAPACITY: i32 = 1;
 pub const FRAME_BYTES: usize = 262_144;
 pub const PREFIX_BYTES: usize = 4;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const BYTE_REPRESENTATION: &str = "UTF-8 text or a byte array";
 // 교시: "샤딩과 RAFT의 경우, 각각 wasm-direct-shard, wasm-direct-raft
 // crate 로 library 를 만들어 의존성으로 사용한다."
 pub const TICK_MILLISECONDS: u64 = 100;
@@ -48,6 +52,9 @@ pub const FRAME_PAYLOAD_DIVISOR: usize = 8;
 // 내에, 99% 가 20ms 내에, 최악의 경우가 80ms 내에 반응할 수 있도록
 // 실시간성을 보장해라."
 pub const REPLICATION_PAYLOAD_BYTES: usize = 32 << 10;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const RETAINED_LOG_BYTES: usize = 16 << 20;
+pub(crate) const RETAINED_LOG_ENTRIES: usize = 32;
 pub const INITIAL_SEQUENCE: u64 = 1;
 pub const FIRST_INDEX: u64 = 1;
 pub const JOURNAL_ROOT: &str = "/tmp/wasm-direct-raft";
@@ -61,13 +68,27 @@ pub const JOURNAL_FRAME_BYTES: usize = 2;
 // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
 // 반응할 수 있도록 실시간성을 보장해라."
 pub const JOURNAL_COMPACT_MULTIPLIER: usize = 2;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub const JOURNAL_CHECKPOINT_BYTES: usize = 64 << 20;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const CHECKPOINT_RECORDS: usize = 4;
+// 교시: "최악의 경우가 80ms 내에 반응할 수 있도록"
+pub(crate) const STORAGE_BUDGET_MILLISECONDS: i64 = 80;
+// 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+pub(crate) const DIAGNOSTIC_FD: i32 = 2;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const SNAPSHOT_PACK_BYTES: usize = 1024;
 pub const DIRECTORY_MODE: u32 = 0o700;
 pub const REQUEST_TICKS: u64 = 100;
 pub const IO_MILLISECONDS: u64 = 10;
 // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
 // 반응할 수 있도록 실시간성을 보장해라."
 pub const IO_TIMEOUT_MILLISECONDS: u64 = 10_000;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const IO_RETRY_MICROSECONDS: u64 = 100;
 pub const CONNECTION_IDLE_MILLISECONDS: u64 = 5_000;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const REQUEST_START_BYTES: usize = 1;
 pub const SNAPSHOT_BYTES: usize = 67_108_864;
 pub const GROUP: &str = "raft";
 pub const ARG_DISCOVERY: &str = "raft-discovery";

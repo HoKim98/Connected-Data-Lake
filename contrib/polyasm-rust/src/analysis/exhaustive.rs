@@ -1595,6 +1595,29 @@ impl<'tcx> Walk<'tcx> {
             | sym::assert_inhabited
             | sym::assert_zero_valid
             | sym::assert_mem_uninitialized_valid => Some(empty()),
+            // Backend constant discovery can answer either boolean. The
+            // interval walk retains both branches; this exact walk stays open.
+            sym::is_val_statically_known => None,
+            sym::saturating_add | sym::saturating_sub => (|| {
+                let (width, signed) = integer(self)?;
+                let (lhs, rhs) = (operand(0)?, operand(1)?);
+                if width == 0 || lhs.len() != width || rhs.len() != width { return None; }
+                let add = name == sym::saturating_add;
+                let (value, carry) = if add {
+                    self.diagrams.add(lhs, rhs, FALSE)
+                } else { self.diagrams.sub(lhs, rhs) };
+                let (overflow, saturated) = if signed {
+                    let sign = lhs[width - 1];
+                    let different = self.diagrams.xor(sign, rhs[width - 1]);
+                    let possible = if add { self.diagrams.not(different) } else { different };
+                    let changed = self.diagrams.xor(sign, value[width - 1]);
+                    let overflow = self.diagrams.and(possible, changed);
+                    let mut minimum = vec![FALSE; width]; minimum[width - 1] = TRUE;
+                    let mut maximum = vec![TRUE; width]; maximum[width - 1] = FALSE;
+                    (overflow, self.diagrams.select(sign, &minimum, &maximum))
+                } else { (carry, vec![if add { TRUE } else { FALSE }; width]) };
+                Some(bits(self.diagrams.select(overflow, &saturated, &value)))
+            })(),
             sym::rotate_left | sym::rotate_right => (|| {
                 let (width, _) = integer(self)?;
                 let value = operand(0)?;

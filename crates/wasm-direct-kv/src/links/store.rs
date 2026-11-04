@@ -1,13 +1,14 @@
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use core::mem;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use wasm_direct_core::{builtins, error::ErrorKind, result::Result};
 use wasm_direct_raft::{Application, Operation};
 
 use super::{
-    consts,
-    model::{Answer, Config, Create, Link, Mutation},
+    consts, encoding,
+    model::{Answer, BatchMutation, BatchValues, Config, Create, Link, Mutation},
 };
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
@@ -17,11 +18,22 @@ pub struct Store {
     bytes: usize,
     capacity: usize,
     memory_bytes: usize,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // Decoded states belong to this owner. A read still supplies its freshly
+    // quorum-confirmed snapshot and must match every encoded byte.
+    encoded: Vec<u8>,
+    decoded: BTreeMap<Vec<u8>, (Links, usize)>,
+    decoded_bytes: usize,
 }
 
 #[derive(Default, Deserialize, Serialize)]
 struct Links {
     links: BTreeMap<String, Link>,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // Generic namespace values use their own partition; original link
+    // snapshots retain their destinations, collision rules and expiry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    values: BTreeMap<String, (String, u64)>,
 }
 
 impl Store {
@@ -31,6 +43,9 @@ impl Store {
             bytes: 0,
             capacity: config.capacity,
             memory_bytes: config.memory_bytes,
+            encoded: Vec::new(),
+            decoded: BTreeMap::new(),
+            decoded_bytes: 0,
         }
     }
 
@@ -47,6 +62,43 @@ impl Store {
 
     fn size(key: &str, link: &Link) -> usize {
         key.len() + serde_json::to_vec(link).unwrap().len()
+    }
+
+    fn state_size(links: &Links) -> usize {
+        links
+            .links
+            .iter()
+            .map(|(key, link)| Self::size(key, link))
+            .sum::<usize>()
+            + links
+                .values
+                .iter()
+                .map(|(key, (value, _))| {
+                    key.len() + value.len() + size_of::<u64>()
+                })
+                .sum::<usize>()
+    }
+
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    fn values(&self, mutation: &BatchMutation) -> Result<Vec<u8>> {
+        let values: Vec<_> = mutation
+            .batch
+            .gets
+            .iter()
+            .map(|key| {
+                self.links
+                    .values
+                    .get(key)
+                    .filter(|(_, expiry)| *expiry > mutation.now)
+            })
+            .collect();
+        encoding::encode(serde_json::to_vec(&Answer::new(
+            consts::HTTP_OK,
+            BatchValues {
+                written: mutation.batch.puts.len(),
+                values,
+            },
+        ))?)
     }
 
     // 교시: "key 는 당연하겠지만 짧을수록 좋고, 충돌나지 않음과 ...
@@ -78,6 +130,11 @@ impl Store {
 // crate 로 library 를 만들어 의존성으로 사용한다."
 impl Application for Store {
     async fn read(&self, operation: Operation) -> Result<Vec<u8>> {
+        if operation.namespace == consts::VALUES_NAMESPACE {
+            return self.values(&serde_json::from_slice(&encoding::decode(
+                &operation.payload,
+            )?)?);
+        }
         let now: u64 = serde_json::from_slice(&operation.payload)?;
         // 교시: "휘발성 등이 보장되어야 한다."
         // Reads enforce the original absolute expiry. Committed mutations
@@ -108,6 +165,49 @@ impl Application for Store {
     }
 
     async fn apply(&mut self, operation: Operation) -> Result<Vec<u8>> {
+        // A mutation invalidates the decoded snapshot identity before changing
+        // any value. An error restores the original committed bytes normally.
+        self.encoded.clear();
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." A committed batch applies each submitted write,
+        // then reads the resulting state. The library persists state
+        // and response together.
+        if operation.namespace == consts::VALUES_NAMESPACE {
+            let mutation: BatchMutation =
+                serde_json::from_slice(&encoding::decode(&operation.payload)?)?;
+            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+            // Reuse each existing value's allocation while applying every
+            // submitted byte and expiry. Capacity follows the same live data.
+            self.links.values.retain(|key, (value, expiry)| {
+                if *expiry > mutation.now {
+                    true
+                } else {
+                    self.bytes -= key.len() + value.len() + size_of::<u64>();
+                    false
+                }
+            });
+            for (key, value, expiry) in &mutation.batch.puts {
+                if let Some((previous, deadline)) =
+                    self.links.values.get_mut(key)
+                {
+                    self.bytes -= previous.len();
+                    self.bytes += value.len();
+                    previous.clone_from(value);
+                    *deadline = *expiry;
+                } else {
+                    self.bytes += key.len() + value.len() + size_of::<u64>();
+                    self.links
+                        .values
+                        .insert(key.clone(), (value.clone(), *expiry));
+                }
+            }
+            if self.links.values.len() > self.capacity
+                || self.bytes > self.memory_bytes
+            {
+                return Err(ErrorKind::OutOfMemory.into());
+            }
+            return self.values(&mutation);
+        }
         let key = String::from_utf8(operation.key)
             .map_err(|_| ErrorKind::InvalidInput)?;
         let Mutation { now, link } =
@@ -141,12 +241,52 @@ impl Application for Store {
     }
 
     async fn snapshot(&mut self) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&self.links)?)
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+        // The complete state remains an opaque durable library value.
+        // Lossless encoding avoids copying its expanded JSON at every layer.
+        let bytes = encoding::encode(serde_json::to_vec(&self.links)?)?;
+        self.encoded = bytes.clone();
+        Ok(bytes)
     }
 
     async fn restore(&mut self, snapshot: Vec<u8>) -> Result<()> {
-        let links: Links = serde_json::from_slice(&snapshot)?;
-        self.bytes = links.links.iter().map(|(k, v)| Self::size(k, v)).sum();
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." The exact committed snapshot selects its decoded
+        // state. Responses, quorum rounds, writes and persistence
+        // always execute for the request.
+        if !self.encoded.is_empty() && self.encoded == snapshot {
+            return Ok(());
+        }
+        let (links, bytes) = match self.decoded.remove(&snapshot) {
+            Some((links, bytes)) => {
+                self.decoded_bytes -= snapshot.len() + bytes;
+                (links, bytes)
+            }
+            None => {
+                let links: Links =
+                    serde_json::from_slice(&encoding::decode(&snapshot)?)?;
+                let bytes = Self::state_size(&links);
+                (links, bytes)
+            }
+        };
+        if !self.encoded.is_empty() {
+            let encoded = mem::take(&mut self.encoded);
+            let length = encoded.len();
+            self.decoded_bytes += length + self.bytes;
+            if let Some((_, previous)) = self
+                .decoded
+                .insert(encoded, (mem::take(&mut self.links), self.bytes))
+            {
+                self.decoded_bytes -= length + previous;
+            }
+        }
+        while self.decoded_bytes > self.memory_bytes {
+            if let Some((encoded, (_, bytes))) = self.decoded.pop_first() {
+                self.decoded_bytes -= encoded.len() + bytes;
+            }
+        }
+        self.encoded = snapshot;
+        self.bytes = bytes;
         self.links = links;
         Ok(())
     }

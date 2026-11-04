@@ -250,10 +250,11 @@ impl<'tcx> Initialized<'tcx> {
 struct State<'tcx> {
     locals: Locals<Initialized<'tcx>>,
     arguments: Vec<Initialized<'tcx>>,
+    globals: Globals<'tcx>,
 }
 
 impl<'tcx> State<'tcx> {
-    fn meet(&mut self, other: &Self) -> bool {
+    fn meet(&mut self, other: &Self, tcx: TyCtxt<'tcx>) -> bool {
         let mut changed = self.locals.join(&other.locals, Initialized::meet);
         for (current, incoming) in
             self.arguments.iter_mut().zip(&other.arguments)
@@ -262,7 +263,58 @@ impl<'tcx> State<'tcx> {
             changed |= next != *current;
             *current = next;
         }
+        changed |= self.globals.meet(&other.globals, tcx);
         changed
+    }
+}
+
+/// Mutable static values stay open, while their declared representation
+/// establishes the initialized bytes at a Rust entry boundary. Explicit
+/// writes and callees carry changes to those bytes independently of values.
+#[derive(Clone, Default, Eq, Hash, PartialEq)]
+struct Globals<'tcx> {
+    bytes: Vec<(DefId, Initialized<'tcx>)>,
+    open: bool,
+}
+
+impl<'tcx> Globals<'tcx> {
+    fn mutable(tcx: TyCtxt<'tcx>, id: DefId) -> bool {
+        tcx.is_mutable_static(id) || !tcx.type_of(id).instantiate_identity()
+            .skip_norm_wip().is_freeze(tcx, ty::TypingEnv::fully_monomorphized())
+    }
+
+    fn get(&self, tcx: TyCtxt<'tcx>, id: DefId) -> Initialized<'tcx> {
+        self.bytes.iter().find(|(held, _)| *held == id).map(|(_, bytes)| bytes.clone()).unwrap_or_else(|| {
+            let ty = tcx.type_of(id).instantiate_identity().skip_norm_wip();
+            if self.open || tcx.is_foreign_item(id) {
+                Initialized::unknown(memory_layout(tcx, ty).map_or(0, |layout| layout.bytes))
+            } else {
+                typed_value(tcx, ty)
+            }
+        })
+    }
+
+    fn meet(&mut self, other: &Self, tcx: TyCtxt<'tcx>) -> bool {
+        let mut next = Self { bytes: Default::default(), open: self.open || other.open };
+        for (id, _) in self.bytes.iter().chain(&other.bytes) {
+            next.set(*id, self.get(tcx, *id).meet(&other.get(tcx, *id)));
+        }
+        let changed = *self != next;
+        *self = next;
+        changed
+    }
+
+    fn set(&mut self, id: DefId, bytes: Initialized<'tcx>) {
+        let key = |id: DefId| (id.krate.as_u32(), id.index.as_u32());
+        match self.bytes.binary_search_by_key(&key(id), |(id, _)| key(*id)) {
+            Ok(at) => self.bytes[at].1 = bytes,
+            Err(at) => self.bytes.insert(at, (id, bytes)),
+        }
+    }
+
+    fn forget(&mut self) {
+        self.bytes.clear();
+        self.open = true;
     }
 }
 
@@ -285,6 +337,7 @@ struct Area {
 pub(super) struct Issue {
     pub(super) span: Span,
     pub(super) certain: bool,
+    pub(super) capabilities: u32,
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -293,12 +346,15 @@ struct Inputs<'tcx> {
     bytes: Vec<Initialized<'tcx>>,
     values: Vec<Initialized<'tcx>>,
     aliases: Vec<usize>,
+    globals: Globals<'tcx>,
 }
 
 #[derive(Clone)]
 struct Outcome<'tcx> {
+    returns: bool,
     arguments: Vec<Initialized<'tcx>>,
     returned: Initialized<'tcx>,
+    globals: Globals<'tcx>,
 }
 
 type Summaries<'tcx> = FxHashMap<
@@ -574,6 +630,7 @@ fn needs_tracking<'tcx>(
         || tcx.intrinsic(instance.def_id()).is_some()
         || tcx.is_foreign_item(instance.def_id())
         || super::instructions::is_execute(tcx, instance.def_id())
+        || super::instructions::is_alu(tcx, instance.def_id())
         || !visited.insert(instance)
     {
         return false;
@@ -604,7 +661,7 @@ fn needs_tracking<'tcx>(
             ) else {
                 return false;
             };
-            needs_tracking(tcx, callee, visited)
+            kernel::is_global(tcx, callee.def_id()) || needs_tracking(tcx, callee, visited)
         });
     found
 }
@@ -612,10 +669,12 @@ fn needs_tracking<'tcx>(
 pub(super) fn check<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
+    runtime_alu: bool,
 ) -> Option<Issue> {
     if !needs_tracking(tcx, instance, &mut FxHashSet::default()) {
         return None;
     }
+    let context = if runtime_alu { bounds::Context::runtime_alu() } else { bounds::Context::new() };
     walk(
         tcx,
         instance,
@@ -624,8 +683,41 @@ pub(super) fn check<'tcx>(
         None,
         &mut FxHashSet::default(),
         &mut Summaries::default(),
+        &context,
+        runtime_alu,
     )
     .err()
+}
+
+pub(super) fn callback<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    provenance: &[MemoryProvenance],
+    values: Option<&bounds::Arguments>,
+    slices: &slices::Arguments,
+    runtime: bool,
+) -> Option<Issue> {
+    let body = tcx.instance_mir(instance.def);
+    let mut inputs = Inputs {
+        provenance: provenance.to_vec(),
+        values: body.args_iter().map(|local| typed_value(tcx,
+            monomorphize(tcx, instance, body.local_decls[local].ty))).collect(),
+        // Actual initialized fields and nested bytes come from the current
+        // memory summary. Raw-pointer types alone establish zero such bytes.
+        bytes: provenance.iter().map(|source| Initialized::unknown(
+            source.access().map_or(0, |access| access.allocation.bytes))).collect(),
+        aliases: Vec::new(),
+        globals: Globals::default(),
+    };
+    for (index, source) in provenance.iter().enumerate() {
+        inputs.aliases.push(provenance[..index].iter().position(|prior|
+            matches!((prior, source), (MemoryProvenance::Proven { origin: a, .. },
+                MemoryProvenance::Proven { origin: b, .. }) if same_storage(*a, *b)))
+            .unwrap_or(index));
+    }
+    let context = if runtime { bounds::Context::runtime_alu() } else { bounds::Context::new() };
+    walk(tcx, instance, Some(&inputs), values, Some(slices),
+        &mut FxHashSet::default(), &mut Summaries::default(), &context, runtime).err()
 }
 
 struct Reading<'a, 'tcx> {
@@ -643,6 +735,22 @@ impl<'tcx> Reading<'_, 'tcx> {
 
     fn typed(&self, ty: Ty<'tcx>) -> Initialized<'tcx> {
         typed_value(self.tcx, ty)
+    }
+
+    fn forget_memory(&self, state: &mut State<'tcx>, borrowed: &[Local]) {
+        for local in borrowed {
+            state.locals.set(local.as_usize(), Initialized::unknown(
+                self.size(self.body.local_decls[*local].ty)));
+        }
+        for (index, bytes) in state.arguments.iter_mut().enumerate() {
+            let size = self.inputs.and_then(|inputs| inputs.provenance.get(index))
+                .and_then(|source| source.access()).map(|access| access.allocation.bytes)
+                .unwrap_or_else(|| self.body.args_iter().nth(index)
+                    .and_then(|local| monomorphize(self.tcx, self.instance,
+                        self.body.local_decls[local].ty).builtin_deref(true))
+                    .map_or(0, |pointee| self.size(pointee)));
+            *bytes = Initialized::unknown(size);
+        }
     }
 
     fn pointer(&self, provenance: MemoryProvenance, size: u64) -> Option<Area> {
@@ -664,7 +772,7 @@ impl<'tcx> Reading<'_, 'tcx> {
             MemoryOrigin::Constant(id) if !access.writable => {
                 Storage::Constant(id)
             }
-            MemoryOrigin::FixedStatic(id) if !access.writable => {
+            MemoryOrigin::FixedStatic(id) => {
                 Storage::Static(id)
             }
             _ => return None,
@@ -691,6 +799,46 @@ impl<'tcx> Reading<'_, 'tcx> {
     ) -> Option<Vec<(Area, Vec<(u64, Ty<'tcx>, rustc_abi::VariantIdx)>)>> {
         if let Some(area) = self.projected(place, provenance) {
             return Some(vec![area]);
+        }
+        if let Some((index, _)) =
+            place.projection.iter().enumerate().find(|(_, projection)| {
+                matches!(projection, ProjectionElem::Index(_))
+            })
+        {
+            let prefix = Place {
+                local: place.local,
+                projection: self.tcx.mk_place_elems(&place.projection[..index]),
+            };
+            let ty = monomorphize(
+                self.tcx,
+                self.instance,
+                prefix.ty(&self.body.local_decls, self.tcx).ty,
+            );
+            let ty::Array(_, count) = ty.kind() else {
+                return None;
+            };
+            let count = count.try_to_target_usize(self.tcx)?;
+            if count == 0 || count > 512 {
+                return None;
+            }
+            let mut places = Vec::new();
+            for offset in 0..count {
+                let mut projection = place.projection.to_vec();
+                projection[index] = ProjectionElem::ConstantIndex {
+                    offset,
+                    min_length: count,
+                    from_end: false,
+                };
+                let place = Place {
+                    local: place.local,
+                    projection: self.tcx.mk_place_elems(&projection),
+                };
+                places.extend(self.possible_places(place, provenance)?);
+                if places.len() > 512 {
+                    return None;
+                }
+            }
+            return Some(places);
         }
         if !matches!(place.projection.first(), Some(ProjectionElem::Deref)) {
             return None;
@@ -803,6 +951,8 @@ impl<'tcx> Reading<'_, 'tcx> {
             Storage::Argument(index) => {
                 state.arguments[index].slice(area.start, area.size)
             }
+            Storage::Static(id) if Globals::mutable(self.tcx, id) =>
+                state.globals.get(self.tcx, id).slice(area.start, area.size),
             Storage::Constant(_) | Storage::Static(_) => self
                 .constant_bytes(area)
                 .unwrap_or_else(|| Initialized::unknown(area.size)),
@@ -856,10 +1006,39 @@ impl<'tcx> Reading<'_, 'tcx> {
             Storage::Argument(index) => {
                 state.arguments[index].write(area.start, area.size, value)
             }
+            Storage::Static(id) if Globals::mutable(self.tcx, id) => {
+                let mut bytes = state.globals.get(self.tcx, id);
+                bytes.write(area.start, area.size, value);
+                state.globals.set(id, bytes);
+            }
             // Immutable allocations keep their CTFE byte mask. The memory
             // access pass rejects writes through their read-only authority.
             Storage::Constant(_) | Storage::Static(_) => {}
         }
+    }
+
+    fn write_places(
+        &self,
+        state: &mut State<'tcx>,
+        places: &[(Area, Vec<(u64, Ty<'tcx>, rustc_abi::VariantIdx)>)],
+        value: &Initialized<'tcx>,
+    ) -> Option<()> {
+        if let [(area, _)] = places {
+            self.write(state, *area, value);
+            return Some(());
+        }
+        let mut written: Option<State<'tcx>> = None;
+        for (area, _) in places {
+            let mut alternative = state.clone();
+            self.write(&mut alternative, *area, value);
+            if let Some(held) = &mut written {
+                held.meet(&alternative, self.tcx);
+            } else {
+                written = Some(alternative);
+            }
+        }
+        *state = written?;
+        Some(())
     }
 
     fn operand(
@@ -886,6 +1065,8 @@ impl<'tcx> Reading<'_, 'tcx> {
                             Storage::Argument(index) => {
                                 state.arguments[index].clone()
                             }
+                            Storage::Static(id) if Globals::mutable(self.tcx, id) =>
+                                state.globals.get(self.tcx, id),
                             Storage::Constant(_) | Storage::Static(_) => self
                                 .constant_bytes(Area {
                                     start: 0,
@@ -942,19 +1123,19 @@ impl<'tcx> Reading<'_, 'tcx> {
             .find(|value| value.offset == 0 && value.ty == ty)
         {
             if value.variants.is_empty() {
-                return Err(Issue {
+                return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                     span,
                     certain: false,
                 });
             }
             for variant in &value.variants {
                 let required = variant_bytes(self.tcx, ty, variant.variant)
-                    .ok_or(Issue {
+                    .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span,
                         certain: false,
                     })?;
                 if !variant.certain.covers(&required) {
-                    return Err(Issue {
+                    return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span,
                         certain: !variant.possible.covers(&required),
                     });
@@ -968,7 +1149,7 @@ impl<'tcx> Reading<'_, 'tcx> {
         let layout = self
             .tcx
             .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(ty))
-            .map_err(|_| Issue {
+            .map_err(|_| Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                 span,
                 certain: false,
             })?;
@@ -997,7 +1178,7 @@ impl<'tcx> Reading<'_, 'tcx> {
             }
             return Ok(());
         }
-        Err(Issue {
+        Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
             span,
             certain: false,
         })
@@ -1011,7 +1192,7 @@ impl<'tcx> Reading<'_, 'tcx> {
         if bytes.certain.covers(&required) {
             Ok(())
         } else {
-            Err(Issue {
+            Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                 span,
                 certain: !bytes.possible.covers(&required),
             })
@@ -1030,7 +1211,7 @@ impl<'tcx> Reading<'_, 'tcx> {
             self.instance,
             place.ty(&self.body.local_decls, self.tcx).ty,
         );
-        let required = tag_bytes(self.tcx, ty).ok_or(Issue {
+        let required = tag_bytes(self.tcx, ty).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
             span,
             certain: false,
         })?;
@@ -1071,6 +1252,52 @@ impl<'tcx> Reading<'_, 'tcx> {
         });
     }
 
+    fn global_memory(
+        &self,
+        state: &State<'tcx>,
+        callee: Instance<'tcx>,
+        args: &[rustc_span::Spanned<Operand<'tcx>>],
+        provenance: &Locals<MemoryProvenance>,
+        ranges: &bounds::Ranges<'_, 'tcx>,
+        location: Location,
+        span: Span,
+    ) -> Result<(), Issue> {
+        let tcx = self.tcx;
+        let body = tcx.instance_mir(callee.def);
+        let unresolved = || Issue { span, certain: false, capabilities: XDP | LINUX_SAFE };
+        if args.len() != body.arg_count { return Err(unresolved()); }
+        for (argument, parameter) in args.iter().zip(body.args_iter()) {
+            let ty = monomorphize(tcx, callee, body.local_decls[parameter].ty);
+            let (pointee, nullable) = match *ty.kind() {
+                ty::Ref(_, pointee, _) => (pointee, false),
+                ty::RawPtr(pointee, _) => (pointee, true),
+                _ => continue,
+            };
+            if kernel::is_context(tcx, pointee) || kernel::is_kernel_object(tcx, pointee) {
+                continue;
+            }
+            if nullable && (null_operand(tcx, self.instance, self.body, location, &argument.node)
+                || operand_memory_provenance(tcx, self.instance, &argument.node, provenance)
+                    == MemoryProvenance::Null
+                || ranges.operand(location, &argument.node).and_then(|value| value.scalar())
+                    .is_some_and(|value| value.bit_width() == tcx.data_layout.pointer_size().bits() as u32
+                        && value.known() == Some(0)))
+            {
+                continue;
+            }
+            let bytes = memory_layout(tcx, pointee).ok_or_else(unresolved)?.bytes;
+            if bytes == 0 { continue; }
+            let source = operand_memory_provenance(tcx, self.instance, &argument.node, provenance);
+            let area = self.pointer(source, bytes).ok_or_else(unresolved)?;
+            // `check_mem_reg` reads the complete declared memory range before
+            // it checks write access. Padding and uninitialized storage keep
+            // their actual byte masks even when this body only stores there.
+            Self::require_bytes(&self.bytes(state, area), &Bytes::range(0, bytes), span)
+                .map_err(|mut issue| { issue.capabilities = XDP | LINUX_SAFE; issue })?;
+        }
+        Ok(())
+    }
+
     fn call_memory(
         &self,
         state: &mut State<'tcx>,
@@ -1082,7 +1309,76 @@ impl<'tcx> Reading<'_, 'tcx> {
         location: Location,
         span: Span,
     ) -> Result<(), Issue> {
+        if let Some(kernel::Helper::Kernel(_, _, prototype)) = kernel::helper(self.tcx, def_id)
+            && prototype.arguments.len() == args.len()
+            && prototype.arguments.iter().all(|argument| matches!(argument,
+                kernel::Argument::Anything | kernel::Argument::Size | kernel::Argument::SizeOrZero
+                | kernel::Argument::Integer | kernel::Argument::Constant | kernel::Argument::Zero
+                | kernel::Argument::Ignored | kernel::Argument::Read | kernel::Argument::ReadOrNull
+                | kernel::Argument::Written | kernel::Argument::WrittenOrNull | kernel::Argument::Memory
+                | kernel::Argument::Fixed(_) | kernel::Argument::Output(_) | kernel::Argument::Object(_)))
+        {
+            let mut accesses = Vec::new();
+            for (index, kind) in prototype.arguments.iter().enumerate() {
+                use kernel::Argument as A;
+                let (read, write, complete, size, aligned) = match kind {
+                    A::Fixed(bytes) => (true, true, false, *bytes, true),
+                    A::Output(bytes) => (false, true, true, *bytes, true),
+                    A::Object(bytes) => (true, true, false, *bytes, false),
+                    A::Read | A::ReadOrNull | A::Written | A::WrittenOrNull | A::Memory => {
+                        let size = args.get(index + 1)
+                            .and_then(|argument| ranges.operand(location, &argument.node))
+                            .and_then(|value| value.scalar())
+                            .filter(|scalar| scalar.smin() >= 0)
+                            .map(|scalar| scalar.umax())
+                            .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span, certain: false })?;
+                        (matches!(kind, A::Read | A::ReadOrNull | A::Memory),
+                            matches!(kind, A::Written | A::WrittenOrNull | A::Memory), false, size, false)
+                    }
+                    _ => continue,
+                };
+                if size == 0 { continue }
+                let source = operand_memory_provenance(
+                    self.tcx, self.instance, &args[index].node, provenance);
+                let access = source.access().ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span, certain: false })?;
+                let (low, high) = access.extent();
+                if low < 0 || high.checked_add(i128::from(size))
+                    .is_none_or(|end| end > i128::from(access.allocation.bytes))
+                    || (write && !access.writable)
+                    || (aligned && effective_alignment(access) < size)
+                {
+                    return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span, certain: false });
+                }
+                let area = self.pointer(source, size).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span, certain: false })?;
+                accesses.push((area, read, write, complete));
+            }
+            // Every input reads the pre-call state, including aliases of an
+            // output. A successful output transfer then updates that exact
+            // byte range; conditional writes preserve the earlier certainty.
+            for &(area, read, _, _) in &accesses {
+                if read {
+                    Self::require_bytes(&self.bytes(state, area), &Bytes::range(0, area.size), span)?;
+                }
+            }
+            state.globals.forget();
+            for (area, _, write, complete) in accesses {
+                if write {
+                    let initialized = if complete {
+                        Initialized::known(Bytes::range(0, area.size))
+                    } else {
+                        Initialized {
+                            certain: self.bytes(state, area).certain,
+                            possible: Bytes::range(0, area.size),
+                            enums: Vec::new(),
+                        }
+                    };
+                    self.write(state, area, &initialized);
+                }
+            }
+            return Ok(());
+        }
         let Some(intrinsic) = self.tcx.intrinsic(def_id) else {
+            state.globals.forget();
             for argument in args {
                 let ty = monomorphize(
                     self.tcx,
@@ -1099,20 +1395,20 @@ impl<'tcx> Reading<'_, 'tcx> {
                     provenance,
                 );
                 {
-                    let access = source.access().ok_or(Issue {
+                    let access = source.access().ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span,
                         certain: false,
                     })?;
                     let area = self
                         .pointer(source, access.pointee.bytes)
-                        .ok_or(Issue {
+                        .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                             span,
                             certain: false,
                         })?;
                     let bytes = self.bytes(state, area);
                     let required = Bytes::range(0, area.size);
                     if !bytes.certain.covers(&required) {
-                        return Err(Issue {
+                        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                             span,
                             certain: false,
                         });
@@ -1135,7 +1431,7 @@ impl<'tcx> Reading<'_, 'tcx> {
             .and_then(|ty| memory_layout(self.tcx, ty))
             .map(|layout| layout.bytes);
         let memory_size = || {
-            pointee_size.ok_or(Issue {
+            pointee_size.ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                 span,
                 certain: false,
             })
@@ -1157,18 +1453,29 @@ impl<'tcx> Reading<'_, 'tcx> {
                     )
                 })
                 .and_then(|source| self.pointer(source, size))
-                .ok_or(Issue {
+                .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                     span,
                     certain: false,
                 })
         };
         match name {
+            "raw_eq" => {
+                let size = memory_size()?;
+                for index in [0, 1] {
+                    let area = pointer(index, size)?;
+                    let bytes = self.bytes(state, area);
+                    let required = Bytes::range(0, size);
+                    if !bytes.certain.covers(&required) {
+                        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span, certain: !bytes.possible.covers(&required) });
+                    }
+                }
+            }
             "copy" | "copy_nonoverlapping" => {
                 let pointee_size = memory_size()?;
                 let Some(size) =
                     count(2).and_then(|count| count.checked_mul(pointee_size))
                 else {
-                    return Err(Issue {
+                    return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span,
                         certain: false,
                     });
@@ -1187,7 +1494,7 @@ impl<'tcx> Reading<'_, 'tcx> {
                 let Some(size) =
                     count(2).and_then(|count| count.checked_mul(pointee_size))
                 else {
-                    return Err(Issue {
+                    return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span,
                         certain: false,
                     });
@@ -1205,7 +1512,7 @@ impl<'tcx> Reading<'_, 'tcx> {
                 let pointee_size = memory_size()?;
                 {
                     let target = pointer(0, pointee_size)?;
-                    let value = args.get(1).ok_or(Issue {
+                    let value = args.get(1).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span,
                         certain: false,
                     })?;
@@ -1223,7 +1530,7 @@ impl<'tcx> Reading<'_, 'tcx> {
                     let bytes = self.bytes(state, source);
                     let required = Bytes::range(0, pointee_size);
                     if !bytes.certain.covers(&required) {
-                        return Err(Issue {
+                        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                             span,
                             certain: !bytes.possible.covers(&required),
                         });
@@ -1250,7 +1557,7 @@ impl<'tcx> Reading<'_, 'tcx> {
                     {
                         let area = self
                             .pointer(source, access.pointee.bytes)
-                            .ok_or(Issue {
+                            .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                             span,
                             certain: false,
                         })?;
@@ -1360,6 +1667,8 @@ fn walk<'tcx>(
     slices: Option<&slices::Arguments>,
     open: &mut FxHashSet<DefId>,
     summaries: &mut Summaries<'tcx>,
+    context: &bounds::Context<'tcx>,
+    runtime_alu: bool,
 ) -> Result<Outcome<'tcx>, Issue> {
     let key = (instance, inputs.cloned(), values.cloned(), slices.cloned());
     if !open.contains(&instance.def_id())
@@ -1368,9 +1677,17 @@ fn walk<'tcx>(
         return outcome.clone();
     }
     let ancestors = open.clone();
-    let context = bounds::Context::new();
     let result = walk_body(
-        tcx, instance, inputs, values, slices, open, summaries, &context, false,
+        tcx,
+        instance,
+        inputs,
+        values,
+        slices,
+        open,
+        summaries,
+        context,
+        false,
+        runtime_alu,
     );
     *open = ancestors.clone();
     if let Ok(outcome) = &result {
@@ -1378,7 +1695,16 @@ fn walk<'tcx>(
         return result;
     }
     let result = walk_body(
-        tcx, instance, inputs, values, slices, open, summaries, &context, true,
+        tcx,
+        instance,
+        inputs,
+        values,
+        slices,
+        open,
+        summaries,
+        context,
+        true,
+        runtime_alu,
     );
     *open = ancestors;
     summaries.insert(key, result.clone());
@@ -1395,11 +1721,12 @@ fn walk_body<'tcx>(
     summaries: &mut Summaries<'tcx>,
     context: &bounds::Context<'tcx>,
     paths: bool,
+    runtime_alu: bool,
 ) -> Result<Outcome<'tcx>, Issue> {
     if matches!(instance.def, ty::InstanceKind::Virtual(..))
         || !open.insert(instance.def_id())
     {
-        return Err(Issue {
+        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
             span: tcx.def_span(instance.def_id()),
             certain: false,
         });
@@ -1411,11 +1738,22 @@ fn walk_body<'tcx>(
         body,
         inputs,
     };
+    if inputs.is_some_and(|inputs| {
+        inputs.values.len() != body.arg_count
+            || inputs.bytes.len() != body.arg_count
+            || inputs.provenance.len() != body.arg_count
+            || inputs.aliases.len() != body.arg_count
+    }) {
+        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+            span: body.span,
+            certain: false,
+        });
+    }
     if body.local_decls.iter().any(|declaration| {
         memory_layout(tcx, monomorphize(tcx, instance, declaration.ty))
             .is_none()
     }) {
-        return Err(Issue {
+        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
             span: body.span,
             certain: false,
         });
@@ -1424,6 +1762,7 @@ fn walk_body<'tcx>(
         tcx, instance, body, values, slices, context, 0,
     );
     let slice_witness = ranges.memory().clone();
+    let live = ranges.live();
     let borrowed = sorted_locals(&borrowed_locals(body));
     let normalized: Option<Vec<_>> = inputs.map(|inputs| {
         inputs
@@ -1431,6 +1770,7 @@ fn walk_body<'tcx>(
             .iter()
             .enumerate()
             .map(|(index, provenance)| match *provenance {
+                fixed @ MemoryProvenance::Proven { origin: MemoryOrigin::FixedStatic(_), .. } => fixed,
                 MemoryProvenance::Proven { access, .. } => {
                     MemoryProvenance::Proven {
                         access,
@@ -1454,6 +1794,7 @@ fn walk_body<'tcx>(
     let mut initial = State {
         locals: Locals::new(body.local_decls.len()),
         arguments: Vec::new(),
+        globals: inputs.map_or_else(Globals::default, |inputs| inputs.globals.clone()),
     };
     for argument in body.args_iter() {
         let ty = monomorphize(tcx, instance, body.local_decls[argument].ty);
@@ -1467,6 +1808,7 @@ fn walk_body<'tcx>(
         initial.arguments.push(inputs.map_or_else(
             || {
                 ty.builtin_deref(true)
+                    .or_else(|| nullable_reference(tcx, ty).map(|(pointee, _)| pointee))
                     .map_or_else(Initialized::default, |pointee| {
                         reading.typed(pointee)
                     })
@@ -1475,7 +1817,7 @@ fn walk_body<'tcx>(
         ));
     }
     let scalars = if paths {
-        Some(ranges.initial_path().ok_or(Issue {
+        Some(ranges.initial_path().ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
             span: body.span,
             certain: false,
         })?)
@@ -1488,22 +1830,29 @@ fn walk_body<'tcx>(
         memory: initial,
         scalars,
         provenance: provenance_entries[START_BLOCK.as_usize()].clone().ok_or(
-            Issue {
+            Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                 span: body.span,
                 certain: false,
             },
         )?,
     });
     let mut queue = VecDeque::from([(START_BLOCK, 0)]);
+    let mut queued = FxHashSet::from_iter([(START_BLOCK, 0)]);
     let mut returned: Option<State<'tcx>> = None;
+    let mut exited = false;
     let mut steps = 0;
     while let Some((block, entry)) = queue.pop_front() {
+        queued.remove(&(block, entry));
         if !ranges.reachable(block) {
             continue;
         }
         steps += 1;
-        if steps > body.basic_blocks.len().saturating_mul(1024).min(16384) {
-            return Err(Issue {
+        let blocks = body.basic_blocks.len();
+        let budget = blocks
+            .saturating_mul(if paths { 1024 } else { 16 })
+            .min(16384.max(blocks.saturating_mul(4)));
+        if steps > budget {
+            return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                 span: body.span,
                 certain: false,
             });
@@ -1568,40 +1917,37 @@ fn walk_body<'tcx>(
                         reading.rvalue(&state, value, ty, &provenance)
                     };
                     for operand in rvalue_operands(value) {
-                        if let Operand::Move(place) = operand
-                            && let Some(area) =
-                                reading.place(*place, &provenance)
-                        {
-                            reading.write(
-                                &mut state,
-                                area,
-                                &Initialized::default(),
-                            );
+                        if let Operand::Move(place) = operand {
+                            let places = reading
+                                .possible_places(*place, &provenance)
+                                .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                                    span: statement.source_info.span,
+                                    certain: false,
+                                })?;
+                            reading
+                                .write_places(
+                                    &mut state,
+                                    &places,
+                                    &Initialized::default(),
+                                )
+                                .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                                    span: statement.source_info.span,
+                                    certain: false,
+                                })?;
                         }
                     }
-                    let places = reading
-                        .possible_places(*destination, &provenance)
-                        .ok_or(Issue {
-                            span: statement.source_info.span,
-                            certain: false,
+                    if let Some(places) = reading.possible_places(*destination, &provenance) {
+                        reading.write_places(&mut state, &places, &initialized).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                            span: statement.source_info.span, certain: false,
                         })?;
-                    if let [(area, _)] = &places[..] {
-                        reading.write(&mut state, *area, &initialized);
+                    } else if destination.is_indirect() && slice_witness.write(location) {
+                        // The current memory model owns the precise write.
+                        // This coarser mask model forgets possible aliases;
+                        // subsequent reads still require their actual bytes.
+                        reading.forget_memory(&mut state, &borrowed);
+                        state.globals.forget();
                     } else {
-                        let mut written: Option<State<'tcx>> = None;
-                        for (area, _) in places {
-                            let mut alternative = state.clone();
-                            reading.write(&mut alternative, area, &initialized);
-                            if let Some(held) = &mut written {
-                                held.meet(&alternative);
-                            } else {
-                                written = Some(alternative);
-                            }
-                        }
-                        state = written.ok_or(Issue {
-                            span: statement.source_info.span,
-                            certain: false,
-                        })?;
+                        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span: statement.source_info.span, certain: false });
                     }
                 }
                 StatementKind::SetDiscriminant {
@@ -1609,7 +1955,7 @@ fn walk_body<'tcx>(
                     variant_index,
                 } => {
                     let area =
-                        reading.place(**place, &provenance).ok_or(Issue {
+                        reading.place(**place, &provenance).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                             span: statement.source_info.span,
                             certain: false,
                         })?;
@@ -1645,7 +1991,7 @@ fn walk_body<'tcx>(
                                 count.checked_mul(reading.size(ty))
                             });
                         let Some(size) = size else {
-                            return Err(Issue {
+                            return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                                 span: statement.source_info.span,
                                 certain: false,
                             });
@@ -1664,7 +2010,7 @@ fn walk_body<'tcx>(
                         );
                         {
                             let target =
-                                reading.pointer(target, size).ok_or(Issue {
+                                reading.pointer(target, size).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                                     span: statement.source_info.span,
                                     certain: false,
                                 })?;
@@ -1714,29 +2060,25 @@ fn walk_body<'tcx>(
                 &provenance,
                 terminator.source_info.span,
             )?,
-            TerminatorKind::Call { target: None, .. } => {
-                return Err(Issue {
-                    span: terminator.source_info.span,
-                    certain: false,
-                });
-            }
             _ => {}
         }
         if let TerminatorKind::Call {
             func,
             args,
             destination,
-            target: Some(_),
+            target,
             ..
         } = &terminator.kind
         {
-            for argument in args {
-                reading.read_operand(
+            for (index, argument) in args.iter().enumerate() {
+                if !slice_witness.argument_initialized(block, index) {
+                    reading.read_operand(
                     &state,
                     &argument.node,
                     &provenance,
                     terminator.source_info.span,
-                )?;
+                    )?;
+                }
             }
             let mut answer = reading.typed(monomorphize(
                 tcx,
@@ -1745,13 +2087,45 @@ fn walk_body<'tcx>(
             ));
             if let Some((def_id, args_ty)) = func.const_fn_def() {
                 let args_ty = monomorphize(tcx, instance, args_ty);
+                let callee = Instance::try_resolve(
+                    tcx,
+                    ty::TypingEnv::fully_monomorphized(),
+                    def_id,
+                    args_ty,
+                )
+                .ok()
+                .flatten();
+                let mapping = callee
+                    .map(|callee| call_inputs(tcx, callee, def_id, args.len()))
+                    .unwrap_or_else(|| {
+                        Some(
+                            (0..args.len())
+                                .map(|argument| CallInput {
+                                    argument,
+                                    field: None,
+                                })
+                                .collect(),
+                        )
+                    })
+                    .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                        span: terminator.source_info.span,
+                        certain: false,
+                    })?;
+                let passed_operands = call_operands(
+                    tcx, instance, body, args, &mapping,
+                )
+                .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                    span: terminator.source_info.span,
+                    certain: false,
+                })?;
                 let mut passed = Inputs {
                     provenance: Vec::new(),
                     bytes: Vec::new(),
                     values: Vec::new(),
                     aliases: Vec::new(),
+                    globals: state.globals.clone(),
                 };
-                for (index, argument) in args.iter().enumerate() {
+                for (index, argument) in passed_operands.iter().enumerate() {
                     let source = operand_memory_provenance(
                         tcx,
                         instance,
@@ -1784,14 +2158,33 @@ fn walk_body<'tcx>(
                     let alias = passed.provenance.iter().position(|prior| matches!((prior, source), (MemoryProvenance::Proven { origin: a, .. }, MemoryProvenance::Proven { origin: b, .. }) if same_storage(*a, b))).unwrap_or(index);
                     passed.provenance.push(source);
                     passed.bytes.push(value);
-                    passed.values.push(reading.operand(
-                        &state,
-                        &argument.node,
-                        &provenance,
-                    ));
+                    passed.values.push(if mapping[index].field.is_none()
+                        && slice_witness.argument_initialized(block, mapping[index].argument)
+                    {
+                        reading.typed(monomorphize(tcx, instance,
+                            argument.node.ty(&body.local_decls, tcx)))
+                    } else {
+                        reading.operand(&state, &argument.node, &provenance)
+                    });
                     passed.aliases.push(alias);
                 }
-                if super::instructions::is_execute(tcx, def_id) {
+                if is_polyasm_compiler_marker(tcx, def_id) || kernel::is_global_mark(tcx, def_id) {
+                    // Compiler declarations consume their operands and emit
+                    // zero instructions, preserving current storage bytes.
+                } else if matches!(kernel::helper(tcx, def_id),
+                    Some(kernel::Helper::Kernel(_, _, prototype))
+                        if prototype.answer == kernel::Answer::Exit)
+                {
+                    // A program exit consumes the helper's actual inputs.
+                    // Its path contributes no return value or caller writes.
+                    reading.call_memory(&mut state, def_id, args_ty, args,
+                        &provenance, &ranges, location, terminator.source_info.span)?;
+                    exited = true;
+                    continue;
+                } else if super::instructions::is_alu(tcx, def_id) {
+                    // The scalar entry point consumes its initialized integer
+                    // operands and returns a fully initialized u64.
+                } else if super::instructions::is_execute(tcx, def_id) {
                     if !args.first().is_some_and(|argument| {
                         super::instructions::program(
                             tcx,
@@ -1802,11 +2195,74 @@ fn walk_body<'tcx>(
                         )
                         .is_some()
                     }) {
-                        return Err(Issue {
+                        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                             span: terminator.source_info.span,
                             certain: false,
                         });
                     }
+                    if super::instructions::is_input(tcx, def_id) {
+                        let memory = args.get(2).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                            span: terminator.source_info.span, certain: false,
+                        })?;
+                        let ty = monomorphize(tcx, instance, memory.node.ty(&body.local_decls, tcx));
+                        let ty::Ref(_, array, _) = *ty.kind() else {
+                            return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span: terminator.source_info.span, certain: false });
+                        };
+                        let required = typed_bytes(tcx, array).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                            span: terminator.source_info.span, certain: false,
+                        })?;
+                        let bytes = passed.bytes.get(2).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                            span: terminator.source_info.span, certain: false,
+                        })?;
+                        Reading::require_bytes(bytes, &required, terminator.source_info.span)?;
+                    }
+                } else if matches!(kernel::helper(tcx, def_id),
+                    Some(kernel::Helper::Kernel(_, "loop", _)))
+                {
+                    if let Some(callback) = slice_witness.callback(block)
+                        && callback.complete
+                    {
+                        let callee = Instance::mono(tcx, callback.function);
+                        let callback_body = tcx.instance_mir(callee.def);
+                        let source = passed.provenance.get(2).copied()
+                            .unwrap_or(MemoryProvenance::Unknown);
+                        let mut stable = callback.entries.is_empty();
+                        for _ in 0..32 {
+                            let before = state.globals.clone();
+                            for entry in &callback.entries {
+                                let parameters = Inputs {
+                                    provenance: vec![MemoryProvenance::Unknown, source],
+                                    values: callback_body.args_iter().map(|local|
+                                        typed_value(tcx, monomorphize(tcx, callee,
+                                            callback_body.local_decls[local].ty))).collect(),
+                                    bytes: vec![Initialized::unknown(0), Initialized::unknown(
+                                        source.access().map_or(0, |access| access.allocation.bytes))],
+                                    aliases: vec![0, 1],
+                                    globals: state.globals.clone(),
+                                };
+                                let values = bounds::Arguments::constants(&entry.integers());
+                                let outcome = walk(tcx, callee, Some(&parameters), Some(&values),
+                                    Some(entry), open, summaries, context, runtime_alu)?;
+                                // Include caller bypass and every possible
+                                // callback visit. A stable byte state also
+                                // covers additional loop iterations.
+                                if outcome.returns {
+                                    state.globals.meet(&outcome.globals, tcx);
+                                }
+                            }
+                            if state.globals == before { stable = true; break; }
+                        }
+                        if !stable {
+                            return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE, span: terminator.source_info.span, certain: false });
+                        }
+                    } else {
+                        state.globals.forget();
+                    }
+                    // Nested raw aliases can reach caller allocations beyond
+                    // the u8 context view. The memory summary carries their
+                    // actual current state; this independent mask walk drops
+                    // old writable facts instead of reviving a pre-call mask.
+                    reading.forget_memory(&mut state, &borrowed);
                 } else if tcx.intrinsic(def_id).is_some()
                     || tcx.is_foreign_item(def_id)
                 {
@@ -1822,26 +2278,39 @@ fn walk_body<'tcx>(
                             terminator.source_info.span,
                         )?;
                     }
-                } else if let Ok(Some(callee)) = Instance::try_resolve(
-                    tcx,
-                    ty::TypingEnv::fully_monomorphized(),
-                    def_id,
-                    args_ty,
-                ) {
+                } else if let Some(callee) = callee {
+                    if !runtime_alu && kernel::is_global(tcx, callee.def_id()) {
+                        reading.global_memory(&state, callee, &passed_operands, &provenance,
+                            &ranges, location, terminator.source_info.span)?;
+                    }
+                    let values = ranges
+                        .arguments(block)
+                        .map(|arguments| arguments.remap(&mapping));
+                    let slices = slice_witness
+                        .arguments(block)
+                        .map(|arguments| arguments.remap(&mapping));
                     let outcome = walk(
                         tcx,
                         callee,
                         Some(&passed),
-                        ranges.arguments(block).as_ref(),
-                        slice_witness.arguments(block),
+                        values.as_ref(),
+                        slices.as_ref(),
                         open,
                         summaries,
+                        context,
+                        runtime_alu,
                     )?;
+                    if !outcome.returns {
+                        exited = true;
+                        continue;
+                    }
                     answer = outcome.returned;
+                    state.globals = outcome.globals;
                     for (index, source) in passed.provenance.iter().enumerate()
                     {
                         if let MemoryProvenance::Proven { access, origin } =
                             *source
+                            && !matches!(origin, MemoryOrigin::FixedStatic(_))
                             && let Some(area) = reading.pointer(
                                 MemoryProvenance::Proven {
                                     access: MemoryAccess {
@@ -1863,36 +2332,54 @@ fn walk_body<'tcx>(
                         }
                     }
                 } else {
-                    return Err(Issue {
+                    return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span: terminator.source_info.span,
                         certain: false,
                     });
                 }
             } else {
-                return Err(Issue {
+                return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                     span: terminator.source_info.span,
                     certain: false,
                 });
             }
+            if target.is_none() {
+                return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                    span: terminator.source_info.span, certain: false });
+            }
             for argument in args {
-                if let Operand::Move(place) = argument.node
-                    && let Some(area) = reading.place(place, &provenance)
-                {
-                    reading.write(&mut state, area, &Initialized::default());
+                if let Operand::Move(place) = argument.node {
+                    let places = reading
+                        .possible_places(place, &provenance)
+                        .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                            span: terminator.source_info.span,
+                            certain: false,
+                        })?;
+                    reading
+                        .write_places(
+                            &mut state,
+                            &places,
+                            &Initialized::default(),
+                        )
+                        .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
+                            span: terminator.source_info.span,
+                            certain: false,
+                        })?;
                 }
             }
             let area =
-                reading.place(*destination, &provenance).ok_or(Issue {
+                reading.place(*destination, &provenance).ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                     span: terminator.source_info.span,
                     certain: false,
                 })?;
             reading.write(&mut state, area, &answer);
         }
-        if matches!(
-            terminator.kind,
-            TerminatorKind::Drop { .. } | TerminatorKind::InlineAsm { .. }
-        ) {
-            return Err(Issue {
+        if matches!(terminator.kind, TerminatorKind::InlineAsm { .. })
+            || matches!(terminator.kind, TerminatorKind::Drop { place, .. }
+                if monomorphize(tcx, instance, place.ty(&body.local_decls, tcx).ty)
+                    .needs_drop(tcx, ty::TypingEnv::fully_monomorphized()))
+        {
+            return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                 span: terminator.source_info.span,
                 certain: false,
             });
@@ -1900,7 +2387,7 @@ fn walk_body<'tcx>(
         if matches!(terminator.kind, TerminatorKind::Return) {
             match &mut returned {
                 Some(returned) => {
-                    returned.meet(&state);
+                    returned.meet(&state, tcx);
                 }
                 None => returned = Some(state.clone()),
             }
@@ -1918,31 +2405,44 @@ fn walk_body<'tcx>(
             );
             ranges
                 .path_successors(block)
-                .ok_or(Issue {
+                .ok_or(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                     span: terminator.source_info.span,
                     certain: false,
                 })?
                 .into_iter()
                 .map(|(block, state)| (block, Some(state)))
                 .collect::<Vec<_>>()
+        } else if let TerminatorKind::Drop { target, .. } = terminator.kind {
+            vec![(target, None)]
         } else {
             terminator.successors().map(|block| (block, None)).collect()
         };
-        for (next, scalars) in successors {
+        for (next, mut scalars) in successors {
             if !ranges.reachable(next) {
                 continue;
             }
+            let keep = &live[next.as_usize()];
+            if let Some(scalars) = &mut scalars {
+                scalars.retain(keep);
+            }
+            let mut state = state.clone();
+            state
+                .locals
+                .retain(|index| keep.contains(Local::from_usize(index)));
+            let mut provenance = provenance.clone();
+            provenance.retain(|index| keep.contains(Local::from_usize(index)));
             let entries = &mut entries[next.as_usize()];
             let at = entries.iter().position(|entry| {
                 !paths
                     || (entry.scalars == scalars
-                        && entry.provenance == provenance)
+                        && entry.provenance == provenance
+                        && entry.memory == state)
             });
             let (at, changed) = if let Some(at) = at {
-                (at, entries[at].memory.meet(&state))
+                (at, entries[at].memory.meet(&state, tcx))
             } else {
                 if entries.len() >= 512 {
-                    return Err(Issue {
+                    return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
                         span: body.span,
                         certain: false,
                     });
@@ -1955,20 +2455,30 @@ fn walk_body<'tcx>(
                 });
                 (at, true)
             };
-            if changed {
+            if changed && queued.insert((next, at)) {
                 queue.push_back((next, at))
             }
         }
     }
     open.remove(&instance.def_id());
     let Some(returned) = returned else {
-        return Err(Issue {
+        if exited {
+            return Ok(Outcome {
+                returns: false,
+                arguments: Vec::new(),
+                returned: Initialized::default(),
+                globals: Globals::default(),
+            });
+        }
+        return Err(Issue { capabilities: EBPF | XDP | LINUX_SAFE,
             span: body.span,
             certain: false,
         });
     };
     Ok(Outcome {
+        returns: true,
         arguments: returned.arguments,
         returned: returned.locals[RETURN_PLACE.as_usize()].clone(),
+        globals: returned.globals,
     })
 }

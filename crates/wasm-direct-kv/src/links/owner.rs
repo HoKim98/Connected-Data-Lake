@@ -19,8 +19,8 @@ use wasm_direct_raft::{Client as Library, Operation, Service};
 use wasm_direct_shard::Discovery;
 
 use super::{
-    consts,
-    model::{Answer, Client, Config, Mutation},
+    consts, encoding,
+    model::{Answer, BatchMutation, Client, Config, Mutation},
     store::Store,
     transport,
 };
@@ -328,7 +328,7 @@ async fn respond(
     }
     .await;
     if let Ok(answer) = &answer {
-        let _ = transport::send(reply.as_raw_fd(), answer).await;
+        let _ = transport::send_encoded(reply.as_raw_fd(), answer).await;
     }
     let _ = reply.close().await;
     Ok(())
@@ -339,15 +339,53 @@ async fn apply(
     client: Library,
     request: Client,
     now: u64,
-) -> Result<Answer> {
+) -> Result<Vec<u8>> {
     match request {
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." Namespace placement is opaque to the application.
+        // Mixed batches reach the library's commit path; read-only
+        // batches confirm a quorum.
+        Client::Batch(namespace, batch) => {
+            let count = batch.puts.len() + batch.gets.len();
+            if count == 0
+                || count > consts::BATCH_OPERATIONS
+                || batch.puts.iter().any(|(key, _, expiry)| {
+                    key.is_empty()
+                        || key.len() > consts::KEY_MAXIMUM
+                        || *expiry <= now
+                        || *expiry
+                            > now.saturating_add(config.maximum_ttl_seconds)
+                })
+                || batch.gets.iter().any(|key| {
+                    key.is_empty() || key.len() > consts::KEY_MAXIMUM
+                })
+            {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let read = batch.puts.is_empty();
+            let identity = batch.client;
+            let sequence = batch.sequence;
+            let operation = Operation {
+                namespace: consts::VALUES_NAMESPACE.to_vec(),
+                key: namespace.into_bytes(),
+                payload: encoding::encode(serde_json::to_vec(
+                    &BatchMutation { now, batch },
+                )?)?,
+            };
+            let bytes = if read {
+                client.read(operation).await?
+            } else {
+                client.sequence(operation, identity, sequence).await?
+            };
+            Ok(bytes)
+        }
         // 교시: "모든 기능이 바로 수행되고"
         // The resident owner answers its liveness request through this
         // queue. Link reads and writes retain their durable RAFT operations.
-        Client::Health => Ok(Answer::new(
+        Client::Health => Ok(serde_json::to_vec(&Answer::new(
             consts::HTTP_OK,
             json!({(consts::FIELD_GUEST): consts::GUEST}),
-        )),
+        ))?),
         Client::Get(key) => read(client, key.into_bytes(), now).await,
         Client::Put(key, link) => {
             put(client, key.into_bytes(), Mutation { now, link }).await
@@ -357,54 +395,53 @@ async fn apply(
                 let key = Store::key().await?;
                 let link = Store::link(config, &create, &key, now);
                 let expires_at = link.expires_at;
-                let answer = put(
+                let bytes = put(
                     client,
                     key.clone().into_bytes(),
                     Mutation { now, link },
                 )
                 .await?;
+                let answer: Answer = serde_json::from_slice(&bytes)?;
                 if answer.status == consts::HTTP_CONFLICT {
                     continue;
                 }
                 if answer.status != consts::HTTP_OK {
-                    return Ok(answer);
+                    return Ok(bytes);
                 }
                 break (key, expires_at);
             };
-            Ok(Answer::new(
+            Ok(serde_json::to_vec(&Answer::new(
                 consts::HTTP_CREATED,
                 json!({
                     (consts::FIELD_URL): format!("{}/{}", config.public_origin, key),
                     (consts::FIELD_KEY): key, (consts::FIELD_EXPIRY): expires_at,
                 }),
-            ))
+            ))?)
         }
     }
 }
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
-async fn read(client: Library, key: Vec<u8>, now: u64) -> Result<Answer> {
-    let bytes = client
+async fn read(client: Library, key: Vec<u8>, now: u64) -> Result<Vec<u8>> {
+    client
         .read(Operation {
             namespace: Vec::new(),
             key,
             payload: serde_json::to_vec(&now)?,
         })
-        .await?;
-    Ok(serde_json::from_slice(&bytes)?)
+        .await
 }
 
 async fn put(
     client: Library,
     key: Vec<u8>,
     mutation: Mutation,
-) -> Result<Answer> {
-    let bytes = client
+) -> Result<Vec<u8>> {
+    client
         .commit(Operation {
             namespace: Vec::new(),
             key,
             payload: serde_json::to_vec(&mutation)?,
         })
-        .await?;
-    Ok(serde_json::from_slice(&bytes)?)
+        .await
 }

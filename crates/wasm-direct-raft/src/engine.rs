@@ -1,5 +1,12 @@
-use alloc::{collections::BTreeMap, vec, vec::Vec};
-use core::net::SocketAddr;
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec,
+    vec::Vec,
+};
+use core::{
+    cell::{Ref, RefCell},
+    net::SocketAddr,
+};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, result::Result};
 
@@ -53,7 +60,14 @@ impl Failure {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) enum Outcome {
-    Value(Vec<u8>),
+    Value(
+        #[serde(deserialize_with = "crate::bytes::deserialize")]
+        #[cfg_attr(
+            feature = "compact",
+            serde(serialize_with = "crate::bytes::serialize")
+        )]
+        Vec<u8>,
+    ),
     Failure(Failure),
 }
 
@@ -81,8 +95,23 @@ pub(crate) struct Completion {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Snapshot {
+    #[serde(deserialize_with = "crate::bytes::deserialize")]
+    #[cfg_attr(
+        feature = "compact",
+        serde(serialize_with = "crate::bytes::serialize")
+    )]
     pub(crate) application: Vec<u8>,
     pub(crate) completed: Vec<Completion>,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) sequences: Vec<Sequence>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Sequence {
+    pub(crate) client: RequestId,
+    pub(crate) sequence: u64,
+    pub(crate) outcome: Outcome,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -96,6 +125,31 @@ pub(crate) enum Command {
         configuration: Configuration,
         replicas: Vec<Replica>,
     },
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// Membership and duplicate lookup consume an admitted entry's control fields.
+// Its request body remains intact for durable replication and application.
+#[derive(Clone, Debug, Deserialize)]
+enum CommandMetadata {
+    Barrier,
+    Request { id: RequestId },
+    Configure {
+        configuration: Configuration,
+        replicas: Vec<Replica>,
+    },
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// Only the consensus owner accesses these decoded immutable log fields.
+// A journal mutation invalidates them; quorum confirmation and persistence
+// continue for every operation. No borrow crosses an asynchronous call.
+#[derive(Clone, Debug)]
+pub(crate) struct Commands {
+    revision: u64,
+    base: Position,
+    last: Position,
+    entries: Vec<CommandMetadata>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -117,6 +171,8 @@ pub(crate) struct Record {
     pub(crate) hard: HardState,
     pub(crate) journal: Journal,
     pub(crate) snapshot: Snapshot,
+    #[serde(skip)]
+    pub(crate) commands: RefCell<Option<Commands>>,
 }
 
 impl Record {
@@ -150,7 +206,9 @@ impl Record {
             snapshot: Snapshot {
                 application,
                 completed: Vec::new(),
+                sequences: Vec::new(),
             },
+            commands: RefCell::default(),
         })
     }
 
@@ -164,20 +222,44 @@ impl Record {
 
     pub(crate) fn configuration(&self) -> Result<Configuration> {
         let mut configuration = self.bootstrap.configuration.clone();
-        for entry in self
-            .journal
-            .entries_from(self.journal.base().index + consts::FIRST_INDEX)
-            .unwrap_or_default()
-        {
-            if let Command::Configure {
+        for command in &self.commands()?.entries {
+            if let CommandMetadata::Configure {
                 configuration: next,
                 ..
-            } = serde_json::from_slice::<Command>(&entry.payload)?
+            } = command
             {
-                configuration = checked_configuration(next)?;
+                configuration = checked_configuration(next.clone())?;
             }
         }
         Ok(configuration)
+    }
+
+    fn commands(&self) -> Result<Ref<'_, Commands>> {
+        let revision = self.journal.revision();
+        let base = self.journal.base();
+        let last = self.journal.last();
+        if !self.commands.borrow().as_ref().is_some_and(|commands| {
+            commands.revision == revision
+                && commands.base == base
+                && commands.last == last
+        }) {
+            let entries = self
+                .journal
+                .entries_from(base.index + consts::FIRST_INDEX)
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| serde_json::from_slice(&entry.payload))
+                .collect::<core::result::Result<_, _>>()?;
+            *self.commands.borrow_mut() = Some(Commands {
+                revision,
+                base,
+                last,
+                entries,
+            });
+        }
+        Ok(Ref::map(self.commands.borrow(), |commands| {
+            commands.as_ref().unwrap()
+        }))
     }
 
     pub(crate) fn outcome(&self, id: &RequestId) -> Option<&Outcome> {
@@ -186,6 +268,72 @@ impl Record {
             .iter()
             .find(|entry| &entry.id == id)
             .map(|entry| &entry.outcome)
+    }
+
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // Advancing a client sequence acknowledges its previous complete reply.
+    // The watermark prevents an old retransmission from applying again;
+    // the current sequence retains its exact durable response for retries.
+    pub(crate) fn result(
+        &self,
+        id: &RequestId,
+        request: &Request,
+    ) -> Option<Outcome> {
+        let Request::Sequence {
+            client, sequence, ..
+        } = request
+        else {
+            return self.outcome(id).cloned();
+        };
+        if *sequence == 0 {
+            return Some(Outcome::Failure(Failure::InvalidInput));
+        }
+        match self
+            .snapshot
+            .sequences
+            .iter()
+            .find(|entry| &entry.client == client)
+        {
+            Some(entry) if entry.sequence == *sequence => {
+                Some(entry.outcome.clone())
+            }
+            Some(entry) if entry.sequence > *sequence => {
+                Some(Outcome::Failure(Failure::AlreadyExists))
+            }
+            // A follower may still be applying the preceding acknowledged
+            // entry. The leader checks the next sequence when proposing it.
+            _ => None,
+        }
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        id: RequestId,
+        request: &Request,
+        outcome: Outcome,
+    ) {
+        if let Request::Sequence {
+            client, sequence, ..
+        } = request
+        {
+            let entry = Sequence {
+                client: *client,
+                sequence: *sequence,
+                outcome,
+            };
+            if let Some(previous) = self
+                .snapshot
+                .sequences
+                .iter_mut()
+                .find(|previous| previous.client == *client)
+            {
+                *previous = entry;
+            } else {
+                self.snapshot.sequences.push(entry);
+            }
+        } else {
+            self.snapshot.completed.push(Completion { id, outcome });
+        }
     }
 
     pub(crate) fn endpoint(&self, id: NodeId) -> Option<SocketAddr> {
@@ -235,6 +383,12 @@ impl Record {
         {
             return Err(ErrorKind::InvalidData.into());
         }
+        for entry in journal
+            .entries_from(journal.base().index + consts::FIRST_INDEX)
+            .unwrap_or_default()
+        {
+            serde_json::from_slice::<Command>(&entry.payload)?;
+        }
         self.configuration()?;
         Ok(())
     }
@@ -273,6 +427,9 @@ pub(crate) struct Node {
     pub(crate) leader: Option<NodeId>,
     pub(crate) successor: Option<NodeId>,
     pub(crate) dirty: bool,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // Stable hard state permits concurrent local journal and peer append I/O.
+    pub(crate) persisted: HardState,
     pub(crate) desired: Vec<Replica>,
     pub(crate) recovering: bool,
     handing_off: bool,
@@ -285,6 +442,12 @@ pub(crate) struct Node {
     heartbeat: u64,
     send_ready: bool,
     receiving: Option<Receiving>,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // The durable snapshot remains authoritative. Recent committed entries
+    // let an existing peer catch up without resending that complete snapshot.
+    retained: VecDeque<Entry>,
+    retained_base: Position,
+    retained_bytes: usize,
 }
 
 impl Node {
@@ -334,6 +497,8 @@ impl Node {
             .filter(|replica| configuration.incoming().contains(&replica.id))
             .cloned()
             .collect();
+        let retained_base = record.journal.base();
+        let persisted = record.hard;
         Ok(Self {
             id,
             record,
@@ -341,6 +506,7 @@ impl Node {
             leader: None,
             successor: None,
             dirty: false,
+            persisted,
             desired,
             recovering: false,
             handing_off: false,
@@ -353,7 +519,25 @@ impl Node {
             heartbeat: 0,
             send_ready: false,
             receiving: None,
+            retained: VecDeque::new(),
+            retained_base,
+            retained_bytes: 0,
         })
+    }
+
+    pub(crate) fn retain_applied(&mut self, entry: Entry) {
+        if self.retained.is_empty() {
+            self.retained_base = self.record.journal.base();
+        }
+        self.retained_bytes += entry.payload.len();
+        self.retained.push_back(entry);
+        while self.retained.len() > consts::RETAINED_LOG_ENTRIES
+            || self.retained_bytes > consts::RETAINED_LOG_BYTES
+        {
+            let entry = self.retained.pop_front().unwrap();
+            self.retained_bytes -= entry.payload.len();
+            self.retained_base = entry.position;
+        }
     }
 
     pub(crate) fn tick(&mut self, config: &Config, random: u64) -> Result<()> {
@@ -474,19 +658,33 @@ impl Node {
         if self.role != Role::Leader {
             return Err(ErrorKind::Interrupted.into());
         }
-        for entry in self
-            .record
-            .journal
-            .entries_from(
-                self.record.journal.base().index + consts::FIRST_INDEX,
-            )
-            .unwrap_or_default()
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라."
+        if let Request::Sequence {
+            client, sequence, ..
+        } = &request
         {
-            if let Command::Request { id: previous, .. } =
-                serde_json::from_slice::<Command>(&entry.payload)?
-                && previous == id
+            let previous = self
+                .record
+                .snapshot
+                .sequences
+                .iter()
+                .find(|entry| &entry.client == client)
+                .map_or(consts::INITIAL_INDEX, |entry| entry.sequence);
+            if previous.checked_add(1) != Some(*sequence) {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+        }
+        for (offset, command) in
+            self.record.commands()?.entries.iter().enumerate()
+        {
+            if let CommandMetadata::Request { id: previous } =
+                command
+                && *previous == id
             {
-                return Ok(entry.position.index);
+                return Ok(self.record.journal.base().index
+                    + consts::FIRST_INDEX
+                    + offset as u64);
             }
         }
         self.append(Command::Request { id, request })
@@ -570,20 +768,9 @@ impl Node {
             return Ok(());
         }
         let configuration = self.record.configuration()?;
-        let pending = self
-            .record
-            .journal
-            .entries_from(
-                self.record.journal.base().index + consts::FIRST_INDEX,
-            )
-            .unwrap_or_default()
-            .iter()
-            .any(|entry| {
-                matches!(
-                    serde_json::from_slice::<Command>(&entry.payload),
-                    Ok(Command::Configure { .. })
-                )
-            });
+        let pending = self.record.commands()?.entries.iter().any(|command| {
+            matches!(command, CommandMetadata::Configure { .. })
+        });
         if pending {
             return Ok(());
         }
@@ -649,26 +836,24 @@ impl Node {
         // Retain the joint quorum while the final configuration awaits commit.
         // This conservative transition also covers the final entry itself.
         let mut configuration = self.record.bootstrap.configuration.clone();
-        for entry in self
-            .record
-            .journal
-            .entries_from(
-                self.record.journal.base().index + consts::FIRST_INDEX,
-            )
-            .unwrap_or_default()
+        for (offset, command) in
+            self.record.commands()?.entries.iter().enumerate()
         {
-            if let Command::Configure {
+            if let CommandMetadata::Configure {
                 configuration: next,
                 ..
-            } = serde_json::from_slice::<Command>(&entry.payload)?
+            } = command
             {
                 if next.outgoing().is_empty()
                     && !configuration.outgoing().is_empty()
-                    && entry.position.index > self.record.hard.commit
+                    && self.record.journal.base().index
+                        + consts::FIRST_INDEX
+                        + offset as u64
+                        > self.record.hard.commit
                 {
                     break;
                 }
-                configuration = checked_configuration(next)?;
+                configuration = checked_configuration(next.clone())?;
             }
         }
         Ok(configuration)
@@ -739,10 +924,13 @@ impl Node {
     ) -> Result<()> {
         self.dirty |= self.record.merge(core::slice::from_ref(&replica))?;
         self.learners.retain(|member| member.id != replica.id);
-        // 교시: "견고성(RAFT)"
-        // A removed voter still receives the final committed configuration
-        // while its request and catalog ownership drains.
-        if recovering || !self.record.configuration()?.contains(replica.id) {
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." Recovery owns a temporary learner. Configured
+        // voters and desired successors remain replication targets
+        // through peers() independently. A recovered member outside
+        // this shard retains its durable copy and forwards requests to
+        // the shard's voters instead of replaying writes.
+        if recovering {
             self.learners.push(replica);
             self.send_ready = true;
         }
@@ -782,7 +970,6 @@ impl Node {
         snapshot_bytes: usize,
     ) -> Result<Option<Message>> {
         let term = message_term(&message);
-        let configuration = self.quorum()?;
         // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
         // A lagging member accepts a current leader's term and committed
         // snapshot even when its local membership predates that leader.
@@ -817,7 +1004,7 @@ impl Node {
                 if term == self.record.hard.term
                     && granted
                     && self.role == Role::Candidate
-                    && configuration.contains(from)
+                    && self.quorum()?.contains(from)
                     && !self.votes.contains(&from)
                 {
                     self.votes.push(from);
@@ -833,7 +1020,7 @@ impl Node {
                     && self.role == Role::Follower
                     && self.leader == Some(from)
                     && !self.recovering
-                    && configuration.contains(self.id)
+                    && self.quorum()?.contains(self.id)
                     && self.record.journal.position(last.index) == Some(last)
                 {
                     self.campaign()?;
@@ -870,11 +1057,18 @@ impl Node {
                         if entry.position.term > term {
                             return Err(ErrorKind::InvalidData.into());
                         }
-                        if let Command::Configure {
+                        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+                        // 실시간성을 보장해라."
+                        // Append admission consumes membership metadata only.
+                        // The exact operation bytes remain in the durable log
+                        // and are decoded once when that entry is applied.
+                        if let CommandMetadata::Configure {
                             configuration,
                             replicas: next,
                         } =
-                            serde_json::from_slice::<Command>(&entry.payload)?
+                            serde_json::from_slice::<CommandMetadata>(
+                                &entry.payload,
+                            )?
                         {
                             checked_configuration(configuration)?;
                             replicas.extend(next);
@@ -1069,6 +1263,9 @@ impl Node {
         self.record.hard.commit = last.index;
         self.record.bootstrap.configuration = configuration;
         self.record.snapshot = snapshot;
+        self.retained.clear();
+        self.retained_base = last;
+        self.retained_bytes = 0;
         self.dirty = true;
         Ok(())
     }
@@ -1151,8 +1348,14 @@ impl Node {
         let configuration = self.record.configuration()?;
         let mut peers = configuration.incoming().to_vec();
         peers.extend(configuration.outgoing());
-        if self.role == Role::Leader {
+        // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+        // A pending final configuration still elects through both voting
+        // majorities. Its candidate sends vote requests to those same
+        // outgoing voters before the final configuration commits.
+        if self.role != Role::Follower {
             peers.extend(self.quorum()?.outgoing());
+        }
+        if self.role == Role::Leader {
             peers.extend(self.desired.iter().map(|replica| replica.id));
             peers.extend(self.learners.iter().map(|replica| replica.id));
         }
@@ -1164,6 +1367,7 @@ impl Node {
     pub(crate) fn outbound(
         &mut self,
         frame_bytes: usize,
+        available: impl Fn(NodeId) -> bool,
     ) -> Result<Vec<Envelope>> {
         if !self.send_ready {
             return Ok(Vec::new());
@@ -1180,6 +1384,15 @@ impl Node {
         let peers = self.peers()?;
         let mut messages = Vec::new();
         for id in peers.into_iter().filter(|id| *id != self.id) {
+            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+            // 실시간성을 보장해라."
+            // An active exchange already owns this peer's frame. Retain the
+            // next send until it completes, then encode the current commit
+            // and payload once for the newly available peer.
+            if !available(id) {
+                self.send_ready = true;
+                continue;
+            }
             let message = match self.role {
                 Role::Follower => continue,
                 Role::Candidate => Message::RequestVote {
@@ -1198,6 +1411,24 @@ impl Node {
                             matched: consts::INITIAL_INDEX,
                             snapshot: None,
                         });
+                    let previous = self
+                        .record
+                        .journal
+                        .position(progress.next.saturating_sub(1))
+                        .or_else(|| {
+                            self.retained
+                                .iter()
+                                .find(|entry| {
+                                    entry.position.index
+                                        == progress.next.saturating_sub(1)
+                                })
+                                .map(|entry| entry.position)
+                        })
+                        .or_else(|| {
+                            (self.retained_base.index
+                                == progress.next.saturating_sub(1))
+                            .then_some(self.retained_base)
+                        });
                     if self.successor == Some(id)
                         && progress.matched >= self.record.journal.last().index
                     {
@@ -1205,8 +1436,7 @@ impl Node {
                             term: self.record.hard.term,
                             last: self.record.journal.last(),
                         }
-                    } else if progress.next <= self.record.journal.base().index
-                        || progress.snapshot.is_some()
+                    } else if previous.is_none() || progress.snapshot.is_some()
                     {
                         if progress.snapshot.is_none() {
                             progress.snapshot = Some(Transfer {
@@ -1239,18 +1469,22 @@ impl Node {
                             done: end == snapshot.bytes.len(),
                         }
                     } else {
-                        let previous = self
-                            .record
-                            .journal
-                            .position(progress.next - 1)
-                            .ok_or(ErrorKind::InvalidData)?;
+                        let previous = previous.ok_or(ErrorKind::InvalidData)?;
                         let mut entries = Vec::new();
                         let mut size = 0;
                         for entry in self
-                            .record
-                            .journal
-                            .entries_from(progress.next)
-                            .unwrap_or_default()
+                            .retained
+                            .iter()
+                            .filter(|entry| entry.position.index >= progress.next)
+                            .chain(
+                                self.record
+                                    .journal
+                                    .entries_from(progress.next.max(
+                                        self.record.journal.base().index
+                                            + consts::FIRST_INDEX,
+                                    ))
+                                    .unwrap_or_default(),
+                            )
                         {
                             size += entry.payload.len();
                             if size

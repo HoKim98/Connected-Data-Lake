@@ -4,7 +4,34 @@
 // A completed HTTP reply or a submitted write keeps its original result.
 export async function requestText(url, options = {}) {
   const method = options.method || "GET";
-  let recover = method === "GET" && options.body === undefined;
+  return completeText(url, options, method === "GET" && options.body === undefined);
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// A client advances its namespace sequence only after receiving this complete
+// response. Repeating the same batch returns its quorum-persisted result.
+export async function kvBatch(origin, namespace, batch, options = {}) {
+  // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+  // Content coding preserves the complete batch and its original sequence.
+  // Encoding and any retry stay inside the original product request clock.
+  options.signal?.throwIfAborted();
+  const encoded = JSON.stringify(batch);
+  const packed = encoded.length >= 1024;
+  const body = packed
+    ? await new Response(new Blob([encoded]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer()
+    : encoded;
+  options.signal?.throwIfAborted();
+  return completeText(`${origin}/v1/kv/${encodeURIComponent(namespace)}`, {
+    ...options,
+    method: "POST",
+    headers: {...options.headers, "Content-Type": "application/json", ...(packed ? {"Content-Encoding": "deflate"} : {})},
+    body,
+    cache: "no-store",
+  }, true);
+}
+
+async function completeText(url, options, recover) {
+  const method = options.method || "GET";
   for (;;) {
     options.signal?.throwIfAborted();
     const started = performance.now();

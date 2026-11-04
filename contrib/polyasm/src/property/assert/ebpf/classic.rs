@@ -2474,11 +2474,25 @@ const _: () = {
 
     #[inline(never)]
     fn bpf_maxinsns_run_add_until_end() -> u64 {
-        let mut a: u32 = 0;
-        for k in MAXINSNS3_K {
-            a = a.wrapping_add(k);
-        }
-        u64::from(a)
+        use core::polyasm::ebpf::{execute, instruction};
+
+        // cBPF has 4095 ADD32 instructions and RET A: 4096 slots.
+        // MOV32 R0,0 supplies its implicit A=0 in this 4097-slot eBPF stream.
+        const PROGRAM: [u64; 4097] = {
+            let mut program = [0; 4097];
+            program[0] = instruction(0xb4, 0, 0, 0, 0);
+            let mut index = 0;
+            while index < MAXINSNS3_K.len() {
+                program[index + 1] =
+                    instruction(0x04, 0, 0, 0, MAXINSNS3_K[index] as i32);
+                index += 1;
+            }
+            program[4096] = instruction(0x95, 0, 0, 0, 0);
+            program
+        };
+        let result = execute(&PROGRAM);
+        assert!(result == 0x947bf368);
+        result
     }
 
     #[inline(never)]

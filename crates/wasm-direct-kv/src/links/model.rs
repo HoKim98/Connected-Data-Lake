@@ -102,8 +102,34 @@ pub struct Mutation {
     pub link: Link,
 }
 
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// A namespace batch commits its ordered writes before reading the requested
+// keys. Every value retains the caller's absolute expiry.
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Batch {
+    pub client: [u8; consts::BATCH_CLIENT_BYTES],
+    pub sequence: u64,
+    pub puts: Vec<(String, String, u64)>,
+    pub gets: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct BatchMutation {
+    pub now: u64,
+    pub batch: Batch,
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// The committed response keeps its typed values through the HTTP edge.
+#[derive(Deserialize, Serialize)]
+pub struct BatchValues<T> {
+    pub written: usize,
+    pub values: Vec<Option<T>>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub enum Client {
+    Batch(String, Batch),
     Create(Create),
     Put(String, Link),
     Get(String),
@@ -111,13 +137,13 @@ pub enum Client {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-pub struct Answer {
+pub struct Answer<T = Value> {
     pub status: u16,
-    pub body: Value,
+    pub body: T,
 }
 
-impl Answer {
-    pub fn new(status: u16, body: Value) -> Self {
+impl<T> Answer<T> {
+    pub fn new(status: u16, body: T) -> Self {
         Self { status, body }
     }
 }

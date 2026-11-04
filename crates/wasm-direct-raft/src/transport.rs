@@ -1,5 +1,5 @@
 use alloc::vec::Vec;
-use core::net::SocketAddr;
+use core::{net::SocketAddr, time::Duration};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_core::{
     builtins,
@@ -178,8 +178,27 @@ pub(crate) async fn receive<T: DeserializeOwned>(
     fd: RawFd,
     maximum: usize,
 ) -> Result<T> {
+    receive_frame(fd, maximum, false).await
+}
+
+// 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+// An idle request socket waits for its first byte through eDMA. The same
+// owner retains that buffer until receive or peer close completes. Once a
+// frame starts, its active transfer keeps the complete-frame deadline.
+pub(crate) async fn receive_request<T: DeserializeOwned>(
+    fd: RawFd,
+    maximum: usize,
+) -> Result<T> {
+    receive_frame(fd, maximum, true).await
+}
+
+async fn receive_frame<T: DeserializeOwned>(
+    fd: RawFd,
+    maximum: usize,
+    idle: bool,
+) -> Result<T> {
     let mut deadline = None;
-    let prefix = bytes(fd, consts::PREFIX_BYTES, &mut deadline).await?;
+    let prefix = bytes(fd, consts::PREFIX_BYTES, &mut deadline, idle).await?;
     let length = u32::from_be_bytes(
         prefix
             .as_slice()
@@ -189,7 +208,7 @@ pub(crate) async fn receive<T: DeserializeOwned>(
     if length > maximum {
         return Err(ErrorKind::InvalidData.into());
     }
-    let payload = bytes(fd, length, &mut deadline).await?;
+    let payload = bytes(fd, length, &mut deadline, false).await?;
     Ok(serde_json::from_slice(&payload)?)
 }
 
@@ -197,8 +216,19 @@ async fn bytes(
     fd: RawFd,
     length: usize,
     deadline: &mut Option<u64>,
+    idle: bool,
 ) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(length);
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데,
+    // 작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // Idle peer sockets submit one receive instead of polling a timer.
+    // Normal departure closes the peer-owned transport after its committed
+    // exclusion; the pending receive settles before its buffer is released.
+    if idle {
+        let mut first = [0; consts::REQUEST_START_BYTES];
+        builtins::socket::recv_buf_exact(fd, &mut first).await?;
+        bytes.extend_from_slice(&first);
+    }
     while bytes.len() < length {
         let remaining = (length - bytes.len()) as u64;
         match builtins::socket::recv(fd, &mut bytes, remaining, true).await {
@@ -222,8 +252,10 @@ async fn bytes(
 // 반응할 수 있도록 실시간성을 보장해라."
 // 교시: "여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가 자동으로
 // busy-poll 을 하므로"
-// An active exchange resubmits through eDMA without an artificial timer.
-// The original silent-peer deadline still bounds its complete operation.
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// An active incomplete frame yields through an eDMA timer while the peer
+// finishes its durable work. Idle sockets retain their blocking receive,
+// and every retry keeps the complete exchange's original deadline.
 async fn wait(deadline: &mut Option<u64>) -> Result<()> {
     let now = milliseconds().await?;
     let deadline = deadline.get_or_insert_with(|| {
@@ -232,9 +264,10 @@ async fn wait(deadline: &mut Option<u64>) -> Result<()> {
     if now >= *deadline {
         return Err(ErrorKind::TimedOut.into());
     }
-    // Ready exchanges share the owner's scheduler turn without a timed pause.
-    wasm_direct_core::future::yield_now().await;
-    Ok(())
+    builtins::time::sleep(Duration::from_micros(
+        consts::IO_RETRY_MICROSECONDS,
+    ))
+    .await
 }
 
 async fn milliseconds() -> Result<u64> {

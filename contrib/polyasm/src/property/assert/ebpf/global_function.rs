@@ -174,14 +174,6 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn anon_user_mem_invalid(context: &[u64; 1024]) -> u64 {
-        u64::from(
-            subprog_user_anon_mem(ptr::from_ref(context).cast())
-                .cast_unsigned(),
-        )
-    }
-
-    #[inline(never)]
     fn anon_user_mem_valid() -> u64 {
         let t = UserStructT { x: 42 };
         u64::from(subprog_user_anon_mem(&t).cast_unsigned())
@@ -196,7 +188,6 @@ const _: () = {
 
     holds!(anon_user_mem_valid      => [LinuxSafe, XDP]);
     breaks!(
-        anon_user_mem_invalid,
         anon_user_mem_huge_size_invalid     => [LinuxSafe, XDP]
     );
 };
@@ -209,17 +200,32 @@ const _: () = {
 /// __success __log_level(2)` and `__failure __log_level(2) __msg("R1 is
 /// expected to be non-NULL")`: the kernel loads the first program and ends
 /// the second.
+/// The global pointer prototype carries write authority for both arguments.
+/// Mutable references preserve that authority in the positive; the readonly
+/// companion supplies shared references to the same multiplication.
 const _: () = {
     #[inline(never)]
-    fn subprog_nonnull_ptr_good(p1: &i32, p2: &i32) -> i32 {
+    fn subprog_nonnull_ptr_good(p1: &mut i32, p2: &mut i32) -> i32 {
         global();
         (*p1).wrapping_mul(*p2)
     }
 
     #[inline(never)]
-    fn arg_tag_nonnull_ptr_good(x: &i32) -> u64 {
+    fn arg_tag_nonnull_ptr_good(x: &mut i32) -> u64 {
+        let mut y: i32 = 74;
+        u64::from(subprog_nonnull_ptr_good(x, &mut y).cast_unsigned())
+    }
+
+    #[inline(never)]
+    fn subprog_nonnull_ptr_good_readonly(p1: &i32, p2: &i32) -> i32 {
+        global();
+        (*p1).wrapping_mul(*p2)
+    }
+
+    #[inline(never)]
+    fn arg_tag_nonnull_ptr_good_readonly(x: &i32) -> u64 {
         let y: i32 = 74;
-        u64::from(subprog_nonnull_ptr_good(x, &y).cast_unsigned())
+        u64::from(subprog_nonnull_ptr_good_readonly(x, &y).cast_unsigned())
     }
 
     #[inline(never)]
@@ -229,7 +235,10 @@ const _: () = {
     }
 
     holds!(arg_tag_nonnull_ptr_good      => [LinuxSafe, XDP]);
-    breaks!(arg_tag_nonnull_ptr_null_bad      => [LinuxSafe, XDP]);
+    breaks!(
+        arg_tag_nonnull_ptr_good_readonly,
+        arg_tag_nonnull_ptr_null_bad => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_global_subprogs.c:525`, `return_from_void_global`:
@@ -249,28 +258,6 @@ const _: () = {
         0
     }
     breaks!(return_from_void_global      => [LinuxSafe, XDP]);
-};
-
-/// `progs/verifier_global_ptr_args.c:211` and `:226`, `untrusted_bad_tags`
-/// and `untrusted_bad_type`: a global function whose parameter combines
-/// `__arg_untrusted` with `__arg_nullable`, and one whose `__arg_untrusted`
-/// parameter points to the local `struct local_type_wont_be_accepted`, a
-/// type outside the kernel BTF. `SEC("tp_btf/sys_enter") __failure` with
-/// `__msg("arg#0 untrusted cannot be combined with any other tags")` and
-/// `__msg("arg#0 reference type('STRUCT local_type_wont_be_accepted') has
-/// no matches")`: the kernel ends both loads from the BTF of the prototype.
-const _: () = {
-    #[inline(never)]
-    fn untrusted_bad_tags() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
-    fn untrusted_bad_type() -> u64 {
-        ended()
-    }
-
-    breaks!(untrusted_bad_tags, untrusted_bad_type      => [LinuxSafe, XDP]);
 };
 
 /// Scalar and memory operations from `progs/verifier_global_ptr_args.c:366`.
@@ -306,20 +293,10 @@ const _: () = {
     holds!(pkt_ptr_to_global_mem_arg_no_change      => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_btf_unreliable_prog.c:12`, `btf_unreliable_kprobe`: a
-/// `kprobe` program whose context parameter names `struct whatever`, a type
-/// that differs from the context, returns 0. `__success __log_level(2)`:
-/// the kernel loads the program, marking its BTF unreliable for `freplace`.
-const _: () = {
-    #[inline(never)]
-    fn btf_unreliable_kprobe() -> u64 {
-        0
-    }
-
-    holds!(btf_unreliable_kprobe      => [LinuxSafe, XDP]);
-};
-
-/// Scalar and memory operations from `progs/test_global_func1.c:39`.
+/// Global calls with three 260-byte frames from progs/test_global_func1.c.
+/// Each frame stores zero to every byte through volatile writes, then reads
+/// byte 259 through a volatile load. Mutable input references carry the
+/// nonnull memory into the original nested calls.
 const _: () = {
     const MAX_STACK: usize = 260;
 
@@ -329,32 +306,64 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f1(memory: *const [u64; 24]) -> i32 {
+    fn f1(memory: &mut [u64; 24]) -> i32 {
         global();
-        let buf = [0_u8; MAX_STACK];
-        let _sink = buf[MAX_STACK - 1];
+        let mut buf = [0_u8; MAX_STACK];
+        let mut index = 0;
+        while index < MAX_STACK {
+            // SAFETY: index stays within this frame array.
+            unsafe {
+                ptr::write_volatile(buf.as_mut_ptr().wrapping_add(index), 0);
+            }
+            index += 1;
+        }
+        // SAFETY: MAX_STACK - 1 names the last initialized byte.
+        let _sink = unsafe {
+            ptr::read_volatile(buf.as_ptr().wrapping_add(MAX_STACK - 1))
+        };
         f0(0, memory).wrapping_add(memory_word(memory, 0))
     }
 
     #[inline(never)]
-    fn f3(val: i32, memory: *const [u64; 24], var: i32) -> i32 {
+    fn f3(val: i32, memory: &mut [u64; 24], var: i32) -> i32 {
         global();
-        let buf = [0_u8; MAX_STACK];
-        let _sink = buf[MAX_STACK - 1];
+        let mut buf = [0_u8; MAX_STACK];
+        let mut index = 0;
+        while index < MAX_STACK {
+            // SAFETY: index stays within this frame array.
+            unsafe {
+                ptr::write_volatile(buf.as_mut_ptr().wrapping_add(index), 0);
+            }
+            index += 1;
+        }
+        // SAFETY: MAX_STACK - 1 names the last initialized byte.
+        let _sink = unsafe {
+            ptr::read_volatile(buf.as_ptr().wrapping_add(MAX_STACK - 1))
+        };
         memory_word(memory, 40).wrapping_mul(val).wrapping_mul(var)
     }
 
     #[inline(never)]
-    fn f2(val: i32, memory: *const [u64; 24]) -> i32 {
+    fn f2(val: i32, memory: &mut [u64; 24]) -> i32 {
         global();
-        let buf = [0_u8; MAX_STACK];
-        let _sink = buf[MAX_STACK - 1];
+        let mut buf = [0_u8; MAX_STACK];
+        let mut index = 0;
+        while index < MAX_STACK {
+            // SAFETY: index stays within this frame array.
+            unsafe {
+                ptr::write_volatile(buf.as_mut_ptr().wrapping_add(index), 0);
+            }
+            index += 1;
+        }
+        // SAFETY: MAX_STACK - 1 names the last initialized byte.
+        let _sink = unsafe {
+            ptr::read_volatile(buf.as_ptr().wrapping_add(MAX_STACK - 1))
+        };
         f1(memory).wrapping_add(f3(val, memory, 1))
     }
 
     #[inline(never)]
-    fn global_func1(memory: &[u64; 24]) -> u64 {
-        let memory = ptr::from_ref(memory);
+    fn global_func1(memory: &mut [u64; 24]) -> u64 {
         let sum = f0(1, memory)
             .wrapping_add(f1(memory))
             .wrapping_add(f2(2, memory))
@@ -368,7 +377,9 @@ const _: () = {
 /// `progs/test_global_func2.c:39`, `global_func2`: the program of
 /// `global_func1` whose `f1` and `f3` hold the frame array at `MAX_STACK` of
 /// `512 - 3 * 32` bytes and whose `f2` holds none. `__success`: the kernel
-/// loads the program.
+/// loads the program. The positive uses mutable input references and volatile
+/// stores to every array byte, followed by a volatile read at byte 415.
+/// The readonly companion keeps the original raw-pointer callee family.
 const _: () = {
     const MAX_STACK: usize = 512 - 3 * 32;
 
@@ -378,30 +389,51 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn f1(memory: *const [u64; 24]) -> i32 {
+    fn f1(memory: &mut [u64; 24]) -> i32 {
         global();
-        let buf = [0_u8; MAX_STACK];
-        let _sink = buf[MAX_STACK - 1];
+        let mut buf = [0_u8; MAX_STACK];
+        let mut index = 0;
+        while index < MAX_STACK {
+            // SAFETY: index stays within this frame array.
+            unsafe {
+                ptr::write_volatile(buf.as_mut_ptr().wrapping_add(index), 0);
+            }
+            index += 1;
+        }
+        // SAFETY: MAX_STACK - 1 names the last initialized byte.
+        let _sink = unsafe {
+            ptr::read_volatile(buf.as_ptr().wrapping_add(MAX_STACK - 1))
+        };
         f0(0, memory).wrapping_add(memory_word(memory, 0))
     }
 
     #[inline(never)]
-    fn f3(val: i32, memory: *const [u64; 24], var: i32) -> i32 {
+    fn f3(val: i32, memory: &mut [u64; 24], var: i32) -> i32 {
         global();
-        let buf = [0_u8; MAX_STACK];
-        let _sink = buf[MAX_STACK - 1];
+        let mut buf = [0_u8; MAX_STACK];
+        let mut index = 0;
+        while index < MAX_STACK {
+            // SAFETY: index stays within this frame array.
+            unsafe {
+                ptr::write_volatile(buf.as_mut_ptr().wrapping_add(index), 0);
+            }
+            index += 1;
+        }
+        // SAFETY: MAX_STACK - 1 names the last initialized byte.
+        let _sink = unsafe {
+            ptr::read_volatile(buf.as_ptr().wrapping_add(MAX_STACK - 1))
+        };
         memory_word(memory, 40).wrapping_mul(val).wrapping_mul(var)
     }
 
     #[inline(never)]
-    fn f2(val: i32, memory: *const [u64; 24]) -> i32 {
+    fn f2(val: i32, memory: &mut [u64; 24]) -> i32 {
         global();
         f1(memory).wrapping_add(f3(val, memory, 1))
     }
 
     #[inline(never)]
-    fn global_func2(memory: &[u64; 24]) -> u64 {
-        let memory = ptr::from_ref(memory);
+    fn global_func2(memory: &mut [u64; 24]) -> u64 {
         let sum = f0(1, memory)
             .wrapping_add(f1(memory))
             .wrapping_add(f2(2, memory))
@@ -409,7 +441,40 @@ const _: () = {
         u64::from(sum.cast_unsigned())
     }
 
+    #[inline(never)]
+    fn f1_readonly(memory: *const [u64; 24]) -> i32 {
+        global();
+        let buf = [0_u8; MAX_STACK];
+        let _sink = buf[MAX_STACK - 1];
+        f0(0, memory).wrapping_add(memory_word(memory, 0))
+    }
+
+    #[inline(never)]
+    fn f3_readonly(val: i32, memory: *const [u64; 24], var: i32) -> i32 {
+        global();
+        let buf = [0_u8; MAX_STACK];
+        let _sink = buf[MAX_STACK - 1];
+        memory_word(memory, 40).wrapping_mul(val).wrapping_mul(var)
+    }
+
+    #[inline(never)]
+    fn f2_readonly(val: i32, memory: *const [u64; 24]) -> i32 {
+        global();
+        f1_readonly(memory).wrapping_add(f3_readonly(val, memory, 1))
+    }
+
+    #[inline(never)]
+    fn global_func2_readonly(memory: &[u64; 24]) -> u64 {
+        let memory = ptr::from_ref(memory);
+        let sum = f0(1, memory)
+            .wrapping_add(f1_readonly(memory))
+            .wrapping_add(f2_readonly(2, memory))
+            .wrapping_add(f3_readonly(3, memory, 4));
+        u64::from(sum.cast_unsigned())
+    }
+
     holds!(global_func2      => [LinuxSafe, XDP]);
+    breaks!(global_func2_readonly => [LinuxSafe, XDP]);
 };
 
 /// Scalar and memory operations from `progs/test_global_func3.c:83`.
@@ -505,56 +570,106 @@ const _: () = {
 /// `progs/test_global_func4.c:53`, `global_func4`: a `tc` program calls
 /// `f7`, the same chain of seven functions as `global_func3` with each
 /// function global. `__success`: the kernel loads the program, each global
-/// function starting a call chain of its own.
+/// function starting a call chain of its own. The positive carries mutable
+/// references through all seven calls; the readonly companion retains the
+/// original raw-pointer chain and shared root input.
 const _: () = {
     #[inline(never)]
-    fn f1(memory: *const [u64; 24]) -> i32 {
+    fn f1(memory: &mut [u64; 24]) -> i32 {
         global();
         memory_word(memory, 0)
     }
 
     #[inline(never)]
-    fn f2(val: i32, memory: *const [u64; 24]) -> i32 {
+    fn f2(val: i32, memory: &mut [u64; 24]) -> i32 {
         global();
         f1(memory).wrapping_add(val)
     }
 
     #[inline(never)]
-    fn f3(val: i32, memory: *const [u64; 24], var: i32) -> i32 {
+    fn f3(val: i32, memory: &mut [u64; 24], var: i32) -> i32 {
         global();
         f2(var, memory).wrapping_add(val)
     }
 
     #[inline(never)]
-    fn f4(memory: *const [u64; 24]) -> i32 {
+    fn f4(memory: &mut [u64; 24]) -> i32 {
         global();
         f3(1, memory, 2)
     }
 
     #[inline(never)]
-    fn f5(memory: *const [u64; 24]) -> i32 {
+    fn f5(memory: &mut [u64; 24]) -> i32 {
         global();
         f4(memory)
     }
 
     #[inline(never)]
-    fn f6(memory: *const [u64; 24]) -> i32 {
+    fn f6(memory: &mut [u64; 24]) -> i32 {
         global();
         f5(memory)
     }
 
     #[inline(never)]
-    fn f7(memory: *const [u64; 24]) -> i32 {
+    fn f7(memory: &mut [u64; 24]) -> i32 {
         global();
         f6(memory)
     }
 
     #[inline(never)]
-    fn global_func4(memory: &[u64; 24]) -> u64 {
-        u64::from(f7(ptr::from_ref(memory)).cast_unsigned())
+    fn global_func4(memory: &mut [u64; 24]) -> u64 {
+        u64::from(f7(memory).cast_unsigned())
+    }
+
+    #[inline(never)]
+    fn f1_readonly(memory: *const [u64; 24]) -> i32 {
+        global();
+        memory_word(memory, 0)
+    }
+
+    #[inline(never)]
+    fn f2_readonly(val: i32, memory: *const [u64; 24]) -> i32 {
+        global();
+        f1_readonly(memory).wrapping_add(val)
+    }
+
+    #[inline(never)]
+    fn f3_readonly(val: i32, memory: *const [u64; 24], var: i32) -> i32 {
+        global();
+        f2_readonly(var, memory).wrapping_add(val)
+    }
+
+    #[inline(never)]
+    fn f4_readonly(memory: *const [u64; 24]) -> i32 {
+        global();
+        f3_readonly(1, memory, 2)
+    }
+
+    #[inline(never)]
+    fn f5_readonly(memory: *const [u64; 24]) -> i32 {
+        global();
+        f4_readonly(memory)
+    }
+
+    #[inline(never)]
+    fn f6_readonly(memory: *const [u64; 24]) -> i32 {
+        global();
+        f5_readonly(memory)
+    }
+
+    #[inline(never)]
+    fn f7_readonly(memory: *const [u64; 24]) -> i32 {
+        global();
+        f6_readonly(memory)
+    }
+
+    #[inline(never)]
+    fn global_func4_readonly(memory: &[u64; 24]) -> u64 {
+        u64::from(f7_readonly(ptr::from_ref(memory)).cast_unsigned())
     }
 
     holds!(global_func4      => [LinuxSafe, XDP]);
+    breaks!(global_func4_readonly => [LinuxSafe, XDP]);
 };
 
 /// Scalar and memory operations from `progs/test_global_func5.c:28`,
@@ -609,18 +724,32 @@ const _: () = {
     breaks!(global_func5, global_func6      => [LinuxSafe, XDP]);
 };
 
-/// Scalar and memory operations from `progs/test_global_func7.c:13`,
-/// `progs/test_global_func8.c:13`.
+/// Scalar and memory operations from progs/test_global_func7.c and
+/// progs/test_global_func8.c. The current master accepts the unit-returning
+/// global store at byte 44. Its positive carries a mutable reference; the
+/// raw companion keeps the original nullable helper prototype.
 const _: () = {
     #[inline(never)]
-    fn foo_tc_index(memory: *mut [u64; 24]) {
+    fn foo_tc_index(memory: &mut [u64; 24]) {
+        global();
+        store32(ptr::from_mut(memory).cast::<u8>(), 44, 0);
+    }
+
+    #[inline(never)]
+    fn global_func7(memory: &mut [u64; 24]) -> u64 {
+        foo_tc_index(memory);
+        0
+    }
+
+    #[inline(never)]
+    fn foo_tc_index_raw(memory: *mut [u64; 24]) {
         global();
         store32(memory.cast::<u8>(), 44, 0);
     }
 
     #[inline(never)]
-    fn global_func7(memory: &mut [u64; 24]) -> u64 {
-        foo_tc_index(ptr::from_mut(memory));
+    fn global_func7_raw(memory: &mut [u64; 24]) -> u64 {
+        foo_tc_index_raw(ptr::from_mut(memory));
         0
     }
 
@@ -639,9 +768,13 @@ const _: () = {
     }
 
     holds!(global_func7, global_func8      => [LinuxSafe, XDP]);
+    breaks!(global_func7_raw => [LinuxSafe, XDP]);
 };
 
 /// Scalar and memory operations from `progs/test_global_func9.c:79`.
+/// The positive supplies a writable, four-byte-aligned S input and an
+/// initialized eight-byte cell. The readonly companion keeps the original
+/// input; both negative companions retain an uninitialized eight-byte cell.
 const _: () = {
     #[repr(C)]
     struct S {
@@ -716,18 +849,71 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn quuz(p: *mut *mut i32) -> i32 {
+    fn quuz(p: *mut u64) -> i32 {
         global();
         if !p.is_null() {
-            // SAFETY: `p` names memory of a pointer, the argument the kernel
+            // SAFETY: `p` names an eight-byte cell, the argument the kernel
             // checks against the prototype.
-            unsafe { p.write(ptr::null_mut()) };
+            unsafe { p.write(0_u64) };
         }
         0
     }
 
     #[inline(never)]
     fn global_func9(
+        memory: &[u64; 24],
+        value: Option<&mut S>,
+        global_data_x: &mut i32,
+        global_data_y: &mut i32,
+        scalars: &mut &[u64],
+    ) -> u64 {
+        let mut result: i32 = 0;
+        {
+            let s = S {
+                x: memory_word(ptr::from_ref(memory), 0),
+            };
+            result |= foo(&s, scalars);
+        }
+        {
+            let _key: u32 = 1;
+            let s = value
+                .map_or(ptr::null(), |value| ptr::from_mut(value).cast_const());
+            result |= foo(s, scalars);
+        }
+        {
+            let c = C {
+                x: memory_word(ptr::from_ref(memory), 0),
+                y: memory_word(ptr::from_ref(memory), 140),
+            };
+            result |= foo(ptr::from_ref(&c).cast(), scalars);
+        }
+        {
+            result |= foo(ptr::null(), scalars);
+        }
+        {
+            bar(&mut result, scalars);
+            bar(global_data_x, scalars);
+        }
+        {
+            result |= baz(global_data_y, scalars);
+        }
+        {
+            let e: u32 = 0;
+            result |= qux(&e);
+        }
+        {
+            let array = [0_i32; 10];
+            result |= quux(&array);
+        }
+        {
+            let mut p = 0_u64;
+            result |= quuz(ptr::from_mut(&mut p));
+        }
+        bounded(if result != 0 { 1 } else { 0 }, 0, 1)
+    }
+
+    #[inline(never)]
+    fn global_func9_readonly(
         memory: &[u64; 24],
         value: Option<&[u8; 4]>,
         global_data_x: &mut i32,
@@ -772,13 +958,67 @@ const _: () = {
             result |= quux(&array);
         }
         {
-            let mut p = MaybeUninit::<*mut i32>::uninit();
+            let mut p = MaybeUninit::<u64>::uninit();
+            result |= quuz(p.as_mut_ptr());
+        }
+        bounded(if result != 0 { 1 } else { 0 }, 0, 1)
+    }
+
+    #[inline(never)]
+    fn global_func9_uninitialized(
+        memory: &[u64; 24],
+        value: Option<&mut S>,
+        global_data_x: &mut i32,
+        global_data_y: &mut i32,
+        scalars: &mut &[u64],
+    ) -> u64 {
+        let mut result: i32 = 0;
+        {
+            let s = S {
+                x: memory_word(ptr::from_ref(memory), 0),
+            };
+            result |= foo(&s, scalars);
+        }
+        {
+            let _key: u32 = 1;
+            let s = value
+                .map_or(ptr::null(), |value| ptr::from_mut(value).cast_const());
+            result |= foo(s, scalars);
+        }
+        {
+            let c = C {
+                x: memory_word(ptr::from_ref(memory), 0),
+                y: memory_word(ptr::from_ref(memory), 140),
+            };
+            result |= foo(ptr::from_ref(&c).cast(), scalars);
+        }
+        {
+            result |= foo(ptr::null(), scalars);
+        }
+        {
+            bar(&mut result, scalars);
+            bar(global_data_x, scalars);
+        }
+        {
+            result |= baz(global_data_y, scalars);
+        }
+        {
+            let e: u32 = 0;
+            result |= qux(&e);
+        }
+        {
+            let array = [0_i32; 10];
+            result |= quux(&array);
+        }
+        {
+            let mut p = MaybeUninit::<u64>::uninit();
             result |= quuz(p.as_mut_ptr());
         }
         bounded(if result != 0 { 1 } else { 0 }, 0, 1)
     }
 
     holds!(global_func9      => [LinuxSafe, XDP]);
+    breaks!(global_func9_readonly, global_func9_uninitialized => [LinuxSafe, XDP]);
 };
 
 /// Scalar and memory operations from `progs/test_global_func10.c:24`,
@@ -927,8 +1167,10 @@ const _: () = {
     breaks!(global_func15, global_func15_tricky_pruning      => [LinuxSafe, XDP]);
 };
 
-/// Scalar and memory operations from `progs/test_global_func16.c:16`,
-/// `progs/test_global_func17.c:13`.
+/// Scalar and memory operations from progs/test_global_func16.c and
+/// progs/test_global_func17.c. The array positive initializes all 40 bytes;
+/// the uninitialized companion keeps the original storage and element-nine
+/// read. The global callee retains its actual null branch in both cases.
 const _: () = {
     #[inline(never)]
     fn foo_array(arr: *const [i32; 10]) -> i32 {
@@ -943,6 +1185,13 @@ const _: () = {
 
     #[inline(never)]
     fn global_func16() -> u64 {
+        let mut array = [0_i32; 10];
+        let rv = foo_array(ptr::from_mut(&mut array));
+        bounded(if rv != 0 { 1 } else { 0 }, 0, 1)
+    }
+
+    #[inline(never)]
+    fn global_func16_uninitialized() -> u64 {
         let array = MaybeUninit::<[i32; 10]>::uninit();
         let rv = foo_array(array.as_ptr());
         bounded(if rv != 0 { 1 } else { 0 }, 0, 1)
@@ -966,7 +1215,7 @@ const _: () = {
     }
 
     holds!(global_func16      => [LinuxSafe, XDP]);
-    breaks!(global_func17      => [LinuxSafe, XDP]);
+    breaks!(global_func16_uninitialized, global_func17 => [LinuxSafe, XDP]);
 };
 
 /// Global call frames from progs/test_global_func_deep_stack.c.

@@ -22,7 +22,7 @@ use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 // 교시: "익명링크 백엔드로는 \"crates/wasm-direct-kv\" 를 polyasm guest 로
 // 구현해 wasm-direct gateway 로 런타임에 인스턴스화해 사용하고"
 #[offload(
-    route = r"^/(?:v1/links(?:/[A-Za-z0-9_-]+)?|healthz|[A-Za-z0-9_-]+)?$",
+    route = r"^/(?:v1/links(?:/[A-Za-z0-9_-]+)?|v1/kv/[A-Za-z0-9_-]+|healthz|[A-Za-z0-9_-]+)?$",
     arch = "CPU",
     protocol = "L7/http"
 )]

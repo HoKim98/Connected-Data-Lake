@@ -1,20 +1,32 @@
 //! Public expiring links served by one resident PolyASM guest work.
 
 mod consts;
+mod encoding;
 mod model;
 mod owner;
 mod store;
 mod transport;
 
-use alloc::{string::ToString, vec::Vec};
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
+use serde::Serialize;
 use wasm_direct_core::{
     error::ErrorKind, futures::TryStreamExt, result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
-use self::model::{Answer, Client, Config, Link};
+use self::model::{Answer, BatchValues, Client, Config, Link};
 
 async fn body(handle: &mut HttpHandle, maximum: usize) -> Result<Vec<u8>> {
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // Decode the complete product request before its normal owner admission.
+    // Both encoded bytes and the resulting JSON retain the same body bound.
+    let deflate = handle.headers().into_iter().any(|header| {
+        header.name.eq_ignore_ascii_case(consts::CONTENT_ENCODING)
+            && header.value.eq_ignore_ascii_case(consts::DEFLATE.as_bytes())
+    });
     let mut bytes = Vec::new();
     let chunks = handle.byte_chunks();
     wasm_direct_core::futures::pin_mut!(chunks);
@@ -24,11 +36,42 @@ async fn body(handle: &mut HttpHandle, maximum: usize) -> Result<Vec<u8>> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(bytes)
+    if deflate {
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&bytes, maximum)
+            .map_err(|_| ErrorKind::InvalidData.into())
+    } else {
+        Ok(bytes)
+    }
 }
 
-async fn response(handle: HttpHandle, answer: Answer) -> Result<HttpResponse> {
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+async fn response<T: Serialize>(
+    handle: HttpHandle,
+    answer: Answer<T>,
+) -> Result<HttpResponse> {
+    // 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+    // HTTP content coding carries the entire committed JSON result. The
+    // caller still waits for all decoded response bytes before completion.
+    let deflate = handle.headers().into_iter().any(|header| {
+        header.name.eq_ignore_ascii_case(consts::ACCEPT_ENCODING)
+            && core::str::from_utf8(header.value).is_ok_and(|value| {
+                value.split(consts::ENCODING_SEPARATOR).any(|encoding| {
+                    encoding.trim().eq_ignore_ascii_case(consts::DEFLATE)
+                })
+            })
+    });
+    let mut bytes = serde_json::to_vec(&answer.body)?;
+    let deflate = deflate && bytes.len() >= consts::PACKED_MINIMUM;
+    if deflate {
+        bytes = miniz_oxide::deflate::compress_to_vec_zlib(
+            &bytes,
+            consts::DEFLATE_LEVEL,
+        );
+    }
     let mut response = handle.response(answer.status).await?;
+    if deflate {
+        response.append_header(consts::CONTENT_ENCODING, consts::DEFLATE);
+    }
     response.append_header(consts::CONTENT_TYPE, consts::HEADER_JSON);
     response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
     response.append_header(consts::ALLOW_ORIGIN, consts::PUBLIC_ORIGIN);
@@ -38,7 +81,7 @@ async fn response(handle: HttpHandle, answer: Answer) -> Result<HttpResponse> {
     // 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
     // Public records expose connection timing and retain reusable transport.
     response.append_header(consts::TIMING_ORIGIN, consts::PUBLIC_ORIGIN);
-    response.body(serde_json::to_vec(&answer.body)?).await
+    response.body(bytes).await
 }
 
 // 교시: "https://go.mobilex.kr/<짧은 TTL key> 형식으로 익명링크 공유 기능을 구현한다."
@@ -55,7 +98,9 @@ async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
     // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
     let method = handle.method().to_string();
     let path = handle.path().split('?').next().unwrap().to_string();
-    if (path == consts::LINKS_ROUTE || path.starts_with(consts::LINK_PREFIX))
+    if (path == consts::LINKS_ROUTE
+        || path.starts_with(consts::LINK_PREFIX)
+        || path.starts_with(consts::VALUES_PREFIX))
         && method == consts::OPTIONS
     {
         return response(
@@ -77,9 +122,20 @@ async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
         response.append_header(consts::CACHE_CONTROL, consts::NO_STORE);
         return response.body(Vec::new()).await;
     }
-    let request = if path == crate::consts::HEALTH_ROUTE
-        && method == consts::GET
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // The public batch uses the same resident owner and durable quorum path.
+    let request = if let Some(namespace) =
+        path.strip_prefix(consts::VALUES_PREFIX)
+        && method == consts::POST
+        && key_is_valid(namespace)
     {
+        Client::Batch(
+            namespace.to_string(),
+            serde_json::from_slice(
+                &body(&mut handle, consts::BATCH_BYTES).await?,
+            )?,
+        )
+    } else if path == crate::consts::HEALTH_ROUTE && method == consts::GET {
         Client::Health
     } else if path == consts::LINKS_ROUTE && method == consts::POST {
         Client::Create(serde_json::from_slice(
@@ -122,8 +178,22 @@ async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
     }) {
         return Err(ErrorKind::InvalidInput.into());
     }
+    // 교시: "기존 유효 링크와 TTL을 보존하고"
+    // The complete batch response applies each value's absolute deadline,
+    // including a response resumed after its durable sequence committed.
+    if matches!(&request, Client::Batch(_, _)) {
+        let mut answer: Answer<BatchValues<(String, u64)>> =
+            transport::client(request).await?;
+        let now = transport::now().await?;
+        for value in &mut answer.body.values {
+            if value.as_ref().is_some_and(|(_, expiry)| *expiry <= now) {
+                *value = None;
+            }
+        }
+        return response(handle, answer).await;
+    }
     let lookup = matches!(&request, Client::Get(_));
-    let answer = transport::client(request).await?;
+    let answer: Answer = transport::client(request).await?;
     if lookup && answer.status == consts::HTTP_OK {
         let link: Link = serde_json::from_value(answer.body.clone())?;
         // 교시: "https://go.mobilex.kr/<짧은 TTL key> 형식으로

@@ -110,6 +110,11 @@ pub struct Config {
 pub struct Operation {
     pub namespace: Vec<u8>,
     pub key: Vec<u8>,
+    #[serde(deserialize_with = "crate::bytes::deserialize")]
+    #[cfg_attr(
+        feature = "compact",
+        serde(serialize_with = "crate::bytes::serialize")
+    )]
     pub payload: Vec<u8>,
 }
 
@@ -117,12 +122,21 @@ pub struct Operation {
 pub enum Request {
     Read(Operation),
     Commit(Operation),
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // Each client submits its next sequence after receiving the preceding
+    // complete reply. The durable sequence retains the one retry result.
+    Sequence {
+        operation: Operation,
+        client: [u8; consts::RANDOM_BYTES],
+        sequence: u64,
+    },
 }
 
 impl Request {
     pub fn operation(&self) -> &Operation {
         match self {
             Self::Read(operation) | Self::Commit(operation) => operation,
+            Self::Sequence { operation, .. } => operation,
         }
     }
 
@@ -158,6 +172,21 @@ impl Client {
 
     pub async fn commit(&self, operation: Operation) -> Result<Vec<u8>> {
         self.request(Request::Commit(operation)).await
+    }
+
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    pub async fn sequence(
+        &self,
+        operation: Operation,
+        client: [u8; consts::RANDOM_BYTES],
+        sequence: u64,
+    ) -> Result<Vec<u8>> {
+        self.request(Request::Sequence {
+            operation,
+            client,
+            sequence,
+        })
+        .await
     }
 
     pub async fn request(&self, request: Request) -> Result<Vec<u8>> {

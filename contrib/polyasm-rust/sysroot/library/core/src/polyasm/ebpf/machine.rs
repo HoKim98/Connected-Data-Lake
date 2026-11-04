@@ -9,6 +9,8 @@ pub(super) enum Fault {
     UnwrittenRegister,
     UnwrittenMemory,
     MemoryBounds,
+    ReadOnly,
+    FillWidth,
     ScalarAddress,
     PointerReturn,
     FrameWrite,
@@ -29,6 +31,7 @@ enum Kind {
     Unwritten,
     Scalar,
     Stack,
+    Memory,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +51,8 @@ impl Register {
 
 struct Machine<'a> {
     program: &'a [u64],
+    memory: &'a [u8],
+    input: bool,
     registers: [Register; 11],
     bytes: [u8; 512],
     initialized: [bool; 512],
@@ -85,20 +90,21 @@ impl Machine<'_> {
         register: usize,
         offset: i16,
         width: usize,
-    ) -> Result<usize, Fault> {
+    ) -> Result<(Kind, usize), Fault> {
         let base = self.read(register)?;
-        if base.kind != Kind::Stack {
+        if !matches!(base.kind, Kind::Stack | Kind::Memory) {
             return Err(Fault::ScalarAddress);
         }
         let address = base.bits as i64 as i128 + offset as i128;
-        if address < 0 || address + width as i128 > 512 {
+        let length = if base.kind == Kind::Stack { 512 } else { self.memory.len() };
+        if address < 0 || address + width as i128 > length as i128 {
             return Err(Fault::MemoryBounds);
         }
         let address = address as usize;
-        if address % width != 0 {
+        if base.kind == Kind::Stack && address % width != 0 {
             self.kernel(Fault::Alignment);
         }
-        Ok(address)
+        Ok((base.kind, address))
     }
 
     fn alu(
@@ -162,11 +168,11 @@ impl Machine<'_> {
         let left = self.read(dst)?;
         if left.kind != Kind::Scalar || right.kind != Kind::Scalar {
             if wide
-                && left.kind == Kind::Stack
+                && matches!(left.kind, Kind::Stack | Kind::Memory)
                 && right.kind == Kind::Scalar
                 && matches!(operation, 0x00 | 0x10)
             {
-                if operation == 0x10 {
+                if operation == 0x10 && left.kind == Kind::Stack {
                     self.kernel(Fault::StackSubtraction);
                 }
                 let bits = if operation == 0x00 {
@@ -174,14 +180,14 @@ impl Machine<'_> {
                 } else {
                     left.bits.wrapping_sub(right.bits)
                 };
-                if bits > 512 {
+                if left.kind == Kind::Stack && bits > 512 {
                     self.kernel(Fault::Unsupported);
                 }
                 return self.write(
                     dst,
                     Register {
                         bits,
-                        kind: Kind::Stack,
+                        kind: left.kind,
                     },
                 );
             }
@@ -200,48 +206,12 @@ impl Machine<'_> {
         if operation == 0x80 && (register || imm != 0) {
             return Err(Fault::Encoding);
         }
-        let a = if wide {
-            left.bits
-        } else {
-            left.bits as u32 as u64
-        };
-        let b = if wide {
-            right.bits
-        } else {
-            right.bits as u32 as u64
-        };
-        let shift = b as u32 & (width as u32 - 1);
-        let signed = offset == 1;
-        let bits = match operation {
-            0x00 => a.wrapping_add(b),
-            0x10 => a.wrapping_sub(b),
-            0x20 => a.wrapping_mul(b),
-            0x30 if b == 0 => 0,
-            0x30 if signed && wide => (a as i64).wrapping_div(b as i64) as u64,
-            0x30 if signed => (a as i32).wrapping_div(b as i32) as u32 as u64,
-            0x30 => a / b,
-            0x40 => a | b,
-            0x50 => a & b,
-            0x60 => a << shift,
-            0x70 => a >> shift,
-            0x80 => a.wrapping_neg(),
-            0x90 if b == 0 => a,
-            0x90 if signed && wide => (a as i64).wrapping_rem(b as i64) as u64,
-            0x90 if signed => (a as i32).wrapping_rem(b as i32) as u32 as u64,
-            0x90 => a % b,
-            0xa0 => a ^ b,
-            0xc0 if wide => ((a as i64) >> shift) as u64,
-            0xc0 => ((a as i32) >> shift) as u32 as u64,
-            _ => return Err(Fault::Unsupported),
-        };
-        self.write(
-            dst,
-            Register::scalar(if wide { bits } else { bits as u32 as u64 }),
-        )
+        let bits = scalar_alu(opcode, offset == 1, left.bits, right.bits)?;
+        self.write(dst, Register::scalar(bits))
     }
 
     fn execute(&mut self) -> Result<u64, Fault> {
-        encoding(self.program)?;
+        encoding_for(self.program, self.input)?;
         let mut pc = 0usize;
         loop {
             if self.steps == 65536 {
@@ -259,7 +229,7 @@ impl Machine<'_> {
             match class {
                 4 | 7 => self.alu(opcode, dst, src, offset, imm)?,
                 0 if opcode == 0x18 => {
-                    if src != 0 || offset != 0 {
+                    if offset != 0 || (src != 0 && !(self.input && src == 2 && imm == 0)) {
                         return Err(Fault::Unsupported);
                     }
                     let high =
@@ -269,9 +239,11 @@ impl Machine<'_> {
                     }
                     self.write(
                         dst,
-                        Register::scalar(
-                            imm as u32 as u64 | high & 0xffff_ffff_0000_0000,
-                        ),
+                        if src == 2 {
+                            Register { bits: high >> 32, kind: Kind::Memory }
+                        } else {
+                            Register::scalar(imm as u32 as u64 | high & 0xffff_ffff_0000_0000)
+                        },
                     )?;
                     next += 1;
                 }
@@ -286,13 +258,22 @@ impl Machine<'_> {
                         if imm != 0 {
                             return Err(Fault::Encoding);
                         }
-                        let address = self.address(src, offset, width)?;
+                        let (area, address) = self.address(src, offset, width)?;
+                        if area == Kind::Memory {
+                            let mut bits = 0;
+                            for index in 0..width {
+                                bits |= u64::from(self.memory[address + index]) << (8 * index);
+                            }
+                            self.write(dst, Register::scalar(bits))?;
+                            pc = next;
+                            continue;
+                        }
                         let mut bits = 0;
                         for index in 0..width {
                             if !self.initialized[address + index] {
                                 return Err(Fault::UnwrittenMemory);
                             }
-                            if self.spills[(address + index) / 8] == Kind::Stack
+                            if matches!(self.spills[(address + index) / 8], Kind::Stack | Kind::Memory)
                                 && (width != 8 || address % 8 != 0)
                             {
                                 return Err(Fault::Unsupported);
@@ -316,14 +297,15 @@ impl Machine<'_> {
                         } else {
                             self.read(src)?
                         };
-                        let address = self.address(dst, offset, width)?;
-                        if value.kind == Kind::Stack
+                        let (area, address) = self.address(dst, offset, width)?;
+                        if area == Kind::Memory { return Err(Fault::ReadOnly); }
+                        if matches!(value.kind, Kind::Stack | Kind::Memory)
                             && (width != 8 || address % 8 != 0)
                         {
                             return Err(Fault::Unsupported);
                         }
                         for index in 0..width {
-                            if self.spills[(address + index) / 8] == Kind::Stack
+                            if matches!(self.spills[(address + index) / 8], Kind::Stack | Kind::Memory)
                                 && (width != 8 || address % 8 != 0)
                             {
                                 return Err(Fault::Unsupported);
@@ -347,7 +329,7 @@ impl Machine<'_> {
                             return Err(Fault::Encoding);
                         }
                         let result = self.read(0)?;
-                        if result.kind == Kind::Stack {
+                        if matches!(result.kind, Kind::Stack | Kind::Memory) {
                             self.kernel(Fault::PointerReturn);
                             return Err(Fault::Unsupported);
                         }
@@ -425,7 +407,82 @@ impl Machine<'_> {
     }
 }
 
+/// Checks the scalar ALU encoding whose physical registers are Rust operands.
+pub(super) fn alu_encoding(opcode: u8, immediate: i32) -> Result<(), Fault> {
+    if !matches!(opcode & 7, 4 | 7) || opcode & 0xf0 > 0xc0 {
+        return Err(Fault::Unsupported);
+    }
+    if (opcode & 8 != 0 && immediate != 0)
+        || (opcode & 0xf0 == 0x80 && (opcode & 8 != 0 || immediate != 0))
+    {
+        return Err(Fault::Encoding);
+    }
+    Ok(())
+}
+
+/// The portable scalar entry point and instruction streams share each
+/// operation.
+#[inline]
+pub(super) fn alu(
+    opcode: u8,
+    immediate: i32,
+    left: u64,
+    source: u64,
+) -> Result<u64, Fault> {
+    alu_encoding(opcode, immediate)?;
+    let right = if opcode & 8 != 0 {
+        source
+    } else if opcode & 7 == 7 {
+        immediate as i64 as u64
+    } else {
+        immediate as u32 as u64
+    };
+    scalar_alu(opcode, false, left, right)
+}
+
+#[inline]
+pub(super) fn scalar_alu(
+    opcode: u8,
+    signed: bool,
+    left: u64,
+    right: u64,
+) -> Result<u64, Fault> {
+    let wide = opcode & 7 == 7;
+    let width = if wide { 64 } else { 32 };
+    let a = if wide { left } else { left as u32 as u64 };
+    let b = if wide { right } else { right as u32 as u64 };
+    let shift = b as u32 & (width - 1);
+    let bits = match opcode & 0xf0 {
+        0x00 => a.wrapping_add(b),
+        0x10 => a.wrapping_sub(b),
+        0x20 => a.wrapping_mul(b),
+        0x30 if b == 0 => 0,
+        0x30 if signed && wide => (a as i64).wrapping_div(b as i64) as u64,
+        0x30 if signed => (a as i32).wrapping_div(b as i32) as u32 as u64,
+        0x30 => a / b,
+        0x40 => a | b,
+        0x50 => a & b,
+        0x60 => a << shift,
+        0x70 => a >> shift,
+        0x80 => a.wrapping_neg(),
+        0x90 if b == 0 => a,
+        0x90 if signed && wide => (a as i64).wrapping_rem(b as i64) as u64,
+        0x90 if signed => (a as i32).wrapping_rem(b as i32) as u32 as u64,
+        0x90 => a % b,
+        0xa0 => a ^ b,
+        0xb0 => b,
+        0xc0 if wide => ((a as i64) >> shift) as u64,
+        0xc0 => ((a as i32) >> shift) as u32 as u64,
+        _ => return Err(Fault::Unsupported),
+    };
+    Ok(if wide { bits } else { bits as u32 as u64 })
+}
+
 pub(super) fn encoding(program: &[u64]) -> Result<(), Fault> {
+    encoding_for(program, false)
+}
+
+pub(super) fn encoding_for(program: &[u64], input: bool) -> Result<(), Fault> {
     if program.is_empty() {
         return Err(Fault::Encoding);
     }
@@ -460,7 +517,9 @@ pub(super) fn encoding(program: &[u64]) -> Result<(), Fault> {
                     }
                 } else {
                     if op > 0xc0 {
-                        return Err(Fault::Unsupported);
+                        // The arithmetic opcode table ends at END (0xd).
+                        // Codes 0xe and 0xf are reserved encodings.
+                        return Err(Fault::Encoding);
                     }
                     if offset != 0
                         && !(matches!(op, 0x30 | 0x90) && offset == 1)
@@ -476,7 +535,7 @@ pub(super) fn encoding(program: &[u64]) -> Result<(), Fault> {
                 }
             }
             0 if opcode == 0x18 => {
-                if src != 0 || offset != 0 {
+                if offset != 0 || (src != 0 && !(input && src == 2 && imm == 0)) {
                     return Err(Fault::Unsupported);
                 }
                 if *program.get(next).ok_or(Fault::Encoding)? as u32 != 0 {
@@ -530,6 +589,9 @@ pub(super) fn encoding(program: &[u64]) -> Result<(), Fault> {
                     }
                 }
             }
+            // IMM is defined only for LD | DW, handled above. Other
+            // load/store classes and widths with this mode are malformed.
+            0..=3 if opcode & 0xe0 == 0 => return Err(Fault::Encoding),
             _ => return Err(Fault::Unsupported),
         }
         if falls && next >= program.len() {
@@ -541,8 +603,18 @@ pub(super) fn encoding(program: &[u64]) -> Result<(), Fault> {
 }
 
 pub(super) fn run(program: &[u64]) -> Outcome {
+    run_start(program, None, &[])
+}
+
+pub(super) fn run_input(program: &[u64], scalar: u64, memory: &[u8]) -> Outcome {
+    run_start(program, Some(scalar), memory)
+}
+
+fn run_start(program: &[u64], scalar: Option<u64>, memory: &[u8]) -> Outcome {
     let mut machine = Machine {
         program,
+        memory,
+        input: scalar.is_some(),
         registers: [Register {
             bits: 0,
             kind: Kind::Unwritten,
@@ -557,6 +629,9 @@ pub(super) fn run(program: &[u64]) -> Outcome {
         bits: 512,
         kind: Kind::Stack,
     };
+    if let Some(scalar) = scalar {
+        machine.registers[0] = Register::scalar(scalar);
+    }
     let result = machine.execute();
     Outcome {
         result,

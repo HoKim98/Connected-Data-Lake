@@ -21,6 +21,8 @@ workspace = true
 default = []
 links = [
     "dep:clap",
+    "dep:lz4_flex",
+    "dep:miniz_oxide",
     "dep:wasm-direct-raft",
     "dep:wasm-direct-shard",
     "wasm-direct-core/foreign-lang-items",
@@ -29,6 +31,13 @@ links = [
 [dependencies]
 clap = { workspace = true, optional = true, features = ["derive", "std"] }
 base64 = { workspace = true, features = ["alloc"] }
+lz4_flex = { path = "../../3rd/lz4_flex", default-features = false, optional = true, features = [
+    "alloc",
+    "checked-decode",
+    "safe-decode",
+    "safe-encode",
+] }
+miniz_oxide = { version = "0.8.9", default-features = false, optional = true, features = ["with-alloc"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, features = [
@@ -41,7 +50,7 @@ wasm-direct-core = { workspace = true, features = [
     "macros",
 ] }
 wasm-direct-http = { workspace = true, features = ["macros", "serde-json"] }
-wasm-direct-raft = { workspace = true, optional = true, features = ["service", "clap"] }
+wasm-direct-raft = { workspace = true, optional = true, features = ["service", "clap", "compact"] }
 wasm-direct-shard = { workspace = true, optional = true, features = ["service", "clap"] }
 wasm-direct-tls = { workspace = true }
 

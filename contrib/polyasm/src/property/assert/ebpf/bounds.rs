@@ -266,6 +266,24 @@ const _: () = {
             let mut r0 = value.as_ptr();
             let r2: u64 = 32;
             let mut r1: u64 = 1;
+            r1 = core::polyasm::ebpf::alu::<0x6c, 0>(r1, r2);
+            r1 &= 0xffff;
+            r0 = r0.wrapping_add(offset(r1));
+            let _r0 = load8(r0, 0);
+        }
+        0
+    }
+
+    // Rust masks the 32-bit shift count to zero and keeps the access at byte 1.
+    #[inline(never)]
+    fn shift_with_oversized_count_operand_wrapping(
+        value: Option<&[u8; 8]>,
+    ) -> u64 {
+        let _key: u64 = 0;
+        if let Some(value) = value {
+            let mut r0 = value.as_ptr();
+            let r2: u64 = 32;
+            let mut r1: u64 = 1;
             r1 = u64::from(low32(r1).wrapping_shl(low32(r2)));
             r1 &= 0xffff;
             r0 = r0.wrapping_add(offset(r1));
@@ -304,6 +322,8 @@ const _: () = {
         0
     }
 
+    holds!(shift_with_oversized_count_operand => [EBPF]);
+    holds!(shift_with_oversized_count_operand_wrapping => [LinuxSafe, XDP]);
     breaks!(shift_with_oversized_count_operand, shift_of_maybe_negative_number, shift_with_64_bit_input => [LinuxSafe, XDP]);
 };
 

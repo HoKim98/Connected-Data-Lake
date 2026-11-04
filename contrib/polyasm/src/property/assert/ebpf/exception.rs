@@ -175,20 +175,14 @@ const _: () = {
     );
 };
 
-/// `progs/exceptions_fail.c:198` to `:276`, throws past `bpf_obj_new` of a
-/// `struct foo` with the object held: in the program; in the global
-/// `global_subprog_may_throw` where `ctx->len` reads nonzero, called where
-/// `ctx->protocol` reads nonzero before the drop; in a `bpf_loop` callback
-/// before the drop; and in the static `subprog_ref`, which allocates the
-/// object itself; and a `bpf_loop` callback that throws with no object.
-/// `SEC("?tc") __failure` with `__msg("Unreleased reference")` four times
-/// and `__msg("cannot be called from callback")`: the kernel ends the five
-/// programs.
+/// Callback throw from `progs/exceptions_fail.c`, `reject_with_cb`:
+/// `bpf_loop` receives count 5, a null context and flags 0, and invokes
+/// `subprog_cb_ref`, which terminates through `bpf_throw(0)`. The callback
+/// restriction gives this operation its negative requirement.
 const _: () = {
     #[inline(never)]
     extern "C" fn subprog_cb_ref(_i: u64, _ctx: *mut u8) -> i64 {
-        ended();
-        0
+        bpf_throw(0)
     }
 
     #[inline(never)]
@@ -289,18 +283,17 @@ const _: () = {
     );
 };
 
-/// Operations from `progs/exceptions_fail.c:359`.
+/// Callback throws from `progs/exceptions_fail.c`, `reject_exception_throw_cb`
+/// and `reject_exception_throw_cb_diff`: both callbacks call `bpf_throw(0)`.
 const _: () = {
     #[inline(never)]
     extern "C" fn loop_cb1(_index: u64, _ctx: *mut u8) -> i64 {
-        ended();
-        0
+        bpf_throw(0)
     }
 
     #[inline(never)]
     extern "C" fn loop_cb2(_index: u64, _ctx: *mut u8) -> i64 {
-        ended();
-        0
+        bpf_throw(0)
     }
 
     #[inline(never)]

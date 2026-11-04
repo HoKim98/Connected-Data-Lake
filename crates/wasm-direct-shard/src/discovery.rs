@@ -181,8 +181,15 @@ impl Discovery {
     fn place(&self, namespace: &[u8], key: &[u8]) -> Result<Partition> {
         let members = self.members.as_ref().ok_or(ErrorKind::NotFound)?;
         let mut replicas = Vec::new();
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." Include enough ranked members to skip every excluded
+        // identity while retaining the same configured replication count.
+        let count = self
+            .config
+            .replicas
+            .saturating_add(self.excluded.len());
         for member in members
-            .replicas(namespace, key, members.members().len())
+            .replicas(namespace, key, count)
             .into_iter()
             .filter(|member| !self.excluded.contains(&member.id))
             .take(self.config.replicas)

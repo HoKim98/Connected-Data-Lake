@@ -21,19 +21,30 @@ workspace = true
 default = []
 consensus = []
 serde = ["dep:serde"]
+# 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+compact = ["serde"]
 # 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
 client = ["serde", "dep:serde-json", "dep:wasm-direct-core"]
 placement = ["client"]
 service = [
     "consensus",
     "placement",
+    "dep:base64",
+    "dep:lz4_flex",
     "wasm-direct-core/builtins-clock",
     "wasm-direct-core/builtins-time",
 ]
 clap = ["client", "dep:clap", "wasm-direct-core/foreign-lang-items"]
 
 [dependencies]
+base64 = { workspace = true, optional = true, features = ["alloc"] }
 clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
+lz4_flex = { path = "../../3rd/lz4_flex", default-features = false, optional = true, features = [
+    "alloc",
+    "checked-decode",
+    "safe-decode",
+    "safe-encode",
+] }
 serde = { workspace = true, optional = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, optional = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, optional = true, features = [

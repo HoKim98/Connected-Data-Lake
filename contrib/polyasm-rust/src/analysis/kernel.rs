@@ -199,6 +199,9 @@ pub(super) enum Argument {
     /// many bytes the helper writes, aligned to its size
     /// (`check_ptr_alignment` with `strict`).
     Fixed(u64),
+    /// Fixed-size aligned output memory. The helper reads no initial bytes
+    /// and initializes the complete result on every returning path.
+    Output(u64),
     /// `KF_ARG_ANYTHING` of a kfunc: a scalar register, which
     /// `check_kfunc_args` holds apart from every pointer (`is not a
     /// scalar`).
@@ -319,7 +322,7 @@ const TIMER_CALLBACK: Argument =
     Argument::Callback { arguments: &[Handed::TimerMap, Handed::TimerKey, Handed::TimerValue] };
 
 use Argument::{
-    AnyMap, Anything, Btf, ConstStr, Constant, Context as Ctx, ContextOrNull, Fixed, Ignored,
+    AnyMap, Anything, Btf, ConstStr, Constant, Context as Ctx, ContextOrNull, Fixed, Output, Ignored,
     Integer, Map, MapKey, MapValue, MapValueOrNull, MapValueWritten, Memory, Object, PerCpu,
     Read, ReadOrNull, Size, SizeOrZero, Sock as SockArg, SockCommon, SockCommonOrNull, SocketMap,
     StackOrNull, Timer, Trusted, Written, WrittenOrNull, Zero,
@@ -1005,8 +1008,8 @@ const HELPERS: &[(&str, Prototype)] = &[
     ("jiffies64", scalar(CAP_BPF, &[])),
     ("get_current_cgroup_id", scalar(CAP_BPF, &[])),
     ("get_current_ancestor_cgroup_id", scalar(CAP_BPF, &[Anything])),
-    ("strtol", scalar(CAP_BPF, &[Read, Size, Anything, Fixed(8)])),
-    ("strtoul", scalar(CAP_BPF, &[Read, Size, Anything, Fixed(8)])),
+    ("strtol", scalar(CAP_BPF, &[Read, Size, Anything, Output(8)])),
+    ("strtoul", scalar(CAP_BPF, &[Read, Size, Anything, Output(8)])),
     ("loop", scalar(CAP_BPF, &[Anything, LOOP_CALLBACK, StackOrNull, Anything])),
     ("for_each_map_elem", scalar(CAP_BPF, &[Map, EACH_CALLBACK, StackOrNull, Anything])),
     // The timer helpers of `bpf_base_func_proto` past its `CAP_BPF` gate: the

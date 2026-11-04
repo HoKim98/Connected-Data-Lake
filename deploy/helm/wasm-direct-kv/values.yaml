@@ -1,8 +1,10 @@
 # 교시: "helm chart 배포 시 기본 배포 (비활성화 가능) 한다."
 enabled: true
 fullnameOverride: ""
-replicaCount: 3
-workers: 4
+# 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+replicaCount: 24
+# 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+workers: 8
 # 교시: "고가용성(샤딩)과 견고성(RAFT)"
 termination:
   graceSeconds: 600
@@ -40,7 +42,7 @@ persistence:
   enabled: false
   existingClaim: ""
   storageClassName: ""
-  size: 4Gi
+  size: 16Gi
 # 교시: "Cilium Gateway 대신 Ingress 를 다시 임시로 사용한다."
 ingress:
   enabled: false
@@ -67,6 +69,6 @@ resources:
     cpu: 100m
     memory: 128Mi
   limits:
-    cpu: "2"
+    cpu: "8"
     # 교시: "고가용성(샤딩)과 견고성(RAFT)"
     memory: 2Gi

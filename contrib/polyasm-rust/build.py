@@ -217,8 +217,12 @@ def libraries(options):
                       "--config", f'patch.crates-io.dlmalloc.path="{ROOT / "3rd/dlmalloc-rs"}"',
                       "--config", f'patch.crates-io.polyasm-format.path="{ROOT / "contrib/polyasm-format"}"']
             target_lib = sysroot / "lib/rustlib" / target / "lib"
-            if target_lib.exists():
-                shutil.rmtree(target_lib)
+            target_libraries = [target_lib]
+            if target == "polyasm-unknown-unknown":
+                target_libraries.append(sysroot / "lib/rustlib/polyasm64-unknown-unknown/lib")
+            for directory in target_libraries:
+                if directory.exists():
+                    shutil.rmtree(directory)
             if target.startswith("wasm32-wasi"):
                 wasi = Path(os.environ.get("POLYASM_WASI_ROOT", RUST / "build" / HOST / "wasi-root")) / "lib" / target
                 if not wasi.exists():

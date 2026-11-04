@@ -22,6 +22,14 @@ impl Position {
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct Entry {
     pub position: Position,
+    #[cfg_attr(
+        feature = "serde",
+        serde(deserialize_with = "crate::bytes::deserialize")
+    )]
+    #[cfg_attr(
+        feature = "compact",
+        serde(serialize_with = "crate::bytes::serialize")
+    )]
     pub payload: Vec<u8>,
 }
 
@@ -47,6 +55,9 @@ pub struct Journal {
     base: Position,
     entries: Vec<Entry>,
     commit: Index,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    #[cfg_attr(feature = "serde", serde(skip))]
+    revision: u64,
 }
 
 impl Default for Journal {
@@ -58,6 +69,7 @@ impl Default for Journal {
             },
             entries: Vec::new(),
             commit: consts::INITIAL_INDEX,
+            revision: consts::INITIAL_INDEX,
         }
     }
 }
@@ -77,11 +89,16 @@ impl Journal {
             base,
             entries,
             commit,
+            revision: consts::INITIAL_INDEX,
         })
     }
 
     pub fn base(&self) -> Position {
         self.base
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn last(&self) -> Position {
@@ -152,6 +169,7 @@ impl Journal {
                 .map_err(|_| AppendError::Noncontiguous)?;
             self.entries.truncate(offset);
             self.entries.extend(entries.into_iter().skip(replace));
+            self.revision = self.revision.wrapping_add(consts::FIRST_INDEX);
         }
         self.commit = self.commit.max(leader_commit.min(accepted));
         Ok(accepted)
@@ -180,6 +198,7 @@ impl Journal {
             .map_err(|_| AppendError::Noncontiguous)?;
         self.entries.drain(..count);
         self.base = base;
+        self.revision = self.revision.wrapping_add(consts::FIRST_INDEX);
         Ok(base)
     }
 }

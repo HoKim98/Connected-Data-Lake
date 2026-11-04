@@ -35,6 +35,17 @@ pub(super) struct Arguments {
 }
 
 impl Arguments {
+    pub(super) fn remap(&self, inputs: &[super::CallInput]) -> Self {
+        Self {
+            values: inputs.iter().map(|input| {
+                let value = self.values.get(input.argument);
+                match input.field {
+                    Some(_) => Value::Unknown,
+                    None => value.cloned().unwrap_or(Value::Unknown),
+                }
+            }).collect(),
+        }
+    }
     pub(super) fn retain_used(&mut self, used: &[bool]) {
         for (value, used) in self.values.iter_mut().zip(used) {
             if !used { *value = Value::Unknown; }

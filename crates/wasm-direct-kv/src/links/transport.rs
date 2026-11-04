@@ -10,7 +10,7 @@ use wasm_direct_core::{
 };
 
 use super::{
-    consts,
+    consts, encoding,
     model::{Answer, Client},
 };
 
@@ -20,7 +20,14 @@ pub async fn now() -> Result<u64> {
 
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고"
 pub async fn send<T: Serialize>(fd: RawFd, value: &T) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
+    let bytes = encoding::encode(serde_json::to_vec(value)?)?;
+    send_encoded(fd, &bytes).await
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// The resident forwards the exact committed JSON response without rebuilding
+// its values between the consensus owner and the HTTP request owner.
+pub async fn send_encoded(fd: RawFd, bytes: &[u8]) -> Result<()> {
     if bytes.len() > consts::FRAME_BYTES {
         return Err(ErrorKind::InvalidInput.into());
     }
@@ -31,7 +38,7 @@ pub async fn send<T: Serialize>(fd: RawFd, value: &T) -> Result<()> {
     let length = u32::try_from(bytes.len()).unwrap().to_be_bytes();
     let mut frame = Vec::with_capacity(consts::PREFIX_BYTES + bytes.len());
     frame.extend_from_slice(&length);
-    frame.extend_from_slice(&bytes);
+    frame.extend_from_slice(bytes);
     builtins::socket::send_exact(&frame, fd).await
 }
 
@@ -44,10 +51,11 @@ pub async fn recv<T: DeserializeOwned>(fd: RawFd) -> Result<T> {
     }
     let mut bytes: Vec<u8> = vec![0; length];
     builtins::socket::recv_buf_exact(fd, &mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(serde_json::from_slice(&encoding::decode(&bytes)?)?)
 }
 
-pub async fn client(request: Client) -> Result<Answer> {
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub async fn client<T: DeserializeOwned>(request: Client) -> Result<Answer<T>> {
     let socket = builtins::socket::connect_tcp(
         consts::OWNER.parse().map_err(|_| ErrorKind::InvalidInput)?,
     )

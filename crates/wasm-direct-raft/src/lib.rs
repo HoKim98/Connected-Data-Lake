@@ -15,6 +15,9 @@ pub type Index = u64;
 pub type NodeId = u64;
 pub type Term = u64;
 
+#[cfg(feature = "serde")]
+mod bytes;
+
 #[cfg(feature = "service")]
 mod engine;
 #[cfg(feature = "consensus")]

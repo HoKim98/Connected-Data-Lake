@@ -1,4 +1,5 @@
 use core::{
+    polyasm::ebpf::{execute, instruction},
     ptr,
     sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
@@ -132,10 +133,10 @@ const _: () = {
     );
 };
 
-/// The opcodes outside the instruction set. A floating-point operation names
-/// an opcode both checkers decode as unknown (uBPF `unknown opcode`, kernel
-/// `unknown opcode`), and a 128-bit byte swap names an endian immediate
-/// outside 16, 32 and 64 (uBPF `invalid endian immediate`).
+/// Floating-point operations select an unknown eBPF opcode. Rust's
+/// `u128::swap_bytes` uses two 64-bit byte swaps and exchanges the halves.
+/// The raw END instruction carries a separate width immediate: 128 is
+/// rejected, while 64 reverses the eight bytes of the initialized register.
 const _: () = {
     #[inline(never)]
     fn float(value: f32) -> f32 {
@@ -157,8 +158,34 @@ const _: () = {
         value.swap_bytes()
     }
 
-    breaks!(float, swap128      => [EBPF]);
-    breaks!(float_kernel, swap128_kernel      => [LinuxSafe, XDP]);
+    #[inline(never)]
+    fn end_width128() -> u64 {
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 0, 0, 0, 0x12345678),
+            instruction(0xdc, 0, 0, 0, 128),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
+    }
+
+    #[inline(never)]
+    fn end_width64() -> u64 {
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 0, 0, 0, 0x12345678),
+            instruction(0xdc, 0, 0, 0, 64),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0x7856341200000000);
+        result
+    }
+
+    holds!(swap128 => [EBPF]);
+    holds!(swap128_kernel => [LinuxSafe, XDP]);
+    holds!(end_width64 => [EBPF, LinuxSafe, XDP]);
+    breaks!(end_width128 => [EBPF, LinuxSafe, XDP]);
+    breaks!(float => [EBPF]);
+    breaks!(float_kernel => [LinuxSafe, XDP]);
 };
 
 /// A backward jump onto itself and a backward edge with zero fixed bound end
@@ -222,11 +249,12 @@ const _: () = {
     holds!(bounded_kernel      => [LinuxSafe, XDP]);
 };
 
-/// A call reaches a local function or a helper the checker knows. A
-/// recursion (kernel `recursive call`), a call through a function pointer
-/// (kernel `unknown opcode` for `BPF_CALLX`, uBPF `call contains invalid type
-/// value`) and a call of a foreign function (uBPF `call to nonexistent
-/// function`, kernel `invalid func`) end the load.
+/// A fixed local function-pointer target retains its actual callee body.
+/// An external function-pointer input leaves the target open and carries its
+/// profile's negative requirement. Recursion and foreign calls retain their
+/// own negative requirements.
+/// Raw BPF_CALLX has an instruction encoding and dispatch semantics; its
+/// requirements belong to an explicit instruction stream.
 const _: () = {
     #[inline(never)]
     fn descend(depth: u32) -> u32 {
@@ -258,8 +286,18 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn indirect_input(value: u32, function: fn(u32) -> u32) -> u32 {
+        function(value)
+    }
+
+    #[inline(never)]
     fn indirect_kernel(value: u32) -> u32 {
         let function: fn(u32) -> u32 = twice;
+        function(value)
+    }
+
+    #[inline(never)]
+    fn indirect_kernel_input(value: u32, function: fn(u32) -> u32) -> u32 {
         function(value)
     }
 
@@ -277,8 +315,10 @@ const _: () = {
         polyasm_assert_ebpf_foreign(value)
     }
 
-    breaks!(descend, indirect, foreign      => [EBPF]);
-    breaks!(descend_kernel, indirect_kernel, foreign_kernel      => [
+    holds!(indirect => [EBPF]);
+    holds!(indirect_kernel => [LinuxSafe, XDP]);
+    breaks!(descend, indirect_input, foreign => [EBPF]);
+    breaks!(descend_kernel, indirect_kernel_input, foreign_kernel => [
         LinuxSafe, XDP,
     ]);
 };

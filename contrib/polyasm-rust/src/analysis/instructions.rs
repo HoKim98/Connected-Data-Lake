@@ -4,11 +4,115 @@ use super::*;
 
 #[path = "../../sysroot/library/core/src/polyasm/ebpf/machine.rs"]
 mod machine;
+mod input;
 
 pub(super) fn is_execute(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
     tcx.crate_name(def_id.krate) == sym::core
         && tcx
             .is_diagnostic_item(Symbol::intern("polyasm_ebpf_execute"), def_id)
+        || is_input(tcx, def_id)
+}
+
+pub(super) fn is_input(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.crate_name(def_id.krate) == sym::core
+        && tcx.is_diagnostic_item(Symbol::intern("polyasm_ebpf_execute_with"), def_id)
+}
+
+pub(super) fn is_alu(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    tcx.crate_name(def_id.krate) == sym::core
+        && tcx.is_diagnostic_item(Symbol::intern("polyasm_ebpf_alu"), def_id)
+}
+
+pub(super) fn alu_encoding<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+) -> Option<(u8, i32)> {
+    let opcode = args.const_at(0).try_to_value()?;
+    let immediate = args.const_at(1).try_to_value()?;
+    if opcode.ty != tcx.types.u8 || immediate.ty != tcx.types.i32 {
+        return None;
+    }
+    let environment = ty::TypingEnv::fully_monomorphized();
+    Some((
+        u8::try_from(opcode.try_to_bits(tcx, environment)?).ok()?,
+        u32::try_from(immediate.try_to_bits(tcx, environment)?).ok()? as i32,
+    ))
+}
+
+pub(super) fn supported_alu(opcode: u8, immediate: i32) -> bool {
+    machine::alu_encoding(opcode, immediate).is_ok()
+}
+
+pub(super) fn alu_value(
+    opcode: u8,
+    immediate: i32,
+    left: u64,
+    right: u64,
+) -> Option<u64> {
+    machine::alu(opcode, immediate, left, right).ok()
+}
+
+pub(super) fn check_alu<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    args: ty::GenericArgsRef<'tcx>,
+    span: Span,
+    report: &mut Report,
+) {
+    let capabilities = EBPF | XDP | LINUX_SAFE;
+    defer(
+        report,
+        ALL & !capabilities,
+        span,
+        "this scalar ALU call retains its encoded eBPF operation",
+    );
+    let Some((opcode, immediate)) = alu_encoding(tcx, args) else {
+        defer(
+            report,
+            capabilities,
+            span,
+            "this scalar ALU call requires a closed opcode and immediate",
+        );
+        return;
+    };
+    match machine::alu_encoding(opcode, immediate) {
+        Ok(()) => {}
+        Err(machine::Fault::Unsupported) => {
+            defer(
+                report,
+                capabilities,
+                span,
+                reason(machine::Fault::Unsupported),
+            );
+            return;
+        }
+        Err(fault) => {
+            disprove(report, capabilities, span, reason(fault));
+            return;
+        }
+    }
+    if opcode & 8 == 0 {
+        let operation = opcode & 0xf0;
+        if matches!(operation, 0x30 | 0x90) && immediate == 0 {
+            disprove(
+                report,
+                XDP | LINUX_SAFE,
+                span,
+                reason(machine::Fault::ImmediateZero),
+            );
+        }
+        if matches!(operation, 0x60 | 0x70 | 0xc0)
+            && (immediate < 0
+                || immediate >= if opcode & 7 == 7 { 64 } else { 32 })
+        {
+            disprove(
+                report,
+                XDP | LINUX_SAFE,
+                span,
+                reason(machine::Fault::Shift),
+            );
+        }
+    }
+    add_timing(report, TimingClass::Integer, span);
 }
 
 fn constant_reference<'tcx>(
@@ -75,9 +179,15 @@ fn constant_words<'tcx>(
         return None;
     }
     let count = usize::try_from(length.try_to_target_usize(tcx)?).ok()?;
-    let ConstValue::Scalar(Scalar::Ptr(pointer, _)) = constant
+    let evaluated = constant
         .eval(tcx, ty::TypingEnv::fully_monomorphized(), DUMMY_SP)
-        .ok()?
+        .ok()?;
+    // An empty array carries no instruction bytes. Its valid reference can
+    // use an aligned integer address instead of an allocation relocation.
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let ConstValue::Scalar(Scalar::Ptr(pointer, _)) = evaluated
     else {
         return None;
     };
@@ -155,8 +265,10 @@ fn reason(fault: machine::Fault) -> &'static str {
             "this eBPF load reads stack bytes before their first write"
         }
         MemoryBounds => {
-            "this eBPF access reaches outside its original stack allocation"
+            "this eBPF access reaches outside its original memory allocation"
         }
+        ReadOnly => "this eBPF instruction writes into a read-only input allocation",
+        FillWidth => "this eBPF register fill reads a pointer spill with a partial width",
         ScalarAddress => {
             "this eBPF memory access uses a scalar register as its address"
         }
@@ -203,6 +315,23 @@ fn has_unreachable_instruction(words: &[u64]) -> bool {
     seen.iter().any(|seen| !seen)
 }
 
+fn encoded_end_width(words: &[u64], span: Span, report: &mut Report) {
+    let mut pc = 0;
+    while pc < words.len() {
+        let word = words[pc];
+        let opcode = word as u8;
+        // BPF_END encodes the conversion width directly. This is distinct
+        // from a Rust wide permutation that the frontends split into halves.
+        if matches!(opcode & 7, 4 | 7) && opcode & 0xf0 == 0xd0
+            && !matches!((word >> 32) as i32, 16 | 32 | 64)
+        {
+            disprove(report, EBPF | XDP | LINUX_SAFE, span,
+                "this encoded eBPF endian immediate is outside 16, 32 and 64 bits");
+        }
+        pc += if opcode == 0x18 { 2 } else { 1 };
+    }
+}
+
 pub(super) fn program<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
@@ -221,6 +350,9 @@ pub(super) fn program<'tcx>(
         return None;
     }
     let count = usize::try_from(length.try_to_target_usize(tcx)?).ok()?;
+    if count == 0 {
+        return Some(Vec::new());
+    }
     let MemoryProvenance::Proven { access, origin } =
         operand_memory_provenance(tcx, instance, argument, provenance)
     else {
@@ -281,6 +413,7 @@ pub(super) fn check<'tcx>(
         );
         return;
     };
+    encoded_end_width(&words, span, report);
     let outcome = machine::run(&words);
     if machine::encoding(&words).is_ok() {
         let mut pc = 0;
@@ -333,5 +466,85 @@ pub(super) fn check<'tcx>(
             }
             _ => disprove(report, capabilities, span, reason(fault)),
         }
+    }
+}
+
+pub(super) fn check_input<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    body: &Body<'tcx>,
+    generic_args: ty::GenericArgsRef<'tcx>,
+    args: &[rustc_span::Spanned<Operand<'tcx>>],
+    provenance: &Locals<MemoryProvenance>,
+    ranges: &bounds::Ranges<'_, 'tcx>,
+    location: Location,
+    span: Span,
+    report: &mut Report,
+) {
+    let capabilities = EBPF | XDP | LINUX_SAFE;
+    defer(report, ALL & !capabilities, span,
+        "this encoded instruction stream carries eBPF machine analysis");
+    let closed = || {
+        let [program, scalar, memory] = args else { return None; };
+        let flags = generic_args.const_at(0).try_to_value()?
+            .try_to_bits(tcx, ty::TypingEnv::fully_monomorphized())?;
+        if flags & !8 != 0 { return None; }
+        let words = constant_words(tcx, monomorphize(tcx, instance,
+            constant_reference(body, &program.node)?))?;
+        let ty = monomorphize(tcx, instance, memory.node.ty(&body.local_decls, tcx));
+        let ty::Ref(_, array, hir::Mutability::Not) = *ty.kind() else { return None; };
+        let ty::Array(element, length) = *array.kind() else { return None; };
+        if element != tcx.types.u8 { return None; }
+        let length = length.try_to_target_usize(tcx)?;
+        // The machine receives the exact extent, including zero. A later
+        // encoded load still checks its scalar or allocation address and
+        // its full width against that extent.
+        if length != 0 {
+            let access = operand_memory_provenance(tcx, instance, &memory.node, provenance).access()?;
+            let (low, high) = access.extent();
+            if access.address_only || access.null.is_some_and(|null| !null.elided)
+                || low < 0 || high + i128::from(length) > i128::from(access.allocation.bytes)
+            { return None; }
+        }
+        let scalar = ranges.operand(location, &scalar.node).and_then(|value| value.scalar());
+        let scalar = scalar.map_or(register::Register::UNKNOWN,
+            |value| register::Register::urange(value.umin(), value.umax()));
+        Some((words, scalar, length))
+    };
+    let Some((words, scalar, length)) = closed() else {
+        defer(report, capabilities, span,
+            "this instruction input requires closed flags, encoded bytes and its original readable allocation");
+        return;
+    };
+    encoded_end_width(&words, span, report);
+    if machine::encoding_for(&words, true).is_ok() {
+        let mut pc = 0;
+        while pc < words.len() {
+            let opcode = words[pc] as u8;
+            if words[pc] >> 8 & 15 == 10
+                && !matches!(opcode & 7, 2 | 3)
+                && !matches!(opcode, 0xb7 | 0xbf)
+            {
+                disprove(report, EBPF, span,
+                    "this encoded eBPF destination register exceeds the uBPF register class for its opcode");
+            }
+            pc += if opcode == 0x18 { 2 } else { 1 };
+        }
+    }
+    report.instructions = report.instructions.saturating_add(words.len() as u64);
+    defer_schedule(report, span, "the encoded instruction stream has machine-dependent timing");
+    for (linux, property) in [(false, EBPF), (true, XDP | LINUX_SAFE)] {
+        match input::analyze(&words, scalar, length, linux) {
+            Ok(_) => {}
+            Err(machine::Fault::Unsupported | machine::Fault::Budget) => {
+                defer(report, property, span,
+                    "this encoded input program retains an open instruction, range or control-flow result");
+            }
+            Err(fault) => disprove(report, property, span, reason(fault)),
+        }
+    }
+    if machine::encoding_for(&words, true).is_ok() && has_unreachable_instruction(&words) {
+        disprove(report, XDP | LINUX_SAFE, span,
+            "this eBPF instruction stream contains a slot outside its entry control-flow graph");
     }
 }

@@ -5,6 +5,15 @@ pub const RAFT_MEMBER: &str = "--raft-member";
 pub const PROGRAM: &str = "wasm-direct-kv";
 pub const OWNER: &str = "127.0.0.1:17942";
 pub const LINKS_ROUTE: &str = "/v1/links";
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub const VALUES_PREFIX: &str = "/v1/kv/";
+pub const VALUES_NAMESPACE: &[u8] = b"kv";
+pub const BATCH_BYTES: usize = 1 << 20;
+pub const BATCH_OPERATIONS: usize = 16 << 10;
+pub const BATCH_CLIENT_BYTES: usize = 16;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub const PACKED_PREFIX: &[u8] = b"{\"packed\":";
+pub const PACKED_MINIMUM: usize = 1024;
 pub const QUEUE: i32 = 128;
 // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
 pub const DRAIN_QUEUE: i32 = 1;
@@ -20,6 +29,12 @@ pub const BODY_BYTES: usize = 16 << 10;
 pub const PREFIX_BYTES: usize = 4;
 pub const HEADER_JSON: &str = "application/json";
 pub const CONTENT_TYPE: &str = "Content-Type";
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub const CONTENT_ENCODING: &str = "Content-Encoding";
+pub const ACCEPT_ENCODING: &str = "Accept-Encoding";
+pub const DEFLATE: &str = "deflate";
+pub const ENCODING_SEPARATOR: char = ',';
+pub const DEFLATE_LEVEL: u8 = 1;
 pub const CACHE_CONTROL: &str = "Cache-Control";
 pub const NO_STORE: &str = "no-store";
 pub const TIMING_ORIGIN: &str = "Timing-Allow-Origin";
@@ -34,7 +49,8 @@ pub const ALLOW: &str = "Allow";
 pub const ALLOW_ORIGIN: &str = "Access-Control-Allow-Origin";
 pub const ALLOW_METHODS: &str = "Access-Control-Allow-Methods";
 pub const ALLOW_HEADERS: &str = "Access-Control-Allow-Headers";
-pub const REQUEST_HEADERS: &str = "Content-Type, Authorization";
+pub const REQUEST_HEADERS: &str =
+    "Content-Type, Content-Encoding, Authorization";
 pub const METHODS: &str = "GET, POST, PUT, OPTIONS";
 pub const HTTP_OK: u16 = 200;
 pub const HTTP_CREATED: u16 = 201;
