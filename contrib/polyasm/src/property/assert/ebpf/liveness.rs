@@ -1,6 +1,7 @@
 use core::{
     convert::identity,
     mem::MaybeUninit,
+    polyasm::ebpf::execute,
     ptr,
     sync::atomic::{
         AtomicU32, AtomicU64,
@@ -512,8 +513,8 @@ const _: () = {
         store64(r6, 0, r7);
         let r2 = load64(r10, -8);
         if r2 == 42 {
-            let _r1: u64 = 0;
-            return ended();
+            let r1: u64 = 0;
+            return load64(ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -532,18 +533,26 @@ const _: () = {
         }
         let mut r6 = r10;
         r6 = r6.wrapping_offset(-64);
-        let spilled = r6;
-        let r6 = spilled;
+        store64(r10, -160, address(r6));
+        let r6 = ptr::with_exposed_provenance_mut(offset(load64(r10, -160)));
         let r7: u64 = 0;
         store64(r6, 0, r7);
         let r2 = load64(r10, -8);
         if r2 == 42 {
-            let _r1: u64 = 0;
-            return ended();
+            let r1: u64 = 0;
+            return load64(ptr::with_exposed_provenance(offset(r1)), 0);
         }
         load64(r10, -56)
     }
 
+    #[inline(never)]
+    fn fp_add_zero_branch() -> u64 {
+        let result = fp_add_loses_precision_kills_liveness(0);
+        assert!(result == 0);
+        result
+    }
+
+    holds!(fp_add_zero_branch => [EBPF, LinuxSafe, XDP]);
     breaks!(
         fp_add_loses_precision_kills_liveness,
         fp_spill_loses_precision_kills_liveness     => [LinuxSafe, XDP]
@@ -1699,11 +1708,10 @@ const _: () = {
     breaks!(state_equality_check_way_2 => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_search_pruning.c:79`, "liveness pruning and write
-/// screening": an `lwt_in` program compares the 4-byte `len` of `struct
-/// __sk_buff` (offset 0) twice with `>= 0`, writing `r0 = 0` on the side
-/// neither comparison takes, and exits. `__failure __msg("R0 !read_ok")`:
-/// the kernel ends the load.
+/// `progs/verifier_search_pruning.c:79`: two comparisons of the
+/// zero-extended u32 input leave R0 unwritten on the terminal path.
+/// The optional R0 value retains both writes of 0, and the None path
+/// executes the original EXIT with the default unwritten register state.
 const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
@@ -1718,7 +1726,7 @@ const _: () = {
         }
         match r0 {
             Some(r0) => r0,
-            None => ended(),
+            None => execute(&[0x0000_0000_0000_0095]),
         }
     }
 
@@ -1778,9 +1786,10 @@ const _: () = {
         if r5 == 0 {
             return r0;
         }
-        let _r6: u64 = 0;
-        let _r1: u64 = 0xdead;
-        ended()
+        let r6: u64 = 0;
+        let r1: u64 = 0xdead;
+        store64(ptr::with_exposed_provenance_mut(offset(r6)), 0, r1);
+        r0
     }
 
     #[inline(never)]
@@ -1890,15 +1899,31 @@ const _: () = {
     }
 
     #[inline(never)]
+    #[allow(unused_assignments)]
     fn for_u32_spills_u64_fill(first: u64, second: u64) -> u64 {
-        let _r6 = first;
-        let _r7 = u64::from(0xffffffff_u32);
+        let mut frame = MaybeUninit::<[u8; 8]>::uninit();
+        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(8);
+        let r6 = first;
+        let r7 = u64::from(0xffffffff_u32);
+        let mut r3: u64 = 1;
+        r3 = 1;
+        r3 = 1;
+        r3 = 1;
         let r0 = second;
-        let mut _r3: u64 = 1;
         if r0 != 0 {
-            _r3 = 1;
+            r3 = 1;
         }
-        ended()
+        r3 = core::polyasm::ebpf::alu::<0x34, 0>(r3, 0);
+        store32(r10, -4, r6);
+        store32(r10, -8, r7);
+        let r8 = load64(r10, -8);
+        if r8 == 0xffffffff {
+            r3 = 1;
+        }
+        if r8 != 0xffffffff {
+            r3 = core::polyasm::ebpf::alu::<0x34, 0>(r3, 0);
+        }
+        0
     }
 
     breaks!(

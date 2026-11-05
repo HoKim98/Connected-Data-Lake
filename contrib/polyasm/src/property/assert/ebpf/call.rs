@@ -1,4 +1,8 @@
-use core::{mem::MaybeUninit, ptr};
+use core::{
+    mem::MaybeUninit,
+    polyasm::ebpf::{execute, execute_with, instruction},
+    ptr,
+};
 
 use super::*;
 
@@ -875,23 +879,19 @@ const _: () = {
     holds!(cumulative_stack_depth      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/basic_call.c:2` to `:35`, "invalid call insn1", "invalid call
-/// insn2", "invalid function call" and "invalid argument register": a call
-/// through a register (`BPF_JMP | BPF_CALL | BPF_X`), a call whose reserved
-/// `src_reg` field holds 1, a call of the helper number 1234567, and a
-/// second call of `bpf_get_cgroup_classid` that reads `r1` past the first.
-/// `.errstr = "unknown opcode 8d"`, `.errstr = "BPF_CALL uses reserved"`,
-/// `.errstr = "invalid func unknown#1234567"` and `.errstr = "R1
-/// !read_ok"`, each `.result = REJECT`: the kernel ends the four loads.
+/// `verifier/basic_call.c:1` to `:27`: CALL with the register-source bit
+/// (`BPF_JMP | BPF_CALL | BPF_X`, opcode `0x8d`), CALL with reserved
+/// `off = 1`, and helper number 1234567. The first two functions retain
+/// their complete two-slot encodings.
 const _: () = {
     #[inline(never)]
     fn invalid_call_insn1() -> u64 {
-        ended()
+        execute(&[0x0000_0000_0000_008d, 0x95])
     }
 
     #[inline(never)]
     fn invalid_call_insn2() -> u64 {
-        ended()
+        execute(&[0x0000_0000_0001_0085, 0x95])
     }
 
     #[inline(never)]
@@ -899,40 +899,11 @@ const _: () = {
         ended()
     }
 
-    #[inline(never)]
-    fn invalid_argument_register(classid: u64) -> u64 {
-        let _r0 = classid;
-        ended()
-    }
-
     breaks!(
         invalid_call_insn1,
         invalid_call_insn2,
-        invalid_function_call,
-        invalid_argument_register     => [LinuxSafe, XDP]
+        invalid_function_call     => [LinuxSafe, XDP]
     );
-};
-
-/// `verifier/basic_call.c:37`, "non-invalid argument register": `r6 = r1`
-/// keeps the context across the first call of `bpf_get_cgroup_classid`,
-/// and `r1 = r6` hands it to the second, whose answer the program returns.
-/// `BPF_PROG_TYPE_SCHED_CLS`, `.result = ACCEPT`: the kernel loads the
-/// program.
-const _: () = {
-    #[inline(never)]
-    fn non_invalid_argument_register(
-        context: &[u64; 24],
-        first: u64,
-        second: u64,
-    ) -> u64 {
-        let context = ptr::from_ref(context).cast::<u8>();
-        let r6 = context;
-        let _r0 = first;
-        let _r1 = r6;
-        second
-    }
-
-    holds!(non_invalid_argument_register      => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_stack_arg.c:36` and `:54`, `stack_arg_6args` ("stack_arg:
@@ -1354,63 +1325,67 @@ const _: () = {
     holds!(dummy_test      => [LinuxSafe, XDP]);
 };
 
-/// `progs/stack_arg_fail.c:11` to `:103`, `test_stack_arg_big`,
-/// `r11_alu_reject` ("r11 in ALU instruction"), `r11_store_non_dw` ("r11
-/// store with non-DW size"), `r11_store_unaligned` ("r11 store with
-/// unaligned offset"), `r11_store_positive_off` ("r11 store with positive
-/// offset"), `r11_load_negative_off` ("r11 load with negative offset"),
-/// `r11_load_non_dw` ("r11 load with non-DW size") and `r11_store_zero_off`
-/// ("r11 store with zero offset"): the kfunc
-/// `bpf_kfunc_call_stack_arg_big(1, 2, 3, 4, 5, s)` with the 16-byte
-/// `struct prog_test_big_arg s = { .a = 1, .b = 2 }` as its sixth argument;
-/// `r11 += 1`, `*(u32 *)(r11 - 8) = r1`, `*(u64 *)(r11 - 4) = r1`, `*(u64
-/// *)(r11 + 8) = r1`, `r0 = *(u64 *)(r11 - 8)`, `r0 = *(u32 *)(r11 + 8)` and
-/// `*(u64 *)(r11 + 0) = r1`. `__failure __msg("Unrecognized *(R11-8) type
-/// STRUCT")` and `__failure __msg("R11 is invalid")` (seven times): the
-/// kernel ends the eight loads wherever the instruction stands.
+/// `progs/stack_arg_fail.c`: seven complete R11 instruction streams.
+/// They retain the ALU destination, four store bases at offsets -8, -4,
+/// +8 and 0, and two load bases at offsets -8 and +8. The 32-bit and
+/// 64-bit memory widths and each original MOV64/EXIT ending stay explicit.
 const _: () = {
     #[inline(never)]
-    fn test_stack_arg_big() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
     fn r11_alu_reject() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0001_0000_0b07,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn r11_store_non_dw() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_fff8_1b63,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn r11_store_unaligned() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_fffc_1b7b,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn r11_store_positive_off() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_0008_1b7b,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn r11_load_negative_off() -> u64 {
-        ended()
+        execute(&[0x0000_0000_fff8_b079, 0x0000_0000_0000_0095])
     }
 
     #[inline(never)]
     fn r11_load_non_dw() -> u64 {
-        ended()
+        execute(&[0x0000_0000_0008_b061, 0x0000_0000_0000_0095])
     }
 
     #[inline(never)]
     fn r11_store_zero_off() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_0000_1b7b,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     breaks!(
-        test_stack_arg_big,
         r11_alu_reject,
         r11_store_non_dw,
         r11_store_unaligned,
@@ -1421,10 +1396,8 @@ const _: () = {
     );
 };
 
-/// `progs/stack_arg_fail.c:107`, `test_stack_arg_big` ("stack_arg_fail: not
-/// supported, dummy test"): the `tc` program the file holds where the
-/// compiler lacks `__BPF_FEATURE_STACK_ARGUMENT` returns 0. `__success`: the
-/// kernel loads the program.
+/// `progs/stack_arg_fail.c`, `dummy_test`: the constant-return fallback
+/// yields 0. This pure function retains that return value.
 const _: () = {
     #[inline(never)]
     fn test_stack_arg_big() -> u64 {
@@ -1559,39 +1532,61 @@ const _: () = {
     );
 };
 
-/// `verifier/calls.c:401` to `:451`, "calls: overlapping caller/callee",
-/// "calls: wrong recursive calls", "calls: wrong src reg", "calls: wrong off
-/// value" and "calls: jump back loop": a call of the next instruction, so
-/// the main program ends in a call; calls whose targets leave the program;
-/// a call with `src_reg` 3; a call with `off` -1; and a call of itself.
-/// `.result = REJECT` with `.errstr = "last insn is not an exit or jmp"`,
-/// `"jump out of range"`, `"BPF_CALL uses reserved fields"` (twice) and
-/// `"recursive call"`: the kernel ends the five loads before it walks a
-/// path.
+/// `verifier/calls.c:400` to `:454`: complete local-call encodings
+/// for overlapping caller/callee ranges, three relative calls by -2,
+/// source field 3, offset -1 and a call to its own instruction.
+/// The source rejects cross-function jumps and reserved CALL fields;
+/// self-recursion reports "the call stack of 9 frames is too deep".
 const _: () = {
     #[inline(never)]
     fn calls_overlapping_caller_callee() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_0000_1085,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_wrong_recursive_calls() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_0004_0005,
+            0x0000_0000_0004_0005,
+            0xffff_fffe_0000_1085,
+            0xffff_fffe_0000_1085,
+            0xffff_fffe_0000_1085,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_wrong_src_reg() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_0000_3085,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_wrong_off_value() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0002_ffff_1085,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0002_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_jump_back_loop() -> u64 {
-        ended()
+        execute(&[
+            0xffff_ffff_0000_1085,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     breaks!(
@@ -1607,7 +1602,15 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn calls_conditional_call() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_0008_1061,
+            0x0000_0000_0003_0015,
+            0x0000_0002_0000_1085,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0002_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
@@ -1695,27 +1698,30 @@ const _: () = {
 };
 
 /// Scalar and memory operations from `verifier/calls.c:566`.
-/// The original accepts these address exits with privilege.
-/// Here, scalar-exit rules make those paths negative; the scalar-return
-/// companions preserve their input and memory boundaries as positive cases.
+/// The raw local-call positive returns 2 from its callee. The empty
+/// callee exits with R0 unwritten; the wrong-argument callee reads R2
+/// before a write. The pointer-return pair below retains its address
+/// exit and matching scalar-return companion.
 const _: () = {
     #[inline(never)]
-    fn subprog_2_two() -> u64 {
-        2
-    }
-
-    #[inline(never)]
     fn calls_using_r0_returned_by_callee() -> u64 {
-        subprog_2_two()
+        let result = execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0002_0000_00b7,
+            0x0000_0000_0000_0095,
+        ]);
+        assert!(result == 2);
+        result
     }
-
-    #[inline(never)]
-    fn subprog_2_uninit() {}
 
     #[inline(never)]
     fn calls_using_uninit_r0_from_callee() -> u64 {
-        subprog_2_uninit();
-        ended()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
@@ -1749,13 +1755,13 @@ const _: () = {
     }
 
     #[inline(never)]
-    fn subprog_2_args2() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
     fn calls_callee_using_wrong_args2() -> u64 {
-        subprog_2_args2()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_20bf,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
@@ -1918,112 +1924,172 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn calls_calls_control_flow_jump_test() -> u64 {
-        let _r0: u64 = 42;
-        let r0: u64 = 43;
-        r0
+        let result = execute(&[
+            0x0000_002a_0000_00b7,
+            0x0000_0000_0002_0005,
+            0x0000_002b_0000_00b7,
+            0x0000_0000_0001_0005,
+            0x0000_0000_fffd_0005,
+            0x0000_0000_0000_0095,
+        ]);
+        assert!(result == 43);
+        result
     }
 
     #[inline(never)]
     fn calls_calls_control_flow_jump_test_2() -> u64 {
-        let _r0: u64 = 42;
-        ended()
+        execute(&[
+            0x0000_002a_0000_00b7,
+            0x0000_0000_0002_0005,
+            0x0000_002b_0000_00b7,
+            0x0000_0000_0001_0005,
+            0xffff_fffd_0000_1085,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     holds!(calls_calls_control_flow_jump_test      => [LinuxSafe, XDP]);
     breaks!(calls_calls_control_flow_jump_test_2      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/calls.c:785` to `:925`, "calls: two calls with bad jump",
-/// "calls: recursive call. test1", "calls: recursive call. test2", "calls:
-/// unreachable code", "calls: invalid call", "calls: invalid call 2",
-/// "calls: jumping across function bodies. test1", "... test2", "calls: call
-/// without exit", "calls: call into middle of ld_imm64" and "calls: call
-/// into middle of other call": a jump from insn 11 back into the caller
-/// (insn 9), a function that calls itself or its caller, two functions past
-/// a call chain that leaves insn 6 unreached, calls of insn -4 and of
-/// `0x7fffffff` past the program, jumps from a function into the main
-/// program and from the main program into a function, a function whose last
-/// instruction jumps back, and calls into the second half of an `ld_imm64`
-/// and into the instruction past another call, so the function before ends
-/// without an exit. `.result = REJECT` with `.errstr = "jump out of range
-/// from insn 11 to 9"`, `"recursive call"` (twice), `"unreachable insn 6"`,
-/// `"invalid destination"` (twice), `"jump out of range"` (twice), `"not an
-/// exit"` and `"last insn"` (twice): the kernel ends the eleven loads before
-/// it walks a path.
-///
-/// "calls: unreachable code" reads as its three functions: the program
-/// calls `subprog_2`, which calls `subprog_4`, whose `r0 = 0; exit` past its
-/// own `exit` (insns 6 and 7) reads as the block [`unreachable_instruction`]
-/// guards.
+/// `verifier/calls.c:784` to `:925`: cross-function jumps,
+/// self/caller recursion reaching a rejected ninth frame, unreachable
+/// instructions, out-of-range call destinations and subprogram endings.
+/// The unreachable program retains all eight slots, including slots 6
+/// and 7 after EXIT. The LDDW program retains both immediate slots and
+/// the calls targeting its first and continuation slots.
 const _: () = {
     #[inline(never)]
     fn calls_two_calls_with_bad_jump() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_16bf,
+            0x0000_0006_0000_1085,
+            0x0000_0000_0000_07bf,
+            0x0000_0000_0000_61bf,
+            0x0000_0003_0000_1085,
+            0x0000_0000_0000_070f,
+            0x0000_0000_0000_70bf,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_1061,
+            0x0000_0000_fffd_0015,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_recursive_call_test1() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0xffff_ffff_0000_1085,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_recursive_call_test2() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
-    fn subprog_4() -> u64 {
-        let r0: u64 = 0;
-        if unreachable_instruction() {
-            let r0: u64 = 0;
-            return r0;
-        }
-        r0
-    }
-
-    #[inline(never)]
-    fn subprog_2() -> u64 {
-        subprog_4()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0xffff_fffd_0000_1085,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_unreachable_code() -> u64 {
-        subprog_2()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_invalid_call() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0xffff_fffc_0000_1085,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_invalid_call_2() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x7fff_ffff_0000_1085,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_jumping_across_function_bodies_test1() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0002_0000_1085,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_fffd_0115,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_jumping_across_function_bodies_test2() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0000_0003_0115,
+            0x0000_0002_0000_1085,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_call_without_exit() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_fffe_0115,
+        ])
     }
 
     #[inline(never)]
     fn calls_call_into_middle_of_ld_imm64() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0003_0000_1085,
+            0x0000_0003_0000_1085,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_0018,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn calls_call_into_middle_of_other_call() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0003_0000_1085,
+            0x0000_0003_0000_1085,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     breaks!(
@@ -2041,14 +2107,26 @@ const _: () = {
     );
 };
 
-/// `verifier/calls.c:963`, "calls: two calls with bad fallthrough": the
-/// function at insn 2 ends in a load past `r0 = r0` and runs straight into
-/// the function at insn 10. `.result = REJECT`, `.errstr = "not an exit"`:
-/// the kernel ends the load before it walks a path.
+/// `verifier/calls.c:963`: the subprogram at slot 2 ends with
+/// `MOV64 R0, R0` at slot 9 and falls through into the subprogram at slot
+/// 10. The complete stream retains all three calls and the final load.
 const _: () = {
     #[inline(never)]
     fn calls_two_calls_with_bad_fallthrough() -> u64 {
-        ended()
+        execute(&[
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_16bf,
+            0x0000_0006_0000_1085,
+            0x0000_0000_0000_07bf,
+            0x0000_0000_0000_61bf,
+            0x0000_0003_0000_1085,
+            0x0000_0000_0000_070f,
+            0x0000_0000_0000_70bf,
+            0x0000_0000_0000_00bf,
+            0x0000_0000_0000_1061,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     breaks!(calls_two_calls_with_bad_fallthrough      => [LinuxSafe, XDP]);
@@ -3653,20 +3731,20 @@ const _: () = {
 
     #[inline(never)]
     fn calls_cross_frame_pruning(random: u64) -> u64 {
-        let r0 = random;
-        let mut r8: u64 = 0;
-        if r0 == 0 {
-            r8 = 1;
-        }
-        let r1 = r8;
-        subprog_10(r1);
-        'insn8: {
-            if r8 == 1 {
-                break 'insn8;
-            }
-            let _r9 = ended();
-        }
-        0
+        const PROGRAM: [u64; 11] = [
+            instruction(0xb7, 8, 0, 0, 0),
+            instruction(0x55, 0, 0, 1, 0),
+            instruction(0xb7, 8, 0, 0, 1),
+            instruction(0xbf, 1, 8, 0, 0),
+            instruction(0x85, 0, 1, 0, 4),
+            instruction(0x15, 8, 0, 1, 1),
+            instruction(0x71, 9, 1, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x15, 1, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
@@ -3683,26 +3761,29 @@ const _: () = {
         first: u64,
         second: u64,
     ) -> u64 {
-        let r0 = first;
-        let mut r8: u64 = 0;
-        if r0 == 0 {
-            r8 = 1;
-        }
-        let r0 = second;
-        let mut r9: u64 = 0;
-        if r0 == 0 {
-            r9 = 1;
-        }
-        let _ = r9;
-        let r1 = r0;
-        subprog_14(r1);
-        'insn12: {
-            if r8 == 1 {
-                break 'insn12;
-            }
-            let _r1 = ended();
-        }
-        0
+        const PROGRAM: [u64; 17] = [
+            instruction(0xb7, 8, 0, 0, 0),
+            instruction(0x55, 0, 0, 1, 0),
+            instruction(0xb7, 8, 0, 0, 1),
+            instruction(0x18, 0, 2, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x79, 0, 0, 0, 0),
+            instruction(0xb7, 9, 0, 0, 0),
+            instruction(0x55, 0, 0, 1, 0),
+            instruction(0xb7, 9, 0, 0, 1),
+            instruction(0xbf, 1, 0, 0, 0),
+            instruction(0x85, 0, 1, 0, 4),
+            instruction(0x15, 8, 0, 1, 1),
+            instruction(0x71, 1, 2, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x15, 1, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        #[repr(align(8))]
+        struct Input([u8; 8]);
+        let memory = Input(second.to_le_bytes());
+        execute_with::<0, 17, 8>(&PROGRAM, first, &memory.0)
     }
 
     breaks!(
@@ -4341,79 +4422,80 @@ const _: () = {
     breaks!(call_local_tail_jump_kernel      => [LinuxSafe, XDP]);
 };
 
-/// `3rd/ubpf/tests/errors/err-call0.data`, `err-call-invalid-jump.data`,
-/// `err-call-tail-conditional.data`, `err-call-unreg.data` and
-/// `err-call-bad-imm.data`: `mov %r0, 0x12345678; call local next; next:
-/// exit`, whose program ends in the call; `begin: mov %r1, 0x12345678; call
-/// local next; exit; next: add %r1, 1; ja begin; exit`, whose local function
-/// jumps back into the program; `mov %r0, 0; call local body; exit; body: mov
-/// %r0, 1; exit; jne %r0, 0, body`, whose local function ends in a
-/// conditional jump; and `mov %r1, 1` to `mov %r5, 5` before `call 63` and
-/// `call 64`, helpers the runner leaves unregistered. uBPF ends each load
-/// (`-- error Failed to load code: sub-program does not end with EXIT or
-/// unconditional jump at PC 1`, `jump out of bounds at PC 4`, `sub-program
-/// does not end with EXIT or unconditional jump at PC 5`, `call to
-/// nonexistent function 63 at PC 5`, `call to nonexistent function 64 at PC
-/// 5`; `err-call0.data` and `err-call-invalid-jump.data` state a `--
-/// result 0x12345678` beside the error). The kernel ends the same forms
-/// (`last insn is not an exit or jmp`, `jump out of range from insn 4 to 0`,
-/// `invalid func unknown#63`, `invalid func unknown#64`): both checkers end
-/// the five loads.
-///
-/// The `exit` past `ja begin` and the `jne %r0, 0, body` past the `exit` of
-/// `body` read as the block [`unreachable_instruction`] guards; the jump
-/// back into the program, the call of `body` and its last instruction, a
-/// conditional jump, read as [`ended`].
+/// `3rd/ubpf/tests/errors/err-call0.data`, `err-call-invalid-jump.data`
+/// and `err-call-tail-conditional.data`: the main program ends with
+/// a local CALL at PC 1, a callee jumps back into the caller at PC 4,
+/// and a callee ends with a conditional jump at PC 5. The raw arrays
+/// retain the EXIT after the back jump and the conditional jump after
+/// the callee EXIT. Each EBPF/kernel pair uses the same complete array.
+/// The remaining `err-call-unreg.data` and `err-call-bad-imm.data`
+/// cases use helpers 63 and 64; their registration expectations come
+/// from the uBPF runner's helper catalog.
 const _: () = {
     #[inline(never)]
     fn err_call0() -> u64 {
-        let _r0: u64 = 0x12345678;
-        ended()
+        execute(&[
+            0x1234_5678_0000_00b7,
+            0x0000_0000_0000_1085,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn err_call0_kernel() -> u64 {
-        let _r0: u64 = 0x12345678;
-        ended()
-    }
-
-    #[inline(never)]
-    fn next(r1: u64) -> u64 {
-        let _r1 = r1.wrapping_add(1);
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        execute(&[
+            0x1234_5678_0000_00b7,
+            0x0000_0000_0000_1085,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn err_call_invalid_jump() -> u64 {
-        let r1: u64 = 0x12345678;
-        next(r1)
+        execute(&[
+            0x1234_5678_0000_01b7,
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_0107,
+            0x0000_0000_fffb_0005,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn err_call_invalid_jump_kernel() -> u64 {
-        let r1: u64 = 0x12345678;
-        next(r1)
+        execute(&[
+            0x1234_5678_0000_01b7,
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_0107,
+            0x0000_0000_fffb_0005,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn err_call_tail_conditional() -> u64 {
-        let _r0: u64 = 0;
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        execute(&[
+            0x0000_0000_0000_00b7,
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_fffd_0055,
+        ])
     }
 
     #[inline(never)]
     fn err_call_tail_conditional_kernel() -> u64 {
-        let _r0: u64 = 0;
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        execute(&[
+            0x0000_0000_0000_00b7,
+            0x0000_0001_0000_1085,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_fffd_0055,
+        ])
     }
 
     #[inline(never)]

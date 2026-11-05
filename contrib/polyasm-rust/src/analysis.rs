@@ -2653,11 +2653,11 @@ fn analyze_root<'tcx>(tcx: TyCtxt<'tcx>, instance: Instance<'tcx>) -> Option<Rep
             .values()
             .fold(report.processed, |total, processed| total.saturating_add(*processed));
         if processed > LINUX_MAX_PROCESSED {
-            disprove(
+            defer(
                 &mut report,
                 XDP | LINUX_SAFE,
                 tcx.def_span(instance.def_id()),
-                "the Linux verifier walks more than 1000000 instructions of this program",
+                "this instruction-visit upper bound exceeds 1000000 while the kernel's actual exploration remains open",
             );
         }
         if std::env::var_os("POLYASM_TRACE_ANALYSIS").is_some() {
@@ -3897,6 +3897,7 @@ fn memory_provenance_entries<'tcx>(
     // call returns to: the local the call answers in and the null of the
     // pointer it tests.
     let mut tests: FxHashMap<BasicBlock, (Local, Null)> = FxHashMap::default();
+    let mut edges: FxHashMap<BasicBlock, Vec<BasicBlock>> = FxHashMap::default();
     let mut pending = VecDeque::from([START_BLOCK]);
     while let Some(block) = pending.pop_front() {
         let Some(mut state) = entries[block.as_usize()].clone() else {
@@ -3972,7 +3973,20 @@ fn memory_provenance_entries<'tcx>(
                 let (null, inverted) = *comparisons.get(&discr.place()?.as_local()?)?;
                 Some((null, null_sides(targets, inverted)?))
             });
-        for successor in data.terminator().successors() {
+        let successors = edges.entry(block).or_insert_with(|| {
+            // Only a completed numeric walk excludes a branch edge. An open
+            // input keeps both sides, and an incomplete walk keeps the CFG.
+            if ranges.complete()
+                && matches!(data.terminator().kind,
+                    TerminatorKind::SwitchInt { .. } | TerminatorKind::Assert { .. })
+                && let Some(paths) = ranges.path_successors(block)
+            {
+                paths.into_iter().map(|(target, _)| target).collect()
+            } else {
+                data.terminator().successors().collect()
+            }
+        });
+        for &successor in successors.iter() {
             // `mark_ptr_or_null_regs`: the side of a null check where the
             // pointer holds null holds every copy of it as the scalar zero,
             // and the other side holds every copy non-null.
@@ -4210,6 +4224,36 @@ fn same_storage(a: MemoryOrigin, b: MemoryOrigin) -> bool {
         | MemoryOrigin::CallerAllocation(_) | MemoryOrigin::FixedStatic(_) | MemoryOrigin::Constant(_))
 }
 
+fn current_call_nulls<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    instance: Instance<'tcx>,
+    body: &Body<'tcx>,
+    block: BasicBlock,
+    ranges: &bounds::Ranges<'_, 'tcx>,
+    provenance: &mut Locals<MemoryProvenance>,
+) {
+    let TerminatorKind::Call { args, .. } = &body.basic_blocks[block].terminator().kind
+        else { return };
+    let Some(current) = ranges.memory().arguments(block) else { return };
+    for (index, argument) in args.iter().enumerate() {
+        if !current.nonnull_pointer(index) { continue; }
+        let Some(local) = argument.node.place().and_then(|place| place.as_local())
+            else { continue };
+        let ty = monomorphize(tcx, instance, body.local_decls[local].ty);
+        if !ty.is_raw_ptr() && !ty.is_ref() { continue; }
+        if let MemoryProvenance::Proven { access, origin } = provenance[local.as_usize()]
+            && access.null.is_some()
+        {
+            // The completed current operand selects its nonnull value. Only
+            // that local's null alternative changes; allocation, byte range,
+            // permissions and other stored or copied values keep their state.
+            provenance.set(local.as_usize(), MemoryProvenance::Proven {
+                access: MemoryAccess { null: None, ..access }, origin,
+            });
+        }
+    }
+}
+
 fn transfer_memory_terminator<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
@@ -4220,6 +4264,7 @@ fn transfer_memory_terminator<'tcx>(
     terminator: &TerminatorKind<'tcx>,
     provenance: &mut Locals<MemoryProvenance>,
 ) {
+    current_call_nulls(tcx, instance, body, location.block, ranges, provenance);
     match terminator {
         TerminatorKind::Call { func, args, destination, target, .. } => {
             let moved = pointer_step(tcx, instance, body, ranges, location, func, args)
@@ -5851,9 +5896,13 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
             body,
             reachable: &reachable,
         });
-    let bounded = bounded_loops(tcx, instance, body, &components, &ranges);
-    let runs = |block: BasicBlock| bounded.get(&components.scc(block)).copied().unwrap_or(1);
-    let unbounded = |block: BasicBlock| !bounded.contains_key(&components.scc(block));
+    let bounded = bounded_loops(tcx, instance, body, &components, &reachable, &ranges);
+    let runs = |block: BasicBlock| bounded.get(&block).copied().unwrap_or(1);
+    let unbounded = |block: BasicBlock| !bounded.contains_key(&block);
+    if let Some(span) = entry_goto_cycle(body) {
+        disprove(&mut report, EBPF | XDP | LINUX_SAFE, span,
+            "the entry control flow follows an unconditional cycle");
+    }
     let frame = frame_bytes(tcx, instance, body);
     let mut instructions = 0_u64;
     let mut processed = 0_u64;
@@ -5901,7 +5950,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
         && !ranges.complete()
         && values.is_some_and(bounds::Arguments::holds_pointer)
     {
-        disprove(
+        defer(
             &mut report,
             XDP | LINUX_SAFE,
             body.span,
@@ -6276,6 +6325,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
         let terminator = data.terminator();
         let terminator_span = terminator.source_info.span;
         let location = Location { block, statement_index: data.statements.len() };
+        current_call_nulls(tcx, instance, body, block, &ranges, &mut provenance);
         let indexes = |place| ranges.index_bound(location, place);
         let registers = |place| ranges.operand(location, &Operand::Copy(place));
         instructions = instructions.saturating_add(1);
@@ -6324,7 +6374,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
             TerminatorKind::Goto { target, .. } => {
                 if components.scc(*target) == components.scc(block) {
                     if unbounded(block) {
-                        disprove(
+                        defer(
                             &mut report,
                             EBPF | XDP | LINUX_SAFE,
                             terminator_span,
@@ -6359,7 +6409,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                         .iter()
                         .any(|target| components.scc(*target) == components.scc(block))
                 {
-                    disprove(
+                    defer(
                         &mut report,
                         EBPF | XDP | LINUX_SAFE,
                         terminator_span,
@@ -6433,7 +6483,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                         && target
                             .is_some_and(|target| components.scc(target) == components.scc(block))
                     {
-                        disprove(
+                        defer(
                             &mut report,
                             EBPF | XDP | LINUX_SAFE,
                             terminator_span,
@@ -6614,7 +6664,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                     if unbounded(block)
                         && target.is_some_and(|target| components.scc(target) == components.scc(block))
                     {
-                        disprove(&mut report, EBPF | XDP | LINUX_SAFE, terminator_span,
+                        defer(&mut report, EBPF | XDP | LINUX_SAFE, terminator_span,
                             "a backward call edge has no compiler-checked finite iteration bound for eBPF/XDP");
                     }
                     if target.is_none_or(|target| components.scc(target) == components.scc(block)) {
@@ -6684,8 +6734,17 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                         Some(kernel::Helper::Arena(_)) => (0..args.len()).any(passes),
                         Some(kernel::Helper::Runner) => false,
                         None if tcx.intrinsic(def_id).is_some() => {
+                            // Full-register memory transfers and CMPXCHG keep
+                            // the Linux pointer register category. Their actual
+                            // memory access, spill width and destination region
+                            // are checked by the operation below.
+                            let register_transfer = [sym::atomic_store, sym::atomic_xchg,
+                                    sym::atomic_cxchg, sym::atomic_cxchgweak]
+                                    .into_iter().any(|name| tcx.is_intrinsic(def_id, name))
+                                && memory_layout(tcx, call_args.type_at(0))
+                                    .is_some_and(|layout| layout.bytes == 8);
                             args.iter().enumerate().any(|(index, argument)| {
-                                passes(index) && matches!(monomorphize(tcx, instance,
+                                !register_transfer && passes(index) && matches!(monomorphize(tcx, instance,
                                     argument.node.ty(&body.local_decls, tcx)).kind(), ty::Int(_) | ty::Uint(_))
                             })
                         }
@@ -7108,6 +7167,12 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                         // on a pointer that may hold null, and the privileged
                         // loader holds non-null the value of an array at a
                         // constant key.
+                        if ranges.memory().arguments(block)
+                            .is_some_and(|arguments| arguments.nullable_pointer(0))
+                        {
+                            disprove(&mut report, XDP | LINUX_SAFE, terminator_span,
+                                "pointer arithmetic retains a null alternative in the current stored value");
+                        }
                         match operand_memory_provenance(tcx, instance, &args[0].node, &provenance)
                             .access()
                             .and_then(|access| access.null)
@@ -7163,20 +7228,38 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                                 "R1 pointer arithmetic on ptr_or_null_ prohibited, null-check it first",
                             );
                         }
+                        let source = operand_memory_provenance(
+                            tcx, instance, &args[0].node, &provenance,
+                        );
                         let sane = if scalar || btf.is_some() {
-                            step.is_some_and(|(low, high, _)| within((low, high)))
+                            step.map(|(low, high, _)| within((low, high)))
                         } else {
-                            moved.is_some_and(|access| within(access.extent()))
-                                || step.and_then(|(low, high, _)| ranges.memory().arguments(block)
-                                    .and_then(|arguments| arguments.moved_offset(low, high))).is_some_and(within)
+                            let direct = source.access().zip(step).and_then(|(access, (low, high, _))| {
+                                let (first, last) = access.extent();
+                                Some((first.checked_add(low)?, last.checked_add(high)?))
+                            });
+                            let memory = step.and_then(|(low, high, _)| ranges.memory().arguments(block)
+                                .and_then(|arguments| arguments.moved_offset(low, high)));
+                            if direct.is_some_and(within) || memory.is_some_and(within) {
+                                Some(true)
+                            } else {
+                                direct.or(memory).map(within)
+                            }
                         };
-                        if !sane {
-                            disprove(
+                        match sane {
+                            Some(false) => disprove(
                                 &mut report,
                                 XDP | LINUX_SAFE,
                                 terminator_span,
                                 "this pointer arithmetic moves the pointer past the offset the Linux verifier tracks",
-                            );
+                            ),
+                            None => defer(
+                                &mut report,
+                                XDP | LINUX_SAFE,
+                                terminator_span,
+                                "this pointer arithmetic requires a closed allocation offset and scalar range",
+                            ),
+                            Some(true) => {},
                         }
                         // `adjust_ptr_min_max_vals`: the kernel ends a
                         // subtraction from a frame pointer for every loader
@@ -7389,7 +7472,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                 if unbounded(block)
                     && target.is_some_and(|target| components.scc(target) == components.scc(block))
                 {
-                    disprove(
+                    defer(
                         &mut report,
                         EBPF | XDP | LINUX_SAFE,
                         terminator_span,
@@ -7456,7 +7539,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                     disprove(&mut report, ALL & !WASM, terminator_span, reason);
                 } else if components.scc(*target) == components.scc(block) {
                     if unbounded(block) {
-                        disprove(
+                        defer(
                             &mut report,
                             EBPF | XDP | LINUX_SAFE,
                             terminator_span,
@@ -7493,16 +7576,12 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                 // closure contributes only its forward control edge.
                 add_timing(&mut report, TimingClass::Control, terminator_span);
                 if components.scc(*target) == components.scc(block) {
-                    disprove(
-                        &mut report,
-                        if unbounded(block) {
-                            EBPF | XDP | LINUX_SAFE | STATIC_CLOCK
-                        } else {
-                            STATIC_CLOCK
-                        },
-                        terminator_span,
-                        "a backward drop-free edge has no compiler-checked finite iteration bound",
-                    );
+                    if unbounded(block) {
+                        defer(&mut report, EBPF | XDP | LINUX_SAFE, terminator_span,
+                            "a backward drop-free edge has no compiler-checked finite iteration bound");
+                    }
+                    disprove_schedule(&mut report, terminator_span,
+                        "a backward drop-free edge makes this schedule dynamic");
                 }
             }
             // The drop of a value whose type carries drop glue runs that glue
@@ -7549,7 +7628,7 @@ fn analyze_mir(analysis: MirAnalysis<'_, '_>) -> Option<Report> {
                 }
                 if components.scc(*target) == components.scc(block) {
                     if unbounded(block) {
-                        disprove(
+                        defer(
                             &mut report,
                             EBPF | XDP | LINUX_SAFE,
                             terminator_span,
@@ -9566,11 +9645,11 @@ fn check_frame_limits<'tcx>(
         disprove(report, EBPF, span, "this program reaches the 65536 instructions uBPF loads");
     }
     if report.processed > LINUX_MAX_PROCESSED {
-        disprove(
+        defer(
             report,
             XDP | LINUX_SAFE,
             span,
-            "the Linux verifier walks more than 1000000 instructions of this program",
+            "this instruction-visit upper bound exceeds 1000000 while the kernel's actual exploration remains open",
         );
     }
     let arguments = argument_registers(tcx, instance, body, unit_environment);
@@ -9999,20 +10078,28 @@ fn tail_call_frames<'tcx>(
     frames
 }
 
-/// The number of times each block of a bounded loop runs at most, keyed by
-/// the loop's component.
-///
-/// A cyclic component is bounded once one header block tests a counter
-/// against a constant and leaves the component when the test fails, every
-/// assignment of the counter inside the component adds a positive constant,
-/// every assignment outside it stores a constant, the body never borrows the
-/// counter, and every cycle of the component passes both the header and an
-/// increment. The Linux verifier walks such a loop to its end.
+// A chain of actual unconditional edges from entry needs no scalar or
+// reachability approximation. All other cycles keep their inferred bound.
+fn entry_goto_cycle(body: &Body<'_>) -> Option<Span> {
+    let mut seen = FxHashSet::default();
+    let mut block = START_BLOCK;
+    while seen.insert(block) {
+        let TerminatorKind::Goto { target, .. } = body.basic_blocks[block].terminator().kind
+            else { return None; };
+        block = target;
+    }
+    Some(body.basic_blocks[block].terminator().source_info.span)
+}
+
+/// The upper number of visits of each block in a component whose counters
+/// close every cycle. Removing a counter header exposes its nested cyclic
+/// components, whose bounds multiply the visits of their own blocks alone.
 fn bounded_loops<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
     body: &Body<'tcx>,
     components: &rustc_data_structures::graph::scc::Sccs<BasicBlock, BasicBlock>,
+    reachable: &FxHashSet<BasicBlock>,
     ranges: &bounds::Ranges<'_, 'tcx>,
 ) -> FxHashMap<BasicBlock, u64> {
     let mut members = FxIndexMap::<BasicBlock, Vec<BasicBlock>>::default();
@@ -10022,37 +10109,64 @@ fn bounded_loops<'tcx>(
     let borrowed = borrowed_locals(body);
     let mut bounded = FxHashMap::default();
     for (component, blocks) in &members {
-        let cyclic = blocks.len() > 1
-            || body.basic_blocks[blocks[0]]
-                .terminator()
-                .successors()
-                .any(|successor| successor == blocks[0]);
-        if !cyclic {
+        if !cyclic_blocks(body, blocks) {
             continue;
         }
         let inside = |block: BasicBlock| components.scc(block) == *component;
-        // A loop the counter rules leave open runs as many iterations as the
-        // walk of each iteration apart takes, the way the kernel walks it.
-        let runs = blocks
-            .iter()
-            .filter_map(|&header| {
-                loop_runs(tcx, instance, body, blocks, &inside, &borrowed, header)
-                    .or_else(|| range_runs(tcx, instance, body, &inside, ranges, header))
-            })
-            .min()
-            .or_else(|| ranges.iterations(&inside, &|_| false, false, &[]));
-        // A loop that takes a counter down at a `may_goto` runs as many
-        // iterations as the kernel walks before its states meet there, where
-        // that walk ends before the bound the rules above read.
-        let runs = match (runs, countdown_runs(tcx, instance, body, blocks, &inside, ranges)) {
+        let mut visits = FxHashMap::<BasicBlock, u64>::default();
+        for &header in blocks {
+            let candidate = loop_runs(tcx, instance, body, blocks, &inside, reachable, &borrowed, ranges, header, 0)
+                .or_else(|| range_runs(tcx, instance, body, &inside, ranges, header)
+                    .map(|runs| blocks.iter().map(|&block| (block, runs)).collect()));
+            if let Some(candidate) = candidate {
+                for (block, count) in candidate {
+                    visits.entry(block).and_modify(|old| *old = (*old).min(count)).or_insert(count);
+                }
+            }
+        }
+        // The walk keeps the iterations apart where a syntactic counter
+        // leaves the component open; countdowns also keep their own walk.
+        let walked = visits.is_empty().then(|| ranges.iterations(&inside, &|_| false, false, &[]))
+            .flatten();
+        let walked = match (walked, countdown_runs(tcx, instance, body, blocks, &inside, ranges)) {
             (Some(runs), Some(countdown)) => Some(runs.min(countdown)),
             (runs, countdown) => runs.or(countdown),
         };
-        if let Some(runs) = runs {
-            bounded.insert(*component, runs);
+        if let Some(count) = walked {
+            for &block in blocks {
+                visits.entry(block).and_modify(|old| *old = (*old).min(count)).or_insert(count);
+            }
         }
+        bounded.extend(visits);
     }
     bounded
+}
+
+fn cyclic_blocks(body: &Body<'_>, blocks: &[BasicBlock]) -> bool {
+    blocks.len() > 1 || body.basic_blocks[blocks[0]].terminator().successors()
+        .any(|successor| successor == blocks[0])
+}
+
+/// Cyclic components of the induced graph after removing a set of blocks.
+fn inner_cycles(
+    body: &Body<'_>,
+    blocks: &[BasicBlock],
+    removed: impl Fn(BasicBlock) -> bool,
+) -> Vec<Vec<BasicBlock>> {
+    if acyclic(body, blocks, &removed) {
+        return Vec::new();
+    }
+    let reachable: FxHashSet<_> = blocks.iter().copied().filter(|&block| !removed(block)).collect();
+    let components = rustc_data_structures::graph::scc::Sccs::<BasicBlock, BasicBlock>::new(
+        &ReachableBlocks { body, reachable: &reachable },
+    );
+    let mut members = FxIndexMap::<BasicBlock, Vec<BasicBlock>>::default();
+    for &block in blocks {
+        if reachable.contains(&block) {
+            members.entry(components.scc(block)).or_default().push(block);
+        }
+    }
+    members.into_values().filter(|members| cyclic_blocks(body, members)).collect()
 }
 
 /// The number of times the blocks of one component run, read through
@@ -10062,10 +10176,13 @@ fn loop_runs<'tcx>(
     instance: Instance<'tcx>,
     body: &Body<'tcx>,
     blocks: &[BasicBlock],
-    inside: &impl Fn(BasicBlock) -> bool,
+    inside: &dyn Fn(BasicBlock) -> bool,
+    reachable: &FxHashSet<BasicBlock>,
     borrowed: &FxHashSet<Local>,
+    ranges: &bounds::Ranges<'_, 'tcx>,
     header: BasicBlock,
-) -> Option<u64> {
+    depth: u32,
+) -> Option<FxHashMap<BasicBlock, u64>> {
     let data = &body.basic_blocks[header];
     let TerminatorKind::SwitchInt { discr: Operand::Copy(test) | Operand::Move(test), targets } =
         &data.terminator().kind
@@ -10073,17 +10190,38 @@ fn loop_runs<'tcx>(
         return None;
     };
     let mut values = targets.iter();
-    let (Some((0, exit)), None) = (values.next(), values.next()) else {
+    let (Some((0, zero)), None) = (values.next(), values.next()) else {
         return None;
     };
-    if !test.projection.is_empty() || inside(exit) || !inside(targets.otherwise()) {
+    let positive = targets.otherwise();
+    if !test.projection.is_empty() || inside(zero) == inside(positive) {
         return None;
     }
+    let continuing = if inside(positive) { positive } else { zero };
     let (index, Definition::Statement(Rvalue::BinaryOp(operation, operands))) =
         last_assignment(data, data.statements.len(), test.local)?
     else {
         return None;
     };
+    let operation = if inside(positive) { *operation } else {
+        match operation {
+            BinOp::Lt => BinOp::Ge,
+            BinOp::Le => BinOp::Gt,
+            BinOp::Gt => BinOp::Le,
+            BinOp::Ge => BinOp::Lt,
+            BinOp::Eq => BinOp::Ne,
+            BinOp::Ne => BinOp::Eq,
+            _ => return None,
+        }
+    };
+    let pointer = tcx.data_layout.pointer_size().bits();
+    let ty = monomorphize(tcx, instance, operands.0.ty(&body.local_decls, tcx));
+    let (bits, signed) = match ty.kind() {
+        ty::Uint(width) => (width.bit_width().unwrap_or(pointer) as u32, false),
+        ty::Int(width) => (width.bit_width().unwrap_or(pointer) as u32, true),
+        _ => return None,
+    };
+    let location = Location { block: header, statement_index: index };
     // The value of an integer constant, negative where its signed type reads
     // it so.
     let constant = |operand: &Operand<'tcx>| {
@@ -10094,32 +10232,84 @@ fn loop_runs<'tcx>(
             i128::try_from(value).ok()
         }
     };
-    let counter_of = |operand: &Operand<'tcx>| copied_local(data, index, operand);
+    // The completed numeric walk can close a bound assembled through byte
+    // views. The literal fallback requires equal stores and a dominating one.
+    let bound = |operand: &Operand<'tcx>| {
+        if let Some(value) = constant(operand) {
+            return Some(value);
+        }
+        if let Some(scalar) = ranges.operand(location, operand).and_then(|value| value.scalar())
+            && scalar.bit_width() == bits && scalar.known().is_some() {
+            return Some(if signed { i128::from(scalar.smin()) } else { i128::from(scalar.umin()) });
+        }
+        let (Operand::Copy(place) | Operand::Move(place)) = operand else { return None };
+        let local = place.as_local()?;
+        if local.as_usize() <= body.arg_count || borrowed.contains(&local) {
+            return None;
+        }
+        let dominators = body.basic_blocks.dominators();
+        let mut value = None;
+        let mut dominates = false;
+        for (block, data) in body.basic_blocks.iter_enumerated() {
+            if matches!(&data.terminator().kind, TerminatorKind::Call { destination, .. }
+                if destination.local == local) {
+                return None;
+            }
+            for (at, statement) in data.statements.iter().enumerate() {
+                if let StatementKind::SetDiscriminant { place, .. } = &statement.kind
+                    && place.local == local {
+                    return None;
+                }
+                let StatementKind::Assign(assignment) = &statement.kind else { continue };
+                if assignment.0.local != local { continue; }
+                if !assignment.0.projection.is_empty() { return None; }
+                let Rvalue::Use(operand, _) = &assignment.1 else { return None };
+                let assigned = constant(operand)?;
+                if value.is_some_and(|value| value != assigned) { return None; }
+                value = Some(assigned);
+                dominates |= if block == header { at < index } else { dominators.dominates(block, header) };
+            }
+        }
+        dominates.then_some(value).flatten()
+    };
+    let mut written_inside = FxHashSet::default();
+    let mut written_outside = FxHashSet::default();
+    for (block, data) in body.basic_blocks.iter_enumerated() {
+        let written = if inside(block) { &mut written_inside } else { &mut written_outside };
+        for statement in &data.statements {
+            if let StatementKind::Assign(assignment) = &statement.kind {
+                written.insert(assignment.0.local);
+            }
+        }
+        if let TerminatorKind::Call { destination, .. } = &data.terminator().kind {
+            written.insert(destination.local);
+        }
+    }
+    let counter_of = |operand: &Operand<'tcx>| {
+        ranges.loop_counter(location, operand, |local| {
+            written_inside.contains(&local)
+                && (local.as_usize() <= body.arg_count || written_outside.contains(&local))
+                && local != RETURN_PLACE && !borrowed.contains(&local)
+        }).or_else(|| copied_local(data, index, operand))
+    };
     // The loop goes on while the counter stays below `limit`, in the order
     // of its type: the signed jumps for a signed counter.
     let (counter, limit, unequal) = match operation {
-        BinOp::Lt => (counter_of(&operands.0)?, constant(&operands.1)?, false),
-        BinOp::Le => (counter_of(&operands.0)?, constant(&operands.1)?.checked_add(1)?, false),
-        BinOp::Gt => (counter_of(&operands.1)?, constant(&operands.0)?, false),
-        BinOp::Ge => (counter_of(&operands.1)?, constant(&operands.0)?.checked_add(1)?, false),
-        BinOp::Ne => (counter_of(&operands.0)?, constant(&operands.1)?, true),
+        BinOp::Lt => (counter_of(&operands.0)?, bound(&operands.1)?, false),
+        BinOp::Le => (counter_of(&operands.0)?, bound(&operands.1)?.checked_add(1)?, false),
+        BinOp::Gt => (counter_of(&operands.1)?, bound(&operands.0)?, false),
+        BinOp::Ge => (counter_of(&operands.1)?, bound(&operands.0)?.checked_add(1)?, false),
+        BinOp::Ne => (counter_of(&operands.0)?, bound(&operands.1)?, true),
         _ => return None,
     };
     if counter == RETURN_PLACE || borrowed.contains(&counter) {
         return None;
     }
-    let pointer = tcx.data_layout.pointer_size().bits();
-    let (minimum, maximum) = match monomorphize(tcx, instance, body.local_decls[counter].ty).kind()
-    {
-        ty::Uint(width) => match width.bit_width().unwrap_or(pointer) {
-            128.. => (0, i128::MAX),
-            bits => (0, (1_i128 << bits) - 1),
-        },
-        ty::Int(width) => match width.bit_width().unwrap_or(pointer) {
-            128.. => (i128::MIN, i128::MAX),
-            bits => (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1),
-        },
-        _ => return None,
+    let (minimum, maximum) = match (bits, signed) {
+        (128.., false) => (0, i128::MAX),
+        (128.., true) => (i128::MIN, i128::MAX),
+        (bits, false) => (0, (1_i128 << bits) - 1),
+        (bits, true) => (-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1),
     };
 
     // A store of the counter outside the component writes a constant, or a
@@ -10130,8 +10320,7 @@ fn loop_runs<'tcx>(
     let mut start: Option<(i128, i128)> =
         (counter.as_usize() <= body.arg_count).then_some((minimum, maximum));
     let mut step: Option<u128> = None;
-    let mut total = 0_u128;
-    let mut increments = FxHashSet::default();
+    let mut increments = FxHashMap::default();
     for (block, data) in body.basic_blocks.iter_enumerated() {
         let mut stores = Vec::new();
         for (index, statement) in data.statements.iter().enumerate() {
@@ -10165,7 +10354,14 @@ fn loop_runs<'tcx>(
             for (_, definition) in stores {
                 let (low, high) = match definition {
                     Definition::Statement(Rvalue::Use(operand, _)) => {
-                        constant(operand).map(|value| (value, value))
+                        constant_integer(tcx, instance, operand).and_then(|(value, _, _)| {
+                            let mask = u128::MAX >> (128 - bits);
+                            let value = value & mask;
+                            let value = if signed {
+                                ((value << (128 - bits)) as i128) >> (128 - bits)
+                            } else { i128::try_from(value).ok()? };
+                            Some((value, value))
+                        })
                     }
                     _ => None,
                 }
@@ -10180,32 +10376,218 @@ fn loop_runs<'tcx>(
             }
             return None;
         };
-        let added = increment(tcx, instance, body, block, index, definition, counter, block, 2)?;
+        let added = ranges.loop_increment(Location { block, statement_index: index }, counter, bits)
+            .or_else(|| increment(tcx, instance, body, block, index, definition, counter, block, 2))?;
         step = Some(step.map_or(added, |step| step.min(added)));
-        total = total.checked_add(added)?;
-        increments.insert(block);
+        increments.insert(block, added);
     }
     let ((low, high), step) = (start?, step?);
+    let mut visits: FxHashMap<BasicBlock, u64> = blocks.iter().map(|&block| (block, 1)).collect();
+    let children = inner_cycles(body, blocks, |block| block == header);
+    let mut nested = FxHashMap::default();
+    for (child, members) in children.iter().enumerate() {
+        // Each recursion removes one header. The depth budget leaves a
+        // larger hierarchy open while preserving every existing byte rule.
+        if depth >= 16 { return None; }
+        let member_set: FxHashSet<_> = members.iter().copied().collect();
+        let mut child_visits = FxHashMap::<BasicBlock, u64>::default();
+        for &child_header in members {
+            if let Some(candidate) = loop_runs(tcx, instance, body, members,
+                &|block| member_set.contains(&block), reachable, borrowed, ranges, child_header, depth + 1) {
+                for (block, count) in candidate {
+                    child_visits.entry(block).and_modify(|old| *old = (*old).min(count)).or_insert(count);
+                }
+            }
+        }
+        if child_visits.len() != members.len() { return None; }
+        for (block, count) in child_visits {
+            visits.insert(block, count);
+            nested.insert(block, child);
+        }
+    }
+    // Every cycle which avoids a positive outer increment belongs entirely
+    // to one terminating child. In particular, a path through a child which
+    // returns to the outer header must perform an outer increment.
+    for cycle in inner_cycles(body, blocks, |block| increments.contains_key(&block)) {
+        let child = *nested.get(&cycle[0])?;
+        if cycle.iter().any(|block| nested.get(block) != Some(&child)) { return None; }
+    }
+    // A nested block can update this counter repeatedly between header
+    // comparisons. Its own visit bound weights the maximum total increase.
+    let total = increments.iter().try_fold(0_u128, |total, (block, added)| {
+        total.checked_add(added.checked_mul(u128::from(visits[block]))?)
+    })?;
     let total = i128::try_from(total).ok()?;
-    // Between two tests every block of the component runs at most once, so
-    // the counter rises by at most `total` after its last passing test.
-    if limit
-        .checked_sub(1)
-        .and_then(|last| last.checked_add(total))
+    if limit.checked_sub(1).and_then(|last| last.checked_add(total))
         .is_none_or(|next| next > maximum)
-        || (unequal && (total != 1 || high >= limit))
-        || !acyclic(body, blocks, |block| block == header)
-        || !acyclic(body, blocks, |block| increments.contains(&block))
-    {
+        || (unequal && (total != 1 || high >= limit)) {
         return None;
     }
-    // A start whose rise before the first comparison of the header may pass
-    // the largest value of its type reaches that comparison as any value of
-    // the type.
-    let low = if high.checked_add(total).is_none_or(|next| next > maximum) { minimum } else { low };
+    // Multiple entrances may reach a block before the first comparison.
+    // That segment has the same child bounds; a possible initial wrap widens
+    // the starting counter to the minimum of its actual integer type.
+    let initial_wrap = high.checked_add(total).is_none_or(|next| next > maximum);
+    let mut low = if initial_wrap { minimum } else { low };
+    // A sole increment dominating the comparison also executes on the
+    // initial entrance. Count that prefix before the first comparison while
+    // retaining the extra pre-comparison segment below.
+    if !initial_wrap && increments.len() == 1 {
+        let (&increment, &added) = increments.iter().next()?;
+        if increment != header && body.basic_blocks.dominators().dominates(increment, header) {
+            low = low.checked_add(i128::try_from(added).ok()?)?;
+        }
+    }
     let span = u128::try_from(limit.checked_sub(low)?.max(0)).ok()?;
-    let iterations = span.div_ceil(step);
-    u64::try_from(iterations).ok()?.checked_add(1)
+    let iterations = u64::try_from(span.div_ceil(step)).ok()?;
+    let predecessors = body.basic_blocks.predecessors();
+    let enters_header = blocks.iter().all(|&block| block == header
+        || block != START_BLOCK && predecessors[block].iter().all(|&from| !reachable.contains(&from) || inside(from)));
+    let paths = if enters_header && low == high && increments.len() == 1
+        && monomorphize(tcx, instance, body.local_decls[counter].ty) == ty {
+        let (&increment, &added) = increments.iter().next()?;
+        (increment != header && !nested.contains_key(&increment)).then(|| {
+            counter_paths(tcx, instance, body, blocks, inside, header, continuing, counter, low,
+                added, iterations, increment, &children, &nested, borrowed)
+        }).flatten()
+    } else { None };
+    for (block, count) in &mut visits {
+        // The failed final comparison visits the header alone. A component
+        // entered through that header executes its body on passing edges;
+        // other entrances retain one additional pre-comparison segment.
+        let segments = if *block == header || !enters_header {
+            iterations.checked_add(1)?
+        } else {
+            paths.as_ref().map_or(iterations, |paths| paths[block])
+        };
+        *count = count.checked_mul(segments)?;
+    }
+    Some(visits)
+}
+
+/// The visits selected by the exact values of one unborrowed counter. A
+/// sole increment outside nested cycles makes each returning iteration
+/// carry the next value. Open input branches keep both outgoing paths.
+fn counter_paths<'tcx>(
+    tcx: TyCtxt<'tcx>, instance: Instance<'tcx>, body: &Body<'tcx>,
+    blocks: &[BasicBlock], inside: &dyn Fn(BasicBlock) -> bool,
+    header: BasicBlock, continuing: BasicBlock, counter: Local, initial: i128, step: u128,
+    iterations: u64, increment: BasicBlock, children: &[Vec<BasicBlock>],
+    nested: &FxHashMap<BasicBlock, usize>, borrowed: &FxHashSet<Local>,
+) -> Option<FxHashMap<BasicBlock, u64>> {
+    // This optional refinement has its own finite work allowance; larger
+    // counters keep the closed structural upper bounds computed above.
+    if iterations > 256 || iterations.checked_mul(blocks.len() as u64)? > 65536 {
+        return None;
+    }
+    let changed_at = last_assignment(&body.basic_blocks[increment],
+        body.basic_blocks[increment].statements.len(), counter)
+        .map_or(body.basic_blocks[increment].statements.len(), |(at, _)| at);
+    let step = i128::try_from(step).ok()?;
+    let mut counts: FxHashMap<BasicBlock, u64> = blocks.iter().map(|&block| (block, 0)).collect();
+    for iteration in 0..iterations {
+        let value = initial.checked_add(i128::from(iteration).checked_mul(step)?)?;
+        let mut pending = vec![(continuing, false)];
+        let mut visited = FxHashSet::default();
+        let mut visited_children = FxHashSet::default();
+        let mut reached = FxHashSet::default();
+        while let Some((block, changed)) = pending.pop() {
+            if block == header || !inside(block) || !visited.insert((block, changed)) {
+                continue;
+            }
+            if let Some(&child) = nested.get(&block) {
+                if visited_children.insert((child, changed)) {
+                    for &member in &children[child] {
+                        reached.insert(member);
+                        for successor in body.basic_blocks[member].terminator().successors() {
+                            if nested.get(&successor) != Some(&child) {
+                                pending.push((successor, changed));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            reached.insert(block);
+            let data = &body.basic_blocks[block];
+            let before = if changed { value.checked_add(step)? } else { value };
+            let after = changed || block == increment;
+            if let TerminatorKind::SwitchInt { discr, targets } = &data.terminator().kind
+                && let Some((value, _, _)) = counter_operand(tcx, instance, body, block,
+                    data.statements.len(), discr, counter, before,
+                    (block == increment).then_some((changed_at, step)), borrowed, 12) {
+                pending.push((targets.target_for_value(value), after));
+            } else {
+                pending.extend(data.terminator().successors().map(|successor| (successor, after)));
+            }
+        }
+        for block in reached {
+            *counts.get_mut(&block)? += 1;
+        }
+    }
+    Some(counts)
+}
+
+/// A scalar expression of the current counter and literal operands in this
+/// block. Reads across other blocks and writes through memory remain open.
+fn counter_operand<'tcx>(
+    tcx: TyCtxt<'tcx>, instance: Instance<'tcx>, body: &Body<'tcx>,
+    block: BasicBlock, index: usize, operand: &Operand<'tcx>,
+    counter: Local, before: i128, increment: Option<(usize, i128)>,
+    borrowed: &FxHashSet<Local>, depth: u32,
+) -> Option<(u128, u32, bool)> {
+    if let Some(value) = constant_integer(tcx, instance, operand) { return Some(value); }
+    if depth == 0 { return None; }
+    let (Operand::Copy(place) | Operand::Move(place)) = operand else { return None };
+    let local = place.as_local()?;
+    if borrowed.contains(&local) { return None; }
+    if local == counter {
+        let ty = monomorphize(tcx, instance, body.local_decls[local].ty);
+        let pointer = tcx.data_layout.pointer_size().bits();
+        let (bits, signed) = match ty.kind() {
+            ty::Int(width) => (width.bit_width().unwrap_or(pointer) as u32, true),
+            ty::Uint(width) => (width.bit_width().unwrap_or(pointer) as u32, false),
+            _ => return None,
+        };
+        let value = if let Some((at, added)) = increment && index > at {
+            before.checked_add(added)?
+        } else { before };
+        let mask = u128::MAX >> (128 - bits);
+        return Some((value as u128 & mask, bits, signed));
+    }
+    let (at, Definition::Statement(value)) = last_assignment(&body.basic_blocks[block], index, local)?
+        else { return None };
+    let read = |operand| counter_operand(tcx, instance, body, block, at, operand,
+        counter, before, increment, borrowed, depth - 1);
+    match value {
+        Rvalue::Use(operand, _) => read(operand),
+        Rvalue::BinaryOp(operation, operands) => {
+            let (lhs, bits, signed) = read(&operands.0)?;
+            let (rhs, rhs_bits, rhs_signed) = read(&operands.1)?;
+            if bits != rhs_bits || signed != rhs_signed { return None; }
+            let order = if signed {
+                let shift = 128 - bits;
+                (((lhs << shift) as i128) >> shift).cmp(&(((rhs << shift) as i128) >> shift))
+            } else { lhs.cmp(&rhs) };
+            let boolean = match operation {
+                BinOp::Eq => order.is_eq(),
+                BinOp::Ne => !order.is_eq(),
+                BinOp::Lt => order.is_lt(),
+                BinOp::Le => !order.is_gt(),
+                BinOp::Gt => order.is_gt(),
+                BinOp::Ge => !order.is_lt(),
+                BinOp::BitAnd => return Some((lhs & rhs, bits, signed)),
+                BinOp::BitOr => return Some((lhs | rhs, bits, signed)),
+                BinOp::BitXor => return Some((lhs ^ rhs, bits, signed)),
+                _ => return None,
+            };
+            Some((u128::from(boolean), 1, false))
+        }
+        Rvalue::UnaryOp(UnOp::Not, operand) => {
+            let (value, bits, signed) = read(operand)?;
+            Some((!value & (u128::MAX >> (128 - bits)), bits, signed))
+        }
+        _ => None,
+    }
 }
 
 /// The number of times the blocks of one component run, read through
@@ -11740,7 +12122,7 @@ fn analyze_rvalue<'tcx>(
             // it against the rules of that pointer register, and a walk that
             // ends at its budget leaves the integer open.
             if matches!(kind, CastKind::PointerExposeProvenance) && !scalar && !tracked {
-                disprove(
+                defer(
                     report,
                     XDP | LINUX_SAFE,
                     span,

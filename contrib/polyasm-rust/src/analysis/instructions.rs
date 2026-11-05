@@ -256,7 +256,11 @@ fn reason(fault: machine::Fault) -> &'static str {
             "this eBPF instruction has an invalid register or reserved field"
         }
         ControlFlow => {
-            "this eBPF branch leaves the instruction stream or enters an LDDW continuation"
+            "this eBPF control flow crosses an instruction or subprogram boundary"
+        }
+        CallDepth => "this eBPF local call exceeds the profile's call-frame limit",
+        NonTermination => {
+            "this eBPF branch repeats the same unchanged machine state"
         }
         UnwrittenRegister => {
             "this eBPF instruction reads a register before its first write"
@@ -291,6 +295,11 @@ fn has_unreachable_instruction(words: &[u64]) -> bool {
     let mut seen = vec![false; words.len()];
     let mut pending = vec![0];
     while let Some(pc) = pending.pop() {
+        if pc >= words.len() {
+            // The machine and subprogram pass report invalid fallthrough.
+            // Reachability only records slots present in this stream.
+            continue;
+        }
         if seen[pc] {
             continue;
         }
@@ -303,10 +312,14 @@ fn has_unreachable_instruction(words: &[u64]) -> bool {
         if opcode == 0x95 {
             continue;
         }
+        if machine::local_call(words[pc]) {
+            pending.push((next as i64 + (words[pc] >> 32) as i32 as i64) as usize);
+            pending.push(next);
+            continue;
+        }
         if matches!(opcode & 7, 5 | 6) {
-            pending
-                .push((next as i64 + (words[pc] >> 16) as i16 as i64) as usize);
-            if opcode == 5 {
+            pending.push((next as i64 + machine::jump_displacement(words[pc])) as usize);
+            if matches!(opcode, 0x05 | 0x06) {
                 continue;
             }
         }
@@ -315,11 +328,158 @@ fn has_unreachable_instruction(words: &[u64]) -> bool {
     seen.iter().any(|seen| !seen)
 }
 
-fn encoded_end_width(words: &[u64], span: Span, report: &mut Report) {
+fn linux_call_depth(words: &[u64]) -> Result<(), machine::Fault> {
+    if !machine::has_local_call(words) { return Ok(()); }
+    // The encoding pass has closed the instruction and target boundaries.
+    // Linux scans every CALL in each function before pruning dead branches.
+    let mut starts = vec![0];
+    let mut calls = Vec::new();
+    let mut pc = 0;
+    while pc < words.len() {
+        if machine::local_call(words[pc]) {
+            let target = (pc as i64 + 1 + (words[pc] >> 32) as i32 as i64) as usize;
+            starts.push(target);
+            calls.push((pc, target));
+        }
+        pc += if words[pc] as u8 == 0x18 { 2 } else { 1 };
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    let mut edges = vec![Vec::new(); starts.len()];
+    for (pc, target) in calls {
+        let caller = starts.partition_point(|&start| start <= pc) - 1;
+        let callee = starts.binary_search(&target).map_err(|_| machine::Fault::ControlFlow)?;
+        edges[caller].push(callee);
+    }
+    // Each edge participates once. A completed callee retains its maximum
+    // frame height; an edge to an active callee closes a recursive chain.
+    let mut status = vec![0u8; starts.len()];
+    let mut height = vec![1u8; starts.len()];
+    let mut pending = vec![(0usize, 0usize)];
+    status[0] = 1;
+    while let Some(&(node, cursor)) = pending.last() {
+        if cursor == edges[node].len() {
+            status[node] = 2;
+            pending.pop();
+            if let Some(&(caller, _)) = pending.last() {
+                height[caller] = height[caller].max(height[node] + 1);
+                if height[caller] > 8 { return Err(machine::Fault::CallDepth); }
+            }
+            continue;
+        }
+        pending.last_mut().unwrap().1 += 1;
+        let callee = edges[node][cursor];
+        match status[callee] {
+            1 => return Err(machine::Fault::CallDepth),
+            2 => {
+                height[node] = height[node].max(height[callee] + 1);
+                if height[node] > 8 { return Err(machine::Fault::CallDepth); }
+            }
+            _ => {
+                if pending.len() == 8 { return Err(machine::Fault::CallDepth); }
+                status[callee] = 1;
+                pending.push((callee, 0));
+            }
+        }
+    }
+    Ok(())
+}
+
+// This walk consumes the immutable forward instruction prefix once. It
+// establishes register reads independently of the execution allowance;
+// branches, calls and other unsupported transfers keep their own analysis.
+fn unwritten_linear_read(words: &[u64], input: bool) -> Option<(usize, usize)> {
+    let mut written = 1_u16 << 10 | u16::from(input);
+    let mut pc = 0;
+    while let Some(&word) = words.get(pc) {
+        let opcode = word as u8;
+        let dst = (word >> 8 & 15) as usize;
+        let src = (word >> 12 & 15) as usize;
+        let offset = (word >> 16) as i16;
+        let immediate = (word >> 32) as i32;
+        if dst > 10 || src > 10 { return None; }
+        let mut reads = 0;
+        let mut next = pc + 1;
+        match opcode {
+            0x95 if word == 0x95 => {
+                return (written & 1 == 0).then_some((pc, 0));
+            }
+            0x18 if src == 0 && offset == 0 => {
+                let &second = words.get(next)?;
+                if second as u32 != 0 { return None; }
+                next += 1;
+            }
+            _ if matches!(opcode & 7, 4 | 7) => {
+                machine::alu_encoding(opcode, immediate).ok()?;
+                let operation = opcode & 0xf0;
+                let register = opcode & 8 != 0;
+                let signed_division = matches!(operation, 0x30 | 0x90) && offset == 1;
+                let signed_move = operation == 0xb0 && register
+                    && (matches!(offset, 8 | 16) || opcode & 7 == 7 && offset == 32);
+                if (!register && src != 0)
+                    || offset != 0 && !signed_division && !signed_move
+                { return None; }
+                if operation != 0xb0 { reads |= 1 << dst; }
+                if register { reads |= 1 << src; }
+            }
+            _ => return None,
+        }
+        let missing = reads & !written;
+        if missing != 0 { return Some((pc, missing.trailing_zeros() as usize)); }
+        written |= 1 << dst;
+        pc = next;
+    }
+    None
+}
+
+fn encoded_profile_fields(words: &[u64], input: bool, span: Span, report: &mut Report) {
     let mut pc = 0;
     while pc < words.len() {
         let word = words[pc];
         let opcode = word as u8;
+        let dst = word >> 8 & 15;
+        let src = word >> 12 & 15;
+        if src > 10 || dst > 9 && !(dst == 10 && matches!(opcode & 7, 2 | 3)) {
+            disprove(report, EBPF, span,
+                "this encoded eBPF register exceeds the uBPF register class for its opcode");
+        }
+        if opcode == 0x85 && word >> 12 & 15 > 1 {
+            disprove(report, EBPF, span,
+                "this encoded CALL source field exceeds the uBPF helper and local-call forms");
+        }
+        // A closed ALU32 register MOV field is independent of the runtime
+        // walk's resource bound. Ordinary MOV and MOVSX use immediate zero.
+        if opcode == 0xbc && word >> 32 != 0 {
+            disprove(report, EBPF | XDP | LINUX_SAFE, span,
+                "this ALU32 register MOV uses the reserved immediate field");
+        }
+        if opcode & 7 == 0 && matches!(opcode & 0xe0, 0x20 | 0x40)
+            && (dst != 0 || (word >> 16) as i16 != 0 || opcode & 0x18 == 0x18
+                || opcode & 0xe0 == 0x20 && src != 0)
+        {
+            disprove(report, XDP | LINUX_SAFE, span,
+                "this ABS or IND load uses a field or width reserved by Linux");
+        }
+        if opcode == 0x18 {
+            if (word >> 16) as i16 != 0 {
+                disprove(report, XDP | LINUX_SAFE, span,
+                    "this LDDW first slot uses the offset field reserved by Linux");
+            }
+            let source = word >> 12 & 15;
+            // Map descriptors and descriptor-array indices use the first
+            // immediate alone; their continuation carries zero high bits.
+            if matches!(source, 1 | 5)
+                && words.get(pc + 1).is_some_and(|second| second >> 32 != 0)
+            {
+                disprove(report, XDP | LINUX_SAFE, span,
+                    "this LDDW map descriptor uses the high immediate reserved by Linux");
+            }
+            let memory_input = input && source == 2 && (word >> 32) as i32 == 0;
+            if source != 0 && !memory_input {
+                disprove(report, EBPF, span,
+                    "this LDDW source field exceeds the scalar form admitted by uBPF");
+            }
+        }
         // BPF_END encodes the conversion width directly. This is distinct
         // from a Rust wide permutation that the frontends split into halves.
         if matches!(opcode & 7, 4 | 7) && opcode & 0xf0 == 0xd0
@@ -413,26 +573,14 @@ pub(super) fn check<'tcx>(
         );
         return;
     };
-    encoded_end_width(&words, span, report);
+    encoded_profile_fields(&words, false, span, report);
+    if unwritten_linear_read(&words, false).is_some() {
+        disprove(report, capabilities, span, reason(machine::Fault::UnwrittenRegister));
+    }
     let outcome = machine::run(&words);
     if machine::encoding(&words).is_ok() {
-        let mut pc = 0;
-        while pc < words.len() {
-            let opcode = words[pc] as u8;
-            // uBPF admits R10 as a store base and as the destination of
-            // MOV64. Every other destination stays within R0..R9.
-            if words[pc] >> 8 & 15 == 10
-                && !matches!(opcode & 7, 2 | 3)
-                && !matches!(opcode, 0xb7 | 0xbf)
-            {
-                disprove(
-                    report,
-                    EBPF,
-                    span,
-                    "this encoded eBPF destination register exceeds the uBPF register class for its opcode",
-                );
-            }
-            pc += if opcode == 0x18 { 2 } else { 1 };
+        if let Err(fault) = linux_call_depth(&words) {
+            disprove(report, XDP | LINUX_SAFE, span, reason(fault));
         }
     }
     if machine::encoding(&words).is_ok() && has_unreachable_instruction(&words)
@@ -453,7 +601,7 @@ pub(super) fn check<'tcx>(
         "the encoded instruction stream has machine-dependent timing",
     );
     if let Some(fault) = outcome.kernel {
-        if fault == machine::Fault::Unsupported {
+        if matches!(fault, machine::Fault::Unsupported | machine::Fault::Budget) {
             defer(report, XDP | LINUX_SAFE, span, reason(fault));
         } else {
             disprove(report, XDP | LINUX_SAFE, span, reason(fault));
@@ -499,48 +647,45 @@ pub(super) fn check_input<'tcx>(
         // The machine receives the exact extent, including zero. A later
         // encoded load still checks its scalar or allocation address and
         // its full width against that extent.
-        if length != 0 {
+        let alignment = if length != 0 {
             let access = operand_memory_provenance(tcx, instance, &memory.node, provenance).access()?;
             let (low, high) = access.extent();
             if access.address_only || access.null.is_some_and(|null| !null.elided)
                 || low < 0 || high + i128::from(length) > i128::from(access.allocation.bytes)
             { return None; }
-        }
+            effective_alignment(access)
+        } else { 1 };
         let scalar = ranges.operand(location, &scalar.node).and_then(|value| value.scalar());
         let scalar = scalar.map_or(register::Register::UNKNOWN,
             |value| register::Register::urange(value.umin(), value.umax()));
-        Some((words, scalar, length))
+        Some((words, scalar, length, alignment))
     };
-    let Some((words, scalar, length)) = closed() else {
+    let Some((words, scalar, length, alignment)) = closed() else {
         defer(report, capabilities, span,
             "this instruction input requires closed flags, encoded bytes and its original readable allocation");
         return;
     };
-    encoded_end_width(&words, span, report);
+    encoded_profile_fields(&words, true, span, report);
+    if unwritten_linear_read(&words, true).is_some() {
+        disprove(report, capabilities, span, reason(machine::Fault::UnwrittenRegister));
+    }
     if machine::encoding_for(&words, true).is_ok() {
-        let mut pc = 0;
-        while pc < words.len() {
-            let opcode = words[pc] as u8;
-            if words[pc] >> 8 & 15 == 10
-                && !matches!(opcode & 7, 2 | 3)
-                && !matches!(opcode, 0xb7 | 0xbf)
-            {
-                disprove(report, EBPF, span,
-                    "this encoded eBPF destination register exceeds the uBPF register class for its opcode");
-            }
-            pc += if opcode == 0x18 { 2 } else { 1 };
+        if let Err(fault) = linux_call_depth(&words) {
+            disprove(report, XDP | LINUX_SAFE, span, reason(fault));
         }
     }
     report.instructions = report.instructions.saturating_add(words.len() as u64);
     defer_schedule(report, span, "the encoded instruction stream has machine-dependent timing");
     for (linux, property) in [(false, EBPF), (true, XDP | LINUX_SAFE)] {
-        match input::analyze(&words, scalar, length, linux) {
+        match input::analyze(&words, scalar, length, alignment, linux) {
             Ok(_) => {}
-            Err(machine::Fault::Unsupported | machine::Fault::Budget) => {
+            Err(input::Failure::Machine(machine::Fault::Unsupported | machine::Fault::Budget)) => {
                 defer(report, property, span,
                     "this encoded input program retains an open instruction, range or control-flow result");
             }
-            Err(fault) => disprove(report, property, span, reason(fault)),
+            Err(input::Failure::Machine(fault)) => disprove(report, property, span, reason(fault)),
+            Err(input::Failure::PointerOffset) => disprove(report, property, span,
+                "this encoded pointer arithmetic exceeds Linux's separate fixed or variable offset bounds"),
         }
     }
     if machine::encoding_for(&words, true).is_ok() && has_unreachable_instruction(&words) {

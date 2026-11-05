@@ -90,32 +90,48 @@ impl Arguments {
                 let region = Region { element: Element { size: layout.bytes, align: layout.align },
                     ..region.clone() };
                 region.representation == Representation::Pointer && region.permits_element()
-                    && (region.initialized || covered(&region.cells, region.offset,
-                        layout.bytes, &region.anchor))
+                    && (region.initialized || region.finite_positions().map_or_else(
+                        || covered(&region.cells, region.offset, layout.bytes, &region.anchor),
+                        |positions| positions.into_iter().all(|offset|
+                            covered(&region.cells, offset, layout.bytes, &None))))
             }
             _ => false,
         }).then_some(layout.bytes)
     }
+    pub(super) fn nullable_pointer(&self, index: usize) -> bool {
+        matches!(self.values.get(index), Some(Value::Nullable { .. }))
+    }
+
+    pub(super) fn nonnull_pointer(&self, index: usize) -> bool {
+        self.values.get(index).is_some_and(|value|
+            value.pointer_equal(&Value::Null) == Some(false))
+    }
+
     pub(super) fn moved_offset(
         &self,
         low: i128,
         high: i128,
     ) -> Option<(i128, i128)> {
-        let Value::Region(region) = self.values.first()? else {
-            return None;
-        };
+        let pointer = self.values.first()?;
+        let pointer = match pointer { Value::Nullable { value, .. } => &**value, value => value };
+        let Value::Region(region) = pointer else { return None; };
         if region.representation != Representation::Pointer {
             return None;
         }
-        let (first, last) = if region.exact_address {
-            (i128::from(region.offset), i128::from(region.offset))
+        let (first, last) = if let Some(positions) = region.finite_positions() {
+            (i128::from(*positions.first()?), i128::from(*positions.last()?))
         } else {
             let (index, unit) = region.anchor.as_ref()?;
+            let (low, high) = if index.terms.iter().any(|(_, subtract)| *subtract) {
+                (i128::from(index.scalar.smin()), i128::from(index.scalar.smax()))
+            } else {
+                (i128::from(index.scalar.umin()), i128::from(index.scalar.umax()))
+            };
             (
-                i128::from(index.scalar.umin())
+                low
                     .checked_mul(i128::from(*unit))?
                     .checked_add(i128::from(region.offset))?,
-                i128::from(index.scalar.umax())
+                high
                     .checked_mul(i128::from(*unit))?
                     .checked_add(i128::from(region.offset))?,
             )
@@ -187,11 +203,14 @@ pub(super) struct Witness {
     callbacks: FxHashMap<BasicBlock, Callback>,
     switches: FxHashMap<BasicBlock, Vec<BasicBlock>>,
     scalar_values: FxHashMap<Location, super::bounds::Value>,
+    indexed_values: FxHashMap<Location, (Local, Vec<(u64, super::bounds::Value)>)>,
+    address_scalars: FxHashSet<Location>,
     initialized_arguments: FxHashMap<BasicBlock, Vec<bool>>,
     copies: FxHashMap<Location, u64>,
     arguments: FxHashMap<BasicBlock, Arguments>,
     assertions: FxHashSet<BasicBlock>,
     memory: FxHashSet<Location>,
+    offsets: FxHashSet<Location>,
     writes: FxHashSet<Location>,
     initialized: FxHashSet<Location>,
     bulk_writes: FxHashMap<BasicBlock, u64>,
@@ -209,10 +228,30 @@ impl Witness {
         self.scalar_values.get(&location)
     }
 
+    pub(super) fn indexed_scalar(
+        &self,
+        location: Location,
+        index: impl FnOnce(Local) -> Option<u64>,
+    ) -> Option<&super::bounds::Value> {
+        let (local, values) = self.indexed_values.get(&location)?;
+        let index = index(*local)?;
+        values.iter().find_map(|(at, value)| (*at == index).then_some(value))
+    }
+
+    pub(super) fn address_scalar(&self, location: Location) -> bool {
+        self.address_scalars.contains(&location)
+    }
+
     pub(super) fn runtime_rules(&self) -> bool { self.tracking.scalar_rules }
 
     pub(super) fn scalar_reads_changed(&self, prior: &Self) -> bool {
-        self.scalar_values != prior.scalar_values || self.switches != prior.switches
+        self.scalar_values != prior.scalar_values || self.indexed_values != prior.indexed_values
+            || self.switches != prior.switches
+            || self.offsets != prior.offsets || self.address_scalars != prior.address_scalars
+    }
+
+    pub(super) fn bounded_offset(&self, location: Location) -> bool {
+        self.offsets.contains(&location)
     }
 
     pub(super) fn switch_targets(&self, block: BasicBlock) -> Option<&[BasicBlock]> {
@@ -344,6 +383,8 @@ struct Region {
     initialized: bool,
     valid_offset: bool,
     exact_address: bool,
+    // Finite byte displacements from offset; empty uses the ordinary address.
+    positions: Vec<u64>,
     anchor: Option<(Index, u64)>,
     limits: Vec<(Index, Element)>,
     cells: Vec<Cell>,
@@ -353,13 +394,119 @@ struct Region {
 struct Index {
     scalar: super::bounds::Scalar,
     scope: Vec<Invocation>,
+    // Same-width additive terms in this call scope; true subtracts a term.
+    // Negative intermediate offsets retain the original scalar identities.
+    terms: Vec<(super::bounds::Scalar, bool)>,
 }
 
 impl Index {
     fn distance(&self, base: &Self) -> Option<u64> {
-        (self.scope == base.scope)
-            .then(|| self.scalar.ordered_difference(base.scalar))
-            .flatten()
+        if self.scope != base.scope { return None; }
+        if self.scalar.bit_width() != base.scalar.bit_width() {
+            // A wider length comparison can name the same native offset.
+            // Positive additive expressions widen with their actual values;
+            // subtractive expressions keep their original modular width.
+            if self.scalar.smin() < 0 || base.scalar.smin() < 0
+                || self.terms.iter().chain(&base.terms).any(|(_, subtract)| *subtract)
+            { return None; }
+            let bits = self.scalar.bit_width().max(base.scalar.bit_width());
+            return self.cast(bits, false).distance(&base.cast(bits, false));
+        }
+        if let Some(distance) = self.scalar.ordered_difference(base.scalar) {
+            return Some(distance);
+        }
+        if self.terms.is_empty() && base.terms.is_empty() { return None; }
+        let split = |value: &Self| {
+            let mut constant = 0i128;
+            let mut terms = Vec::new();
+            for (scalar, subtract) in value.parts() {
+                if let Some(value) = scalar.known() {
+                    constant += if subtract { -i128::from(value) } else { i128::from(value) };
+                } else { terms.push((scalar.cast(64, false), subtract)); }
+            }
+            (constant, terms)
+        };
+        let (left, terms) = split(self);
+        let (right, mut remaining) = split(base);
+        let mut distance = left - right;
+        for (term, subtract) in terms {
+            let (index, delta) = remaining.iter().enumerate().find_map(|(index, (other, sign))| {
+                if subtract != *sign { return None; }
+                term.ordered_difference(*other).map(i128::from)
+                    .or_else(|| other.ordered_difference(term).map(|value| -i128::from(value)))
+                    .map(|delta| (index, delta))
+            })?;
+            remaining.remove(index);
+            distance += if subtract { -delta } else { delta };
+        }
+        if !remaining.is_empty() { return None; }
+        let modulus = 1i128 << self.scalar.bit_width();
+        let distance = distance.rem_euclid(modulus);
+        let low = i128::from(self.scalar.umin()) - i128::from(base.scalar.umax());
+        let high = i128::from(self.scalar.umax()) - i128::from(base.scalar.umin());
+        (distance >= low && distance <= high
+            && (distance - modulus < low || distance - modulus > high))
+            .then(|| distance as u64)
+    }
+
+    fn parts(&self) -> impl Iterator<Item = (super::bounds::Scalar, bool)> + '_ {
+        std::iter::once((self.scalar, false)).take(usize::from(self.terms.is_empty()))
+            .chain(self.terms.iter().copied())
+    }
+
+    fn sum(&self, other: &Self) -> Option<Self> {
+        if self.scope != other.scope { return None; }
+        let scalar = self.scalar.checked_index_sum(other.scalar)?;
+        let terms: Vec<_> = self.parts().chain(other.parts()).collect();
+        (terms.len() <= 8).then(|| Self { scalar, scope: self.scope.clone(), terms })
+    }
+
+    fn offset_sum(&self, other: &Self) -> Option<Self> {
+        if let Some(sum) = self.sum(other) { return Some(sum); }
+        if self.scope != other.scope
+            || !self.terms.iter().chain(&other.terms).any(|(_, subtract)| *subtract) { return None; }
+        let scalar = self.scalar.checked_signed_index_sum(other.scalar)?;
+        let terms: Vec<_> = self.parts().chain(other.parts()).collect();
+        (terms.len() <= 8).then(|| Self { scalar, scope: self.scope.clone(), terms })
+    }
+
+    fn subtract(&self, other: &Self) -> Option<Self> {
+        if self.scope != other.scope { return None; }
+        let scalar = self.scalar.checked_index_difference(other.scalar)?;
+        let terms: Vec<_> = self.parts().chain(other.parts().map(|(value, sign)| (value, !sign))).collect();
+        (terms.len() <= 8).then(|| Self { scalar, scope: self.scope.clone(), terms })
+    }
+
+    fn negated(&self) -> Option<Self> {
+        if self.scalar.smin() < 0 { return None; }
+        Some(Self { scalar: self.scalar.negate(), scope: self.scope.clone(),
+            terms: self.parts().map(|(value, sign)| (value, !sign)).collect() })
+    }
+
+    fn shifted(&self, delta: i64) -> Self {
+        let scalar = self.scalar.shifted_index(delta);
+        let mut terms = Vec::new();
+        if delta >= 0
+            && self.scalar.umax().checked_add(delta as u64)
+                .is_some_and(|value| value <= (u64::MAX >> (64 - self.scalar.bit_width())))
+            && self.parts().count() < 8
+        {
+            terms.extend(self.parts());
+            terms.push((super::bounds::Scalar::constant(self.scalar.bit_width(), delta as u64), false));
+        }
+        Self { scalar, scope: self.scope.clone(), terms }
+    }
+
+    fn cast(&self, bits: u32, signed: bool) -> Self {
+        let preserves = bits == self.scalar.bit_width()
+            || !self.terms.iter().any(|(_, subtract)| *subtract)
+                && self.scalar.umax() <= (u64::MAX >> (64 - bits))
+                && (!signed || self.scalar.smin() >= 0);
+        Self {
+            scalar: self.scalar.cast(bits, signed),
+            scope: self.scope.clone(),
+            terms: if preserves { self.terms.clone() } else { Vec::new() },
+        }
     }
 }
 
@@ -375,11 +522,28 @@ impl Region {
     }
 
     fn address_alignment(&self) -> u64 {
-        if self.offset == 0 {
-            self.alignment
-        } else {
-            self.alignment.min(1u64 << self.offset.trailing_zeros())
-        }
+        self.positions.iter().copied().chain(std::iter::once(0))
+            .fold(self.alignment, |alignment, delta| {
+                self.offset.checked_add(delta).map_or(1, |offset| {
+                    if offset == 0 { alignment }
+                    else { alignment.min(1u64 << offset.trailing_zeros()) }
+                })
+            })
+    }
+
+    fn finite_positions(&self) -> Option<Vec<u64>> {
+        if self.anchor.is_some() { return None; }
+        if self.exact_address { return Some(vec![self.offset]); }
+        if self.positions.is_empty() { return None; }
+        self.positions.iter().map(|delta| self.offset.checked_add(*delta)).collect()
+    }
+
+    fn at_position(&self, offset: u64) -> Self {
+        Self { offset, exact_address: true, positions: Vec::new(), ..self.clone() }
+    }
+
+    fn last_position(&self) -> Option<u64> {
+        self.offset.checked_add(self.positions.last().copied().unwrap_or(0))
     }
 
     fn permits_element(&self) -> bool {
@@ -445,7 +609,20 @@ fn join_cells(left: &[Cell], right: &[Cell], origin: &Origin) -> Vec<Cell> {
                 && other.bytes == cell.bytes
                 && same_anchor(&other.anchor, &cell.anchor)
         }) {
-            let value = cell.value.clone().meet((*other.value).clone(), origin);
+            let mut cell_origin = origin.clone();
+            cell_origin.path.extend([9, cell.offset as u32, (cell.offset >> 32) as u32,
+                cell.bytes as u32, (cell.bytes >> 32) as u32]);
+            let value = cell.value.clone().meet((*other.value).clone(), &cell_origin);
+            // An indexed slot has an additional address expression. Its
+            // nullable identity needs that expression before a later null
+            // check may select aliases of the stored value.
+            let value = if cell.anchor.is_some()
+                && matches!(&value, Value::Exposed(pointer, _)
+                    if matches!(&**pointer, Value::Nullable { .. }))
+            {
+                Value::AddressBits { bytes: cell.bytes,
+                    initialized: cell.value.initialized_value() && other.value.initialized_value() }
+            } else { value };
             let value = if value == Value::Unknown && cell.value.initialized_value()
                 && other.value.initialized_value() { Value::Data(cell.bytes) } else { value };
             if value != Value::Unknown {
@@ -541,10 +718,14 @@ enum Value {
     Enum(Vec<Variant>),
     Discriminant(Box<Value>),
     // Scalar return alternatives retain the memory state of the same exit.
-    Conditional(Vec<ReturnCase>),
+    Conditional { origin: Origin, cases: Vec<ReturnCase> },
     Integer(u64),
     Integers(Vec<u64>),
     Index(Index),
+    // This current integer is at most the length of this same slice view.
+    UpperLength { value: Box<Value>, length: Region },
+    // The remaining element count after a bounded current index.
+    Remaining { index: Index, length: Region },
     // A valid scalar or array value with a dense, fully initialized layout.
     Data(u64),
     Storage {
@@ -598,6 +779,17 @@ impl Open for Value {
 }
 
 impl Value {
+    fn unbound_cases(cases: Vec<ReturnCase>) -> Self {
+        Self::Conditional {
+            origin: Origin {
+                calls: Vec::new(),
+                argument: rustc_middle::mir::RETURN_PLACE,
+                path: vec![5],
+            },
+            cases,
+        }
+    }
+
     fn integers(mut values: Vec<u64>) -> Self {
         values.sort_unstable();
         values.dedup();
@@ -735,6 +927,28 @@ impl Value {
         }
     }
 
+    fn register_equal(&self, other: &Self) -> Option<bool> {
+        let scalar = |value: &Self| match value {
+            Self::Integer(value) => Some(*value),
+            Self::Signed(value) => Some(*value as u64),
+            Self::Index(index) => index.scalar.known(),
+            _ => None,
+        };
+        if let Some((left, right)) = scalar(self).zip(scalar(other)) {
+            return Some(left == right);
+        }
+        match (self, other) {
+            (Self::Exposed(left, a), Self::Exposed(right, b)) if a == b =>
+                left.pointer_equal(right),
+            (Self::Exposed(pointer, _), value)
+            | (value, Self::Exposed(pointer, _)) if scalar(value) == Some(0) =>
+                pointer.pointer_equal(&Self::Null),
+            (Self::Index(left), Self::Index(right)) if left.scope == right.scope =>
+                left.scalar.equal(right.scalar),
+            _ => None,
+        }
+    }
+
     fn meet(self, incoming: Self, origin: &Origin) -> Self {
         if self == incoming {
             return self;
@@ -745,6 +959,33 @@ impl Value {
             return Self::integers(left.iter().chain(right).copied().collect());
         }
         match (self, incoming) {
+            (Self::Conditional { origin: selection, cases: held },
+                Self::Conditional { origin: other, cases: next })
+                if selection == other && !selection.calls.is_empty() => {
+                let Some(count) = held.first().map(|case| case.memory.len()) else {
+                    return Self::Unknown;
+                };
+                let mut cases: Vec<ReturnCase> = Vec::new();
+                for next in held.into_iter().chain(next) {
+                    if next.memory.len() != count { return Self::Unknown; }
+                    if let Some(held) = cases.iter_mut().find(|case| case.result == next.result) {
+                        let result = next.result;
+                        // Each scalar result selects all reaching memory
+                        // states for that result. Their usual meet retains
+                        // only common initialized bytes and access facts.
+                        for (index, (held, next)) in held.memory.iter_mut().zip(next.memory).enumerate() {
+                            let mut child = origin.clone();
+                            child.path.extend([8, result as u32, (result >> 32) as u32, index as u32]);
+                            *held = held.clone().meet(next, &child);
+                        }
+                    } else {
+                        if cases.len() == 32 { return Self::Unknown; }
+                        cases.push(next);
+                    }
+                }
+                cases.sort_unstable_by_key(|case| case.result);
+                Self::Conditional { origin: selection, cases }
+            },
             (Self::Null, pointer @ (Self::Region(_) | Self::Slot { .. } | Self::Address { .. } | Self::Erased { .. }))
             | (pointer @ (Self::Region(_) | Self::Slot { .. } | Self::Address { .. } | Self::Erased { .. }), Self::Null) =>
                 Self::Nullable { origin: origin.clone(), value: Box::new(pointer) },
@@ -889,6 +1130,11 @@ impl Value {
                 let value = value.meet(*other, origin);
                 Self::Exposed(Box::new(value), bytes)
             }
+            (Self::Exposed(pointer, width), Self::Integer(0) | Self::Signed(0))
+            | (Self::Integer(0) | Self::Signed(0), Self::Exposed(pointer, width)) => {
+                let value = pointer.meet(Self::Null, origin);
+                Self::Exposed(Box::new(value), width)
+            }
             (left, right)
                 if left.address_bits().is_some()
                     || right.address_bits().is_some() =>
@@ -906,6 +1152,37 @@ impl Value {
             }
             (Self::Region(current), Self::Region(other))
                 if current.origin == other.origin
+                    && current.representation == Representation::Pointer
+                    && current.representation == other.representation
+                    && current.element == other.element
+                    && current.valid_offset && other.valid_offset
+                    && current.finite_positions().is_some()
+                    && other.finite_positions().is_some()
+                    && (current.offset != other.offset || current.positions != other.positions) =>
+            {
+                let mut positions = current.finite_positions().unwrap();
+                positions.extend(other.finite_positions().unwrap());
+                positions.sort_unstable();
+                positions.dedup();
+                if positions.len() > 16 { return Self::Unknown; }
+                let offset = positions[0];
+                let positions = positions.into_iter().map(|position| position - offset).collect();
+                Self::Region(Region {
+                    offset, positions, exact_address: false, anchor: None,
+                    exact_bytes: None,
+                    minimum_bytes: current.minimum_bytes.min(other.minimum_bytes),
+                    tail: current.tail.min(other.tail),
+                    writable: current.writable && other.writable,
+                    initialized: current.initialized && other.initialized,
+                    cells: join_cells(&current.cells, &other.cells, origin),
+                    alignment: current.alignment.min(other.alignment),
+                    limits: Vec::new(),
+                    ..current
+                })
+            }
+            (Self::Region(current), Self::Region(other))
+                if current.origin == other.origin
+                    && current.positions == other.positions
                     && current.offset == other.offset
                     && current.tail == other.tail
                     && current.representation == other.representation
@@ -959,6 +1236,7 @@ impl Value {
                     initialized: current.initialized && other.initialized,
                     valid_offset: current.valid_offset && other.valid_offset,
                     exact_address: false,
+                    positions: Vec::new(),
                     anchor: None,
                     ..current
                 })
@@ -972,6 +1250,16 @@ impl Value {
             return next;
         }
         match self {
+            Self::UpperLength { value, length } => match Self::Region(length.clone()).rewrite(change) {
+                Self::Region(length) => Self::UpperLength {
+                    value: Box::new(value.rewrite(change)), length,
+                },
+                _ => Self::Unknown,
+            },
+            Self::Remaining { index, length } => match Self::Region(length.clone()).rewrite(change) {
+                Self::Region(length) => Self::Remaining { index: index.clone(), length },
+                _ => Self::Unknown,
+            },
             Self::Nullable { origin, value } => Self::Nullable {
                 origin: origin.clone(), value: Box::new(value.rewrite(change)),
             },
@@ -1039,8 +1327,9 @@ impl Value {
                     })
                     .collect(),
             ),
-            Self::Conditional(cases) => Self::Conditional(
-                cases
+            Self::Conditional { origin, cases } => Self::Conditional {
+                origin: origin.clone(),
+                cases: cases
                     .iter()
                     .map(|case| ReturnCase {
                         result: case.result,
@@ -1051,7 +1340,7 @@ impl Value {
                             .collect(),
                     })
                     .collect(),
-            ),
+            },
             _ => self.clone(),
         }
     }
@@ -1073,9 +1362,11 @@ impl Value {
             | Self::Signed(_)
             | Self::Truth(_)
             | Self::Function(_)
-            | Self::Conditional(_)
+            | Self::Conditional { .. }
             | Self::Length(_)
+            | Self::Remaining { .. }
             | Self::Bound { .. } => true,
+            Self::UpperLength { value, .. } => value.initialized_value(),
             Self::Fields(fields) => fields.iter().all(Self::initialized_value),
             Self::Enum(variants) => {
                 variants.iter().all(|variant| {
@@ -1090,6 +1381,10 @@ impl Value {
         let origin = |origin: &Origin| origin.calls.starts_with(calls);
         let index = |index: &Index| index.scope.starts_with(calls);
         match self {
+            Self::UpperLength { value, length } => value.depends_on_call(calls)
+                || Self::Length(length.clone()).depends_on_call(calls),
+            Self::Remaining { index: held, length } => index(held)
+                || Self::Length(length.clone()).depends_on_call(calls),
             Self::Nullable { origin: address, value } => origin(address) || value.depends_on_call(calls),
             Self::NullCheck { origin: address, .. } => origin(address),
             Self::Slot {
@@ -1137,7 +1432,7 @@ impl Value {
             Self::Fields(fields) => {
                 fields.iter().any(|value| value.depends_on_call(calls))
             }
-            Self::Conditional(cases) => cases.iter().any(|case| {
+            Self::Conditional { origin: selection, cases } => origin(selection) || cases.iter().any(|case| {
                 case.memory.iter().any(|value| value.depends_on_call(calls))
             }),
             Self::Enum(variants) => variants.iter().any(|variant| {
@@ -1282,14 +1577,33 @@ impl<'tcx> Evaluator<'_, 'tcx> {
     fn operand(&self, operand: &Operand<'tcx>) -> Value {
         let value = self.unrefined_operand(operand);
         if matches!(value, Value::Unknown | Value::Data(_) | Value::Fields(_)
-            | Value::Index(_) | Value::Slot { .. })
+            | Value::Index(_) | Value::Slot { .. } | Value::UpperLength { .. })
             && let Some(numeric) = self
                 .analysis
                 .numeric
                 .and_then(|read| read(self.location, operand))
         {
-            let ty =
-                operand.ty(&self.analysis.body.local_decls, self.analysis.tcx);
+            let ty = monomorphize(self.analysis.tcx, self.analysis.instance,
+                operand.ty(&self.analysis.body.local_decls, self.analysis.tcx));
+            if let Value::Index(held) = &value
+                && matches!(ty.kind(), ty::Int(_) | ty::Uint(_))
+                && let Some(current) = numeric.scalar()
+                && operand.place().is_some_and(|place| place.is_indirect()
+                    || place.projection.iter().any(|projection| matches!(projection,
+                        ProjectionElem::Index(_) | ProjectionElem::ConstantIndex { .. })))
+            {
+                // This operand reads the current byte cell. Its stored value
+                // keeps its identity when the numeric walk supplies a fresh
+                // load identity; ordinary local Copy/Move uses its path value.
+                let memory = if held.scope == self.calls {
+                    held.scalar
+                } else { held.scalar.anonymous() };
+                return Value::Index(Index {
+                    scalar: current.current_load(memory, self.location),
+                    scope: self.calls.to_vec(),
+                    terms: if held.scope == self.calls { held.terms.clone() } else { Vec::new() },
+                });
+            }
             numeric_value(self.analysis, self.calls, value, &numeric, ty)
         } else {
             value
@@ -1347,7 +1661,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         representation: Representation::Pointer, writable: access.writable,
                         tail: 0, element: Element { size: access.pointee.bytes, align: access.pointee.align },
                         alignment: access.allocation.align, initialized: false,
-                        valid_offset: !access.address_only, exact_address: true,
+                        valid_offset: !access.address_only, exact_address: true, positions: Vec::new(),
                         anchor: None, limits: Vec::new(), cells: Vec::new(),
                     });
                 }
@@ -1486,20 +1800,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         }
     }
 
-    fn place(&self, place: Place<'tcx>) -> Value {
-        if !place.projection.is_empty()
-            && let Some(Value::Region(region)) = self.address(place)
-            && region.representation == Representation::Pointer
-            && region.permits_element()
-            && (region.exact_address || region.anchor.is_some())
-        {
-            let ty = monomorphize(
-                self.analysis.tcx,
-                self.analysis.instance,
-                place
-                    .ty(&self.analysis.body.local_decls, self.analysis.tcx)
-                    .ty,
-            );
+    fn region_value(&self, region: &Region, ty: Ty<'tcx>) -> Option<Value> {
             if let Some(end) = region.offset.checked_add(region.element.size) {
                 let overlapping: Vec<_> = region
                     .cells
@@ -1520,8 +1821,8 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     && cell.bytes == region.element.size
                     && same_anchor(&cell.anchor, &region.anchor)
                 {
-                    return self.integer_value(self.loaded_cell(&region, cell), ty)
-                        .unwrap_or(Value::Unknown);
+                    return Some(self.integer_value(self.loaded_cell(&region, cell), ty)
+                        .unwrap_or(Value::Unknown));
                 }
                 if let [cell] = overlapping.as_slice()
                     && cell.offset <= region.offset && cell.offset + cell.bytes >= end
@@ -1537,7 +1838,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         let original = Cell { value: Box::new(loaded), ..(*cell).clone() };
                         part = self.clipped_cell(&original, region.offset, end).unwrap();
                     }
-                    return self.integer_value(*part.value, ty).unwrap_or(Value::Unknown);
+                    return Some(self.integer_value(*part.value, ty).unwrap_or(Value::Unknown));
                 }
                 let mut initialized_end = region.offset;
                 for cell in &overlapping {
@@ -1556,7 +1857,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                             || first < end && last > region.offset
                     })
                 }) {
-                    return self
+                    return Some(self
                         .integer_value(
                             Value::AddressBits {
                                 bytes: region.element.size,
@@ -1564,14 +1865,35 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                             },
                             ty,
                         )
-                        .unwrap_or(Value::Unknown);
+                        .unwrap_or(Value::Unknown));
                 }
                 if initialized {
-                    return self
+                    return Some(self
                         .integer_value(Value::Data(region.element.size), ty)
-                        .unwrap_or(Value::Unknown);
+                        .unwrap_or(Value::Unknown));
                 }
             }
+        None
+    }
+
+    fn place(&self, place: Place<'tcx>) -> Value {
+        if !place.projection.is_empty()
+            && let Some(Value::Region(region)) = self.address(place)
+            && region.representation == Representation::Pointer
+            && region.permits_element()
+            && (region.exact_address || region.anchor.is_some() || !region.positions.is_empty())
+        {
+            let ty = monomorphize(self.analysis.tcx, self.analysis.instance,
+                place.ty(&self.analysis.body.local_decls, self.analysis.tcx).ty);
+            if !region.positions.is_empty() {
+                let mut joined: Option<Value> = None;
+                for offset in region.finite_positions().unwrap_or_default() {
+                    let value = self.region_value(&region.at_position(offset), ty).unwrap_or(Value::Unknown);
+                    joined = Some(joined.map_or(value.clone(), |held| held.meet(value, &region.origin)));
+                }
+                return joined.unwrap_or(Value::Unknown);
+            }
+            if let Some(value) = self.region_value(&region, ty) { return value; }
         }
         let mut value = self.values[place.local.as_usize()].clone();
         for projection in place.projection {
@@ -1640,9 +1962,16 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         let Value::Region(region) = self.address(place)? else {
             return None;
         };
-        if !region.origin.path.is_empty() || !region.permits_element() {
-            return None;
+        if !region.positions.is_empty() {
+            return region.finite_positions()?.into_iter().filter_map(|offset|
+                self.region_fill_fault(&region.at_position(offset)))
+                .max_by_key(|fault| matches!(fault, super::bounds::Held::FillWidth(true)));
         }
+        self.region_fill_fault(&region)
+    }
+
+    fn region_fill_fault(&self, region: &Region) -> Option<super::bounds::Held> {
+        if !region.origin.path.is_empty() || !region.permits_element() { return None; }
         let end = region.offset.checked_add(region.element.size)?;
         let mut possible = false;
         for cell in &region.cells {
@@ -1753,7 +2082,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     origin: origin.clone(), representation: Representation::Pointer,
                     writable: *writable, tail: 0, element: allocation,
                     alignment: allocation.align, initialized: *initialized, valid_offset: true,
-                    exact_address: true, anchor: None, limits: Vec::new(), cells: cells.clone(),
+                    exact_address: true, positions: Vec::new(), anchor: None, limits: Vec::new(), cells: cells.clone(),
                 };
                 return self.field_region(region, ty, &place.projection[index..])
                     .map(Value::Region);
@@ -1802,7 +2131,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         exact_bytes: exact_address.then_some(minimum_bytes), minimum_bytes, offset,
                         origin: origin.clone(), representation: Representation::Pointer, writable: *writable,
                         tail: 0, element, alignment: element.align, initialized, valid_offset: true,
-                        exact_address, anchor, limits: Vec::new(), cells,
+                        exact_address, positions: Vec::new(), anchor, limits: Vec::new(), cells,
                     }));
                 }
             }
@@ -1965,6 +2294,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         projections: &[rustc_middle::mir::PlaceElem<'tcx>],
     ) -> Option<Region> {
         let tcx = self.analysis.tcx;
+        if !region.positions.is_empty() { return None; }
         for projection in projections {
             let ProjectionElem::Field(index, field_ty) = projection else { return None; };
             if !matches!(ty.kind(), ty::Tuple(_))
@@ -2069,6 +2399,10 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         let pointee = target.builtin_deref(true)?;
         let element = self.element(pointee)?;
         match value {
+            Value::Nullable { origin, value } => Some(Value::Nullable {
+                origin,
+                value: Box::new(self.pointer_view(*value, source, target)?),
+            }),
             Value::Slot {
                 origin,
                 writable,
@@ -2111,7 +2445,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     alignment: allocation.align,
                     initialized,
                     valid_offset: true,
-                    exact_address: true,
+                    exact_address: true, positions: Vec::new(),
                     anchor: None,
                     limits: Vec::new(),
                     cells,
@@ -2184,6 +2518,11 @@ impl<'tcx> Evaluator<'_, 'tcx> {
     fn value_cells(&self, value: &Value, ty: Ty<'tcx>) -> Option<Vec<Cell>> {
         let tcx = self.analysis.tcx;
         let layout = memory_layout(tcx, ty)?;
+        if let Value::Storage { bytes, cells, .. } = value
+            && *bytes == layout.bytes
+        {
+            return Some(cells.clone());
+        }
         if let Some(value) = self.integer_contents(value.clone(), ty) {
             return Some(vec![Cell {
                 offset: 0, bytes: layout.bytes, anchor: None,
@@ -2292,10 +2631,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         value & (u64::MAX >> (64 - bytes * 8))).collect())
                 } else { Value::Data(bytes) }
             }
-            Value::Index(index) => Value::Index(Index {
-                scalar: index.scalar.cast((bytes * 8) as u32, false),
-                ..index
-            }),
+            Value::Index(index) => Value::Index(index.cast((bytes * 8) as u32, false)),
             Value::AddressBits { initialized, .. } => {
                 Value::AddressBits { bytes, initialized }
             }
@@ -2344,7 +2680,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     Value::Integers(values) => Value::integers(values.iter()
                         .map(|value| (value >> shift) & 255).collect()),
                     Value::Index(index) => Value::Index(Index {
-                        scalar: index.scalar.byte_slice(shift / 8, 1), ..index.clone()
+                        scalar: index.scalar.byte_slice(shift / 8, 1), terms: Vec::new(), ..index.clone()
                     }),
                     _ => return None,
                 })
@@ -2368,10 +2704,20 @@ impl<'tcx> Evaluator<'_, 'tcx> {
 
     fn scalar_fact(&self, value: &Value, ty: Ty<'tcx>) -> Option<super::bounds::Value> {
         use super::bounds::{Scalar, Value as Numeric};
+        if let Value::UpperLength { value, .. } = value {
+            return self.scalar_fact(value, ty);
+        }
         if matches!(ty.kind(), ty::Int(_) | ty::Uint(_)) {
             let bytes = memory_layout(self.analysis.tcx, ty)?.bytes;
             if bytes == 0 || bytes > 8 { return None; }
             let bits = (bytes * 8) as u32;
+            match value {
+                Value::Exposed(value, exposure) if exposure.bytes == bytes =>
+                    return Some(Numeric::Pointer(!matches!(&**value, Value::Nullable { .. }), None)),
+                Value::AddressBits { bytes: held, .. } if *held == bytes =>
+                    return Some(Numeric::Pointer(false, None)),
+                _ => {}
+            }
             return Some(Numeric::Scalar(match value {
                 Value::Integer(value) => Scalar::constant(bits, *value),
                 Value::Signed(value) => Scalar::constant(bits, *value as u64),
@@ -2397,6 +2743,50 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         let values = values.iter().zip(fields).map(|(value, ty)| self.scalar_fact(value, ty))
             .collect::<Option<Vec<_>>>()?;
         Some(Numeric::Fields(values.into()))
+    }
+
+    /// Current scalar cells of an indexed slice read. The numeric walk
+    /// selects a cell with the index held at this same statement; the memory
+    /// walk has already joined every incoming allocation and write effect.
+    fn indexed_scalars(&self, place: Place<'tcx>) -> Option<(Local, Vec<(u64, super::bounds::Value)>)> {
+        let (ProjectionElem::Index(index), prefix) = place.projection.as_slice().split_last()? else {
+            return None;
+        };
+        let base = Place::from(place.local).project_deeper(prefix, self.analysis.tcx);
+        let Value::Region(region) = self.place(base) else { return None; };
+        if region.representation != Representation::Slice || !region.valid_offset
+            || !region.exact_address || region.anchor.is_some() || !region.positions.is_empty()
+        {
+            return None;
+        }
+        let ty = monomorphize(self.analysis.tcx, self.analysis.instance,
+            place.ty(&self.analysis.body.local_decls, self.analysis.tcx).ty);
+        let element = self.element(ty)?;
+        if element.size == 0 || element != region.element { return None; }
+        let end = region.offset.checked_add(region.minimum_bytes)?;
+        let mut values = Vec::new();
+        for cell in &region.cells {
+            if cell.anchor.is_some() || cell.bytes != element.size
+                || !cell.value.initialized_value() { continue; }
+            let Some(delta) = cell.offset.checked_sub(region.offset) else { continue; };
+            if delta % element.size != 0
+                || cell.offset.checked_add(element.size).is_none_or(|last| last > end) { continue; }
+            let selected = Region {
+                offset: cell.offset,
+                minimum_bytes: region.minimum_bytes - delta,
+                exact_bytes: region.exact_bytes.and_then(|bytes| bytes.checked_sub(delta)),
+                representation: Representation::Pointer,
+                ..region.clone()
+            };
+            if !selected.permits_element() { continue; }
+            if let Some(value) = self.region_value(&selected, ty)
+                .and_then(|value| self.scalar_fact(&value, ty))
+                && matches!(value, super::bounds::Value::Scalar(_))
+            {
+                values.push((delta / element.size, value));
+            }
+        }
+        (!values.is_empty()).then_some((*index, values))
     }
 
     fn pointer_parts(
@@ -2502,9 +2892,50 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         Some(value)
     }
 
+    fn address_scalar(&self, value: &Rvalue<'tcx>) -> Option<Value> {
+        let (operand, other, overflow) = match value {
+            Rvalue::BinaryOp(op @ (BinOp::Sub | BinOp::SubUnchecked | BinOp::SubWithOverflow), operands) =>
+                (&operands.1, Some(&operands.0), *op == BinOp::SubWithOverflow),
+            Rvalue::UnaryOp(UnOp::Neg, operand) => (operand, None, false),
+            _ => return None,
+        };
+        let tcx = self.analysis.tcx;
+        let ty = monomorphize(tcx, self.analysis.instance,
+            operand.ty(&self.analysis.body.local_decls, tcx));
+        if !matches!(ty.kind(), ty::Int(_) | ty::Uint(_)) { return None; }
+        let bytes = memory_layout(tcx, ty)?.bytes;
+        let pointer = tcx.data_layout.pointer_size().bytes();
+        let full_address = |value: Value| match value {
+            Value::Exposed(value, exposure) if exposure.bytes == bytes && bytes >= pointer
+                && (bytes == pointer || !exposure.sign_extended) => {
+                let value = match *value {
+                    Value::Nullable { value, .. } => *value,
+                    value => value,
+                };
+                matches!(value, Value::Region(_) | Value::Slot { .. })
+            }
+            _ => false,
+        };
+        if !full_address(self.operand(operand)) { return None; }
+        if let Some(other) = other {
+            let other = self.operand(other);
+            if !matches!(other, Value::Integer(0) | Value::Signed(0)) && !full_address(other) {
+                return None;
+            }
+        }
+        // NEG and two typed pointer SUB operands produce scalar bits under
+        // the exposure capability. Nullable pointer types keep that category;
+        // partial address bits retain their separate open interpretation.
+        let result = Value::Data(bytes);
+        Some(if overflow { Value::Fields(vec![result, Value::Data(1)]) } else { result })
+    }
+
     fn evaluate(&self, value: &Rvalue<'tcx>) -> (Value, bool) {
         let tcx = self.analysis.tcx;
         let instance = self.analysis.instance;
+        if let Some(result) = self.address_scalar(value) {
+            return (result, false);
+        }
         if let Rvalue::Cast(CastKind::Transmute, operand, target) = value {
             let source = monomorphize(
                 tcx,
@@ -2644,6 +3075,23 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 if element.size == 0 {
                     return (Value::Unknown, false);
                 }
+                if let Value::Region(mut region) = self.operand(operand) {
+                    // A pointer view of the array still names its current
+                    // allocation. Unsize supplies the array's element count;
+                    // the existing bytes, origin and access stay attached.
+                    if region.representation != Representation::Pointer
+                        || !region.valid_offset
+                        || region.minimum_bytes < bytes
+                        || region.address_alignment() < element.align
+                    {
+                        return (Value::Unknown, false);
+                    }
+                    region.element = element;
+                    region.exact_bytes = Some(bytes);
+                    region.minimum_bytes = bytes;
+                    region.representation = Representation::Slice;
+                    return (Value::Region(region), true);
+                }
                 let Value::Slot {
                     origin,
                     writable,
@@ -2675,7 +3123,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         alignment: element.align,
                         initialized,
                         valid_offset: true,
-                        exact_address: true,
+                        exact_address: true, positions: Vec::new(),
                         anchor: None,
                         limits: Vec::new(),
                         cells,
@@ -2704,7 +3152,9 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     .pointer_view(value.clone(), source, source)
                     .unwrap_or(value);
                 if bytes == Some(tcx.data_layout.pointer_size().bytes())
-                    && matches!(value, Value::Region(_) | Value::Slot { .. })
+                    && (matches!(value, Value::Region(_) | Value::Slot { .. })
+                        || matches!(&value, Value::Nullable { value, .. }
+                            if matches!(&**value, Value::Region(_) | Value::Slot { .. })))
                 {
                     (
                         Value::Exposed(
@@ -2742,7 +3192,15 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 {
                     return (Value::Unknown, false);
                 }
-                match *value {
+                let nullable = match &*value {
+                    Value::Nullable { origin, .. } => Some(origin.clone()),
+                    _ => None,
+                };
+                let value = match *value {
+                    Value::Nullable { value, .. } => *value,
+                    value => value,
+                };
+                match value {
                     Value::Region(mut region) => {
                         let Some(element) = target
                             .builtin_deref(true)
@@ -2755,12 +3213,48 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         }
                         region.element = element;
                         region.representation = Representation::Pointer;
-                        (Value::Region(region), true)
+                        let value = Value::Region(region);
+                        (nullable.map_or(value.clone(), |origin| Value::Nullable {
+                            origin, value: Box::new(value),
+                        }), true)
                     }
                     _ => (Value::Unknown, false),
                 }
             }
             Rvalue::Cast(CastKind::IntToInt, operand, target) => {
+                if let value @ Value::NullCheck { .. } = self.operand(operand)
+                    && matches!(monomorphize(tcx, instance, *target).kind(), ty::Int(_) | ty::Uint(_))
+                {
+                    // Both values of this predicate, zero and one, survive
+                    // every integer cast. Its pointer selection stays intact.
+                    return (value, false);
+                }
+                if let Value::UpperLength { value, length } = self.operand(operand) {
+                    let source = monomorphize(tcx, instance,
+                        operand.ty(&self.analysis.body.local_decls, tcx));
+                    let target = monomorphize(tcx, instance, *target);
+                    if let Some(layout) = memory_layout(tcx, target)
+                        && layout.bytes >= tcx.data_layout.pointer_size().bytes()
+                        && layout.bytes <= 8
+                    {
+                        let bits = layout.bytes as u32 * 8;
+                        let value = match *value {
+                            Value::Index(index) => Value::Index(index.cast(bits,
+                                matches!(source.kind(), ty::Int(_)))),
+                            value => self.integer_value(value, target).unwrap_or(Value::Unknown),
+                        };
+                        let nonnegative = match &value {
+                            Value::Index(index) => index.scalar.smin() >= 0,
+                            Value::Integer(value) => *value < (1u64 << (bits - 1)),
+                            Value::Signed(value) => *value >= 0,
+                            _ => false,
+                        };
+                        if matches!(target.kind(), ty::Uint(_)) || nonnegative {
+                            return (Value::UpperLength { value: Box::new(value), length }, false);
+                        }
+                        return (value, false);
+                    }
+                }
                 if let value @ Value::Integers(_) = self.operand(operand) {
                     return (self.integer_value(value, monomorphize(tcx, instance, *target))
                         .unwrap_or(Value::Unknown), false);
@@ -2789,16 +3283,17 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         && layout.bytes > 0
                         && layout.bytes <= 8
                     {
-                        let scalar = index.scalar.cast(
+                        let index = index.cast(
                             layout.bytes as u32 * 8,
                             matches!(source.kind(), ty::Int(_)),
                         );
+                        let scalar = index.scalar;
                         if matches!(target.kind(), ty::Uint(_))
                             || scalar.smin() >= 0
                         {
                             return (
                                 scalar.known().map_or(
-                                    Value::Index(Index { scalar, ..index }),
+                                    Value::Index(index),
                                     Value::Integer,
                                 ),
                                 false,
@@ -2891,24 +3386,31 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     .map_or((Value::Unknown, false), |value| {
                         let mutable =
                             matches!(kind, rustc_middle::mir::RawPtrKind::Mut);
-                        let value = value.rewrite(&|value| match value {
+                        let pointee = monomorphize(tcx, instance,
+                            place.ty(&self.analysis.body.local_decls, tcx).ty);
+                        // A pointer formed at an actual UnsafeCell place
+                        // carries that cell's interior-write permission.
+                        // Casting another pointer type supplies no such fact.
+                        let interior = matches!(pointee.kind(),
+                            ty::Adt(definition, _) if definition.is_unsafe_cell());
+                        let value = match value {
                             Value::Slot {
                                 origin,
                                 writable,
                                 value,
-                            } => Some(Value::Slot {
-                                origin: origin.clone(),
-                                writable: *writable && mutable,
-                                value: value.clone(),
-                            }),
+                            } => Value::Slot {
+                                origin,
+                                writable: writable && mutable || interior,
+                                value,
+                            },
                             Value::Region(region) => {
-                                Some(Value::Region(Region {
-                                    writable: region.writable && mutable,
-                                    ..region.clone()
-                                }))
+                                Value::Region(Region {
+                                    writable: region.writable && mutable || interior,
+                                    ..region
+                                })
                             }
-                            _ => None,
-                        });
+                            value => value,
+                        };
                         (value, true)
                     })
             }
@@ -3148,8 +3650,8 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 _ => (Value::Unknown, false),
             },
             Rvalue::BinaryOp(operation, operands) => {
-                let lhs = self.operand(&operands.0);
-                let rhs = match self.operand(&operands.1) {
+                let mut lhs = self.operand(&operands.0);
+                let mut rhs = match self.operand(&operands.1) {
                     Value::Length(region) if *operation == BinOp::Offset => {
                         region
                             .exact_bytes
@@ -3160,7 +3662,95 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     }
                     value => value,
                 };
+                // A lower bound on min(x, slice.len()) also bounds that
+                // original slice. Keep the result's own value and identity
+                // separate from this one-way length implication.
+                let lower = match operation {
+                    BinOp::Ge => Some((&lhs, &rhs, true)),
+                    BinOp::Lt => Some((&lhs, &rhs, false)),
+                    BinOp::Le => Some((&rhs, &lhs, true)),
+                    BinOp::Gt => Some((&rhs, &lhs, false)),
+                    _ => None,
+                };
+                if let Some((bounded, minimum, expected)) = lower {
+                    let length = match bounded {
+                        Value::UpperLength { length, .. } | Value::Remaining { length, .. } => Some(length),
+                        _ => None,
+                    };
+                    if let Some(length) = length {
+                        let end = match minimum {
+                            Value::Integer(value) => Some(Index {
+                                scalar: super::bounds::Scalar::constant(tcx.data_layout.pointer_size().bits() as u32, *value),
+                                scope: self.calls.to_vec(), terms: Vec::new(),
+                            }),
+                            Value::Index(index) if index.scalar.smin() >= 0 => Some(index.clone()),
+                            _ => None,
+                        };
+                        if let Some(end) = end {
+                            let end = match bounded {
+                                Value::Remaining { index, .. } => index.sum(&end),
+                                _ => Some(end),
+                            };
+                            if let Some(end) = end
+                                && (matches!(monomorphize(tcx, instance,
+                                    operands.0.ty(&self.analysis.body.local_decls, tcx)).kind(), ty::Uint(_))
+                                    || end.scalar.smin() >= 0)
+                                && length.offset == 0 && length.tail == 0
+                                && length.exact_address && length.valid_offset
+                                && length.anchor.is_none() && length.positions.is_empty()
+                            {
+                                if let Some(count) = end.scalar.known()
+                                    && let Some(minimum_bytes) = count.checked_mul(length.element.size)
+                                {
+                                    return (Value::Bound { minimum_bytes,
+                                        origin: length.origin.clone(), expected }, false);
+                                }
+                                return (Value::IndexBound { end,
+                                    origin: length.origin.clone(), element: length.element, expected }, false);
+                            }
+                        }
+                    }
+                }
+                if matches!(operation, BinOp::Sub | BinOp::SubUnchecked)
+                    && let (Value::Length(length), Value::UpperLength { value, length: upper }) = (&lhs, &rhs)
+                    && length.same_base(upper) && length.element == upper.element
+                    && length.offset == upper.offset && length.tail == upper.tail
+                    && length.offset == 0 && length.tail == 0
+                    && length.exact_address && upper.exact_address
+                    && length.valid_offset && upper.valid_offset
+                    && length.anchor.is_none() && upper.anchor.is_none()
+                    && let Value::Index(index) = &**value
+                    && index.scalar.smin() >= 0
+                {
+                    return (Value::Remaining { index: index.clone(), length: length.clone() }, false);
+                }
+                if *operation == BinOp::Offset
+                    && let (Value::Region(region), Value::UpperLength { value, length }) = (&mut lhs, &rhs)
+                    && region.same_base(length) && region.element == length.element
+                    && region.offset == length.offset && region.tail == length.tail
+                    && region.valid_offset && region.exact_address
+                    && region.anchor.is_none() && region.positions.is_empty()
+                    && let Value::Index(index) = &**value
+                    && index.scalar.smin() >= 0 && region.limits.len() < 16
+                {
+                    region.limits.push((index.clone(), length.element));
+                }
+                if let Value::UpperLength { value, .. } = lhs { lhs = *value; }
+                if let Value::UpperLength { value, .. } = rhs { rhs = *value; }
                 if matches!(operation, BinOp::Eq | BinOp::Ne) {
+                    let predicate = match (&lhs, &rhs) {
+                        (Value::NullCheck { origin, expected }, Value::Integer(value))
+                        | (Value::Integer(value), Value::NullCheck { origin, expected }) if *value <= 1 =>
+                            Some((origin, *expected, *value != 0)),
+                        (Value::NullCheck { origin, expected }, Value::Truth(value))
+                        | (Value::Truth(value), Value::NullCheck { origin, expected }) =>
+                            Some((origin, *expected, *value)),
+                        _ => None,
+                    };
+                    if let Some((origin, expected, value)) = predicate {
+                        return (Value::NullCheck { origin: origin.clone(),
+                            expected: (expected == value) == (*operation == BinOp::Eq) }, false);
+                    }
                     let nullable = |value: &Value| match value {
                         Value::Nullable { origin, .. } => Some(origin.clone()),
                         Value::Exposed(value, _) => match &**value {
@@ -3174,6 +3764,23 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         else if zero(&lhs) { nullable(&rhs) } else { None };
                     if let Some(origin) = origin {
                         return (Value::NullCheck { origin, expected: *operation == BinOp::Eq }, false);
+                    }
+                    let full_pointer = |value: &Value, operand: &Operand<'tcx>| {
+                        let Value::Exposed(pointer, exposure) = value else { return None };
+                        let ty = monomorphize(tcx, instance,
+                            operand.ty(&self.analysis.body.local_decls, tcx));
+                        let bytes = memory_layout(tcx, ty)?.bytes;
+                        let native = tcx.data_layout.pointer_size().bytes();
+                        (matches!(ty.kind(), ty::Int(_) | ty::Uint(_))
+                            && exposure.bytes == bytes && bytes >= native
+                            && (bytes == native || !exposure.sign_extended))
+                            .then_some(pointer.pointer_equal(&Value::Null)).flatten()
+                    };
+                    let equal = if zero(&rhs) { full_pointer(&lhs, &operands.0) }
+                        else if zero(&lhs) { full_pointer(&rhs, &operands.1) }
+                        else { None };
+                    if let Some(equal) = equal {
+                        return (Value::Truth(equal == (*operation == BinOp::Eq)), false);
                     }
                 }
                 if (matches!(lhs, Value::Integers(_)) || matches!(rhs, Value::Integers(_)))
@@ -3222,20 +3829,21 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 }
                 if matches!(operation, BinOp::Eq | BinOp::Ne) {
                     let selection = match (&lhs, &rhs) {
-                        (Value::Conditional(cases), Value::Integer(value))
-                        | (Value::Integer(value), Value::Conditional(cases)) => {
-                            Some((cases, *value))
+                        (Value::Conditional { origin, cases }, Value::Integer(value))
+                        | (Value::Integer(value), Value::Conditional { origin, cases }) => {
+                            Some((origin, cases, *value))
                         }
-                        (Value::Conditional(cases), Value::Truth(value))
-                        | (Value::Truth(value), Value::Conditional(cases)) => {
-                            Some((cases, u64::from(*value)))
+                        (Value::Conditional { origin, cases }, Value::Truth(value))
+                        | (Value::Truth(value), Value::Conditional { origin, cases }) => {
+                            Some((origin, cases, u64::from(*value)))
                         }
                         _ => None,
                     };
-                    if let Some((cases, value)) = selection {
+                    if let Some((origin, cases, value)) = selection {
                         return (
-                            Value::Conditional(
-                                cases
+                            Value::Conditional {
+                                origin: origin.clone(),
+                                cases: cases
                                     .iter()
                                     .map(|case| ReturnCase {
                                         result: u64::from(
@@ -3245,7 +3853,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                                         memory: case.memory.clone(),
                                     })
                                     .collect(),
-                            ),
+                            },
                             false,
                         );
                     }
@@ -3259,6 +3867,20 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     );
                 }
                 if let (Value::Index(left), Value::Index(right)) = (&lhs, &rhs)
+                    && matches!(operation, BinOp::Add | BinOp::AddUnchecked | BinOp::AddWithOverflow)
+                    && matches!(monomorphize(tcx, instance,
+                        operands.0.ty(&self.analysis.body.local_decls, tcx)).kind(), ty::Uint(_))
+                    && let Some(sum) = left.sum(right)
+                {
+                    let value = Value::Index(sum);
+                    return (if *operation == BinOp::AddWithOverflow {
+                        Value::Fields(vec![value, Value::Truth(false)])
+                    } else { value }, false);
+                }
+                if let (Value::Index(left), Value::Index(right)) = (&lhs, &rhs)
+                    && (matches!(monomorphize(tcx, instance,
+                        operands.0.ty(&self.analysis.body.local_decls, tcx)).kind(), ty::Uint(_))
+                        || left.scalar.smin() >= 0 && right.scalar.smin() >= 0)
                     && let Some(distance) = left.distance(right)
                 {
                     let value = match operation {
@@ -3281,6 +3903,19 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         return (value, false);
                     }
                 }
+                if matches!(operation, BinOp::Sub | BinOp::SubUnchecked | BinOp::SubWithOverflow) {
+                    let difference = match (&lhs, &rhs) {
+                        (Value::Index(left), Value::Index(right)) => left.subtract(right),
+                        (Value::Signed(0), Value::Index(right)) => right.negated(),
+                        _ => None,
+                    };
+                    if let Some(difference) = difference {
+                        let value = Value::Index(difference);
+                        return (if *operation == BinOp::SubWithOverflow {
+                            Value::Fields(vec![value, Value::Truth(false)])
+                        } else { value }, false);
+                    }
+                }
                 if let (Value::Index(index), Value::Integer(delta)) =
                     (&lhs, &rhs)
                     && matches!(
@@ -3300,14 +3935,11 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                             | BinOp::SubUnchecked
                             | BinOp::SubWithOverflow
                     );
-                    let next = Index {
-                        scalar: index.scalar.shifted_index(if subtract {
+                    let next = index.shifted(if subtract {
                             -delta
                         } else {
                             delta
-                        }),
-                        ..index.clone()
-                    };
+                        });
                     let value = Value::Index(next);
                     if matches!(
                         operation,
@@ -3359,6 +3991,9 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     _ => None,
                 };
                 if let Some((end, region, expected)) = index_bound
+                    && (matches!(monomorphize(tcx, instance,
+                        operands.0.ty(&self.analysis.body.local_decls, tcx)).kind(), ty::Uint(_))
+                        || end.scalar.smin() >= 0)
                     && region.offset == 0
                     && region.tail == 0
                     && region.exact_address
@@ -3379,9 +4014,19 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     Value::Region(region),
                     Value::Index(index),
                 ) = (operation, &lhs, &rhs)
-                    && region.valid_offset
+                    && region.element.size != 0
+                    && region.representation == Representation::Pointer
+                    && (index.scalar.smin() >= 0 || index.terms.iter().any(|(_, subtract)| *subtract))
                 {
-                    let remaining = (region.offset == 0
+                    if !region.positions.is_empty() { return (Value::Unknown, false); }
+                    let anchor = if let Some((previous, unit)) = &region.anchor {
+                        (*unit == region.element.size)
+                            .then(|| previous.offset_sum(index)).flatten()
+                    } else {
+                        (region.exact_address && region.valid_offset)
+                            .then(|| index.clone())
+                    };
+                    let remaining = (index.scalar.smin() >= 0 && region.valid_offset && region.offset == 0
                         && region.tail == 0
                         && region.exact_address)
                         .then(|| {
@@ -3398,7 +4043,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                                 .max()
                         })
                         .flatten();
-                    let remaining = remaining.or_else(|| {
+                    let remaining = remaining.or_else(|| (index.scalar.smin() >= 0 && region.valid_offset).then(|| {
                         index
                             .scalar
                             .umax()
@@ -3406,20 +4051,29 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                             .and_then(|offset| {
                                 region.minimum_bytes.checked_sub(offset)
                             })
+                    }).flatten());
+                    let remaining = remaining.or_else(|| {
+                        // Moving back inside the known prefix of this same
+                        // allocation adds that prefix to the readable suffix.
+                        // Keep the variable displacement as the address anchor.
+                        if !region.valid_offset || !region.exact_address
+                            || region.anchor.is_some() || index.scalar.smax() > 0
+                        { return None; }
+                        let furthest = index.scalar.smin().unsigned_abs()
+                            .checked_mul(region.element.size)?;
+                        if furthest > region.offset { return None; }
+                        let nearest = index.scalar.smax().unsigned_abs()
+                            .checked_mul(region.element.size)?;
+                        region.minimum_bytes.checked_add(nearest)
                     });
                     if let Some(minimum_bytes) = remaining {
                         return (
                             Value::Region(Region {
-                                offset: 0,
+                                offset: if anchor.is_some() { region.offset } else { 0 },
                                 minimum_bytes,
                                 exact_bytes: None,
                                 exact_address: false,
-                                anchor: (region.exact_address
-                                    && region.offset == 0)
-                                    .then_some((
-                                        index.clone(),
-                                        region.element.size,
-                                    )),
+                                anchor: anchor.map(|index| (index, region.element.size)),
                                 limits: Vec::new(),
                                 alignment: region.address_alignment().min(
                                     1u64 << region
@@ -3432,6 +4086,21 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                             }),
                             true,
                         );
+                    }
+                    if let Some(anchor) = anchor {
+                        // A wrapping pointer keeps its original allocation
+                        // and displacement. A later scalar length condition
+                        // can establish its readable extent.
+                        return (Value::Region(Region {
+                            minimum_bytes: 0,
+                            exact_bytes: None,
+                            valid_offset: false,
+                            exact_address: false,
+                            anchor: Some((anchor, region.element.size)),
+                            alignment: region.address_alignment().min(
+                                1u64 << region.element.size.trailing_zeros()),
+                            ..region.clone()
+                        }), false);
                     }
                 }
                 if let (Value::Region(left), Value::Region(right)) =
@@ -3511,9 +4180,12 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         return (Value::Unknown, false);
                     };
                     if region.representation != Representation::Pointer
-                        || !region.valid_offset
-                        || offset > region.minimum_bytes
+                        || ((!region.valid_offset || offset > region.minimum_bytes)
+                            && region.anchor.is_none())
                     {
+                        return (Value::Unknown, false);
+                    }
+                    if region.last_position().and_then(|last| last.checked_add(offset)).is_none() {
                         return (Value::Unknown, false);
                     }
                     let Some(next_offset) = region.offset.checked_add(offset)
@@ -3521,11 +4193,13 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         return (Value::Unknown, false);
                     };
                     region.offset = next_offset;
-                    region.minimum_bytes -= offset;
+                    region.valid_offset &= offset <= region.minimum_bytes;
+                    region.minimum_bytes = region.minimum_bytes.saturating_sub(offset);
                     region.exact_bytes = region
                         .exact_bytes
                         .and_then(|length| length.checked_sub(offset));
-                    return (Value::Region(region), true);
+                    let checked = region.valid_offset;
+                    return (Value::Region(region), checked);
                 }
                 if let (Value::Length(region), Value::Integer(count)) =
                     (&lhs, &rhs)
@@ -3657,6 +4331,23 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     if let Some(value) = result {
                         return (Value::Truth(value), false);
                     }
+                }
+                if matches!(operation, BinOp::Offset)
+                    && let (Value::Region(pointer), Value::Length(length)) = (&lhs, &rhs)
+                    && pointer.representation == Representation::Pointer
+                    && pointer.same_base(length)
+                    && pointer.element == length.element
+                    && pointer.offset == length.offset
+                    && length.tail >= pointer.tail
+                    && pointer.valid_offset && length.valid_offset
+                    && pointer.exact_address && length.exact_address
+                    && pointer.positions.is_empty() && length.positions.is_empty()
+                {
+                    return (Value::Address {
+                        origin: pointer.origin.clone(),
+                        writable: pointer.writable,
+                        dirty: false,
+                    }, true);
                 }
                 if matches!(operation, BinOp::Offset)
                     && let Value::Region(region) = &lhs
@@ -3849,6 +4540,17 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             Rvalue::UnaryOp(UnOp::Not, operand) => {
                 match self.operand(operand) {
                     Value::Truth(value) => (Value::Truth(!value), false),
+                    Value::NullCheck { origin, expected }
+                        if monomorphize(tcx, instance, operand.ty(&self.analysis.body.local_decls, tcx)).is_bool() =>
+                        (Value::NullCheck { origin, expected: !expected }, false),
+                    // A bitwise complement keeps the current scalar cell's
+                    // identity and call scope through a value-preserving
+                    // register operation. Sum terms describe the old value.
+                    Value::Index(index) => (Value::Index(Index {
+                        scalar: index.scalar.not(),
+                        scope: index.scope,
+                        terms: Vec::new(),
+                    }), false),
                     _ => (Value::Unknown, false),
                 }
             }
@@ -3875,6 +4577,36 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             }
             _ => None,
         }
+    }
+
+    fn projected_type(&self, mut ty: Ty<'tcx>, path: &[u32]) -> Option<Ty<'tcx>> {
+        let tcx = self.analysis.tcx;
+        let mut selected = None;
+        for &field in path {
+            ty = monomorphize(tcx, self.analysis.instance, ty);
+            if field & 0x80000000 != 0 {
+                let ty::Adt(definition, _) = ty.kind() else { return None; };
+                let index = (field & 0x7fffffff) as usize;
+                if !definition.is_enum() || definition.variants().raw.get(index).is_none() {
+                    return None;
+                }
+                selected = Some(index);
+                continue;
+            }
+            ty = match ty.kind() {
+                ty::Tuple(fields) if selected.is_none() => fields.iter().nth(field as usize)?,
+                ty::Adt(definition, arguments) => {
+                    let variant = match selected.take() {
+                        Some(index) => definition.variants().raw.get(index)?,
+                        None if !definition.is_enum() => definition.non_enum_variant(),
+                        _ => return None,
+                    };
+                    variant.fields.raw.get(field as usize)?.ty(tcx, arguments).skip_norm_wip()
+                }
+                _ => return None,
+            };
+        }
+        selected.is_none().then(|| monomorphize(tcx, self.analysis.instance, ty))
     }
 
     fn replaced_fields(value: &Value, path: &[u32], next: &Value) -> Option<Value> {
@@ -3930,7 +4662,9 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     .unwrap_or(Value::Unknown);
                 Some(Value::Region(Region {
                     cells: match &next { Value::Storage { cells, .. } => cells.clone(), _ => Vec::new() },
-                    initialized: matches!(&next, Value::Data(bytes) if region.exact_bytes.is_some_and(|size| size <= *bytes)),
+                    initialized: matches!(&next, Value::Data(bytes)
+                        | Value::Storage { bytes, initialized: true, .. }
+                        if region.exact_bytes.is_some_and(|size| size <= *bytes)),
                     ..region.clone()
                 }))
             },
@@ -3983,14 +4717,14 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             }
             _ => None,
         });
-        if origin.calls == self.calls && origin.path.is_empty() {
-            let ty = monomorphize(
-                self.analysis.tcx,
-                self.analysis.instance,
-                self.analysis.body.local_decls[origin.argument].ty,
-            );
+        if origin.calls == self.calls
+            && let Some(ty) = self.projected_type(
+                self.analysis.body.local_decls[origin.argument].ty, &origin.path)
+            && let Some(held) = Self::projected_fields(
+                &self.values[origin.argument.as_usize()], &origin.path)
+        {
             if let Some(layout) = memory_layout(self.analysis.tcx, ty) {
-                let initialized = match self.values[origin.argument.as_usize()]
+                let initialized = match held
                 {
                     Value::Storage { initialized, .. } => initialized,
                     Value::Data(bytes) => bytes >= layout.bytes,
@@ -4000,16 +4734,51 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                             && fields.iter().all(Value::initialized_value),
                         _ => false,
                     },
-                    _ => false,
+                    ref value => value.initialized_value()
+                        && dense_scalar_bytes(self.analysis.tcx, ty) == Some(layout.bytes),
                 };
-                self.values.set(
-                    origin.argument.as_usize(),
+                // Writes through a byte view update the original aggregate
+                // field, so a later fresh borrow sees the same current cells.
+                self.store(
+                    origin,
                     Value::Storage {
                         bytes: layout.bytes,
                         initialized,
                         cells: cells.to_vec(),
                     },
                 );
+                // A whole-allocation byte view aliases its projected fields.
+                // Rebuild those cells from the updated aggregate so a live
+                // parent pointer cannot retain the preceding scalar value.
+                let mut parents = Vec::new();
+                for count in 0..origin.path.len() {
+                    let path = &origin.path[..count];
+                    let Some(ty) = self.projected_type(
+                        self.analysis.body.local_decls[origin.argument].ty, path)
+                        else { continue; };
+                    let Some(value) = Self::projected_fields(
+                        &self.values[origin.argument.as_usize()], path)
+                        else { continue; };
+                    let cells = self.value_cells(&value, ty);
+                    if cells.is_none() && value.contains_address() { self.open_addresses(); }
+                    parents.push((Origin { path: path.to_vec(), ..origin.clone() },
+                        cells, value.initialized_value()
+                            && dense_scalar_bytes(self.analysis.tcx, ty).is_some()));
+                }
+                self.rewrite(|value| {
+                    let Value::Region(region) = value else { return None; };
+                    let (_, cells, initialized) = parents.iter()
+                        .find(|(origin, _, _)| *origin == region.origin)?;
+                    Some(Value::Region(Region {
+                        cells: cells.clone().unwrap_or_else(|| region.cells.iter()
+                            .filter(|cell| cell.value.contains_address())
+                            .map(|cell| Cell { value: Box::new(Value::AddressBits {
+                                bytes: cell.bytes, initialized: false,
+                            }), ..cell.clone() }).collect()),
+                        initialized: region.initialized && *initialized,
+                        ..region.clone()
+                    }))
+                });
             }
         }
     }
@@ -4020,6 +4789,25 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         bytes: u64,
         next: Option<(Value, Ty<'tcx>)>,
     ) {
+        if bytes == 0 { return; }
+        if !region.positions.is_empty() {
+            let Some(positions) = region.finite_positions() else { self.open_all(); return; };
+            let before = self.values.clone();
+            let mut joined: Option<Locals<Value>> = None;
+            for offset in positions {
+                *self.values = before.clone();
+                self.store_region(&region.at_position(offset), bytes, next.clone());
+                if let Some(held) = &mut joined {
+                    held.join_indexed(self.values, |index, left, right| {
+                        let origin = Origin { argument: Local::from_usize(index), calls: self.calls.to_vec(),
+                            path: vec![2, self.location.block.as_u32(), self.location.statement_index as u32] };
+                        join_value(left, right, &origin, self.tracking)
+                    });
+                } else { joined = Some(self.values.clone()); }
+            }
+            *self.values = joined.unwrap_or(before);
+            return;
+        }
         fn uniform_byte(value: &Value, bytes: u64) -> Option<u8> {
             if bytes == 0 || bytes > 8 { return None; }
             let raw = match value {
@@ -4073,6 +4861,9 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             self.open_all();
             return;
         };
+        let scalar_write = next.as_ref().and_then(|(value, ty)|
+            self.integer_contents(value.clone(), *ty))
+            .is_some_and(|value| value.initialized_value() && !value.contains_address());
         if next.as_ref().is_some_and(|(value, ty)| {
             value.contains_address()
                 && self.integer_contents(value.clone(), *ty).is_none()
@@ -4104,6 +4895,31 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             };
             if last <= region.offset || cell.offset >= end {
                 cells.push(cell.clone());
+            } else if !self.analysis.runtime
+                && region.origin.path.is_empty() && cell.spill == Spill::Pointer
+                && cell.bytes == 8 && cell.offset % 8 == 0 && scalar_write
+                && cell.value.initialized_value()
+                && end.min(last) - region.offset.max(cell.offset) < cell.bytes
+            {
+                // A definite partial scalar store destroys the kernel's
+                // pointer-spill type for this whole eight-byte stack slot.
+                // The execution model still carries the untouched address
+                // bits. Unknown aliases keep their possible-pointer cells.
+                self.tracking.set(Tracking { scalar_rules: true, ..self.tracking.get() });
+                for (first, last) in [
+                    (cell.offset, last.min(region.offset)),
+                    (cell.offset.max(end), last),
+                ] {
+                    if first < last {
+                        cells.push(Cell {
+                            offset: first,
+                            bytes: last - first,
+                            anchor: cell.anchor.clone(),
+                            spill: Spill::Scalar,
+                            value: Box::new(Value::Data(last - first)),
+                        });
+                    }
+                }
             } else if let Some((first, last)) = self.address_range(cell) {
                 for (first, last) in
                     [(first, last.min(region.offset)), (first.max(end), last)]
@@ -4151,15 +4967,16 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             // stored snapshots of their contents stay open after a reload.
             let value = value.rewrite(&|value| match value {
                 Value::Region(region) => {
-                    if region
-                        .cells
-                        .iter()
-                        .any(|cell| cell.value.contains_address())
-                    {
-                        self.open_addresses();
-                    }
                     Some(Value::Region(Region {
-                        cells: Vec::new(),
+                        cells: region.cells.iter().map(|cell| Cell {
+                            value: Box::new(if cell.value.contains_address() {
+                                Value::AddressBits {
+                                    bytes: cell.bytes, initialized: cell.value.initialized_value(),
+                                }
+                            } else if cell.value.initialized_value() { Value::Data(cell.bytes) }
+                            else { Value::Unknown }),
+                            ..cell.clone()
+                        }).collect(),
                         ..region.clone()
                     }))
                 }
@@ -4168,13 +4985,18 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     initialized,
                     cells,
                 } => {
-                    if cells.iter().any(|cell| cell.value.contains_address()) {
-                        self.open_addresses();
-                    }
                     Some(Value::Storage {
                         bytes: *bytes,
                         initialized: *initialized,
-                        cells: Vec::new(),
+                        cells: cells.iter().map(|cell| Cell {
+                            value: Box::new(if cell.value.contains_address() {
+                                Value::AddressBits {
+                                    bytes: cell.bytes, initialized: cell.value.initialized_value(),
+                                }
+                            } else if cell.value.initialized_value() { Value::Data(cell.bytes) }
+                            else { Value::Unknown }),
+                            ..cell.clone()
+                        }).collect(),
                     })
                 }
                 _ => None,
@@ -4208,6 +5030,58 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         }
         cells.sort_by_key(|cell| cell.offset);
         self.region_contents(&region.origin, &cells);
+    }
+
+    fn bind_nullable(&mut self, value: Value, ty: Ty<'tcx>, origin: Origin) -> Value {
+        let number = self.integer_contents(value.clone(), ty);
+        let scalar = number.as_ref().unwrap_or(&value);
+        let next = match scalar {
+            Value::Nullable { value, .. } => Value::Nullable {
+                origin: origin.clone(), value: value.clone(),
+            },
+            Value::Exposed(pointer, width) => match &**pointer {
+                Value::Nullable { value, .. } => Value::Exposed(Box::new(Value::Nullable {
+                    origin: origin.clone(), value: value.clone(),
+                }), *width),
+                _ => return value,
+            },
+            _ => return value,
+        };
+        // A new read or call result has its own selection. Reusing that MIR
+        // location in a loop expires copies from its preceding visit; their
+        // initialized address bits remain, with open correlation.
+        let bytes = self.analysis.tcx.data_layout.pointer_size().bytes();
+        self.rewrite(|value| match value {
+            Value::Nullable { origin: held, .. } if *held == origin =>
+                Some(Value::AddressBits { bytes, initialized: true }),
+            Value::NullCheck { origin: held, .. } if *held == origin => Some(Value::Unknown),
+            _ => None,
+        });
+        if number.is_some() { self.integer_value(next, ty).unwrap_or(Value::Unknown) }
+        else { next }
+    }
+
+    fn write_return(&mut self, block: BasicBlock, destination: Place<'tcx>, next: Value) {
+        let mut origin = self.local_origin(destination.local);
+        origin.path = vec![5, block.as_u32()];
+        // A repeated call creates a new result. Copies from its preceding
+        // visit retain their scalar alternatives while the old memory
+        // selection expires. Each new selection belongs to this call scope.
+        self.rewrite(|value| match value {
+            Value::Conditional { origin: held, cases } if *held == origin =>
+                Some(Value::integers(cases.iter().map(|case| case.result).collect())),
+            _ => None,
+        });
+        let next = match next {
+            Value::Conditional { cases, .. } => Value::Conditional { origin, cases },
+            value => value,
+        };
+        let ty = monomorphize(self.analysis.tcx, self.analysis.instance,
+            destination.ty(&self.analysis.body.local_decls, self.analysis.tcx).ty);
+        let mut selection = self.local_origin(destination.local);
+        selection.path = vec![11, block.as_u32()];
+        let next = self.bind_nullable(next, ty, selection);
+        self.write(destination, next);
     }
 
     fn write(&mut self, destination: Place<'tcx>, next: Value) -> bool {
@@ -4292,8 +5166,27 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 return Value::Index(Index {
                     scalar: super::bounds::Scalar::top((cell.bytes * 8) as u32),
                     scope: self.calls.to_vec(),
+                    terms: Vec::new(),
                 });
             }
+        }
+        if let Value::Exposed(value, exposure) = &*cell.value
+            && exposure.bytes >= self.analysis.tcx.data_layout.pointer_size().bytes()
+        {
+            let refresh = |value: &Value| match value {
+                Value::Region(held) if held.origin == region.origin => Some(Value::Region(Region {
+                    cells: region.cells.clone(), initialized: held.initialized && region.initialized,
+                    ..held.clone()
+                })),
+                _ => None,
+            };
+            let pointer = match &**value {
+                Value::Nullable { origin, value } => refresh(value).map(|value| Value::Nullable {
+                    origin: origin.clone(), value: Box::new(value),
+                }),
+                value => refresh(value),
+            };
+            if let Some(pointer) = pointer { return Value::Exposed(Box::new(pointer), *exposure); }
         }
         (*cell.value).clone()
     }
@@ -4387,7 +5280,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 .map(|value| (value >> (from * 8)) & (u64::MAX >> (64 - bytes * 8)))
                 .collect()),
             Value::Index(index) if cell.bytes <= 8 => Value::Index(Index {
-                scalar: index.scalar.byte_slice(from, bytes), ..index.clone()
+                scalar: index.scalar.byte_slice(from, bytes), terms: Vec::new(), ..index.clone()
             }),
             value if value.contains_address() => Value::AddressBits {
                 bytes, initialized: value.initialized_value(),
@@ -4469,11 +5362,53 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         self.region_contents(&target.origin, &cells);
     }
 
+    fn null_diamond(&self, block: BasicBlock) -> Option<(Local, Local, Value)> {
+        let body = self.analysis.body;
+        let TerminatorKind::SwitchInt { discr, targets } = &body.basic_blocks[block].terminator().kind
+            else { return None };
+        let condition = discr.place()?.as_local()?;
+        let Value::NullCheck { origin, expected } = self.operand(discr) else { return None };
+        let branches = [targets.target_for_value(0), targets.target_for_value(1)];
+        if branches[0] == branches[1] || branches.contains(&block) { return None; }
+        let arm = |branch: BasicBlock| {
+            if body.basic_blocks.predecessors()[branch].as_slice() != [block] { return None; }
+            let data = &body.basic_blocks[branch];
+            let [statement] = data.statements.as_slice() else { return None };
+            let StatementKind::Assign(assignment) = &statement.kind else { return None };
+            let local = assignment.0.as_local()?;
+            if self.borrowed.contains(&local) { return None; }
+            let Rvalue::Use(operand @ Operand::Constant(_), _) = &assignment.1 else { return None };
+            let value = match self.operand(operand) {
+                Value::Integer(value) if value <= 1 => value != 0,
+                Value::Signed(value) if value == 0 || value == 1 => value != 0,
+                Value::Truth(value) => value,
+                _ => return None,
+            };
+            let TerminatorKind::Goto { target, .. } = data.terminator().kind else { return None };
+            (target != block && !branches.contains(&target)).then_some((local, value, target))
+        };
+        let left = arm(branches[0])?;
+        let right = arm(branches[1])?;
+        if left.0 != right.0 || left.1 == right.1 || left.2 != right.2 { return None; }
+        // This complete diamond only chooses a zero/one scalar. Keep the
+        // incoming pointer and byte cells unchanged and represent the chosen
+        // value by their existing null selection, through both outgoing edges.
+        Some((condition, left.0, Value::NullCheck {
+            origin, expected: if expected { right.1 } else { left.1 },
+        }))
+    }
+
     fn assign(&mut self, statement: &Statement<'tcx>) -> (bool, bool, bool) {
         match &statement.kind {
             StatementKind::Assign(assignment) => {
                 let (destination, rvalue) = &**assignment;
                 let (mut next, checked) = self.evaluate(rvalue);
+                if let [source] = self.analysis.body.basic_blocks.predecessors()[self.location.block].as_slice()
+                    && let Some((_, local, predicate)) = self.null_diamond(*source)
+                    && destination.as_local() == Some(local)
+                {
+                    next = predicate;
+                }
                 if next == Value::Unknown {
                     let ty = monomorphize(self.analysis.tcx, self.analysis.instance,
                         destination.ty(&self.analysis.body.local_decls, self.analysis.tcx).ty);
@@ -4540,6 +5475,18 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     }
                     _ => false,
                 };
+                let memory_read = match rvalue {
+                    Rvalue::Use(operand, _) => operand.place().is_some_and(|place| place.is_indirect()),
+                    Rvalue::CopyForDeref(place) => place.is_indirect(),
+                    _ => false,
+                };
+                if memory_read {
+                    let ty = monomorphize(self.analysis.tcx, self.analysis.instance,
+                        destination.ty(&self.analysis.body.local_decls, self.analysis.tcx).ty);
+                    let mut selection = self.local_origin(destination.local);
+                    selection.path = vec![10, self.location.block.as_u32(), self.location.statement_index as u32];
+                    next = self.bind_nullable(next, ty, selection);
+                }
                 let written = self.write(*destination, next);
                 (checked, written, initialized)
             }
@@ -4636,6 +5583,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     evaluated
                 });
                 evaluated.witness = Witness::default();
+                evaluated.used = used.clone();
                 for ((value, before), used) in evaluated
                     .arguments
                     .iter_mut()
@@ -4644,6 +5592,17 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 {
                     if !used {
                         *value = before.clone();
+                    }
+                }
+                if let Value::Conditional { cases, .. } = &mut evaluated.returned {
+                    // An unused input contributes no memory effect. A used
+                    // alias applies its actual writes to the same allocation;
+                    // restoring the unused input's old cells would erase them.
+                    for case in cases {
+                        for (value, used) in case.memory.iter_mut().zip(&used)
+                        {
+                            if !used { *value = Value::Unknown; }
+                        }
                     }
                 }
                 self.cache.borrow_mut().insert(key, evaluated.clone());
@@ -4677,13 +5636,32 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     incomplete: self.tracking.get().incomplete || evaluated.tracking.incomplete,
                     scalar_rules: self.tracking.get().scalar_rules || evaluated.tracking.scalar_rules,
                 });
-                self.apply_effect(&arguments.values[2], &evaluated.arguments[2]);
-                self.write(*destination, evaluated.returned);
+                if evaluated.used[2] {
+                    self.apply_effect(&arguments.values[2], &evaluated.arguments[2]);
+                }
+                self.write_return(block, *destination, evaluated.returned);
             } else {
                 self.open_all();
                 self.open_addresses();
                 self.write(*destination, Value::Unknown);
             }
+            return Some(arguments);
+        }
+        if let Some((definition, generic_args)) = func.const_fn_def()
+            && tcx.intrinsic(definition).is_some_and(|intrinsic|
+                intrinsic.name.as_str() == "integer_min")
+            && matches!(monomorphize(tcx, self.analysis.instance, generic_args.type_at(0)).kind(),
+                ty::Uint(ty::UintTy::Usize))
+            && arguments.values.iter().all(|value| !value.contains_address())
+            && let Some(length) = arguments.values.iter().find_map(|value| match value {
+                Value::Length(length) if length.valid_offset && length.exact_address
+                    && length.anchor.is_none() && length.positions.is_empty() => Some(length.clone()),
+                _ => None,
+            })
+        {
+            self.write(*destination, Value::UpperLength {
+                value: Box::new(Value::Data(tcx.data_layout.pointer_size().bytes())), length,
+            });
             return Some(arguments);
         }
         if func.const_fn_def().is_some_and(|(definition, _)| {
@@ -4693,6 +5671,127 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             // Numeric facts use the encoded transfer in bounds. Keeping the
             // portable result apart preserves oversized register-shift ranges.
             self.write(*destination, Value::Data(8));
+            return Some(arguments);
+        }
+        if let Some((definition, generic_args)) = func.const_fn_def()
+            && let Some(intrinsic) = tcx.intrinsic(definition)
+            && matches!(intrinsic.name.as_str(), "atomic_load" | "atomic_store"
+                | "atomic_xchg" | "atomic_cxchg" | "atomic_cxchgweak"
+                | "atomic_xadd" | "atomic_xsub" | "atomic_and" | "atomic_or" | "atomic_xor")
+            && let Some(pointer) = args.first().and_then(|argument| argument.node.place())
+            && let Some(ty) = monomorphize(tcx, self.analysis.instance, generic_args).types().next()
+            && matches!(ty.kind(), ty::Int(_) | ty::Uint(_))
+            && let Some(layout) = memory_layout(tcx, ty)
+            && matches!(layout.bytes, 1 | 2 | 4 | 8)
+        {
+            let place = tcx.mk_place_deref(pointer);
+            let origin = match arguments.values.first() {
+                Some(Value::Region(region)) => Some(&region.origin),
+                Some(Value::Slot { origin, .. }) => Some(origin),
+                _ => None,
+            };
+            // An input Atomic/UnsafeCell or shared static can change outside
+            // this invocation. Only a local allocation carries stored values
+            // across atomic operations; ordinary access checks remain separate.
+            let private = origin.is_some_and(|origin| {
+                if origin.path.first() == Some(&7)
+                    || !self.calls.starts_with(&origin.calls) { return false; }
+                let owner = if origin.calls == self.calls {
+                    self.analysis.body
+                } else {
+                    let caller = self.calls[origin.calls.len()].caller;
+                    if !tcx.is_mir_available(caller) { return false; }
+                    tcx.optimized_mir(caller)
+                };
+                origin.argument.as_usize() > owner.arg_count
+            }) && !self.tracking.get().incomplete;
+            let current = self.place(place);
+            let open_value = |value: &Value| {
+                if value.contains_address() {
+                    Value::AddressBits { bytes: layout.bytes, initialized: value.initialized_value() }
+                } else { Value::Data(layout.bytes) }
+            };
+            let old = if private { current } else { open_value(&current) };
+            let name = intrinsic.name.as_str();
+            let (answer, updated) = match name {
+                "atomic_load" => (old, None),
+                "atomic_store" => (Value::Fields(Vec::new()), arguments.values.get(1).cloned()),
+                "atomic_xchg" => (old, arguments.values.get(1).cloned()),
+                "atomic_xadd" | "atomic_xsub" | "atomic_and" | "atomic_or" | "atomic_xor" => {
+                    use super::bounds::{Scalar, Value as Numeric};
+                    use super::register::Alu;
+                    let operand = arguments.values.get(1).unwrap_or(&Value::Unknown);
+                    let initialized = old.initialized_value() && operand.initialized_value();
+                    let address_bits = old.contains_address() || operand.contains_address();
+                    let open = || if address_bits {
+                        Value::AddressBits { bytes: layout.bytes, initialized }
+                    } else if initialized { Value::Data(layout.bytes) }
+                    else { Value::Unknown };
+                    let writable = match self.address(place) {
+                        Some(Value::Slot { writable, .. }) => writable,
+                        Some(Value::Region(region)) => region.writable
+                            && region.element.size == layout.bytes
+                            && region.address_alignment() >= layout.align
+                            && region.permits_element(),
+                        _ => false,
+                    };
+                    let updated = if private && writable
+                        && self.read(&Operand::Copy(place)).1 && initialized
+                        && !operand.contains_address()
+                    {
+                        let bits = (layout.bytes * 8) as u32;
+                        if old.contains_address() {
+                            // READ/FETCH consumes the old register first. The
+                            // kernel's WRITE(-1) then replaces a complete stack
+                            // pointer spill with scalar bytes. Existing copies
+                            // keep their pointer value and allocation identity.
+                            if !self.analysis.runtime && layout.bytes == 8
+                                && matches!(&old, Value::Exposed(_, exposure)
+                                    if exposure.bytes == layout.bytes)
+                            {
+                                self.tracking.set(Tracking { scalar_rules: true,
+                                    ..self.tracking.get() });
+                                Value::Index(Index { scalar: Scalar::top(bits),
+                                    scope: self.calls.to_vec(), terms: Vec::new() })
+                            } else { open() }
+                        } else {
+                            let scalar = |value: &Value| match self.scalar_fact(value, ty) {
+                                Some(Numeric::Scalar(value)) => value,
+                                _ => Scalar::top(bits),
+                            };
+                            let operation = match name {
+                                "atomic_xadd" => Alu::Add,
+                                "atomic_xsub" => Alu::Sub,
+                                "atomic_and" => Alu::And,
+                                "atomic_or" => Alu::Or,
+                                _ => Alu::Xor,
+                            };
+                            Value::Index(Index { scalar: scalar(&old).alu(operation, scalar(operand)),
+                                scope: self.calls.to_vec(), terms: Vec::new() })
+                        }
+                    } else { open() };
+                    (old, Some(updated))
+                }
+                _ => {
+                    let expected = arguments.values.get(1).unwrap_or(&Value::Unknown);
+                    let replacement = arguments.values.get(2).cloned().unwrap_or(Value::Unknown);
+                    let success = match old.register_equal(expected) {
+                        Some(false) => Some(false),
+                        Some(true) if name == "atomic_cxchg" => Some(true),
+                        _ => None,
+                    };
+                    let updated = match success {
+                        Some(true) => replacement,
+                        Some(false) => old.clone(),
+                        None => old.clone().meet(replacement, &self.local_origin(destination.local)),
+                    };
+                    (Value::Fields(vec![old, success.map_or(Value::Data(1), Value::Truth)]), Some(updated))
+                }
+            };
+            if let Some(updated) = updated {
+                self.write(place, if private { updated } else { open_value(&updated) });
+            }
+            self.write(*destination, answer);
             return Some(arguments);
         }
         if func.const_fn_def().is_some_and(|(definition, _)| {
@@ -4816,10 +5915,13 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         }) && let [pointer, count] = arguments.values.as_slice()
         {
             let next = match (pointer, count) {
+                (value @ Value::Nullable { .. }, Value::Integer(0) | Value::Signed(0)) => value.clone(),
+                (value @ Value::Nullable { .. }, Value::Index(index))
+                    if index.scalar.known() == Some(0) => value.clone(),
                 (value @ Value::Address { .. }, _) => value.clone(),
                 (
                     Value::Region(_),
-                    Value::Index(_) | Value::Integer(_) | Value::Length(_),
+                    Value::Index(_) | Value::Integer(_) | Value::Length(_) | Value::UpperLength { .. },
                 ) => {
                     let offset = Rvalue::BinaryOp(
                         BinOp::Offset,
@@ -4836,7 +5938,8 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                         self.write(*destination, Value::Unknown);
                         return Some(arguments);
                     };
-                    region.offset.checked_add(offset).map_or(
+                    region.last_position().and_then(|last| last.checked_add(offset))
+                        .and_then(|_| region.offset.checked_add(offset)).map_or(
                         Value::Unknown,
                         |next| {
                             Value::Region(Region {
@@ -4892,10 +5995,9 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         let mut evaluated_operands = args.to_vec();
         let evaluated = if let Some((definition, generic_args)) =
             func.const_fn_def()
-            && arguments
-                .values
-                .iter()
-                .any(|value| !matches!(value, Value::Unknown))
+            && (arguments.values.is_empty()
+                || arguments.values.iter()
+                    .any(|value| !matches!(value, Value::Unknown)))
             && !self.calls.iter().any(|call| call.caller == definition)
             && tcx.intrinsic(definition).is_none()
             && let Ok(Some(instance)) = Instance::try_resolve(
@@ -4930,12 +6032,14 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 scalar_rules: self.tracking.get().scalar_rules
                     || evaluated.tracking.scalar_rules,
             });
-            for ((before, after), argument) in evaluated_arguments
+            for (((before, after), used), argument) in evaluated_arguments
                 .values
                 .iter()
                 .zip(evaluated.arguments)
+                .zip(evaluated.used)
                 .zip(&evaluated_operands)
             {
+                if !used { continue; }
                 let ty = monomorphize(
                     tcx,
                     self.analysis.instance,
@@ -4976,7 +6080,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 _ => None,
             });
         }
-        self.write(*destination, returned);
+        self.write_return(block, *destination, returned);
         Some(arguments)
     }
 
@@ -5005,6 +6109,8 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         }
         let callee = Instance::mono(tcx, *function);
         if tcx.is_foreign_item(*function) { return Some((callback, None)) }
+        let uses_context = super::used_arguments(tcx.instance_mir(callee.def))
+            .get(1).copied().unwrap_or(true);
         let mut current = Some(context.clone());
         // The Linux caller proceeds past the helper independently of each
         // callback frame pushed by push_callback_call, including count > 0.
@@ -5036,7 +6142,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             tracking.scalar_rules |= evaluated.tracking.scalar_rules;
             if tracking.incomplete { return Some((callback, None)) }
             let cases = match evaluated.returned {
-                Value::Conditional(cases) => cases,
+                Value::Conditional { cases, .. } => cases,
                 Value::Integer(result) if result <= 1 =>
                     vec![ReturnCase { result, memory: evaluated.arguments }],
                 Value::Signed(result) if (0..=1).contains(&result) =>
@@ -5048,7 +6154,12 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             };
             for case in cases {
                 if case.result > 1 { return Some((callback, None)) }
-                let Some(context) = case.memory.get(1) else { return Some((callback, None)) };
+                let context = if uses_context {
+                    let Some(context) = case.memory.get(1) else { return Some((callback, None)) };
+                    context
+                } else {
+                    &context
+                };
                 if (case.result == 0 || !self.analysis.runtime) && index + 1 < count {
                     current = Some(match current {
                         Some(previous) => previous.meet(context.clone(), &origin),
@@ -5080,13 +6191,14 @@ impl<'tcx> Evaluator<'_, 'tcx> {
         let returned = if self.analysis.runtime && exits.iter().all(|case| case.result == first.result) {
             Value::Integer(first.result)
         } else if self.analysis.runtime {
-            Value::Conditional(exits)
+            Value::unbound_cases(exits)
         } else {
             Value::Data(8)
         };
         callback.complete = true;
         Some((callback, Some(Evaluation {
             witness: Witness::default(), tracking, returned, arguments: memory,
+            used: vec![false, false, uses_context, false],
         })))
     }
 
@@ -5227,6 +6339,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
     }
 
     fn refine(&mut self, edge: Edge) {
+        if self.null_diamond(edge.source).is_some() { return; }
         let TerminatorKind::SwitchInt { discr, targets } =
             &self.analysis.body.basic_blocks[edge.source]
                 .terminator()
@@ -5258,8 +6371,8 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                 }
                 return;
             }
-            selected @ Value::Conditional(_) => {
-                let Value::Conditional(cases) = &selected else {
+            selected @ Value::Conditional { .. } => {
+                let Value::Conditional { cases, .. } = &selected else {
                     unreachable!()
                 };
                 let cases: Vec<_> = cases
@@ -5325,6 +6438,18 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                             }
                             Some(Value::Region(region))
                         }
+                        Value::Region(region) if region.origin == origin => {
+                            let (anchor, unit) = region.anchor.as_ref()?;
+                            if *unit != element.size || anchor.scalar.smin() < 0
+                                || end.scalar.smin() < 0 { return None; }
+                            let bytes = end.distance(anchor)?.checked_mul(*unit)?
+                                .checked_sub(region.offset)?.checked_sub(region.tail)?;
+                            Some(Value::Region(Region {
+                                minimum_bytes: region.minimum_bytes.max(bytes),
+                                valid_offset: true,
+                                ..region.clone()
+                            }))
+                        }
                         _ => None,
                     });
                 }
@@ -5363,15 +6488,27 @@ impl<'tcx> Evaluator<'_, 'tcx> {
             let Value::Region(region) = value else {
                 return None;
             };
+            if region.origin == origin && region.exact_bytes.is_none()
+                && let Some((anchor, unit)) = &region.anchor
+            {
+                let required = anchor.scalar.umax().checked_mul(*unit)?
+                    .checked_add(region.offset)?.checked_add(region.tail)?;
+                return Some(Value::Region(Region {
+                    valid_offset: region.valid_offset || minimum_bytes >= required,
+                    minimum_bytes: region.minimum_bytes.max(minimum_bytes.saturating_sub(required)),
+                    ..region.clone()
+                }));
+            }
+            let last_position = region.last_position()?;
             (region.origin == origin && region.exact_bytes.is_none()).then(
                 || {
                     Value::Region(Region {
                         valid_offset: region.valid_offset
                             || minimum_bytes
-                                >= region.offset.saturating_add(region.tail),
+                                >= last_position.saturating_add(region.tail),
                         minimum_bytes: region.minimum_bytes.max(
                             minimum_bytes
-                                .saturating_sub(region.offset)
+                                .saturating_sub(last_position)
                                 .saturating_sub(region.tail),
                         ),
                         ..region.clone()
@@ -5411,7 +6548,7 @@ impl<'tcx> Evaluator<'_, 'tcx> {
                     }
                     return next;
                 }
-                Value::Conditional(cases) => {
+                Value::Conditional { cases, .. } => {
                     let mut next = Vec::new();
                     for case in cases {
                         let target =
@@ -5450,6 +6587,7 @@ struct Evaluation {
     tracking: Tracking,
     returned: Value,
     arguments: Vec<Value>,
+    used: Vec<bool>,
 }
 
 fn return_cases<'tcx>(
@@ -5585,6 +6723,27 @@ fn return_cases<'tcx>(
         }
     }
     (!cases.is_empty()).then_some(cases)
+}
+
+fn return_null_check(cases: &[ReturnCase], arguments: &Arguments) -> Option<Value> {
+    for (index, before) in arguments.values.iter().enumerate() {
+        let Value::Nullable { origin, value } = before else { continue };
+        let expected: Option<Vec<_>> = cases.iter().map(|case| {
+            if case.result > 1 { return None; }
+            let after = case.memory.get(index)?;
+            let null = if *after == Value::Null { true }
+                else if after == &**value { false }
+                else { return None };
+            Some((case.result != 0) == null)
+        }).collect();
+        if let Some(expected) = expected
+            && let Some(&first) = expected.first()
+            && expected.iter().all(|expected| *expected == first)
+        {
+            return Some(Value::NullCheck { origin: origin.clone(), expected: first });
+        }
+    }
+    None
 }
 
 fn dense_scalar_bytes<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) -> Option<u64> {
@@ -5741,7 +6900,7 @@ fn parameter_value<'tcx>(
             alignment: layout.align,
             initialized,
             valid_offset: true,
-            exact_address: true,
+            exact_address: true, positions: Vec::new(),
             anchor: None,
             limits: Vec::new(),
             cells: Vec::new(),
@@ -5800,6 +6959,11 @@ fn numeric_value<'tcx>(
     ty: Ty<'tcx>,
 ) -> Value {
     let ty = monomorphize(analysis.tcx, analysis.instance, ty);
+    if let Value::UpperLength { value, length } = value {
+        return Value::UpperLength {
+            value: Box::new(numeric_value(analysis, calls, *value, numeric, ty)), length,
+        };
+    }
     if let (Value::Slot { origin, writable, value: held }, super::bounds::Value::Slot(number)) = (&value, numeric)
         && let Some(pointee) = ty.builtin_deref(true)
     {
@@ -5823,6 +6987,7 @@ fn numeric_value<'tcx>(
         return Value::Index(Index {
             scalar: current.current_read(memory),
             scope: calls.to_vec(),
+            terms: if held.scope == calls { held.terms.clone() } else { Vec::new() },
         });
     }
     if matches!(value, Value::Unknown | Value::Data(_)) && ty.is_bool() {
@@ -5847,6 +7012,7 @@ fn numeric_value<'tcx>(
             return Value::Index(Index {
                 scalar,
                 scope: calls.to_vec(),
+                terms: Vec::new(),
             });
         }
     }
@@ -5964,6 +7130,7 @@ fn evaluate<'tcx>(
                 },
                 returned: Value::Unknown,
                 arguments: vec![Value::Unknown; analysis.body.arg_count],
+                used: vec![true; analysis.body.arg_count],
             };
         }
         let Some(mut values) = entries[block.as_usize()].clone() else {
@@ -5998,6 +7165,7 @@ fn evaluate<'tcx>(
         {
             evaluator.open_all();
         }
+        let retained_predicate = evaluator.null_diamond(block).map(|(condition, _, _)| condition);
         let successors = evaluator.successors(block);
         for successor in successors {
             let mut incoming = values.clone();
@@ -6020,6 +7188,7 @@ fn evaluate<'tcx>(
             // stay present even when their direct local has no later use.
             incoming.retain(|index| {
                 index >= locals
+                    || retained_predicate.is_some_and(|local| local.as_usize() == index)
                     || live[successor.as_usize()]
                         .contains(Local::from_usize(index))
             });
@@ -6062,6 +7231,9 @@ fn evaluate<'tcx>(
                 statement_index,
             };
             if let StatementKind::Assign(assignment) = &statement.kind {
+                if evaluator.address_scalar(&assignment.1).is_some() {
+                    witness.address_scalars.insert(evaluator.location);
+                }
                 if let Some(fault) = evaluator.value_fill_fault(&assignment.1) {
                     witness.spill_faults.insert(evaluator.location, fault);
                 }
@@ -6079,7 +7251,20 @@ fn evaluate<'tcx>(
                 )) {
                     witness.scalar_values.insert(evaluator.location, scalar);
                 }
+                if memory_read && !witness.scalar_values.contains_key(&evaluator.location) {
+                    let place = match &assignment.1 {
+                        Rvalue::Use(operand, _) => operand.place(),
+                        Rvalue::CopyForDeref(place) => Some(*place),
+                        _ => None,
+                    };
+                    if let Some(read) = place.and_then(|place| evaluator.indexed_scalars(place)) {
+                        witness.indexed_values.insert(evaluator.location, read);
+                    }
+                }
                 match &value {
+                    Value::Exposed(pointer, _) if matches!(&**pointer, Value::Nullable { .. }) => {
+                        witness.possible_addresses.insert(evaluator.location);
+                    }
                     Value::Exposed(_, exposure) => {
                         witness
                             .exposed_values
@@ -6093,7 +7278,7 @@ fn evaluate<'tcx>(
                 if assignment.0.is_indirect()
                     && let Some(Value::Region(region)) =
                         evaluator.address(assignment.0)
-                    && region.exact_address
+                    && (region.exact_address || !region.positions.is_empty())
                     && region.writable
                     && region.permits_element()
                     && let Some(value) = evaluator.integer_contents(
@@ -6110,15 +7295,17 @@ fn evaluate<'tcx>(
                     && value.address_bits().is_some()
                 {
                     let frame = match &value {
-                        Value::Exposed(value, _) => match &**value {
-                            Value::Region(region) => {
-                                region.origin.path.is_empty()
+                        Value::Exposed(value, _) => {
+                            let value = match &**value {
+                                Value::Nullable { value, .. } => &**value,
+                                value => value,
+                            };
+                            match value {
+                                Value::Region(region) => region.origin.path.is_empty(),
+                                Value::Slot { origin, .. } | Value::Address { origin, .. } =>
+                                    origin.path.is_empty(),
+                                _ => false,
                             }
-                            Value::Slot { origin, .. }
-                            | Value::Address { origin, .. } => {
-                                origin.path.is_empty()
-                            }
-                            _ => false,
                         },
                         _ => false,
                     };
@@ -6157,6 +7344,11 @@ fn evaluate<'tcx>(
             };
             if read {
                 witness.memory.insert(location);
+                if let StatementKind::Assign(assignment) = &statement.kind
+                    && matches!(assignment.1, Rvalue::BinaryOp(BinOp::Offset, _))
+                {
+                    witness.offsets.insert(location);
+                }
             }
             if write {
                 witness.writes.insert(location);
@@ -6193,7 +7385,18 @@ fn evaluate<'tcx>(
                 witness.initialized_writes.insert(block);
             }
         }
-        if let TerminatorKind::Call { args, .. } = &data.terminator().kind {
+        if let TerminatorKind::Call { func, args, .. } = &data.terminator().kind {
+            if let Some((definition, _)) = func.const_fn_def()
+                && let Some(intrinsic) = analysis.tcx.intrinsic(definition)
+                && matches!(intrinsic.name.as_str(), "atomic_load" | "atomic_xadd"
+                    | "atomic_xsub" | "atomic_and" | "atomic_or" | "atomic_xor"
+                    | "atomic_xchg" | "atomic_cxchg" | "atomic_cxchgweak")
+                && let Some(pointer) = args.first().and_then(|argument| argument.node.place())
+                && let Some(fault) = evaluator.fill_fault(
+                    &Operand::Copy(analysis.tcx.mk_place_deref(pointer)))
+            {
+                witness.spill_faults.insert(evaluator.location, fault);
+            }
             witness.initialized_arguments.insert(block, args.iter()
                 .map(|argument| evaluator.read(&argument.node).1).collect());
             let arguments = Arguments { values: args.iter().map(|arg| evaluator.operand(&arg.node)).collect() };
@@ -6262,9 +7465,7 @@ fn evaluate<'tcx>(
     let mut returned = returned.unwrap_or(Value::Unknown);
     // A finite set still carries a distinct memory effect for each result.
     // Keep those effects with the result selected by the caller's branch.
-    if matches!(returned, Value::Unknown | Value::Data(_) | Value::Integers(_) | Value::Index(_))
-        && analysis.arguments.is_some()
-        && analysis.body.args_iter().any(|argument| {
+    let writes_arguments = analysis.body.args_iter().any(|argument| {
             super::hands_write_access(
                 analysis.tcx,
                 monomorphize(
@@ -6273,13 +7474,36 @@ fn evaluate<'tcx>(
                     analysis.body.local_decls[argument].ty,
                 ),
             )
-        })
+        });
+    if matches!(returned, Value::Unknown | Value::Data(_) | Value::Integers(_) | Value::Index(_))
+        && let Some(input) = analysis.arguments
+        && (writes_arguments || input.values.iter().any(|value| matches!(value, Value::Nullable { .. })))
         && let Some(cases) = return_cases(
             &analysis, calls, &borrowed, &entries, &cache, summaries,
         )
         && cases.iter().any(|case| case.result != cases[0].result)
     {
-        returned = Value::Conditional(cases);
+        // Raw pointer arguments grant potential write access. This MIR-only
+        // predicate instead records the actual absence of memory effects;
+        // bodies with stores or calls keep their complete case memories.
+        let reads_only = analysis.body.basic_blocks.iter().all(|data| {
+            data.statements.iter().all(|statement| match &statement.kind {
+                StatementKind::Assign(assignment) => !assignment.0.is_indirect(),
+                StatementKind::StorageLive(_) | StatementKind::StorageDead(_) | StatementKind::Nop => true,
+                _ => false,
+            }) && matches!(data.terminator().kind,
+                TerminatorKind::Goto { .. } | TerminatorKind::SwitchInt { .. }
+                    | TerminatorKind::Return | TerminatorKind::Unreachable)
+        });
+        returned = if reads_only && let Some(predicate) = return_null_check(&cases, input) {
+            predicate
+        } else if writes_arguments { Value::unbound_cases(cases) }
+        else { returned };
+    }
+    // The receiving caller binds the outer result selection to its own
+    // callsite. Memory effects keep their existing allocation identities.
+    if let Value::Conditional { cases, .. } = returned {
+        returned = Value::unbound_cases(cases);
     }
     witness.tracking = tracking.get();
     Evaluation {
@@ -6288,6 +7512,7 @@ fn evaluate<'tcx>(
         returned,
         arguments: arguments
             .unwrap_or_else(|| vec![Value::Unknown; analysis.body.arg_count]),
+        used: vec![true; analysis.body.arg_count],
     }
 }
 

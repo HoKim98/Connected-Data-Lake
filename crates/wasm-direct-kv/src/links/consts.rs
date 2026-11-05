@@ -7,6 +7,9 @@ pub const OWNER: &str = "127.0.0.1:17942";
 pub const LINKS_ROUTE: &str = "/v1/links";
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 pub const VALUES_PREFIX: &str = "/v1/kv/";
+// 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+pub const UPGRADE: &str = "Upgrade";
+pub const WEBSOCKET: &str = "websocket";
 pub const VALUES_NAMESPACE: &[u8] = b"kv";
 pub const BATCH_BYTES: usize = 1 << 20;
 pub const BATCH_OPERATIONS: usize = 16 << 10;

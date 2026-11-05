@@ -229,7 +229,9 @@ spec:
           persistentVolumeClaim:
             claimName: {{ default $name $kv.persistence.existingClaim }}
           {{- else }}
-          emptyDir:
-            medium: Memory
+          # 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+          # Each replica flushes its journal to the node's disk. Normal quorum
+          # handover retains committed state before a Pod is retired.
+          emptyDir: {}
           {{- end }}
 {{- end }}

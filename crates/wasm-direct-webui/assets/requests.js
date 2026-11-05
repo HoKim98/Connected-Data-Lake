@@ -21,13 +21,115 @@ export async function kvBatch(origin, namespace, batch, options = {}) {
     ? await new Response(new Blob([encoded]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer()
     : encoded;
   options.signal?.throwIfAborted();
-  return completeText(`${origin}/v1/kv/${encodeURIComponent(namespace)}`, {
-    ...options,
-    method: "POST",
-    headers: {...options.headers, "Content-Type": "application/json", ...(packed ? {"Content-Encoding": "deflate"} : {})},
-    body,
-    cache: "no-store",
-  }, true);
+  const url = new URL(`/v1/kv/${encodeURIComponent(namespace)}`, origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  let channel = batchChannels.get(url.href);
+  if (!channel) {
+    channel = {socket: null, tail: Promise.resolve()};
+    batchChannels.set(url.href, channel);
+  }
+  // 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+  // One namespace owner queues complete operations on its reused connection.
+  // A canceled queued operation retains the preceding operation's ownership.
+  const previous = channel.tail;
+  let release;
+  const settled = new Promise(resolve => { release = resolve; });
+  channel.tail = previous.then(() => settled);
+  const attempts = [];
+  try {
+    await batchWait(previous, options.signal);
+    for (let attempt = 0; ; ++attempt) {
+      options.signal?.throwIfAborted();
+      const trace = {transport: "websocket", start: performance.now(), status: 0};
+      attempts.push(trace);
+      try {
+        if (!channel.socket || channel.socket.readyState !== WebSocket.OPEN) {
+          channel.socket = new WebSocket(url.href);
+          channel.socket.binaryType = "arraybuffer";
+          await batchEvent(channel.socket, "open", options.signal);
+        }
+        const socket = channel.socket;
+        const message = await batchEvent(socket, "message", options.signal, body);
+        const text = typeof message.data === "string"
+          ? message.data
+          : await new Response(new Blob([message.data]).stream().pipeThrough(new DecompressionStream("deflate"))).text();
+        if (options.signal?.aborted) {
+          options.signal.reason.attempts = attempts;
+          throw options.signal.reason;
+        }
+        const value = JSON.parse(text);
+        const responseBody = JSON.stringify(value.body);
+        trace.end = performance.now();
+        trace.status = value.status;
+        trace.bytes = new TextEncoder().encode(text).length;
+        return {
+          response: new Response(responseBody, {status: value.status, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"}}),
+          body: responseBody,
+          attempts,
+        };
+      } catch (error) {
+        trace.end = performance.now();
+        trace.error = error.message;
+        channel.socket?.close();
+        channel.socket = null;
+        console.warn("KV request interrupted", {url: url.href, ...trace});
+        if (options.signal?.aborted) {
+          options.signal.reason.attempts = attempts;
+          throw options.signal.reason;
+        }
+        if (attempt || !(error instanceof TypeError)) {
+          error.attempts = attempts;
+          throw error;
+        }
+      }
+    }
+  } finally {
+    release();
+  }
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+const batchChannels = new Map();
+
+function batchWait(promise, signal) {
+  signal?.throwIfAborted();
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, {once: true});
+    promise.then(value => {
+      signal.removeEventListener("abort", abort);
+      resolve(value);
+    }, error => {
+      signal.removeEventListener("abort", abort);
+      reject(error);
+    });
+  });
+}
+
+// 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+// Frame failures remain separate attempts of the original sequenced request.
+function batchEvent(socket, kind, signal, body) {
+  return new Promise((resolve, reject) => {
+    const clear = () => {
+      socket.removeEventListener(kind, received);
+      socket.removeEventListener("error", failed);
+      socket.removeEventListener("close", failed);
+      signal?.removeEventListener("abort", aborted);
+    };
+    const received = event => { clear(); resolve(event); };
+    const failed = () => { clear(); reject(new TypeError("KV connection interrupted")); };
+    const aborted = () => { clear(); socket.close(); reject(signal.reason); };
+    socket.addEventListener(kind, received, {once: true});
+    socket.addEventListener("error", failed, {once: true});
+    socket.addEventListener("close", failed, {once: true});
+    signal?.addEventListener("abort", aborted, {once: true});
+    if (signal?.aborted) aborted();
+    else if (body !== undefined) {
+      try { socket.send(body); }
+      catch (error) { clear(); reject(error); }
+    }
+  });
 }
 
 async function completeText(url, options, recover) {

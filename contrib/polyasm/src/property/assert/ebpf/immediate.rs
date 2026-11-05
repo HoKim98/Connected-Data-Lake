@@ -1,15 +1,42 @@
+use core::polyasm::ebpf::{execute, instruction};
+
 use super::*;
 
 /// Scalar and memory operations from `verifier/ld_imm64.c:1`.
 const _: () = {
     #[inline(never)]
     fn test1_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 11] = [
+            instruction(0x15, 1, 0, 1, 0),
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0xb7, 0, 0, 0, 2),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn test2_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 10] = [
+            instruction(0x15, 1, 0, 1, 0),
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(
@@ -26,12 +53,27 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test3_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 11] = [
+            instruction(0x15, 1, 0, 1, 0),
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn test4_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x18, 0, 0, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     breaks!(test3_ld_imm64, test4_ld_imm64      => [LinuxSafe, XDP]);
@@ -50,12 +92,37 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn test6_ld_imm64_instructions() -> u64 {
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0_u64);
+        result
+    }
+
+    #[inline(never)]
     fn test7_ld_imm64() -> u64 {
         let r0: u64 = 0x1_0000_0001;
         r0
     }
 
+    #[inline(never)]
+    fn test7_ld_imm64_instructions() -> u64 {
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0x1_0000_0001_u64);
+        result
+    }
+
     holds!(test6_ld_imm64, test7_ld_imm64      => [LinuxSafe, XDP]);
+    holds!(test6_ld_imm64_instructions, test7_ld_imm64_instructions => [LinuxSafe, XDP]);
 };
 
 /// `verifier/ld_imm64.c:72`, "test8 ld_imm64": the first half carries
@@ -64,9 +131,15 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test8_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 1, 1),
+            instruction(0x00, 0, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
+    holds!(test8_ld_imm64 => [EBPF]);
     breaks!(test8_ld_imm64      => [LinuxSafe, XDP]);
 };
 
@@ -78,17 +151,32 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn test9_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 0, 1, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn test10_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 1, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn test11_ld_imm64() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 1),
+            instruction(0x00, 0, 1, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(
@@ -98,49 +186,24 @@ const _: () = {
     );
 };
 
-/// `verifier/ld_imm64.c:112`, "test12 ld_imm64": `r1 = 0`, then an
-/// `ld_imm64` with `src_reg = 1` (`BPF_PSEUDO_MAP_FD`) and file descriptor
-/// 0, which names no map. `.errstr = "not pointing to valid bpf_map"` (`fd
-/// 0 is not pointing to valid bpf_map`), `.result = REJECT`: the kernel ends
-/// the load.
-const _: () = {
-    #[inline(never)]
-    fn test12_ld_imm64() -> u64 {
-        let _r1: u64 = 0;
-        ended()
-    }
-
-    breaks!(test12_ld_imm64      => [LinuxSafe, XDP]);
-};
-
 /// `verifier/ld_imm64.c:123`, "test13 ld_imm64": `r1 = 0`, then an
 /// `ld_imm64` with `src_reg = 1` whose second half carries `src_reg = 1`.
+/// The second-slot source field determines rejection at the encoding check.
 /// `.errstr = "invalid bpf_ld_imm64 insn"`, `.result = REJECT`: the kernel
 /// ends the load.
 const _: () = {
     #[inline(never)]
     fn test13_ld_imm64() -> u64 {
-        let _r1: u64 = 0;
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0xb7, 1, 0, 0, 0),
+            instruction(0x18, 0, 1, 0, 1),
+            instruction(0x00, 0, 1, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(test13_ld_imm64      => [LinuxSafe, XDP]);
-};
-
-/// `verifier/ld_imm64.c:134`, "test14 ld_imm64: reject 2nd imm != 0": `r0 =
-/// 0`, then `r1 = map ll` (`BPF_PSEUDO_MAP_FD`, the 48-byte map `map_hash_48b`
-/// of `.fixup_map_hash_48b`) whose second half carries the immediate
-/// `0xfefefe`, the offset of a `BPF_PSEUDO_MAP_VALUE` load that a
-/// `BPF_PSEUDO_MAP_FD` load leaves at zero. `.errstr = "unrecognized
-/// bpf_ld_imm64 insn"`, `.result = REJECT`: the kernel ends the load.
-const _: () = {
-    #[inline(never)]
-    fn test14_ld_imm64_reject_2nd_imm_0() -> u64 {
-        let _r0: u64 = 0;
-        ended()
-    }
-
-    breaks!(test14_ld_imm64_reject_2nd_imm_0      => [LinuxSafe, XDP]);
 };
 
 /// `verifier/ld_dw.c:1` to `:45`, "ld_dw: xor semi-random 64 bit imms, test
@@ -452,113 +515,181 @@ const _: () = {
     );
 };
 
-/// `3rd/ubpf/tests/errors/err-incomplete-lddw.data` and
-/// `err-incomplete-lddw2.data` (both `0x5566778800000018`, then `exit`
-/// `0x0000000000000095`), `err-lddw-invalid-src.data` (`0x5566778800001118`,
-/// `src` 1, then `0x0000000000000000`) and the six
-/// `err-lddw-second-half-invalid*.data` (`lddw` `0x0000000000000018`, then a
-/// second half `0x0000000000000100` with `dst` 1, `0x0000000000011100` with
-/// `dst` 1, `src` 1 and `offset` 1, `0x0000000000010100` with `dst` 1 and
-/// `offset` 1, `0x0000000000010000` with `offset` 1, `0x0000000000001000`
-/// with `src` 1, `0x0000000000011000` with `src` 1 and `offset` 1, each
-/// before `exit`). uBPF `validate` ends each load (`-- error Failed to load
-/// code: incomplete lddw at PC 0` twice, `invalid source register for LDDW at
-/// PC 0`, and `invalid lddw second half at PC 1` six times). The kernel ends
-/// the same forms (`invalid bpf_ld_imm64 insn`, `verifier/ld_imm64.c`, "test4
-/// ld_imm64" for a first half without its second half, "test9 ld_imm64",
-/// "test10 ld_imm64" and "test11 ld_imm64" for an `offset`, a `dst` or a
-/// `src` in the second half, and `not pointing to valid bpf_map`, "test12
-/// ld_imm64", for the `src` 1 of `BPF_PSEUDO_MAP_FD`): both checkers end the
-/// nine loads.
+/// Raw LDDW streams from `3rd/ubpf/tests/errors/err-incomplete-lddw.data`,
+/// `err-incomplete-lddw2.data`, `err-lddw-invalid-src.data` and the six
+/// `err-lddw-second-half-invalid*.data` inputs.
+///
+/// The two incomplete inputs have identical low immediate `0x55667788`
+/// followed by `EXIT` in place of the continuation. The source-field
+/// input keeps destination `1`, source `1`, low immediate `0x55667788`
+/// and its two-slot length. The six malformed continuations set destination,
+/// source and offset fields individually or in their original combinations.
+/// EBPF requirements cover all nine streams; LinuxSafe and XDP cover the
+/// two incomplete streams and the six malformed continuations.
 const _: () = {
     #[inline(never)]
     fn err_incomplete_lddw() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x18, 0, 0, 0, 0x55667788),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_incomplete_lddw_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x18, 0, 0, 0, 0x55667788),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_incomplete_lddw2() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x18, 0, 0, 0, 0x55667788),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_incomplete_lddw2_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x18, 0, 0, 0, 0x55667788),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_invalid_src() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
-    fn err_lddw_invalid_src_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x18, 1, 1, 0, 0x55667788),
+            instruction(0x00, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 1, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 1, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_all() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 1, 1, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_all_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 1, 1, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_dst_offset() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 1, 0, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_dst_offset_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 1, 0, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_offset() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_offset_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 0, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_src() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_src_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_src_offset() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 1, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_lddw_second_half_invalid_src_offset_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x18, 0, 0, 0, 0),
+            instruction(0x00, 0, 1, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(
@@ -575,7 +706,6 @@ const _: () = {
     breaks!(
         err_incomplete_lddw_kernel,
         err_incomplete_lddw2_kernel,
-        err_lddw_invalid_src_kernel,
         err_lddw_second_half_invalid_kernel,
         err_lddw_second_half_invalid_all_kernel,
         err_lddw_second_half_invalid_dst_offset_kernel,

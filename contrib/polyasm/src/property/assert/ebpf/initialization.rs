@@ -1,4 +1,7 @@
-use core::mem::MaybeUninit;
+use core::{
+    mem::MaybeUninit,
+    polyasm::ebpf::{execute, instruction},
+};
 
 use super::*;
 
@@ -6,21 +9,41 @@ use super::*;
 const _: () = {
     #[inline(never)]
     fn read_uninitialized_register() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0xbf, 0, 2, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn read_invalid_register() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xbf, 0, 15, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
+    }
+
+    #[inline(never)]
+    fn read_initialized_register() -> u64 {
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 2, 0, 0, 0),
+            instruction(0xbf, 0, 2, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
     }
 
     #[inline(never)]
     fn t_init_r0_before_exit(context: &[u64; 24]) -> u64 {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let _r2 = context;
-        ended()
+        const PROGRAM: [u64; 1] = [instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
+    holds!(read_initialized_register => [EBPF, LinuxSafe, XDP]);
     breaks!(
         read_uninitialized_register,
         read_invalid_register,
@@ -36,7 +59,8 @@ const _: () = {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let r1 = address(context);
         if r1 >= 0 {
-            return ended();
+            const PROGRAM: [u64; 1] = [instruction(0x95, 0, 0, 0, 0)];
+            return execute(&PROGRAM);
         }
         let mut r0: u64 = 1;
         r0 = r0.wrapping_add(2);

@@ -1,3 +1,5 @@
+use core::polyasm::ebpf::{execute, instruction};
+
 use super::*;
 
 /// `3rd/ubpf/tests/errors/err-too-many-instructions.data`,
@@ -8,39 +10,20 @@ use super::*;
 /// ends the same program at its `exit` (`R0 !read_ok`): both checkers end
 /// the load.
 const _: () = {
-    #[rustc_macro_transparency = "semiopaque"]
-    macro twice($($body:tt)*) {
-        $($body)* $($body)*
-    }
+    const PROGRAM: [u64; 65_537] = {
+        let mut program = [instruction(0xb7, 1, 0, 0, 0); 65_537];
+        program[65_536] = instruction(0x95, 0, 0, 0, 0);
+        program
+    };
 
     #[inline(never)]
     fn err_too_many_instructions() -> u64 {
-        let mut _r1: u64;
-        twice! { twice! { twice! { twice! {
-        twice! { twice! { twice! { twice! {
-        twice! { twice! { twice! { twice! {
-        twice! { twice! { twice! { twice! {
-            _r1 = 0;
-        } } } }
-        } } } }
-        } } } }
-        } } } }
-        ended()
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_too_many_instructions_kernel() -> u64 {
-        let mut _r1: u64;
-        twice! { twice! { twice! { twice! {
-        twice! { twice! { twice! { twice! {
-        twice! { twice! { twice! { twice! {
-        twice! { twice! { twice! { twice! {
-            _r1 = 0;
-        } } } }
-        } } } }
-        } } } }
-        } } } }
-        ended()
+        execute(&PROGRAM)
     }
 
     breaks!(err_too_many_instructions      => [EBPF]);
@@ -393,10 +376,18 @@ const _: () = {
     fn bpf_ldx_mem_bpf_b_small_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        let _r3: u64 = 136;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 136;
+        store8(r1, 256, r2);
+        let mut r0 = load8(r1, 256);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]
@@ -419,10 +410,18 @@ const _: () = {
     fn bpf_ldx_mem_bpf_b_large_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        let _r3: u64 = 136;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 136;
+        store8(r1, 4096, r2);
+        let mut r0 = load8(r1, 4096);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]
@@ -481,10 +480,18 @@ const _: () = {
     fn bpf_ldx_mem_bpf_h_small_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        let _r3: u64 = 34696;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 34696;
+        store16(r1, 256, r2);
+        let mut r0 = load16(r1, 256);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]
@@ -507,10 +514,18 @@ const _: () = {
     fn bpf_ldx_mem_bpf_h_large_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        let _r3: u64 = 34696;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 34696;
+        store16(r1, 8192, r2);
+        let mut r0 = load16(r1, 8192);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]
@@ -595,10 +610,18 @@ const _: () = {
     fn bpf_ldx_mem_bpf_w_small_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        let _r3: u64 = 0x85868788;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x85868788;
+        store32(r1, 256, r2);
+        let mut r0 = load32(r1, 256);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]
@@ -621,10 +644,18 @@ const _: () = {
     fn bpf_ldx_mem_bpf_w_large_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        let _r3: u64 = 0x85868788;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        let r3: u64 = 0x85868788;
+        store32(r1, 16384, r2);
+        let mut r0 = load32(r1, 16384);
+        'insn8: {
+            if r0 != r3 {
+                break 'insn8;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]
@@ -706,9 +737,17 @@ const _: () = {
     fn bpf_ldx_mem_bpf_dw_small_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        store64(r1, 256, r2);
+        let mut r0 = load64(r1, 256);
+        'insn6: {
+            if r0 != r2 {
+                break 'insn6;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]
@@ -730,9 +769,17 @@ const _: () = {
     fn bpf_ldx_mem_bpf_dw_large_positive_offset_kernel(
         context: &mut [u64; 24],
     ) -> u64 {
-        let _r1 = core::ptr::from_mut(context).cast::<u8>();
-        let _r2: u64 = 0x8182838485868788;
-        ended()
+        let r1 = core::ptr::from_mut(context).cast::<u8>();
+        let r2: u64 = 0x8182838485868788;
+        store64(r1, 32760, r2);
+        let mut r0 = load64(r1, 32760);
+        'insn6: {
+            if r0 != r2 {
+                break 'insn6;
+            }
+            r0 = 0;
+        }
+        r0
     }
 
     #[inline(never)]

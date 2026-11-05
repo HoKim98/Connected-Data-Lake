@@ -1,4 +1,4 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -126,6 +126,11 @@ pub struct BatchValues<T> {
     pub written: usize,
     pub values: Vec<Option<T>>,
 }
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// JSON strings borrow the received frame, with owned storage for escapes.
+#[derive(Deserialize, Serialize)]
+pub struct BorrowedValue<'a>(#[serde(borrow)] pub Cow<'a, str>, pub u64);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub enum Client {

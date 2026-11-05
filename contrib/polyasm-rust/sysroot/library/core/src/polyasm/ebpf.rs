@@ -31,8 +31,11 @@ pub const fn instruction(
 ///
 /// The machine starts with a 512-byte stack and its end in R10. Other
 /// registers and stack bytes acquire values through executed instructions.
-/// Integer ALU, stack loads and stores, LDDW, jumps and EXIT run with their
-/// encoded widths and operands. Register division by zero returns zero;
+/// Integer ALU, entry-stack loads and stores, LDDW, jumps, local scalar calls
+/// and EXIT run with their encoded widths and operands. Local calls preserve
+/// caller R6 through R9 and carry the callee's R0 to the continuation. Callee
+/// stack accesses retain an open result until their separate frame storage
+/// is available. Register division by zero returns zero;
 /// remainder by zero retains the dividend.
 ///
 /// # Panics

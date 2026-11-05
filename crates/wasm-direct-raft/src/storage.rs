@@ -1,4 +1,4 @@
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use core::net::SocketAddr;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -55,10 +55,11 @@ struct StoredFrame<'a> {
 impl<'a> StoredFrame<'a> {
     fn new(node: &'a Node, snapshot: bool) -> Result<Self> {
         let record = &node.record;
-        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-        // Persist every current voter, successor, learner and local identity.
-        // A historical address outside those sets changes no current quorum;
-        // the durable vote still retains its exact identity and address.
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." Persist every current voter, successor, learner
+        // and local identity. A historical address outside those sets
+        // changes no current quorum; the durable vote still retains its
+        // exact identity and address.
         let mut bootstrap = node.bootstrap(None)?;
         if let Some(voted) = record.hard.voted_for
             && !bootstrap.replicas.iter().any(|replica| replica.id == voted)
@@ -98,6 +99,7 @@ impl<'a> StoredFrame<'a> {
 struct Checkpoint {
     file: File,
     length: usize,
+    allocated: usize,
     after: Option<u64>,
 }
 
@@ -110,6 +112,10 @@ pub(crate) struct Storage {
     committed: PathBuf,
     pending: PathBuf,
     length: usize,
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // Durable whitespace reserves the inode length ahead of later frames.
+    // Every request still flushes its complete consensus changes.
+    allocated: usize,
     // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
     // The journal owner retains its current inode between durable appends.
     // Checkpoint replacement closes this descriptor before publishing another.
@@ -196,10 +202,9 @@ impl Storage {
                     let packed = STANDARD
                         .decode(packed)
                         .map_err(|_| ErrorKind::InvalidData)?;
-                    let bytes = lz4_flex::block::decompress_size_prepended(
-                        &packed,
-                    )
-                    .map_err(|_| ErrorKind::InvalidData)?;
+                    let bytes =
+                        lz4_flex::block::decompress_size_prepended(&packed)
+                            .map_err(|_| ErrorKind::InvalidData)?;
                     serde_json::from_slice(&bytes)?
                 }
                 (None, None) => {
@@ -231,13 +236,17 @@ impl Storage {
             committed,
             pending,
             length,
+            allocated: bytes.len(),
             append: None,
             applied: BTreeMap::new(),
             checkpoint_bytes: 0,
             checkpoint: None,
             slow_storage_reported: false,
         };
-        if length != bytes.len() {
+        if bytes[length..]
+            .iter()
+            .any(|byte| !byte.is_ascii_whitespace())
+        {
             // A torn, unacknowledged final frame leaves the complete durable
             // prefix intact. Publish that prefix before appending another one.
             storage.replace(&bytes[..length]).await?;
@@ -275,8 +284,7 @@ impl Storage {
         }
         for (partition, node) in nodes {
             if replace || node.dirty {
-                self.applied
-                    .insert(*partition, node.record.journal.base());
+                self.applied.insert(*partition, node.record.journal.base());
             }
         }
         if !replace
@@ -308,11 +316,25 @@ impl Storage {
                 )
                 .await?,
                 length: 0,
+                allocated: 0,
                 after: None,
             });
         }
         let checkpoint =
             self.checkpoint.as_mut().ok_or(ErrorKind::InvalidData)?;
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." Prepare bounded extents while the current journal
+        // remains durable. Copying and subsequent appends replace only
+        // whitespace in that inode.
+        let reserved = reserve_length(checkpoint.length)?;
+        if checkpoint.allocated < reserved {
+            let next = checkpoint
+                .allocated
+                .saturating_add(consts::JOURNAL_RESERVE_STEP)
+                .min(reserved);
+            reserve(&checkpoint.file, checkpoint.allocated, next).await?;
+            checkpoint.allocated = next;
+        }
         let next: Vec<_> = nodes
             .iter()
             .filter(|(partition, _)| {
@@ -337,9 +359,11 @@ impl Storage {
         let bytes = serde_json::to_vec(&records)?;
         write_bytes(&checkpoint.file, checkpoint.length, &bytes).await?;
         checkpoint.length += bytes.len();
-        if nodes
-            .last_key_value()
-            .is_none_or(|(partition, _)| Some(*partition) == checkpoint.after)
+        checkpoint.allocated = checkpoint.allocated.max(checkpoint.length);
+        if checkpoint.allocated >= reserve_length(checkpoint.length)?
+            && nodes.last_key_value().is_none_or(|(partition, _)| {
+                Some(*partition) == checkpoint.after
+            })
         {
             let checkpoint =
                 self.checkpoint.take().ok_or(ErrorKind::InvalidData)?;
@@ -347,7 +371,12 @@ impl Storage {
                 let _ = checkpoint.file.close().await;
                 return Err(error);
             }
-            self.publish(checkpoint.file, checkpoint.length).await?;
+            self.publish(
+                checkpoint.file,
+                checkpoint.length,
+                checkpoint.allocated,
+            )
+            .await?;
             self.checkpoint_bytes = checkpoint.length;
         }
         Ok(())
@@ -368,6 +397,18 @@ impl Storage {
             );
         }
         let file = self.append.as_ref().ok_or(ErrorKind::InvalidData)?;
+        let end = self
+            .length
+            .checked_add(bytes.len())
+            .ok_or(ErrorKind::InvalidData)?;
+        if end > self.allocated {
+            let allocated = end
+                .div_ceil(consts::JOURNAL_RESERVE_STEP)
+                .checked_mul(consts::JOURNAL_RESERVE_STEP)
+                .ok_or(ErrorKind::InvalidData)?;
+            reserve(file, self.allocated, allocated).await?;
+            self.allocated = allocated;
+        }
         // 교시: "최악의 경우가 80ms 내에 반응할 수 있도록"
         // Report the first durable append exceeding the request budget.
         // Each owner emits at most one small storage diagnostic.
@@ -375,7 +416,8 @@ impl Storage {
         write_bytes(file, self.length, bytes).await?;
         let written = builtins::clock::wall_clock_now().await?.as_millisecond();
         file.flush().await?;
-        let finished = builtins::clock::wall_clock_now().await?.as_millisecond();
+        let finished =
+            builtins::clock::wall_clock_now().await?.as_millisecond();
         self.length += bytes.len();
         if !self.slow_storage_reported
             && finished - started > consts::STORAGE_BUDGET_MILLISECONDS
@@ -426,17 +468,29 @@ impl Storage {
             FileOptions::default().create().truncate().write_only(),
         )
         .await?;
-        if let Err(error) = write(&file, 0, bytes).await {
+        let allocated = reserve_length(bytes.len())?;
+        let written = async {
+            write_bytes(&file, 0, bytes).await?;
+            reserve(&file, bytes.len(), allocated).await?;
+            file.flush().await
+        }
+        .await;
+        if let Err(error) = written {
             let _ = file.close().await;
             return Err(error);
         }
-        self.publish(file, bytes.len()).await
+        self.publish(file, bytes.len(), allocated).await
     }
 
     // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
     // Renaming a durable checkpoint preserves its already open inode owner.
     // Later appends reuse that descriptor after the directory is durable.
-    async fn publish(&mut self, file: File, length: usize) -> Result<()> {
+    async fn publish(
+        &mut self,
+        file: File,
+        length: usize,
+        allocated: usize,
+    ) -> Result<()> {
         let published = async {
             self.close().await?;
             builtins::fs::rename(&self.pending, &self.committed).await?;
@@ -457,13 +511,29 @@ impl Storage {
         }
         self.append = Some(file);
         self.length = length;
+        self.allocated = allocated;
         Ok(())
     }
 }
 
-async fn write(file: &File, base: usize, bytes: &[u8]) -> Result<()> {
-    write_bytes(file, base, bytes).await?;
-    file.flush().await
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+fn reserve_length(length: usize) -> Result<usize> {
+    length
+        .max(consts::JOURNAL_RESERVE_BYTES)
+        .div_ceil(consts::JOURNAL_RESERVE_BYTES)
+        .checked_mul(consts::JOURNAL_RESERVE_BYTES)
+        .ok_or_else(|| ErrorKind::InvalidData.into())
+}
+
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고"
+async fn reserve(file: &File, mut start: usize, end: usize) -> Result<()> {
+    let bytes = vec![consts::JOURNAL_PADDING; consts::JOURNAL_RESERVE_STEP];
+    while start < end {
+        let length = (end - start).min(bytes.len());
+        write_bytes(file, start, &bytes[..length]).await?;
+        start += length;
+    }
+    Ok(())
 }
 
 async fn write_bytes(file: &File, base: usize, bytes: &[u8]) -> Result<()> {
@@ -504,5 +574,5 @@ fn frames<T: DeserializeOwned>(
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(bytes.len())
+    Ok(length)
 }

@@ -1,3 +1,5 @@
+use core::polyasm::ebpf::{execute, execute_with};
+
 use super::*;
 
 /// Scalar and memory operations from `progs/verifier_bounds.c:20`.
@@ -200,6 +202,8 @@ const _: () = {
 };
 
 /// Scalar and memory operations from `progs/verifier_bounds.c:301`.
+/// The input descriptor binds all eight bytes; register arithmetic keeps
+/// the original 64-bit offsets across both target pointer widths.
 const _: () = {
     #[inline(never)]
     fn of_boundary_crossing_range_1(value: Option<&[u8; 8]>) -> u64 {
@@ -207,15 +211,20 @@ const _: () = {
         let Some(value) = value else {
             return 0;
         };
-        let r0 = value.as_ptr();
-        let mut r1 = load8(r0, 0);
-        r1 = r1.wrapping_add(0xffffff80 >> 1);
-        r1 = r1.wrapping_add(0xffffff80 >> 1);
-        r1 = u64::from(low32(r1).wrapping_add(0));
-        r1 = r1.wrapping_sub(0xffffff80 >> 1);
-        r1 = r1.wrapping_sub(0xffffff80 >> 1);
-        let _r0 = r0.wrapping_add(offset(r1));
-        0
+        const PROGRAM: [u64; 11] = [
+            0x0000_0000_0000_2018,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0171,
+            0x7fff_ffc0_0000_0107,
+            0x7fff_ffc0_0000_0107,
+            0x0000_0000_0000_0104,
+            0x7fff_ffc0_0000_0117,
+            0x7fff_ffc0_0000_0117,
+            0x0000_0000_0000_100f,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 8>(&PROGRAM, 0, value)
     }
 
     #[inline(never)]
@@ -224,15 +233,20 @@ const _: () = {
         let Some(value) = value else {
             return 0;
         };
-        let r0 = value.as_ptr();
-        let mut r1 = load8(r0, 0);
-        r1 = r1.wrapping_add(0xffffff80 >> 1);
-        r1 = r1.wrapping_add(0xffffff80 >> 1);
-        r1 = u64::from(low32(r1));
-        r1 = r1.wrapping_sub(0xffffff80 >> 1);
-        r1 = r1.wrapping_sub(0xffffff80 >> 1);
-        let _r0 = r0.wrapping_add(offset(r1));
-        0
+        const PROGRAM: [u64; 11] = [
+            0x0000_0000_0000_2018,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0171,
+            0x7fff_ffc0_0000_0107,
+            0x7fff_ffc0_0000_0107,
+            0x0000_0000_0000_11bc,
+            0x7fff_ffc0_0000_0117,
+            0x7fff_ffc0_0000_0117,
+            0x0000_0000_0000_100f,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 8>(&PROGRAM, 0, value)
     }
 
     breaks!(of_boundary_crossing_range_1, of_boundary_crossing_range_2 => [LinuxSafe, XDP]);
@@ -244,12 +258,18 @@ const _: () = {
     fn after_wrapping_32_bit_addition(value: Option<&[u8; 8]>) -> u64 {
         let _key: u64 = 0;
         if let Some(value) = value {
-            let mut r0 = value.as_ptr();
-            let mut r1: u64 = 0x7fffffff;
-            r1 = r1.wrapping_add(0x7fffffff);
-            r1 = u64::from(low32(r1).wrapping_add(2));
-            r0 = r0.wrapping_add(offset(r1));
-            let _r0 = load8(r0, 0);
+            const PROGRAM: [u64; 9] = [
+                0x0000_0000_0000_2018,
+                0x0000_0000_0000_0000,
+                0x7fff_ffff_0000_01b7,
+                0x7fff_ffff_0000_0107,
+                0x0000_0002_0000_0104,
+                0x0000_0000_0000_100f,
+                0x0000_0000_0000_0071,
+                0x0000_0000_0000_00b7,
+                0x0000_0000_0000_0095,
+            ];
+            return execute_with::<0, 9, 8>(&PROGRAM, 0, value);
         }
         0
     }
@@ -313,13 +333,18 @@ const _: () = {
         let Some(value) = value else {
             return 0;
         };
-        let r0 = value.as_ptr();
-        let mut r1: u64 = 2;
-        r1 <<= 31;
-        r1 = u64::from(low32(r1) >> 31);
-        r1 = u64::from(low32(r1).wrapping_sub(2));
-        let _r0 = r0.wrapping_add(offset(r1));
-        0
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_2018,
+            0x0000_0000_0000_0000,
+            0x0000_0002_0000_01b7,
+            0x0000_001f_0000_0167,
+            0x0000_001f_0000_0174,
+            0x0000_0002_0000_0114,
+            0x0000_0000_0000_100f,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 8>(&PROGRAM, 0, value)
     }
 
     holds!(shift_with_oversized_count_operand => [EBPF]);
@@ -385,32 +410,34 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn _32bit_and_64bit_arithmetic_test1() -> u64 {
-        let r0: u64 = 0;
-        let mut r1 = i64::from(-1_i32).cast_unsigned();
-        r1 <<= 32;
-        r1 = r1.wrapping_add(1);
-        if low32(r1) > 1 {
-            return ended();
-        }
-        r1 = r1.wrapping_add(1);
-        if low32(r1) > 2 {
-            return ended();
-        }
-        r0
+        execute(&[
+            0x0000_0000_0000_00b7,
+            0xffff_ffff_0000_01b7,
+            0x0000_0020_0000_0167,
+            0x0000_0001_0000_0107,
+            0x0000_0001_0003_0126,
+            0x0000_0001_0000_0107,
+            0x0000_0002_0001_0126,
+            0x0000_0000_0001_0005,
+            0x0000_0000_ffff_0079,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     #[inline(never)]
     fn _32bit_and_64bit_arithmetic_test2() -> u64 {
-        let r0: u64 = 0;
-        let mut r1 = i64::from(-1_i32).cast_unsigned();
-        r1 <<= 32;
-        r1 = r1.wrapping_add(1);
-        let r2: u64 = 3;
-        r1 = u64::from(low32(r1).wrapping_add(1));
-        if r1 > r2 {
-            return ended();
-        }
-        r0
+        execute(&[
+            0x0000_0000_0000_00b7,
+            0xffff_ffff_0000_01b7,
+            0x0000_0020_0000_0167,
+            0x0000_0001_0000_0107,
+            0x0000_0003_0000_02b7,
+            0x0000_0001_0000_0104,
+            0x0000_0000_0001_212d,
+            0x0000_0000_0001_0005,
+            0x0000_0000_ffff_0079,
+            0x0000_0000_0000_0095,
+        ])
     }
 
     holds!(_32bit_and_64bit_arithmetic_test1, _32bit_and_64bit_arithmetic_test2 => [LinuxSafe, XDP]);
@@ -1069,32 +1096,30 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn bounds_deduct_positive_overlap(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
-        let r1: u64 = 0xffffffffffffff00;
-        if r0 > r1 {
-            return 0;
-        }
-        if r0 < 128 {
-            return 0;
-        }
-        let _r10 = ended();
-        0
+        const PROGRAM: [u64; 7] = [
+            0x0000_0000_0008_00bf,
+            0xffff_ff00_0000_01b7,
+            0x0000_0000_0002_102d,
+            0x0000_0080_0001_00a5,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn bounds_deduct_two_overlaps(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = i64::from(low8(r0).cast_signed()).cast_unsigned();
-        let r1: u64 = 0xffffffffffffff80;
-        if r0 > r1 {
-            return 0;
-        }
-        if r0 < 128 {
-            return 0;
-        }
-        let _r10 = ended();
-        0
+        const PROGRAM: [u64; 7] = [
+            0x0000_0000_0008_00bf,
+            0xffff_ff80_0000_01b7,
+            0x0000_0000_0002_102d,
+            0x0000_0080_0001_00a5,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     holds!(bounds_deduct_positive_overlap => [LinuxSafe, XDP]);
@@ -1110,31 +1135,33 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jne_disagreeing_tnums(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0));
-        r0 >>= 30;
-        r0 <<= 30;
-        let mut r1 = r0;
-        r1 = r1.wrapping_add(1024);
-        if r1 == r0 {
-            let _r10 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_0000_00bc,
+            0x0000_001e_0000_0077,
+            0x0000_001e_0000_0067,
+            0x0000_0000_0000_01bf,
+            0x0000_0400_0000_0107,
+            0x0000_0000_0001_015d,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn jeq_disagreeing_tnums(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0));
-        r0 >>= 30;
-        r0 <<= 30;
-        let mut r1 = r0;
-        r1 = r1.wrapping_add(1024);
-        if r1 != r0 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_00bc,
+            0x0000_001e_0000_0077,
+            0x0000_001e_0000_0067,
+            0x0000_0000_0000_01bf,
+            0x0000_0400_0000_0107,
+            0x0000_0000_0001_011d,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     holds!(jne_disagreeing_tnums, jeq_disagreeing_tnums => [LinuxSafe, XDP]);
@@ -1281,51 +1308,41 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn bounds_refinement_tnum_umax(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 |= 0xe0;
-        r0 &= 0xf0;
-        if r0 == 0xe0 {
-            return r0;
-        }
-        if r0 == 0xf0 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 6] = [
+            0x0000_00e0_0000_0047,
+            0x0000_00f0_0000_0057,
+            0x0000_00e0_0002_0015,
+            0x0000_00f0_0001_0015,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 6, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn bounds_refinement_tnum_umin(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 |= 0xe1;
-        r0 &= 0xf1;
-        if r0 == 0xf1 {
-            return r0;
-        }
-        if r0 == 0xe1 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 6] = [
+            0x0000_00e1_0000_0047,
+            0x0000_00f1_0000_0057,
+            0x0000_00f1_0002_0015,
+            0x0000_00e1_0001_0015,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 6, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn bounds_refinement_tnum_middle(random: u64) -> u64 {
-        let r0 = random;
-        if r0 & 0x0f != 0 {
-            return r0;
-        }
-        if r0 > 0x7df {
-            return r0;
-        }
-        if r0 < 0x7cf {
-            return r0;
-        }
-        if r0 == 0x7d0 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 6] = [
+            0x0000_000f_0004_0045,
+            0x0000_07df_0003_0025,
+            0x0000_07cf_0002_00a5,
+            0x0000_07d0_0001_0015,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 6, 0>(&PROGRAM, random, &[])
     }
 
     holds!(bounds_refinement_tnum_umax, bounds_refinement_tnum_umin, bounds_refinement_tnum_middle => [LinuxSafe, XDP]);
@@ -1346,34 +1363,26 @@ const _: () = {
     #[allow(unused_comparisons)]
     #[inline(never)]
     fn bounds_refinement_several_overlaps(random: u64) -> u64 {
-        let r0 = random;
-        if r0 < 0 {
-            return r0;
-        }
-        if r0 > 1 {
-            return r0;
-        }
-        if r0 == 1 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 5] = [
+            0x0000_0000_0003_00a5,
+            0x0000_0001_0002_0025,
+            0x0000_0001_0001_0015,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 5, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn bounds_refinement_multiple_overlaps(random: u64) -> u64 {
-        let r0 = random;
-        if r0 < 0xf {
-            return r0;
-        }
-        if r0 > 0x10 {
-            return r0;
-        }
-        if r0 == 0x10 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 5] = [
+            0x0000_000f_0003_00a5,
+            0x0000_0010_0002_0025,
+            0x0000_0010_0001_0015,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 5, 0>(&PROGRAM, random, &[])
     }
 
     breaks!(bounds_refinement_several_overlaps, bounds_refinement_multiple_overlaps => [LinuxSafe, XDP]);
@@ -1389,39 +1398,29 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn signed_unsigned_intersection32_case1(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 0xffffffff);
-        if low32(r0) < 0x3 {
-            return r0;
-        }
-        if low32(r0).cast_signed() > 0x1 {
-            return r0;
-        }
-        if low32(r0).cast_signed() < 0x0 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 6] = [
+            0xffff_ffff_0000_0054,
+            0x0000_0003_0003_00a6,
+            0x0000_0001_0002_0066,
+            0x0000_0000_0001_00c6,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 6, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn signed_unsigned_intersection32_case2(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 0xffffffff);
-        if low32(r0) > 0x80000003 {
-            return r0;
-        }
-        if low32(r0).cast_signed() < -3 {
-            return r0;
-        }
-        if low32(r0).cast_signed() > 5 {
-            return r0;
-        }
-        if low32(r0) <= 5 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 7] = [
+            0xffff_ffff_0000_0054,
+            0x8000_0003_0004_0026,
+            0xffff_fffd_0003_00c6,
+            0x0000_0005_0002_0066,
+            0x0000_0005_0001_00b6,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     holds!(signed_unsigned_intersection32_case1, signed_unsigned_intersection32_case2 => [LinuxSafe, XDP]);
@@ -1439,24 +1438,16 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn refinement_32bounds_not_overwriting_64bounds(random: u64) -> u64 {
-        let r0 = random;
-        if low32(r0) < 2 {
-            return r0;
-        }
-        if low32(r0) > 3 {
-            return r0;
-        }
-        if r0.cast_signed() > 2 {
-            return r0;
-        }
-        if r0 > 19 {
-            return r0;
-        }
-        if r0 == 2 {
-            return r0;
-        }
-        let _r10 = ended();
-        r0
+        const PROGRAM: [u64; 7] = [
+            0x0000_0002_0005_00a6,
+            0x0000_0003_0004_0026,
+            0x0000_0002_0003_0065,
+            0x0000_0013_0002_0025,
+            0x0000_0002_0001_0015,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, random, &[])
     }
 
     holds!(refinement_32bounds_not_overwriting_64bounds => [LinuxSafe, XDP]);
@@ -1536,16 +1527,17 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn tnums_equal_impossible_constant(random: u64) -> u64 {
-        let r0 = random;
-        let mut r5 = r0;
-        r5 &= 0xfffffffffffffffc;
-        let mut r7 = r0;
-        r7 &= 0x1;
-        r7 = r7.wrapping_add_signed(-43);
-        if low32(r5) == low32(r7) {
-            let _r10 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_0000_05bf,
+            0xffff_fffc_0000_0557,
+            0x0000_0000_0000_07bf,
+            0x0000_0001_0000_0757,
+            0xffff_ffd5_0000_0707,
+            0x0000_0000_0001_755e,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, random, &[])
     }
 
     holds!(tnums_equal_impossible_constant => [LinuxSafe, XDP]);
@@ -1562,58 +1554,50 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn deduce64_from_32_before_block_start(random: u64) -> u64 {
-        let r0 = random;
-        let mut r1: u64 = 0x100000008;
-        if r0 < r1 {
-            return r0;
-        }
-        r1 = 0x300000001;
-        if r0 > r1 {
-            return r0;
-        }
-        if low32(r0) < 2 {
-            return r0;
-        }
-        if low32(r0) > 5 {
-            return r0;
-        }
-        let r2: u64 = 0x200000002;
-        let r3: u64 = 0x200000005;
-        if r0 < r2 {
-            let _r10 = ended();
-        }
-        if r0 > r3 {
-            let _r10 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 17] = [
+            0x0000_0008_0000_0118,
+            0x0000_0001_0000_0000,
+            0x0000_0000_000d_10ad,
+            0x0000_0001_0000_0118,
+            0x0000_0003_0000_0000,
+            0x0000_0000_000a_102d,
+            0x0000_0002_0009_00a6,
+            0x0000_0005_0008_0026,
+            0x0000_0002_0000_0218,
+            0x0000_0002_0000_0000,
+            0x0000_0005_0000_0318,
+            0x0000_0002_0000_0000,
+            0x0000_0000_0001_203d,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0001_30bd,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 17, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn deduce64_from_32_wrapping_32bit(random: u64) -> u64 {
-        let r0 = random;
-        let mut r1: u64 = 0x100000006;
-        if r0 < r1 {
-            return r0;
-        }
-        r1 = 0x2ffffffef;
-        if r0 > r1 {
-            return r0;
-        }
-        if low32(r0).cast_signed() < -16 {
-            return r0;
-        }
-        if low32(r0).cast_signed() > 5 {
-            return r0;
-        }
-        let r1: u64 = 0x1fffffff0;
-        let r2: u64 = 0x200000005;
-        if r0 < r1 {
-            let _r10 = ended();
-        }
-        if r0 > r2 {
-            let _r10 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 17] = [
+            0x0000_0006_0000_0118,
+            0x0000_0001_0000_0000,
+            0x0000_0000_000d_10ad,
+            0xffff_ffef_0000_0118,
+            0x0000_0002_0000_0000,
+            0x0000_0000_000a_102d,
+            0xffff_fff0_0009_00c6,
+            0x0000_0005_0008_0066,
+            0xffff_fff0_0000_0118,
+            0x0000_0001_0000_0000,
+            0x0000_0005_0000_0218,
+            0x0000_0002_0000_0000,
+            0x0000_0000_0001_103d,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0001_20bd,
+            0x0000_0000_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 17, 0>(&PROGRAM, random, &[])
     }
 
     holds!(deduce64_from_32_before_block_start, deduce64_from_32_wrapping_32bit => [LinuxSafe, XDP]);
@@ -1678,7 +1662,7 @@ const _: () = {
             }
         }
         if r0 == 0x100 {
-            r0 = ended();
+            r0 = core::polyasm::ebpf::alu::<0x37, 0>(r0, 0);
         }
         r0
     }
@@ -1725,7 +1709,7 @@ const _: () = {
                 break 'l0;
             }
         }
-        r0 = r0.wrapping_sub(address(context));
+        r0 = core::polyasm::ebpf::alu::<0x1f, 0>(r0, address(context));
         r0
     }
 
@@ -1749,7 +1733,7 @@ const _: () = {
         let context = core::ptr::from_ref(context).cast::<u8>();
         let mut r0: u64 = 0;
         if r0.cast_signed() < 1 {
-            r0 = r0.wrapping_sub(address(context));
+            r0 = core::polyasm::ebpf::alu::<0x1f, 0>(r0, address(context));
         }
         r0
     }
@@ -1761,7 +1745,7 @@ const _: () = {
         if r0.cast_signed() < 0 {
             return r0;
         }
-        r0 = r0.wrapping_sub(address(context));
+        r0 = core::polyasm::ebpf::alu::<0x1f, 0>(r0, address(context));
         r0
     }
 
@@ -1774,7 +1758,7 @@ const _: () = {
                 break 'l0;
             }
         }
-        r0 = r0.wrapping_sub(address(context));
+        r0 = core::polyasm::ebpf::alu::<0x1f, 0>(r0, address(context));
         r0
     }
 
@@ -1995,9 +1979,9 @@ const _: () = {
             return 0;
         }
         let _r0 = r0.wrapping_add(offset(r8));
-        let _r0: u64 = 0;
+        let r0: u64 = 0;
         // `*(u8 *)(r8 + 0) = r0` stores through the scalar `r8`.
-        let _store = ended();
+        store8(core::ptr::with_exposed_provenance_mut(offset(r8)), 0, r0);
         0
     }
 
@@ -2016,9 +2000,9 @@ const _: () = {
             return 0;
         }
         let _r0 = r0.wrapping_add(offset(r8));
-        let _r0: u64 = 0;
+        let r0: u64 = 0;
         // `*(u8 *)(r8 + 0) = r0` stores through the scalar `r8`.
-        let _store = ended();
+        store8(core::ptr::with_exposed_provenance_mut(offset(r8)), 0, r0);
         0
     }
 
@@ -2199,6 +2183,7 @@ const _: () = {
             return 0;
         }
         let r0 = r0.wrapping_add(offset(r1));
+        r1 = 0;
         store8(r0, 0, r1);
         0
     }
@@ -2329,20 +2314,29 @@ macro compare {
 
 /// The two sides of the comparison: `call 0xDEAD` on the side the range
 /// analysis of the generator rules out (the false side for `1`, the true
-/// side for `0`), and two `exit` for `_`.
+/// side for `0`), and two `exit` for `_`. Each CALL uses the
+/// comparison-domain r7 as its initial R0 and retains the following EXIT.
 #[rustc_macro_transparency = "semiopaque"]
 macro sides {
-    (1, $taken:expr) => {
+    (1, $taken:expr, $r0:expr) => {
         if !($taken) {
-            let _poison = ended();
+            let _poison = execute_with::<0, 2, 0>(
+                &[0x0000_dead_0000_0085, 0x0000_0000_0000_0095],
+                $r0,
+                &[],
+            );
         }
     },
-    (0, $taken:expr) => {
+    (0, $taken:expr, $r0:expr) => {
         if $taken {
-            let _poison = ended();
+            let _poison = execute_with::<0, 2, 0>(
+                &[0x0000_dead_0000_0085, 0x0000_0000_0000_0095],
+                $r0,
+                &[],
+            );
         }
     },
-    (_, $taken:expr) => {
+    (_, $taken:expr, $r0:expr) => {
         let _taken = $taken;
     },
 }
@@ -2376,12 +2370,12 @@ const _: () = {
                 let r7 = draw!($init, pid_r7);
                 setup!($init, r6, $xa, $xb);
                 setup!($init, r7, $ya, $yb);
-                sides!($lt, compare!($cond, <, r6, r7));
-                sides!($le, compare!($cond, <=, r6, r7));
-                sides!($gt, compare!($cond, >, r6, r7));
-                sides!($ge, compare!($cond, >=, r6, r7));
-                sides!($eq, compare!($cond, ==, r6, r7));
-                sides!($ne, compare!($cond, !=, r6, r7));
+                sides!($lt, compare!($cond, <, r6, r7), draw!($cond, r7));
+                sides!($le, compare!($cond, <=, r6, r7), draw!($cond, r7));
+                sides!($gt, compare!($cond, >, r6, r7), draw!($cond, r7));
+                sides!($ge, compare!($cond, >=, r6, r7), draw!($cond, r7));
+                sides!($eq, compare!($cond, ==, r6, r7), draw!($cond, r7));
+                sides!($ne, compare!($cond, !=, r6, r7), draw!($cond, r7));
                 draw!($cond, r7)
             }
 

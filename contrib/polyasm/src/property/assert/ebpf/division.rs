@@ -614,7 +614,7 @@ const _: () = {
         r1 = u64::from(low32(r1) | 1);
         r1 = u64::from(div32(low32(r1), 3));
         if low32(r1) > 3 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -627,7 +627,7 @@ const _: () = {
         let r2 = u64::from(0_u32);
         r1 = u64::from(div32(low32(r1), low32(r2)));
         if low32(r1) != 0 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -639,7 +639,7 @@ const _: () = {
         r1 |= 1;
         r1 = div64(r1, 3);
         if r1 > 3 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -652,7 +652,7 @@ const _: () = {
         let r2: u64 = 0;
         r1 = div64(r1, r2);
         if r1 != 0 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -664,7 +664,7 @@ const _: () = {
         r1 = u64::from(low32(r1) | 1);
         r1 = u64::from(mod32(low32(r1), 3));
         if low32(r1) > 3 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -676,13 +676,13 @@ const _: () = {
         r1 = u64::from(low32(r1) | 1);
         r1 = u64::from(mod32(low32(r1), 10));
         if low32(r1) < 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if low32(r1) > 9 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if low32(r1) & 1 != 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -695,13 +695,13 @@ const _: () = {
         let r2 = u64::from(0_u32);
         r1 = u64::from(mod32(low32(r1), low32(r2)));
         if low32(r1) < 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if low32(r1) > 9 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if low32(r1) & 1 != 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -713,7 +713,7 @@ const _: () = {
         r1 |= 1;
         r1 = mod64(r1, 3);
         if r1 > 3 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -725,13 +725,13 @@ const _: () = {
         r1 |= 1;
         r1 = mod64(r1, 10);
         if r1 < 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if r1 > 9 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if r1 & 1 != 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -744,13 +744,13 @@ const _: () = {
         let r2: u64 = 0;
         r1 = mod64(r1, r2);
         if r1 < 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if r1 > 9 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if r1 & 1 != 1 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -803,10 +803,10 @@ const _: () = {
                         .cast_unsigned(),
                 );
                 if low32(r1).cast_signed() $check1 $limit1 {
-                    return ended();
+                    return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
                 }
                 if low32(r1).cast_signed() $check2 $limit2 {
-                    return ended();
+                    return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
                 }
                 0
             }
@@ -835,10 +835,10 @@ const _: () = {
                 r1 = $operation(r1.cast_signed(), divisor64!($divisor))
                     .cast_unsigned();
                 if r1.cast_signed() $check1 $limit1 {
-                    return ended();
+                    return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
                 }
                 if r1.cast_signed() $check2 $limit2 {
-                    return ended();
+                    return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
                 }
                 0
             }
@@ -908,7 +908,7 @@ const _: () = {
                 .cast_unsigned(),
         );
         if low32(r1) != 0 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -921,7 +921,7 @@ const _: () = {
         let r2: u64 = 0;
         r1 = sdiv64(r1.cast_signed(), r2.cast_signed()).cast_unsigned();
         if r1 != 0 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -941,10 +941,10 @@ const _: () = {
                 .cast_unsigned(),
         );
         if low32(r1).cast_signed() < -8 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if low32(r1).cast_signed() > 10 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -961,10 +961,10 @@ const _: () = {
         let r2: u64 = 0;
         r1 = smod64(r1.cast_signed(), r2.cast_signed()).cast_unsigned();
         if r1.cast_signed() < -8 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         if r1.cast_signed() > 10 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -1023,7 +1023,10 @@ const _: () = {
         if low32(r1).cast_signed() <= low32(r2).cast_signed() {
             r1 = u64::from(smod32(low32(r1).cast_signed(), -1).cast_unsigned());
             if low32(r1) != 0 {
-                return ended();
+                return load64(
+                    core::ptr::with_exposed_provenance(offset(r1)),
+                    0,
+                );
             }
         }
         0
@@ -1037,7 +1040,10 @@ const _: () = {
         if r1.cast_signed() <= r2.cast_signed() {
             r1 = smod64(r1.cast_signed(), -1).cast_unsigned();
             if r1 != 0 {
-                return ended();
+                return load64(
+                    core::ptr::with_exposed_provenance(offset(r1)),
+                    0,
+                );
             }
         }
         0
@@ -1067,7 +1073,7 @@ const _: () = {
         let mut r1 = u64::from(i32::MIN.cast_unsigned());
         r1 = u64::from(sdiv32(low32(r1).cast_signed(), -1).cast_unsigned());
         if low32(r1) != i32::MIN.cast_unsigned() {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -1078,7 +1084,7 @@ const _: () = {
         r1 = sdiv64(r1.cast_signed(), -1).cast_unsigned();
         let r2 = i64::MIN.cast_unsigned();
         if r1 != r2 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -1088,7 +1094,7 @@ const _: () = {
         let mut r1 = u64::from(i32::MIN.cast_unsigned());
         r1 = u64::from(smod32(low32(r1).cast_signed(), -1).cast_unsigned());
         if low32(r1) != 0 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -1098,7 +1104,7 @@ const _: () = {
         let mut r1 = i64::MIN.cast_unsigned();
         r1 = smod64(r1.cast_signed(), -1).cast_unsigned();
         if r1 != 0 {
-            return ended();
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }

@@ -510,7 +510,7 @@ const _: () = {
             && b != 101
             && b != 111
         {
-            let _r0 = ended();
+            let _r0 = core::polyasm::ebpf::alu::<0x37, 0>(c, 0);
         }
         let r0 = 1000_u64.wrapping_mul(a).wrapping_add(b).wrapping_add(c);
         u64::from(low32(r0))
@@ -642,7 +642,7 @@ const _: () = {
             if ctx.c != 7 {
                 break 'l1;
             }
-            let _r1 = ended();
+            let _r1 = core::polyasm::ebpf::alu::<0x37, 0>(ctx.c, 0);
         }
         0
     }
@@ -1493,14 +1493,21 @@ const _: () = {
         let ctx = core::ptr::from_ref(context).cast::<u8>();
         let mut i: u64 = 0;
         let mut sum: u64 = 0;
-        loop {
-            i += 1;
-            sum = sum.wrapping_add(load64(ctx, 80));
-            if i >= 0x100000000 {
-                break;
+        let i = ptr::from_mut(&mut i);
+        let sum = ptr::from_mut(&mut sum);
+        // SAFETY: both pointers name initialized, aligned local u64 slots.
+        unsafe {
+            loop {
+                i.write_volatile(i.read_volatile().wrapping_add(1));
+                sum.write_volatile(
+                    sum.read_volatile().wrapping_add(load64(ctx, 80)),
+                );
+                if i.read_volatile() >= 0x100000000 {
+                    break;
+                }
             }
+            sum.read_volatile()
         }
-        sum
     }
 
     breaks!(while_true      => [LinuxSafe, XDP]);

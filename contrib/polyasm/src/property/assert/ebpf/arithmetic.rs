@@ -1,3 +1,5 @@
+use core::polyasm::ebpf::{execute, execute_with, instruction};
+
 use super::*;
 
 /// `verifier/basic_instr.c:2`, "add+sub+mul": `1 + 2 - 3 - 1` times 3
@@ -347,7 +349,8 @@ const _: () = {
     fn invalid_and_of_negative_number(value: Option<&mut [u8; 48]>) -> u64 {
         let _key: u64 = 0;
         let Some(r0) = value else {
-            return ended();
+            store64(core::ptr::null_mut(), 0, 4);
+            return 0;
         };
         let mut r1 = u64::from(r0[0]);
         r1 &= (-4_i64).cast_unsigned();
@@ -400,14 +403,16 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn known_subreg_with_unknown_reg(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 <<= 32;
-        r0 = r0.wrapping_add(1);
-        r0 &= i64::from(0xFFFF1234_u32.cast_signed()).cast_unsigned();
-        if low32(r0) >= 1 {
-            return ended();
-        }
-        0
+        const PROGRAM: [u64; 7] = [
+            0x0000_0020_0000_0067,
+            0x0000_0001_0000_0007,
+            0xffff_1234_0000_0057,
+            0x0000_0001_0001_00a6,
+            0x0000_0000_0200_1161,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, random, &[])
     }
 
     holds!(
@@ -415,7 +420,8 @@ const _: () = {
     );
 };
 
-/// Scalar and memory operations from `progs/verifier_mul.c:11`.
+/// `progs/verifier_mul.c:11`: mask with 2, set bit 0, multiply by 3,
+/// and mask with 4. The resulting scalar selects return 1 or return 0.
 const _: () = {
     #[inline(never)]
     fn mul_precise(random: u64) -> u64 {
@@ -425,7 +431,7 @@ const _: () = {
         r0 = r0.wrapping_mul(0x3);
         r0 &= 0x4;
         if r0 != 0 {
-            return ended();
+            return 1;
         }
         0
     }
@@ -5192,10 +5198,145 @@ const _: () = {
 
     #[inline(never)]
     fn int_xor_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 58] = [
+            instruction(0x1f, 0, 0, 0, 0),
+            instruction(0xaf, 1, 1, 0, 0),
+            instruction(0x1d, 0, 1, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0xb7, 0, 0, 0, 10),
+            instruction(0xb7, 1, 0, 0, -1),
+            instruction(0x1f, 1, 1, 0, 0),
+            instruction(0xaf, 2, 2, 0, 0),
+            instruction(0x1d, 1, 2, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 2, 2, 0, 0),
+            instruction(0xaf, 3, 3, 0, 0),
+            instruction(0xb7, 0, 0, 0, 10),
+            instruction(0xb7, 1, 0, 0, -1),
+            instruction(0x1d, 2, 3, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 3, 3, 0, 0),
+            instruction(0xaf, 4, 4, 0, 0),
+            instruction(0xb7, 2, 0, 0, 1),
+            instruction(0xb7, 5, 0, 0, -1),
+            instruction(0x1d, 3, 4, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 4, 4, 0, 0),
+            instruction(0xaf, 5, 5, 0, 0),
+            instruction(0xb7, 3, 0, 0, 1),
+            instruction(0xb7, 7, 0, 0, -1),
+            instruction(0x1d, 5, 4, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0xb7, 5, 0, 0, 1),
+            instruction(0x1f, 5, 5, 0, 0),
+            instruction(0xaf, 6, 6, 0, 0),
+            instruction(0xb7, 1, 0, 0, 1),
+            instruction(0xb7, 8, 0, 0, -1),
+            instruction(0x1d, 5, 6, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 6, 6, 0, 0),
+            instruction(0xaf, 7, 7, 0, 0),
+            instruction(0x1d, 7, 6, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 7, 7, 0, 0),
+            instruction(0xaf, 8, 8, 0, 0),
+            instruction(0x1d, 7, 8, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 8, 8, 0, 0),
+            instruction(0xaf, 9, 9, 0, 0),
+            instruction(0x1d, 9, 8, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 9, 9, 0, 0),
+            instruction(0xaf, 0, 0, 0, 0),
+            instruction(0x1d, 9, 0, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 1, 1, 0, 0),
+            instruction(0xaf, 0, 0, 0, 0),
+            instruction(0x1d, 9, 0, 2, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0xb7, 0, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
+    }
+
+    #[inline(never)]
+    fn int_xor_initialized_instructions() -> u64 {
+        const PROGRAM: [u64; 65] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0xb7, 1, 0, 0, 0),
+            instruction(0xb7, 2, 0, 0, 0),
+            instruction(0xb7, 3, 0, 0, 0),
+            instruction(0xb7, 4, 0, 0, 0),
+            instruction(0xb7, 6, 0, 0, 0),
+            instruction(0xb7, 9, 0, 0, 0),
+            instruction(0x1f, 0, 0, 0, 0),
+            instruction(0xaf, 1, 1, 0, 0),
+            instruction(0x1d, 0, 1, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0xb7, 0, 0, 0, 10),
+            instruction(0xb7, 1, 0, 0, -1),
+            instruction(0x1f, 1, 1, 0, 0),
+            instruction(0xaf, 2, 2, 0, 0),
+            instruction(0x1d, 1, 2, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 2, 2, 0, 0),
+            instruction(0xaf, 3, 3, 0, 0),
+            instruction(0xb7, 0, 0, 0, 10),
+            instruction(0xb7, 1, 0, 0, -1),
+            instruction(0x1d, 2, 3, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 3, 3, 0, 0),
+            instruction(0xaf, 4, 4, 0, 0),
+            instruction(0xb7, 2, 0, 0, 1),
+            instruction(0xb7, 5, 0, 0, -1),
+            instruction(0x1d, 3, 4, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 4, 4, 0, 0),
+            instruction(0xaf, 5, 5, 0, 0),
+            instruction(0xb7, 3, 0, 0, 1),
+            instruction(0xb7, 7, 0, 0, -1),
+            instruction(0x1d, 5, 4, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0xb7, 5, 0, 0, 1),
+            instruction(0x1f, 5, 5, 0, 0),
+            instruction(0xaf, 6, 6, 0, 0),
+            instruction(0xb7, 1, 0, 0, 1),
+            instruction(0xb7, 8, 0, 0, -1),
+            instruction(0x1d, 5, 6, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 6, 6, 0, 0),
+            instruction(0xaf, 7, 7, 0, 0),
+            instruction(0x1d, 7, 6, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 7, 7, 0, 0),
+            instruction(0xaf, 8, 8, 0, 0),
+            instruction(0x1d, 7, 8, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 8, 8, 0, 0),
+            instruction(0xaf, 9, 9, 0, 0),
+            instruction(0x1d, 9, 8, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 9, 9, 0, 0),
+            instruction(0xaf, 0, 0, 0, 0),
+            instruction(0x1d, 9, 0, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x1f, 1, 1, 0, 0),
+            instruction(0xaf, 0, 0, 0, 0),
+            instruction(0x1d, 9, 0, 2, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0xb7, 0, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 1);
+        result
     }
 
     holds!(int_xor      => [EBPF]);
+    holds!(int_xor_initialized_instructions => [EBPF, LinuxSafe, XDP]);
     breaks!(int_xor_kernel      => [LinuxSafe, XDP]);
 };
 

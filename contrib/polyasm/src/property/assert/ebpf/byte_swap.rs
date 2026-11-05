@@ -1,3 +1,5 @@
+use core::polyasm::ebpf::{execute, instruction};
+
 use super::*;
 
 /// Scalar and memory operations from `progs/verifier_bswap.c:13`.
@@ -55,7 +57,8 @@ const _: () = {
         r0 = u64::from(low16(r0).swap_bytes());
         let r2: u64 = 0x3f;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -67,7 +70,8 @@ const _: () = {
         r0 = u64::from(low32(r0).swap_bytes());
         let r2: u64 = 0x3f0000;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -79,7 +83,8 @@ const _: () = {
         r0 = r0.swap_bytes();
         let r2: u64 = 0x3f000000000000;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -91,7 +96,8 @@ const _: () = {
         r0 = u64::from(low16(r0).swap_bytes());
         let r2: u64 = 0x3f;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -103,7 +109,8 @@ const _: () = {
         r0 = u64::from(low32(r0).swap_bytes());
         let r2: u64 = 0x3f0000;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -115,7 +122,8 @@ const _: () = {
         r0 = r0.swap_bytes();
         let r2: u64 = 0x3f000000000000;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -127,7 +135,8 @@ const _: () = {
         r0 = u64::from(low16(r0));
         let r2: u64 = 0x3f00;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -139,7 +148,8 @@ const _: () = {
         r0 = u64::from(low32(r0));
         let r2: u64 = 0x3f00;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -150,7 +160,8 @@ const _: () = {
         r0 &= 0x3f00;
         let r2: u64 = 0x3f00;
         if r0 > r2 {
-            return ended();
+            let r1: u64 = 42;
+            return load64(core::ptr::with_exposed_provenance(offset(r1)), 0);
         }
         0
     }
@@ -217,8 +228,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn invalid_64_bit_bpf_end_with_bpf_to_be() -> u64 {
-        let _w0: u32 = 0;
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb4, 0, 0, 0, 0),
+            instruction(0xdf, 0, 0, 0, 32),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(invalid_64_bit_bpf_end_with_bpf_to_be      => [LinuxSafe, XDP]);
@@ -268,12 +283,22 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn err_endian_size() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xdc, 1, 0, 0, 48),
+            instruction(0xb7, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_endian_size_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xdc, 1, 0, 0, 48),
+            instruction(0xb7, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(err_endian_size      => [EBPF]);
@@ -290,6 +315,19 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn alu_end_be_16_instructions() -> u64 {
+        const PROGRAM: [u64; 4] = [
+            instruction(0x18, 0, 0, 0, -1985229329),
+            instruction(0x00, 0, 0, 0, 19088743),
+            instruction(0xdc, 0, 0, 0, 16),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0xefcd_u64);
+        result
+    }
+
+    #[inline(never)]
     fn alu_end_from_be_32_0x0123456789abcdef_0x89abcdef() -> u64 {
         let r0: u64 = 0x123456789abcdef;
         let r0 = u64::from(low32(r0).swap_bytes());
@@ -300,10 +338,39 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn alu_end_be_32_instructions() -> u64 {
+        const PROGRAM: [u64; 7] = [
+            instruction(0x18, 0, 0, 0, -1985229329),
+            instruction(0x00, 0, 0, 0, 19088743),
+            instruction(0xdc, 0, 0, 0, 32),
+            instruction(0xbf, 1, 0, 0, 0),
+            instruction(0x77, 1, 0, 0, 32),
+            instruction(0x0c, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0xefcdab89_u64);
+        result
+    }
+
+    #[inline(never)]
     fn alu_end_from_be_64_0x0123456789abcdef_0x89abcdef() -> u64 {
         let r0: u64 = 0x123456789abcdef;
         let r0 = r0.swap_bytes();
         r0
+    }
+
+    #[inline(never)]
+    fn alu_end_be_64_instructions() -> u64 {
+        const PROGRAM: [u64; 4] = [
+            instruction(0x18, 0, 0, 0, -1985229329),
+            instruction(0x00, 0, 0, 0, 19088743),
+            instruction(0xdc, 0, 0, 0, 64),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0xefcdab8967452301_u64);
+        result
     }
 
     #[inline(never)]
@@ -356,6 +423,12 @@ const _: () = {
         alu_end_from_be_64_0xfedcba9876543210_0x76543210,
         alu_end_from_be_64_0xfedcba9876543210_32_0xfedcba98     => [EBPF, LinuxSafe, XDP]
     );
+
+    holds!(
+        alu_end_be_16_instructions,
+        alu_end_be_32_instructions,
+        alu_end_be_64_instructions => [EBPF, LinuxSafe, XDP]
+    );
 };
 
 /// Scalar and memory operations from `lib/test_bpf.c:8041`.
@@ -365,6 +438,19 @@ const _: () = {
         let r0: u64 = 0x123456789abcdef;
         let r0 = u64::from(low16(r0));
         r0
+    }
+
+    #[inline(never)]
+    fn alu_end_le_16_instructions() -> u64 {
+        const PROGRAM: [u64; 4] = [
+            instruction(0x18, 0, 0, 0, -1985229329),
+            instruction(0x00, 0, 0, 0, 19088743),
+            instruction(0xd4, 0, 0, 0, 16),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0xcdef_u64);
+        result
     }
 
     #[inline(never)]
@@ -378,10 +464,39 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn alu_end_le_32_instructions() -> u64 {
+        const PROGRAM: [u64; 7] = [
+            instruction(0x18, 0, 0, 0, -1985229329),
+            instruction(0x00, 0, 0, 0, 19088743),
+            instruction(0xd4, 0, 0, 0, 32),
+            instruction(0xbf, 1, 0, 0, 0),
+            instruction(0x77, 1, 0, 0, 32),
+            instruction(0x0c, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0x89abcdef_u64);
+        result
+    }
+
+    #[inline(never)]
     fn alu_end_from_le_64_0x0123456789abcdef_0x67452301() -> u64 {
         let r0: u64 = 0x123456789abcdef;
         let r0 = core::convert::identity(r0);
         r0
+    }
+
+    #[inline(never)]
+    fn alu_end_le_64_instructions() -> u64 {
+        const PROGRAM: [u64; 4] = [
+            instruction(0x18, 0, 0, 0, -1985229329),
+            instruction(0x00, 0, 0, 0, 19088743),
+            instruction(0xd4, 0, 0, 0, 64),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0x0123456789abcdef_u64);
+        result
     }
 
     #[inline(never)]
@@ -433,6 +548,12 @@ const _: () = {
         alu_end_from_le_32_0xfedcba9876543210_0x10325476,
         alu_end_from_le_64_0xfedcba9876543210_0x10325476,
         alu_end_from_le_64_0xfedcba9876543210_32_0x98badcfe     => [EBPF, LinuxSafe, XDP]
+    );
+
+    holds!(
+        alu_end_le_16_instructions,
+        alu_end_le_32_instructions,
+        alu_end_le_64_instructions => [EBPF, LinuxSafe, XDP]
     );
 };
 

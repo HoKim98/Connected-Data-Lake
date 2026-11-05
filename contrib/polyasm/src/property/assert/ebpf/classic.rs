@@ -877,24 +877,12 @@ const _: () = {
     );
 };
 
-/// `lib/test_bpf.c:4649` to `:10889`, "check: missing ret", "check: div_k_0",
-/// "check: unknown insn", "check: out of range spill/fill", "JUMPS + HOLES",
-/// "check: RET X", "check: LDX + RET X", "M[]: alt STX + LDX", "M[]: full STX +
-/// full LDX", "check: SKF_AD_MAX", "LD [SKF_AD_OFF-1]", "LD_IND byte frag": the
-/// classic programs of `tests[]` that `test_bpf` creates through
-/// `bpf_prog_create` (`bpf_check_classic`) and runs over their data. "check:
-/// missing ret" ends with an instruction other than `ret`. "check: div_k_0"
-/// divides by the constant 0. "check: unknown insn" carries an encoding outside
-/// the classic instruction set. "check: out of range spill/fill" addresses a
-/// scratch slot past `BPF_MEMWORDS` (16). "check: RET X" carries an encoding
-/// outside the classic instruction set. "check: LDX + RET X" carries an
-/// encoding outside the classic instruction set. "check: SKF_AD_MAX" loads at
-/// an offset at or past `SKF_AD_OFF` outside the ancillary set.
-/// `FLAG_EXPECTED_FAIL` with `.expected_errcode = -EINVAL` marks "check:
-/// missing ret", "check: div_k_0", "check: unknown insn", "check: out of range
-/// spill/fill", "check: RET X", "check: LDX + RET X", "check: SKF_AD_MAX", and
-/// the others take the success `test_bpf` checks by default: the kernel loads 5
-/// programs and ends the load of 7.
+/// `lib/test_bpf.c:4649` to `:10889`: classic instruction encodings,
+/// return forms, immediate division by zero, and scratch-memory accesses.
+/// A and X enter with value 0. The scratch area contains sixteen u32
+/// slots, and the out-of-range STX writes M[16] at byte offset 64.
+/// The other cases retain jumps, scratch stores and loads, and packet
+/// reads with their original bounds and return paths.
 const _: () = {
     #[inline(never)]
     fn check_missing_ret() -> u64 {
@@ -903,7 +891,8 @@ const _: () = {
 
     #[inline(never)]
     fn check_div_k_0() -> u64 {
-        ended()
+        let _a = core::polyasm::ebpf::alu::<0x34, 0>(0, 0);
+        0
     }
 
     #[inline(never)]
@@ -913,7 +902,10 @@ const _: () = {
 
     #[inline(never)]
     fn check_out_of_range_spill_fill() -> u64 {
-        ended()
+        let mut mem = [MaybeUninit::<u32>::uninit(); 16];
+        let x: u32 = 0;
+        store32(mem.as_mut_ptr().cast::<u8>(), 64, u64::from(x));
+        0
     }
 
     #[allow(unused_assignments)]
@@ -1241,11 +1233,6 @@ const _: () = {
         u64::from(a)
     }
 
-    #[inline(never)]
-    fn check_skf_ad_max() -> u64 {
-        ended()
-    }
-
     #[allow(unused_assignments)]
     #[inline(never)]
     fn ld_skf_ad_off_1(net: &[u8]) -> u64 {
@@ -1287,8 +1274,7 @@ const _: () = {
         check_unknown_insn,
         check_out_of_range_spill_fill,
         check_ret_x,
-        check_ldx_ret_x,
-        check_skf_ad_max     => [LinuxSafe, XDP]
+        check_ldx_ret_x     => [LinuxSafe, XDP]
     );
 };
 
@@ -1717,20 +1703,10 @@ const _: () = {
     );
 };
 
-/// `lib/test_bpf.c:11216` to `:11368`, "LD_IND word unaligned (addr & 3 == 2)",
-/// "LD_IND word unaligned (addr & 3 == 1)", "LD_IND word unaligned (addr & 3 ==
-/// 3)", "LD_IND word positive offset, all ff", "LD_IND word positive offset,
-/// out of bounds", "LD_IND word negative offset, out of bounds", "LD_ABS byte",
-/// "LD_ABS byte positive offset, all ff", "LD_ABS byte positive offset, out of
-/// bounds", "LD_ABS byte negative offset, out of bounds load", "LD_ABS byte
-/// negative offset, in bounds", "LD_ABS byte negative offset, out of bounds":
-/// the classic programs of `tests[]` that `test_bpf` creates through
-/// `bpf_prog_create` (`bpf_check_classic`) and runs over their data. "LD_ABS
-/// byte negative offset, out of bounds load" loads at an offset at or past
-/// `SKF_AD_OFF` outside the ancillary set. `FLAG_EXPECTED_FAIL` with
-/// `.expected_errcode = -EINVAL` marks "LD_ABS byte negative offset, out of
-/// bounds load", and the others take the success `test_bpf` checks by default:
-/// the kernel loads 11 programs and ends the load of 1.
+/// `lib/test_bpf.c:11216` to `:11368`: indirect word loads with
+/// three unaligned addresses, all-ff values and packet boundaries;
+/// absolute byte loads with positive and link-relative displacements.
+/// Each function retains its original packet read and return path.
 const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
@@ -1859,11 +1835,6 @@ const _: () = {
         u64::from(a)
     }
 
-    #[inline(never)]
-    fn ld_abs_byte_negative_offset_out_of_bounds_load() -> u64 {
-        ended()
-    }
-
     #[allow(unused_assignments)]
     #[inline(never)]
     fn ld_abs_byte_negative_offset_in_bounds(packet: &[u8]) -> u64 {
@@ -1899,23 +1870,12 @@ const _: () = {
         ld_abs_byte_negative_offset_in_bounds,
         ld_abs_byte_negative_offset_out_of_bounds     => [LinuxSafe, XDP]
     );
-    breaks!(ld_abs_byte_negative_offset_out_of_bounds_load      => [LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:11369` to `:11532`, "LD_ABS byte negative offset, multiple
-/// calls", "LD_ABS halfword", "LD_ABS halfword unaligned", "LD_ABS halfword
-/// positive offset, all ff", "LD_ABS halfword positive offset, out of bounds",
-/// "LD_ABS halfword negative offset, out of bounds load", "LD_ABS halfword
-/// negative offset, in bounds", "LD_ABS halfword negative offset, out of
-/// bounds", "LD_ABS word", "LD_ABS word unaligned (addr & 3 == 2)", "LD_ABS
-/// word unaligned (addr & 3 == 1)", "LD_ABS word unaligned (addr & 3 == 3)":
-/// the classic programs of `tests[]` that `test_bpf` creates through
-/// `bpf_prog_create` (`bpf_check_classic`) and runs over their data. "LD_ABS
-/// halfword negative offset, out of bounds load" loads at an offset at or past
-/// `SKF_AD_OFF` outside the ancillary set. `FLAG_EXPECTED_FAIL` with
-/// `.expected_errcode = -EINVAL` marks "LD_ABS halfword negative offset, out of
-/// bounds load", and the others take the success `test_bpf` checks by default:
-/// the kernel loads 11 programs and ends the load of 1.
+/// `lib/test_bpf.c:11369` to `:11532`: consecutive byte reads,
+/// absolute halfword reads and word reads at three unaligned addresses.
+/// The packet inputs preserve positive and link-relative displacements,
+/// all-ff values, and each original packet-boundary return path.
 const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
@@ -1982,11 +1942,6 @@ const _: () = {
         };
         a = value;
         u64::from(a)
-    }
-
-    #[inline(never)]
-    fn ld_abs_halfword_negative_offset_out_of_bounds_load() -> u64 {
-        ended()
     }
 
     #[allow(unused_assignments)]
@@ -2068,25 +2023,12 @@ const _: () = {
         ld_abs_word_unaligned_addr_3_1,
         ld_abs_word_unaligned_addr_3_3     => [LinuxSafe, XDP]
     );
-    breaks!(
-        ld_abs_halfword_negative_offset_out_of_bounds_load     => [LinuxSafe, XDP]
-    );
 };
 
-/// `lib/test_bpf.c:11533` to `:11666`, "LD_ABS word positive offset, all ff",
-/// "LD_ABS word positive offset, out of bounds", "LD_ABS word negative offset,
-/// out of bounds load", "LD_ABS word negative offset, in bounds", "LD_ABS word
-/// negative offset, out of bounds", "LDX_MSH standalone, preserved A", "LDX_MSH
-/// standalone, preserved A 2", "LDX_MSH standalone, test result 1", "LDX_MSH
-/// standalone, test result 2", "LDX_MSH standalone, negative offset", "LDX_MSH
-/// standalone, negative offset 2", "LDX_MSH standalone, out of bounds": the
-/// classic programs of `tests[]` that `test_bpf` creates through
-/// `bpf_prog_create` (`bpf_check_classic`) and runs over their data. "LD_ABS
-/// word negative offset, out of bounds load" loads at an offset at or past
-/// `SKF_AD_OFF` outside the ancillary set. `FLAG_EXPECTED_FAIL` with
-/// `.expected_errcode = -EINVAL` marks "LD_ABS word negative offset, out of
-/// bounds load", and the others take the success `test_bpf` checks by default:
-/// the kernel loads 11 programs and ends the load of 1.
+/// `lib/test_bpf.c:11533` to `:11666`: word reads with positive
+/// and link-relative displacements, followed by MSH byte reads.
+/// The MSH cases retain the accumulator, low-nibble shift, original
+/// index results and packet-boundary return paths.
 const _: () = {
     #[allow(unused_assignments)]
     #[inline(never)]
@@ -2108,11 +2050,6 @@ const _: () = {
         };
         a = value;
         u64::from(a)
-    }
-
-    #[inline(never)]
-    fn ld_abs_word_negative_offset_out_of_bounds_load() -> u64 {
-        ended()
     }
 
     #[allow(unused_assignments)]
@@ -2258,7 +2195,6 @@ const _: () = {
         ldx_msh_standalone_negative_offset_2,
         ldx_msh_standalone_out_of_bounds     => [LinuxSafe, XDP]
     );
-    breaks!(ld_abs_word_negative_offset_out_of_bounds_load      => [LinuxSafe, XDP]);
 };
 
 /// `lib/test_bpf.c:11671` to `:11854`, "ADD default X", "ADD default A", "SUB

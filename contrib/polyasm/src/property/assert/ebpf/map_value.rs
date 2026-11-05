@@ -1,6 +1,7 @@
 use core::ptr;
 use core::{
     mem::MaybeUninit,
+    polyasm::ebpf::{execute, execute_with},
     sync::atomic::{AtomicU64, Ordering::SeqCst},
 };
 
@@ -1075,8 +1076,8 @@ const _: () = {
         let _key: u64 = 0;
         if let Some(value) = value {
             let r0 = value.as_ptr();
-            let _r0 = address(r0).wrapping_sub(address(r0));
-            return ended();
+            let r0 = address(r0).wrapping_sub(address(r0));
+            let _r1 = load8(ptr::with_exposed_provenance(offset(r0)), 0);
         }
         1
     }
@@ -1151,8 +1152,10 @@ const _: () = {
         let r3: u64 = 4096;
         let slot = AtomicU64::new(address(r0));
         slot.fetch_add(r3, SeqCst);
-        let _r0 = slot.into_inner();
-        ended()
+        let r0 = slot.into_inner();
+        let r1: u64 = 22;
+        store64(ptr::with_exposed_provenance_mut(offset(r0)), 0, r1);
+        r0
     }
 
     breaks!(
@@ -1169,23 +1172,28 @@ const _: () = {
 /// kernel ends each load.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro bad_offset($($name:ident),+ $(,)?) {
+    macro bad_offset($($name:ident => $word:literal),+ $(,)?) {
         $(
             #[inline(never)]
             fn $name() -> u64 {
-                let _r0: u64 = 1;
-                ended()
+                const PROGRAM: [u64; 4] = [
+                    0x0000_0001_0000_00b7,
+                    $word,
+                    0x0000_0000_0000_00b7,
+                    0x95,
+                ];
+                execute(&PROGRAM)
             }
         )+
     }
 
     bad_offset!(
-        bad_offset_divx,
-        bad_offset_modk,
-        bad_offset_addx,
-        bad_offset_divx2,
-        bad_offset_modk2,
-        bad_offset_addx2,
+        bad_offset_divx => 0x0000_0000_ffff_003f,
+        bad_offset_modk => 0x0000_0001_ffff_0097,
+        bad_offset_addx => 0x0000_0000_ffff_000f,
+        bad_offset_divx2 => 0x0000_0000_0002_003f,
+        bad_offset_modk2 => 0x0000_0001_0002_0097,
+        bad_offset_addx2 => 0x0000_0000_0001_000f,
     );
 
     breaks!(
@@ -1215,11 +1223,13 @@ const _: () = {
         value: Option<&mut [u8; 8]>,
     ) -> u64 {
         let _key: u64 = 0;
-        let Some(_value) = value else {
+        let Some(value) = value else {
             return 0;
         };
-        let _r1: u64 = 0;
-        ended()
+        let r0 = value.as_mut_ptr();
+        let r1: u64 = 0;
+        store64(r0, 4, r1);
+        address(r0)
     }
 
     #[inline(never)]
@@ -1288,15 +1298,16 @@ const _: () = {
 /// + 0`, `32 + 8`, `40 + 4` and `1 - 1`; 1 byte at `47 + 0`; the 2-byte
 /// `0xffff` at `46` read back as 1 byte at 47 or 2 bytes at 46; the
 /// 2-byte store or load at 47; 2 bytes and 1 byte at 0 of the 1-byte
-/// value; and the load offsets `-1`, 48, `1 << 29`, `(1 << 29) - 1` and 1
-/// past the value. `.result = ACCEPT` with `.retval = 1`, `0xff` and
-/// `0xffff` for the accesses inside the value; `.result = REJECT` with
-/// `.errstr = "R1 min value is outside of the allowed memory range"`,
-/// `"invalid access to map value pointer, value_size=48 off=4294967295"`,
-/// `"invalid access to map value pointer"`, `"... off=536870912"`, `"...
-/// off=536870911"` and `"invalid access to map value, value_size=48 off=47
-/// size=2"` for the others: the kernel loads the accesses inside the value
-/// and ends the load of the rest.
+/// value; and the direct-value offsets `0xffffffff`, 48, `1 << 29`,
+/// `(1 << 29) - 1` and 1 past the value. The `0xffffffff` displacement
+/// stays unsigned in the 64-bit register before the store's offset +4. `.result
+/// = ACCEPT` with `.retval = 1`, `0xff` and `0xffff` for the accesses inside
+/// the value; `.result = REJECT` with `.errstr = "R1 min value is outside of
+/// the allowed memory range"`, `"invalid access to map value pointer,
+/// value_size=48 off=4294967295"`, `"invalid access to map value pointer"`,
+/// `"... off=536870912"`, `"... off=536870911"` and `"invalid access to map
+/// value, value_size=48 off=47 size=2"` for the others: the kernel loads the
+/// accesses inside the value and ends the load of the rest.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro direct($($name:ident($len:literal) |$value:ident| $body:block)+) {
@@ -1342,8 +1353,14 @@ const _: () = {
             1
         }
         direct_map_access_write_test_7(48) |value| {
-            let _ = value;
-            ended()
+            const PROGRAM: [u64; 5] = [
+                0x0000_0001_0000_00b7,
+                0x0000_0000_0000_2118,
+                0xffff_ffff_0000_0000,
+                0x0000_1092_0004_017a,
+                0x0000_0000_0000_0095,
+            ];
+            execute_with::<0, 5, 48>(&PROGRAM, 0, value)
         }
         direct_map_access_write_test_8(48) |value| {
             let r1 = value.as_mut_ptr().wrapping_add(1);
@@ -1351,8 +1368,9 @@ const _: () = {
             1
         }
         direct_map_access_write_test_9(48) |value| {
-            let _ = value;
-            ended()
+            let r1 = value.as_mut_ptr().wrapping_add(48);
+            store64(r1, 0, 4242);
+            1
         }
         direct_map_access_write_test_10(48) |value| {
             let r1 = value.as_mut_ptr().wrapping_add(47);
@@ -1360,16 +1378,19 @@ const _: () = {
             1
         }
         direct_map_access_write_test_11(48) |value| {
-            let _ = value;
-            ended()
+            let r1 = value.as_mut_ptr().wrapping_add(48);
+            store8(r1, 0, 4);
+            1
         }
         direct_map_access_write_test_12(48) |value| {
-            let _ = value;
-            ended()
+            let r1 = value.as_mut_ptr().wrapping_add(536870912);
+            store8(r1, 0, 4);
+            1
         }
         direct_map_access_write_test_13(48) |value| {
-            let _ = value;
-            ended()
+            let r1 = value.as_mut_ptr().wrapping_add(536870911);
+            store8(r1, 0, 4);
+            1
         }
         direct_map_access_write_test_14(48) |value| {
             let r1 = value.as_mut_ptr().wrapping_add(47);
@@ -1406,8 +1427,9 @@ const _: () = {
             1
         }
         direct_map_access_write_test_20(1) |value| {
-            let _ = value;
-            ended()
+            let r1 = value.as_mut_ptr().wrapping_add(1);
+            store8(r1, 0, 42);
+            1
         }
     }
 
@@ -1437,37 +1459,81 @@ const _: () = {
     );
 };
 
-/// `verifier/direct_value_access.c:225` to `:330`, "direct map access,
-/// invalid insn test 1" to "invalid insn test 9": `r1 = map_value ll`
-/// (`BPF_PSEUDO_MAP_VALUE`) or `r1 = map ll` (`BPF_PSEUDO_MAP_FD`) whose
-/// halves carry `off = 1`, `off = ~0`, a second-half `src_reg` of 1 or
-/// `~0`, or an offset 47 on a map descriptor load. `.result = REJECT` with
-/// `.errstr = "invalid bpf_ld_imm64 insn"`, `"BPF_LD_IMM64 uses reserved
-/// fields"` and `"unrecognized bpf_ld_imm64 insn"`: the kernel ends each
-/// load.
+/// `verifier/direct_value_access.c:225` to `:330`: nine complete
+/// LDDW instruction streams. OFF1 and OFF2 occupy the offset fields of
+/// the first and continuation slots. The first slot retains source
+/// selector 2 or 1; the continuation retains code, destination and source
+/// fields of 0. Its high immediate is 47 or 0, including source 1 with
+/// high immediate 47. Every stream starts with `MOV64 R0, 1` and ends
+/// with EXIT.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro invalid($($name:ident),+ $(,)?) {
+    macro invalid($($name:ident: [$($word:literal),+ $(,)?];)+) {
         $(
             #[inline(never)]
             fn $name() -> u64 {
-                let _r0: u64 = 1;
-                ended()
+                const PROGRAM: [u64; 4] = [$($word),+];
+                execute(&PROGRAM)
             }
         )+
     }
 
-    invalid!(
-        direct_map_access_invalid_insn_test_1,
-        direct_map_access_invalid_insn_test_2,
-        direct_map_access_invalid_insn_test_3,
-        direct_map_access_invalid_insn_test_4,
-        direct_map_access_invalid_insn_test_5,
-        direct_map_access_invalid_insn_test_6,
-        direct_map_access_invalid_insn_test_7,
-        direct_map_access_invalid_insn_test_8,
-        direct_map_access_invalid_insn_test_9,
-    );
+    invalid! {
+        direct_map_access_invalid_insn_test_1: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_2118,
+            0x0000_002f_0001_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_2: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0001_2118,
+            0x0000_002f_0000_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_3: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_ffff_2118,
+            0x0000_002f_0000_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_4: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_2118,
+            0x0000_002f_ffff_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_5: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_ffff_2118,
+            0x0000_002f_ffff_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_6: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_ffff_1118,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_7: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_1118,
+            0x0000_0000_ffff_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_8: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_ffff_1118,
+            0x0000_0000_ffff_0000,
+            0x0000_0000_0000_0095,
+        ];
+        direct_map_access_invalid_insn_test_9: [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_1118,
+            0x0000_002f_0000_0000,
+            0x0000_0000_0000_0095,
+        ];
+    }
 
     breaks!(
         direct_map_access_invalid_insn_test_1,

@@ -71,6 +71,10 @@ pub const JOURNAL_COMPACT_MULTIPLIER: usize = 2;
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 pub const JOURNAL_CHECKPOINT_BYTES: usize = 64 << 20;
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub(crate) const JOURNAL_RESERVE_BYTES: usize = 4 << 20;
+pub(crate) const JOURNAL_RESERVE_STEP: usize = 64 << 10;
+pub(crate) const JOURNAL_PADDING: u8 = b' ';
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 pub(crate) const CHECKPOINT_RECORDS: usize = 4;
 // 교시: "최악의 경우가 80ms 내에 반응할 수 있도록"
 pub(crate) const STORAGE_BUDGET_MILLISECONDS: i64 = 80;

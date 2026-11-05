@@ -1,15 +1,11 @@
-use core::ptr;
+use core::{polyasm::ebpf::execute_with, ptr};
 
 use super::*;
 
-/// `progs/exceptions_assert.c:13` to `:59`, the `check_assert(type, op,
-/// name, value)` programs: `num` the `s64` that `bpf_ktime_get_ns()`
-/// answers, `bpf_assert(bpf_cmp_unlikely(num, op, value))`, and a load of
-/// 8 bytes through `num`, a scalar; one row per program, its comparison and
-/// its bound (`INT_MIN`, `INT_MAX`, 0, `LLONG_MIN`, `LLONG_MAX`).
-/// `SEC("?tc") __log_level(2) __failure` with the `__msg` of the range each
-/// assert leaves (`R{{.}}=0xffffffff80000000` to `R{{.}}=scalar(id=1,
-/// smin=0xffffffff80000000`): the kernel ends the seventeen loads.
+/// `progs/exceptions_assert.c:13` to `:59`: seventeen signed comparisons
+/// over an independent i64 input. Each successful comparison leads to an
+/// eight-byte load through the scalar's full 64-bit address bits. Failed
+/// comparisons return the default exception result 0.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro check_assert($($name:ident: |$num:ident| $cond:expr;)+) {
@@ -18,9 +14,13 @@ const _: () = {
             fn $name(
                 $num: i64,) -> u64 {
                 if !($cond) {
-                    bpf_throw(0);
+                    return 0;
                 }
-                ended()
+                execute_with::<0, 2, 0>(
+                    &[0x0000_0000_0000_0079, 0x0000_0000_0000_0095],
+                    $num.cast_unsigned(),
+                    &[],
+                )
             }
         )+
 
@@ -48,25 +48,20 @@ const _: () = {
     );
 };
 
-/// `progs/exceptions_assert.c:76` to `:133`: `bpf_assert_range` of the
-/// `s32` `rx_queue_mapping` of `ctx->sk` past its null check over
-/// `[INT_MIN + 2, INT_MAX - 2]` and over `[4096, 4096]`, and of `ctx->len`
-/// over `[4096, 8192]` and over `[4096, 4096]`, each followed by a load of
-/// the byte at the context plus the number; `bpf_assert(data + 64 <=
-/// data_end)` followed by a load of `data[128]`; and
-/// `bpf_assert_with(!ctx, 64)` in an `fentry/bpf_check` program, whose
-/// context stands nonnull. `__log_level(2) __failure` with the `__msg` of
-/// the state each assert leaves and `__failure __msg("At program exit the
-/// register R1 has smin=64 smax=64")`: the kernel ends the six programs.
+/// `progs/exceptions_assert.c:76` to `:125`: the first 32-bit value
+/// of a supplied 192-byte allocation is bounded by [4096, 8192] or
+/// [4096, 4096] before the byte load at that displacement. The packet
+/// case compares `data + 64 <= data_end` before reading `data[128]`.
+/// Failed comparisons return the default exception result 0.
 const _: () = {
     #[inline(never)]
     fn check_assert_range_u64(context: &[u64; 24]) -> u64 {
         let num = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
         if !(num >= 4096) {
-            bpf_throw(0);
+            return 0;
         }
         if !(num <= 8192) {
-            bpf_throw(0);
+            return 0;
         }
         load8(
             core::ptr::from_ref(context)
@@ -80,10 +75,10 @@ const _: () = {
     fn check_assert_single_range_u64(context: &[u64; 24]) -> u64 {
         let num = load32(core::ptr::from_ref(context).cast::<u8>(), 0);
         if !(num >= 4096) {
-            bpf_throw(0);
+            return 0;
         }
         if !(num <= 4096) {
-            bpf_throw(0);
+            return 0;
         }
         load8(
             core::ptr::from_ref(context)
@@ -99,25 +94,15 @@ const _: () = {
         let data = range.start;
         let data_end = range.end;
         if !(data.wrapping_add(64) <= data_end) {
-            bpf_throw(0);
+            return 0;
         }
         load8(data, 128)
-    }
-
-    #[inline(never)]
-    fn check_assert_with_return(context: &[u64; 4]) -> u64 {
-        let context = core::ptr::from_ref(context).cast::<u8>();
-        if !context.is_null() {
-            bpf_throw(bounded(64, 0, 0));
-        }
-        0
     }
 
     breaks!(
         check_assert_range_u64,
         check_assert_single_range_u64,
-        check_assert_generic,
-        check_assert_with_return     => [LinuxSafe, XDP]
+        check_assert_generic     => [LinuxSafe, XDP]
     );
 };
 

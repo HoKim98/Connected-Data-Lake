@@ -1,6 +1,7 @@
 use core::{
     convert::identity,
     mem::MaybeUninit,
+    polyasm::ebpf::{execute_with, instruction},
     ptr,
     sync::atomic::{
         AtomicU32, AtomicU64,
@@ -1156,22 +1157,29 @@ const _: () = {
 
     #[inline(never)]
     fn precise_cross_frame_pruning(first: u64, second: u64) -> u64 {
-        let r0 = first;
-        let mut r8: u64 = 0;
-        if r0 == 0 {
-            r8 = 1;
-        }
-        let r0 = second;
-        let mut _r9: u64 = 0;
-        if r0 == 0 {
-            _r9 = 1;
-        }
-        let r1 = r0;
-        subprog_14(r1);
-        if r8 != 1 {
-            let _r1 = ended();
-        }
-        0
+        const PROGRAM: [u64; 17] = [
+            instruction(0xb7, 8, 0, 0, 0),
+            instruction(0x55, 0, 0, 1, 0),
+            instruction(0xb7, 8, 0, 0, 1),
+            instruction(0x18, 0, 2, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x79, 0, 0, 0, 0),
+            instruction(0xb7, 9, 0, 0, 0),
+            instruction(0x55, 0, 0, 1, 0),
+            instruction(0xb7, 9, 0, 0, 1),
+            instruction(0xbf, 1, 0, 0, 0),
+            instruction(0x85, 0, 1, 0, 4),
+            instruction(0x15, 8, 0, 1, 1),
+            instruction(0x71, 1, 2, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x15, 1, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        #[repr(align(8))]
+        struct Input([u8; 8]);
+        let memory = Input(second.to_le_bytes());
+        execute_with::<0, 17, 8>(&PROGRAM, first, &memory.0)
     }
 
     breaks!(precise_cross_frame_pruning      => [LinuxSafe, XDP]);

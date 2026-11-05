@@ -1,3 +1,5 @@
+use core::polyasm::ebpf::{execute, execute_with};
+
 use super::*;
 
 /// `MAX_STAGGERED_JMP_SIZE` of `lib/test_bpf.c`, `(0x7fff / 3) & ~1`: the
@@ -313,32 +315,75 @@ const _: () = {
     holds!(jump_test_7, jump_test_8      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jump.c:271`, "jump/call test 9": the call at insn 21 starts a
-/// local function at insn 2, so the main function holds insns 0 and 1, and
-/// its `goto +2` at insn 1 jumps into that local function at insn 4.
-/// `BPF_PROG_TYPE_SCHED_CLS`, `.result = REJECT`, `.errstr = "jump out of
-/// range from insn 1 to 4"`: the kernel ends the load.
+/// `verifier/jump.c:271`: the local CALL at slot 21 targets slot 2.
+/// The main entry jumps from slot 1 to slot 4 across that function boundary.
+/// Slots 5 through 20 retain all sixteen MOV64 instructions with value 42.
 const _: () = {
     #[inline(never)]
     fn jump_call_test_9() -> u64 {
-        let _r0: u64 = 1;
-        ended()
+        const PROGRAM: [u64; 23] = [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0002_0005,
+            0x0000_0003_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0002_0010_0055,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0xffff_ffec_0000_1085,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(jump_call_test_9      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jump.c:302`, "jump/call test 10": the call at insn 1 starts a
-/// local function at insn 4 and the call at insn 21 one at insn 2, so the
-/// main function holds insns 0 and 1 and its last instruction, the call,
-/// falls through into the next function. `BPF_PROG_TYPE_SCHED_CLS`,
-/// `.result = REJECT`, `.errstr = "last insn is not an exit or jmp"`: the
-/// kernel ends the load.
+/// `verifier/jump.c:302`: local CALLs at slots 1 and 21 target slots 4
+/// and 2. The main entry ends with its CALL immediately before the next
+/// function boundary; all sixteen MOV64 instructions with value 42 remain.
 const _: () = {
     #[inline(never)]
     fn jump_call_test_10() -> u64 {
-        let _r0: u64 = 1;
-        ended()
+        const PROGRAM: [u64; 23] = [
+            0x0000_0001_0000_00b7,
+            0x0000_0002_0000_1085,
+            0x0000_0003_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0002_0010_0055,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0x0000_002a_0000_00b7,
+            0xffff_ffec_0000_1085,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(jump_call_test_10      => [LinuxSafe, XDP]);
@@ -402,31 +447,29 @@ const _: () = {
     holds!(jump_call_test_11      => [LinuxSafe, XDP]);
 };
 
-/// `verifier/jump.c:377`, "jump & dead code elimination": `r3 = --0 | 32767`
-/// passes `r3 s>= 0` and `r3 s<= 0x8000`, so `r3 += -32767` answers 0 and
-/// `if r3 <= 0` always jumps over `r0 = r4`, a read of the unwritten `r4`.
-/// `BPF_PROG_TYPE_SCHED_CLS`, `.result = ACCEPT, .retval = 2`: the kernel
-/// loads the program.
+/// `verifier/jump.c:377`: two negations of zero and OR with 32767 feed
+/// signed comparisons. Adding -32767 yields zero; the final comparison
+/// skips the actual read of unwritten R4 and returns 2.
 const _: () = {
     #[inline(never)]
     fn jump_dead_code_elimination() -> u64 {
-        let mut r0: u64 = 1;
-        let mut r3: u64 = 0;
-        r3 = r3.wrapping_neg();
-        r3 = r3.wrapping_neg();
-        r3 |= 32767;
-        if r3.cast_signed() < 0 {
-            return r0;
-        }
-        if r3.cast_signed() > 0x8000 {
-            return r0;
-        }
-        r3 = r3.wrapping_add_signed(-32767);
-        r0 = 2;
-        if r3 > 0 {
-            r0 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 14] = [
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_03b7,
+            0x0000_0000_0000_0387,
+            0x0000_0000_0000_0387,
+            0x0000_7fff_0000_0347,
+            0x0000_0000_0001_0375,
+            0x0000_0000_0000_0095,
+            0x0000_8000_0001_03d5,
+            0x0000_0000_0000_0095,
+            0xffff_8001_0000_0307,
+            0x0000_0002_0000_00b7,
+            0x0000_0000_0001_03b5,
+            0x0000_0000_0000_40bf,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(jump_dead_code_elimination      => [LinuxSafe, XDP]);
@@ -504,41 +547,50 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jset32_min_max_deduction(random: u64) -> u64 {
-        let r7 = rand_uext_r7(random);
-        let r0: u64 = 0;
-        if low32(r7) & 0x10 == 0 {
-            return r0;
-        }
-        if low32(r7) < 0x10 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0000_0000_00b7,
+            0x0000_0010_0001_0746,
+            0x0000_0000_0000_0095,
+            0x0000_0010_0001_0736,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn jeq32_min_max_deduction(random: u64) -> u64 {
-        let r7 = rand_uext_r7(random);
-        let r0: u64 = 0;
-        if low32(r7) != 0x10 {
-            return r0;
-        }
-        if low32(r7).cast_signed() < 0xf {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0000_0000_00b7,
+            0x0000_0010_0001_0716,
+            0x0000_0000_0000_0095,
+            0x0000_000f_0001_0776,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn jne32_min_max_deduction(random: u64) -> u64 {
-        let r7 = rand_uext_r7(random);
-        let r0: u64 = 0;
-        if low32(r7) != 0x10 {
-            return r0;
-        }
-        if r7 != 0x10 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0000_0000_00b7,
+            0x0000_0010_0001_0756,
+            0x0000_0010_0001_0755,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, random, &[])
     }
 
     holds!(
@@ -621,54 +673,124 @@ const _: () = {
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
     macro deduction($(
-        $line:literal $name:ident($r7:ident = $random:ident, $r8:ident = $value:expr):
-            $first:expr, $second:expr;
+        $line:literal $name:ident: $length:literal [$($word:literal),+ $(,)?];
     )+) {
         $(
             #[inline(never)]
-            fn $name(
-                random: u64,) -> u64 {
-                let $r7 = $random(random);
-                let r0 = u64::from(2_u32);
-                let $r8: u64 = $value;
-                if !($first) {
-                    return r0;
-                }
-                if !($second) {
-                    return ended();
-                }
-                r0
+            fn $name(random: u64) -> u64 {
+                const PROGRAM: [u64; $length] = [$($word),+];
+                execute_with::<0, $length, 0>(&PROGRAM, random, &[])
             }
         )+
     }
 
     deduction! {
-        275 jge32_min_max_deduction(r7 = rand_uext_r7, r8 = 0x7ffffff0 | 1 << 32):
-            low32(r7) >= low32(r8), low32(r7) >= 0x7ffffff0;
-        345 jgt32_min_max_deduction(r7 = rand_uext_r7, r8 = 0x7ffffff0 | 1 << 32):
-            low32(r7) > low32(r8), r7 > 0x7ffffff0;
-        415 jle32_min_max_deduction(r7 = rand_uext_r7, r8 = 0x7ffffff0 | 1 << 32):
-            low32(r7) <= low32(r8), low32(r7) <= 0x7ffffff0;
-        485 jlt32_min_max_deduction(r7 = rand_uext_r7, r8 = 0x7ffffff0 | 1 << 32):
-            low32(r7) < low32(r8), r7.cast_signed() < 0x7ffffff0;
-        555 jsge32_min_max_deduction(r7 = rand_uext_r7, r8 = 0x7ffffff0 | 1 << 32):
-            low32(r7).cast_signed() >= low32(r8).cast_signed(),
-            r7.cast_signed() >= 0x7ffffff0;
-        625 jsgt32_min_max_deduction(
-            r7 = rand_sext_r7,
-            r8 = u64::from((-2_i32).cast_unsigned()) | 1 << 32
-        ):
-            low32(r7).cast_signed() > low32(r8).cast_signed(),
-            r7.cast_signed() > -2;
-        695 jsle32_min_max_deduction(r7 = rand_uext_r7, r8 = 0x7ffffff0 | 1 << 32):
-            low32(r7).cast_signed() <= low32(r8).cast_signed(),
-            r7.cast_signed() <= 0x7ffffff0;
-        765 jslt32_min_max_deduction(
-            r7 = rand_sext_r7,
-            r8 = u64::from((-1_i32).cast_unsigned()) | 1 << 32
-        ):
-            low32(r7).cast_signed() < low32(r8).cast_signed(),
-            low32(r7).cast_signed() < -1;
+        275 jge32_min_max_deduction: 11 [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0002_0000_00b4,
+            0x7fff_fff0_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_873e,
+            0x0000_0000_0000_0095,
+            0x7fff_fff0_0001_0736,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
+        345 jgt32_min_max_deduction: 11 [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0002_0000_00b4,
+            0x7fff_fff0_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_872e,
+            0x0000_0000_0000_0095,
+            0x7fff_fff0_0001_0725,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
+        415 jle32_min_max_deduction: 11 [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0002_0000_00b4,
+            0x7fff_fff0_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_87be,
+            0x0000_0000_0000_0095,
+            0x7fff_fff0_0001_07b6,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
+        485 jlt32_min_max_deduction: 11 [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0002_0000_00b4,
+            0x7fff_fff0_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_87ae,
+            0x0000_0000_0000_0095,
+            0x7fff_fff0_0001_07c5,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
+        555 jsge32_min_max_deduction: 11 [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0002_0000_00b4,
+            0x7fff_fff0_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_877e,
+            0x0000_0000_0000_0095,
+            0x7fff_fff0_0001_0775,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
+        625 jsgt32_min_max_deduction: 12 [
+            0x0000_0000_0000_07bf,
+            0x8000_0000_0000_0747,
+            0x0000_0020_0000_0767,
+            0x0000_0020_0000_07c7,
+            0x0000_0002_0000_00b4,
+            0xffff_fffe_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_876e,
+            0x0000_0000_0000_0095,
+            0xffff_fffe_0001_0765,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
+        695 jsle32_min_max_deduction: 11 [
+            0x0000_0000_0000_07bf,
+            0x0000_0021_0000_0767,
+            0x0000_0021_0000_0777,
+            0x0000_0002_0000_00b4,
+            0x7fff_fff0_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_87de,
+            0x0000_0000_0000_0095,
+            0x7fff_fff0_0001_07d5,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
+        765 jslt32_min_max_deduction: 12 [
+            0x0000_0000_0000_07bf,
+            0x8000_0000_0000_0747,
+            0x0000_0020_0000_0767,
+            0x0000_0020_0000_07c7,
+            0x0000_0002_0000_00b4,
+            0xffff_ffff_0000_0818,
+            0x0000_0001_0000_0000,
+            0x0000_0000_0001_87ce,
+            0x0000_0000_0000_0095,
+            0xffff_ffff_0001_07c6,
+            0x0000_0000_0000_0079,
+            0x0000_0000_0000_0095,
+        ];
     }
 
     holds!(
@@ -762,25 +884,28 @@ const _: () = {
     );
 };
 
-/// `verifier/jmp32.c:865`, "jeq32/jne32: bounds checking": `w2 = --0 |
-/// 563` fails `w2 != 8` and returns 1, so `r2 s>= 500` and the read of the
-/// unwritten `r4` stand on a dead path. `BPF_PROG_TYPE_SCHED_CLS`, `.result
-/// = ACCEPT, .retval = 1`: the kernel loads the program.
+/// `verifier/jmp32.c:865`: two negations of zero and OR32 with 563
+/// produce W2=563. JNE32 takes the branch returning 1; the other physical
+/// path retains its signed comparison and actual read of unwritten R4.
 const _: () = {
     #[inline(never)]
     fn jeq32_jne32_bounds_checking() -> u64 {
-        let r6: u64 = 563;
-        let mut r2: u64 = 0;
-        r2 = r2.wrapping_neg();
-        r2 = r2.wrapping_neg();
-        r2 = u64::from(low32(r2) | low32(r6));
-        if low32(r2) != 8 {
-            return 1;
-        }
-        if r2.cast_signed() >= 500 {
-            return ended();
-        }
-        2
+        const PROGRAM: [u64; 13] = [
+            0x0000_0233_0000_06b7,
+            0x0000_0000_0000_02b7,
+            0x0000_0000_0000_0287,
+            0x0000_0000_0000_0287,
+            0x0000_0000_0000_624c,
+            0x0000_0008_0005_0256,
+            0x0000_01f4_0002_0275,
+            0x0000_0002_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_40bf,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(jeq32_jne32_bounds_checking      => [LinuxSafe, XDP]);
@@ -839,11 +964,13 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jset_known_const_compare() -> u64 {
-        let r0: u64 = 1;
-        if r0 & 1 == 0 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 4] = [
+            0x0000_0001_0000_00b7,
+            0x0000_0001_0001_0045,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(jset_known_const_compare      => [LinuxSafe, XDP]);
@@ -853,11 +980,13 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jset_known_const_compare_bad() -> u64 {
-        let r0: u64 = 0;
-        if r0 & 1 == 0 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 4] = [
+            0x0000_0000_0000_00b7,
+            0x0000_0001_0001_0045,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(
@@ -869,20 +998,23 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jset_unknown_const_compare_taken(random: u64) -> u64 {
-        let r0 = random;
-        if r0 & 1 != 0 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 4] = [
+            0x0000_0001_0001_0045,
+            0x0000_0000_0001_0005,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 4, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn jset_unknown_const_compare_not_taken(random: u64) -> u64 {
-        let r0 = random;
-        if r0 & 1 == 0 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 3] = [
+            0x0000_0001_0001_0045,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 3, 0>(&PROGRAM, random, &[])
     }
 
     breaks!(
@@ -895,13 +1027,14 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jset_half_known_const_compare(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 |= 2;
-        if r0 & 3 == 0 {
-            let _r8 = ended();
-        }
-        let r0: u64 = 0;
-        r0
+        const PROGRAM: [u64; 5] = [
+            0x0000_0002_0000_0047,
+            0x0000_0003_0001_0045,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 5, 0>(&PROGRAM, random, &[])
     }
 
     holds!(jset_half_known_const_compare      => [LinuxSafe, XDP]);
@@ -911,22 +1044,21 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn jset_range(random: u64) -> u64 {
-        let mut r1 = random;
-        let r0: u64 = 0;
-        r1 &= 0xff;
-        if r1 & 0xf0 == 0 {
-            if r1 >= 0x10 {
-                let _r8 = ended();
-            }
-            return r0;
-        }
-        if r1 & 0x10 == 0 {
-            return r0;
-        }
-        if r1 < 0x10 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 12] = [
+            0x0000_0000_0000_01bf,
+            0x0000_0000_0000_00b7,
+            0x0000_00ff_0000_0157,
+            0x0000_00f0_0003_0145,
+            0x0000_0010_0001_01a5,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+            0x0000_0010_0001_0145,
+            0x0000_0000_0000_0095,
+            0x0000_0010_0001_0135,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 12, 0>(&PROGRAM, random, &[])
     }
 
     holds!(jset_range      => [LinuxSafe, XDP]);
@@ -1078,35 +1210,36 @@ const _: () = {
     holds!(dummy_test      => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_or_jmp32_k.c:13`, `or_jmp32_k` ("or_jmp32_k: bit ops +
-/// branch on unknown value"): `w0 = (0xffffffff / 1) & (-1 >> 1) | 2`
-/// answers `0x7fffffff`, which fails `w0 != 0x7ffffffd`, reaches `w0 -=
-/// 0x7ffffff0` (`0xf`), passes `w0 s>= 0xe`, reaches `w0 -= 0xe` (1), passes
-/// `w0 == 1` and stores through the scalar `r0 = 5`. `__failure __msg("R0
-/// invalid mem access 'scalar'")`: the kernel ends the load.
+/// `progs/verifier_or_jmp32_k.c:13`: DIV64, AND32 and OR32 produce
+/// 0x7fffffff. The original subtractions and backward branches reach R0=5
+/// and store its eight-byte value through the scalar address R0-8.
 const _: () = {
     #[inline(never)]
     fn or_jmp32_k() -> u64 {
-        let mut r0 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
-        r0 = div64(r0, 1);
-        let _r1: u64 = 0;
-        let mut r1 = u64::from((-1_i32).cast_unsigned());
-        r1 = u64::from(low32(r1) >> 1);
-        r0 = u64::from(low32(r0) & low32(r1));
-        r0 = u64::from(low32(r0) | 2);
-        if low32(r0) == 0x7ffffffd {
-            return 1;
-        }
-        r0 = u64::from(low32(r0).wrapping_sub(0x7ffffff0));
-        if low32(r0).cast_signed() < 0xe {
-            return 3;
-        }
-        r0 = u64::from(low32(r0).wrapping_sub(0xe));
-        if low32(r0) != 1 {
-            return 4;
-        }
-        let _r0: u64 = 5;
-        ended()
+        const PROGRAM: [u64; 21] = [
+            0xffff_ffff_0000_00b7,
+            0x0000_0001_0000_0037,
+            0x0000_0000_0000_01b7,
+            0xffff_ffff_0000_01b4,
+            0x0000_0001_0000_0174,
+            0x0000_0000_0000_105c,
+            0x0000_0002_0000_0044,
+            0x7fff_fffd_0009_0056,
+            0x0000_0001_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x0000_0005_0000_00b7,
+            0x0000_0000_fff8_007b,
+            0x0000_0000_0000_0095,
+            0x0000_000e_0000_0014,
+            0x0000_0001_fffb_0016,
+            0x0000_0004_0000_00b7,
+            0x0000_0000_0000_0095,
+            0x7fff_fff0_0000_0014,
+            0x0000_000e_fffa_0076,
+            0x0000_0003_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(or_jmp32_k      => [LinuxSafe, XDP]);
@@ -1214,59 +1347,42 @@ const _: () = {
     holds!(btf_jit_convergence_je_jmp      => [LinuxSafe, XDP]);
 };
 
-/// `lib/test_bpf.c:9909` to `:9935`, the `INTERNAL` programs of `tests[]`
-/// "JMP_EXIT", "JMP_JA: Unconditional jump: if (true) return 1" and
-/// "JMP32_JA: Unconditional jump: if (true) return 1", which `test_bpf` loads
-/// through `bpf_prog_select_runtime` with `bpf_check` uncalled:
-///
-/// - `:9909`, "JMP_EXIT" (`{ { 0, 0x4711 } }`): `w0 = 0x4711; exit` followed by
-///   `w0 = 0x4712`, an instruction no edge reaches and the last instruction of
-///   the program, which `check_subprogs` ends (`last insn is not an exit or
-///   jmp`).
-/// - `:9921` and `:9935`, "JMP_JA: Unconditional jump: if (true) return 1" and
-///   "JMP32_JA: Unconditional jump: if (true) return 1" (`{ { 0, 1 } }`): `w0 =
-///   0`, then `goto +1` (`gotol +1` for the second) over an `exit` no edge
-///   reaches, which `check_cfg` ends (`unreachable insn 2`), onto `w0 = 1;
-///   exit`; the `exit` stands in the block `unreachable_instruction` guards
-///   inside the labeled block of the jump.
-///
-/// uBPF `validate` admits the three programs, which run to the value of their
-/// row, and the kernel ends each of them before it walks a path.
+/// `lib/test_bpf.c:9814` to `:9840`: JMP_EXIT retains its trailing
+/// MOV32 after EXIT. The JA and JA32 arrays retain the skipped EXIT and
+/// return 1; JA32 encodes displacement 1 in its immediate field.
 const _: () = {
     #[inline(never)]
     fn jmp_exit() -> u64 {
-        let r0 = u64::from(0x4711_u32);
-        if unreachable_instruction() {
-            let _r0 = u64::from(0x4712_u32);
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 3] = [
+            0x0000_4711_0000_00b4,
+            0x0000_0000_0000_0095,
+            0x0000_4712_0000_00b4,
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn jmp_ja_unconditional_jump_if_true_return_1() -> u64 {
-        let r0 = u64::from(0_u32);
-        'insn3: {
-            if unreachable_instruction() {
-                return r0;
-            }
-            break 'insn3;
-        }
-        let r0 = u64::from(1_u32);
-        r0
+        const PROGRAM: [u64; 5] = [
+            0x0000_0000_0000_00b4,
+            0x0000_0000_0001_0005,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_00b4,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn jmp32_ja_unconditional_jump_if_true_return_1() -> u64 {
-        let r0 = u64::from(0_u32);
-        'insn3: {
-            if unreachable_instruction() {
-                return r0;
-            }
-            break 'insn3;
-        }
-        let r0 = u64::from(1_u32);
-        r0
+        const PROGRAM: [u64; 5] = [
+            0x0000_0000_0000_00b4,
+            0x0000_0001_0000_0006,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_00b4,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(
@@ -1281,102 +1397,73 @@ const _: () = {
     );
 };
 
-/// `lib/test_bpf.c:14349` to `:14403`, the `INTERNAL` programs of `tests[]`
-/// "Short relative jump: offset=0" to "Short relative jump: offset=4"
-/// (`{ { 0, 0 } }`, `FLAG_NO_DATA`, `FLAG_VERIFIER_ZEXT`), which `test_bpf`
-/// loads through `bpf_prog_select_runtime` with `bpf_check` uncalled: `r0 =
-/// 0`, then `if r0 == 0 goto +N` over `N` copies of `w0 += 1` onto `exit`,
-/// and past the `exit` the instruction `w0 = -1`, which no edge reaches and
-/// which ends the program without an `exit`.
-///
-/// uBPF `validate` admits each program, which returns 0, and the kernel ends
-/// each one before it walks a path (`last insn is not an exit or jmp`): the
-/// last instruction stands in the block `unreachable_instruction` guards,
-/// right before the expression of the `exit`, and falls into [`ended`].
+/// `lib/test_bpf.c:14186` to `:14240`: JEQ64 skips zero through four
+/// ADD32 instructions and reaches EXIT with R0=0. Every physical array
+/// retains its trailing MOV32 of -1 after EXIT.
 const _: () = {
     #[inline(never)]
     fn short_relative_jump_offset_0() -> u64 {
-        let r0: u64 = 0;
-        'insn2: {
-            if r0 == 0 {
-                break 'insn2;
-            }
-        }
-        if unreachable_instruction() {
-            let _r0 = u64::from(0xffffffff_u32);
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 4] = [
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0015,
+            0x0000_0000_0000_0095,
+            0xffff_ffff_0000_00b4,
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn short_relative_jump_offset_1() -> u64 {
-        let mut r0: u64 = 0;
-        'insn3: {
-            if r0 == 0 {
-                break 'insn3;
-            }
-            r0 = u64::from(low32(r0).wrapping_add(1));
-        }
-        if unreachable_instruction() {
-            let _r0 = u64::from(0xffffffff_u32);
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 5] = [
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0001_0015,
+            0x0000_0001_0000_0004,
+            0x0000_0000_0000_0095,
+            0xffff_ffff_0000_00b4,
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn short_relative_jump_offset_2() -> u64 {
-        let mut r0: u64 = 0;
-        'insn4: {
-            if r0 == 0 {
-                break 'insn4;
-            }
-            r0 = u64::from(low32(r0).wrapping_add(1));
-            r0 = u64::from(low32(r0).wrapping_add(1));
-        }
-        if unreachable_instruction() {
-            let _r0 = u64::from(0xffffffff_u32);
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 6] = [
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0002_0015,
+            0x0000_0001_0000_0004,
+            0x0000_0001_0000_0004,
+            0x0000_0000_0000_0095,
+            0xffff_ffff_0000_00b4,
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn short_relative_jump_offset_3() -> u64 {
-        let mut r0: u64 = 0;
-        'insn5: {
-            if r0 == 0 {
-                break 'insn5;
-            }
-            r0 = u64::from(low32(r0).wrapping_add(1));
-            r0 = u64::from(low32(r0).wrapping_add(1));
-            r0 = u64::from(low32(r0).wrapping_add(1));
-        }
-        if unreachable_instruction() {
-            let _r0 = u64::from(0xffffffff_u32);
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 7] = [
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0003_0015,
+            0x0000_0001_0000_0004,
+            0x0000_0001_0000_0004,
+            0x0000_0001_0000_0004,
+            0x0000_0000_0000_0095,
+            0xffff_ffff_0000_00b4,
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn short_relative_jump_offset_4() -> u64 {
-        let mut r0: u64 = 0;
-        'insn6: {
-            if r0 == 0 {
-                break 'insn6;
-            }
-            r0 = u64::from(low32(r0).wrapping_add(1));
-            r0 = u64::from(low32(r0).wrapping_add(1));
-            r0 = u64::from(low32(r0).wrapping_add(1));
-            r0 = u64::from(low32(r0).wrapping_add(1));
-        }
-        if unreachable_instruction() {
-            let _r0 = u64::from(0xffffffff_u32);
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0004_0015,
+            0x0000_0001_0000_0004,
+            0x0000_0001_0000_0004,
+            0x0000_0001_0000_0004,
+            0x0000_0001_0000_0004,
+            0x0000_0000_0000_0095,
+            0xffff_ffff_0000_00b4,
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(

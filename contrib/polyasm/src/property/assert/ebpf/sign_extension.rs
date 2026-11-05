@@ -1,3 +1,5 @@
+use core::polyasm::ebpf::execute_with;
+
 use super::*;
 
 /// Scalar and memory operations from `progs/verifier_movsx.c:13`.
@@ -160,25 +162,33 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn mov64sx_s32_varoff_2(random: u64) -> u64 {
-        let mut r3 = random;
-        r3 &= 0xf;
-        let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
-        if low32(r7).cast_signed() >= 16 {
-            return ended();
-        }
-        u64::from(0_u32)
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_0000_03bf,
+            0x0000_000f_0000_0357,
+            0x0000_0000_0008_37bc,
+            0x0000_0010_0002_0776,
+            0x0000_0000_0000_00b4,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn mov64sx_s32_varoff_3(random: u64) -> u64 {
-        let mut r3 = random;
-        r3 &= 0xf;
-        r3 |= 0x80;
-        let r7 = u64::from(i32::from(low8(r3).cast_signed()).cast_unsigned());
-        if low32(r7).cast_signed() >= -5 {
-            return ended();
-        }
-        u64::from(0_u32)
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_03bf,
+            0x0000_000f_0000_0357,
+            0x0000_0080_0000_0347,
+            0x0000_0000_0008_37bc,
+            0xffff_fffb_0002_0776,
+            0x0000_0000_0000_00b4,
+            0x0000_0000_0000_0095,
+            0x0000_0001_0000_0ab7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, random, &[])
     }
 
     holds!(

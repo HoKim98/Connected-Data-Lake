@@ -1,5 +1,6 @@
 use core::{
     mem::MaybeUninit,
+    polyasm::ebpf::{execute_with, instruction},
     ptr,
     sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
 };
@@ -43,6 +44,38 @@ const _: () = {
 
     #[inline(never)]
     fn direct_packet_access_test2(context: &[u64; 24], packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r0: u64 = 1;
+        let r4 = packet.end;
+        let r3 = packet.start;
+        let r5 = r3.wrapping_add(14);
+        if r5 > r4 || length < 14 {
+            return r0;
+        }
+        let _r0 = load8(r3, 7);
+        let mut r4 = load8(r3, 12);
+        r4 = r4.wrapping_mul(14);
+        let mut r3 = packet.start;
+        r3 = r3.wrapping_add(offset(r4));
+        let mut r2 = load32(ptr::from_ref(context).cast::<u8>(), 0);
+        r2 <<= 49;
+        r2 >>= 49;
+        let displacement = r4.wrapping_add(r2);
+        r3 = r3.wrapping_add(offset(r2));
+        let r2 = r3.wrapping_add(8);
+        let r1 = packet.end;
+        if r2 <= r1 && displacement.wrapping_add(8) <= length as u64 {
+            let _r1 = load8(r3, 4);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn direct_packet_access_test2_wrap(
+        context: &[u64; 24],
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r0: u64 = 1;
         let r4 = packet.end;
@@ -70,6 +103,19 @@ const _: () = {
 
     #[inline(never)]
     fn direct_packet_access_test4_write(packet: &mut [u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_mut_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 <= r3 && length >= 8 {
+            store8(r2, 0, address(r2));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn direct_packet_access_test4_write_wrap(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -86,7 +132,11 @@ const _: () = {
         direct_packet_access_test2,
         direct_packet_access_test4_write     => [LinuxSafe, XDP]
     );
-    breaks!(direct_packet_access_test1_wrap => [LinuxSafe, XDP]);
+    breaks!(
+        direct_packet_access_test1_wrap,
+        direct_packet_access_test2_wrap,
+        direct_packet_access_test4_write_wrap => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_direct_packet_access.c:115` to `:249`, "direct packet
@@ -461,8 +511,24 @@ const _: () = {
 /// `MAX_PACKET_OFF`; test20 to test24 carry `__flag(BPF_F_ANY_ALIGNMENT)`:
 /// the kernel loads six programs and ends the load of test23.
 const _: () = {
+    // Slice extents bound positive stores; _wrap companions preserve the
+    // original wrapping-pointer paths.
     #[inline(never)]
     fn test18_imm_pkt_ptr_1(packet: &mut [u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_mut_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0: u64 = 8;
+        let r0 = r2.wrapping_add(offset(r0));
+        if r0 <= r3 && length >= 8 {
+            store8(r2, 0, address(r2));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test18_imm_pkt_ptr_1_wrap(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -476,6 +542,21 @@ const _: () = {
 
     #[inline(never)]
     fn test19_imm_pkt_ptr_2(packet: &mut [u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_mut_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 <= r3 && length >= 8 {
+            let r4: u64 = 4;
+            let r4 = r2.wrapping_add(offset(r4));
+            store8(r4, 0, address(r4));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test19_imm_pkt_ptr_2_wrap(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -490,6 +571,25 @@ const _: () = {
 
     #[inline(never)]
     fn test20_x_pkt_ptr_1(packet: &mut [u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_mut_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
+        let slot = r0;
+        let mut r0 = slot;
+        r0 &= 0x7fff;
+        let r4 = r2.wrapping_add(offset(r0));
+        let r5 = r4;
+        let r4 = r4.wrapping_add(0x7fff - 1);
+        if r4 <= r3 && length >= 0x7fff + (0x7fff - 1) {
+            store64(r5, 0, address(r4));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test20_x_pkt_ptr_1_wrap(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -508,6 +608,29 @@ const _: () = {
 
     #[inline(never)]
     fn test21_x_pkt_ptr_2(packet: &mut [u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_mut_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 > r3 {
+            return 0;
+        }
+        let r4 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
+        let slot = r4;
+        let mut r4 = slot;
+        r4 &= 0x7fff;
+        let r4 = r2.wrapping_add(offset(r4));
+        let r5 = r4;
+        let r4 = r4.wrapping_add(0x7fff - 1);
+        if r4 <= r3 && length >= 0x7fff + (0x7fff - 1) {
+            store64(r5, 0, address(r4));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test21_x_pkt_ptr_2_wrap(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -530,6 +653,37 @@ const _: () = {
 
     #[inline(never)]
     fn test22_x_pkt_ptr_3(packet: &mut [u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_mut_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        let slot_8 = AtomicU64::new(address(r2));
+        let slot_16 = r3;
+        let r3 = slot_16;
+        if r0 > r3 || length < 8 {
+            return 0;
+        }
+        let r2 = ptr::with_exposed_provenance_mut::<u8>(offset(
+            slot_8.load(Relaxed),
+        ));
+        let r4 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
+        slot_8.fetch_add(r4, Relaxed);
+        let mut r4 = slot_8.load(Relaxed);
+        r4 >>= 49;
+        let end = r4 + 2;
+        let r4 = r2.wrapping_add(offset(r4));
+        let r0 = r4.wrapping_add(2);
+        if r0 > r3 || end > length as u64 {
+            return 0;
+        }
+        let r2: u64 = 1;
+        store16(r4, 0, r2);
+        0
+    }
+
+    #[inline(never)]
+    fn test22_x_pkt_ptr_3_wrap(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -580,6 +734,28 @@ const _: () = {
 
     #[inline(never)]
     fn test24_x_pkt_ptr_5(packet: &mut [u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_mut_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = i64::from(0xffffffff_u32.cast_signed()).cast_unsigned();
+        let slot = r0;
+        let mut r0 = slot;
+        r0 &= 0xff;
+        let r4 = r0;
+        let mut r0: u64 = 64;
+        r0 = r0.wrapping_add(r4);
+        let r0 = r2.wrapping_add(offset(r0));
+        let r5 = r0;
+        let r0 = r0.wrapping_add(0x7fff - 1);
+        if r0 <= r3 && length >= 64 + 0xff + (0x7fff - 1) {
+            store64(r5, 0, address(r0));
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn test24_x_pkt_ptr_5_wrap(packet: &mut [u8]) -> u64 {
         let packet = packet.as_mut_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -608,6 +784,14 @@ const _: () = {
         test24_x_pkt_ptr_5     => [LinuxSafe, XDP]
     );
     breaks!(test23_x_pkt_ptr_4      => [LinuxSafe, XDP]);
+    breaks!(
+        test18_imm_pkt_ptr_1_wrap,
+        test19_imm_pkt_ptr_2_wrap,
+        test20_x_pkt_ptr_1_wrap,
+        test21_x_pkt_ptr_2_wrap,
+        test22_x_pkt_ptr_3_wrap,
+        test24_x_pkt_ptr_5_wrap => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_direct_packet_access.c:630` to `:742`, "direct packet
@@ -789,11 +973,27 @@ const _: () = {
     breaks!(id_in_regsafe_bad_access      => [LinuxSafe, XDP]);
 };
 
-/// Scalar and memory operations from
-/// `progs/verifier_direct_packet_access.c:802`.
+/// Readable-prefix operations from
+/// `progs/verifier_direct_packet_access.c:804` to `:834`.
+/// Each input slice spans the readable prefix; the `_wrap` companions
+/// preserve the original pointer comparisons.
 const _: () = {
     #[inline(never)]
     fn access_non_linear_test31(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(22);
+        if r0 > r3 || length < 22 {
+            return 1;
+        }
+        let _r0 = load8(r0, -1);
+        0
+    }
+
+    #[inline(never)]
+    fn access_non_linear_test31_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -807,6 +1007,20 @@ const _: () = {
 
     #[inline(never)]
     fn access_non_linear_test32(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(22);
+        if r0 > r3 || length < 22 {
+            return 1;
+        }
+        let _r0 = load8(r0, -1);
+        0
+    }
+
+    #[inline(never)]
+    fn access_non_linear_test32_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -820,6 +1034,20 @@ const _: () = {
 
     #[inline(never)]
     fn access_non_linear_test33(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(22);
+        if r0 > r3 || length < 22 {
+            return 1;
+        }
+        let _r0 = load8(r0, -1);
+        0
+    }
+
+    #[inline(never)]
+    fn access_non_linear_test33_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -833,6 +1061,20 @@ const _: () = {
 
     #[inline(never)]
     fn access_non_linear_test34(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 > r3 || length < 8 {
+            return 1;
+        }
+        let _r0 = load8(r0, -1);
+        0
+    }
+
+    #[inline(never)]
+    fn access_non_linear_test34_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -846,6 +1088,20 @@ const _: () = {
 
     #[inline(never)]
     fn access_non_linear_test35(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 > r3 || length < 8 {
+            return 1;
+        }
+        let _r0 = load8(r0, -1);
+        0
+    }
+
+    #[inline(never)]
+    fn access_non_linear_test35_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -859,6 +1115,20 @@ const _: () = {
 
     #[inline(never)]
     fn access_non_linear_test36(packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let r0 = r2.wrapping_add(8);
+        if r0 > r3 || length < 8 {
+            return 1;
+        }
+        let _r0 = load8(r0, -1);
+        0
+    }
+
+    #[inline(never)]
+    fn access_non_linear_test36_wrap(packet: &[u8]) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -877,6 +1147,14 @@ const _: () = {
         access_non_linear_test34,
         access_non_linear_test35,
         access_non_linear_test36     => [LinuxSafe, XDP]
+    );
+    breaks!(
+        access_non_linear_test31_wrap,
+        access_non_linear_test32_wrap,
+        access_non_linear_test33_wrap,
+        access_non_linear_test34_wrap,
+        access_non_linear_test35_wrap,
+        access_non_linear_test36_wrap => [LinuxSafe, XDP]
     );
 };
 
@@ -956,6 +1234,28 @@ const _: () = {
         context: &[u64; 24],
         packet: &[u8],
     ) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let mut r4 = load32(ptr::from_ref(context).cast::<u8>(), 8);
+        r4 &= 0x38;
+        if r4 > 50 {
+            return 0;
+        }
+        let r5 = r2.wrapping_add(offset(r4));
+        let r6 = r5.wrapping_add(8);
+        if r6 <= r3 && offset(r4) + 8 <= length {
+            let _r0 = load64(r5, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn pkt_same_id_check_copy_load_base_wrap(
+        context: &[u64; 24],
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -1017,6 +1317,26 @@ const _: () = {
 
     #[inline(never)]
     fn pkt_sub_unknown_keeps_range(context: &[u64; 24], packet: &[u8]) -> u64 {
+        let length = packet.len();
+        let packet = packet.as_ptr_range();
+        let r2 = packet.start;
+        let r3 = packet.end;
+        let mut r4 = load32(ptr::from_ref(context).cast::<u8>(), 8);
+        r4 &= 0x1f;
+        r4 = r4.wrapping_add(8);
+        let mut r5 = r2.wrapping_add(40);
+        if r5 <= r3 && length >= 40 {
+            r5 = r5.wrapping_sub(offset(r4));
+            let _r0 = load64(r5, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn pkt_sub_unknown_keeps_range_wrap(
+        context: &[u64; 24],
+        packet: &[u8],
+    ) -> u64 {
         let packet = packet.as_ptr_range();
         let r2 = packet.start;
         let r3 = packet.end;
@@ -1088,6 +1408,10 @@ const _: () = {
         pkt_same_id_check_base_4_load_via_copy,
         pkt_same_id_pruning,
         pkt_spilled_copy_gets_range     => [LinuxSafe, XDP]
+    );
+    breaks!(
+        pkt_same_id_check_copy_load_base_wrap,
+        pkt_sub_unknown_keeps_range_wrap => [LinuxSafe, XDP]
     );
 };
 
@@ -1186,6 +1510,21 @@ const _: () = {
     #[inline(never)]
     fn meta_access_test1(buffer: &[u8], meta: usize) -> u64 {
         let r2 = buffer.as_ptr();
+        let split = meta.min(buffer.len());
+        if split >= (1usize << 29) {
+            return 0;
+        }
+        let r3 = r2.wrapping_add(split);
+        let r0 = r2.wrapping_add(8);
+        if r0 <= r3 && split >= 8 {
+            let _r0 = load8(r2, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn meta_access_test1_wrap(buffer: &[u8], meta: usize) -> u64 {
+        let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r0 = r2.wrapping_add(8);
         if r0 <= r3 {
@@ -1248,6 +1587,9 @@ const _: () = {
         meta_access_test4,
         meta_access_test6     => [LinuxSafe, XDP]
     );
+    breaks!(
+        meta_access_test1_wrap => [LinuxSafe, XDP]
+    );
 };
 
 /// `progs/verifier_meta_access.c:137` to `:306`, "meta access, test7" to
@@ -1271,6 +1613,22 @@ const _: () = {
     #[inline(never)]
     fn meta_access_test7(buffer: &[u8], meta: usize) -> u64 {
         let r2 = buffer.as_ptr();
+        let split = meta.min(buffer.len());
+        if split >= (1usize << 29) - 8 {
+            return 0;
+        }
+        let r3 = r2.wrapping_add(split);
+        let _r0 = r3.wrapping_add(8);
+        let r4 = r2.wrapping_add(8);
+        if r4 <= r3 && split >= 8 {
+            let _r0 = load8(r2, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn meta_access_test7_wrap(buffer: &[u8], meta: usize) -> u64 {
+        let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let _r0 = r3.wrapping_add(8);
         let r4 = r2.wrapping_add(8);
@@ -1282,6 +1640,21 @@ const _: () = {
 
     #[inline(never)]
     fn meta_access_test8(buffer: &[u8], meta: usize) -> u64 {
+        let r2 = buffer.as_ptr();
+        let split = meta.min(buffer.len());
+        if split >= (1usize << 29) {
+            return 0;
+        }
+        let r3 = r2.wrapping_add(split);
+        let r4 = r2.wrapping_add(0xFFFF);
+        if r4 <= r3 && split >= 0xffff {
+            let _r0 = load8(r2, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn meta_access_test8_wrap(buffer: &[u8], meta: usize) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r4 = r2.wrapping_add(0xFFFF);
@@ -1328,6 +1701,32 @@ const _: () = {
     #[inline(never)]
     fn meta_access_test11(buffer: &[u8], meta: usize) -> u64 {
         let mut r2 = buffer.as_ptr();
+        let split = meta.min(buffer.len());
+        if split >= (1usize << 29) {
+            return 0;
+        }
+        let r3 = r2.wrapping_add(split);
+        let r5: u64 = 42;
+        let r6: u64 = 24;
+        let slot = AtomicU64::new(r5);
+        slot.fetch_add(r6, Relaxed);
+        let r5 = slot.load(Relaxed);
+        if r5 > 100 {
+            return 0;
+        }
+        let end = offset(r5) + 8;
+        r2 = r2.wrapping_add(offset(r5));
+        let r5 = r2;
+        let r6 = r2.wrapping_add(8);
+        if r6 <= r3 && end <= split {
+            let _r5 = load8(r5, 0);
+        }
+        0
+    }
+
+    #[inline(never)]
+    fn meta_access_test11_wrap(buffer: &[u8], meta: usize) -> u64 {
+        let mut r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r5: u64 = 42;
         let r6: u64 = 24;
@@ -1348,6 +1747,29 @@ const _: () = {
 
     #[inline(never)]
     fn meta_access_test12(buffer: &[u8], meta: usize) -> u64 {
+        let length = buffer.len();
+        let split = meta.min(length);
+        if length >= (1usize << 29) || split >= (1usize << 29) - 16 {
+            return 0;
+        }
+        let r2 = buffer.as_ptr();
+        let r3 = r2.wrapping_add(split);
+        let r4 = buffer.as_ptr_range().end;
+        let r5 = r3.wrapping_add(16);
+        if r5 > r4 || length - split < 16 {
+            return 0;
+        }
+        let _r0 = load8(r3, 0);
+        let r5 = r2.wrapping_add(16);
+        if r5 > r3 || split < 16 {
+            return 0;
+        }
+        let _r0 = load8(r2, 0);
+        0
+    }
+
+    #[inline(never)]
+    fn meta_access_test12_wrap(buffer: &[u8], meta: usize) -> u64 {
         let r2 = buffer.as_ptr();
         let r3 = r2.wrapping_add(meta.min(buffer.len()));
         let r4 = buffer.as_ptr_range().end;
@@ -1395,6 +1817,12 @@ const _: () = {
         meta_access_test9,
         meta_access_test10,
         meta_access_check_base_load_via_copy     => [LinuxSafe, XDP]
+    );
+    breaks!(
+        meta_access_test7_wrap,
+        meta_access_test8_wrap,
+        meta_access_test11_wrap,
+        meta_access_test12_wrap => [LinuxSafe, XDP]
     );
 };
 
@@ -1741,14 +2169,34 @@ const _: () = {
 /// Scalar and memory operations from `verifier/ld_abs.c:73`.
 const _: () = {
     #[inline(never)]
-    fn ld_abs_invalid_op_1() -> u64 {
-        ended()
+    fn ld_abs_invalid_op_1(context: &[u64; 24]) -> u64 {
+        const PROGRAM: [u64; 5] = [
+            instruction(0x18, 1, 2, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0xbf, 6, 1, 0, 0),
+            instruction(0x38, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        // SAFETY: the borrowed array holds 192 initialized bytes.
+        let bytes =
+            unsafe { &*core::ptr::from_ref(context).cast::<[u8; 192]>() };
+        execute_with::<0, 5, 192>(&PROGRAM, 0, bytes)
     }
 
     #[inline(never)]
-    fn ld_abs_invalid_op_2() -> u64 {
-        let _r0: u64 = 256;
-        ended()
+    fn ld_abs_invalid_op_2(context: &[u64; 24]) -> u64 {
+        const PROGRAM: [u64; 6] = [
+            instruction(0x18, 1, 2, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0xb4, 0, 0, 0, 256),
+            instruction(0xbf, 6, 1, 0, 0),
+            instruction(0x58, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        // SAFETY: the borrowed array holds 192 initialized bytes.
+        let bytes =
+            unsafe { &*core::ptr::from_ref(context).cast::<[u8; 192]>() };
+        execute_with::<0, 6, 192>(&PROGRAM, 0, bytes)
     }
     breaks!(ld_abs_invalid_op_1, ld_abs_invalid_op_2      => [LinuxSafe, XDP]);
 };
@@ -2117,7 +2565,9 @@ const _: () = {
         r6 = r6.wrapping_add(1);
         let r1 = r6.wrapping_add(7);
         if r1 > r7 {
-            return ended();
+            const PROGRAM: [u64; 1] =
+                [core::polyasm::ebpf::instruction(0x95, 0, 0, 0, 0)];
+            return core::polyasm::ebpf::execute(&PROGRAM);
         }
         let r2: u64 = 4;
         let r3: u64 = 0;

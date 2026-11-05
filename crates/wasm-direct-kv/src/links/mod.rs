@@ -6,18 +6,16 @@ mod model;
 mod owner;
 mod store;
 mod transport;
+mod websocket;
 
-use alloc::{
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{string::ToString, vec::Vec};
 use serde::Serialize;
 use wasm_direct_core::{
     error::ErrorKind, futures::TryStreamExt, result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
-use self::model::{Answer, BatchValues, Client, Config, Link};
+use self::model::{Answer, BatchValues, BorrowedValue, Client, Config, Link};
 
 async fn body(handle: &mut HttpHandle, maximum: usize) -> Result<Vec<u8>> {
     // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
@@ -25,7 +23,9 @@ async fn body(handle: &mut HttpHandle, maximum: usize) -> Result<Vec<u8>> {
     // Both encoded bytes and the resulting JSON retain the same body bound.
     let deflate = handle.headers().into_iter().any(|header| {
         header.name.eq_ignore_ascii_case(consts::CONTENT_ENCODING)
-            && header.value.eq_ignore_ascii_case(consts::DEFLATE.as_bytes())
+            && header
+                .value
+                .eq_ignore_ascii_case(consts::DEFLATE.as_bytes())
     });
     let mut bytes = Vec::new();
     let chunks = handle.byte_chunks();
@@ -98,6 +98,17 @@ async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
     // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
     let method = handle.method().to_string();
     let path = handle.path().split('?').next().unwrap().to_string();
+    // 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+    // Each reused namespace connection submits the same durable batch.
+    if let Some(namespace) = path.strip_prefix(consts::VALUES_PREFIX)
+        && method == consts::GET
+        && key_is_valid(namespace)
+        && handle
+            .get_header_first(consts::UPGRADE)
+            .is_some_and(|value| value.eq_ignore_ascii_case(consts::WEBSOCKET))
+    {
+        return websocket::serve(handle, namespace.to_string()).await;
+    }
     if (path == consts::LINKS_ROUTE
         || path.starts_with(consts::LINK_PREFIX)
         || path.starts_with(consts::VALUES_PREFIX))
@@ -182,11 +193,16 @@ async fn dispatch(mut handle: HttpHandle) -> Result<HttpResponse> {
     // The complete batch response applies each value's absolute deadline,
     // including a response resumed after its durable sequence committed.
     if matches!(&request, Client::Batch(_, _)) {
-        let mut answer: Answer<BatchValues<(String, u64)>> =
-            transport::client(request).await?;
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." Borrow unescaped values from the received frame
+        // while retaining owned strings for JSON escapes and the final
+        // absolute-expiry check.
+        let bytes = transport::client_bytes(request).await?;
+        let mut answer: Answer<BatchValues<BorrowedValue<'_>>> =
+            serde_json::from_slice(&bytes)?;
         let now = transport::now().await?;
         for value in &mut answer.body.values {
-            if value.as_ref().is_some_and(|(_, expiry)| *expiry <= now) {
+            if value.as_ref().is_some_and(|value| value.1 <= now) {
                 *value = None;
             }
         }

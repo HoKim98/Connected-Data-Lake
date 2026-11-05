@@ -29,7 +29,8 @@
 
 use crate::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::rc::Rc;
 
 use rustc_abi::VariantIdx;
@@ -53,7 +54,8 @@ use super::register::{Alu, Jump, Register, sign_extend};
 
 /// The visits after which a loop header widens a bound that keeps moving.
 const WIDENING: u32 = 3;
-/// The block visits one walk of one body spends.
+/// Extra exploration after the finite base traversal of a body, or the
+/// block visits of a walk that keeps individual loop iterations apart.
 const BODY_BUDGET: u32 = 1 << 14;
 /// The block visits every walk under one analysis spends together.
 const TOTAL_BUDGET: u32 = 1 << 20;
@@ -157,18 +159,23 @@ fn name_joined_nulls(joined: &mut Locals<Value>, left: &Locals<Value>, right: &L
 /// join, so they hold one register past it, and a branch on one narrows each
 /// of them. The left identity names that group alone on the left, so past
 /// the join it names the group alone; a loop head keeps it across the passes
-/// of its walk, the identity its entry state holds.
+/// of its walk, the identity its entry state holds. Byte views of that same
+/// scalar join the group with their original positions and widths.
 fn name_joined_scalars(joined: &mut Locals<Value>, left: &Locals<Value>, right: &Locals<Value>) {
+    let scalar = |value: &Value| match value {
+        Value::Scalar(value) | Value::Bytes(value, ..) | Value::Byte(value, _) => Some(*value),
+        _ => None,
+    };
     let mut groups: Vec<((u64, u64), Vec<usize>)> = Vec::new();
     for (index, value) in joined.stated() {
-        let Value::Scalar(held) = value else {
+        let Some(held) = scalar(value) else {
             continue;
         };
         if held.id != 0 {
             continue;
         }
-        let (Some(Value::Scalar(before)), Some(Value::Scalar(incoming))) =
-            (left.get(index), right.get(index))
+        let (Some(before), Some(incoming)) =
+            (left.get(index).and_then(scalar), right.get(index).and_then(scalar))
         else {
             continue;
         };
@@ -195,9 +202,8 @@ fn name_joined_scalars(joined: &mut Locals<Value>, left: &Locals<Value>, right: 
             continue;
         }
         for index in members {
-            if let Value::Scalar(scalar) = joined[index] {
-                joined.set(index, Value::Scalar(Scalar { id, ..scalar }));
-            }
+            let value = joined[index].relabel(&mut |current| if current == 0 { id } else { current });
+            joined.set(index, value);
         }
     }
 }
@@ -276,6 +282,8 @@ enum Offset {
     None,
     Add64(i32),
     Add32(i32),
+    /// A bitwise permutation of the same value at this exact integer width.
+    Xor(u64),
     /// The extension of the value of `bits` bits that its identity and
     /// `base` name, with its sign or with zeros: a register of its own for
     /// the kernel (`coerce_reg_to_size_sx`, `zext_32_to_64` of a register past
@@ -312,7 +320,7 @@ impl Link {
 impl Offset {
     fn delta(self) -> i64 {
         match self {
-            Self::None | Self::Extend { .. } => 0,
+            Self::None | Self::Xor(_) | Self::Extend { .. } => 0,
             Self::Add64(delta) | Self::Add32(delta) => i64::from(delta),
         }
     }
@@ -327,7 +335,7 @@ impl Offset {
             Self::None => Some(Link::None),
             Self::Add64(delta) => Some(Link::Add64(delta)),
             Self::Add32(delta) => Some(Link::Add32(delta)),
-            Self::Extend { .. } => None,
+            Self::Xor(_) | Self::Extend { .. } => None,
         }
     }
 }
@@ -457,6 +465,14 @@ impl Scalar {
         }
     }
 
+    pub(super) fn current_load(self, memory: Self, location: Location) -> Self {
+        if self.id == site(location, LOAD) && self.bits == memory.bits {
+            memory.current_read(self)
+        } else {
+            self.current_read(memory)
+        }
+    }
+
     pub(super) fn byte_slice(self, first: u64, bytes: u64) -> Self {
         let value = if first == 0 { self } else { self.shift(Alu::Rsh, Some(first * 8)) };
         value.cast((bytes * 8) as u32, false)
@@ -480,6 +496,16 @@ impl Scalar {
     fn linked(self, known: Self) -> Self {
         if self.offset.extends() || known.offset.extends() {
             return self;
+        }
+        if matches!(self.offset, Offset::Xor(_)) || matches!(known.offset, Offset::Xor(_)) {
+            if self.bits != known.bits { return self; }
+            let mask = |offset| match offset {
+                Offset::None => Some(0), Offset::Xor(mask) => Some(mask), _ => None,
+            };
+            let Some((left, right)) = mask(self.offset).zip(mask(known.offset)) else { return self; };
+            let mut reg = known.register().alu(Alu::Xor, Register::known(left ^ right), self.bits <= 32);
+            if self.bits < 32 { reg.coerce(self.bits); }
+            return Self { reg, ..self };
         }
         if self.offset == known.offset || self.offset.delta() == known.offset.delta() {
             return Self { reg: known.reg, ..self };
@@ -521,7 +547,7 @@ impl Scalar {
     /// one, and a narrower value the 32-bit one on its zero-extended
     /// register, or on its sign-extended one for a signed division,
     /// remainder or right shift, then keeps its low bits.
-    fn alu(self, op: Alu, other: Self) -> Self {
+    pub(super) fn alu(self, op: Alu, other: Self) -> Self {
         let bits = self.bits;
         if matches!(op, Alu::Sub) && let Some(value) = self.difference(other) {
             return Self::constant(bits, value);
@@ -544,7 +570,23 @@ impl Scalar {
                 reg
             }
         };
-        Self { bits, reg, id: 0, offset: Offset::None }
+        let result = Self { bits, reg, id: 0, offset: Offset::None };
+        if matches!(op, Alu::Xor) && self.bits == other.bits {
+            let linked = |value: Self, mask: u64| {
+                if value.id == 0 { return None; }
+                let prior = match value.offset {
+                    Offset::None => 0, Offset::Xor(mask) => mask, _ => return None,
+                };
+                let mask = (prior ^ mask) & full(bits);
+                Some(Self { id: value.id,
+                    offset: if mask == 0 { Offset::None } else { Offset::Xor(mask) }, ..result })
+            };
+            if let Some(value) = other.known().and_then(|mask| linked(self, mask))
+                .or_else(|| self.known().and_then(|mask| linked(other, mask))) {
+                return value;
+            }
+        }
+        result
     }
 
     fn difference(self, other: Self) -> Option<u64> {
@@ -553,10 +595,27 @@ impl Scalar {
         let modular = match self.bits {
             64 => matches!(self.offset, Offset::None | Offset::Add64(_))
                 && matches!(other.offset, Offset::None | Offset::Add64(_)),
-            32 => !self.offset.extends() && !other.offset.extends(),
+            32 => matches!(self.offset, Offset::None | Offset::Add32(_) | Offset::Add64(_))
+                && matches!(other.offset, Offset::None | Offset::Add32(_) | Offset::Add64(_)),
             _ => false,
         };
         modular.then(|| (self.offset.delta() - other.offset.delta()) as u64 & full(self.bits))
+    }
+
+    /// Equality of the same current scalar expression, or of disjoint
+    /// numeric sets. A width change gives bitwise expressions a fresh identity.
+    pub(super) fn equal(self, other: Self) -> Option<bool> {
+        if self.bits != other.bits { return None; }
+        if let Some(difference) = self.difference(other) { return Some(difference == 0); }
+        if self.id != 0 && self.id == other.id {
+            let mask = |offset| match offset {
+                Offset::None => Some(0), Offset::Xor(mask) => Some(mask), _ => None,
+            };
+            if let Some((left, right)) = mask(self.offset).zip(mask(other.offset)) {
+                return Some(left == right);
+            }
+        }
+        self.register().branch_taken(other.register(), Jump::Eq, self.bits <= 32)
     }
 
     pub(super) fn ordered_difference(self, other: Self) -> Option<u64> {
@@ -573,6 +632,26 @@ impl Scalar {
         self.add_link(delta, value)
     }
 
+    pub(super) fn checked_index_sum(self, other: Self) -> Option<Self> {
+        (self.bits == other.bits
+            && self.umax().checked_add(other.umax())? <= full(self.bits))
+            .then(|| self.alu(Alu::Add, other))
+    }
+
+    pub(super) fn checked_signed_index_sum(self, other: Self) -> Option<Self> {
+        if self.bits != other.bits { return None; }
+        let low = i128::from(self.smin()) + i128::from(other.smin());
+        let high = i128::from(self.smax()) + i128::from(other.smax());
+        if low < i128::from(signed_min(self.bits))
+            || high > i128::from(signed_max(self.bits)) { return None; }
+        Some(self.alu(Alu::Add, other).current_read(Self::srange(self.bits, low as i64, high as i64)))
+    }
+
+    pub(super) fn checked_index_difference(self, other: Self) -> Option<Self> {
+        (self.bits == other.bits && self.smin() >= 0 && other.smin() >= 0
+            && self.umin() >= other.umax()).then(|| self.alu(Alu::Sub, other))
+    }
+
     /// A shift by `amount`, the masked amount of a MIR shift.
     fn shift(self, op: Alu, amount: Option<u64>) -> Self {
         match amount {
@@ -581,11 +660,11 @@ impl Scalar {
         }
     }
 
-    fn not(self) -> Self {
+    pub(super) fn not(self) -> Self {
         self.alu(Alu::Xor, Self::constant(self.bits, full(self.bits)))
     }
 
-    fn negate(self) -> Self {
+    pub(super) fn negate(self) -> Self {
         let reg = match self.bits {
             64 => self.reg.neg(false),
             32 => self.reg.neg(true),
@@ -602,7 +681,7 @@ impl Scalar {
     /// register with the same identity, apart from an extension, whose
     /// source reads at its own width alone.
     fn resized(self, bits: u32) -> Self {
-        if self.offset.extends() {
+        if self.offset.extends() || matches!(self.offset, Offset::Xor(_)) {
             Self { bits, id: 0, offset: Offset::None, ..self }
         } else {
             Self { bits, ..self }
@@ -718,6 +797,9 @@ pub(super) struct Fact {
 pub(super) struct Relative {
     base: Scalar,
     offset: Scalar,
+    // The byte displacement is an ordinary nonnegative address difference.
+    // A byte-allocation fact must establish every nonzero pointer step.
+    linear: bool,
     exposed: bool,
     view_bits: u32,
     sign_extended: bool,
@@ -725,7 +807,7 @@ pub(super) struct Relative {
 
 impl Relative {
     fn new(bits: u32, id: u64) -> Self {
-        Self { base: Scalar::top(bits).with_id(id), offset: Scalar::constant(bits, 0), exposed: false, view_bits: bits, sign_extended: false }
+        Self { base: Scalar::top(bits).with_id(id), offset: Scalar::constant(bits, 0), linear: true, exposed: false, view_bits: bits, sign_extended: false }
     }
 
     fn comparison(self) -> Option<Scalar> {
@@ -848,6 +930,10 @@ impl Value {
 
     fn with_memory(self, memory: Self) -> Self {
         match (&self, &memory) {
+            // A memory category for this same read supplies address presence;
+            // its numeric walk can retain the more precise base expression.
+            // Partial address bytes keep their separate open category.
+            (Self::Relative(address), Self::Pointer(true, None)) if address.exposed => self,
             (Self::Scalar(value), Self::Scalar(actual)) if value.bits == actual.bits => {
                 // Both walks describe this read. Keep the current path's
                 // range and identity when the memory summary also covers
@@ -868,6 +954,16 @@ impl Value {
                     .map(|(value, actual)| value.clone().with_memory(actual.clone())).collect())
             }
             _ => memory,
+        }
+    }
+
+    fn definite_address(&self, bits: u32, pointer: u32) -> bool {
+        bits >= pointer && match self {
+            Self::Pointer(true, _) => self.holds_pointer(),
+            Self::Relative(address) => address.exposed
+                && address.base.bits == pointer && address.view_bits == bits
+                && (bits == pointer || !address.sign_extended),
+            _ => false,
         }
     }
 
@@ -1004,13 +1100,13 @@ impl Value {
             }
             (Self::Slice(a, x), Self::Slice(b, y)) if a.bits == b.bits => {
                 let address = if x.base.id != 0 && x.base.id == y.base.id && x.offset == y.offset {
-                    Relative { base: x.base.union(y.base, widen), ..*x }
+                    Relative { base: x.base.union(y.base, widen), linear: x.linear && y.linear, ..*x }
                 } else { Relative::new(a.bits, 0) };
                 Self::Slice(a.union(*b, widen), address)
             }
             (Self::Relative(a), Self::Relative(b))
                 if a.base.id != 0 && a.base.id == b.base.id && a.exposed == b.exposed && a.view_bits == b.view_bits && a.sign_extended == b.sign_extended => {
-                Self::Relative(Relative { base: a.base.union(b.base, widen), offset: a.offset.union(b.offset, widen), ..*a })
+                Self::Relative(Relative { base: a.base.union(b.base, widen), offset: a.offset.union(b.offset, widen), linear: a.linear && b.linear, ..*a })
             }
             (Self::Relative(a), Self::Scalar(b)) | (Self::Scalar(b), Self::Relative(a))
                 if !a.exposed && a.offset.known() == Some(0) && a.base.bits == b.bits => {
@@ -1525,6 +1621,19 @@ enum Condition {
 }
 
 impl Condition {
+    fn names(&self, same: &impl Fn(u64) -> bool) -> bool {
+        let term = |term: Term| match term {
+            Term::Local(_, scalar) | Term::Value(scalar) => same(scalar.id),
+        };
+        let comparison = |value: Comparison| term(value.lhs) || term(value.rhs);
+        match *self {
+            Self::Compare(value) => comparison(value),
+            Self::Both(first, second) => comparison(first) || comparison(second),
+            Self::Masked { source, .. } => term(source),
+            Self::Discriminant(_) | Self::Null { .. } => false,
+        }
+    }
+
     fn reads(&self, local: Local) -> bool {
         let names = |term: Term| matches!(term, Term::Local(read, _) if read == local);
         match *self {
@@ -1834,6 +1943,7 @@ impl State {
         });
         self.facts.retain(|fact| !same(fact.lhs) && !same(fact.rhs));
         self.apart.retain(|(a, b)| !a.names(&same) && !b.names(&same));
+        self.conditions.retain(|(_, condition)| !condition.names(&same));
         self.bounds.retain(|bound| !same(bound.id));
         self.extensions.retain(|extension| !same(extension.wide) && !same(extension.source));
     }
@@ -2200,6 +2310,17 @@ impl<'tcx> MirVisitor<'tcx> for Reassigned {
 }
 
 impl<'tcx> MirVisitor<'tcx> for BorrowedLocals {
+    fn visit_place(&mut self, place: &Place<'tcx>, context: PlaceContext, location: Location) {
+        // Taking a field address borrows the local allocation even when the
+        // visitor labels its base local as a projection rather than a borrow.
+        if (context.is_borrow() || context.is_address_of()) && !place.is_indirect()
+            && !self.0.contains(&place.local)
+        {
+            self.0.push(place.local);
+        }
+        self.super_place(place, context, location);
+    }
+
     fn visit_local(&mut self, local: Local, context: PlaceContext, _: Location) {
         if (context.is_borrow() || context.is_address_of()) && !self.0.contains(&local) {
             self.0.push(local);
@@ -3409,6 +3530,49 @@ impl<'a, 'tcx> Ranges<'a, 'tcx> {
         Some(self.walker.operand(&state, operand, location))
     }
 
+    /// A current local whose low bits are the exact value this comparison
+    /// reads. The shared scalar identity follows copies, integer views and
+    /// byte assembly through the completed walk of this same body.
+    pub(super) fn loop_counter(
+        &self,
+        location: Location,
+        operand: &Operand<'tcx>,
+        candidate: impl Fn(Local) -> bool,
+    ) -> Option<Local> {
+        if !self.complete { return None; }
+        let state = self.state_at(location)?;
+        let value = self.walker.operand(&state, operand, location).scalar()?;
+        state.locals.stated().find_map(|(index, held)| {
+            let local = Local::from_usize(index);
+            let held = held.scalar()?;
+            (candidate(local) && held.bits >= value.bits
+                && value.difference(held.cast(value.bits, false)) == Some(0))
+                .then_some(local)
+        })
+    }
+
+    /// The modular increase of the same current local at its actual store,
+    /// read at the comparison's width. The caller bounds the entire increase
+    /// in that width's ordered interval before using it as loop progress.
+    pub(super) fn loop_increment(
+        &self,
+        location: Location,
+        counter: Local,
+        bits: u32,
+    ) -> Option<u128> {
+        if !self.complete || bits > 64 { return None; }
+        let StatementKind::Assign(assignment) =
+            &self.walker.body.basic_blocks[location.block].statements.get(location.statement_index)?.kind
+            else { return None };
+        if assignment.0.as_local() != Some(counter) { return None; }
+        let state = self.state_at(location)?;
+        let before = state.locals[counter.as_usize()].scalar()?;
+        let after = self.walker.rvalue(&state, &assignment.1, location).0.scalar()?;
+        if before.bits < bits || after.bits < bits { return None; }
+        let step = after.cast(bits, false).difference(before.cast(bits, false))?;
+        (step > 0).then_some(u128::from(step))
+    }
+
     fn exact_operand(&self, location: Location, operand: &Operand<'tcx>) -> Option<Value> {
         let state = self.exact_state_at(location)?;
         Some(self.walker.operand(&state, operand, location))
@@ -4358,6 +4522,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 block != START_BLOCK
                     && data.statements.len() <= THREADED_STATEMENTS
                     && predecessors[block].len() <= THREADED_EDGES
+                    // A loop header must process its joined entry. Updating
+                    // that entry while threading only a new forward input
+                    // would let the next backedge appear subsumed by a state
+                    // whose combined inputs have never run through the body.
+                    && predecessors[block].iter().all(|predecessor|
+                        position[predecessor.as_usize()] < position[block.as_usize()])
                     && matches!(
                         data.terminator().kind,
                         TerminatorKind::SwitchInt { .. } | TerminatorKind::Return
@@ -4399,14 +4569,21 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 });
             }
         };
-        let mut pending = VecDeque::from([START_BLOCK]);
+        // RPO is topological on forward acyclic edges: collect their inputs
+        // before running a shared successor. A changed loop entry returns to
+        // this same queue and retains the ordinary widening rule below.
+        let mut pending = BinaryHeap::from([Reverse((position[START_BLOCK.as_usize()], START_BLOCK.as_usize()))]);
         let mut queued = vec![false; body.basic_blocks.len()];
         queued[START_BLOCK.as_usize()] = true;
         let mut returned: Option<Value> = None;
         let mut spent = 0_u32;
-        while let Some(block) = pending.pop_front() {
+        while let Some(Reverse((_, index))) = pending.pop() {
+            let block = BasicBlock::from_usize(index);
             queued[block.as_usize()] = false;
-            spent += 1;
+            // Every block has one finite baseline transfer. Reprocessing a
+            // joined state, including a separately threaded edge, consumes
+            // the extra allowance. The shared total still covers all visits.
+            spent += u32::from(run[index]);
             {
                 let mut remaining = self.context.remaining.borrow_mut();
                 if spent > BODY_BUDGET || *remaining == 0 {
@@ -4482,9 +4659,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 // block narrows it again.
                 if threads[index] && !back && threaded < THREADED_STEPS {
                     threaded += 1;
+                    spent += u32::from(run[index]);
                     {
                         let mut remaining = self.context.remaining.borrow_mut();
-                        if *remaining == 0 {
+                        if spent > BODY_BUDGET || *remaining == 0 {
                             return Walked {
                                 entries,
                                 returned: Some(Value::Top),
@@ -4546,7 +4724,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     visits[index] += 1;
                     if !queued[index] {
                         queued[index] = true;
-                        pending.push_back(successor);
+                        pending.push(Reverse((position[index], index)));
                     }
                 }
             }
@@ -4667,6 +4845,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         if !operands.iter().any(|operand| self.operand(before, operand, location).holds_pointer()) {
             return;
         }
+        if self.memory.address_scalar(location) {
+            return;
+        }
         let pointer = self.tcx.data_layout.pointer_size().bits() as u32;
         if let Rvalue::BinaryOp(BinOp::Sub | BinOp::SubUnchecked, operands) = rvalue
             && let (Value::Relative(left), Value::Relative(right)) = (
@@ -4687,11 +4868,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             Rvalue::BinaryOp(
                 BinOp::Sub | BinOp::SubUnchecked | BinOp::SubWithOverflow,
                 operands,
-            ) if matches!(self.operand(before, &operands.0, location), Value::Pointer(true, _))
-                && matches!(
-                    self.operand(before, &operands.1, location),
-                    Value::Pointer(true, _)
-                ) => {}
+            ) if self.integer_bits(self.monomorphize(
+                    operands.0.ty(&self.body.local_decls, self.tcx)))
+                .is_some_and(|(bits, _)| self.operand(before, &operands.0, location).definite_address(bits, pointer)
+                    && self.operand(before, &operands.1, location).definite_address(bits, pointer)) => {}
             Rvalue::BinaryOp(op, _) => held.push((location, Held::Arithmetic(*op))),
             Rvalue::UnaryOp(..) => held.push((location, Held::Arithmetic(BinOp::BitXor))),
             Rvalue::Cast(CastKind::IntToInt, _, target)
@@ -4835,7 +5015,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 value => value.clone(),
             }
         }
-        self.memory.scalar_value(location).map(|value| constrained(value, state))
+        self.memory.indexed_scalar(location, |local|
+            state.locals[local.as_usize()].scalar().and_then(Scalar::known))
+            .or_else(|| self.memory.scalar_value(location))
+            .map(|value| constrained(value, state))
     }
 
     fn statement(
@@ -4847,6 +5030,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         match &statement.kind {
             StatementKind::Assign(assignment) => {
                 let (place, rvalue) = &**assignment;
+                self.enter_site(state, location);
                 self.fill(state, rvalue, location);
                 let (mut value, condition) = self.rvalue(state, rvalue, location);
                 if let Some(actual) = self.memory_scalar(state, location) {
@@ -4866,7 +5050,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                             // The current byte cell supplies the stored value's
                             // identity; later Copy/Move reads keep their existing
                             // path identity through `with_memory` instead.
-                            Value::Scalar(stored.current_read(*generic))
+                            Value::Scalar(generic.current_load(*stored, location))
                         }
                         _ => value.with_memory(actual),
                     };
@@ -4890,10 +5074,14 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 if self.memory.possible_address(location) && !null_address {
                     value = Value::Pointer(false, None);
                 } else if let Some(exposure) = self.memory.exposed_value(location)
-                    && !value.holds_pointer()
+                    && (!value.holds_pointer() || matches!(value, Value::Pointer(true, None)))
                     && !null_address
                 {
                     let pointer = self.tcx.data_layout.pointer_size().bits() as u32;
+                    // A complete address read retains its native width even
+                    // inside a wider integer. An anonymous base keeps the
+                    // range of that representation without inventing an
+                    // identity shared with a different load.
                     value = Value::Relative(Relative {
                         exposed: true,
                         view_bits: (exposure.bytes * 8) as u32,
@@ -4979,6 +5167,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 true
             }
             StatementKind::SetDiscriminant { place, .. } => {
+                self.enter_site(state, location);
                 self.write(state, **place, Value::Top, location);
                 true
             }
@@ -5124,9 +5313,13 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         None
     }
 
-    /// A raw pointer and the aggregate fields that carry its complete
-    /// representation. Each wrapper has one nonzero field at byte zero.
-    fn pointer_representation(&self, mut ty: Ty<'tcx>) -> Option<(Ty<'tcx>, Vec<(usize, usize)>)> {
+    /// Aggregate fields carrying one complete scalar representation. Each
+    /// wrapper has one nonzero field at byte zero and the same total size.
+    fn representation_path(
+        &self,
+        mut ty: Ty<'tcx>,
+        leaf: impl Fn(Ty<'tcx>) -> bool,
+    ) -> Option<(Ty<'tcx>, Vec<(usize, usize)>)> {
         let mut path = Vec::new();
         for _ in 0..8 {
             if let ty::Pat(base, pattern) = *ty.kind()
@@ -5134,7 +5327,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             {
                 ty = base;
             }
-            if ty.is_raw_ptr() {
+            if leaf(ty) {
                 return Some((ty, path));
             }
             let ty::Adt(definition, args) = ty.kind() else { return None };
@@ -5160,6 +5353,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         None
     }
 
+    fn pointer_representation(&self, ty: Ty<'tcx>) -> Option<(Ty<'tcx>, Vec<(usize, usize)>)> {
+        self.representation_path(ty, |ty| ty.is_raw_ptr())
+    }
+
     fn pointer_transmute(&self, mut value: Value, source: Ty<'tcx>, target: Ty<'tcx>) -> Option<Value> {
         let (from, source_path) = self.pointer_representation(source)?;
         let (to, target_path) = self.pointer_representation(target)?;
@@ -5169,6 +5366,30 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             if fields.len() != count { return None }
             value = fields.get(index)?.clone();
         }
+        for (index, count) in target_path.into_iter().rev() {
+            let mut fields = vec![Value::Top; count];
+            fields[index] = value;
+            value = Value::Fields(fields.into());
+        }
+        Some(value)
+    }
+
+    fn integer_representation(&self, ty: Ty<'tcx>) -> Option<(u32, Vec<(usize, usize)>)> {
+        let (integer, path) = self.representation_path(ty, |ty| self.integer_bits(ty).is_some())?;
+        Some((self.integer_bits(integer)?.0, path))
+    }
+
+    fn integer_address_transmute(&self, mut value: Value, source: Ty<'tcx>, target: Ty<'tcx>) -> Option<Value> {
+        let (from, source_path) = self.integer_representation(source)?;
+        let (to, target_path) = self.integer_representation(target)?;
+        if from != to { return None; }
+        for (index, count) in source_path {
+            let Value::Fields(fields) = value else { return None; };
+            if fields.len() != count { return None; }
+            value = fields.get(index)?.clone();
+        }
+        if !matches!(&value, Value::Pointer(..)
+            | Value::Relative(Relative { exposed: true, .. })) { return None; }
         for (index, count) in target_path.into_iter().rev() {
             let mut fields = vec![Value::Top; count];
             fields[index] = value;
@@ -5319,6 +5540,14 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         }
     }
 
+    /// Expires values from earlier visits before this operation reads its
+    /// inputs. Its current fills and destination write then share one visit.
+    fn enter_site(&self, state: &mut State, location: Location) {
+        if !self.fresh.get() {
+            state.release(site(location, 0));
+        }
+    }
+
     /// Gives each frame slot the rvalue loads through a reference an
     /// identity where its value holds none, the way a fill gives the slot one
     /// before it copies the slot into the register
@@ -5348,41 +5577,35 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         places: impl IntoIterator<Item = Place<'tcx>>,
         location: Location,
     ) {
+        let mut part = LOAD + 64;
         for place in places {
             let Some(ProjectionElem::Deref) = place.projection.first() else {
                 continue;
             };
-            let id = site(location, LOAD + 64);
-            match state.locals[place.local.as_usize()].clone() {
+            let (local, held, slot) = match state.locals[place.local.as_usize()].clone() {
                 // A slot of a caller the reference holds.
-                Value::Slot(held) => {
-                    if self.label((*held).clone(), id) == *held {
-                        continue;
-                    }
-                    if !self.fresh.get() {
-                        state.release(id);
-                    }
-                    let Value::Slot(held) = state.locals[place.local.as_usize()].clone() else {
-                        continue;
-                    };
-                    let filled = Value::Slot(Rc::new(self.label((*held).clone(), id)));
-                    state.locals.set(place.local.as_usize(), filled);
-                }
+                Value::Slot(held) => (place.local, (*held).clone(), true),
                 // The local of the body the reference names.
                 Value::Frame(local) => {
                     let held = state.locals[local.as_usize()].clone();
-                    if !matches!(held, Value::Scalar(_) | Value::Fields(_))
-                        || self.label(held.clone(), id) == held
-                    {
+                    if !matches!(held, Value::Scalar(_) | Value::Fields(_)) {
                         continue;
                     }
-                    if !self.fresh.get() {
-                        state.release(id);
-                    }
-                    let held = state.locals[local.as_usize()].clone();
-                    state.locals.set(local.as_usize(), self.label(held, id));
+                    (local, held, false)
                 }
-                _ => {}
+                _ => continue,
+            };
+            // Separate operand slots use separate parts of this site. Once
+            // its part range is full, further anonymous values stay open.
+            let filled = held.relabel(&mut |current| {
+                part += 1;
+                if current != 0 { current }
+                else if part < 256 { site(location, part) }
+                else { 0 }
+            });
+            if filled != held {
+                state.locals.set(local.as_usize(),
+                    if slot { Value::Slot(Rc::new(filled)) } else { filled });
             }
         }
     }
@@ -5405,9 +5628,6 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         match place.projection.as_slice() {
             [] => {
                 let id = site(location, 0);
-                if !self.fresh.get() {
-                    state.release(id);
-                }
                 let value = self.extended(state, value, id);
                 state.locals.set(local, self.label(value, id));
             }
@@ -5418,9 +5638,6 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             // reference may name one of them.
             [ProjectionElem::Deref] if matches!(state.locals[local], Value::Slot(_)) => {
                 let id = site(location, 0);
-                if !self.fresh.get() {
-                    state.release(id);
-                }
                 let value = self.extended(state, value, id);
                 let held = self.label(value, id);
                 self.clobber_written_slot(state, place.local, location.block);
@@ -5450,9 +5667,6 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     held => held.clone(),
                 };
                 let id = site(location, 0);
-                if !self.fresh.get() {
-                    state.release(id);
-                }
                 let value = self.extended(state, value, id);
                 let part = self.label(value, id);
                 let spilled = with_field(&held, fields, part);
@@ -5856,8 +6070,14 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             Rvalue::BinaryOp(BinOp::Offset, operands)
                 if let Value::Relative(address) = self.operand(state, &operands.0, location) => {
                 let pointee = self.monomorphize(operands.0.ty(&self.body.local_decls, tcx)).builtin_deref(true);
-                let offset = self.moved_offset(address.offset, pointee, self.operand(state, &operands.1, location).scalar());
-                (offset.map_or(Value::Top, |offset| Value::Relative(Relative { offset, ..address })), None)
+                let count = self.operand(state, &operands.1, location).scalar();
+                let offset = self.moved_offset(address.offset, pointee, count);
+                (offset.map_or(Value::Top, |offset| {
+                    let linear = address.linear && (count.and_then(Scalar::known) == Some(0)
+                        || (self.memory.bounded_offset(location) && count.is_some_and(|count| count.smin() >= 0)
+                            && offset.smin() >= 0));
+                    Value::Relative(Relative { offset, linear, ..address })
+                }), None)
             }
             Rvalue::BinaryOp(BinOp::Offset, operands)
                 if let Value::Address(def_id, offset) =
@@ -5898,15 +6118,40 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     && let (Value::Relative(left), Value::Relative(right)) = (
                         self.operand(state, &operands.0, location), self.operand(state, &operands.1, location))
                     && left.base.id != 0 && left.base.id == right.base.id
+                    && left.base.bits == right.base.bits
                     && let Some((bits, signed)) = self.integer_bits(self.monomorphize(rvalue.ty(&self.body.local_decls, tcx)))
                     && left.view_bits == bits && right.view_bits == bits
-                    && (bits == left.base.bits || (left.offset == right.offset && left.sign_extended == right.sign_extended))
+                    && (bits == left.base.bits || (left.offset.equal(right.offset) == Some(true) && left.sign_extended == right.sign_extended)
+                        || (bits > left.base.bits && left.linear && right.linear
+                            && !left.sign_extended && !right.sign_extended))
                 {
-                    let result = if left.offset == right.offset { Value::Scalar(Scalar::constant(bits, 0)) }
-                        else { arithmetic(*op, left.offset, right.offset, signed).unwrap_or_else(|| Value::Scalar(Scalar::top(bits))) };
+                    let result = if left.offset.equal(right.offset) == Some(true) { Value::Scalar(Scalar::constant(bits, 0)) }
+                        else { arithmetic(*op, left.offset.cast(bits, false), right.offset.cast(bits, false), signed)
+                            .unwrap_or_else(|| Value::Scalar(Scalar::top(bits))) };
                     return (result, None);
                 }
                 let ty = self.monomorphize(operands.0.ty(&self.body.local_decls, tcx));
+                if self.memory.address_scalar(location)
+                    && let Some((bits, _)) = self.integer_bits(ty)
+                {
+                    let value = Value::Scalar(Scalar::top(bits));
+                    return (if *op == BinOp::SubWithOverflow {
+                        Value::Fields(vec![value, Value::Scalar(Scalar::top(1))].into())
+                    } else { value }, None);
+                }
+                if matches!(op, BinOp::Sub | BinOp::SubUnchecked | BinOp::SubWithOverflow)
+                    && let Some((bits, _)) = self.integer_bits(ty)
+                    && let pointer = tcx.data_layout.pointer_size().bits() as u32
+                    && self.operand(state, &operands.0, location).definite_address(bits, pointer)
+                    && self.operand(state, &operands.1, location).definite_address(bits, pointer)
+                {
+                    // Full address registers produce scalar differences. Their
+                    // exact values and allocations remain separate questions.
+                    let value = Value::Scalar(Scalar::top(bits));
+                    return (if *op == BinOp::SubWithOverflow {
+                        Value::Fields(vec![value, Value::Scalar(Scalar::top(1))].into())
+                    } else { value }, None);
+                }
                 let signed = self.integer_bits(ty).is_some_and(|(_, signed)| signed);
                 let lhs = self.operand(state, &operands.0, location).scalar();
                 let rhs = self.operand(state, &operands.1, location).scalar();
@@ -6068,6 +6313,12 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 (value.unwrap_or_else(|| self.top_of(destination, 0)), masked)
             }
             Rvalue::UnaryOp(op, operand) => {
+                if self.memory.address_scalar(location)
+                    && let Some((bits, _)) = self.integer_bits(self.monomorphize(
+                        operand.ty(&self.body.local_decls, tcx)))
+                {
+                    return (Value::Scalar(Scalar::top(bits)), None);
+                }
                 let value = self.operand(state, operand, location).bytes_read();
                 match (op, &value) {
                     (UnOp::Not, Value::Scalar(scalar)) if scalar.bits == 1 => {
@@ -6107,6 +6358,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 let value = self.operand(state, operand, location).bytes_read();
                 if *kind == CastKind::Transmute
                     && let Some(represented) = self.pointer_transmute(value.clone(), source, target)
+                {
+                    return (represented, None);
+                }
+                if *kind == CastKind::Transmute && value.holds_pointer()
+                    && let Some(represented) = self.integer_address_transmute(value.clone(), source, target)
                 {
                     return (represented, None);
                 }
@@ -6365,6 +6621,18 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     // narrower integer reads the low bits of the register as
                     // a scalar (`R1 partial copy of pointer`, an unknown scalar
                     // for the loader that admits it).
+                    (
+                        CastKind::IntToInt,
+                        Value::Pointer(_, register),
+                        Some((from, true)),
+                        Some((bits, _)),
+                    ) if from == self.tcx.data_layout.pointer_size().bits() as u32 && bits > from => {
+                        // This category has only the native address bits.
+                        // Signed widening may add upper ones; retain the
+                        // possible address separately from a full address
+                        // representation with a known extension.
+                        (Value::Pointer(false, register), None)
+                    }
                     (
                         CastKind::IntToInt | CastKind::Transmute,
                         value @ Value::Pointer(..),
@@ -7063,10 +7331,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
         true
     }
 
-    /// The state with each argument local of a call that holds a register
-    /// that may hold null of the identity zero holding it under the identity
-    /// of its argument slot, a site past the statements of the block that no
-    /// write takes, or `None` where every such register holds an identity.
+    /// The state with each anonymous scalar or nullable register argument
+    /// named by its argument slot, a site past the statements of the block.
+    /// The value passed by copy and the caller's current value share that
+    /// identity through the call's return and ordinary alias effects.
     fn name_arguments(
         &self,
         state: &State,
@@ -7081,7 +7349,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             let Some(local) = place.as_local() else {
                 continue;
             };
-            if !named.as_ref().unwrap_or(state).locals[local.as_usize()].holds_unnamed_null() {
+            let held = &named.as_ref().unwrap_or(state).locals[local.as_usize()];
+            let scalar = matches!(held, Value::Scalar(value) if value.id == 0 && value.known().is_none());
+            if !scalar && !held.holds_unnamed_null() {
                 continue;
             }
             let slot = Location {
@@ -7091,7 +7361,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             let id = site(slot, 0);
             let next = named.get_or_insert_with(|| state.clone());
             next.release(id);
-            let value = next.locals[local.as_usize()].named_nulls(id, &mut 0);
+            let value = match &next.locals[local.as_usize()] {
+                Value::Scalar(value) if scalar => Value::Scalar(value.with_id(id + 1)),
+                value => value.named_nulls(id, &mut 0),
+            };
             next.locals.set(local.as_usize(), value);
         }
         named
@@ -7099,6 +7372,14 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
 
     fn terminator(&self, state: &State, location: Location) -> Vec<(BasicBlock, State)> {
         let terminator = self.body.basic_blocks[location.block].terminator();
+        let mut prepared;
+        let state = if !self.fresh.get()
+            && matches!(terminator.kind, TerminatorKind::Call { .. } | TerminatorKind::Drop { .. })
+        {
+            prepared = state.clone();
+            self.enter_site(&mut prepared, location);
+            &prepared
+        } else { state };
         let mut edges = Vec::new();
         match &terminator.kind {
             TerminatorKind::Goto { target, .. } => edges.push((*target, state.clone())),
@@ -7169,12 +7450,10 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                         return edges;
                     }
                 }
-                // A register that may hold null passes to a call with the
-                // identity its copies share, the identity the kernel gives
-                // the register where it makes it (`reg->id`): an argument
-                // local that holds one of the identity zero takes the
-                // identity of its argument slot at this call, so the copy
-                // the callee answers settles with it.
+                // A scalar or nullable register passed by copy keeps the
+                // current caller value's identity in the returned value.
+                // An anonymous local takes the separate identity of its
+                // argument slot, released on each repeated visit.
                 let named;
                 let state = match self.name_arguments(state, args, location) {
                     Some(state) => {
@@ -7183,10 +7462,21 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                     }
                     None => state,
                 };
+                let atomic = super::named_callee(self.tcx, self.instance, self.body, func)
+                    .and_then(|(definition, _)| self.tcx.intrinsic(definition))
+                    .is_some_and(|intrinsic| matches!(intrinsic.name.as_str(),
+                        "atomic_load" | "atomic_store" | "atomic_xchg" | "atomic_cxchg" | "atomic_cxchgweak"
+                        | "atomic_xadd" | "atomic_xsub" | "atomic_and" | "atomic_nand" | "atomic_or" | "atomic_xor"
+                        | "atomic_max" | "atomic_min" | "atomic_umax" | "atomic_umin"));
                 let values: Vec<Value> = args
                     .iter()
                     .map(|argument| {
-                        self.passed_value(state, self.operand(state, &argument.node, location), &argument.node)
+                        let value = self.operand(state, &argument.node, location);
+                        // Atomic intrinsics consume the current caller slot
+                        // and retain no pointer beyond this operation. The
+                        // alias-aware clobber/writeback below owns its update.
+                        if atomic && matches!(value, Value::Slot(_)) { value }
+                        else { self.passed_value(state, value, &argument.node) }
                     })
                     .collect();
                 let Some(answer) = self.call(func, &values, &state.facts, Some(location.block)) else {
@@ -7244,9 +7534,15 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                             .map(|(_, argument)| argument.clone())
                             .collect();
                         let roots = self.reach.arguments(&others);
+                        // A supported atomic intrinsic accesses its first
+                        // pointer alone. Its completed write describes that
+                        // same slot even when the raw pointer's alias class
+                        // is open. All other aliases keep the clobber above.
+                        // Ordinary calls retain the disjoint-argument rule.
+                        let atomic_slot = atomic && index == 0;
                         match self.operand(state, &args[index].node, location) {
                             Value::Frame(local)
-                                if !self.reach.reaches(self.reach.slot(local), &roots) =>
+                                if atomic_slot || !self.reach.reaches(self.reach.slot(local), &roots) =>
                             {
                                 next.forget_conditions(local);
                                 next.locals.set(local.as_usize(), (**held).clone());
@@ -7257,7 +7553,7 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                                 else {
                                     continue;
                                 };
-                                if self.reach.reaches(self.reach.value(local), &roots) {
+                                if !atomic_slot && self.reach.reaches(self.reach.value(local), &roots) {
                                     continue;
                                 }
                                 next.forget_conditions(local);
@@ -7583,9 +7879,11 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             && let Some((bits, _)) = self.integer_bits(ty)
             && held.bits == bits
         {
-            let held = held.with_id(0);
+            // Argument identities already use this invocation's mapping.
+            // Returning or storing the current scalar preserves that mapping;
+            // changed arithmetic and alias clobbers assign their own values.
             let other = values.get(1).and_then(Value::scalar).filter(|value| value.bits == bits)
-                .map_or_else(|| Scalar::top(bits), |value| value.with_id(0));
+                .unwrap_or_else(|| Scalar::top(bits));
             let mut answer = Value::Scalar(held);
             let updated = match intrinsic.name.as_str() {
                 "atomic_xadd" => held.alu(Alu::Add, other),
@@ -7603,8 +7901,8 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
                 "atomic_cxchg" | "atomic_cxchgweak" => {
                     let replacement = values.get(2).and_then(Value::scalar)
                         .filter(|value| value.bits == bits)
-                        .map_or_else(|| Scalar::top(bits), |value| value.with_id(0));
-                    let equal = held.known().zip(other.known()).map(|(a, b)| a == b);
+                        .unwrap_or_else(|| Scalar::top(bits));
+                    let equal = held.equal(other);
                     let success = match (equal, intrinsic.name.as_str()) {
                         (Some(false), _) => Some(false),
                         (Some(true), "atomic_cxchg") => Some(true),
@@ -7642,6 +7940,29 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             *self.written.borrow_mut() = written;
             return Some(answer);
         }
+        if let Some(intrinsic) = tcx.intrinsic(def_id)
+            && matches!(intrinsic.name.as_str(), "integer_min" | "integer_max")
+            && let Some((bits, signed)) = self.integer_bits(generic_args.type_at(0))
+            && let [left, right] = values
+        {
+            if left.holds_pointer() || right.holds_pointer() {
+                return Some(Value::Pointer(false, None));
+            }
+            let left = left.scalar().unwrap_or_else(|| Scalar::top(bits));
+            let right = right.scalar().unwrap_or_else(|| Scalar::top(bits));
+            let minimum = intrinsic.name.as_str() == "integer_min";
+            let result = if left.equal(right) == Some(true) { left }
+                else if signed {
+                    Scalar::srange(bits,
+                        if minimum { left.smin().min(right.smin()) } else { left.smin().max(right.smin()) },
+                        if minimum { left.smax().min(right.smax()) } else { left.smax().max(right.smax()) })
+                } else {
+                    Scalar::urange(bits,
+                        if minimum { left.umin().min(right.umin()) } else { left.umin().max(right.umin()) },
+                        if minimum { left.umax().min(right.umax()) } else { left.umax().max(right.umax()) })
+                };
+            return Some(Value::Scalar(result));
+        }
         if tcx.is_intrinsic(def_id, sym::bswap) {
             // `BPF_END`: a byte swap of the whole value.
             return Some(match values {
@@ -7667,7 +7988,9 @@ impl<'a, 'tcx> Walker<'a, 'tcx> {
             && let [Value::Relative(address), count] = values
         {
             return Some(self.moved_offset(address.offset, Some(generic_args.type_at(0)), count.scalar())
-                .map_or(Value::Top, |offset| Value::Relative(Relative { offset, ..*address })));
+                .map_or(Value::Top, |offset| Value::Relative(Relative { offset,
+                    linear: address.linear && count.scalar().and_then(Scalar::known) == Some(0),
+                    ..*address })));
         }
         // A pointer into a static moved by a count of elements
         // (`wrapping_offset`).
@@ -8210,6 +8533,9 @@ pub(super) fn compare(
     facts: &[Fact],
 ) -> Option<bool> {
     let jump = jump(op, signed)?;
+    if matches!(op, BinOp::Eq | BinOp::Ne) && let Some(equal) = a.equal(b) {
+        return Some(if op == BinOp::Eq { equal } else { !equal });
+    }
     let fact = |lhs: Scalar, rhs: Scalar, strict: bool| {
         lhs.id != 0
             && rhs.id != 0

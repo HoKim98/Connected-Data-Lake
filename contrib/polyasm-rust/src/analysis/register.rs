@@ -72,7 +72,7 @@ impl Tnum {
         Self { value: sv & !mu, mask: mu }
     }
 
-    fn sub(self, other: Self) -> Self {
+    pub(super) fn sub(self, other: Self) -> Self {
         let dv = self.value.wrapping_sub(other.value);
         let alpha = dv.wrapping_add(self.mask);
         let beta = dv.wrapping_sub(other.mask);

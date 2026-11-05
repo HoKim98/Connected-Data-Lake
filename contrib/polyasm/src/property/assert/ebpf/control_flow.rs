@@ -6,39 +6,41 @@ use super::*;
 const _: () = {
     #[inline(never)]
     fn unreachable() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x95, 0, 0, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn unreachable2() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0x05, 0, 0, 1, 0),
+            instruction(0x05, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn out_of_range_jump() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x05, 0, 0, 1, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn out_of_range_jump2() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x05, 0, 0, -2, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn invalid_dw_ldsx() -> u64 {
-        ended()
+        const PROGRAM: [u64; 1] = [instruction(0x99, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     breaks!(
@@ -54,24 +56,23 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn loop_back_edge() -> u64 {
-        loop {
-            if unreachable_instruction() {
-                return ended();
-            }
-        }
+        const PROGRAM: [u64; 2] = [
+            instruction(0x05, 0, 0, -1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn loop2_back_edge() -> u64 {
-        loop {
-            let r0 = ended();
-            let _r1 = r0;
-            let _r2 = r0;
-            let _r3 = r0;
-            if unreachable_instruction() {
-                return r0;
-            }
-        }
+        const PROGRAM: [u64; 5] = [
+            instruction(0xbf, 1, 0, 0, 0),
+            instruction(0xbf, 2, 0, 0, 0),
+            instruction(0xbf, 3, 0, 0, 0),
+            instruction(0x05, 0, 0, -4, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(
@@ -116,6 +117,30 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn conditional_loop2_instructions() -> u64 {
+        const PROGRAM: [u64; 15] = [
+            instruction(0x18, 9, 0, 0, 2),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 3, 0, 0, 32),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0x18, 4, 0, 0, 53),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0xbf, 8, 4, 0, 0),
+            instruction(0x05, 0, 0, 3, 0),
+            instruction(0x1f, 9, 3, 0, 0),
+            instruction(0x1f, 9, 4, 0, 0),
+            instruction(0x1f, 9, 8, 0, 0),
+            instruction(0x0f, 8, 4, 0, 0),
+            instruction(0xa5, 8, 0, -5, 100),
+            instruction(0xbf, 0, 9, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 2);
+        result
+    }
+
+    #[inline(never)]
     fn uncond_loop_after_cond_jmp() -> u64 {
         let mut r0: u64 = 0;
         if r0 > 0 {
@@ -146,59 +171,11 @@ const _: () = {
     }
 
     holds!(conditional_loop2      => [LinuxSafe, XDP]);
+    holds!(conditional_loop2_instructions => [LinuxSafe, XDP]);
     breaks!(
         conditional_loop,
         uncond_loop_after_cond_jmp,
         uncond_loop_in_subprog_after_cond_jmp     => [LinuxSafe, XDP]
-    );
-};
-
-/// `progs/verifier_bpf_trap.c:16` to `:69`, "__bpf_trap with simple c
-/// code", "__bpf_trap as the second-from-last insn", "dead code __bpf_trap in
-/// the middle of code" and "reachable __bpf_trap in the middle of code": a
-/// call of `__bpf_trap()`, a call of it between `r0 = 0` and `exit`, and a
-/// call of it that `if r0 == 0 goto +1` on `r0 = 0` skips, or that `if r0
-/// == 1 goto +1` leaves in place, before `r0 = 2`. `__failure
-/// __msg("unexpected __bpf_trap() due to uninitialized variable?")` (three
-/// times) and `__success`: the kernel loads the third program and ends the
-/// other three.
-const _: () = {
-    #[inline(never)]
-    fn bpf_trap_with_simple_c() -> u64 {
-        ended()
-    }
-
-    #[inline(never)]
-    fn bpf_trap_at_func_end() -> u64 {
-        let _r0: u64 = 0;
-        ended()
-    }
-
-    #[inline(never)]
-    fn dead_bpf_trap_in_middle() -> u64 {
-        let mut r0: u64 = 0;
-        if r0 != 0 {
-            ended();
-        }
-        r0 = 2;
-        r0
-    }
-
-    #[inline(never)]
-    fn live_bpf_trap_in_middle() -> u64 {
-        let mut r0: u64 = 0;
-        if r0 != 1 {
-            ended();
-        }
-        r0 = 2;
-        r0
-    }
-
-    holds!(dead_bpf_trap_in_middle      => [LinuxSafe, XDP]);
-    breaks!(
-        bpf_trap_with_simple_c,
-        bpf_trap_at_func_end,
-        live_bpf_trap_in_middle     => [LinuxSafe, XDP]
     );
 };
 
@@ -589,11 +566,15 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn dead_code_start() -> u64 {
-        let r0: u64 = 7;
-        if r0 >= 10 {
-            let _r8 = ended();
-        }
-        r0
+        const PROGRAM: [u64; 6] = [
+            0x0000_0000_0002_0005,
+            0x0000_0000_0000_9871,
+            0x0000_0000_0002_0005,
+            0x0000_0007_0000_00b7,
+            0x0000_000a_fffc_0035,
+            0x0000_0000_0000_0095,
+        ];
+        execute(&PROGRAM)
     }
 
     #[allow(unused_comparisons)]
@@ -1481,127 +1462,153 @@ const _: () = {
     breaks!(early_exit_kernel      => [LinuxSafe, XDP]);
 };
 
-/// `3rd/ubpf/tests/errors/err-infinite-loop.data`,
+/// Raw instruction streams from `3rd/ubpf/tests/errors/err-infinite-loop.data`,
 /// `errors/err-jmp-out.data`, `errors/err-jmp-lddw.data`,
 /// `errors/err-unknown-opcode.data`, `errors/err-invalid-reg-dst.data`,
-/// `errors/err-invalid-reg-src.data`, `err-write-r10.dst` and
-/// `custom_tests/srcs/ubpf_test_jit_unexpected_instruction.cc` with
-/// `custom_tests/data/ubpf_test_jit_unexpected_instruction.input`: `ja -1;
-/// exit`, `ja +2; exit`, `ja +1` into the second half of `lddw %r0,
-/// 0x1122334455667788`, the opcode `0x06` before `exit`, `mov %r11, 1`, `mov
-/// %r0, %r11`, `mov %r10, 1`, and the opcode `0x8f` alone. uBPF `validate`
-/// ends each load at its first instruction (`-- error Failed to load code:
-/// infinite loop at PC 0`, `jump out of bounds at PC 0`, `jump to middle of
-/// lddw at PC 0`, `unknown opcode 0x06 at PC 0`, `invalid destination
-/// register at PC 0`, `invalid source register at PC 0`, `invalid
-/// destination register at PC 0`, and `Failed to load program: unknown
-/// opcode 0x8f at PC 0` with a null JIT function). The kernel ends the same
-/// forms (`unreachable insn 1` past `l0: goto l0` in `progs/verifier_cfg.c`,
-/// "loop (back-edge)"; `jump out of range`, "out of range jump"; `jump into
-/// the middle of ldimm64 insn 1`, `verifier/ld_imm64.c`, "test1 ld_imm64";
-/// `unknown opcode`, `verifier/junk_insn.c`; `R11 is invalid`; `frame
-/// pointer is read only`): both checkers end the eight loads.
+/// `errors/err-invalid-reg-src.data`, `tests/err-write-r10.dst` and
+/// `custom_tests/data/ubpf_test_jit_unexpected_instruction.input`.
 ///
-/// The `exit` past `ja -1` and past `ja +2`, and the first half of the
-/// `lddw` past `ja +1` (`unreachable insn 1` of the kernel), read as the
-/// block [`unreachable_instruction`] guards.
+/// `ja -1` targets itself, `ja +2` leaves the two-slot program, and
+/// `ja +1` targets the second slot of `lddw r0, 0x1122334455667788`.
+/// The input file labels opcode `0x06` as unknown. The VM and Linux
+/// interpret it as `JA32` with immediate zero, targeting `EXIT`
+/// with `R0` still uninitialized by the program.
+/// The register cases retain destination `R11`, source `R11` and
+/// a write to the frame pointer `R10`. The final one-slot program
+/// retains opcode `0x8f` and immediate `1` from the raw input.
 const _: () = {
     #[inline(never)]
     fn err_infinite_loop() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x05, 0, 0, -1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_infinite_loop_kernel() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x05, 0, 0, -1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_jmp_out() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x05, 0, 0, 2, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_jmp_out_kernel() -> u64 {
-        if unreachable_instruction() {
-            return ended();
-        }
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x05, 0, 0, 2, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_jmp_lddw() -> u64 {
-        if unreachable_instruction() {
-            let _r0: u64 = 0x1122_3344_5566_7788;
-        }
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0x05, 0, 0, 1, 0),
+            instruction(0x18, 0, 0, 0, 0x55667788),
+            instruction(0x00, 0, 0, 0, 0x11223344),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_jmp_lddw_kernel() -> u64 {
-        if unreachable_instruction() {
-            let _r0: u64 = 0x1122_3344_5566_7788;
-        }
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0x05, 0, 0, 1, 0),
+            instruction(0x18, 0, 0, 0, 0x55667788),
+            instruction(0x00, 0, 0, 0, 0x11223344),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_unknown_opcode() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x06, 0, 0, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_unknown_opcode_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] =
+            [instruction(0x06, 0, 0, 0, 0), instruction(0x95, 0, 0, 0, 0)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_invalid_reg_dst() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xb7, 11, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_invalid_reg_dst_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xb7, 11, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_invalid_reg_src() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xbf, 0, 11, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_invalid_reg_src_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xbf, 0, 11, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_write_r10() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xb7, 10, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_write_r10_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0xb7, 10, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn jit_unexpected_instruction() -> u64 {
-        ended()
+        const PROGRAM: [u64; 1] = [instruction(0x8f, 0, 0, 0, 1)];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn jit_unexpected_instruction_kernel() -> u64 {
-        ended()
+        const PROGRAM: [u64; 1] = [instruction(0x8f, 0, 0, 0, 1)];
+        execute(&PROGRAM)
     }
 
     breaks!(

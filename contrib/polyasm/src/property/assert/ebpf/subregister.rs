@@ -1,5 +1,6 @@
 use core::{
     mem::MaybeUninit,
+    polyasm::ebpf::execute_with,
     sync::atomic::{AtomicU32, Ordering::SeqCst},
 };
 
@@ -337,64 +338,64 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn arsh_31_and(random: u32) -> u64 {
-        let r0 = u64::from(random);
-        let mut r2 = u64::from(low32(r0));
-        r2 = u64::from((low32(r2).cast_signed() >> 31).cast_unsigned());
-        r2 = u64::from(low32(r2) & (-134_i32).cast_unsigned());
-        if low32(r2).cast_signed() > -1 {
-            return u64::from(0_u32);
-        }
-        if low32(r2) != (-136_i32).cast_unsigned() {
-            return u64::from(0_u32);
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_0000_02bc,
+            0x0000_001f_0000_02c4,
+            0xffff_ff7a_0000_0254,
+            0xffff_ffff_0002_0266,
+            0xffff_ff78_0001_0256,
+            0x0000_0000_0000_0034,
+            0x0000_0000_0000_00b4,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn arsh_63_and(random: u64) -> u64 {
-        let r0 = random;
-        let mut r2 = r0;
-        r2 <<= 32;
-        r2 = (r2.cast_signed() >> 63).cast_unsigned();
-        r2 &= (-134_i64).cast_unsigned();
-        if r2.cast_signed() > -1 {
-            return 0;
-        }
-        if r2 != (-136_i64).cast_unsigned() {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_02bf,
+            0x0000_0020_0000_0267,
+            0x0000_003f_0000_02c7,
+            0xffff_ff7a_0000_0257,
+            0xffff_ffff_0002_0265,
+            0xffff_ff78_0001_0255,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn arsh_31_or(random: u32) -> u64 {
-        let r0 = u64::from(random);
-        let mut r2 = u64::from(low32(r0));
-        r2 = u64::from((low32(r2).cast_signed() >> 31).cast_unsigned());
-        r2 = u64::from(low32(r2) | 134);
-        if low32(r2).cast_signed() > -1 {
-            return u64::from(0_u32);
-        }
-        if low32(r2) == (-1_i32).cast_unsigned() {
-            return u64::from(0_u32);
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_0000_02bc,
+            0x0000_001f_0000_02c4,
+            0x0000_0086_0000_0244,
+            0xffff_ffff_0002_0266,
+            0xffff_ffff_0001_0216,
+            0x0000_0000_0000_0034,
+            0x0000_0000_0000_00b4,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn arsh_63_or(random: u64) -> u64 {
-        let r0 = random;
-        let mut r2 = r0;
-        r2 <<= 32;
-        r2 = (r2.cast_signed() >> 63).cast_unsigned();
-        r2 |= 134;
-        if r2.cast_signed() > -1 {
-            return 0;
-        }
-        if r2 == (-1_i64).cast_unsigned() {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 9] = [
+            0x0000_0000_0000_02bf,
+            0x0000_0020_0000_0267,
+            0x0000_003f_0000_02c7,
+            0x0000_0086_0000_0247,
+            0xffff_ffff_0002_0265,
+            0xffff_ffff_0001_0215,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, random, &[])
     }
 
     holds!(
@@ -417,122 +418,141 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn arsh32_imm1_value() -> u64 {
-        let r0: u64 = 42;
-        let mut r1 = (-2147483648_i64).cast_unsigned();
-        r1 = u64::from((low32(r1).cast_signed() >> 1).cast_unsigned());
-        let r2: u64 = 0xC0000000;
-        if r1 != r2 {
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 8] = [
+            0x0000_002a_0000_00b7,
+            0x8000_0000_0000_01b7,
+            0x0000_0001_0000_01c4,
+            0xc000_0000_0000_0218,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0001_211d,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, 0, &[])
     }
 
     #[inline(never)]
     fn lsh32_reg0_zero_extend_check(random: u64) -> u64 {
-        let r6: u64 = 1;
-        let mut r0 = random;
-        let mut r1: u64 = 0x1000000000;
-        r0 |= r1;
-        r1 = u64::from(0_u32);
-        r0 = u64::from(low32(r0).wrapping_shl(low32(r1)));
-        r0 >>= 32;
-        if r0 != 0 {
-            return ended();
-        }
-        r6
+        const PROGRAM: [u64; 11] = [
+            0x0000_0001_0000_06b7,
+            0x0000_0000_0000_0118,
+            0x0000_0010_0000_0000,
+            0x0000_0000_0000_104f,
+            0x0000_0000_0000_01b4,
+            0x0000_0000_0000_106c,
+            0x0000_0020_0000_0077,
+            0x0000_0000_0001_0015,
+            0x0000_0000_0000_0637,
+            0x0000_0000_0000_60bf,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn rsh32_reg0_zero_extend_check(random: u64) -> u64 {
-        let r6: u64 = 1;
-        let mut r0 = random;
-        let mut r1: u64 = 0x1000000000;
-        r0 |= r1;
-        r1 = u64::from(0_u32);
-        r0 = u64::from(low32(r0).wrapping_shr(low32(r1)));
-        r0 >>= 32;
-        if r0 != 0 {
-            return ended();
-        }
-        r6
+        const PROGRAM: [u64; 11] = [
+            0x0000_0001_0000_06b7,
+            0x0000_0000_0000_0118,
+            0x0000_0010_0000_0000,
+            0x0000_0000_0000_104f,
+            0x0000_0000_0000_01b4,
+            0x0000_0000_0000_107c,
+            0x0000_0020_0000_0077,
+            0x0000_0000_0001_0015,
+            0x0000_0000_0000_0637,
+            0x0000_0000_0000_60bf,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn arsh32_reg0_zero_extend_check(random: u64) -> u64 {
-        let r6: u64 = 1;
-        let mut r0 = random;
-        let mut r1: u64 = 0x1000000000;
-        r0 |= r1;
-        r1 = u64::from(0_u32);
-        r0 = u64::from(
-            low32(r0)
-                .cast_signed()
-                .wrapping_shr(low32(r1))
-                .cast_unsigned(),
-        );
-        r0 >>= 32;
-        if r0 != 0 {
-            return ended();
-        }
-        r6
+        const PROGRAM: [u64; 11] = [
+            0x0000_0001_0000_06b7,
+            0x0000_0000_0000_0118,
+            0x0000_0010_0000_0000,
+            0x0000_0000_0000_104f,
+            0x0000_0000_0000_01b4,
+            0x0000_0000_0000_10cc,
+            0x0000_0020_0000_0077,
+            0x0000_0000_0001_0015,
+            0x0000_0000_0000_0637,
+            0x0000_0000_0000_60bf,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn lsh32_imm31_value() -> u64 {
-        let r0: u64 = 42;
-        let mut r1: u64 = 1;
-        r1 = u64::from(low32(r1) << 31);
-        let r2: u64 = 0x80000000;
-        if r1 != r2 {
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 8] = [
+            0x0000_002a_0000_00b7,
+            0x0000_0001_0000_01b7,
+            0x0000_001f_0000_0164,
+            0x8000_0000_0000_0218,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0001_211d,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, 0, &[])
     }
 
     #[inline(never)]
     fn rsh32_imm31_value() -> u64 {
-        let r0: u64 = 42;
-        let mut r1 = (-2147483648_i64).cast_unsigned();
-        r1 = u64::from(low32(r1) >> 31);
-        if r1 != 1 {
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 6] = [
+            0x0000_002a_0000_00b7,
+            0x8000_0000_0000_01b7,
+            0x0000_001f_0000_0174,
+            0x0000_0001_0001_0115,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 6, 0>(&PROGRAM, 0, &[])
     }
 
     #[inline(never)]
     fn arsh32_imm31_value() -> u64 {
-        let r0: u64 = 42;
-        let mut r1 = (-2147483648_i64).cast_unsigned();
-        r1 = u64::from((low32(r1).cast_signed() >> 31).cast_unsigned());
-        let r2: u64 = 0xFFFFFFFF;
-        if r1 != r2 {
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 8] = [
+            0x0000_002a_0000_00b7,
+            0x8000_0000_0000_01b7,
+            0x0000_001f_0000_01c4,
+            0xffff_ffff_0000_0218,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0001_211d,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, 0, &[])
     }
 
     #[inline(never)]
     fn lsh32_unknown_precise_bounds(random: u32) -> u64 {
-        let r6: u64 = 1;
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 3);
-        r0 = u64::from(low32(r0) << 1);
-        if low32(r0) >= 7 {
-            return ended();
-        }
-        r6
+        const PROGRAM: [u64; 7] = [
+            0x0000_0001_0000_06b7,
+            0x0000_0003_0000_0054,
+            0x0000_0001_0000_0064,
+            0x0000_0007_0001_00a6,
+            0x0000_0000_0000_0637,
+            0x0000_0000_0000_60bf,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn rsh32_unknown_bounds(random: u32) -> u64 {
-        let r6: u64 = 1;
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) >> 28);
-        if low32(r0) >= 16 {
-            return ended();
-        }
-        r6
+        const PROGRAM: [u64; 6] = [
+            0x0000_0001_0000_06b7,
+            0x0000_001c_0000_0074,
+            0x0000_0010_0001_00a6,
+            0x0000_0000_0000_0637,
+            0x0000_0000_0000_60bf,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 6, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     holds!(
@@ -556,17 +576,17 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subreg_equality_1(time: u64) -> u64 {
-        let r0 = time;
-        let slot = r0;
-        let r2 = u64::from(low32(slot));
-        let r3 = u64::from(low32(r2));
-        if low32(r2) >= 9 {
-            return r0;
-        }
-        if r3 >= 9 {
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_fff8_0a7b,
+            0x0000_0000_fff8_a261,
+            0x0000_0000_0000_23bc,
+            0x0000_0009_0001_02a6,
+            0x0000_0000_0000_0095,
+            0x0000_0009_0001_03a5,
+            0x0000_0000_0000_101f,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, time, &[])
     }
 
     holds!(subreg_equality_1      => [LinuxSafe, XDP]);
@@ -580,16 +600,16 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn subreg_equality_2(time: u64) -> u64 {
-        let r0 = time;
-        let r2 = r0;
-        let r3 = u64::from(low32(r2));
-        if low32(r2) >= 9 {
-            return r0;
-        }
-        if r3 >= 9 {
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 7] = [
+            0x0000_0000_0000_02bf,
+            0x0000_0000_0000_23bc,
+            0x0000_0009_0001_02a6,
+            0x0000_0000_0000_0095,
+            0x0000_0009_0001_03a5,
+            0x0000_0000_0000_101f,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, time, &[])
     }
 
     breaks!(subreg_equality_2      => [LinuxSafe, XDP]);
@@ -4457,7 +4477,10 @@ const _: () = {
         w7 ^= w7;
         let r0 = u64::from(w7);
         if r0 != 0 {
-            return ended();
+            return load64(
+                core::ptr::with_exposed_provenance(offset(u64::from(w7))),
+                0,
+            );
         }
         r0
     }

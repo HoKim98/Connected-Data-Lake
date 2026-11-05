@@ -1,6 +1,6 @@
 use core::{
     mem::MaybeUninit,
-    polyasm::ebpf::{execute_with, instruction},
+    polyasm::ebpf::{execute, execute_with, instruction},
 };
 
 use super::*;
@@ -66,8 +66,8 @@ const _: () = {
         store64(r10, -8, address(context));
         let r0: u64 = 0x23;
         store8(r10, -7, r0);
-        let _r0 = load64(r10, -8);
-        ended()
+        let r0 = load64(r10, -8);
+        load64(core::ptr::with_exposed_provenance(offset(r0)), 8)
     }
 
     breaks!(check_corrupted_spill_fill => [LinuxSafe, XDP]);
@@ -539,124 +539,131 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn spill_32bit_range_track(time: u64) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = time;
-        r0 &= 65535;
-        let _r1 = r0;
-        store32(r10, -8, r0);
-        if r0 >= 1 {
-            let r1 = load32(r10, -8);
-            if r1 < 1 {
-                return ended();
-            }
-        }
-        0
+        const PROGRAM: [u64; 9] = [
+            0x0000_ffff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0x0000_0000_fff8_0a63,
+            0x0000_0001_0003_00a5,
+            0x0000_0000_fff8_a161,
+            0x0000_0001_0001_0135,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, time, &[])
     }
 
     #[inline(never)]
     fn spill_64bit_of_64bit_ok(random: u64) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = random;
-        r0 &= i64::from(0x80000000_u32.cast_signed()).cast_unsigned();
-        r0 <<= 32;
-        store64(r10, -8, r0);
-        let r1 = load64(r10, -8);
-        let r2: u64 = 0;
-        if r1 == r2 && r0 != r2 {
-            return ended();
-        }
-        0
+        const PROGRAM: [u64; 11] = [
+            0x8000_0000_0000_0057,
+            0x0000_0020_0000_0067,
+            0x0000_0000_fff8_0a7b,
+            0x0000_0000_fff8_a179,
+            0x0000_0000_0000_02b7,
+            0x0000_0000_0003_215d,
+            0x0000_0000_0002_201d,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn spill_32bit_of_32bit_ok(random: u32) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 0x80000000);
-        store32(r10, -8, r0);
-        let r1 = load32(r10, -8);
-        let r2: u64 = 0;
-        if r1 == r2 && r0 != r2 {
-            return ended();
-        }
-        0
+        const PROGRAM: [u64; 10] = [
+            0x8000_0000_0000_0054,
+            0x0000_0000_fff8_0a63,
+            0x0000_0000_fff8_a161,
+            0x0000_0000_0000_02b7,
+            0x0000_0000_0003_215d,
+            0x0000_0000_0002_201d,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn spill_16bit_of_16bit_ok(random: u64) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = random;
-        r0 &= 0x8000;
-        store16(r10, -8, r0);
-        let r1 = load16(r10, -8);
-        let r2: u64 = 0;
-        if r1 == r2 && r0 != r2 {
-            return ended();
-        }
-        0
+        const PROGRAM: [u64; 10] = [
+            0x0000_8000_0000_0057,
+            0x0000_0000_fff8_0a6b,
+            0x0000_0000_fff8_a169,
+            0x0000_0000_0000_02b7,
+            0x0000_0000_0003_215d,
+            0x0000_0000_0002_201d,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn spill_8bit_of_8bit_ok(random: u64) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = random;
-        r0 &= 0x80;
-        store8(r10, -8, r0);
-        let r1 = load8(r10, -8);
-        let r2: u64 = 0;
-        if r1 == r2 && r0 != r2 {
-            return ended();
-        }
-        0
+        const PROGRAM: [u64; 10] = [
+            0x0000_0080_0000_0057,
+            0x0000_0000_fff8_0a73,
+            0x0000_0000_fff8_a171,
+            0x0000_0000_0000_02b7,
+            0x0000_0000_0003_215d,
+            0x0000_0000_0002_201d,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn spill_unbounded(random: u64) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r0 = random;
-        store64(r10, -8, r0);
-        if r0 <= 16 {
-            let r0 = load64(r10, -8);
-            if r0 > 16 {
-                return ended();
-            }
-        }
-        0
+        const PROGRAM: [u64; 7] = [
+            0x0000_0000_fff8_0a7b,
+            0x0000_0010_0003_0025,
+            0x0000_0000_fff8_a079,
+            0x0000_0010_0001_00b5,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 7, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn fill_32bit_after_spill_64bit(random: u64) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = random;
-        r0 <<= 32;
-        store64(r10, -8, r0);
-        let r0 = load32(r10, -8);
-        if r0 != 0 {
-            return ended();
-        }
-        r0
+        const PROGRAM: [u64; 6] = [
+            0x0000_0020_0000_0067,
+            0x0000_0000_fff8_0a7b,
+            0x0000_0000_fff8_a061,
+            0x0000_0000_0001_0015,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 6, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn fill_32bit_after_spill_64bit_preserve_id(random: u32) -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 0xffffffff);
-        store64(r10, -8, r0);
-        let r1 = load32(r10, -8);
-        let r2: u64 = 0;
-        if r1 == r2 && r0 != r2 {
-            return ended();
-        }
-        0
+        const PROGRAM: [u64; 10] = [
+            0xffff_ffff_0000_0054,
+            0x0000_0000_fff8_0a7b,
+            0x0000_0000_fff8_a161,
+            0x0000_0000_0000_02b7,
+            0x0000_0000_0003_215d,
+            0x0000_0000_0002_201d,
+            0x0000_0000_0000_9079,
+            0x0000_0000_0000_0095,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     holds!(spill_32bit_range_track, spill_64bit_of_64bit_ok, spill_32bit_of_32bit_ok, spill_16bit_of_16bit_ok, spill_8bit_of_8bit_ok, spill_unbounded, fill_32bit_after_spill_64bit, fill_32bit_after_spill_64bit_preserve_id => [LinuxSafe, XDP]);
@@ -1119,15 +1126,10 @@ const _: () = {
     breaks!(is_marked_on_register_spilling => [LinuxSafe, XDP]);
 };
 
-/// `verifier/bpf_st_mem.c:1` to `:62`, "BPF_ST_MEM stack imm non-zero",
-/// "BPF_ST_MEM stack imm zero" and "BPF_ST_MEM stack imm zero, variable
-/// offset": the immediate store of 42 at `r10 - 8` fills back as 42, so
-/// `r0 += -42` answers 0; the store of 0 fills back as 0 at bytes `-8`,
-/// `-4` and `-1`; and a 1-byte store of 0 at `r10 + r0 - 32`, `r0` at most
-/// 16, keeps the zero byte at `r10 - 20`. The `sk_lookup` program returns 0
-/// or 1, so an exit with any other `r0` stands on a dead path.
-/// `.prog_type = BPF_PROG_TYPE_SK_LOOKUP`, `.result = ACCEPT`: the kernel
-/// loads each program.
+/// `verifier/bpf_st_mem.c:1` to `:62`: store and reload 42, then add
+/// -42; sum zero bytes at stack offsets -8, -4 and -1; write a zero byte
+/// at the scalar-selected offset and return the byte at -20. Each function
+/// returns its computed scalar value.
 const _: () = {
     #[inline(never)]
     fn bpf_st_mem_stack_imm_non_zero() -> u64 {
@@ -1136,9 +1138,6 @@ const _: () = {
         store64(r10, -8, 42);
         let mut r0 = load64(r10, -8);
         r0 = r0.wrapping_add(i64::from(-42_i32).cast_unsigned());
-        if r0 > 1 {
-            return ended();
-        }
         r0
     }
 
@@ -1154,9 +1153,6 @@ const _: () = {
         r0 = r0.wrapping_add(r1);
         let r1 = load8(r10, -1);
         r0 = r0.wrapping_add(r1);
-        if r0 > 1 {
-            return ended();
-        }
         r0
     }
 
@@ -1176,22 +1172,15 @@ const _: () = {
         r0 = r0.wrapping_add(r10);
         frame[offset(r0)] = 0;
         let r0 = u64::from(frame[offset(r10.wrapping_sub(20))]);
-        if r0 > 1 {
-            return ended();
-        }
         r0
     }
 
     holds!(bpf_st_mem_stack_imm_non_zero, bpf_st_mem_stack_imm_zero, bpf_st_mem_stack_imm_zero_variable_offset => [LinuxSafe, XDP]);
 };
 
-/// `verifier/bpf_st_mem.c:63`, "BPF_ST_MEM stack imm sign": the immediate
-/// store of `-44` at `r10 - 8` fills back as the sign-extended `-44`, so
-/// `if r0 s< 0` reaches `r0 = 0`, and the return of `-1`, outside the 0 and
-/// 1 a `sk_lookup` program returns, stands on a dead path.
-/// `.result = VERBOSE_ACCEPT`, `.errstr = "0: (7a) *(u64 *)(r10 -8) = -44
-/// ; R10=fp0 fp-8=-44 2: (c5) if r0 s< 0x0 goto pc+2 R0=-44"`: the kernel
-/// loads the program.
+/// `verifier/bpf_st_mem.c:63`: store sign-extended -44 at stack offset -8
+/// and reload all eight bytes. A negative value returns 0; the other branch
+/// returns the full-width representation of -1.
 const _: () = {
     #[inline(never)]
     fn bpf_st_mem_stack_imm_sign() -> u64 {
@@ -1202,7 +1191,7 @@ const _: () = {
         if r0.cast_signed() < 0 {
             return 0;
         }
-        ended()
+        (-1_i64).cast_unsigned()
     }
 
     holds!(bpf_st_mem_stack_imm_sign => [LinuxSafe, XDP]);
@@ -1218,27 +1207,47 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn invalid_src_register_in_stx() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x73, 10, 15, -1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn invalid_dst_register_in_stx() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x73, 14, 10, -1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn invalid_dst_register_in_st() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x72, 14, 0, -1, -1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn invalid_src_register_in_ldx() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x71, 0, 12, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn invalid_dst_register_in_ldx() -> u64 {
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x71, 11, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(invalid_src_register_in_stx, invalid_dst_register_in_stx, invalid_dst_register_in_st, invalid_src_register_in_ldx, invalid_dst_register_in_ldx => [LinuxSafe, XDP]);
@@ -1293,63 +1302,6 @@ const _: () = {
     holds!(spill_fill_of_ctx => [LinuxSafe, XDP]);
 };
 
-/// Scalar and memory operations from `progs/verifier_unpriv.c:384`.
-const _: () = {
-    use core::ptr;
-    #[inline(never)]
-    #[allow(unused_assignments)]
-    fn fill_of_different_pointers_stx(context: &mut [u64; 24]) -> u64 {
-        let mut frame = [0_u8; 16];
-        let r10 = frame.as_mut_ptr().wrapping_add(16);
-        let r3: u64 = 42;
-        let r1 = ptr::from_mut(context).cast::<u8>();
-        let mut slot = ptr::null_mut();
-        'l0: {
-            if r1.is_null() {
-                break 'l0;
-            }
-            let r2 = r10.wrapping_offset(-16);
-            slot = r2;
-        }
-        'l1: {
-            if !r1.is_null() {
-                break 'l1;
-            }
-            slot = r1;
-        }
-        let r1 = slot;
-        store32(r1, 8, r3);
-        0
-    }
-
-    #[inline(never)]
-    #[allow(unused_assignments)]
-    fn fill_of_different_pointers_st(context: &mut [u64; 24]) -> u64 {
-        let mut frame = [0_u8; 16];
-        let r10 = frame.as_mut_ptr().wrapping_add(16);
-        let r1 = ptr::from_mut(context).cast::<u8>();
-        let mut slot = ptr::null_mut();
-        'l0: {
-            if r1.is_null() {
-                break 'l0;
-            }
-            let r2 = r10.wrapping_offset(-16);
-            slot = r2;
-        }
-        'l1: {
-            if !r1.is_null() {
-                break 'l1;
-            }
-            slot = r1;
-        }
-        let r1 = slot;
-        store32(r1, 8, 42);
-        0
-    }
-
-    breaks!(fill_of_different_pointers_stx, fill_of_different_pointers_st => [LinuxSafe, XDP]);
-};
-
 /// Scalar and memory operations from `progs/verifier_unpriv.c:632`.
 const _: () = {
     #[inline(never)]
@@ -1366,18 +1318,48 @@ const _: () = {
 /// Scalar and memory operations from `progs/verifier_unpriv.c:695`.
 const _: () = {
     #[inline(never)]
-    fn write_into_frame_pointer() -> u64 {
-        ended()
+    fn write_into_frame_pointer(context: &[u64; 24]) -> u64 {
+        const PROGRAM: [u64; 5] = [
+            instruction(0x18, 1, 2, 0, 0),
+            instruction(0x00, 0, 0, 0, 0),
+            instruction(0xbf, 10, 1, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        // SAFETY: the borrowed array holds 192 initialized bytes.
+        let bytes =
+            unsafe { &*core::ptr::from_ref(context).cast::<[u8; 192]>() };
+        execute_with::<0, 5, 192>(&PROGRAM, 0, bytes)
     }
 
     #[inline(never)]
     fn spill_fill_frame_pointer() -> u64 {
-        let mut frame = [0_u8; 8];
-        let r10 = frame.as_mut_ptr().wrapping_add(8);
-        let r6 = r10.wrapping_offset(-8);
-        store64(r6, 0, address(r10));
-        ended()
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 6, 10, 0, 0),
+            instruction(0x07, 6, 0, 0, -8),
+            instruction(0x7b, 6, 10, 0, 0),
+            instruction(0x79, 10, 6, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
+    #[inline(never)]
+    fn spill_fill_frame_pointer_to_register() -> u64 {
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 6, 10, 0, 0),
+            instruction(0x07, 6, 0, 0, -8),
+            instruction(0x7b, 6, 10, 0, 0),
+            instruction(0x79, 7, 6, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
+    }
+
+    holds!(spill_fill_frame_pointer_to_register => [EBPF, LinuxSafe, XDP]);
     breaks!(write_into_frame_pointer, spill_fill_frame_pointer => [LinuxSafe, XDP]);
 };

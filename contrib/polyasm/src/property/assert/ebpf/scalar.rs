@@ -1,4 +1,4 @@
-use core::convert::identity;
+use core::{convert::identity, polyasm::ebpf::execute_with};
 
 use super::*;
 
@@ -570,7 +570,7 @@ const _: () = {
             if r7 == 0 {
                 break 'l1;
             }
-            let _r0 = ended();
+            let _r0 = core::polyasm::ebpf::alu::<0x37, 0>(r0, 0);
         }
         42
     }
@@ -903,111 +903,109 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn sync_linked_regs_preserves_id(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        r1 = r1.wrapping_add(4);
-        if r1 < 10 {
-            return 0;
-        }
-        let _r2 = r0;
-        if r1 < 14 {
-            return 0;
-        }
-        if r0 >= 10 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 10] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0x0000_0004_0000_0107,
+            0x0000_000a_0004_01a5,
+            0x0000_0000_0000_02bf,
+            0x0000_000e_0002_01a5,
+            0x0000_000a_0001_0035,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_neg(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        r1 = r1.wrapping_add_signed(-4);
-        if r1.cast_signed() < 0 {
-            return 0;
-        }
-        if r0 != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0xffff_fffc_0000_0107,
+            0x0000_0000_0002_01c5,
+            0x0000_0000_0001_0055,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_neg_sub(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        r1 = r1.wrapping_sub(4);
-        if r1.cast_signed() < 0 {
-            return 0;
-        }
-        if r0 != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0x0000_0004_0000_0117,
+            0x0000_0000_0002_01c5,
+            0x0000_0000_0001_0055,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_neg_alu32_add(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 0xff);
-        let mut r1 = u64::from(low32(r0));
-        r1 = u64::from(low32(r1).wrapping_add_signed(-4));
-        if low32(r1).cast_signed() < 0 {
-            return 0;
-        }
-        if low32(r0) != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_00ff_0000_0054,
+            0x0000_0000_0000_01bc,
+            0xffff_fffc_0000_0104,
+            0x0000_0000_0002_01c6,
+            0x0000_0000_0001_0056,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn scalars_neg_alu32_sub(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 0xff);
-        let mut r1 = u64::from(low32(r0));
-        r1 = u64::from(low32(r1).wrapping_sub(4));
-        if low32(r1).cast_signed() < 0 {
-            return 0;
-        }
-        if low32(r0) != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_00ff_0000_0054,
+            0x0000_0000_0000_01bc,
+            0x0000_0004_0000_0114,
+            0x0000_0000_0002_01c6,
+            0x0000_0000_0001_0056,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn scalars_pos(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        r1 = r1.wrapping_add(4);
-        if r1 < 6 {
-            return 0;
-        }
-        if r0 != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0x0000_0004_0000_0107,
+            0x0000_0006_0002_01a5,
+            0x0000_0000_0001_0055,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_sub_neg_imm(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        r1 = r1.wrapping_sub((-4_i64).cast_unsigned());
-        if r1 < 6 {
-            return 0;
-        }
-        if r0 != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0xffff_fffc_0000_0117,
+            0x0000_0006_0002_01a5,
+            0x0000_0000_0001_0055,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, random, &[])
     }
 
     holds!(
@@ -1028,18 +1026,18 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn scalars_double_add(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        r1 = r1.wrapping_add(2);
-        r1 = r1.wrapping_add(2);
-        if r1 < 6 {
-            return 0;
-        }
-        if r0 != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 9] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0x0000_0002_0000_0107,
+            0x0000_0002_0000_0107,
+            0x0000_0006_0002_01a5,
+            0x0000_0000_0001_0055,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 9, 0>(&PROGRAM, random, &[])
     }
 
     breaks!(scalars_double_add      => [LinuxSafe, XDP]);
@@ -1057,85 +1055,86 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn scalars_sync_delta_overflow(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        let mut r2 = r0;
-        r1 = r1.wrapping_add_signed(i64::from(i32::MIN));
-        r2 = r2.wrapping_add(1);
-        if r2.cast_signed() < 100 {
-            return 0;
-        }
-        if r1.cast_signed() < 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 10] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0x0000_0000_0000_02bf,
+            0x8000_0000_0000_0107,
+            0x0000_0001_0000_0207,
+            0x0000_0064_0002_02c5,
+            0x0000_0000_0001_01c5,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_sync_delta_overflow_large_range(random: u64) -> u64 {
-        let mut r0 = random;
-        r0 &= 0xff;
-        let mut r1 = r0;
-        let mut r2 = r0;
-        r1 = r1.wrapping_add_signed(i64::from(i32::MAX));
-        r2 = r2.wrapping_add_signed(-1);
-        if r2.cast_signed() < 0 {
-            return 0;
-        }
-        if r1.cast_signed() >= 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 10] = [
+            0x0000_00ff_0000_0057,
+            0x0000_0000_0000_01bf,
+            0x0000_0000_0000_02bf,
+            0x7fff_ffff_0000_0107,
+            0xffff_ffff_0000_0207,
+            0x0000_0000_0002_02c5,
+            0x0000_0000_0001_0175,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_alu32_big_offset(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) & 0xff);
-        let mut r1 = u64::from(low32(r0));
-        r1 = u64::from(low32(r1).wrapping_add(0x7FFFFFFF));
-        if low32(r1).cast_signed() >= 0 {
-            return 0;
-        }
-        if low32(r0) != 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_00ff_0000_0054,
+            0x0000_0000_0000_01bc,
+            0x7fff_ffff_0000_0104,
+            0x0000_0000_0002_0176,
+            0x0000_0000_0001_0056,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn scalars_alu32_wrap(random: u32) -> u64 {
-        let mut r0 = u64::from(random);
-        r0 = u64::from(low32(r0) | 0xffffff00);
-        let mut r1 = r0;
-        r1 = u64::from(low32(r1).wrapping_add(0x100));
-        if r1 > 0x80 {
-            return 0;
-        }
-        let mut r2 = r0;
-        r2 >>= 32;
-        if r2 == 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 10] = [
+            0xffff_ff00_0000_0044,
+            0x0000_0000_0000_01bf,
+            0x0000_0100_0000_0104,
+            0x0000_0080_0004_0125,
+            0x0000_0000_0000_02bf,
+            0x0000_0020_0000_0277,
+            0x0000_0000_0001_0215,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 10, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
     fn scalars_alu32_zext_linked_reg(random: u32) -> u64 {
-        let r0 = u64::from(random);
-        let r6 = u64::from(low32(r0));
-        let mut r7 = r6;
-        r7 = u64::from(low32(r7).wrapping_add(1));
-        let r8: u64 = 0xFFFFffff;
-        if r6 < r8 {
-            return 0;
-        }
-        r7 >>= 32;
-        if r7 == 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 11] = [
+            0x0000_0000_0000_06bc,
+            0x0000_0000_0000_67bf,
+            0x0000_0001_0000_0704,
+            0xffff_ffff_0000_0818,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0003_86ad,
+            0x0000_0020_0000_0777,
+            0x0000_0000_0001_0715,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     holds!(
@@ -1160,35 +1159,37 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn scalars_alu32_basic(random: u64) -> u64 {
-        let mut r0 = random;
-        let mut r1 = r0;
-        r1 = u64::from(low32(r1).wrapping_add(1));
-        if r1 > 10 {
-            return 0;
-        }
-        r0 >>= 32;
-        if r0 == 0 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 8] = [
+            0x0000_0000_0000_01bf,
+            0x0000_0001_0000_0104,
+            0x0000_000a_0003_0125,
+            0x0000_0020_0000_0077,
+            0x0000_0000_0001_0015,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 8, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_alu32_alu64_cross_type(random: u32) -> u64 {
-        let r0 = u64::from(random);
-        let r6 = u64::from(low32(r0));
-        let mut r7 = r6;
-        r7 = u64::from(low32(r7).wrapping_add(1));
-        let mut r8 = r6;
-        r8 = r8.wrapping_add(2);
-        let r9: u64 = 0xFFFFffff;
-        if r7 < r9 {
-            return 0;
-        }
-        if r8 > 0 {
-            return ended();
-        }
-        0
+        const PROGRAM: [u64; 13] = [
+            0x0000_0000_0000_06bc,
+            0x0000_0000_0000_67bf,
+            0x0000_0001_0000_0704,
+            0x0000_0000_0000_68bf,
+            0x0000_0002_0000_0807,
+            0xffff_ffff_0000_0918,
+            0x0000_0000_0000_0000,
+            0x0000_0000_0003_97ad,
+            0x0000_0000_0001_0825,
+            0x0000_0000_0001_0005,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 13, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     #[inline(never)]
@@ -1213,7 +1214,8 @@ const _: () = {
         if r7 == 0 {
             return 0;
         }
-        ended()
+        let _r0 = core::polyasm::ebpf::alu::<0x37, 0>(r0, 0);
+        0
     }
 
     breaks!(
@@ -1311,7 +1313,8 @@ const _: () = {
         if r6 == 3 {
             return 0;
         }
-        ended()
+        let _r0 = core::polyasm::ebpf::alu::<0x37, 0>(random_2, 0);
+        0
     }
 
     #[allow(clippy::eq_op)]
@@ -1331,41 +1334,44 @@ const _: () = {
         if low32(r6) == 3 {
             return 0;
         }
-        ended()
+        let _r0 = core::polyasm::ebpf::alu::<0x37, 0>(u64::from(random_2), 0);
+        0
     }
 
     #[inline(never)]
     fn scalars_stale_delta_from_cleared_id(random: u64) -> u64 {
-        let mut r6 = random;
-        r6 = r6.wrapping_add(5);
-        r6 ^= 0;
-        let mut r8 = r6;
-        r8 = r8.wrapping_add(3);
-        let r9 = r6;
-        if r9 != 10 {
-            return 0;
-        }
-        if r8 == 8 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 11] = [
+            0x0000_0000_0000_06bf,
+            0x0000_0005_0000_0607,
+            0x0000_0000_0000_06a7,
+            0x0000_0000_0000_68bf,
+            0x0000_0003_0000_0807,
+            0x0000_0000_0000_69bf,
+            0x0000_000a_0002_0955,
+            0x0000_0008_0001_0815,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, random, &[])
     }
 
     #[inline(never)]
     fn scalars_stale_delta_from_cleared_id_alu32(random: u32) -> u64 {
-        let mut r6 = u64::from(random);
-        r6 = u64::from(low32(r6).wrapping_add(5));
-        r6 = u64::from(low32(r6) ^ 0);
-        let mut r8 = u64::from(low32(r6));
-        r8 = u64::from(low32(r8).wrapping_add(3));
-        let r9 = u64::from(low32(r6));
-        if low32(r9) != 10 {
-            return 0;
-        }
-        if low32(r8) == 8 {
-            return 0;
-        }
-        ended()
+        const PROGRAM: [u64; 11] = [
+            0x0000_0000_0000_06bc,
+            0x0000_0005_0000_0604,
+            0x0000_0000_0000_06a4,
+            0x0000_0000_0000_68bc,
+            0x0000_0003_0000_0804,
+            0x0000_0000_0000_69bc,
+            0x0000_000a_0002_0956,
+            0x0000_0008_0001_0816,
+            0x0000_0000_0000_0037,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ];
+        execute_with::<0, 11, 0>(&PROGRAM, u64::from(random), &[])
     }
 
     breaks!(

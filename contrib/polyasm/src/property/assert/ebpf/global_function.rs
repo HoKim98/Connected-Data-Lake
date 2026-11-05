@@ -1,4 +1,4 @@
-use core::{mem::MaybeUninit, ptr};
+use core::{mem::MaybeUninit, polyasm::ebpf::execute, ptr};
 
 use super::*;
 
@@ -230,8 +230,14 @@ const _: () = {
 
     #[inline(never)]
     fn arg_tag_nonnull_ptr_null_bad() -> u64 {
-        let _y: i32 = 74;
-        ended()
+        let mut y: i32 = 74;
+        u64::from(
+            subprog_nonnull_ptr_good(
+                unsafe { &mut *ptr::null_mut::<i32>() },
+                &mut y,
+            )
+            .cast_unsigned(),
+        )
     }
 
     holds!(arg_tag_nonnull_ptr_good      => [LinuxSafe, XDP]);
@@ -254,8 +260,11 @@ const _: () = {
     #[inline(never)]
     fn return_from_void_global() -> u64 {
         foo();
-        let _r1 = ended();
-        0
+        execute(&[
+            0x0000_0000_0000_01bf,
+            0x0000_0000_0000_00b7,
+            0x0000_0000_0000_0095,
+        ])
     }
     breaks!(return_from_void_global      => [LinuxSafe, XDP]);
 };

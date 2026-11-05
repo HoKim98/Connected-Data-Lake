@@ -1,6 +1,7 @@
 use core::sync::atomic::{AtomicI32, AtomicI64};
 use core::{
     convert::identity,
+    polyasm::ebpf::{execute, instruction},
     sync::atomic::{
         AtomicU8, AtomicU16, AtomicU32, AtomicU64,
         Ordering::{Acquire, Relaxed, Release, SeqCst},
@@ -358,9 +359,13 @@ const _: () = {
 
     #[inline(never)]
     fn can_t_use_cmpxchg_on_uninit_src_reg() -> u64 {
-        let _val = AtomicU64::new(3);
-        let _r0: u64 = 3;
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0x7a, 10, 0, -8, 3),
+            instruction(0xb7, 0, 0, 0, 3),
+            instruction(0xdb, 10, 2, -8, 0xf1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
@@ -407,6 +412,24 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn dest_pointer_in_r0_fail_instructions() -> u64 {
+        const PROGRAM: [u64; 9] = [
+            instruction(0x7a, 10, 0, -8, 0),
+            instruction(0xbf, 0, 10, 0, 0),
+            instruction(0xb7, 1, 0, 0, 1),
+            instruction(0xdb, 10, 1, -8, 0xf1),
+            instruction(0x15, 0, 0, 2, 0),
+            instruction(0xb7, 0, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
+    }
+
+    #[inline(never)]
     fn dest_pointer_in_r0_succeed() -> u64 {
         let val = AtomicU64::new(0);
         let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
@@ -418,6 +441,22 @@ const _: () = {
             .unwrap_or_else(identity);
         let _r1 = load64(core::ptr::with_exposed_provenance(offset(r0)), -8);
         0
+    }
+
+    #[inline(never)]
+    fn dest_pointer_in_r0_succeed_instructions() -> u64 {
+        const PROGRAM: [u64; 7] = [
+            instruction(0xbf, 0, 10, 0, 0),
+            instruction(0x7b, 10, 0, -8, 0),
+            instruction(0xb7, 1, 0, 0, 0),
+            instruction(0xdb, 10, 1, -8, 0xf1),
+            instruction(0x79, 1, 0, -8, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
     }
 
     #[inline(never)]
@@ -435,18 +474,32 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn dest_pointer_in_r0_succeed_check_2_instructions() -> u64 {
+        const PROGRAM: [u64; 7] = [
+            instruction(0xbf, 0, 10, 0, 0),
+            instruction(0x7b, 10, 0, -8, 0),
+            instruction(0xbf, 5, 10, 0, 0),
+            instruction(0xdb, 10, 5, -8, 0xf1),
+            instruction(0x79, 1, 0, -8, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
+    }
+
+    #[inline(never)]
     fn dest_pointer_in_r0_succeed_check_3() -> u64 {
-        let mut val: *const u8 = core::ptr::null();
-        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
-        let r0 = address(r10);
-        val = r10;
-        let r5 = address(r10);
-        // This four-byte atomic consumes only half of a pointer-typed spill.
-        let half = unsafe { AtomicU32::from_ptr((&raw mut val).cast::<u32>()) };
-        let _r0 = half
-            .compare_exchange(low32(r0), low32(r5), SeqCst, SeqCst)
-            .unwrap_or_else(identity);
-        0
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 0, 10, 0, 0),
+            instruction(0x7b, 10, 0, -8, 0),
+            instruction(0xbf, 5, 10, 0, 0),
+            instruction(0xc3, 10, 5, -8, 0xf1),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
@@ -464,20 +517,43 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn dest_pointer_in_r0_succeed_check_4_instructions() -> u64 {
+        const PROGRAM: [u64; 7] = [
+            instruction(0xbc, 0, 10, 0, 0),
+            instruction(0x63, 10, 0, -8, 0),
+            instruction(0xbc, 5, 10, 0, 0),
+            instruction(0xc3, 10, 5, -8, 0xf1),
+            instruction(0x61, 1, 10, -8, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
+    }
+
+    #[inline(never)]
     fn dest_pointer_in_r0_succeed_check_5() -> u64 {
-        let val = AtomicU32::new(0);
-        let r10 = (&raw const val).cast::<u8>().wrapping_add(8);
-        let r0 = low32(address(r10));
-        val.store(r0, Relaxed);
-        let r5 = low32(address(r10));
-        let _r0 = val
-            .compare_exchange(r0, r5, SeqCst, SeqCst)
-            .unwrap_or_else(identity);
-        ended()
+        const PROGRAM: [u64; 7] = [
+            instruction(0xbc, 0, 10, 0, 0),
+            instruction(0x63, 10, 0, -8, 0),
+            instruction(0xbc, 5, 10, 0, 0),
+            instruction(0xc3, 10, 5, -8, 0xf1),
+            instruction(0x61, 1, 0, -8, 0),
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(dest_pointer_in_r0_fail, dest_pointer_in_r0_succeed_check_4 => [LinuxSafe, XDP]);
     holds!(dest_pointer_in_r0_succeed, dest_pointer_in_r0_succeed_check_2 => [LinuxSafe, XDP]);
+    holds!(
+        dest_pointer_in_r0_fail_instructions,
+        dest_pointer_in_r0_succeed_instructions,
+        dest_pointer_in_r0_succeed_check_2_instructions,
+        dest_pointer_in_r0_succeed_check_4_instructions => [LinuxSafe, XDP]
+    );
     breaks!(dest_pointer_in_r0_succeed_check_3, dest_pointer_in_r0_succeed_check_5 => [LinuxSafe, XDP]);
 };
 
@@ -500,6 +576,26 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn bpf_atomic_fetch_add_smoketest_64bit_instructions() -> u64 {
+        const PROGRAM: [u64; 11] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x7a, 10, 0, -8, 3),
+            instruction(0xb7, 1, 0, 0, 1),
+            instruction(0xdb, 10, 1, -8, 1),
+            instruction(0x15, 1, 0, 2, 3),
+            instruction(0xb7, 0, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x79, 1, 10, -8, 0),
+            instruction(0x15, 1, 0, 1, 4),
+            instruction(0xb7, 0, 0, 0, 2),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
+    }
+
+    #[inline(never)]
     fn bpf_atomic_fetch_add_smoketest_32bit() -> u64 {
         let r0: u64 = 0;
         let val = AtomicU32::new(3);
@@ -516,26 +612,59 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn bpf_atomic_fetch_add_smoketest_32bit_instructions() -> u64 {
+        const PROGRAM: [u64; 11] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x62, 10, 0, -4, 3),
+            instruction(0xb4, 1, 0, 0, 1),
+            instruction(0xc3, 10, 1, -4, 1),
+            instruction(0x15, 1, 0, 2, 3),
+            instruction(0xb7, 0, 0, 0, 1),
+            instruction(0x95, 0, 0, 0, 0),
+            instruction(0x61, 1, 10, -4, 0),
+            instruction(0x15, 1, 0, 1, 4),
+            instruction(0xb7, 0, 0, 0, 2),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
+    }
+
+    #[inline(never)]
     fn can_t_use_atm_fetch_add_on_frame_pointer() -> u64 {
-        let _r0: u64 = 0;
-        let _val = AtomicU64::new(3);
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x7a, 10, 0, -8, 3),
+            instruction(0xdb, 10, 10, -8, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn can_t_use_atm_fetch_add_on_uninit_src_reg() -> u64 {
-        let _r0: u64 = 0;
-        let _val = AtomicU64::new(3);
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x7a, 10, 0, -8, 3),
+            instruction(0xdb, 10, 2, -8, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn can_t_use_atm_fetch_add_on_uninit_dst_reg() -> u64 {
-        let _r0: u64 = 0;
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0xdb, 2, 0, -8, 1),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(bpf_atomic_fetch_add_smoketest_64bit, bpf_atomic_fetch_add_smoketest_32bit => [LinuxSafe, XDP]);
+    holds!(bpf_atomic_fetch_add_smoketest_64bit_instructions, bpf_atomic_fetch_add_smoketest_32bit_instructions => [LinuxSafe, XDP]);
     breaks!(can_t_use_atm_fetch_add_on_frame_pointer, can_t_use_atm_fetch_add_on_uninit_src_reg, can_t_use_atm_fetch_add_on_uninit_dst_reg => [LinuxSafe, XDP]);
 };
 
@@ -552,20 +681,28 @@ const _: () = {
 /// for both loaders.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro fetch($($name:ident: $operand1:literal, $op:ident, $operand2:literal, $expect:literal;)+) {
+    macro fetch($($name:ident: $src:literal, $dst:literal, $operand1:literal, $op:literal, $operand2:literal, $expect:literal;)+) {
         $(
             #[inline(never)]
             fn $name() -> u64 {
-                let val = AtomicU64::new($operand1);
-                let old = val.$op($operand2, SeqCst);
-                if old != $operand1 {
-                    return 1;
-                }
-                let r1 = val.load(Relaxed);
-                if r1 != $expect {
-                    return 2;
-                }
-                0
+                const PROGRAM: [u64; 13] = [
+                    instruction(0x7a, 10, 0, -8, $operand1),
+                    instruction(0xbf, $dst, 10, 0, 0),
+                    instruction(0xb7, $src, 0, 0, $operand2),
+                    instruction(0xdb, $dst, $src, -8, $op),
+                    instruction(0x15, $src, 0, 2, $operand1),
+                    instruction(0xb7, 0, 0, 0, 1),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0x79, 1, 10, -8, 0),
+                    instruction(0x15, 1, 0, 2, $expect),
+                    instruction(0xb7, 0, 0, 0, 2),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0xb7, 0, 0, 0, 0),
+                    instruction(0x95, 0, 0, 0, 0),
+                ];
+                let result = execute(&PROGRAM);
+                assert!(result == 0);
+                result
             }
 
             holds!($name => [LinuxSafe, XDP]);
@@ -573,36 +710,36 @@ const _: () = {
     }
 
     fetch! {
-        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 1, fetch_add, 2, 3;
-        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 1, fetch_add, 2, 3;
-        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 1, fetch_add, 2, 3;
-        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 1, fetch_add, 2, 3;
-        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 1, fetch_add, 2, 3;
-        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 1, fetch_add, 2, 3;
-        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 0x010, fetch_and, 0x011, 0x010;
-        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 0x010, fetch_and, 0x011, 0x010;
-        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 0x010, fetch_and, 0x011, 0x010;
-        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 0x010, fetch_and, 0x011, 0x010;
-        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 0x010, fetch_and, 0x011, 0x010;
-        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 0x010, fetch_and, 0x011, 0x010;
-        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 0x010, fetch_or, 0x011, 0x011;
-        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 0x010, fetch_or, 0x011, 0x011;
-        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 0x010, fetch_or, 0x011, 0x011;
-        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 0x010, fetch_or, 0x011, 0x011;
-        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 0x010, fetch_or, 0x011, 0x011;
-        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 0x010, fetch_or, 0x011, 0x011;
-        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 0x010, fetch_xor, 0x011, 0x001;
-        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 0x010, fetch_xor, 0x011, 0x001;
-        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 0x010, fetch_xor, 0x011, 0x001;
-        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 0x010, fetch_xor, 0x011, 0x001;
-        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 0x010, fetch_xor, 0x011, 0x001;
-        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 0x010, fetch_xor, 0x011, 0x001;
-        atomic_fetch_bpf_xchg_src_bpf_reg_2_dst_bpf_reg_2: 0x010, swap, 0x011, 0x011;
-        atomic_fetch_bpf_xchg_src_bpf_reg_1_dst_bpf_reg_1: 0x010, swap, 0x011, 0x011;
-        atomic_fetch_bpf_xchg_src_bpf_reg_0_dst_bpf_reg_0: 0x010, swap, 0x011, 0x011;
-        atomic_fetch_bpf_xchg_src_bpf_reg_3_dst_bpf_reg_3: 0x010, swap, 0x011, 0x011;
-        atomic_fetch_bpf_xchg_src_bpf_reg_5_dst_bpf_reg_5: 0x010, swap, 0x011, 0x011;
-        atomic_fetch_bpf_xchg_src_bpf_reg_8_dst_bpf_reg_8: 0x010, swap, 0x011, 0x011;
+        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 1, 2, 1, 0x01, 2, 3;
+        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 0, 1, 1, 0x01, 2, 3;
+        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 1, 0, 1, 0x01, 2, 3;
+        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 2, 3, 1, 0x01, 2, 3;
+        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 4, 5, 1, 0x01, 2, 3;
+        atomic_fetch_bpf_add_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 9, 8, 1, 0x01, 2, 3;
+        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 1, 2, 0x010, 0x51, 0x011, 0x010;
+        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 0, 1, 0x010, 0x51, 0x011, 0x010;
+        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 1, 0, 0x010, 0x51, 0x011, 0x010;
+        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 2, 3, 0x010, 0x51, 0x011, 0x010;
+        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 4, 5, 0x010, 0x51, 0x011, 0x010;
+        atomic_fetch_bpf_and_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 9, 8, 0x010, 0x51, 0x011, 0x010;
+        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 1, 2, 0x010, 0x41, 0x011, 0x011;
+        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 0, 1, 0x010, 0x41, 0x011, 0x011;
+        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 1, 0, 0x010, 0x41, 0x011, 0x011;
+        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 2, 3, 0x010, 0x41, 0x011, 0x011;
+        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 4, 5, 0x010, 0x41, 0x011, 0x011;
+        atomic_fetch_bpf_or_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 9, 8, 0x010, 0x41, 0x011, 0x011;
+        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_2_dst_bpf_reg_2: 1, 2, 0x010, 0xa1, 0x011, 0x001;
+        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_1_dst_bpf_reg_1: 0, 1, 0x010, 0xa1, 0x011, 0x001;
+        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_0_dst_bpf_reg_0: 1, 0, 0x010, 0xa1, 0x011, 0x001;
+        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_3_dst_bpf_reg_3: 2, 3, 0x010, 0xa1, 0x011, 0x001;
+        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_5_dst_bpf_reg_5: 4, 5, 0x010, 0xa1, 0x011, 0x001;
+        atomic_fetch_bpf_xor_bpf_fetch_src_bpf_reg_8_dst_bpf_reg_8: 9, 8, 0x010, 0xa1, 0x011, 0x001;
+        atomic_fetch_bpf_xchg_src_bpf_reg_2_dst_bpf_reg_2: 1, 2, 0x010, 0xe1, 0x011, 0x011;
+        atomic_fetch_bpf_xchg_src_bpf_reg_1_dst_bpf_reg_1: 0, 1, 0x010, 0xe1, 0x011, 0x011;
+        atomic_fetch_bpf_xchg_src_bpf_reg_0_dst_bpf_reg_0: 1, 0, 0x010, 0xe1, 0x011, 0x011;
+        atomic_fetch_bpf_xchg_src_bpf_reg_3_dst_bpf_reg_3: 2, 3, 0x010, 0xe1, 0x011, 0x011;
+        atomic_fetch_bpf_xchg_src_bpf_reg_5_dst_bpf_reg_5: 4, 5, 0x010, 0xe1, 0x011, 0x011;
+        atomic_fetch_bpf_xchg_src_bpf_reg_8_dst_bpf_reg_8: 9, 8, 0x010, 0xe1, 0x011, 0x011;
     }
 };
 
@@ -617,14 +754,19 @@ const _: () = {
 /// own block.
 const _: () = {
     #[rustc_macro_transparency = "semiopaque"]
-    macro invalid($($name:ident),+ $(,)?) {
+    macro invalid($($name:ident: $op:literal),+ $(,)?) {
         $(
             const _: () = {
                 #[inline(never)]
                 fn $name() -> u64 {
-                    let _r0: u64 = 1;
-                    let _r1: u64 = 0;
-                    ended()
+                    const PROGRAM: [u64; 5] = [
+                        instruction(0xb7, 0, 0, 0, 1),
+                        instruction(0xb7, 1, 0, 0, 0),
+                        instruction(0xdb, 1, 0, -8, $op),
+                        instruction(0xb7, 0, 0, 0, 0),
+                        instruction(0x95, 0, 0, 0, 0),
+                    ];
+                    execute(&PROGRAM)
                 }
 
                 breaks!($name => [LinuxSafe, XDP]);
@@ -633,18 +775,18 @@ const _: () = {
     }
 
     invalid!(
-        atomic_bpf_add_access_through_non_pointer,
-        atomic_bpf_add_bpf_fetch_access_through_non_pointer,
-        atomic_bpf_add_access_through_non_pointer,
-        atomic_bpf_add_bpf_fetch_access_through_non_pointer,
-        atomic_bpf_and_access_through_non_pointer,
-        atomic_bpf_and_bpf_fetch_access_through_non_pointer,
-        atomic_bpf_or_access_through_non_pointer,
-        atomic_bpf_or_bpf_fetch_access_through_non_pointer,
-        atomic_bpf_xor_access_through_non_pointer,
-        atomic_bpf_xor_bpf_fetch_access_through_non_pointer,
-        atomic_bpf_xchg_access_through_non_pointer,
-        atomic_bpf_cmpxchg_access_through_non_pointer,
+        atomic_bpf_add_access_through_non_pointer: 0x00,
+        atomic_bpf_add_bpf_fetch_access_through_non_pointer: 0x01,
+        atomic_bpf_add_access_through_non_pointer: 0x00,
+        atomic_bpf_add_bpf_fetch_access_through_non_pointer: 0x01,
+        atomic_bpf_and_access_through_non_pointer: 0x50,
+        atomic_bpf_and_bpf_fetch_access_through_non_pointer: 0x51,
+        atomic_bpf_or_access_through_non_pointer: 0x40,
+        atomic_bpf_or_bpf_fetch_access_through_non_pointer: 0x41,
+        atomic_bpf_xor_access_through_non_pointer: 0xa0,
+        atomic_bpf_xor_bpf_fetch_access_through_non_pointer: 0xa1,
+        atomic_bpf_xchg_access_through_non_pointer: 0xe1,
+        atomic_bpf_cmpxchg_access_through_non_pointer: 0xf1,
     );
 };
 
@@ -659,19 +801,30 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn xadd_w_check_unaligned_stack() -> u64 {
-        let r0: u64 = 1;
-        let _val = AtomicU64::new(r0);
-        ended()
+        const PROGRAM: [u64; 5] = [
+            instruction(0xb7, 0, 0, 0, 1),
+            instruction(0x7b, 10, 0, -8, 0),
+            instruction(0xc3, 10, 0, -7, 0),
+            instruction(0x79, 0, 10, -8, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn xadd_w_check_unaligned_map(value: Option<&mut [u8; 8]>) -> u64 {
         let _key: u64 = 0;
-        let Some(_value) = value else {
+        let Some(value) = value else {
             return 0;
         };
-        let _r1: u64 = 1;
-        ended()
+        let r1: u64 = 1;
+        let r0 = value.as_mut_ptr();
+        // The four-byte atomic at byte 3 supplies the alignment boundary.
+        unsafe {
+            AtomicU32::from_ptr(r0.wrapping_add(3).cast::<u32>())
+                .fetch_add(low32(r1), Relaxed);
+        }
+        load32(r0, 3)
     }
 
     #[inline(never)]
@@ -1193,14 +1346,22 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn atomic_validate() -> u64 {
-        let _r0 = u64::from(0_u32);
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb4, 0, 0, 0, 0),
+            instruction(0xdb, 1, 0, 0, 0x42),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn atomic_validate_kernel() -> u64 {
-        let _r0 = u64::from(0_u32);
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb4, 0, 0, 0, 0),
+            instruction(0xdb, 1, 0, 0, 0x42),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(atomic_validate => [EBPF]);
@@ -3424,9 +3585,21 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_w_cmpxchg_src_preserved_in_zext_kernel() -> u64 {
-        let r1: u64 = 0x123456789acbdef;
-        let _r2 = r1;
-        ended()
+        const PROGRAM: [u64; 12] = [
+            instruction(0x18, 1, 0, 0, -1985167889),
+            instruction(0x00, 0, 0, 0, 19088743),
+            instruction(0xbf, 2, 1, 0, 0),
+            instruction(0xbf, 0, 0, 0, 0),
+            instruction(0x62, 10, 0, -4, 0),
+            instruction(0xc3, 10, 1, -4, 0xf1),
+            instruction(0x1f, 1, 2, 0, 0),
+            instruction(0xbf, 2, 1, 0, 0),
+            instruction(0x77, 2, 0, 0, 32),
+            instruction(0x4f, 1, 2, 0, 0),
+            instruction(0xbf, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     holds!(atomic_w_cmpxchg_src_preserved_in_zext => [EBPF]);
@@ -3898,11 +4071,60 @@ const _: () = {
     holds!(stx_xadd_w_x_1_1_1 => [EBPF, LinuxSafe, XDP]);
 };
 
-/// Scalar and memory operations from `lib/test_bpf.c:13607`.
+/// `lib/test_bpf.c`: the complete `__bpf_emit_cmpxchg64` and
+/// `__bpf_emit_cmpxchg32` streams use all 6300 operand pairs from
+/// `__bpf_fill_pattern(64, 64, 0, 5)`. Each pair retains its LDDW
+/// halves, stack slot, four comparison branches and error returns.
+/// The W stream retains both original MOV32 zero-extension fields with
+/// immediate 1. The native DW companion keeps its existing operations.
 const _: () = {
     #[inline(never)]
     fn atomic_dw_cmpxchg_all_operand_magnitudes() -> u64 {
-        ended()
+        #[allow(long_running_const_eval)]
+        const PROGRAM: [u64; 144903] = {
+            let mut program = [0_u64; 144903];
+            program[0] = instruction(0xb7, 0, 0, 0, 0);
+            let mut position = 1;
+            fill_pattern!(64, 64, 0, 5, |dst, src| {
+                let dst = dst.cast_unsigned();
+                let src = src.cast_unsigned();
+                let pair = [
+                    instruction(0x18, 0, 0, 0, (!dst) as i32),
+                    instruction(0x00, 0, 0, 0, ((!dst) >> 32) as i32),
+                    instruction(0x18, 1, 0, 0, dst as i32),
+                    instruction(0x00, 0, 0, 0, (dst >> 32) as i32),
+                    instruction(0x18, 2, 0, 0, src as i32),
+                    instruction(0x00, 0, 0, 0, (src >> 32) as i32),
+                    instruction(0x7b, 10, 1, -8, 0),
+                    instruction(0xdb, 10, 2, -8, 0xf1),
+                    instruction(0x79, 3, 10, -8, 0),
+                    instruction(0x1d, 1, 3, 2, 0),
+                    instruction(0xb7, 0, 0, 0, 1726),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0x1d, 0, 3, 2, 0),
+                    instruction(0xb7, 0, 0, 0, 1730),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0xdb, 10, 2, -8, 0xf1),
+                    instruction(0x79, 3, 10, -8, 0),
+                    instruction(0x1d, 2, 3, 2, 0),
+                    instruction(0xb7, 0, 0, 0, 1738),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0x1d, 0, 1, 2, 0),
+                    instruction(0xb7, 0, 0, 0, 1742),
+                    instruction(0x95, 0, 0, 0, 0),
+                ];
+                let mut slot = 0;
+                while slot < pair.len() {
+                    program[position + slot] = pair[slot];
+                    slot += 1;
+                }
+                position += pair.len();
+            });
+            program[position] = instruction(0xb7, 0, 0, 0, 1);
+            program[position + 1] = instruction(0x95, 0, 0, 0, 0);
+            program
+        };
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
@@ -3941,18 +4163,55 @@ const _: () = {
 
     #[inline(never)]
     fn atomic_w_cmpxchg_all_operand_magnitudes() -> u64 {
-        let _r0: u64 = 0;
-        let slot = AtomicU32::new(0);
-        let dst = pattern_value(0, -2, 1);
-        let src = pattern_value(0, -2, 1);
-        let r0 = !dst.cast_unsigned();
-        let r1 = zext32(dst.cast_unsigned());
-        let r2 = src.cast_unsigned();
-        slot.store(low32(r1), Relaxed);
-        let _r0 = slot
-            .compare_exchange(low32(r0), low32(r2), SeqCst, SeqCst)
-            .unwrap_or_else(identity);
-        ended()
+        #[allow(long_running_const_eval)]
+        const PROGRAM: [u64; 170103] = {
+            let mut program = [0_u64; 170103];
+            program[0] = instruction(0xb7, 0, 0, 0, 0);
+            let mut position = 1;
+            fill_pattern!(64, 64, 0, 5, |dst, src| {
+                let dst = dst.cast_unsigned();
+                let src = src.cast_unsigned();
+                let pair = [
+                    instruction(0x18, 0, 0, 0, (!dst) as i32),
+                    instruction(0x00, 0, 0, 0, ((!dst) >> 32) as i32),
+                    instruction(0x18, 1, 0, 0, dst as i32),
+                    instruction(0x00, 0, 0, 0, 0),
+                    instruction(0x18, 2, 0, 0, src as i32),
+                    instruction(0x00, 0, 0, 0, (src >> 32) as i32),
+                    instruction(0x63, 10, 1, -4, 0),
+                    instruction(0xc3, 10, 2, -4, 0xf1),
+                    instruction(0xbc, 0, 0, 0, 1),
+                    instruction(0x61, 3, 10, -4, 0),
+                    instruction(0x1e, 1, 3, 2, 0),
+                    instruction(0xb4, 0, 0, 0, 1767),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0x1d, 0, 3, 2, 0),
+                    instruction(0xb4, 0, 0, 0, 1771),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0x18, 0, 0, 0, dst as i32),
+                    instruction(0x00, 0, 0, 0, (dst >> 32) as i32),
+                    instruction(0xc3, 10, 2, -4, 0xf1),
+                    instruction(0xbc, 0, 0, 0, 1),
+                    instruction(0x61, 3, 10, -4, 0),
+                    instruction(0x1e, 2, 3, 2, 0),
+                    instruction(0xb4, 0, 0, 0, 1781),
+                    instruction(0x95, 0, 0, 0, 0),
+                    instruction(0x1d, 0, 1, 2, 0),
+                    instruction(0xb4, 0, 0, 0, 1785),
+                    instruction(0x95, 0, 0, 0, 0),
+                ];
+                let mut slot = 0;
+                while slot < pair.len() {
+                    program[position + slot] = pair[slot];
+                    slot += 1;
+                }
+                position += pair.len();
+            });
+            program[position] = instruction(0xb7, 0, 0, 0, 1);
+            program[position + 1] = instruction(0x95, 0, 0, 0, 0);
+            program
+        };
+        execute(&PROGRAM)
     }
 
     breaks!(atomic_dw_cmpxchg_all_operand_magnitudes => [EBPF]);
@@ -4181,19 +4440,114 @@ const _: () = {
             W AtomicU32 xchg swap frame, 0x01234567, 0x76543210, 0x76543210_u64;
     }
 
+    /// `lib/test_bpf.c:1913`: all 100 ordered register pairs retain
+    /// the original W loads, stores, CMPXCHG and ZEXT immediate 1.
+    /// CMPXCHG includes FETCH, so the source and destination comparisons
+    /// each occur for 81 pairs. The complete stream has 3112 slots.
     #[inline(never)]
     fn atomic_w_cmpxchg_register_combinations() -> u64 {
-        let slot = AtomicU32::new(0);
-        let r10 = slot.as_ptr().cast::<u8>().wrapping_add(8);
-        let r0: u64 = 0x01234567;
-        slot.store(low32(r0), Relaxed);
-        let _r0: u64 = !0x01234567;
-        let _r0: u64 = 0x76543210;
-        let r0 = address(r10);
-        let _r0 = slot
-            .compare_exchange(low32(r0), low32(r0), SeqCst, SeqCst)
-            .unwrap_or_else(identity);
-        ended()
+        const PROGRAM: [u64; 3112] = {
+            let mut program = [0_u64; 3112];
+            let mut position = 0;
+            let mem: u64 = 0x01234567;
+            let upd: u64 = 0x76543210;
+            let res = mem;
+            let mut rd = 0_u8;
+            while rd <= 9 {
+                let mut rs = 0_u8;
+                while rs <= 9 {
+                    let part = [
+                        instruction(0x18, 0, 0, 0, mem as i32),
+                        instruction(0x00, 0, 0, 0, (mem >> 32) as i32),
+                        instruction(0x63, 10, 0, -8, 0),
+                        instruction(0x18, 0, 0, 0, (!mem) as i32),
+                        instruction(0x00, 0, 0, 0, ((!mem) >> 32) as i32),
+                        instruction(0x18, rs, 0, 0, upd as i32),
+                        instruction(0x00, 0, 0, 0, (upd >> 32) as i32),
+                        instruction(0xbf, rd, 10, 0, 0),
+                        instruction(0xc3, rd, rs, -8, 0xf1),
+                        instruction(0xbc, 0, 0, 0, 1),
+                    ];
+                    let mut slot = 0;
+                    while slot < part.len() {
+                        program[position + slot] = part[slot];
+                        slot += 1;
+                    }
+                    position += part.len();
+                    let cmp = compared(rd as u32, rs as u32, true, mem);
+                    if cmp != 0 {
+                        let part = [
+                            instruction(0x16, 0, 0, 2, cmp as i32),
+                            instruction(0xb4, 0, 0, 0, 1974),
+                            instruction(0x95, 0, 0, 0, 0),
+                            instruction(0x77, 0, 0, 0, 32),
+                            instruction(0x16, 0, 0, 2, (cmp >> 32) as i32),
+                            instruction(0xb4, 0, 0, 0, 1979),
+                            instruction(0x95, 0, 0, 0, 0),
+                        ];
+                        let mut slot = 0;
+                        while slot < part.len() {
+                            program[position + slot] = part[slot];
+                            slot += 1;
+                        }
+                        position += part.len();
+                    }
+                    let src =
+                        source(rd as u32, rs as u32, true, true, mem, upd);
+                    if src != 0 {
+                        let part = [
+                            instruction(0x16, rs, 0, 2, src as i32),
+                            instruction(0xb4, 0, 0, 0, 1998),
+                            instruction(0x95, 0, 0, 0, 0),
+                            instruction(0x77, rs, 0, 0, 32),
+                            instruction(0x16, rs, 0, 2, (src >> 32) as i32),
+                            instruction(0xb4, 0, 0, 0, 2003),
+                            instruction(0x95, 0, 0, 0, 0),
+                        ];
+                        let mut slot = 0;
+                        while slot < part.len() {
+                            program[position + slot] = part[slot];
+                            slot += 1;
+                        }
+                        position += part.len();
+                    }
+                    if destination(rd as u32, rs as u32, true, true) {
+                        let part = [
+                            instruction(0x1d, rd, 10, 2, 0),
+                            instruction(0xb4, 0, 0, 0, 2011),
+                            instruction(0x95, 0, 0, 0, 0),
+                        ];
+                        let mut slot = 0;
+                        while slot < part.len() {
+                            program[position + slot] = part[slot];
+                            slot += 1;
+                        }
+                        position += part.len();
+                    }
+                    let expected = if rs != rd { res } else { mem };
+                    let part = [
+                        instruction(0x18, 1, 0, 0, expected as i32),
+                        instruction(0x00, 0, 0, 0, (expected >> 32) as i32),
+                        instruction(0x61, 0, 10, -8, 0),
+                        instruction(0x1e, 0, 1, 2, 0),
+                        instruction(0xb4, 0, 0, 0, 2032),
+                        instruction(0x95, 0, 0, 0, 0),
+                    ];
+                    let mut slot = 0;
+                    while slot < part.len() {
+                        program[position + slot] = part[slot];
+                        slot += 1;
+                    }
+                    position += part.len();
+                    rs += 1;
+                }
+                rd += 1;
+            }
+            program[position] = instruction(0xb7, 0, 0, 0, 1);
+            program[position + 1] = instruction(0x95, 0, 0, 0, 0);
+            program
+        };
+        execute(&PROGRAM)
     }
 
     breaks!(atomic_w_cmpxchg_register_combinations => [EBPF, LinuxSafe, XDP]);

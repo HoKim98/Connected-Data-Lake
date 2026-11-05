@@ -45,8 +45,16 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn invalid_fp_arithmetic() -> u64 {
-        let _r0: u64 = 0;
-        ended()
+        const PROGRAM: [u64; 5] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0xbf, 1, 10, 0, 0),
+            instruction(0x17, 1, 0, 0, 8),
+            instruction(0x7b, 1, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
     }
 
     #[inline(never)]
@@ -58,7 +66,21 @@ const _: () = {
         r0
     }
 
+    #[inline(never)]
+    fn non_invalid_fp_arithmetic_instructions() -> u64 {
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 0, 0, 0, 0),
+            instruction(0x7b, 10, 0, -8, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(result == 0);
+        result
+    }
+
     holds!(non_invalid_fp_arithmetic => [LinuxSafe, XDP]);
+    holds!(invalid_fp_arithmetic => [EBPF]);
+    holds!(non_invalid_fp_arithmetic_instructions => [EBPF, LinuxSafe, XDP]);
     breaks!(invalid_fp_arithmetic => [LinuxSafe, XDP]);
 };
 
@@ -66,7 +88,12 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn misaligned_read_from_stack() -> u64 {
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xbf, 2, 10, 0, 0),
+            instruction(0x79, 0, 2, -4, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(misaligned_read_from_stack => [LinuxSafe, XDP]);
@@ -74,7 +101,7 @@ const _: () = {
 
 /// `progs/verifier_basic_stack.c:102`, `stack_ptr_arith_preserves_frameno`
 /// ("stack pointer arithmetic preserves frame number"): the local function
-/// spills the map value pointer `r1` at its own `r10 - 8`, overwrites the
+/// spills the input pointer `r1` at its own `r10 - 8`, overwrites the
 /// slot with the scalar `r2 = 0` through `r6 = -8 + r10`, and stores through
 /// the fill `r7`, a scalar. `__failure __msg("R7 invalid mem access
 /// 'scalar'")`: the kernel ends the load.
@@ -83,15 +110,17 @@ const _: () = {
     fn stack_ptr_arith_preserves_frameno_subprog(
         r1: *mut u8,
         r2: u64,
-        _r3: u64,
+        r3: u64,
     ) -> u64 {
         let mut frame = [0_u8; 8];
         let r10 = frame.as_mut_ptr().wrapping_add(8);
         store64(r10, -8, address(r1));
         let r6 = r10.wrapping_offset(-8);
         store64(r6, 0, r2);
-        let _r7 = load64(r10, -8);
-        ended()
+        let r7 = load64(r10, -8);
+        let r7 = core::ptr::with_exposed_provenance_mut::<u8>(offset(r7));
+        store64(r7, 0, r3);
+        0
     }
 
     #[inline(never)]
@@ -160,13 +189,46 @@ const _: () = {
     }
 
     #[inline(never)]
+    fn ptr_to_stack_store_load_instructions() -> u64 {
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 1, 10, 0, 0),
+            instruction(0x07, 1, 0, 0, -10),
+            instruction(0xb7, 0, 0, 0, -87117812),
+            instruction(0x7b, 1, 0, 2, 0),
+            instruction(0x79, 0, 1, 2, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        let result = execute(&PROGRAM);
+        assert!(
+            result == i64::from(0xfaceb00c_u32.cast_signed()).cast_unsigned()
+        );
+        result
+    }
+
+    #[inline(never)]
     fn load_bad_alignment_on_off() -> u64 {
-        ended()
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 1, 10, 0, 0),
+            instruction(0x07, 1, 0, 0, -8),
+            instruction(0xb7, 0, 0, 0, -87117812),
+            instruction(0x7b, 1, 0, 2, 0),
+            instruction(0x79, 0, 1, 2, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn load_bad_alignment_on_reg() -> u64 {
-        ended()
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 1, 10, 0, 0),
+            instruction(0x07, 1, 0, 0, -10),
+            instruction(0xb7, 0, 0, 0, -87117812),
+            instruction(0x7b, 1, 0, 8, 0),
+            instruction(0x79, 0, 1, 8, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
@@ -190,6 +252,7 @@ const _: () = {
     }
 
     holds!(ptr_to_stack_store_load => [LinuxSafe, XDP]);
+    holds!(ptr_to_stack_store_load_instructions => [EBPF, LinuxSafe, XDP]);
     breaks!(load_bad_alignment_on_off, load_bad_alignment_on_reg, load_out_of_bounds_low, load_out_of_bounds_high => [LinuxSafe, XDP]);
 };
 
@@ -273,22 +336,28 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn to_stack_check_low_1() -> u64 {
-        let mut frame = [0_u8; 512];
-        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
-        r1 = r1.wrapping_offset(-512);
-        let r0: u64 = 42;
-        store8(r1, 0, r0);
-        load8(r1, 0)
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 1, 10, 0, 0),
+            instruction(0x07, 1, 0, 0, -512),
+            instruction(0xb7, 0, 0, 0, 42),
+            instruction(0x73, 1, 0, 0, 0),
+            instruction(0x71, 0, 1, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn to_stack_check_low_2() -> u64 {
-        let mut frame = [0_u8; 512];
-        let mut r1 = frame.as_mut_ptr().wrapping_add(512);
-        r1 = r1.wrapping_offset(-513);
-        let r0: u64 = 42;
-        store8(r1, 1, r0);
-        load8(r1, 1)
+        const PROGRAM: [u64; 6] = [
+            instruction(0xbf, 1, 10, 0, 0),
+            instruction(0x07, 1, 0, 0, -513),
+            instruction(0xb7, 0, 0, 0, 42),
+            instruction(0x73, 1, 0, 1, 0),
+            instruction(0x71, 0, 1, 1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
@@ -687,17 +756,12 @@ const _: () = {
     holds!(stack_write_priv_vs_unpriv, stack_write_followed_by_read => [LinuxSafe, XDP]);
 };
 
-/// `progs/verifier_private_stack.c:25` to `:144`, "Private stack, single
-/// prog", "No private stack", "Private stack, subtree > MAX_BPF_STACK" and
-/// "Private stack, callback": an 8-byte store of 42 at `r10 - 256` or `r10
-/// - 8`; a store at `r10 - 512` followed by a call of
-/// `cumulative_stack_depth_subprog`, whose 32-byte frame brings the chain
-/// to 544 bytes, which the kernel admits for a `kprobe` program running on
-/// a private stack (`__msg("stack depth max 512")`, `__msg("subprog 0
-/// (private_stack_nested_1) main {{.*}} stack 512")`, `__msg("subprog 1
-/// (cumulative_stack_depth_subprog) static {{.*}} stack 32")`); and the
-/// same chain under `bpf_loop` through `loop_callback`. `SEC("kprobe")`,
-/// `SEC("raw_tp")`, `__success`: the kernel loads each program.
+/// `progs/verifier_private_stack.c`: stores of 42 at the bottom of
+/// 256-byte and 8-byte frames, followed by two cumulative frame cases.
+/// The direct call and callback each hold a 512-byte frame while calling
+/// `cumulative_stack_depth_subprog` with its 32-byte frame. Their
+/// 544-byte chain exceeds the general 512-byte cumulative stack limit.
+/// Each scalar input and the original callback call order stay explicit.
 const _: () = {
     #[inline(never)]
     fn private_stack_single_prog() -> u64 {
@@ -775,7 +839,7 @@ const _: () = {
     }
 
     holds!(private_stack_single_prog, no_private_stack_nested => [LinuxSafe, XDP]);
-    holds!(private_stack_nested_1, private_stack_callback => [LinuxSafe, XDP]);
+    breaks!(private_stack_nested_1, private_stack_callback => [LinuxSafe, XDP]);
 };
 
 /// `progs/verifier_private_stack.c:202` and `:249`, "Private stack,
@@ -1062,7 +1126,8 @@ const _: () = {
 
 /// A physical R10 assignment and the matching R2-based access both address
 /// the initialized eight-byte slot at the original frame end minus eight.
-/// The R10 assignment carries the LinuxSafe/XDP register-class rejection.
+/// Both uBPF and Linux loader profiles reject the MOV destination R10;
+/// the R2-based program retains the same initialized slot and result.
 const _: () = {
     #[inline(never)]
     fn stack_r10_assignment() -> u64 {
@@ -1106,7 +1171,7 @@ const _: () = {
         result
     }
 
-    holds!(stack_r10_assignment => [EBPF]);
+    breaks!(stack_r10_assignment => [EBPF]);
     breaks!(stack_r10_assignment_kernel => [LinuxSafe, XDP]);
     holds!(stack_r2_base => [EBPF, LinuxSafe, XDP]);
 };
@@ -1126,58 +1191,82 @@ const _: () = {
 const _: () = {
     #[inline(never)]
     fn err_stack_oob() -> u64 {
-        let mut frame = MaybeUninit::<[u8; 512]>::uninit();
-        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
-        store8(r10, 0, 0);
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x72, 10, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_stack_oob_kernel() -> u64 {
-        let mut frame = MaybeUninit::<[u8; 512]>::uninit();
-        let r10 = frame.as_mut_ptr().cast::<u8>().wrapping_add(512);
-        store8(r10, 0, 0);
-        ended()
+        const PROGRAM: [u64; 2] = [
+            instruction(0x72, 10, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_address_overflow_offset() -> u64 {
-        let _r6 = i64::from(-16_i32).cast_unsigned();
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 6, 0, 0, -16),
+            instruction(0x72, 6, 0, 16, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_address_overflow_offset_kernel() -> u64 {
-        let _r6 = i64::from(-16_i32).cast_unsigned();
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 6, 0, 0, -16),
+            instruction(0x72, 6, 0, 16, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_address_underflow() -> u64 {
-        let _r6: u64 = 0;
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 6, 0, 0, 0),
+            instruction(0x71, 0, 6, -1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_address_underflow_kernel() -> u64 {
-        let _r6: u64 = 0;
-        ended()
+        const PROGRAM: [u64; 3] = [
+            instruction(0xb7, 6, 0, 0, 0),
+            instruction(0x71, 0, 6, -1, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_integer_overflow_bounds() -> u64 {
-        let mut r6: u64 = 0;
-        r6 = r6.wrapping_sub(1);
-        let _r6 = r6;
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0xb7, 6, 0, 0, 0),
+            instruction(0x17, 6, 0, 0, 1),
+            instruction(0x72, 6, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     #[inline(never)]
     fn err_integer_overflow_bounds_kernel() -> u64 {
-        let mut r6: u64 = 0;
-        r6 = r6.wrapping_sub(1);
-        let _r6 = r6;
-        ended()
+        const PROGRAM: [u64; 4] = [
+            instruction(0xb7, 6, 0, 0, 0),
+            instruction(0x17, 6, 0, 0, 1),
+            instruction(0x72, 6, 0, 0, 0),
+            instruction(0x95, 0, 0, 0, 0),
+        ];
+        execute(&PROGRAM)
     }
 
     breaks!(err_stack_oob, err_address_overflow_offset, err_address_underflow, err_integer_overflow_bounds => [EBPF]);

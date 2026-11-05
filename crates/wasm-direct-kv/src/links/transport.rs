@@ -43,6 +43,13 @@ pub async fn send_encoded(fd: RawFd, bytes: &[u8]) -> Result<()> {
 }
 
 pub async fn recv<T: DeserializeOwned>(fd: RawFd) -> Result<T> {
+    Ok(serde_json::from_slice(&recv_bytes(fd).await?)?)
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// The HTTP owner borrows values from the complete committed response frame.
+// Keep the frame alive until its final response body has been submitted.
+async fn recv_bytes(fd: RawFd) -> Result<Vec<u8>> {
     let mut prefix = [0; consts::PREFIX_BYTES];
     builtins::socket::recv_buf_exact(fd, &mut prefix).await?;
     let length = u32::from_be_bytes(prefix) as usize;
@@ -51,11 +58,16 @@ pub async fn recv<T: DeserializeOwned>(fd: RawFd) -> Result<T> {
     }
     let mut bytes: Vec<u8> = vec![0; length];
     builtins::socket::recv_buf_exact(fd, &mut bytes).await?;
-    Ok(serde_json::from_slice(&encoding::decode(&bytes)?)?)
+    Ok(encoding::decode(&bytes)?.into_owned())
 }
 
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 pub async fn client<T: DeserializeOwned>(request: Client) -> Result<Answer<T>> {
+    Ok(serde_json::from_slice(&client_bytes(request).await?)?)
+}
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub async fn client_bytes(request: Client) -> Result<Vec<u8>> {
     let socket = builtins::socket::connect_tcp(
         consts::OWNER.parse().map_err(|_| ErrorKind::InvalidInput)?,
     )
@@ -64,7 +76,7 @@ pub async fn client<T: DeserializeOwned>(request: Client) -> Result<Answer<T>> {
     // buffer alive through its socket operation's completion.
     let result = async {
         send(socket.as_raw_fd(), &request).await?;
-        recv(socket.as_raw_fd()).await
+        recv_bytes(socket.as_raw_fd()).await
     }
     .await;
     let _ = socket.close().await;
