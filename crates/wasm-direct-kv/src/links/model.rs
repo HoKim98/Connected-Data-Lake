@@ -106,18 +106,24 @@ pub struct Mutation {
 // A namespace batch commits its ordered writes before reading the requested
 // keys. Every value retains the caller's absolute expiry.
 #[derive(Clone, Deserialize, Serialize)]
-pub struct Batch {
+pub struct Batch<T = String> {
     pub client: [u8; consts::BATCH_CLIENT_BYTES],
     pub sequence: u64,
-    pub puts: Vec<(String, String, u64)>,
-    pub gets: Vec<String>,
+    pub puts: Vec<(T, T, u64)>,
+    pub gets: Vec<T>,
 }
 
 #[derive(Deserialize, Serialize)]
-pub struct BatchMutation {
+pub struct BatchMutation<T = String> {
     pub now: u64,
-    pub batch: Batch,
+    pub batch: Batch<T>,
 }
+
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+// The application borrows plain strings from its complete command frame.
+// JSON escapes retain their decoded owned representation.
+#[derive(Deserialize)]
+pub struct BorrowedText<'a>(#[serde(borrow)] pub Cow<'a, str>);
 
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 // The committed response keeps its typed values through the HTTP edge.

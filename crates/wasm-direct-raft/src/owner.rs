@@ -7,6 +7,7 @@ use core::{
     future::Future,
     mem,
     net::{IpAddr, SocketAddr},
+    ops::Bound::{Excluded, Unbounded},
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -106,6 +107,13 @@ enum Event {
         peer: NodeId,
         response: Result<Response>,
     },
+    // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
+    Lookup {
+        id: RequestId,
+        round: u64,
+        peer: NodeId,
+        response: Result<Response>,
+    },
     Placement(Vec<u64>),
     Withdrawal {
         member: NodeId,
@@ -163,6 +171,16 @@ struct Pending {
     attempted: BTreeSet<SocketAddr>,
     proposed: Option<u64>,
     discovery: u64,
+    lookup: Option<Lookup>,
+}
+
+// 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
+// Point discovery requires fresh replies from every current member.
+// A new partition still elects and confirms its ordinary durable quorum.
+struct Lookup {
+    round: u64,
+    remaining: BTreeSet<NodeId>,
+    sent: bool,
 }
 
 // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
@@ -237,7 +255,8 @@ struct Owner<A, P> {
     connections: BTreeMap<SocketAddr, Vec<Connection>>,
     // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
     // A completed remote request identifies a reusable route, not a cached
-    // result or a consensus leader. Every later operation still reaches quorum.
+    // result or a consensus leader. Every later operation still reaches
+    // quorum.
     routes: BTreeMap<u64, SocketAddr>,
     work: WorkQueue,
     // 교시: "모든 기능이 바로 수행되고"
@@ -373,9 +392,9 @@ pub(crate) async fn run<A: Application, P: Placement>(
     if owner.discovered_members(placement, members) {
         owner.placing = true;
         let partitions = owner.nodes.keys().copied().collect();
-        owner.work.push(Box::pin(core::future::ready(
-            Event::Placement(partitions),
-        )));
+        owner
+            .work
+            .push(Box::pin(core::future::ready(Event::Placement(partitions))));
     }
     owner.serve(listener, readiness, queue).await
 }
@@ -748,29 +767,147 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 return Err(ErrorKind::InvalidInput.into());
             }
             let partition = self.placement.locate(request.operation()).await?;
-            let discovery = self.ensure(&partition, request.operation())?;
+            let lookup = self.lookup(&partition, &request);
+            let discovery = if lookup.is_some() {
+                self.discovered
+            } else {
+                self.ensure(&partition, request.operation())?
+            };
             let mut id = [0; consts::RANDOM_BYTES];
             builtins::clock::fill_random(&mut id).await?;
-            Ok((partition, id, discovery))
+            Ok((partition, id, discovery, lookup))
         }
         .await;
         match result {
-            Ok((partition, id, discovery)) => self.pending.push(Pending {
-                id,
-                partition,
-                request,
-                reply: Reply::Local(reply),
-                expires: self.ticks.saturating_add(self.config.request_ticks),
-                forwarding: BTreeSet::new(),
-                redirect: None,
-                attempted: BTreeSet::new(),
-                proposed: None,
-                discovery,
-            }),
+            Ok((partition, id, discovery, lookup)) => {
+                self.pending.push(Pending {
+                    id,
+                    partition,
+                    request,
+                    reply: Reply::Local(reply),
+                    expires: self
+                        .ticks
+                        .saturating_add(self.config.request_ticks),
+                    forwarding: BTreeSet::new(),
+                    redirect: None,
+                    attempted: BTreeSet::new(),
+                    proposed: None,
+                    discovery,
+                    lookup,
+                })
+            }
             Err(error) => {
                 self.fail(Reply::Local(reply), Failure::capture(&error))
             }
         }
+    }
+
+    // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
+    // Completed recovery and stable membership make every member's catalog
+    // authoritative for locating an already committed partition.
+    fn lookup_ready(&self) -> bool {
+        self.ready
+            && self.discovered != 0
+            && self.round == self.discovered
+            && self.departing.is_empty()
+            && self.departures.is_empty()
+            && self.drain.is_none()
+            && self.handoff.is_none()
+            && !self.stopping
+    }
+
+    fn lookup(
+        &self,
+        partition: &Partition,
+        request: &Request,
+    ) -> Option<Lookup> {
+        if !matches!(request, Request::Read(_))
+            || self.nodes.contains_key(&partition.id)
+            || !self.lookup_ready()
+        {
+            return None;
+        }
+        Some(Lookup {
+            round: self.round,
+            remaining: self
+                .members
+                .iter()
+                .filter(|member| member.endpoint != self.endpoint)
+                .map(|member| member.id)
+                .collect(),
+            sent: false,
+        })
+    }
+
+    async fn lookup_work(&mut self) -> Result<()> {
+        let mut waiting = Vec::new();
+        for mut pending in mem::take(&mut self.pending) {
+            if let Some(lookup) = &mut pending.lookup {
+                if !self.lookup_ready() || lookup.round != self.round {
+                    pending.lookup = None;
+                    match self
+                        .ensure(&pending.partition, pending.request.operation())
+                    {
+                        Ok(discovery) => pending.discovery = discovery,
+                        Err(error) => {
+                            self.fail(pending.reply, Failure::capture(&error));
+                            continue;
+                        }
+                    }
+                } else if pending.expires > self.ticks {
+                    if lookup.remaining.is_empty() {
+                        // Discovery only locates state. Even an absent key
+                        // completes through prepare, durable elections and
+                        // the same freshly quorum-confirmed read as a hit.
+                        pending.lookup = None;
+                        pending.discovery = self.discovered;
+                    } else if !lookup.sent {
+                        let member = self
+                            .members
+                            .iter()
+                            .find(|member| member.endpoint == self.endpoint)
+                            .cloned()
+                            .ok_or(ErrorKind::NotFound)?;
+                        let destinations: Vec<_> = self
+                            .members
+                            .iter()
+                            .filter(|member| {
+                                lookup.remaining.contains(&member.id)
+                            })
+                            .cloned()
+                            .collect();
+                        for destination in destinations {
+                            let id = pending.id;
+                            let round = lookup.round;
+                            let peer = destination.id;
+                            let packet = Packet::Lookup {
+                                member: member.clone(),
+                                members: self
+                                    .members
+                                    .iter()
+                                    .map(|member| member.id)
+                                    .collect(),
+                                partition: pending.partition.id,
+                            };
+                            self.exchange(
+                                destination.endpoint,
+                                packet,
+                                move |response| Event::Lookup {
+                                    id,
+                                    round,
+                                    peer,
+                                    response,
+                                },
+                            );
+                        }
+                        lookup.sent = true;
+                    }
+                }
+            }
+            waiting.push(pending);
+        }
+        self.pending = waiting;
+        Ok(())
     }
 
     fn ensure(
@@ -974,10 +1111,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
             {
                 self.catalogued.insert(
                     id,
-                    (
-                        entry.committed,
-                        entry.bootstrap.configuration.clone(),
-                    ),
+                    (entry.committed, entry.bootstrap.configuration.clone()),
                 );
             }
             let previous = self.expected.get(&id).copied();
@@ -1084,10 +1218,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
         let mut entries = Vec::<Catalog>::new();
         let mut size = 0;
         let mut next = None;
-        for (id, node) in &mut self.nodes {
-            if after.is_some_and(|after| *id <= after) {
-                continue;
-            }
+        // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
+        // Resume at the cursor without visiting earlier partitions again.
+        // Every catalog entry and its recovery side effects stay ordered.
+        let start = after.map_or(Unbounded, Excluded);
+        for (_, node) in self.nodes.range_mut((start, Unbounded)) {
             // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
             // 실시간성을 보장해라."
             // Existing catalog cursors bound one owner's background work.
@@ -1120,13 +1255,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 // Catalog metadata locates every shard. Only its current
                 // voters and assigned successors recover application bytes;
                 // other members forward through the ordinary quorum path.
-                let assigned = node
-                    .record
-                    .bootstrap
-                    .configuration
-                    .contains(member.id)
-                    || node.record.configuration()?.contains(member.id)
-                    || node.desired.iter().any(|peer| peer.id == member.id);
+                let assigned =
+                    node.record.bootstrap.configuration.contains(member.id)
+                        || node.record.configuration()?.contains(member.id)
+                        || node.desired.iter().any(|peer| peer.id == member.id);
                 node.learner(member.clone(), recovering && assigned)?;
             }
             size += bytes;
@@ -1140,7 +1272,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .pending
             .iter()
             .filter(|pending| {
-                pending.discovery <= self.discovered
+                pending.lookup.is_none()
+                    && pending.discovery <= self.discovered
                     && self.discovered != 0
                     && !self.nodes.contains_key(&pending.partition.id)
             })
@@ -1182,11 +1315,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
         if self.ready
             && self.nodes.iter().all(|(id, node)| {
                 !node.recovering
-                    || (!node
-                        .record
-                        .bootstrap
-                        .configuration
-                        .contains(node.id)
+                    || (!node.record.bootstrap.configuration.contains(node.id)
                         && !node.desired.iter().any(|peer| peer.id == node.id))
                     || remote_configuration(
                         node,
@@ -1344,6 +1473,62 @@ impl<A: Application, P: Placement> Owner<A, P> {
             Event::Shutdown(result) => {
                 result?;
                 self.settled = true;
+                Ok(())
+            }
+            Event::Lookup {
+                id,
+                round,
+                peer,
+                response,
+            } => {
+                let Some(index) = self.pending.iter().position(|pending| {
+                    pending.id == id
+                        && pending
+                            .lookup
+                            .as_ref()
+                            .is_some_and(|lookup| lookup.round == round)
+                }) else {
+                    return Ok(());
+                };
+                match response {
+                    Ok(Response::Lookup { entry, ready: true }) => {
+                        if let Some(entry) = entry {
+                            let pending = &self.pending[index];
+                            let operation = pending.request.operation();
+                            if entry.bootstrap.partition != pending.partition.id
+                                || entry.bootstrap.namespace
+                                    != operation.namespace
+                                || entry.bootstrap.key != operation.key
+                            {
+                                let pending = self.pending.remove(index);
+                                self.fail(pending.reply, Failure::InvalidData);
+                                return Ok(());
+                            }
+                            self.recovered(peer, Vec::from([entry])).await?;
+                        }
+                        self.pending[index]
+                            .lookup
+                            .as_mut()
+                            .unwrap()
+                            .remaining
+                            .remove(&peer);
+                    }
+                    _ => {
+                        let mut pending = self.pending.remove(index);
+                        pending.lookup = None;
+                        match self.ensure(
+                            &pending.partition,
+                            pending.request.operation(),
+                        ) {
+                            Ok(discovery) => {
+                                pending.discovery = discovery;
+                                self.pending.push(pending);
+                            }
+                            Err(error) => self
+                                .fail(pending.reply, Failure::capture(&error)),
+                        }
+                    }
+                }
                 Ok(())
             }
             Event::Departure {
@@ -1641,6 +1826,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     Ok(
                         Response::Peer(_)
                         | Response::Catalog { .. }
+                        | Response::Lookup { .. }
                         | Response::Departed,
                     ) => {
                         let pending = self.pending.remove(index);
@@ -1697,7 +1883,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 partition,
                 request,
             } => {
-                match self.ensure(&partition, request.operation()) {
+                let lookup = self.lookup(&partition, &request);
+                let discovery = if lookup.is_some() {
+                    Ok(self.discovered)
+                } else {
+                    self.ensure(&partition, request.operation())
+                };
+                match discovery {
                     Err(error) => {
                         self.response(
                             socket,
@@ -1718,9 +1910,37 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             attempted: BTreeSet::new(),
                             proposed: None,
                             discovery,
+                            lookup,
                         });
                     }
                 }
+                Ok(())
+            }
+            Packet::Lookup {
+                member,
+                members,
+                partition,
+            } => {
+                let ready = self.lookup_ready()
+                    && members
+                        .iter()
+                        .copied()
+                        .eq(self.members.iter().map(|member| member.id));
+                let entry = if let Some(node) = self.nodes.get_mut(&partition) {
+                    let entry = Catalog {
+                        bootstrap: node.bootstrap(None)?,
+                        committed: node.record.journal.base(),
+                    };
+                    // Preserve the ordinary catalog's learner registration
+                    // for this already recovered requesting member only.
+                    if !self.departing.contains(&member.id) {
+                        node.learner(member, false)?;
+                    }
+                    Some(entry)
+                } else {
+                    None
+                };
+                self.response(socket, Response::Lookup { entry, ready });
                 Ok(())
             }
             Packet::Peer {
@@ -1931,6 +2151,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
 
     async fn drive(&mut self) -> Result<()> {
         self.scan_work();
+        self.lookup_work().await?;
         self.prepare().await?;
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
@@ -2156,10 +2377,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
             } else {
                 pending.proposed = None;
-                // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-                // A current voter's committed catalog already identifies a
-                // retired metadata copy. Route that copy to those voters
-                // without changing its durable term, vote, log or membership.
+                // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+                // 보장해라." A current voter's committed
+                // catalog already identifies a retired metadata
+                // copy. Route that copy to those voters without
+                // changing its durable term, vote, log or membership.
                 let routing = remote_configuration(
                     node,
                     self.expected.get(&pending.partition.id),
@@ -2236,9 +2458,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             })
                     } else if pending.redirect.or(route).or(leader).is_some_and(
                         |endpoint| {
-                            node.desired.iter().any(|replica| {
-                                replica.endpoint == endpoint
-                            }) && pending.forwarding.contains(&endpoint)
+                            node.desired
+                                .iter()
+                                .any(|replica| replica.endpoint == endpoint)
+                                && pending.forwarding.contains(&endpoint)
                         },
                     ) {
                         // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록

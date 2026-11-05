@@ -30,6 +30,12 @@ pub(crate) enum Packet {
         recovering: bool,
         after: Option<u64>,
     },
+    // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
+    Lookup {
+        member: Replica,
+        members: Vec<crate::NodeId>,
+        partition: u64,
+    },
     Peer {
         bootstrap: Bootstrap,
         envelope: Envelope,
@@ -47,6 +53,11 @@ pub(crate) enum Response {
     Catalog {
         entries: Vec<Catalog>,
         next: Option<u64>,
+    },
+    // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
+    Lookup {
+        entry: Option<Catalog>,
+        ready: bool,
     },
     Peer(Envelope),
     Result(Outcome),
@@ -264,10 +275,8 @@ async fn wait(deadline: &mut Option<u64>) -> Result<()> {
     if now >= *deadline {
         return Err(ErrorKind::TimedOut.into());
     }
-    builtins::time::sleep(Duration::from_micros(
-        consts::IO_RETRY_MICROSECONDS,
-    ))
-    .await
+    builtins::time::sleep(Duration::from_micros(consts::IO_RETRY_MICROSECONDS))
+        .await
 }
 
 async fn milliseconds() -> Result<u64> {

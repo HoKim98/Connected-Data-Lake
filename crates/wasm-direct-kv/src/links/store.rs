@@ -1,4 +1,8 @@
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    string::{String, ToString},
+    vec::Vec,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use core::mem;
 use serde::{Deserialize, Serialize};
@@ -8,7 +12,10 @@ use wasm_direct_raft::{Application, Operation};
 
 use super::{
     consts, encoding,
-    model::{Answer, BatchMutation, BatchValues, Config, Create, Link, Mutation},
+    model::{
+        Answer, BatchMutation, BatchValues, BorrowedText, Config, Create, Link,
+        Mutation,
+    },
 };
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
@@ -80,7 +87,10 @@ impl Store {
     }
 
     // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-    fn values(&self, mutation: &BatchMutation) -> Result<Vec<u8>> {
+    fn values(
+        &self,
+        mutation: &BatchMutation<BorrowedText<'_>>,
+    ) -> Result<Vec<u8>> {
         let values: Vec<_> = mutation
             .batch
             .gets
@@ -88,7 +98,7 @@ impl Store {
             .map(|key| {
                 self.links
                     .values
-                    .get(key)
+                    .get(key.0.as_ref())
                     .filter(|(_, expiry)| *expiry > mutation.now)
             })
             .collect();
@@ -131,9 +141,9 @@ impl Store {
 impl Application for Store {
     async fn read(&self, operation: Operation) -> Result<Vec<u8>> {
         if operation.namespace == consts::VALUES_NAMESPACE {
-            return self.values(&serde_json::from_slice(&encoding::decode(
-                &operation.payload,
-            )?)?);
+            let payload = encoding::decode(&operation.payload)?;
+            let mutation = serde_json::from_slice(&payload)?;
+            return self.values(&mutation);
         }
         let now: u64 = serde_json::from_slice(&operation.payload)?;
         // 교시: "휘발성 등이 보장되어야 한다."
@@ -173,11 +183,17 @@ impl Application for Store {
         // then reads the resulting state. The library persists state
         // and response together.
         if operation.namespace == consts::VALUES_NAMESPACE {
-            let mutation: BatchMutation =
-                serde_json::from_slice(&encoding::decode(&operation.payload)?)?;
-            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-            // Reuse each existing value's allocation while applying every
-            // submitted byte and expiry. Capacity follows the same live data.
+            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+            // 실시간성을 보장해라."
+            // Keep the decoded command alive through writes and reads so
+            // existing keys and values require no temporary string copies.
+            let payload = encoding::decode(&operation.payload)?;
+            let mutation: BatchMutation<BorrowedText<'_>> =
+                serde_json::from_slice(&payload)?;
+            // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+            // 보장해라." Reuse each existing value's allocation
+            // while applying every submitted byte and expiry.
+            // Capacity follows the same live data.
             self.links.values.retain(|key, (value, expiry)| {
                 if *expiry > mutation.now {
                     true
@@ -187,18 +203,21 @@ impl Application for Store {
                 }
             });
             for (key, value, expiry) in &mutation.batch.puts {
+                let key = key.0.as_ref();
+                let value = value.0.as_ref();
                 if let Some((previous, deadline)) =
                     self.links.values.get_mut(key)
                 {
                     self.bytes -= previous.len();
                     self.bytes += value.len();
-                    previous.clone_from(value);
+                    previous.clear();
+                    previous.push_str(value);
                     *deadline = *expiry;
                 } else {
                     self.bytes += key.len() + value.len() + size_of::<u64>();
                     self.links
                         .values
-                        .insert(key.clone(), (value.clone(), *expiry));
+                        .insert(key.to_string(), (value.to_string(), *expiry));
                 }
             }
             if self.links.values.len() > self.capacity
@@ -241,9 +260,10 @@ impl Application for Store {
     }
 
     async fn snapshot(&mut self) -> Result<Vec<u8>> {
-        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-        // The complete state remains an opaque durable library value.
-        // Lossless encoding avoids copying its expanded JSON at every layer.
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." The complete state remains an opaque durable
+        // library value. Lossless encoding avoids copying its expanded
+        // JSON at every layer.
         let bytes = encoding::encode(serde_json::to_vec(&self.links)?)?;
         self.encoded = bytes.clone();
         Ok(bytes)
