@@ -21,16 +21,6 @@ spec:
     - host: {{ $edge.host | quote }}
       http:
         paths:
-          {{- if and (eq $edge.host $ingress.consoleHost) $ingress.relayServiceName }}
-          {{/* 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는 서비스를 그대로 사용할 계획이다." */}}
-          - path: /remote
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ $ingress.relayServiceName }}
-                port:
-                  number: {{ $ingress.relayServicePort }}
-          {{- end }}
           - path: /
             pathType: Prefix
             backend:
@@ -38,5 +28,34 @@ spec:
                 name: {{ $edge.service }}
                 port:
                   number: {{ $root.Values.service.port }}
+{{- end }}
+{{- if $ingress.relayServiceName }}
+{{/* 교시: "Gateway API 를 사용해 진입시 자동 분기되도록 샤딩을 연동하되" */}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "console.fullname" . }}-relay
+  annotations:
+    {{- toYaml $ingress.annotations | nindent 4 }}
+    nginx.ingress.kubernetes.io/upstream-vhost: {{ $ingress.relayHost | quote }}
+    {{/* 교시: "Gateway API 로 본연의 업무만을 맡을 수 있도록 라우팅을 최적화하고" */}}
+    nginx.ingress.kubernetes.io/service-upstream: "true"
+spec:
+  ingressClassName: {{ $ingress.className }}
+  tls:
+    - hosts: [{{ $ingress.consoleHost | quote }}]
+      secretName: {{ $ingress.consoleTlsSecret }}
+  rules:
+    - host: {{ $ingress.consoleHost | quote }}
+      http:
+        paths:
+          - path: /remote
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $ingress.relayServiceName }}
+                port:
+                  number: {{ $ingress.relayServicePort }}
 {{- end }}
 {{- end }}

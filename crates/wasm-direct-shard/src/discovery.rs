@@ -7,9 +7,11 @@ use core::net::{IpAddr, SocketAddr};
 use wasm_direct_core::{
     builtins, error::ErrorKind, fs, path::PathBuf, result::Result,
 };
-use wasm_direct_raft::{Operation, Partition, Placement, Replica};
+use wasm_direct_raft::{Partition, Placement, Replica};
 
-use crate::{Config, Member, Membership, consts, dns, routing::score};
+use crate::{
+    Config, Gateway, Member, Membership, consts, plan::Electors, routing::score,
+};
 
 /// Reads the Pod's own address from its kubelet-managed identity files.
 pub async fn local_member() -> Result<String> {
@@ -40,13 +42,14 @@ pub async fn local_member() -> Result<String> {
 // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
 // 서브시스템이기도 하다."
 /// The replication owner's eDMA request queue exclusively owns this placement.
-/// DNS discovery and its cached member list execute inside that guest task.
+/// EndpointSlice discovery and its member list execute inside that guest task.
 #[derive(Clone)]
 pub struct Discovery {
-    config: Config,
+    pub(crate) config: Config,
     members: Option<Membership>,
     expires: i64,
     excluded: BTreeSet<wasm_direct_raft::NodeId>,
+    gateway: Option<Gateway>,
 }
 
 impl Discovery {
@@ -56,7 +59,14 @@ impl Discovery {
             members: None,
             expires: 0,
             excluded: BTreeSet::new(),
+            gateway: None,
         }
+    }
+
+    // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+    pub(crate) async fn local(&mut self) -> Result<Replica> {
+        let address = endpoint(&self.config.member, self.config.peer_port)?;
+        Ok(replica_at(address))
     }
 }
 
@@ -79,7 +89,7 @@ impl Placement for Discovery {
             .collect()
     }
 
-    async fn locate(&mut self, operation: &Operation) -> Result<Partition> {
+    async fn locate(&mut self) -> Result<Partition> {
         if self.config.discovery.is_empty()
             || self.config.replicas == 0
             || self.config.peer_port == 0
@@ -94,7 +104,16 @@ impl Placement for Discovery {
         if self.members.is_none() {
             self.current().await?;
         }
-        self.place(&operation.namespace, &operation.key)
+        // 교시: "래프트 알고리즘은 ... 대표가 사라졌을 때 즉시 재선출하는
+        // 역할만 맡는다." Data assignments belong to shared placement state.
+        let electors = Electors::current(&self.config.storage).await?;
+        self.place(
+            wasm_direct_raft::consts::CONTROL_NAMESPACE,
+            wasm_direct_raft::consts::CONTROL_KEY,
+            electors
+                .as_ref()
+                .map(|electors| electors.members.as_slice()),
+        )
     }
 }
 
@@ -110,35 +129,16 @@ impl Discovery {
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
     // 구조다."
     async fn refresh(&mut self, now: i64) -> Result<()> {
-        let (mut endpoints, ttl) = if self.config.discovery.starts_with('/') {
-            let path = PathBuf::try_from(self.config.discovery.as_str())?;
-            let bytes = fs::read(&path).await?;
-            let text = core::str::from_utf8(&bytes)
-                .map_err(|_| ErrorKind::InvalidData)?;
-            let mut endpoints = Vec::new();
-            for line in text.lines() {
-                let address = line.split('#').next().unwrap_or("").trim();
-                if address.is_empty() {
-                    continue;
-                }
-                endpoints.push(endpoint(address, self.config.peer_port)?);
-            }
-            (endpoints, consts::MEMBER_REFRESH_SECONDS)
-        } else {
-            let local = endpoint(&self.config.member, self.config.peer_port)?;
-            let answer =
-                dns::resolve(&self.config.discovery, local.is_ipv6()).await?;
-            let endpoints = answer
-                .addresses
-                .into_iter()
-                .map(|address| SocketAddr::new(address, self.config.peer_port))
-                .collect();
-            (endpoints, i64::from(answer.ttl))
-        };
-        endpoints.sort_unstable();
-        endpoints.dedup();
+        // 교시: "서비스 디스커버리는 단일 Service 에 연결된 Endpointslices
+        // 들을 활용하는 것으로 구현한다."
+        // Reuse the resolved API identity; read all linked slices each round.
+        if self.gateway.is_none() {
+            self.gateway = Some(Gateway::open(self.config.clone()).await?);
+        }
+        let endpoints = self.gateway.as_ref().unwrap().endpoints().await?;
         let mut members = Vec::with_capacity(endpoints.len());
-        for address in endpoints {
+        for member in endpoints {
+            let address = member.replica.endpoint;
             let endpoint = address.to_string();
             // 교시: "모든 기능이 바로 수행되고"
             // Initial recovery still discovers the complete catalog. A new
@@ -159,39 +159,51 @@ impl Discovery {
             }
             // The Pod IP provides one identity on the Deployment's address
             // family. A replacement Pod enters through a new membership.
-            let bytes = address.ip().to_string();
-            let id = score(
-                consts::MEMBER_DOMAIN,
-                consts::MEMBER_NAMESPACE,
-                bytes.as_bytes(),
-            )
-            .max(consts::FIRST_ID);
             members.push(Member {
-                id,
+                id: member.replica.id,
                 address: endpoint,
             });
         }
         let members =
             Membership::new(members).map_err(|_| ErrorKind::InvalidData)?;
         self.members = Some(members);
-        self.expires = now.saturating_add(ttl);
+        self.expires = now.saturating_add(consts::MEMBER_REFRESH_SECONDS);
         Ok(())
     }
 
-    fn place(&self, namespace: &[u8], key: &[u8]) -> Result<Partition> {
+    fn place(
+        &self,
+        namespace: &[u8],
+        key: &[u8],
+        cohort: Option<&[u64]>,
+    ) -> Result<Partition> {
         let members = self.members.as_ref().ok_or(ErrorKind::NotFound)?;
         let mut replicas = Vec::new();
         // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
         // 보장해라." Include enough ranked members to skip every excluded
         // identity while retaining the same configured replication count.
-        let count = self
-            .config
-            .replicas
-            .saturating_add(self.excluded.len());
+        // 교시: "물론 이 역할은 제어 평면이므로 대표가 함"
+        // A complete listening replacement cohort takes over through joint
+        // consensus. The full peer catalog remains available for catch-up.
+        let cohort = cohort.filter(|cohort| {
+            members
+                .members()
+                .iter()
+                .filter(|member| {
+                    cohort.contains(&member.id)
+                        && !self.excluded.contains(&member.id)
+                })
+                .count()
+                >= self.config.replicas
+        });
+        let count = members.members().len();
         for member in members
             .replicas(namespace, key, count)
             .into_iter()
-            .filter(|member| !self.excluded.contains(&member.id))
+            .filter(|member| {
+                !self.excluded.contains(&member.id)
+                    && cohort.is_none_or(|cohort| cohort.contains(&member.id))
+            })
             .take(self.config.replicas)
         {
             replicas.push(replica(member)?);
@@ -211,6 +223,21 @@ fn replica(member: &Member) -> Result<Replica> {
         id: member.id,
         endpoint: member.address.parse().map_err(|_| ErrorKind::InvalidData)?,
     })
+}
+
+// 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+// Keep the existing voter identity while EndpointSlices supply its address.
+pub(crate) fn replica_at(address: SocketAddr) -> Replica {
+    let identity = address.ip().to_string();
+    Replica {
+        id: score(
+            consts::MEMBER_DOMAIN,
+            consts::MEMBER_NAMESPACE,
+            identity.as_bytes(),
+        )
+        .max(consts::FIRST_ID),
+        endpoint: address,
+    }
 }
 
 fn endpoint(value: &str, port: u16) -> Result<SocketAddr> {

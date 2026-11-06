@@ -1,11 +1,12 @@
 //! eDMA requests to the resident guest's link owner.
 
 use alloc::{vec, vec::Vec};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
-    fd::{AsRawFd, RawFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
+    path::PathBuf,
     result::Result,
 };
 
@@ -20,7 +21,9 @@ pub async fn now() -> Result<u64> {
 
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고"
 pub async fn send<T: Serialize>(fd: RawFd, value: &T) -> Result<()> {
-    let bytes = encoding::encode(serde_json::to_vec(value)?)?;
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+    // The local stream carries the complete JSON without another codec.
+    let bytes = serde_json::to_vec(value)?;
     send_encoded(fd, &bytes).await
 }
 
@@ -68,17 +71,78 @@ pub async fn client<T: DeserializeOwned>(request: Client) -> Result<Answer<T>> {
 
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 pub async fn client_bytes(request: Client) -> Result<Vec<u8>> {
-    let socket = builtins::socket::connect_tcp(
-        consts::OWNER.parse().map_err(|_| ErrorKind::InvalidInput)?,
-    )
-    .await?;
-    // The edge owns HTTP deadlines. This guest keeps each borrowed eDMA
-    // buffer alive through its socket operation's completion.
-    let result = async {
-        send(socket.as_raw_fd(), &request).await?;
-        recv_bytes(socket.as_raw_fd()).await
-    }
-    .await;
-    let _ = socket.close().await;
+    let mut session = Session::open().await?;
+    let result = session.exchange(request, false).await;
+    let _ = session.close().await;
     result
+}
+
+// 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+// A WebSocket owner reuses its resident stream for ordered complete frames.
+pub struct Session {
+    socket: OwnedFd,
+}
+
+// 교시: "연결 재사용 상태의 요청 제출부터 본문 수신 완료까지"
+// The caller owns the stream lifetime and declares its final exchange.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Exchange {
+    pub request: Client,
+    pub keep_alive: bool,
+}
+
+impl Session {
+    pub async fn open() -> Result<Self> {
+        let socket = builtins::socket::connect_unix(&PathBuf::try_from(
+            consts::OWNER_SOCKET,
+        )?)
+        .await?;
+        Ok(Self { socket })
+    }
+
+    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+    // 보장해라."
+    // The resident decodes the original complete batch once. JSON escaping
+    // keeps the namespace inside its existing typed Exchange envelope.
+    pub async fn batch(
+        &mut self,
+        namespace: &str,
+        body: &[u8],
+    ) -> Result<Vec<u8>> {
+        let namespace = serde_json::to_vec(namespace)?;
+        let mut bytes = Vec::with_capacity(
+            consts::BATCH_EXCHANGE_PREFIX.len()
+                + namespace.len()
+                + consts::BATCH_EXCHANGE_BODY.len()
+                + body.len()
+                + consts::BATCH_EXCHANGE_SUFFIX.len(),
+        );
+        bytes.extend_from_slice(consts::BATCH_EXCHANGE_PREFIX);
+        bytes.extend_from_slice(&namespace);
+        bytes.extend_from_slice(consts::BATCH_EXCHANGE_BODY);
+        bytes.extend_from_slice(body);
+        bytes.extend_from_slice(consts::BATCH_EXCHANGE_SUFFIX);
+        send_encoded(self.socket.as_raw_fd(), &bytes).await?;
+        recv_bytes(self.socket.as_raw_fd()).await
+    }
+
+    async fn exchange(
+        &mut self,
+        request: Client,
+        keep_alive: bool,
+    ) -> Result<Vec<u8>> {
+        send(
+            self.socket.as_raw_fd(),
+            &Exchange {
+                request,
+                keep_alive,
+            },
+        )
+        .await?;
+        recv_bytes(self.socket.as_raw_fd()).await
+    }
+
+    pub async fn close(self) -> Result<()> {
+        self.socket.close().await
+    }
 }

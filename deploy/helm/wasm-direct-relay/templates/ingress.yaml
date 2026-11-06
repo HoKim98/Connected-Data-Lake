@@ -28,7 +28,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "wasm-direct-relay.fullname" . }}
+                name: {{ include "wasm-direct-relay.fullname" . }}-routing-nginx
                 port:
-                  number: {{ .Values.service.port }}
+                  number: {{ .Values.gateway.port }}
 {{- end }}

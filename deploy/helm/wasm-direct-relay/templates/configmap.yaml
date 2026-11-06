@@ -4,7 +4,7 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $name }}
+  name: {{ $name }}-shared
   labels:
     {{- include "wasm-direct-relay.labels" . | nindent 4 }}
 data:
@@ -28,13 +28,29 @@ data:
     --request-bytes
     {{ .Values.relay.requestBytes | int64 }}
     --shard-discovery
-    {{ $name }}-peers
+    {{ $name }}-control
     --shard-peer-port
     {{ .Values.cluster.peerPort }}
     --shard-replicas
     {{ .Values.cluster.replicas }}
+    --shard-storage
+    {{ .Values.shared.root }}
+    --shard-request-port
+    {{ .Values.shared.requestPort }}
+    --shard-service
+    {{ $name }}
+    --shard-gateway
+    {{ $name }}-routing
+    --shard-host
+    {{ required "gateway.host supplies the relay address" .Values.gateway.host }}
+    --shard-header
+    Authorization
+    {{- if .Values.shared.pools }}
+    --shard-pools
+    /etc/wasm-direct-relay/pools.json
+    {{- end }}
     --raft-discovery
-    {{ $name }}-peers
+    {{ $name }}-control
     --raft-peer-port
     {{ .Values.cluster.peerPort }}
     --raft-ready-port
@@ -53,4 +69,9 @@ data:
     {{ .Values.cluster.electionJitterTicks | int64 }}
     --raft-request-ticks
     {{ .Values.cluster.requestTicks | int64 }}
+    --raft-storage
+    {{ .Values.shared.root }}/elections
+  {{- if .Values.shared.pools }}
+  pools.json: {{ toJson .Values.shared.pools | quote }}
+  {{- end }}
 {{- end }}

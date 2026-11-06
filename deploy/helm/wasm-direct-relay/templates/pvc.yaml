@@ -1,5 +1,5 @@
 {{/* 교시: "필요 시 단일 공유 PVC 를 사용할 수 있다." */}}
-{{- if and .Values.enabled .Values.persistence.enabled (not .Values.persistence.existingClaim) }}
+{{- if and .Values.enabled (not .Values.persistence.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

@@ -7,7 +7,7 @@ use wasm_direct_tls::websocket::Client as Connection;
 
 use super::{
     consts,
-    model::{Answer, BatchValues, BorrowedValue, Client},
+    model::{Answer, BatchValues, BorrowedValue},
     transport,
 };
 
@@ -22,47 +22,50 @@ pub async fn serve(
     let websocket = handle.upgrade_ws().await?;
     let mut connection = Connection::accepted(fd);
     let answer = async {
-        let (mut receiver, sender) = connection.split();
-        while let Some(message) =
-            receiver.recv_limit(consts::BATCH_BYTES).await?
-        {
-            let bytes = if message.text {
-                message.bytes
-            } else {
-                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
-                    &message.bytes,
-                    consts::BATCH_BYTES,
-                )
-                .map_err(|_| ErrorKind::InvalidData)?
-            };
-            let request = Client::Batch(
-                namespace.clone(),
-                serde_json::from_slice(&bytes)?,
-            );
-            let bytes = transport::client_bytes(request).await?;
-            let mut answer: Answer<BatchValues<BorrowedValue<'_>>> =
-                serde_json::from_slice(&bytes)?;
-            // 교시: "기존 유효 링크와 TTL을 보존하고"
-            // A resumed committed outcome retains every absolute deadline.
-            let now = transport::now().await?;
-            for value in &mut answer.body.values {
-                if value.as_ref().is_some_and(|value| value.1 <= now) {
-                    *value = None;
+        let mut local = transport::Session::open().await?;
+        let answer = async {
+            let (mut receiver, sender) = connection.split();
+            while let Some(message) =
+                receiver.recv_limit(consts::BATCH_BYTES).await?
+            {
+                let bytes = if message.text {
+                    message.bytes
+                } else {
+                    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+                        &message.bytes,
+                        consts::BATCH_BYTES,
+                    )
+                    .map_err(|_| ErrorKind::InvalidData)?
+                };
+                let bytes = local.batch(&namespace, &bytes).await?;
+                let mut answer: Answer<BatchValues<BorrowedValue<'_>>> =
+                    serde_json::from_slice(&bytes)?;
+                // 교시: "기존 유효 링크와 TTL을 보존하고"
+                // A resumed committed outcome retains every absolute deadline.
+                let now = transport::now().await?;
+                let mut changed = false;
+                for value in &mut answer.body.values {
+                    if value.as_ref().is_some_and(|value| value.1 <= now) {
+                        *value = None;
+                        changed = true;
+                    }
                 }
+                let bytes = if changed {
+                    serde_json::to_vec(&answer)?
+                } else {
+                    bytes
+                };
+                // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
+                // 실시간성을 보장해라."
+                // The complete JSON frame reaches its browser consumer
+                // directly, retaining every value and absolute expiry.
+                sender.send(true, &bytes).await?;
             }
-            let bytes = serde_json::to_vec(&answer)?;
-            let packed = bytes.len() >= consts::PACKED_MINIMUM;
-            let bytes = if packed {
-                miniz_oxide::deflate::compress_to_vec_zlib(
-                    &bytes,
-                    consts::DEFLATE_LEVEL,
-                )
-            } else {
-                bytes
-            };
-            sender.send(!packed, &bytes).await?;
+            Ok::<_, wasm_direct_core::error::Error>(())
         }
-        Ok::<_, wasm_direct_core::error::Error>(())
+        .await;
+        let closed = local.close().await;
+        answer.and(closed)
     }
     .await;
     let closed = connection.close().await;

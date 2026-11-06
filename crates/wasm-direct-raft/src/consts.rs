@@ -1,6 +1,11 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub const INITIAL_INDEX: u64 = 0;
 pub const INITIAL_TERM: u64 = 0;
+// 교시: "래프트 알고리즘은 샤딩 등 제어를 누가 할 것인지를 선출하는
+// 기능, 즉 컨트롤러 역할을 누가 맡느냐를 선출하고 임기를 부여하는 역할"
+pub const CONTROL_PARTITION: u64 = 1;
+pub const CONTROL_NAMESPACE: &[u8] = b"wasm-direct-control";
+pub const CONTROL_KEY: &[u8] = b"representative";
 pub const PEER_PORT: u16 = 17948;
 // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
 pub const READY_PORT: u16 = 17949;
@@ -80,6 +85,8 @@ pub(crate) const CHECKPOINT_RECORDS: usize = 4;
 pub(crate) const STORAGE_BUDGET_MILLISECONDS: i64 = 80;
 // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
 pub(crate) const DIAGNOSTIC_FD: i32 = 2;
+pub(crate) const OWNER_EVENT_DIAGNOSTIC: &str = "Raft control event";
+pub(crate) const OWNER_DRIVE_DIAGNOSTIC: &str = "Raft control advancement";
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 pub(crate) const SNAPSHOT_PACK_BYTES: usize = 1024;
 pub const DIRECTORY_MODE: u32 = 0o700;

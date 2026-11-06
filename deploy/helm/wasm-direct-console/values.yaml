@@ -15,7 +15,9 @@ ingress:
   # 교시: "게이트웨이 구성에서도 Envoy 는 안 쓴다고 했을텐데?"
   backends:
   # 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계. REST API 및 WS 중계. Authorization Bearer token 헤더 필요."
-  relayServiceName: wasm-direct-relay
+  # 교시: "Gateway API 를 사용해 진입시 자동 분기되도록 샤딩을 연동하되"
+  relayHost: relay.mobilex.kr
+  relayServiceName: wasm-direct-relay-routing-nginx
   relayServicePort: 80
 image:
   repository: harbor.mobilex.kr/library/wasm-direct-gateway

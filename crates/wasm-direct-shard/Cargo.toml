@@ -22,13 +22,27 @@ default = []
 routing = []
 serde = ["dep:serde"]
 # 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
-client = ["dep:wasm-direct-core", "dep:wasm-direct-raft"]
+client = [
+    "serde",
+    "dep:serde-json",
+    "dep:wasm-direct-core",
+    "dep:wasm-direct-raft",
+    "wasm-direct-core/builtins-clock",
+    "wasm-direct-core/builtins-pipe",
+    "wasm-direct-core/builtins-time",
+    "wasm-direct-core/serde-json",
+]
 service = [
     "routing",
     "client",
+    "serde",
+    "dep:serde-json",
+    "dep:wasm-direct-tls",
+    "dep:lz4_flex",
     "wasm-direct-core/builtins-clock",
     "wasm-direct-core/builtins-socket",
     "wasm-direct-raft/placement",
+    "wasm-direct-raft/service",
 ]
 clap = ["client", "dep:clap", "wasm-direct-raft/clap"]
 
@@ -39,9 +53,17 @@ clap = { workspace = true, optional = true, features = [
     "std",
 ] }
 serde = { workspace = true, optional = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, optional = true, features = ["alloc"] }
+lz4_flex = { path = "../../3rd/lz4_flex", default-features = false, optional = true, features = [
+    "alloc",
+    "checked-decode",
+    "safe-decode",
+    "safe-encode",
+] }
 wasm-direct-core = { workspace = true, optional = true, features = [
     "alloc",
     "builtins-fs",
 ] }
 wasm-direct-raft = { workspace = true, optional = true, features = ["client"] }
+wasm-direct-tls = { workspace = true, optional = true }
 

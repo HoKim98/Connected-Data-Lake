@@ -15,6 +15,7 @@ use crate::consts;
 // 예외는 없다."
 // DNS messages use the guest's eDMA TCP stream and RFC 1035 framing.
 pub(crate) struct Answer {
+    pub(crate) name: String,
     pub(crate) addresses: Vec<IpAddr>,
     pub(crate) ttl: u32,
 }
@@ -237,6 +238,7 @@ fn answer(message: &[u8], id: u16, name: &str, kind: u16) -> Result<Answer> {
     }
     offset += consts::DNS_QUESTION_BYTES;
     let mut answer = Answer {
+        name: String::from(name.trim_end_matches('.')),
         addresses: Vec::new(),
         ttl: u32::MAX,
     };

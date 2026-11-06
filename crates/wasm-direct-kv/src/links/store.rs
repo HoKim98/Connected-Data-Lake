@@ -8,7 +8,7 @@ use core::mem;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use wasm_direct_core::{builtins, error::ErrorKind, result::Result};
-use wasm_direct_raft::{Application, Operation};
+use wasm_direct_shard::{Application, Operation};
 
 use super::{
     consts, encoding,
@@ -20,20 +20,21 @@ use super::{
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
 // This application owns link values and their absolute expiry only.
+#[derive(Clone)]
 pub struct Store {
     links: Links,
     bytes: usize,
     capacity: usize,
     memory_bytes: usize,
     // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-    // Decoded states belong to this owner. A read still supplies its freshly
-    // quorum-confirmed snapshot and must match every encoded byte.
+    // The execution workspace reuses decoding only when every byte matches
+    // the snapshot freshly obtained from the authoritative shared object.
     encoded: Vec<u8>,
     decoded: BTreeMap<Vec<u8>, (Links, usize)>,
     decoded_bytes: usize,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Links {
     links: BTreeMap<String, Link>,
     // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
@@ -102,7 +103,9 @@ impl Store {
                     .filter(|(_, expiry)| *expiry > mutation.now)
             })
             .collect();
-        encoding::encode(serde_json::to_vec(&Answer::new(
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
+        // 보장해라." Shared publication compresses the complete outcome once.
+        Ok(serde_json::to_vec(&Answer::new(
             consts::HTTP_OK,
             BatchValues {
                 written: mutation.batch.puts.len(),

@@ -4,6 +4,8 @@ pub const SHARD_MEMBER: &str = "--shard-member";
 pub const RAFT_MEMBER: &str = "--raft-member";
 pub const PROGRAM: &str = "wasm-direct-relay";
 pub const OWNER: &str = "127.0.0.1:17944";
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능"
+pub const OWNER_SOCKET: &str = "/tmp/wasm-direct-relay.sock";
 pub const SESSION_PORT: u16 = 17945;
 pub const GENERATION_BYTES: usize = 16;
 pub const TOKEN_BYTES: usize = 4096;
@@ -19,6 +21,9 @@ pub const REQUEST_MILLISECONDS: u64 = 1_800_000;
 pub const REQUEST_BYTES: u64 = 8 << 20;
 pub const COMMANDS: i32 = 256;
 pub const REPLIES: i32 = 1;
+// 교시: "99% 가 60ms 내에, 최악의 경우가 240ms 내에 반응할 수 있도록"
+pub const SESSION_DIAGNOSTIC_MILLISECONDS: i64 = 60;
+pub const DIAGNOSTIC_FD: i32 = 2;
 pub const CHUNKS: i32 = 32;
 pub const CHUNK_BYTES: usize = 64 << 10;
 pub const STREAMS: usize = 1024;

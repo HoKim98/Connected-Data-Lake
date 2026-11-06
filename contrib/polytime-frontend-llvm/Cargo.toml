@@ -1,0 +1,37 @@
+[package]
+name = "polytime-frontend-llvm"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = ["linked"]
+# Binds the LLVM of the process that loads this crate, such as the compiler,
+# which links LLVM itself.
+hosted = ["inkwell/llvm23-1-hosted"]
+# Links LLVM into the binary that composes this crate.
+linked = ["inkwell/llvm23-1-prefer-static"]
+
+[dependencies]
+inkwell = { workspace = true, features = ["llvm23-1"] }
+llvm-sys = { workspace = true }
+polytime-core = { workspace = true }
+# LLVM links `std`, which owns `panic_impl` and the allocator.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+[dev-dependencies]
+polyasm-format = { workspace = true }
+polytime-backend-aot = { workspace = true }
+polytime-machine-polyasm = { workspace = true }

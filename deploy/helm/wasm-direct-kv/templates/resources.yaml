@@ -2,7 +2,7 @@
 {{- if .Values.enabled }}
 {{- $kv := .Values }}
 {{- $name := include "wasm-direct-kv.fullname" . }}
-{{- $discovery := printf "%s-peers" $name }}
+{{- $discovery := printf "%s-control" $name }}
 {{- if or (not (hasSuffix ":latest" $kv.image)) (not (hasSuffix ":latest" $kv.guestImage)) }}
 {{- fail "Anonymous link images require the latest tag" }}
 {{- end }}
@@ -25,7 +25,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $name }}-peers
+  name: {{ $discovery }}
   labels:
     {{- include "wasm-direct-kv.labels" . | nindent 4 }}
 spec:
@@ -33,6 +33,7 @@ spec:
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: {{ $name }}
+    wasm-direct.io/shared-state: "true"
   ports:
     - name: peers
       port: {{ $kv.cluster.peerPort }}
@@ -41,7 +42,7 @@ spec:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $name }}
+  name: {{ $name }}-shared
   labels:
     {{- include "wasm-direct-kv.labels" . | nindent 4 }}
 data:
@@ -61,6 +62,22 @@ data:
     {{ $kv.cluster.peerPort }}
     --shard-replicas
     {{ $kv.cluster.replicas }}
+    --shard-storage
+    {{ $kv.shared.root }}
+    --shard-request-port
+    {{ $kv.shared.requestPort }}
+    --shard-service
+    {{ $name }}
+    --shard-gateway
+    {{ $name }}-routing
+    --shard-host
+    {{ trimSuffix "/" (trimPrefix "https://" (trimPrefix "http://" $kv.publicOrigin)) }}
+    --shard-prefix
+    v1/kv/,v1/links/
+    {{- if $kv.shared.pools }}
+    --shard-pools
+    /etc/wasm-direct-kv/pools.json
+    {{- end }}
     --raft-discovery
     {{ $discovery }}
     --raft-peer-port
@@ -81,7 +98,12 @@ data:
     {{ $kv.cluster.electionJitterTicks | int64 }}
     --raft-request-ticks
     {{ $kv.cluster.requestTicks | int64 }}
-{{- if and $kv.persistence.enabled (not $kv.persistence.existingClaim) }}
+    --raft-storage
+    {{ $kv.shared.root }}/elections
+  {{- if $kv.shared.pools }}
+  pools.json: {{ toJson $kv.shared.pools | quote }}
+  {{- end }}
+{{- if not $kv.persistence.existingClaim }}
 ---
 # 교시: "필요 시 단일 공유 PVC 를 사용할 수 있다."
 apiVersion: v1
@@ -120,13 +142,15 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: {{ $name }}
+        wasm-direct.io/shared-state: "true"
       {{- with .Values.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
       terminationGracePeriodSeconds: {{ $kv.termination.graceSeconds }}
-      automountServiceAccountToken: false
+      serviceAccountName: {{ $name }}-control
+      automountServiceAccountToken: true
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -186,11 +210,13 @@ spec:
               containerPort: {{ $kv.cluster.peerPort }}
             - name: ready
               containerPort: {{ $kv.cluster.readyPort }}
+            - name: shared
+              containerPort: {{ $kv.shared.requestPort }}
           # 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
           readinessProbe:
             httpGet:
               path: /
-              port: ready
+              port: shared
             periodSeconds: 2
             timeoutSeconds: 5
             failureThreshold: 1
@@ -211,7 +237,14 @@ spec:
             - name: temporary
               mountPath: /tmp
             - name: records
-              mountPath: /tmp/wasm-direct-raft
+              mountPath: {{ $kv.shared.root }}
+            - name: identity
+              mountPath: /var/run/wasm-direct-shard
+              readOnly: true
+            {{- range $kv.shared.pools }}
+            - name: {{ printf "pool-%s" .name }}
+              mountPath: {{ .path }}
+            {{- end }}
       volumes:
         # 교시: "polyasm guest 로 컴파일해 volume image mount 해 배포한다."
         - name: guest
@@ -220,18 +253,23 @@ spec:
             pullPolicy: {{ $kv.imagePullPolicy }}
         - name: config
           configMap:
-            name: {{ $name }}
+            name: {{ $name }}-shared
         - name: temporary
           emptyDir:
             medium: Memory
         - name: records
-          {{- if $kv.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ default $name $kv.persistence.existingClaim }}
-          {{- else }}
-          # 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-          # Each replica flushes its journal to the node's disk. Normal quorum
-          # handover retains committed state before a Pod is retired.
-          emptyDir: {}
-          {{- end }}
+        # 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+        - name: identity
+          downwardAPI:
+            items:
+              - path: uid
+                fieldRef:
+                  fieldPath: metadata.uid
+        {{- range $kv.shared.pools }}
+        - name: {{ printf "pool-%s" .name }}
+          persistentVolumeClaim:
+            claimName: {{ .claim }}
+        {{- end }}
 {{- end }}

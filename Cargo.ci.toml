@@ -13,6 +13,7 @@ cranelift-codegen = { git = "https://github.com/ulagbulag/polyasm-wasmtime", bra
 cranelift-frontend = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
 cranelift-module = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
 cranelift-object = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
+cranelift-reader = { git = "https://github.com/ulagbulag/polyasm-wasmtime", branch = "feat/polyasm" }
 dlmalloc = { git = "https://github.com/ulagbulag/polyasm-dlmalloc-rs", branch = "feat/polyasm" }
 futures = { git = "https://github.com/ulagbulag/polyasm-futures-rs", branch = "feat/polyasm" }
 futures-channel = { git = "https://github.com/ulagbulag/polyasm-futures-rs", branch = "feat/polyasm" }

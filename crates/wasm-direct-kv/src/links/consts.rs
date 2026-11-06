@@ -4,6 +4,8 @@ pub const SHARD_MEMBER: &str = "--shard-member";
 pub const RAFT_MEMBER: &str = "--raft-member";
 pub const PROGRAM: &str = "wasm-direct-kv";
 pub const OWNER: &str = "127.0.0.1:17942";
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능"
+pub const OWNER_SOCKET: &str = "/tmp/wasm-direct-kv.sock";
 pub const LINKS_ROUTE: &str = "/v1/links";
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 pub const VALUES_PREFIX: &str = "/v1/kv/";
@@ -12,6 +14,10 @@ pub const UPGRADE: &str = "Upgrade";
 pub const WEBSOCKET: &str = "websocket";
 pub const VALUES_NAMESPACE: &[u8] = b"kv";
 pub const BATCH_BYTES: usize = 1 << 20;
+// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+pub const BATCH_EXCHANGE_PREFIX: &[u8] = b"{\"request\":{\"Batch\":[";
+pub const BATCH_EXCHANGE_BODY: &[u8] = b",";
+pub const BATCH_EXCHANGE_SUFFIX: &[u8] = b"]},\"keep_alive\":true}";
 pub const BATCH_OPERATIONS: usize = 16 << 10;
 pub const BATCH_CLIENT_BYTES: usize = 16;
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."

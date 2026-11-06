@@ -1,0 +1,92 @@
+{{/* 교시: "Gateway API 를 사용해 진입시 자동 분기되도록 샤딩을 연동하되, 쿠버네티스와의 통신 자체는 내가 기존에 말한 방식 그대로, 프로세스 생성 없이 한다." */}}
+{{- if .Values.enabled }}
+{{- $name := include "wasm-direct-relay.fullname" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-control
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-control
+rules:
+  # 교시: "물론 이 역할은 제어 평면이므로 대표가 함"
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    # 교시: "물론 이 역할은 제어 평면이므로 대표가 함"
+    verbs: [get, list, patch]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [gateways]
+    verbs: [get, patch]
+  # 교시: "물론 이 역할은 제어 평면이므로 대표가 함"
+  - apiGroups: [gateway.nginx.org]
+    resources: [nginxproxies]
+    verbs: [get, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-control
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-control
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-control
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}-topology
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}-topology
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ $name }}-topology
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-control
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ $name }}-routing
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+spec:
+  gatewayClassName: {{ .Values.gateway.className }}
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: {{ .Values.gateway.port }}
+      hostname: {{ required "gateway.host supplies the relay address" .Values.gateway.host | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+{{- end }}

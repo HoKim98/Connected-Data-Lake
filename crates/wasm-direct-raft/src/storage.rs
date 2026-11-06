@@ -156,8 +156,6 @@ impl Storage {
                 journal: record.journal,
                 snapshot: Snapshot {
                     application: Vec::new(),
-                    completed: Vec::new(),
-                    sequences: Vec::new(),
                 },
                 commands: Default::default(),
             };

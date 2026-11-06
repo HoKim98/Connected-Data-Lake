@@ -3,6 +3,7 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
+    format,
     string::String,
     vec::Vec,
 };
@@ -18,12 +19,13 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::{AsRawFd, OwnedFd, RawFd},
-    futures::{self, FutureExt, Stream, StreamExt},
+    futures::{self, FutureExt, Stream, StreamExt, future::FusedFuture},
+    path::PathBuf,
     pipe::{TypedRx, TypedTx},
     result::Result,
 };
-use wasm_direct_raft::{Client, Service};
 use wasm_direct_shard::Discovery;
+use wasm_direct_shard::{Client, Service};
 
 use crate::{
     config::Config,
@@ -102,6 +104,14 @@ struct Prepared {
 enum Command {
     Request(Request, OwnedFd),
     Session(SessionRequest, OwnedFd),
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    Alive {
+        endpoint: SocketAddr,
+        request: SessionRequest,
+        reply: TypedTx<Result<bool>, RawFd>,
+    },
+    Reuse(SocketAddr, OwnedFd),
+    Receive(OwnedFd),
     Listed {
         token: String,
         sockets: Vec<OwnedFd>,
@@ -136,9 +146,24 @@ struct Listener {
 }
 
 // 교시: "일반 token/key PolyASM 릴레이", "단일 Deployment"
-async fn bind(address: SocketAddr) -> Result<Listener> {
+async fn bind(address: SocketAddr, session: bool) -> Result<Listener> {
     let endpoint = builtins::socket::bind_udp(address).await?;
-    let requests = match builtins::socket::bind_tcp(address).await {
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능"
+    let path = PathBuf::try_from(consts::OWNER_SOCKET)?;
+    let binding = async {
+        if session {
+            builtins::socket::bind_tcp(address).await
+        } else {
+            match builtins::fs::unlink(&path).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == &ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            builtins::socket::bind_unix(&path).await
+        }
+    }
+    .await;
+    let requests = match binding {
         Ok(socket) => socket,
         Err(error) => {
             let _ = endpoint.close().await;
@@ -149,6 +174,9 @@ async fn bind(address: SocketAddr) -> Result<Listener> {
         builtins::socket::listen(requests.as_raw_fd(), consts::COMMANDS).await
     {
         let _ = requests.close().await;
+        if !session {
+            let _ = builtins::fs::unlink(&path).await;
+        }
         let _ = endpoint.close().await;
         return Err(error);
     }
@@ -206,10 +234,16 @@ async fn accept(
             _ = stopped => {
                 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는 없다."
                 // Settle the admitted accept before releasing its descriptor.
-                let (accepted, wake) = futures::join!(
-                    next.as_mut(),
-                    builtins::socket::connect_tcp(endpoint),
-                );
+                let wake = async {
+                    if session {
+                        builtins::socket::connect_tcp(endpoint).await
+                    } else {
+                        builtins::socket::connect_unix(&PathBuf::try_from(
+                            consts::OWNER_SOCKET,
+                        )?).await
+                    }
+                };
+                let (accepted, wake) = futures::join!(next.as_mut(), wake);
                 if let Ok(socket) = wake {
                     let _ = socket.close().await;
                 }
@@ -251,11 +285,14 @@ pub async fn run(config: Config) -> Result<()> {
     let local_stop = builtins::pipe::pipe2(consts::REPLIES).await?;
     let peer_stop = builtins::pipe::pipe2(consts::REPLIES).await?;
     let settled = builtins::pipe::pipe2(consts::REPLIES).await?;
-    let listener = bind(config.owner).await?;
-    let sessions = match bind(endpoint).await {
+    let listener = bind(config.owner, false).await?;
+    let sessions = match bind(endpoint, true).await {
         Ok(sessions) => sessions,
         Err(error) => {
             let _ = listener.requests.close().await;
+            let _ =
+                builtins::fs::unlink(&PathBuf::try_from(consts::OWNER_SOCKET)?)
+                    .await;
             let _ = listener.endpoint.close().await;
             let _ = queue.rx.close().await;
             let _ = queue.tx.close().await;
@@ -328,6 +365,9 @@ pub async fn run(config: Config) -> Result<()> {
     };
     let (application, owner) = futures::join!(application, work);
     let _ = listener.requests.close().await;
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능"
+    let _ =
+        builtins::fs::unlink(&PathBuf::try_from(consts::OWNER_SOCKET)?).await;
     let _ = listener.endpoint.close().await;
     let _ = sessions.requests.close().await;
     let _ = sessions.endpoint.close().await;
@@ -362,6 +402,12 @@ async fn serve(
     let mut draining = false;
     let mut drained: Option<TypedTx<bool>> = None;
     let mut listings = BTreeMap::<String, Vec<OwnedFd>>::new();
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+    // 한다." The resident owner exclusively holds idle descriptors and returns
+    // each completed exchange before admitting its next fresh ownership query.
+    let mut peers = BTreeMap::<SocketAddr, Vec<OwnedFd>>::new();
+    let mut receiving = BTreeMap::<RawFd, OwnedFd>::new();
+    let mut incoming = Pending::new();
     let request = requests.next().fuse();
     futures::pin_mut!(request);
     let answer = loop {
@@ -377,6 +423,15 @@ async fn serve(
             && workers.is_empty()
             && let Some(reply) = drained.take()
         {
+            for (_, sockets) in core::mem::take(&mut peers) {
+                for socket in sockets {
+                    let _ = socket.close().await;
+                }
+            }
+            for (_, socket) in core::mem::take(&mut receiving) {
+                let _ = socket.close().await;
+            }
+            while incoming.next().await.is_some() {}
             let _ = reply.send(true).await;
             let _ = reply.close().await;
         }
@@ -396,12 +451,33 @@ async fn serve(
                 }
             }
             .fuse();
-            futures::pin_mut!(completed);
+            let received = async {
+                if incoming.is_empty() {
+                    core::future::pending().await
+                } else {
+                    incoming.next().await
+                }
+            }
+            .fuse();
+            futures::pin_mut!(completed, received);
             let command = futures::select_biased! {
                 _ = completed => continue,
+                received = received => {
+                    let Some((fd, received)) = received else { continue; };
+                    let Some(socket) = receiving.remove(&fd) else { continue; };
+                    match received {
+                        Ok(request) => Ok(Command::Session(request, socket)),
+                        Err(_) => {
+                            let _ = socket.close().await;
+                            continue;
+                        }
+                    }
+                },
                 command = request => command,
             };
-            request.set(requests.next().fuse());
+            if request.is_terminated() {
+                request.set(requests.next().fuse());
+            }
             command
         };
         let command = match command {
@@ -410,6 +486,61 @@ async fn serve(
             Err(error) => break Err(error),
         };
         match command {
+            Command::Alive {
+                endpoint,
+                request,
+                reply,
+            } => {
+                let socket = peers.get_mut(&endpoint).and_then(Vec::pop);
+                workers.push(Box::pin(async move {
+                    let socket = match socket {
+                        Some(socket) => Ok(socket),
+                        None => builtins::socket::connect_tcp(endpoint).await,
+                    };
+                    let answer = match socket {
+                        Ok(socket) => {
+                            let answer = async {
+                                wire::send(socket.as_raw_fd(), &request)
+                                    .await?;
+                                wire::recv(socket.as_raw_fd()).await
+                            }
+                            .await;
+                            if answer.is_ok() {
+                                let _ = queue
+                                    .send(Command::Reuse(endpoint, socket))
+                                    .await;
+                            } else {
+                                let _ = socket.close().await;
+                            }
+                            answer
+                        }
+                        Err(error) => Err(error),
+                    };
+                    let _ = reply.send(answer).await;
+                }));
+            }
+            Command::Reuse(endpoint, socket) => {
+                if draining {
+                    workers.push(Box::pin(async move {
+                        let _ = socket.close().await;
+                    }));
+                } else {
+                    peers.entry(endpoint).or_default().push(socket);
+                }
+            }
+            Command::Receive(socket) => {
+                if draining {
+                    workers.push(Box::pin(async move {
+                        let _ = socket.close().await;
+                    }));
+                } else {
+                    let fd = socket.as_raw_fd();
+                    receiving.insert(fd, socket);
+                    incoming.push(Box::pin(async move {
+                        (fd, wire::recv::<SessionRequest>(fd).await)
+                    }));
+                }
+            }
             Command::Drain(reply) => {
                 draining = true;
                 drained = Some(reply);
@@ -767,10 +898,18 @@ async fn serve(
                             }
                         }
                         SessionRequest::Alive { .. } => {
-                            let _ =
-                                wire::send(socket.as_raw_fd(), &link.is_some())
-                                    .await;
-                            let _ = socket.close().await;
+                            // 교시: "WS 세션이 하나라도 살아있고"
+                            // Every frame resolves the current owned
+                            // generation.
+                            if wire::send(socket.as_raw_fd(), &link.is_some())
+                                .await
+                                .is_ok()
+                            {
+                                let _ =
+                                    queue.send(Command::Receive(socket)).await;
+                            } else {
+                                let _ = socket.close().await;
+                            }
                         }
                         SessionRequest::Stop { .. } => {
                             if let Some(link) = link {
@@ -800,6 +939,15 @@ async fn serve(
             }
         }
     };
+    for (_, sockets) in peers {
+        for socket in sockets {
+            let _ = socket.close().await;
+        }
+    }
+    for (_, socket) in receiving {
+        let _ = socket.close().await;
+    }
+    while incoming.next().await.is_some() {}
     for Registration { socket, .. } in registrations {
         workers.push(Box::pin(reject_registration(socket)));
     }
@@ -884,7 +1032,7 @@ async fn listed(
     token: String,
     sockets: Vec<OwnedFd>,
 ) {
-    let keys = list(client, &token).await;
+    let keys = list(client, queue, &token).await;
     let _ = queue
         .send(Command::Listed {
             token,
@@ -895,7 +1043,11 @@ async fn listed(
 }
 
 // 교시: "WS 세션이 하나라도 살아있고", "동일한 사용자 접근으로 간주한다."
-async fn list(client: Client, token: &str) -> Result<Vec<String>> {
+async fn list(
+    client: Client,
+    queue: TypedTx<Command, RawFd>,
+    token: &str,
+) -> Result<Vec<String>> {
     // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
     // 반응할 수 있도록 실시간성을 보장해라."
     // Independent keys share the existing owner queue. Each still reads its
@@ -904,6 +1056,7 @@ async fn list(client: Client, token: &str) -> Result<Vec<String>> {
     for (key, generations) in registry::list(client, token).await? {
         pending.push(Box::pin(list_entry(
             client,
+            queue,
             token.into(),
             key,
             generations,
@@ -925,6 +1078,7 @@ async fn list(client: Client, token: &str) -> Result<Vec<String>> {
 
 async fn list_entry(
     client: Client,
+    queue: TypedTx<Command, RawFd>,
     token: String,
     key: String,
     generations: Vec<Record>,
@@ -939,7 +1093,8 @@ async fn list_entry(
     let alive = async {
         match listed {
             Some(record) => {
-                session_command(
+                alive_command(
+                    queue,
                     record.endpoint,
                     SessionRequest::Alive {
                         token: token.clone(),
@@ -965,7 +1120,8 @@ async fn list_entry(
             alive?
         }
         Some(record) => {
-            session_command(
+            alive_command(
+                queue,
                 record.endpoint,
                 SessionRequest::Alive {
                     token: token.clone(),
@@ -991,17 +1147,67 @@ async fn list_entry(
     Ok(None)
 }
 
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
+async fn alive_command(
+    queue: TypedTx<Command, RawFd>,
+    endpoint: SocketAddr,
+    request: SessionRequest,
+) -> Result<bool> {
+    let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let answer = match queue
+        .send(Command::Alive {
+            endpoint,
+            request,
+            reply: reply.tx.detach(),
+        })
+        .await
+    {
+        Ok(()) => reply.rx.next().await.and_then(core::convert::identity),
+        Err(error) => Err(error),
+    };
+    let _ = reply.rx.close().await;
+    let _ = reply.tx.close().await;
+    answer
+}
+
 async fn session_command(
     endpoint: SocketAddr,
     request: SessionRequest,
 ) -> Result<bool> {
+    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+    // Report slow ownership queries without account or registration contents.
+    let started = builtins::clock::wall_clock_now().await?.as_millisecond();
     let socket = builtins::socket::connect_tcp(endpoint).await?;
+    let connected = builtins::clock::wall_clock_now().await?.as_millisecond();
     let answer = async {
         wire::send(socket.as_raw_fd(), &request).await?;
         wire::recv(socket.as_raw_fd()).await
     }
     .await;
     let _ = socket.close().await;
+    let finished = builtins::clock::wall_clock_now().await?.as_millisecond();
+    if finished - started > consts::SESSION_DIAGNOSTIC_MILLISECONDS {
+        let message = format!(
+            "Relay session latency: connect={} ms, exchange={} ms\n",
+            connected - started,
+            finished - connected,
+        );
+        let mut bytes = message.as_bytes();
+        while !bytes.is_empty() {
+            match builtins::pipe::write(
+                bytes,
+                consts::DIAGNOSTIC_FD,
+                bytes.len() as u64,
+                false,
+            )
+            .await
+            {
+                Ok(0) | Err(_) => break,
+                Ok(count) => bytes = &bytes[count as usize..],
+            }
+        }
+    }
     answer
 }
 

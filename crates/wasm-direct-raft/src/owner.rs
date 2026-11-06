@@ -1,6 +1,7 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet, VecDeque},
+    format,
     vec::Vec,
 };
 use core::{
@@ -169,14 +170,15 @@ struct Pending {
     forwarding: BTreeSet<SocketAddr>,
     redirect: Option<SocketAddr>,
     attempted: BTreeSet<SocketAddr>,
-    proposed: Option<u64>,
     discovery: u64,
     lookup: Option<Lookup>,
 }
 
 // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
 // Point discovery requires fresh replies from every current member.
-// A new partition still elects and confirms its ordinary durable quorum.
+// Existing partition metadata remains present throughout that membership.
+// Unanimous absence therefore reads the application's initial state; any
+// located partition retains its ordinary durable quorum and current state.
 struct Lookup {
     round: u64,
     remaining: BTreeSet<NodeId>,
@@ -266,6 +268,8 @@ struct Owner<A, P> {
     deliveries: Vec<Delivery>,
     ticks: u64,
     members: Vec<Replica>,
+    membership: u64,
+    catalog_membership: u64,
     placing: bool,
     scans: BTreeMap<NodeId, Scan>,
     round: u64,
@@ -366,6 +370,8 @@ pub(crate) async fn run<A: Application, P: Placement>(
         deliveries: Vec::new(),
         ticks: 0,
         members: Vec::new(),
+        membership: 0,
+        catalog_membership: 0,
         placing: false,
         scans: BTreeMap::new(),
         round: 0,
@@ -420,6 +426,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
         let result = 'serving: loop {
             if advance {
                 if let Err(error) = self.drive().await {
+                    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                    diagnostic(&format!(
+                        "{}: {}\n",
+                        consts::OWNER_DRIVE_DIAGNOSTIC,
+                        error,
+                    ))
+                    .await;
                     break Err(error);
                 }
             }
@@ -609,8 +622,8 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
                 Ready::Discovery(placement, members) => {
                     self.discovery = None;
-                    let changed = self.discovered_members(placement, members);
-                    if changed && !self.placing {
+                    let refreshed = self.discovered_members(placement, members);
+                    if refreshed && !self.placing {
                         self.placing = true;
                         let partitions = self.nodes.keys().copied().collect();
                         self.work.push(Box::pin(core::future::ready(
@@ -761,12 +774,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
     async fn submit(&mut self, submission: Submission) {
         let Submission { request, reply } = submission;
         let result = async {
+            request.control()?;
             if serde_json::to_vec(&request)?.len()
                 > self.config.frame_bytes / consts::FRAME_PAYLOAD_DIVISOR
             {
                 return Err(ErrorKind::InvalidInput.into());
             }
-            let partition = self.placement.locate(request.operation()).await?;
+            let partition = self.placement.locate().await?;
             let lookup = self.lookup(&partition, &request);
             let discovery = if lookup.is_some() {
                 self.discovered
@@ -791,7 +805,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     forwarding: BTreeSet::new(),
                     redirect: None,
                     attempted: BTreeSet::new(),
-                    proposed: None,
                     discovery,
                     lookup,
                 })
@@ -803,12 +816,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
     }
 
     // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
-    // Completed recovery and stable membership make every member's catalog
-    // authoritative for locating an already committed partition.
+    // A complete catalog for the current membership locates every existing
+    // partition. Recovery of another shard and refresh pagination leave that
+    // discovery intact. The located shard still owns its durable election,
+    // committed prefix and fresh read quorum before returning a value.
     fn lookup_ready(&self) -> bool {
-        self.ready
-            && self.discovered != 0
-            && self.round == self.discovered
+        self.discovered != 0
+            && self.catalog_membership == self.membership
             && self.departing.is_empty()
             && self.departures.is_empty()
             && self.drain.is_none()
@@ -822,13 +836,14 @@ impl<A: Application, P: Placement> Owner<A, P> {
         request: &Request,
     ) -> Option<Lookup> {
         if !matches!(request, Request::Read(_))
+            || request.operation().namespace == consts::CONTROL_NAMESPACE
             || self.nodes.contains_key(&partition.id)
             || !self.lookup_ready()
         {
             return None;
         }
         Some(Lookup {
-            round: self.round,
+            round: self.membership,
             remaining: self
                 .members
                 .iter()
@@ -843,7 +858,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
         let mut waiting = Vec::new();
         for mut pending in mem::take(&mut self.pending) {
             if let Some(lookup) = &mut pending.lookup {
-                if !self.lookup_ready() || lookup.round != self.round {
+                if !self.lookup_ready() || lookup.round != self.membership {
                     pending.lookup = None;
                     match self
                         .ensure(&pending.partition, pending.request.operation())
@@ -856,9 +871,28 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     }
                 } else if pending.expires > self.ticks {
                     if lookup.remaining.is_empty() {
-                        // Discovery only locates state. Even an absent key
-                        // completes through prepare, durable elections and
-                        // the same freshly quorum-confirmed read as a hit.
+                        // 교시: "이때 존재하지 않는 링크에 대한 처리 등도
+                        // 포함한다."
+                        // Every current member answered this request after
+                        // submission. Partition metadata is retained, so
+                        // unanimous absence includes every possible voting
+                        // quorum. A concurrent creation observed locally
+                        // follows its real partition instead. Membership
+                        // changes above invalidate the entire lookup round.
+                        if !self.nodes.contains_key(&pending.partition.id)
+                            && let Request::Read(operation) = &pending.request
+                        {
+                            self.application
+                                .restore(self.initial.clone())
+                                .await?;
+                            let result =
+                                self.application.read(operation.clone()).await;
+                            self.respond(
+                                pending.reply,
+                                Outcome::capture(result),
+                            );
+                            continue;
+                        }
                         pending.lookup = None;
                         pending.discovery = self.discovered;
                     } else if !lookup.sent {
@@ -965,6 +999,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
         self.placement = placement;
         let changed = members != self.members;
         if changed {
+            self.membership = self.membership.saturating_add(1);
             self.routes.clear();
         }
         let departing: Vec<_> = self.departing.iter().copied().collect();
@@ -990,7 +1025,11 @@ impl<A: Application, P: Placement> Owner<A, P> {
         // keeps its pagination and in-flight replies across discovery ticks.
         // Pending departures refresh committed catalog positions as well.
         // Every operation still uses its current durable quorum and state.
-        changed || departing.len() != self.departing.len()
+        // 교시: "물론 이 역할은 제어 평면이므로 대표가 함"
+        // A representative can publish new voting roles without changing
+        // the endpoint catalog. Reconcile those roles on every accepted
+        // discovery through the existing bounded placement queue.
+        true
     }
 
     fn scan(&mut self) {
@@ -1033,6 +1072,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
         };
         if self.scans.values().all(|scan| scan.complete) {
             self.discovered = self.round;
+            self.catalog_membership = self.membership;
             // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
             // 연결이 끊기지 않게 하는 것을 포함한다."
             // A complete startup catalog fixes the recovery prefix. Later
@@ -1100,6 +1140,23 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .ok_or(ErrorKind::NotFound)?;
         for entry in entries {
             let id = entry.bootstrap.partition;
+            // 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만 맡는다."
+            // Retired catalogs retain their durable election records. Their
+            // older membership cannot replace newer applied routing metadata
+            // when an address is reused by a subsequent instance.
+            let applied = self
+                .nodes
+                .get(&id)
+                .map(|node| node.record.journal.base().index)
+                .unwrap_or(consts::INITIAL_INDEX);
+            let expected = self
+                .expected
+                .get(&id)
+                .map(|position| position.index)
+                .unwrap_or(consts::INITIAL_INDEX);
+            if entry.committed.index < applied.max(expected) {
+                continue;
+            }
             // 교시: "고가용성(샤딩)과 견고성(RAFT)"
             // A current voter reports its applied durable membership. Keep
             // this catalog separate from the local term, vote and journal:
@@ -1140,6 +1197,19 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 // discovered partition has no committed prefix to recover.
                 node.recovering = entry.committed.index > consts::INITIAL_INDEX;
                 node.dirty = true;
+                // 교시: "이때 존재하지 않는 링크에 대한 처리 등도 포함한다."
+                // The first configured voter starts the initial durable
+                // election. Other fresh voters receive its RequestVote
+                // before starting competing self-votes. Ordinary randomized
+                // election timers, persistence and quorum remain intact.
+                if !node.recovering
+                    && node.record.bootstrap.configuration.incoming().first()
+                        == Some(&node.id)
+                    && self.handoff.is_none()
+                    && self.drain.is_none()
+                {
+                    node.campaign()?;
+                }
                 self.nodes.insert(id, node);
             }
             let node = self.nodes.get_mut(&id).ok_or(ErrorKind::NotFound)?;
@@ -1173,8 +1243,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 node.dirty = true;
             }
             node.dirty |= node.record.merge(&entry.bootstrap.replicas)?;
-            let operation = node.record.operation();
-            let partition = self.placement.locate(&operation).await?;
+            let partition = self.placement.locate().await?;
             if partition.id != id {
                 return Err(ErrorKind::InvalidData.into());
             }
@@ -1280,7 +1349,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .map(|pending| pending.request.operation().clone())
             .collect();
         for operation in requests {
-            let partition = self.placement.locate(&operation).await?;
+            let partition = self.placement.locate().await?;
             if self.nodes.contains_key(&partition.id) {
                 continue;
             }
@@ -1297,9 +1366,10 @@ impl<A: Application, P: Placement> Owner<A, P> {
             }
             node.dirty = true;
             // 교시: "모든 기능이 바로 수행되고"
-            // A newly discovered partition starts its first election with
-            // the request. Its term and vote still reach storage before RPC.
-            if node.record.configuration()?.contains(node.id) {
+            // All creation paths select the same initial candidate. Its
+            // term and vote still reach storage before any election RPC.
+            if node.record.configuration()?.incoming().first() == Some(&node.id)
+            {
                 node.campaign()?;
             }
             self.nodes.insert(partition.id, node);
@@ -1414,6 +1484,26 @@ impl<A: Application, P: Placement> Owner<A, P> {
     }
 
     async fn event(&mut self, event: Event) -> Result<()> {
+        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+        // Retain the failing control event without exposing application data.
+        let kind = match &event {
+            Event::Exchanged { event, .. } => mem::discriminant(&**event),
+            event => mem::discriminant(event),
+        };
+        let result = self.process_event(event).await;
+        if let Err(error) = &result {
+            diagnostic(&format!(
+                "{} {:?}: {}\n",
+                consts::OWNER_EVENT_DIAGNOSTIC,
+                kind,
+                error,
+            ))
+            .await;
+        }
+        result
+    }
+
+    async fn process_event(&mut self, event: Event) -> Result<()> {
         // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
         // wasm-direct-core task spawn + pipe2"
         // Only this owner receives, lends and retires peer connections.
@@ -1565,10 +1655,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     self.placing = false;
                 }
                 for id in partitions {
-                    let operation = self.nodes[&id].record.operation();
-                    if let Ok(partition) =
-                        self.placement.locate(&operation).await
-                    {
+                    if let Ok(partition) = self.placement.locate().await {
                         if partition.id != id {
                             return Err(ErrorKind::InvalidData.into());
                         }
@@ -1608,8 +1695,7 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     self.withdrawing.remove(&member);
                 }
                 for id in partitions {
-                    let operation = self.nodes[&id].record.operation();
-                    let partition = self.placement.locate(&operation).await?;
+                    let partition = self.placement.locate().await?;
                     if partition.id != id {
                         return Err(ErrorKind::InvalidData.into());
                     }
@@ -1883,6 +1969,13 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 partition,
                 request,
             } => {
+                if let Err(error) = request.control() {
+                    self.response(
+                        socket,
+                        Response::Failure(Failure::capture(&error)),
+                    );
+                    return Ok(());
+                }
                 let lookup = self.lookup(&partition, &request);
                 let discovery = if lookup.is_some() {
                     Ok(self.discovered)
@@ -1908,7 +2001,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                             forwarding: BTreeSet::new(),
                             redirect: None,
                             attempted: BTreeSet::new(),
-                            proposed: None,
                             discovery,
                             lookup,
                         });
@@ -2085,56 +2177,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     } => {
                         node.record.merge(&replicas)?;
                         node.record.bootstrap.configuration = configuration;
-                    }
-                    Command::Request { id, request } => {
-                        let operation = request.operation();
-                        if operation.namespace
-                            != node.record.bootstrap.namespace
-                            || operation.key != node.record.bootstrap.key
-                        {
-                            return Err(ErrorKind::InvalidData.into());
-                        }
-                        if node.record.result(&id, &request).is_none() {
-                            let previous =
-                                node.record.snapshot.application.clone();
-                            self.application.restore(previous.clone()).await?;
-                            let result = match &request {
-                                Request::Read(operation) => {
-                                    self.application
-                                        .read(operation.clone())
-                                        .await
-                                }
-                                Request::Commit(operation)
-                                | Request::Sequence { operation, .. } => {
-                                    self.application
-                                        .apply(operation.clone())
-                                        .await
-                                }
-                            };
-                            // 교시: "견고성(RAFT)과 휘발성 등이 보장되어야
-                            // 한다." Applied values and their completed
-                            // outcomes remain durable together. Catch-up
-                            // retains that same applied state.
-                            let result = if result.is_ok() {
-                                let snapshot =
-                                    self.application.snapshot().await?;
-                                if snapshot.len() > self.config.snapshot_bytes {
-                                    self.application.restore(previous).await?;
-                                    Err(ErrorKind::InvalidInput.into())
-                                } else {
-                                    node.record.snapshot.application = snapshot;
-                                    result
-                                }
-                            } else {
-                                self.application.restore(previous).await?;
-                                result
-                            };
-                            node.record.complete(
-                                id,
-                                &request,
-                                Outcome::capture(result),
-                            );
-                        }
                     }
                 }
                 node.retain_applied(entry);
@@ -2328,17 +2370,6 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 }
                 continue;
             };
-            // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도
-            // 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
-            // Mutations retain their durable retry result. Every read follows
-            // its fresh quorum round and current committed application state.
-            if !matches!(&pending.request, Request::Read(_))
-                && let Some(outcome) =
-                    node.record.result(&pending.id, &pending.request)
-            {
-                self.respond(pending.reply, outcome);
-                continue;
-            }
             if self.ticks >= pending.expires {
                 self.fail(pending.reply, Failure::TimedOut);
                 continue;
@@ -2350,33 +2381,17 @@ impl<A: Application, P: Placement> Owner<A, P> {
             if node.record.hard.term == consts::INITIAL_TERM
                 && node.record.journal.last().index == consts::INITIAL_INDEX
                 && !node.recovering
-                && node.record.configuration()?.contains(node.id)
+                && node.record.configuration()?.incoming().first()
+                    == Some(&node.id)
             {
                 node.campaign()?;
             }
             if node.role == Role::Leader {
-                // 교시: "고가용성(샤딩)과 견고성(RAFT)"
-                // Retain each request identity while the complete log moves
-                // to the successor's ordinary election.
-                if node.successor.is_some() {
-                    waiting.push(pending);
-                    continue;
-                }
-                if matches!(&pending.request, Request::Read(_)) {
-                    waiting.push(pending);
-                    continue;
-                }
-                if pending.proposed != Some(node.record.hard.term) {
-                    match node.propose(pending.id, pending.request.clone()) {
-                        Ok(_) => pending.proposed = Some(node.record.hard.term),
-                        Err(error) => {
-                            self.fail(pending.reply, Failure::capture(&error));
-                            continue;
-                        }
-                    }
-                }
+                // 교시: "래프트 알고리즘은 ... 임기를 부여하는 역할"
+                // The elected owner answers after its fresh quorum round.
+                waiting.push(pending);
+                continue;
             } else {
-                pending.proposed = None;
                 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
                 // 보장해라." A current voter's committed
                 // catalog already identifies a retired metadata
@@ -2638,6 +2653,14 @@ impl<A: Application, P: Placement> Owner<A, P> {
             self.application
                 .restore(node.record.snapshot.application.clone())
                 .await?;
+            let representative = node.id;
+            let term = node.record.hard.term;
+            let mut desired: Vec<_> =
+                node.desired.iter().map(|replica| replica.id).collect();
+            desired.sort_unstable();
+            let established = read.configuration.outgoing().is_empty()
+                && node.record.bootstrap.configuration == read.configuration
+                && read.configuration.incoming() == desired;
             let mut waiting = Vec::new();
             for pending in mem::take(&mut self.pending) {
                 if pending.partition.id == partition
@@ -2645,7 +2668,24 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     && read.requests.contains(&pending.id)
                     && let Request::Read(operation) = &pending.request
                 {
-                    let result = self.application.read(operation.clone()).await;
+                    // 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만
+                    // 맡는다." Placement readiness confirms the committed
+                    // replacement voters through this same fresh quorum.
+                    let result = async {
+                        if !operation.payload.is_empty() {
+                            let expected: Vec<crate::NodeId> =
+                                serde_json::from_slice(&operation.payload)?;
+                            if !established
+                                || read.configuration.incoming() != expected
+                            {
+                                return Err(ErrorKind::Interrupted.into());
+                            }
+                        }
+                        self.application
+                            .read_at(operation.clone(), representative, term)
+                            .await
+                    }
+                    .await;
                     self.respond(pending.reply, Outcome::capture(result));
                 } else {
                     waiting.push(pending);
@@ -2993,6 +3033,25 @@ impl<A: Application, P: Placement> Owner<A, P> {
                     }
                 }
             }));
+        }
+    }
+}
+
+// 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+// 예외는 없다."
+async fn diagnostic(message: &str) {
+    let mut bytes = message.as_bytes();
+    while !bytes.is_empty() {
+        match builtins::pipe::write(
+            bytes,
+            consts::DIAGNOSTIC_FD,
+            bytes.len() as u64,
+            false,
+        )
+        .await
+        {
+            Ok(0) | Err(_) => break,
+            Ok(count) => bytes = &bytes[count as usize..],
         }
     }
 }

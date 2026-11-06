@@ -12,15 +12,10 @@ export async function requestText(url, options = {}) {
 // response. Repeating the same batch returns its quorum-persisted result.
 export async function kvBatch(origin, namespace, batch, options = {}) {
   // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-  // Content coding preserves the complete batch and its original sequence.
-  // Encoding and any retry stay inside the original product request clock.
+  // Send the complete JSON batch directly on its reused namespace stream.
+  // Serialization and any retry retain the original product request clock.
   options.signal?.throwIfAborted();
-  const encoded = JSON.stringify(batch);
-  const packed = encoded.length >= 1024;
-  const body = packed
-    ? await new Response(new Blob([encoded]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer()
-    : encoded;
-  options.signal?.throwIfAborted();
+  const body = JSON.stringify(batch);
   const url = new URL(`/v1/kv/${encodeURIComponent(namespace)}`, origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   let channel = batchChannels.get(url.href);
@@ -50,21 +45,21 @@ export async function kvBatch(origin, namespace, batch, options = {}) {
         }
         const socket = channel.socket;
         const message = await batchEvent(socket, "message", options.signal, body);
-        const text = typeof message.data === "string"
-          ? message.data
-          : await new Response(new Blob([message.data]).stream().pipeThrough(new DecompressionStream("deflate"))).text();
+        const text = message.data;
         if (options.signal?.aborted) {
           options.signal.reason.attempts = attempts;
           throw options.signal.reason;
         }
         const value = JSON.parse(text);
-        const responseBody = JSON.stringify(value.body);
         trace.end = performance.now();
         trace.status = value.status;
         trace.bytes = new TextEncoder().encode(text).length;
+        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+        // The decoded complete body is the caller's result. It needs one
+        // parse and retains every returned value and absolute deadline.
         return {
-          response: new Response(responseBody, {status: value.status, headers: {"Content-Type": "application/json", "Cache-Control": "no-store"}}),
-          body: responseBody,
+          status: value.status,
+          body: value.body,
           attempts,
         };
       } catch (error) {

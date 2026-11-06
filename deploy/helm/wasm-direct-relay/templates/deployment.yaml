@@ -24,12 +24,14 @@ spec:
     metadata:
       labels:
         {{- include "wasm-direct-relay.selectorLabels" . | nindent 8 }}
+        wasm-direct.io/shared-state: "true"
       {{- with .Values.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      automountServiceAccountToken: false
+      serviceAccountName: {{ include "wasm-direct-relay.fullname" . }}-control
+      automountServiceAccountToken: true
       terminationGracePeriodSeconds: {{ .Values.termination.graceSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -93,13 +95,15 @@ spec:
               containerPort: {{ .Values.cluster.peerPort }}
             - name: ready
               containerPort: {{ .Values.cluster.readyPort }}
+            - name: shared
+              containerPort: {{ .Values.shared.requestPort }}
             - name: sessions
               containerPort: {{ .Values.relay.sessionPort }}
           readinessProbe:
             # 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
             httpGet:
               path: /
-              port: ready
+              port: shared
             periodSeconds: 2
             timeoutSeconds: 5
           resources:
@@ -119,7 +123,14 @@ spec:
             - name: temporary
               mountPath: /tmp
             - name: records
-              mountPath: /tmp/wasm-direct-raft
+              mountPath: {{ .Values.shared.root }}
+            - name: identity
+              mountPath: /var/run/wasm-direct-shard
+              readOnly: true
+            {{- range .Values.shared.pools }}
+            - name: {{ printf "pool-%s" .name }}
+              mountPath: {{ .path }}
+            {{- end }}
       volumes:
         - name: guest
           image:
@@ -127,16 +138,23 @@ spec:
             pullPolicy: {{ .Values.image.pullPolicy }}
         - name: config
           configMap:
-            name: {{ include "wasm-direct-relay.fullname" . }}
+            name: {{ include "wasm-direct-relay.fullname" . }}-shared
         - name: temporary
           emptyDir:
             medium: Memory
         - name: records
-          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
             claimName: {{ default (include "wasm-direct-relay.fullname" .) .Values.persistence.existingClaim }}
-          {{- else }}
-          emptyDir:
-            medium: Memory
-          {{- end }}
+        # 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+        - name: identity
+          downwardAPI:
+            items:
+              - path: uid
+                fieldRef:
+                  fieldPath: metadata.uid
+        {{- range .Values.shared.pools }}
+        - name: {{ printf "pool-%s" .name }}
+          persistentVolumeClaim:
+            claimName: {{ .claim }}
+        {{- end }}
 {{- end }}

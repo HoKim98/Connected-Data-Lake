@@ -18,7 +18,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $name }}-peers
+  name: {{ $name }}-control
   labels:
     {{- include "wasm-direct-relay.labels" . | nindent 4 }}
 spec:
@@ -26,6 +26,7 @@ spec:
   publishNotReadyAddresses: true
   selector:
     {{- include "wasm-direct-relay.selectorLabels" . | nindent 4 }}
+    wasm-direct.io/shared-state: "true"
   ports:
     - name: peers
       port: {{ .Values.cluster.peerPort }}

@@ -1,4 +1,4 @@
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{future::Future, net::SocketAddr};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
@@ -12,28 +12,32 @@ use wasm_direct_core::{
 use crate::consts;
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
-/// Applications supply domain operations and snapshots. The library owns
-/// membership, replication, commit ordering and transport.
+/// The internal authority reports the elected representative and its term.
 #[allow(async_fn_in_trait)]
-pub trait Application {
-    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
-    // 반응할 수 있도록 실시간성을 보장해라."
-    // A quorum-confirmed read observes committed application state. State
-    // changes continue through apply and its durable consensus log.
+pub(crate) trait Application {
+    // 교시: "래프트 알고리즘은 ... 대표가 사라졌을 때 즉시 재선출하는
+    // 역할만 맡는다." Each query confirms the elected term with its quorum.
     async fn read(&self, operation: Operation) -> Result<Vec<u8>>;
-    async fn apply(&mut self, operation: Operation) -> Result<Vec<u8>>;
+    // 교시: "래프트 알고리즘은 ... 컨트롤러 역할을 누가 맡느냐를 선출하고
+    // 임기를 부여하는 역할". The quorum owner supplies the elected identity.
+    async fn read_at(
+        &self,
+        operation: Operation,
+        _leader: crate::NodeId,
+        _term: crate::Term,
+    ) -> Result<Vec<u8>> {
+        self.read(operation).await
+    }
     async fn snapshot(&mut self) -> Result<Vec<u8>>;
     async fn restore(&mut self, snapshot: Vec<u8>) -> Result<()>;
 }
 
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
-/// The shard library supplies replica placement to the replication owner.
-/// Applications only supply `Application`; discovery and placement remain
-/// inside the two libraries.
+/// The shard library supplies voters for the single control-plane election.
 #[allow(async_fn_in_trait)]
 #[cfg(feature = "placement")]
 pub trait Placement: Clone + 'static {
-    async fn locate(&mut self, operation: &Operation) -> Result<Partition>;
+    async fn locate(&mut self) -> Result<Partition>;
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
     async fn members(&mut self) -> Result<Vec<Replica>>;
     // 교시: "고가용성(샤딩)과 견고성(RAFT)"
@@ -104,10 +108,9 @@ pub struct Config {
     pub snapshot_bytes: usize,
 }
 
-/// Namespace and key are opaque application input. The relay supplies its
-/// token as the namespace; anonymous links use an empty namespace.
+/// The fixed control namespace and key identify the representative election.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Operation {
+pub(crate) struct Operation {
     pub namespace: Vec<u8>,
     pub key: Vec<u8>,
     #[serde(deserialize_with = "crate::bytes::deserialize")]
@@ -119,49 +122,44 @@ pub struct Operation {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum Request {
+pub(crate) enum Request {
     Read(Operation),
-    Commit(Operation),
-    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-    // Each client submits its next sequence after receiving the preceding
-    // complete reply. The durable sequence retains the one retry result.
-    Sequence {
-        operation: Operation,
-        client: [u8; consts::RANDOM_BYTES],
-        sequence: u64,
-    },
 }
 
 impl Request {
-    pub fn operation(&self) -> &Operation {
-        match self {
-            Self::Read(operation) | Self::Commit(operation) => operation,
-            Self::Sequence { operation, .. } => operation,
+    // 교시: "래프트 알고리즘은 ... 컨트롤러 역할을 누가 맡느냐를
+    // 선출하고 임기를 부여하는 역할 ... 만 맡는다."
+    pub(crate) fn control(&self) -> Result<()> {
+        let operation = self.operation();
+        if operation.namespace == consts::CONTROL_NAMESPACE
+            && operation.key == consts::CONTROL_KEY
+            && (operation.payload.is_empty()
+                || serde_json::from_slice::<Vec<crate::NodeId>>(
+                    &operation.payload,
+                )
+                .is_ok_and(|members| {
+                    !members.is_empty()
+                        && members.windows(2).all(|pair| pair[0] < pair[1])
+                }))
+        {
+            Ok(())
+        } else {
+            Err(ErrorKind::InvalidInput.into())
         }
     }
 
-    /// Library owners receive framed application requests on their eDMA
-    /// listeners. Peer replication messages stay in the library transport.
-    pub async fn receive(fd: RawFd, maximum: usize) -> Result<Self> {
-        Ok(serde_json::from_slice(&receive(fd, maximum).await?)?)
-    }
-
-    /// Owners release a commit reply after the committed operation is applied.
-    pub async fn reply(
-        fd: RawFd,
-        payload: &[u8],
-        maximum: usize,
-    ) -> Result<()> {
-        send(fd, payload, maximum).await
+    pub fn operation(&self) -> &Operation {
+        match self {
+            Self::Read(operation) => operation,
+        }
     }
 }
 
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
 // 없다."
-/// Product code submits opaque reads and mutations through this client.
-/// It never drives elections, peer discovery, replication or commit progress.
+/// The internal voter submits fresh representative queries through its queue.
 #[derive(Clone, Copy)]
-pub struct Client {
+pub(crate) struct Client {
     queue: TypedTx<Submission, RawFd>,
 }
 
@@ -170,26 +168,8 @@ impl Client {
         self.request(Request::Read(operation)).await
     }
 
-    pub async fn commit(&self, operation: Operation) -> Result<Vec<u8>> {
-        self.request(Request::Commit(operation)).await
-    }
-
-    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-    pub async fn sequence(
-        &self,
-        operation: Operation,
-        client: [u8; consts::RANDOM_BYTES],
-        sequence: u64,
-    ) -> Result<Vec<u8>> {
-        self.request(Request::Sequence {
-            operation,
-            client,
-            sequence,
-        })
-        .await
-    }
-
     pub async fn request(&self, request: Request) -> Result<Vec<u8>> {
+        request.control()?;
         let reply = builtins::pipe::pipe2(consts::REPLY_CAPACITY).await?;
         let submitted = self
             .queue
@@ -238,10 +218,10 @@ impl Departure {
 }
 
 // 교시: "shard raft 는 라이브러리라고"
-// The guest retains the library owner and its application. Its consensus
-// implementation consumes this queue and completes committed operations.
+// The guest retains the election owner. Its queue confirms the current
+// representative after the term and voting membership reach their quorum.
 #[cfg(feature = "service")]
-pub struct Service<A, P> {
+pub(crate) struct Service<A, P> {
     pub(crate) config: Config,
     pub(crate) application: A,
     pub(crate) placement: P,
@@ -270,13 +250,6 @@ impl<A: Application, P: Placement> Service<A, P> {
         ))
     }
 
-    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-    /// The product's resident guest work owns and polls this future together
-    /// with its request receivers until every borrowed eDMA operation ends.
-    pub async fn run(self) -> Result<()> {
-        crate::owner::run(self, None).await?.complete().await
-    }
-
     // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
     // 처리해야 한다."
     /// A departing application closes admission and settles its owned
@@ -287,34 +260,4 @@ impl<A: Application, P: Placement> Service<A, P> {
     ) -> Result<Departure> {
         crate::owner::run(self, Some(Box::pin(shutdown))).await
     }
-}
-
-pub(crate) async fn send(
-    fd: RawFd,
-    bytes: &[u8],
-    maximum: usize,
-) -> Result<()> {
-    if bytes.len() > maximum {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    let length =
-        u32::try_from(bytes.len()).map_err(|_| ErrorKind::InvalidInput)?;
-    // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
-    // 반응할 수 있도록 실시간성을 보장해라."
-    let mut frame = Vec::with_capacity(consts::PREFIX_BYTES + bytes.len());
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(bytes);
-    builtins::socket::send_exact(&frame, fd).await
-}
-
-pub(crate) async fn receive(fd: RawFd, maximum: usize) -> Result<Vec<u8>> {
-    let mut length = [0; consts::PREFIX_BYTES];
-    builtins::socket::recv_buf_exact(fd, &mut length).await?;
-    let length = u32::from_be_bytes(length) as usize;
-    if length > maximum {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    let mut bytes = vec![0; length];
-    builtins::socket::recv_buf_exact(fd, &mut bytes).await?;
-    Ok(bytes)
 }

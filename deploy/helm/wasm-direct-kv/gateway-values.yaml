@@ -1,0 +1,23 @@
+# 교시: "Gateway API 를 사용해 진입시 자동 분기되도록 샤딩을 연동"
+# Shared NGINX Gateway Fabric values for the independent KV and Relay charts.
+fullnameOverride: wasm-direct-shard-gateway
+nginxGateway:
+  gatewayClassName: nginx
+  replicas: 2
+  image:
+    repository: harbor.mobilex.kr/library/wasm-direct-shard-gateway
+    tag: latest
+    pullPolicy: Always
+  productTelemetry:
+    enable: false
+nginx:
+  replicas: 2
+  image:
+    repository: harbor.mobilex.kr/library/wasm-direct-shard-proxy
+    tag: latest
+    pullPolicy: Always
+  service:
+    type: ClusterIP
+certGenerator:
+  serverTLSSecretName: wasm-direct-shard-gateway-server
+  agentTLSSecretName: wasm-direct-shard-gateway-agent

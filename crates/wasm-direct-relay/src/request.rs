@@ -5,6 +5,7 @@ use wasm_direct_core::{
     error::ErrorKind,
     fd::AsRawFd,
     futures::{self, TryStreamExt},
+    path::PathBuf,
     result::Result,
 };
 use wasm_direct_http::HttpHandle;
@@ -160,18 +161,22 @@ pub async fn handle(handle: HttpHandle) -> Result<()> {
             .await;
         }
     }
-    dispatch(handle, &config, token, route).await
+    dispatch(handle, token, route).await
 }
 
 use alloc::string::ToString;
 
 async fn dispatch(
     mut handle: HttpHandle,
-    config: &Config,
     token: String,
     route: Route,
 ) -> Result<()> {
-    let socket = builtins::socket::connect_tcp(config.owner).await?;
+    // 교시: "Relay 는 항상 20 쓰레드에서 60초간 무한한 동시 부하 요청에서도
+    // 90% 가 30ms 내에, 99% 가 60ms 내에, 최악의 경우가 240ms 내에"
+    let socket = builtins::socket::connect_unix(&PathBuf::try_from(
+        consts::OWNER_SOCKET,
+    )?)
+    .await?;
     let fd = socket.as_raw_fd();
     let result = async {
         match route {

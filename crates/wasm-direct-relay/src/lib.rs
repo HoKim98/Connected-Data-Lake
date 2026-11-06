@@ -16,9 +16,9 @@ pub mod consts;
 #[cfg(feature = "relay")]
 mod owner;
 #[cfg(feature = "relay")]
-mod request;
-#[cfg(feature = "relay")]
 mod registry;
+#[cfg(feature = "relay")]
+mod request;
 #[cfg(feature = "relay")]
 mod tunnel;
 #[cfg(feature = "relay")]
@@ -51,3 +51,4 @@ pub async fn resident_owner() -> Result<()> {
     let config = config::Config::read().await?;
     owner::run(config).await
 }
+

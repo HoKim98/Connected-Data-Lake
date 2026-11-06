@@ -1,4 +1,4 @@
-//! Owned Raft membership, log and transport messages for PolyASM guests.
+//! Control-plane representative election and term ownership for PolyASM guests.
 #![no_std]
 
 // 교시: "host 는 절대로 사용할 수 없고, 1:1:1 관계만 허용한다고 했을텐데?"
@@ -18,6 +18,8 @@ pub type Term = u64;
 #[cfg(feature = "serde")]
 mod bytes;
 
+#[cfg(feature = "service")]
+mod election;
 #[cfg(feature = "service")]
 mod engine;
 #[cfg(feature = "consensus")]
@@ -42,9 +44,15 @@ pub use self::{
     message::{Envelope, HardState, Message},
 };
 
-#[cfg(feature = "client")]
-pub use self::service::{Application, Client, Config, Operation, Request};
 #[cfg(feature = "service")]
-pub use self::service::{Departure, Service};
+pub use self::election::{Control, Leadership, Voter};
+#[cfg(feature = "client")]
+pub use self::service::Config;
+#[cfg(feature = "service")]
+pub use self::service::Departure;
+#[cfg(feature = "service")]
+pub(crate) use self::service::Service;
+#[cfg(feature = "client")]
+pub(crate) use self::service::{Application, Client, Operation, Request};
 #[cfg(feature = "placement")]
 pub use self::service::{Partition, Placement, Replica};

@@ -1,6 +1,7 @@
 <!-- codex-document-policy: structured -->
 
 
+
 | 작업 ID | 주요 기능                                                                | Windows    | Linux      | macOS      | 담당                  | Started at (UTC)         |
 | ------- | ------------------------------------------------------------------------ | ---------- | ---------- | ---------- | --------------------- | ------------------------ |
 | A02     | Controller eDMA ownership                                                | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | -                     | 2026-10-30T17:27:18Z     |
@@ -106,10 +107,10 @@
 | D29     | Linux VM controller package/runtime completion                           | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T13:02:15Z     |
 | D30     | macOS VM controller package/runtime completion                           | 관계없음   | 관계없음   | ☐ 구현금지 | -                     | -                        |
 | D31     | Cross-OS and multiple-node interaction                                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
-| D32 | Short-key latency and service throughput optimization | ☐ 구현금지 | ☐ 구현중 | ☐ 구현금지 | root | 2026-11-03T09:07:11Z |
+| D32 | Short-key latency and service throughput optimization; Gateway API shard routing and control-plane election | ☐ 구현금지 | ☑ 실행가능 | ☐ 구현금지 | - | 2026-11-03T09:07:11Z |
 | D33K    | Product SCRATCH publication and exact image cleanup (K)                  | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T19:33:11Z     |
 | D33R    | Product SCRATCH publication and exact image cleanup (R)                  | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T19:35:28Z     |
-| D34 | Complete deployment and account/relay acceptance | ☐ 구현금지 | ☐ 구현중 | ☐ 구현금지 | - | 2026-10-30T21:56:42Z |
+| D34 | Complete deployment and account/relay acceptance | ☐ 구현금지 | ☐ 구현중 | ☐ 구현금지 | root | 2026-10-30T21:56:42Z |
 | M01     | Isolated VM environments                                                 | ☐ 구현금지 | ☑ 실행가능 | ☐ 구현금지 | -                     | 2026-11-02T05:54:18Z     |
 | M02 | DaemonSet deployment and local-controller loop | 관계없음 | ☐ 구현금지 | 관계없음 | panel_motion | 2026-11-03T03:58:20Z |
 | R01     | Anonymous-link service execution                                         | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:49:02Z     |

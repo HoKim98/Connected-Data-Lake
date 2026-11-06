@@ -4,7 +4,7 @@ use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, result::Result};
-use wasm_direct_raft::{Application, Client, Operation};
+use wasm_direct_shard::{Application, Client, Operation};
 
 use crate::consts;
 
@@ -27,10 +27,15 @@ enum Mutation {
 // 교시: "kv 와 relay 에 shard 와 raft 코드가 존재할 수 없다."
 // The application stores records only. Socket descriptors stay with the
 // session work that opened them and never enter a submitted value.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Registry {
     entries: BTreeMap<String, BTreeMap<String, Record>>,
     listings: BTreeMap<String, BTreeMap<String, Vec<Record>>>,
+    // 교시: "각 인스턴스는 독자적인 상태 관리를 하지 못 하고"
+    // This parsed representation is reused only after the shared owner has
+    // read the same complete application bytes again.
+    #[serde(skip)]
+    retained: Vec<u8>,
 }
 
 impl Application for Registry {
@@ -51,6 +56,7 @@ impl Application for Registry {
         let token = String::from_utf8(operation.namespace)
             .map_err(|_| ErrorKind::InvalidInput)?;
         let mutation: Mutation = serde_json::from_slice(&operation.payload)?;
+        self.retained.clear();
         if operation.key.is_empty() {
             match mutation {
                 Mutation::Register { key, record } => {
@@ -107,11 +113,17 @@ impl Application for Registry {
     }
 
     async fn snapshot(&mut self) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(self)?)
+        let snapshot = serde_json::to_vec(self)?;
+        self.retained = snapshot.clone();
+        Ok(snapshot)
     }
 
     async fn restore(&mut self, snapshot: Vec<u8>) -> Result<()> {
-        *self = serde_json::from_slice(&snapshot)?;
+        if self.retained != snapshot {
+            let mut current: Self = serde_json::from_slice(&snapshot)?;
+            current.retained = snapshot;
+            *self = current;
+        }
         Ok(())
     }
 }

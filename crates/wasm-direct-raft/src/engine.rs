@@ -12,7 +12,7 @@ use wasm_direct_core::{error::ErrorKind, result::Result};
 
 use crate::{
     Config, Configuration, Entry, Envelope, HardState, Index, Journal, Message,
-    NodeId, Operation, Partition, Position, Replica, Request, Term, consts,
+    NodeId, Operation, Partition, Position, Replica, Term, consts,
 };
 
 pub(crate) type RequestId = [u8; consts::RANDOM_BYTES];
@@ -88,12 +88,6 @@ impl Outcome {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Completion {
-    pub(crate) id: RequestId,
-    pub(crate) outcome: Outcome,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Snapshot {
     #[serde(deserialize_with = "crate::bytes::deserialize")]
     #[cfg_attr(
@@ -101,39 +95,22 @@ pub(crate) struct Snapshot {
         serde(serialize_with = "crate::bytes::serialize")
     )]
     pub(crate) application: Vec<u8>,
-    pub(crate) completed: Vec<Completion>,
-    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) sequences: Vec<Sequence>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Sequence {
-    pub(crate) client: RequestId,
-    pub(crate) sequence: u64,
-    pub(crate) outcome: Outcome,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) enum Command {
     Barrier,
-    Request {
-        id: RequestId,
-        request: Request,
-    },
     Configure {
         configuration: Configuration,
         replicas: Vec<Replica>,
     },
 }
 
-// 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-// Membership and duplicate lookup consume an admitted entry's control fields.
-// Its request body remains intact for durable replication and application.
+// 교시: "래프트 알고리즘은 ... 컨트롤러 역할을 누가 맡느냐를 선출하고"
+// The journal contains only term barriers and voting membership changes.
 #[derive(Clone, Debug, Deserialize)]
 enum CommandMetadata {
     Barrier,
-    Request { id: RequestId },
     Configure {
         configuration: Configuration,
         replicas: Vec<Replica>,
@@ -163,8 +140,7 @@ pub(crate) struct Bootstrap {
 
 // 교시: "샤딩과 RAFT의 경우, 각각 wasm-direct-shard, wasm-direct-raft
 // crate 로 library 를 만들어 의존성으로 사용한다."
-// Each partition owns its application snapshot. Restoring one replica never
-// replaces the application values belonging to another partition.
+// Control records retain the election term, vote and voting membership.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Record {
     pub(crate) bootstrap: Bootstrap,
@@ -203,21 +179,9 @@ impl Record {
             bootstrap,
             hard: HardState::default(),
             journal: Journal::default(),
-            snapshot: Snapshot {
-                application,
-                completed: Vec::new(),
-                sequences: Vec::new(),
-            },
+            snapshot: Snapshot { application },
             commands: RefCell::default(),
         })
-    }
-
-    pub(crate) fn operation(&self) -> Operation {
-        Operation {
-            namespace: self.bootstrap.namespace.clone(),
-            key: self.bootstrap.key.clone(),
-            payload: Vec::new(),
-        }
     }
 
     pub(crate) fn configuration(&self) -> Result<Configuration> {
@@ -260,80 +224,6 @@ impl Record {
         Ok(Ref::map(self.commands.borrow(), |commands| {
             commands.as_ref().unwrap()
         }))
-    }
-
-    pub(crate) fn outcome(&self, id: &RequestId) -> Option<&Outcome> {
-        self.snapshot
-            .completed
-            .iter()
-            .find(|entry| &entry.id == id)
-            .map(|entry| &entry.outcome)
-    }
-
-    // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
-    // Advancing a client sequence acknowledges its previous complete reply.
-    // The watermark prevents an old retransmission from applying again;
-    // the current sequence retains its exact durable response for retries.
-    pub(crate) fn result(
-        &self,
-        id: &RequestId,
-        request: &Request,
-    ) -> Option<Outcome> {
-        let Request::Sequence {
-            client, sequence, ..
-        } = request
-        else {
-            return self.outcome(id).cloned();
-        };
-        if *sequence == 0 {
-            return Some(Outcome::Failure(Failure::InvalidInput));
-        }
-        match self
-            .snapshot
-            .sequences
-            .iter()
-            .find(|entry| &entry.client == client)
-        {
-            Some(entry) if entry.sequence == *sequence => {
-                Some(entry.outcome.clone())
-            }
-            Some(entry) if entry.sequence > *sequence => {
-                Some(Outcome::Failure(Failure::AlreadyExists))
-            }
-            // A follower may still be applying the preceding acknowledged
-            // entry. The leader checks the next sequence when proposing it.
-            _ => None,
-        }
-    }
-
-    pub(crate) fn complete(
-        &mut self,
-        id: RequestId,
-        request: &Request,
-        outcome: Outcome,
-    ) {
-        if let Request::Sequence {
-            client, sequence, ..
-        } = request
-        {
-            let entry = Sequence {
-                client: *client,
-                sequence: *sequence,
-                outcome,
-            };
-            if let Some(previous) = self
-                .snapshot
-                .sequences
-                .iter_mut()
-                .find(|previous| previous.client == *client)
-            {
-                *previous = entry;
-            } else {
-                self.snapshot.sequences.push(entry);
-            }
-        } else {
-            self.snapshot.completed.push(Completion { id, outcome });
-        }
     }
 
     pub(crate) fn endpoint(&self, id: NodeId) -> Option<SocketAddr> {
@@ -596,8 +486,9 @@ impl Node {
 
     fn elect(&mut self) -> Result<()> {
         // 교시: "견고성(RAFT)"
-        // A final membership entry retains both voting majorities until its
-        // commit, just as replication retains them for that same entry.
+        // The latest logged configuration governs the election. A joint
+        // configuration requires both majorities; the final configuration
+        // follows only after that joint entry has committed.
         if self.role == Role::Candidate
             && self.quorum()?.has_quorum(&self.votes)
         {
@@ -650,46 +541,6 @@ impl Node {
         Ok(index)
     }
 
-    pub(crate) fn propose(
-        &mut self,
-        id: RequestId,
-        request: Request,
-    ) -> Result<Index> {
-        if self.role != Role::Leader {
-            return Err(ErrorKind::Interrupted.into());
-        }
-        // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을
-        // 보장해라."
-        if let Request::Sequence {
-            client, sequence, ..
-        } = &request
-        {
-            let previous = self
-                .record
-                .snapshot
-                .sequences
-                .iter()
-                .find(|entry| &entry.client == client)
-                .map_or(consts::INITIAL_INDEX, |entry| entry.sequence);
-            if previous.checked_add(1) != Some(*sequence) {
-                return Err(ErrorKind::InvalidInput.into());
-            }
-        }
-        for (offset, command) in
-            self.record.commands()?.entries.iter().enumerate()
-        {
-            if let CommandMetadata::Request { id: previous } =
-                command
-                && *previous == id
-            {
-                return Ok(self.record.journal.base().index
-                    + consts::FIRST_INDEX
-                    + offset as u64);
-            }
-        }
-        self.append(Command::Request { id, request })
-    }
-
     // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
     // 반응할 수 있도록 실시간성을 보장해라."
     // The current term's committed entry establishes the read index. The
@@ -721,7 +572,7 @@ impl Node {
 
     // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
     // A joint entry uses both quorums immediately. The final entry is appended
-    // only after that joint entry commits, and also commits with both quorums.
+    // only after that joint entry commits, then uses the new majority.
     pub(crate) fn reconfigure(&mut self) -> Result<()> {
         if self.role != Role::Leader {
             return Ok(());
@@ -729,7 +580,7 @@ impl Node {
         // 교시: "KV 와 Relay 가 항상 20 쓰레드에서 60초간 무한한 동시
         // 부하 요청에서도 5ms 내에 반응할 수 있도록 실시간성을 보장해라."
         // A fully applied, unchanged membership requires no new transition.
-        // Pending entries and handovers retain both ordinary quorum checks.
+        // Pending entries and handovers retain the logged voting majorities.
         let current = &self.record.bootstrap.configuration;
         if !self.handing_off
             && self.successor.is_none()
@@ -749,16 +600,19 @@ impl Node {
         // receives its complete durable suffix. That voter then starts an
         // ordinary election using the configured voting majorities.
         let quorum = self.quorum()?;
-        let successor = if !self.handing_off
-            && self.desired.iter().any(|replica| replica.id == self.id)
-        {
-            None
-        } else {
+        // 교시: "고가용성(샤딩)과 견고성(RAFT)"
+        // Placement changes keep their elected leader through the joint and
+        // final commits. Its committed removal then takes effect in
+        // acknowledge_applied. Explicit shutdown still transfers leadership
+        // to a caught-up voter before the existing process exits.
+        let successor = if self.handing_off {
             self.desired
                 .iter()
                 .map(|replica| replica.id)
                 .filter(|id| *id != self.id && quorum.contains(*id))
                 .min()
+        } else {
+            None
         };
         if self.successor != successor {
             self.successor = successor;
@@ -783,6 +637,12 @@ impl Node {
                 replicas: self.record.bootstrap.replicas.clone(),
             })?;
         } else {
+            // 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만 맡는다."
+            // Discovery may be between retiring and listening voters. Keep
+            // the committed quorum until an incoming configuration exists.
+            if self.desired.is_empty() {
+                return Ok(());
+            }
             let next = membership(&self.desired, Vec::new())?;
             if next.incoming() != configuration.incoming() {
                 // 교시: "견고성(RAFT)"
@@ -833,30 +693,12 @@ impl Node {
     }
 
     fn quorum(&self) -> Result<Configuration> {
-        // Retain the joint quorum while the final configuration awaits commit.
-        // This conservative transition also covers the final entry itself.
-        let mut configuration = self.record.bootstrap.configuration.clone();
-        for (offset, command) in
-            self.record.commands()?.entries.iter().enumerate()
-        {
-            if let CommandMetadata::Configure {
-                configuration: next,
-                ..
-            } = command
-            {
-                if next.outgoing().is_empty()
-                    && !configuration.outgoing().is_empty()
-                    && self.record.journal.base().index
-                        + consts::FIRST_INDEX
-                        + offset as u64
-                        > self.record.hard.commit
-                {
-                    break;
-                }
-                configuration = checked_configuration(next.clone())?;
-            }
-        }
-        Ok(configuration)
+        // 교시: "견고성(RAFT)"
+        // Raft section 6 applies a configuration when it enters the log.
+        // reconfigure appends the final configuration only after the joint
+        // entry commits. Its new majority can then commit the final entry
+        // and elect a leader even after outgoing members leave.
+        self.record.configuration()
     }
 
     fn commit(&mut self) -> Result<()> {
@@ -1065,11 +907,9 @@ impl Node {
                         if let CommandMetadata::Configure {
                             configuration,
                             replicas: next,
-                        } =
-                            serde_json::from_slice::<CommandMetadata>(
-                                &entry.payload,
-                            )?
-                        {
+                        } = serde_json::from_slice::<CommandMetadata>(
+                            &entry.payload,
+                        )? {
                             checked_configuration(configuration)?;
                             replicas.extend(next);
                         }
@@ -1248,6 +1088,9 @@ impl Node {
             return Ok(());
         }
         let snapshot: Snapshot = serde_json::from_slice(&data)?;
+        if !snapshot.application.is_empty() {
+            return Err(ErrorKind::InvalidData.into());
+        }
         let configuration = checked_configuration(configuration)?;
         let suffix = if self.record.journal.position(last.index) == Some(last) {
             self.record
@@ -1349,9 +1192,9 @@ impl Node {
         let mut peers = configuration.incoming().to_vec();
         peers.extend(configuration.outgoing());
         // 교시: "고가용성(샤딩)과 견고성(RAFT)"
-        // A pending final configuration still elects through both voting
-        // majorities. Its candidate sends vote requests to those same
-        // outgoing voters before the final configuration commits.
+        // Election destinations follow the same logged configuration as
+        // the voting majority. Joint entries include their outgoing voters;
+        // the following final entry uses its incoming voters.
         if self.role != Role::Follower {
             peers.extend(self.quorum()?.outgoing());
         }
@@ -1469,13 +1312,16 @@ impl Node {
                             done: end == snapshot.bytes.len(),
                         }
                     } else {
-                        let previous = previous.ok_or(ErrorKind::InvalidData)?;
+                        let previous =
+                            previous.ok_or(ErrorKind::InvalidData)?;
                         let mut entries = Vec::new();
                         let mut size = 0;
                         for entry in self
                             .retained
                             .iter()
-                            .filter(|entry| entry.position.index >= progress.next)
+                            .filter(|entry| {
+                                entry.position.index >= progress.next
+                            })
                             .chain(
                                 self.record
                                     .journal
@@ -1535,6 +1381,13 @@ fn checked_configuration(
 }
 
 fn check_bootstrap(bootstrap: &Bootstrap) -> Result<()> {
+    // 교시: "래프트 알고리즘은 ... 컨트롤러 역할을 누가 맡느냐를
+    // 선출하고 임기를 부여하는 역할 ... 만 맡는다."
+    if bootstrap.namespace != consts::CONTROL_NAMESPACE
+        || bootstrap.key != consts::CONTROL_KEY
+    {
+        return Err(ErrorKind::InvalidData.into());
+    }
     checked_configuration(bootstrap.configuration.clone())?;
     membership(&bootstrap.replicas, Vec::new())?;
     for id in bootstrap
