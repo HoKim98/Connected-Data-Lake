@@ -16,8 +16,8 @@ use ::polyasm_format::Bytecode;
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Atomic, Binary, Compare, Convert, Families, Gemm, Instruction,
-        Label, Matrix, Program, Register, Type, Unary, Value,
+        Access, Architecture, Atomic, Binary, Compare, Convert, Families, Gemm,
+        Instruction, Label, Matrix, Program, Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -104,6 +104,7 @@ impl Machine for PolyasmMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             spells: Families::all(),
+            architecture: Architecture::Polyasm,
             ..Capabilities::default()
         }
     }

@@ -1,0 +1,29 @@
+[package]
+name = "polytime-machine-qemu"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+# The guest RAM of the board is one anonymous memory file the emulator maps.
+nix = { workspace = true, features = ["fs"] }
+polytime-core = { workspace = true }
+# The DPU Machine writes the A64 function of every record.
+polytime-machine-dpu = { workspace = true }
+# QEMU runs through `std`, which owns `panic_impl` and the allocator.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+[dev-dependencies]
+polytime-backend-aot = { workspace = true }

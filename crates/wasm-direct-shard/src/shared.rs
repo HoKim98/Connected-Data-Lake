@@ -74,7 +74,7 @@ struct Journal {
 
 // 교시: "각 인스턴스는 독자적인 상태 관리를 하지 못 하고"
 // The sole mutation queue remembers a position, then reads its complete
-// shared record again. Fresh opens observe the published file's new extent.
+// shared record again. This queue owns every append and file replacement.
 struct Append {
     path: PathBuf,
     file: File,
@@ -509,8 +509,11 @@ impl Shared {
                 if let Some(previous) = self.append.take() {
                     previous.file.close().await?;
                 }
+                // 교시: "각 인스턴스는 독자적인 상태 관리를 하지 못 하고"
+                // Retain one readable shared descriptor through this sole
+                // writer's ordered appends. Each request rereads its record.
                 let file =
-                    File::open(&append, FileOptions::default().write_only())
+                    File::open(&append, FileOptions::default().read_write())
                         .await?;
                 self.append = Some(Append {
                     path: append,
@@ -605,48 +608,33 @@ impl Shared {
         if let Some(append) = &self.append {
             if append.path[..] == journal_path(path)?[..] {
                 if let Some((start, journal)) = append.last {
-                    // 교시: "각 인스턴스는 독자적인 상태 관리를 하지 못 하고"
-                    // The writer's open-time metadata precedes its append.
-                    // Reopen the shared path to obtain its current extent.
-                    let file = File::open(
-                        &append.path,
-                        FileOptions::default().read_only(),
-                    )
-                    .await?;
-                    if file.metadata.size == journal.bytes as u64 {
-                        let result: Result<Vec<u8>> = async {
-                            let length = journal.bytes - start;
-                            let mut bytes = Vec::with_capacity(length);
-                            while bytes.len() < length {
-                                let offset = i64::try_from(start + bytes.len())
-                                    .map_err(|_| ErrorKind::InvalidData)?;
-                                let count = (length - bytes.len()) as u64;
-                                if file
-                                    .read_buf(&mut bytes, offset, count)
-                                    .await?
-                                    == 0
-                                {
-                                    return Err(ErrorKind::UnexpectedEof.into());
-                                }
-                            }
-                            let size = u32::from_le_bytes(
-                                bytes[..consts::SHARED_JOURNAL_PREFIX]
-                                    .try_into()
-                                    .map_err(|_| ErrorKind::InvalidData)?,
-                            ) as usize;
-                            if size != length - consts::SHARED_JOURNAL_PREFIX {
-                                return Err(ErrorKind::InvalidData.into());
-                            }
-                            bytes.drain(..consts::SHARED_JOURNAL_PREFIX);
-                            Ok(bytes)
+                    // 교시: "공동 저장 공간 ... 에 상태 저장"
+                    // The exact generation has one mutation queue. Its last
+                    // durable extent is a position hint, never application
+                    // state. Read the complete shared record on every use;
+                    // compaction and failed appends clear this hint first.
+                    let length = journal.bytes - start;
+                    let mut bytes = Vec::with_capacity(length);
+                    while bytes.len() < length {
+                        let offset = i64::try_from(start + bytes.len())
+                            .map_err(|_| ErrorKind::InvalidData)?;
+                        let count = (length - bytes.len()) as u64;
+                        if append.file.read_buf(&mut bytes, offset, count).await?
+                            == 0
+                        {
+                            return Err(ErrorKind::UnexpectedEof.into());
                         }
-                        .await;
-                        let closed = file.close().await;
-                        let bytes = result?;
-                        closed?;
-                        return Ok((bytes, journal));
                     }
-                    file.close().await?;
+                    let size = u32::from_le_bytes(
+                        bytes[..consts::SHARED_JOURNAL_PREFIX]
+                            .try_into()
+                            .map_err(|_| ErrorKind::InvalidData)?,
+                    ) as usize;
+                    if size != length - consts::SHARED_JOURNAL_PREFIX {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    bytes.drain(..consts::SHARED_JOURNAL_PREFIX);
+                    return Ok((bytes, journal));
                 }
             }
         }

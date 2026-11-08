@@ -6,10 +6,12 @@
 //! import, each global of address space 1 a global of PolyASM IR, and every
 //! other global a datum of linear memory from address 1024 on, followed by
 //! the stack its frames take. Integers narrower than their register hold zero
-//! upper bits, the address of a function is its ordinal plus one, and calls
-//! of declarations named `polyasm.<row>` spell the rows of PolyASM IR beyond
-//! the LLVM intrinsics, the ordinals of their operations and types leading
-//! their registers.
+//! upper bits, integers wider than 64 bits span 64-bit words from the low one
+//! on, as the code generation of WebAssembly breaks them down, a vector holds
+//! one register per element, the address of a function is its ordinal plus
+//! one, and calls of declarations named `polyasm.<row>` spell the rows of
+//! PolyASM IR beyond the LLVM intrinsics, the ordinals of their operations and
+//! types leading their registers.
 //!
 //! As a target it writes PolyASM IR as LLVM IR in the same spelling, runs the
 //! machine-neutral pipeline of LLVM over it with zero target machine, reads
@@ -70,8 +72,6 @@ impl Frontend for LlvmFrontend {
         let text = write::write(compile.program)?;
         let module = self::module(&context, text.as_bytes())?;
         let options = PassBuilderOptions::create();
-        options.set_loop_slp_vectorization(false);
-        options.set_loop_vectorization(false);
         let (pipeline, options) = (PIPELINE.as_ptr(), options.as_mut_ptr());
         // SAFETY: the module and the options live across the call, and LLVM
         // takes zero target machine as the machine-neutral pipeline.
@@ -84,7 +84,7 @@ impl Frontend for LlvmFrontend {
             bail!(InvalidData, "LLVM stops its pipeline over the program")
         }
         let mut program = compile.program.clone();
-        program.records.clear();
+        (program.records, program.hints) = (Vec::new(), Vec::new());
         let mut program = read::read(module.as_mut_ptr(), program)?;
         let names = compile.program.records.iter().map(|each| &each.name);
         for (record, name) in program.records.iter_mut().zip(names) {

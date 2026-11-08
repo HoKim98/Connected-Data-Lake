@@ -1,15 +1,14 @@
 //! One PolyASM instance owned by the file operation's ePipe.
 mod consts;
 
-use alloc::{vec, vec::Vec};
+use alloc::vec;
 use consts::*;
-use polyasm_format::executable::{FLOATING_REGISTERS, REGISTER_SET_WIDTH};
-use polytime_backend_interpret::{InterpretBackend, Prepared, Reach};
-use polytime_core::{
-    capability::{Arch, Capabilities, Windows},
-    environment::{Calling, Environment},
-    ir::{Image, LinkedBytes},
-    portable::abi::{Arguments, Entered, initialize_arguments},
+use polytime::{
+    Runtime,
+    backend_aot::AotBackend,
+    core::{consts::PAGE, ir::Value, machine::Environment},
+    frontend_polyasm::PolyasmFrontend,
+    machine_host::HostMachine,
 };
 use serde_json::json;
 use wasm_direct_core::{
@@ -30,75 +29,56 @@ use wasm_direct_core::{
 // 교시: "해당 명령을 로컬에서 polyasm32/64 타겟으로 오프로딩해
 // eDMA + ePipe 조합으로 실행할 수 있어야 한다."
 struct Kernel {
-    image: Image,
-    prepared: Prepared,
-    state: State,
-}
-
-struct State {
-    memory: Vec<u8>,
-    registers: [u64; REGISTER_SET_WIDTH],
-    floating: [u64; FLOATING_REGISTERS],
+    machine: HostMachine,
+    entry: u32,
 }
 
 impl Kernel {
     fn new() -> Result<Self> {
-        let image = Image::try_linked(LinkedBytes {
-            bytes: MODULE.to_vec(),
-            heap_end: Some(CONTEXT_ADDRESS as u64),
-        })?;
-        let prepared = InterpretBackend::default().prepare(image.program())?;
-        let mut memory = vec![0; MEMORY_BYTES];
-        memory
-            .get_mut(..image.data().len())
-            .ok_or(ErrorKind::InvalidData)?
-            .copy_from_slice(image.data());
-        Ok(Self {
-            image,
-            prepared,
-            state: State {
-                memory,
-                registers: [0; REGISTER_SET_WIDTH],
-                floating: [0; FLOATING_REGISTERS],
-            },
-        })
+        let program = ::polyasm_format::decode(MODULE)?;
+        let entry = program.entry.ok_or(ErrorKind::InvalidData)?;
+        let mut machine = HostMachine::try_from(&program)?;
+        let runtime = Runtime {
+            frontend: PolyasmFrontend,
+            plugin: (),
+            backend: AotBackend,
+            placement: (),
+        };
+        runtime.run(MODULE, &mut [&mut machine])?;
+        let have = u64::try_from(machine.memory().len())
+            .map_err(|_| ErrorKind::OutOfMemory)?;
+        let want =
+            u64::try_from(MEMORY_BYTES).map_err(|_| ErrorKind::OutOfMemory)?;
+        let pages = want.div_ceil(PAGE).saturating_sub(have / PAGE);
+        if pages > 0 {
+            machine.grow(pages).ok_or(ErrorKind::OutOfMemory)?;
+        }
+        Ok(Self { machine, entry })
     }
 
     fn run(&mut self, operation: u64, input: &[u8]) -> Result<&[u8]> {
-        let entry = self.image.header().entry.ok_or(ErrorKind::InvalidData)?;
-        let function = self
-            .image
-            .program()
-            .function_by_record(entry)
-            .ok_or(ErrorKind::InvalidData)?;
-        self.state.memory[INPUT_ADDRESS..INPUT_ADDRESS + input.len()]
+        self.machine
+            .memory()
+            .get_mut(INPUT_ADDRESS..INPUT_ADDRESS + input.len())
+            .ok_or(ErrorKind::InvalidData)?
             .copy_from_slice(input);
-        initialize_arguments(Arguments {
-            entered: Entered {
-                function,
-                entry: function.start,
-            },
-            args: &[
-                operation,
-                CONTEXT_ADDRESS as u64,
-                INPUT_ADDRESS as u64,
-                input.len() as u64,
-                OUTPUT_ADDRESS as u64,
-                OUTPUT_BYTES as u64,
-            ],
-            registers: &mut self.state.registers,
-            floating: &mut self.state.floating,
-        })
-        .map_err(|failure| {
-            error!(InvalidData, "file work arguments: {failure}")
-        })?;
-        self.prepared.perform_under(
-            Reach::Entered(entry),
-            &mut self.state,
-            &(),
-        )?;
-        let size = usize::try_from(self.state.registers[0])
-            .map_err(|_| ErrorKind::InvalidData)?;
+        let arguments = [
+            operation,
+            CONTEXT_ADDRESS as u64,
+            INPUT_ADDRESS as u64,
+            input.len() as u64,
+            OUTPUT_ADDRESS as u64,
+            OUTPUT_BYTES as u64,
+        ]
+        .map(Value::I64);
+        let mut results = [Value::I64(0)];
+        self.machine.enter(self.entry, &arguments, &mut results)?;
+        let size = match results {
+            [Value::I32(size)] => u64::from(size),
+            [Value::I64(size)] => size,
+            _ => bail!(InvalidData, "file work answers a float size"),
+        };
+        let size = usize::try_from(size).map_err(|_| ErrorKind::InvalidData)?;
         if size == 0
             && matches!(
                 operation,
@@ -117,52 +97,13 @@ impl Kernel {
         {
             bail!(InvalidData, "file work could not decode the archive stream");
         }
-        self.state.memory[OUTPUT_ADDRESS..STACK_BASE]
-            .get(..size)
+        self.machine
+            .memory()
+            .get(OUTPUT_ADDRESS..STACK_BASE)
+            .and_then(|output| output.get(..size))
             .ok_or_else(|| {
                 error!(InvalidData, "file work result exceeds its output")
             })
-    }
-}
-
-impl Environment for State {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            arch: Arch::Polyasm32,
-            pointer_width: polyasm_format::syscall::PointerWidth::Bits32,
-            word_bytes: size_of::<u32>() as u32,
-            windows: Windows {
-                linear_bytes: MEMORY_BYTES as u64,
-                stack_base: STACK_BASE as u64,
-                stack_bytes: STACK_BYTES as u64,
-                ..Windows::EMPTY
-            },
-            ..Capabilities::POLYASM64
-        }
-    }
-
-    fn linear(&mut self) -> &mut [u8] {
-        &mut self.memory
-    }
-
-    fn registers(&mut self) -> &mut [u64] {
-        &mut self.registers
-    }
-
-    fn floats(&mut self) -> Option<&mut [u64]> {
-        Some(&mut self.floating)
-    }
-
-    fn enter(&mut self, record: u32) -> Result<u32> {
-        bail!(InvalidData, "file work requested external record {record}")
-    }
-
-    fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
-        bail!(
-            InvalidData,
-            "file work requested host operation {}",
-            calling.ordinal
-        )
     }
 }
 

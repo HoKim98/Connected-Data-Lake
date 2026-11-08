@@ -3,7 +3,7 @@
 //! Polyverse window through `wasm-direct`.
 
 use std::{
-    io,
+    fs, io,
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -218,19 +218,21 @@ fn build(args: &Args) -> io::Result<()> {
     let status = Command::new("cargo")
         .current_dir(&repository)
         .arg(format!("+{}", args.toolchain))
-        .args(["-Z", "unstable-options", "--config", &flags])
-        .args(["build", "--release", "--lib", "--package"])
+        .args(["-Zbuild-std=core,alloc", "--config", &flags])
+        .args(["rustc", "--release", "--lib", "--crate-type", "cdylib"])
+        .arg("--package")
         .arg(example.package())
         .args(["--target", target.triple(), "--target-dir"])
         .arg(&build_dir)
-        .arg("--artifact-dir")
-        .arg(&output)
         .status()?;
     if !status.success() {
         return Err(io::Error::other("the toolchain stopped on the example"));
     }
     let file_name = format!("{}.poly", example.package().replace('-', "_"));
-    let artifact = output.join(file_name);
+    let artifact = output.join(&file_name);
+    let built = build_dir.join(target.triple()).join("release");
+    fs::create_dir_all(&output)?;
+    fs::copy(built.join(file_name), &artifact)?;
     ::wasm_direct_core::tracing::info!(
         artifact = %artifact.display(),
         "the example compiled"

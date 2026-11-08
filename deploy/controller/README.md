@@ -13,8 +13,6 @@ file or the CI secret environment.
 | `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` | Windows publisher display name |
 | `WASM_DIRECT_PACKAGE_MAINTAINER` | Linux package maintainer |
 | `WASM_DIRECT_MACOS_IDENTIFIER` | macOS package and launch daemon identifier |
-| `WASM_DIRECT_MACOS_SIGNING_IDENTITY` | Installed Developer ID Installer identity |
-| `WASM_DIRECT_MACOS_NOTARY_PROFILE` | Keychain profile used by Apple's notarytool |
 | `WASM_DIRECT_CONSOLE_ORIGIN` | Package homepage |
 | `WASM_DIRECT_RELEASE_ORIGIN` | Installer catalog and binary download origin |
 | `WASM_DIRECT_SUPPORT_EMAIL` | Private Store submission contact |
@@ -32,9 +30,15 @@ The `package-tools` stage in `Containerfile.controller-runtime` provides the
 matching Ubuntu libraries and ELF dependency metadata for package assembly.
 [Native packaging](../../hack/controller/package-unix.sh) produces the selected
 distribution format or a macOS Installer package from a complete local payload.
-The macOS package includes its removal wizard, uses Developer ID signing and
-attaches Apple's notarization tickets during the build. Its local payload
-contains the controller and runtime components used by the Installer wizard.
+The macOS package contains the native controller, configuration template and
+launchd job. The unsigned package and its Homebrew cask are generated together.
+Homebrew installs GStreamer and its official dependencies, installs the package,
+and owns package removal. The installation hook starts the existing launchd job
+and preserves a resident configuration across package replacement.
+[macOS payload assembly](../../hack/controller/package-macos.sh) accepts the native
+controller through `--bin`, the public configuration through `--configuration`,
+and optional prebuilt native libraries through `--runtime-root`. Supply `--arch`,
+`--release`, `--version` and `--out` to produce the matching package and cask.
 [Publication](../../hack/controller/publish.sh) renders the single POSIX
 [installer](../../hack/controller/install.sh) and the package catalog. Its
 `--releases` argument supplies the controller release files and manifests.

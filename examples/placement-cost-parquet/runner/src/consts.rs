@@ -31,7 +31,7 @@ pub(crate) const DIRECTORY_LABEL: &str = "placement-cost-parquet";
 pub(crate) const EDMA_KIND: &str = "blocking";
 
 /// The guest features of the import work.
-pub(crate) const GUEST_FEATURES: &str = "works";
+pub(crate) const GUEST_FEATURES: &str = "works,wasm-direct-core/unwind";
 
 /// The guest package.
 pub(crate) const GUEST_PACKAGE: &str =

@@ -6,4 +6,41 @@
 set -eu
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}"
-exec python3 "$REPO_ROOT/contrib/polyasm-rust/build.py" all "$@"
+python3 "$REPO_ROOT/contrib/polyasm-rust/build.py" all "$@"
+
+# The rustup toolchain `polyasm-stage1-llvm` is the stage 1 compiler of
+# 3rd/rust with the PolyASM driver as `rustc`, beside the WebAssembly
+# libraries and the tools x.py builds in the configuration of build.py.
+RUST="$REPO_ROOT/3rd/rust"
+HOST=x86_64-unknown-linux-gnu
+BUILD="$RUST/build/$HOST"
+OUTPUT=$(realpath "$RUST/build/polyasm-rust")
+TOOLCHAIN="$OUTPUT/toolchain-llvm"
+LIBRARIES="$OUTPUT/compiler-libraries"
+COMPILER=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["compiler"])' "$OUTPUT/compiler.json")
+CARGO=$(realpath "${POLYASM_STAGE0_CARGO:-$BUILD/stage0/bin/cargo}")
+LOCAL=false
+[ "$("$COMPILER" --version | cut -d' ' -f2 | cut -d- -f1)" = "$(cat "$RUST/src/version")" ] && LOCAL=true
+(cd "$OUTPUT/source" && LD_LIBRARY_PATH="$BUILD/llvm/lib" python3 x.py build --src "$OUTPUT/source" --stage 1 \
+    --target "$HOST,wasm32-unknown-unknown,wasm32-wasip2" library src/tools/cargo src/tools/rustfmt src/tools/clippy \
+    --set build.submodules=false --set rust.omit-git-hash=true --set build.description=extension-host \
+    --set "build.local-rebuild=$LOCAL" --set "build.rustc=$COMPILER" --set "build.cargo=$CARGO" \
+    --set 'rust.codegen-backends=["llvm"]' --set llvm.link-shared=true \
+    --set "target.$HOST.llvm-config=$BUILD/llvm/bin/llvm-config" --set "target.wasm32-wasip2.wasi-root=$BUILD/wasi-root")
+
+# The driver links the extension and the compiler libraries the extension
+# build reads, with the compiler that builds the extension.
+EXTERNS=$(python3 -c 'import json, sys, pathlib; print(" ".join(f"--extern {k}={p}" for k, v in json.load(open(sys.argv[1])).items() for p in map(pathlib.Path(v).with_suffix, (".rmeta", ".so")) if p.exists()))' "$LIBRARIES/crates.json")
+DEPENDENCIES=$(for DIRECTORY in "$OUTPUT"/extension/debug/build/*/*/out; do printf ' -L dependency=%s' "$DIRECTORY"; done)
+rm -rf "$TOOLCHAIN"
+cp -al "$BUILD/stage1" "$TOOLCHAIN"
+rm "$TOOLCHAIN/bin/rustc"
+# shellcheck disable=SC2086
+RUSTC_BOOTSTRAP=1 "$COMPILER" --edition 2024 --crate-type bin --crate-name polyasm_rustc -C opt-level=3 \
+    --sysroot "$BUILD/stage0-sysroot" -L "dependency=$LIBRARIES" -L "native=$BUILD/llvm/lib" -l dylib=LLVM \
+    $EXTERNS $DEPENDENCIES --extern "polyasm_rust=$OUTPUT/extension/debug/libpolyasm_rust.rlib" \
+    -C 'link-args=-Wl,-rpath,$ORIGIN/../lib' -o "$TOOLCHAIN/bin/rustc" "$RUST/compiler/polyasm-rustc/src/main.rs"
+cp "$BUILD/stage1-tools-bin/cargo" "$TOOLCHAIN/bin/cargo"
+cp "$BUILD"/llvm/lib/libLLVM*.so* "$TOOLCHAIN/lib"
+cp "$BUILD/lld/bin/lld" "$TOOLCHAIN/lib/rustlib/$HOST/bin/rust-lld"
+rustup toolchain link polyasm-stage1-llvm "$TOOLCHAIN"

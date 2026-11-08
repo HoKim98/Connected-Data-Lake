@@ -1,31 +1,16 @@
-//! Links the file worker's decoder heap before emitting its browser module.
+//! Carries the file worker's PolyASM image into its browser module.
 #![no_std]
 
 extern crate alloc;
 
 mod consts;
 
-use alloc::{ffi::CString, format, string::String, vec, vec::Vec};
+use alloc::{ffi::CString, format, string::String, vec::Vec};
 use clap::{Arg, Command};
 use consts::*;
-use polyasm_format::{
-    executable::REGISTER_SET_WIDTH, limits::MAX_EXECUTABLE_FUNCTIONS,
-    syscall::PointerWidth,
-};
-use polytime_backend_aot::{
-    AheadOfTime, JitBackend, Laying, Records,
-    options::{AotBackendOptions, Stopping},
-};
-use polytime_backend_jit::{
-    analysis::{Metrics, ShapeOptions, shape_ir},
-    options::JitOptions,
-};
-use polytime_core::{
-    consts::DEFAULT_MACHINE,
-    ir::{Image, LinkedBytes},
-};
-use polytime_machine_wasm::{
-    LinkedModule, PAGE_BYTES, WasmMachine, WasmMachineOptions,
+use polytime::{
+    Runtime, backend_aot::AotBackend, frontend_polyasm::PolyasmFrontend,
+    machine_wasm::WasmMachine,
 };
 use wasm_direct_core::{
     error::{Error, ErrorKind},
@@ -53,77 +38,20 @@ impl Args {
     }
 }
 
-type BuildMachine = WasmMachine<
-    REGISTER_SET_WIDTH,
-    CODE_BYTES,
-    MAX_EXECUTABLE_FUNCTIONS,
-    STEPS_PER_RECORD,
->;
-
 // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
 fn compile(args: Args) -> Result<()> {
-    let image = Image::try_linked(LinkedBytes {
-        bytes: File::open(&args.input, libc::O_RDONLY)?.read()?,
-        heap_end: Some(HEAP_END),
-    })?;
-    let lifecycle = image.lifecycle().ok_or(ErrorKind::InvalidData)?;
-    let manifests = lifecycle
-        .works
-        .iter()
-        .map(|work| work.manifest.len() as u64)
-        .sum::<u64>();
-    let mut options = match image.pointer_width() {
-        PointerWidth::Bits32 => WasmMachineOptions::wasm32(),
-        PointerWidth::Bits64 => WasmMachineOptions::wasm64(),
+    let source = File::open(&args.input, libc::O_RDONLY)?.read()?;
+    let program = ::polyasm_format::decode(&source)?;
+    let mut machine = WasmMachine::try_from(&program)?;
+    let runtime = Runtime {
+        frontend: PolyasmFrontend,
+        plugin: (),
+        backend: AotBackend,
+        placement: (),
     };
-    options.stack_base = HEAP_END;
-    options.stack_bytes = STACK_BYTES;
-    options.linear_bytes = (MEMORY_BYTES + manifests)
-        .div_ceil(u64::from(PAGE_BYTES))
-        * u64::from(PAGE_BYTES);
-    let mut machine = BuildMachine::boxed(options);
-    let shape = ShapeOptions::default();
-    let bodies = shape_ir(image.program(), &shape, &mut Metrics::default())?;
-    AheadOfTime::new(
-        JitBackend {
-            options: JitOptions {
-                shape,
-                ..JitOptions::default()
-            },
-            ..JitBackend::default()
-        },
-        AotBackendOptions {
-            stopping: Stopping::Strict,
-            ..AotBackendOptions::default()
-        },
-    )
-    .lay(Laying {
-        bodies: &bodies,
-        records: Records::Every,
-        plugin: &(),
-        machine: machine.as_mut(),
-        trial: &mut (),
-        keeping: &mut (),
-        placed: &[],
-        here: usize::from(DEFAULT_MACHINE),
-    })?;
-    let names: Vec<(u32, &str)> = image
-        .functions()
-        .iter()
-        .map(|function| (function.record, function.name.as_str()))
-        .collect();
-    let mut output = vec![0; MODULE_BYTES];
-    let written = machine.module_linked(
-        LinkedModule {
-            data: image.data(),
-            lifecycle,
-            names: &names,
-            pointer_width: image.pointer_width(),
-        },
-        &mut output,
-    )?;
+    runtime.run(&source, &mut [&mut machine])?;
     File::open(&args.output, libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC)?
-        .write(&output[..written])
+        .write(&Vec::<u8>::from(&machine))
 }
 
 // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."

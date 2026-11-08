@@ -11,21 +11,22 @@ use ::alloc::{
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Atomic, Binary, Compare, Convert, Import, Instruction, Label,
-        Program, Record, Register, Type, Unary, Value,
+        Access, Atomic, Binary, Compare, Convert, Hint, Import, Instruction,
+        Label, Program, Record, Register, Type, Unary, Value,
     },
 };
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    consts::{ATTRIBUTES, GLOBALS, TYPES},
+    consts::{ARCHITECTURES, ATTRIBUTES, GLOBALS, HINT, TYPES},
     width,
 };
 
 /// Writes `program` as one LLVM module: the record of ordinal `k` as the
 /// function `@r<k>`, each import as a declaration of its name, each global of
 /// ordinal `k` as `@g<k>` of `GLOBALS`, and each register as one slot of the
-/// frame that the pipeline of LLVM lifts into its values.
+/// frame that the pipeline of LLVM lifts into its values, and each hint as
+/// the call of its declaration ahead of the call it names.
 pub(crate) fn write(program: &Program) -> Result<String> {
     let body = program.records.iter().flat_map(|record| &record.body);
     let address = body.filter_map(self::address).next();
@@ -43,9 +44,10 @@ pub(crate) fn write(program: &Program) -> Result<String> {
         let name = &import.name;
         out += &format!("declare {results} @\"{name}\"({parameters})\n");
     }
-    let imports = &program.imports;
+    let (imports, hints) = (&program.imports, &program.hints);
     let mut writer = Writer {
         imports,
+        hints,
         ..Writer::default()
     };
     for (k, record) in program.records.iter().enumerate() {
@@ -60,6 +62,8 @@ pub(crate) fn write(program: &Program) -> Result<String> {
 struct Writer<'p> {
     /// The imports of the program.
     imports: &'p [Import],
+    /// The offload hints of the program.
+    hints: &'p [Hint],
     /// The body of the open function.
     text: String,
     /// The registers of the open record, each one slot of its frame.
@@ -80,7 +84,23 @@ impl Writer<'_> {
         (self.text, self.count) = (String::new(), 0);
         (self.open, self.trap) = (true, false);
         self.slots = record.parameters.iter().map(|each| each.index).collect();
+        let mut calls = 0_u32;
         for instruction in &record.body {
+            if let Instruction::Call { .. } = instruction {
+                let at = |each: &&Hint| {
+                    usize::try_from(each.record) == Ok(k) && each.call == calls
+                };
+                for hint in self.hints.iter().filter(at) {
+                    let ordinal =
+                        crate::ordinal(&ARCHITECTURES, hint.architecture);
+                    let bits = hint.attributes.bits();
+                    self.line(&format!(
+                        "call void @{HINT}(i8 {bits}, i8 {ordinal})"
+                    ));
+                    self.rows.insert(format!("declare void @{HINT}(i8, i8)\n"));
+                }
+                calls += 1;
+            }
             self.instruction(instruction)?;
         }
         if self.open {

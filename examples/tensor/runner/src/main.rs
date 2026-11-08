@@ -4,8 +4,8 @@
 //! shared object for the host) and offers the machine crates `--available`
 //! names to the placement of a composed `polytime::Runtime`, which reads every
 //! record through its proving plugin chain and settles each one on the
-//! machine it chooses. The records it puts on the RNGD card are warmed up on
-//! the stepping lane and lowered whole into device stages. It then hands
+//! machine it chooses. The records it puts on the RNGD card are lowered
+//! whole into the command image of the card. It then hands
 //! the artifact, the selected works and the criterion settings to
 //! `wasm-direct bench`, which opens the artifact on the lane of its kind and
 //! times every selected work. The benchmarker's report goes to `--output`
@@ -21,7 +21,6 @@ mod works;
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::{Parser, builder::PossibleValuesParser};
-use polytime::plugin_loops::LoopsPlugin;
 use wasm_direct_core::{RuntimeBuilder, result::Result};
 use wasm_direct_example_tensor_guest::consts::WORKS;
 
@@ -29,10 +28,10 @@ use crate::{
     bench::{Bench, Launcher},
     consts::{
         DEFAULT_ARTIFACTS, DEFAULT_AVAILABLE, DEFAULT_CARGO,
-        DEFAULT_GUEST_BUILD, DEFAULT_MEASUREMENT_TIME, DEFAULT_NPU_PES,
-        DEFAULT_NPU_STORE, DEFAULT_OUTPUT, DEFAULT_RECORDS,
-        DEFAULT_SAMPLE_SIZE, DEFAULT_TARGET_DIR, DEFAULT_TOOLCHAIN,
-        DEFAULT_WARM_ENTRIES, DEFAULT_WARMUP_TIME, POLYASM_EXTENSION,
+        DEFAULT_GUEST_BUILD, DEFAULT_MEASUREMENT_TIME, DEFAULT_NPU_STORE,
+        DEFAULT_OUTPUT, DEFAULT_RECORDS, DEFAULT_SAMPLE_SIZE,
+        DEFAULT_TARGET_DIR, DEFAULT_TOOLCHAIN, DEFAULT_WARMUP_TIME,
+        POLYASM_EXTENSION,
     },
     guest::{Backend, Build, Target},
     npu::Lowering,
@@ -103,26 +102,9 @@ struct Arguments {
     )]
     available: Vec<Machine>,
 
-    /// The loops walk every record is read through before it is placed.
-    #[command(flatten)]
-    loops: LoopsPlugin,
-
-    /// The wasm-direct-fs root the RNGD stage files go to.
+    /// The wasm-direct-fs root the RNGD command image goes to.
     #[arg(long, env = "TENSOR_NPU_STORE", default_value = DEFAULT_NPU_STORE)]
     npu_store: PathBuf,
-
-    /// The PEs each RNGD device stage spans.
-    #[arg(long, env = "TENSOR_NPU_PES", default_value_t = DEFAULT_NPU_PES)]
-    npu_pes: u32,
-
-    /// The most entries of one record a stepped work hands the RNGD machine
-    /// during the warm-up.
-    #[arg(
-        long,
-        env = "TENSOR_WARM_ENTRIES",
-        default_value_t = DEFAULT_WARM_ENTRIES
-    )]
-    warm_entries: usize,
 
     /// Samples criterion collects for every work.
     #[arg(
@@ -213,14 +195,10 @@ fn measure(arguments: &Arguments) -> Result<()> {
         .extension()
         .is_some_and(|extension| extension == POLYASM_EXTENSION)
     {
-        let settled =
-            place::place(&guest, &arguments.available, &arguments.loops)?;
+        let settled = place::place(&guest, &arguments.available)?;
         npu::lower(&Lowering {
             settled: &settled,
-            loops: &arguments.loops,
             store: &arguments.npu_store,
-            pes: arguments.npu_pes,
-            entries: arguments.warm_entries,
         })?;
     }
     let launcher = Launcher {

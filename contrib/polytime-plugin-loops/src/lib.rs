@@ -7,7 +7,9 @@
 //! counts where control enters the loop at its landing alone, every other
 //! transfer inside the loop lands past its own instruction or outside the
 //! loop, and the loop returns under a comparison of integers: a branch to the
-//! landing at its last instruction, or a jump there behind a branch. On every
+//! landing at its last instruction, or a jump there behind a branch. A jump
+//! there behind a copy returns under the transfer of either form that alone
+//! enters the label opening its run. On every
 //! path through the loop one side of the comparison, the counter, adds one odd
 //! step to the value its register held at the landing, the other side, the
 //! bound, holds a constant or the value its register held at the landing, and
@@ -192,8 +194,18 @@ fn counted(
     landing: usize,
     latch: usize,
 ) -> bool {
-    let (condition, holds) = match (&body[latch], body[..latch].last()) {
-        (Instruction::Branch { condition, .. }, _) => (*condition, true),
+    let label = |each: &Instruction| matches!(each, Instruction::Label(_));
+    let stub = body[..latch].iter().rposition(label);
+    let mut entering = self::pairs(edges).filter(|&(_, to)| Some(to) == stub);
+    let alone = entering.next().filter(|_| entering.next().is_none());
+    let entry = match (&body[latch - 1..=latch], alone) {
+        ([Instruction::Move { .. }, Instruction::Jump(_)], Some((at, _))) => at,
+        _ => latch,
+    };
+    let (condition, holds) = match (&body[entry], body[..entry].last()) {
+        (Instruction::Branch { condition, .. }, _) => {
+            (*condition, stub != Some(entry + 1))
+        }
         (Instruction::Jump(_), Some(Instruction::Branch { condition, .. })) => {
             (*condition, false)
         }
@@ -211,7 +223,7 @@ fn counted(
     let mut states = vec![None; latch - landing + 1];
     states[0] = Some(State::new());
     for at in landing..latch {
-        let Some(mut state) = states[at - landing].take() else {
+        let Some(mut state) = states[at - landing].clone() else {
             continue;
         };
         self::step(&mut state, &body[at]);
@@ -222,10 +234,11 @@ fn counted(
             }
         }
     }
-    let Some(state) = states[latch - landing].take() else {
+    let held = [latch, entry].map(|at| states[at - landing].clone());
+    let [Some(state), Some(decided)] = held else {
         return false;
     };
-    let (mut order, [x, y]) = match self::get(&state, condition) {
+    let (mut order, [x, y]) = match self::get(&decided, condition) {
         Some(Fact::Flag(order, sums)) => (order, sums),
         Some(Fact::Sum(sum)) => {
             let other = ([true, false, true], 0, self::mask(condition.ty));

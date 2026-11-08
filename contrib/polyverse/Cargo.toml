@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 default = []
-std = ["polytime/std", "polyverse-render?/std", "polyverse-window?/std"]
+std = ["polyverse-render?/std", "polyverse-window?/std"]
 render = ["dep:polyverse-render"]
 window = ["dep:polyverse-window", "render"]
 

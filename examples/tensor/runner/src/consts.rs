@@ -33,10 +33,7 @@ pub(crate) const DEFAULT_GUEST_BUILD: &str = "target/tensor/guest";
 /// How long criterion measures one work for by default.
 pub(crate) const DEFAULT_MEASUREMENT_TIME: &str = "1s";
 
-/// The PEs each RNGD device stage spans by default.
-pub(crate) const DEFAULT_NPU_PES: u32 = 1;
-
-/// The wasm-direct-fs root the RNGD stage files go to by default.
+/// The wasm-direct-fs root the RNGD command image goes to by default.
 pub(crate) const DEFAULT_NPU_STORE: &str = "target/tensor/npu";
 
 /// The file receiving the benchmarker's report by default.
@@ -57,10 +54,6 @@ pub(crate) const DEFAULT_TOOLCHAIN: &str = "polyasm-stage1-llvm";
 /// How long criterion warms one work up for by default.
 pub(crate) const DEFAULT_WARMUP_TIME: &str = "1s";
 
-/// The most entries of one record the RNGD warm-up hands the card's machine
-/// per stepped work by default.
-pub(crate) const DEFAULT_WARM_ENTRIES: usize = 4;
-
 /// The eDMA kind `wasm-direct` runs the guest's host operations on.
 pub(crate) const EDMA_KIND: &str = "blocking";
 
@@ -76,9 +69,11 @@ pub(crate) const HOST_FEATURES: &str = "works,unwind";
 /// The guest features of a PolyASM build.
 pub(crate) const POLYASM_FEATURES: &str = "works";
 
-/// The directory of the stage sets under the RNGD store, one subdirectory
-/// per record.
+/// The directory of the command image under the RNGD store.
 pub(crate) const NPU_DIRECTORY: &str = "tensor";
+
+/// The file of the command image in its directory.
+pub(crate) const NPU_IMAGE: &str = "image";
 
 /// The file extension of a PolyASM container.
 pub(crate) const POLYASM_EXTENSION: &str = "poly";

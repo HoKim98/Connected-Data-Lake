@@ -193,6 +193,7 @@ fn test_frontend_target_round_trip() {
             at: 16,
             bytes: b"poly".to_vec(),
         }],
+        hints: Vec::new(),
     };
     let (_, carried) = self::carry(&program).unwrap();
     assert_eq!(self::names(&carried), ["main", "pair", "twice"]);

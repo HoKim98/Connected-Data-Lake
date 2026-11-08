@@ -16,6 +16,9 @@ target-dir = "/mnt/build/connected-data-lake/target"
 [env]
 LLVM_SYS_231_PREFIX = { relative = true, value = "3rd/rust/build/x86_64-unknown-linux-gnu/llvm" }
 
+[target.'cfg(target_abi = "polyasm")']
+rustflags = ['--cfg=getrandom_backend="custom"', "-Znext-solver=globally"]
+
 [target.'cfg(target_os = "uefi")']
 runner = "./hack/qemu/run-qemu.sh"
 

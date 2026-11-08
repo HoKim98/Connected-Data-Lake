@@ -10,6 +10,8 @@
     {{- end -}}
     {{- $issuer := required "keycloak.issuer must be supplied with --values" .Values.keycloak.issuer -}}
     {{- $config := dict "consoleOrigin" $origin "issuer" $issuer "clientId" .Values.keycloak.clientId "dataRoot" "/var/lib/wasm-direct-console" "controllerUrl" .Values.console.controllerUrl "downloads" .Values.console.downloads "drivers" .Values.console.drivers -}}
+    {{/* 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." */}}
+    {{- $_ := set $config "controllerOrigins" .Values.console.controllerOrigins -}}
     {{/* 교시: "그 자체로 콘솔과 아무 상관없는 다른 서비스 개발에도 기 배포되는 서비스를 그대로 사용할 계획이다." */}}
     {{- $_ := set $config "anonymousLinkOrigin" .Values.console.anonymousLinkOrigin -}}
     {{/* 교시: "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다." */}}

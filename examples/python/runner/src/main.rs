@@ -299,12 +299,10 @@ fn image(args: &Args) -> io::Result<PathBuf> {
     let status = Command::new(&args.cargo)
         .current_dir(repository())
         .arg(format!("+{}", args.toolchain))
-        .args(["build", "-Zunstable-options", "--lib"])
+        .args(["rustc", "--lib", "--crate-type", "cdylib"])
         .args(["--package", consts::PACKAGE])
         .args(["--profile", &args.profile])
         .args(["--target", consts::POLYASM_TARGET, consts::BUILD_STD])
-        .arg("--artifact-dir")
-        .arg(&directory)
         .env(
             "CARGO_TARGET_DIR",
             target(&args.target_dir).join(consts::TARGET_DIR),
@@ -317,7 +315,12 @@ fn image(args: &Args) -> io::Result<PathBuf> {
         .env_remove("RUSTFLAGS")
         .status()?;
     succeeded(status, "the interpreter image build")?;
-    Ok(directory.join(consts::IMAGE_FILE))
+    let image = directory.join(consts::IMAGE_FILE);
+    let built = target(&args.target_dir).join(consts::TARGET_DIR);
+    let built = built.join(consts::POLYASM_TARGET).join(&args.profile);
+    fs::create_dir_all(&directory)?;
+    fs::copy(built.join(consts::IMAGE_FILE), &image)?;
+    Ok(image)
 }
 
 /// Imports the standard library, the SDK packages and the script's

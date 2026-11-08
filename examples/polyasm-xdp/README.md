@@ -51,7 +51,21 @@ pub fn polyasm_entry(packet: &[u8]) -> Action {
 
 `polyasm_entry`는 같은 패킷 바이트를 `filter`에 전달합니다. 실행할 machine은 polytime placement가 고르고, 선택된 machine이 패킷 전달과 적재를 맡습니다.
 
-## 5. PolyASM으로 컴파일하기
+## 5. 작업으로 공개하기
+
+```rust
+#[export(namespace = "polyasm")]
+pub async fn xdp() -> Result<Action> {
+    require_always::<BoundedLoops, _>(polyasm_entry);
+    let mut frame = [0; ETHERNET_HEADER];
+    frame[ETHERNET_HEADER - 2..].copy_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
+    Ok(polyasm_entry(black_box(&frame)))
+}
+```
+
+`#[export]`는 `xdp`를 `polyasm/xdp` 작업으로 공개합니다. 작업은 IPv4 EtherType을 담은 14바이트 헤더를 진입점에 전달하고 `Action::Drop`, 곧 `1`을 반환합니다. `require_always`는 `polyasm_entry`를 이미지의 레코드로 남기고, 그 레코드의 모든 반복이 끝나는지 컴파일러에 묻습니다.
+
+## 6. PolyASM으로 컴파일하기
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- xdp \
@@ -59,6 +73,14 @@ cargo run -p wasm-direct-example-polyasm-examples -- xdp \
 ```
 
 산출물은 `target/polyasm-examples/wasm_direct_example_polyasm_xdp_guest.poly`입니다.
+
+```sh
+cargo run -p wasm-direct --release --no-default-features \
+  --features dylib-polytime,tracing -- \
+  run target/polyasm-examples/wasm_direct_example_polyasm_xdp_guest.poly
+```
+
+`wasm-direct`는 이미지의 `polyasm/xdp` 작업을 실행하고 `polyasm/xdp: 1`을 기록합니다.
 
 ## Rust runner
 

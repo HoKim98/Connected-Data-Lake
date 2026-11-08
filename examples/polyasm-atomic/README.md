@@ -36,7 +36,19 @@ pub fn polyasm_entry(counter: &AtomicU64) -> u64 {
 
 `polyasm_entry`는 같은 카운터를 `increment`에 전달합니다. 실행할 machine은 polytime placement가 고릅니다.
 
-## 4. PolyASM으로 컴파일하기
+## 4. 작업으로 공개하기
+
+```rust
+#[export(namespace = "polyasm")]
+pub async fn atomic() -> Result<u64> {
+    require_always::<BoundedLoops, _>(polyasm_entry);
+    Ok(polyasm_entry(&AtomicU64::new(black_box(41))))
+}
+```
+
+`#[export]`는 `atomic`을 `polyasm/atomic` 작업으로 공개합니다. 작업은 초기값 `41`의 카운터를 진입점에 전달하고 진입점이 읽은 `41`을 반환합니다. `require_always`는 `polyasm_entry`를 이미지의 레코드로 남기고, 그 레코드의 모든 반복이 끝나는지 컴파일러에 묻습니다.
+
+## 5. PolyASM으로 컴파일하기
 
 ```sh
 cargo run -p wasm-direct-example-polyasm-examples -- atomic \
@@ -44,6 +56,14 @@ cargo run -p wasm-direct-example-polyasm-examples -- atomic \
 ```
 
 산출물은 `target/polyasm-examples/wasm_direct_example_polyasm_atomic_guest.poly`입니다.
+
+```sh
+cargo run -p wasm-direct --release --no-default-features \
+  --features dylib-polytime,tracing -- \
+  run target/polyasm-examples/wasm_direct_example_polyasm_atomic_guest.poly
+```
+
+`wasm-direct`는 이미지의 `polyasm/atomic` 작업을 실행하고 `polyasm/atomic: 41`을 기록합니다.
 
 ## Rust runner
 

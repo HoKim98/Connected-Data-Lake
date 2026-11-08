@@ -762,7 +762,8 @@ input[type=checkbox],input[type=radio]{width:16px;height:16px;min-height:0;flex-
 .file-summary>.status{grid-column:3;justify-self:center}
 .file-summary h3{overflow-wrap:anywhere}
 .file-actions .button{flex:1 1 130px;justify-content:center}
-.file-context-menu{position:fixed;z-index:100;width:230px;padding:8px;border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:0 10px 36px var(--shadow-strong);display:grid;gap:2px}
+/* 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다." */
+.file-context-menu{position:fixed;z-index:100;width:230px;max-height:calc(100dvh - 16px);overflow-y:auto;padding:8px;border:1px solid var(--border);border-radius:12px;background:var(--surface);box-shadow:0 10px 36px var(--shadow-strong);display:grid;gap:2px}
 .file-context-menu .menu-item{border:0;justify-content:flex-start;gap:12px;width:100%;padding:10px 12px}
 .file-context-menu .menu-item[data-action=file-delete]{border-top:1px solid var(--border);border-radius:0 0 6px 6px;margin-top:4px;color:var(--red)}
 .metadata-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:8px}

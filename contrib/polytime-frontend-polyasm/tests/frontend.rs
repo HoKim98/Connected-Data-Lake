@@ -3,9 +3,9 @@ use ::polytime_core::{
     backend::Compile,
     frontend::Frontend,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Data, Gemm, Import,
-        Instruction, Label, Matrix, Program, Record, Register, Type, Unary,
-        Value,
+        Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
+        Convert, Data, Gemm, Hint, Import, Instruction, Label, Matrix, Program,
+        Record, Register, Type, Unary, Value,
     },
     machine::Machine,
 };
@@ -278,6 +278,12 @@ fn program() -> Program {
         data: vec![Data {
             at: 1 << 20,
             bytes: b"polyasm".to_vec(),
+        }],
+        hints: vec![Hint {
+            record: 0,
+            call: 0,
+            attributes: Attributes::BOUNDED_LOOPS,
+            architecture: Architecture::Gpu,
         }],
     }
 }

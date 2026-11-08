@@ -11,8 +11,9 @@ use crate::{
         EXP_SERIES_F32, EXP_SERIES_F64,
     },
     ir::{
-        Access, Atomic, Attributes, Binary, Bytes, Compare, Convert, Families,
-        Gemm, Instruction, Label, Program, Register, Type, Unary, Value,
+        Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
+        Convert, Families, Gemm, Instruction, Label, Program, Register, Type,
+        Unary, Value,
     },
 };
 
@@ -26,6 +27,8 @@ pub struct Capabilities {
     pub accelerates: Families,
     /// The attributes every record placed on the machine holds.
     pub demands: Attributes,
+    /// The architecture whose offload hints the machine answers.
+    pub architecture: Architecture,
 }
 
 /// The state of a guest running on a machine.

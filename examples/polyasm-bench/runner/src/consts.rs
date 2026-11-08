@@ -27,10 +27,6 @@ pub(crate) const COMPOSE_DIR: &str = "compose";
 /// The facts of a composition under the build root by default.
 pub(crate) const COMPOSE_FACTS_FILE: &str = "compose.tsv";
 
-/// The name of the bitcode clang writes from the C unit, as the C frontend
-/// of the composition keeps it and the LLVM frontend reads it.
-pub(crate) const COMPOSE_BITCODE: &str = "kernels.bc";
-
 /// The name of the container the C frontend writes, as the PolyASM frontend
 /// of the composition reads it.
 pub(crate) const COMPOSE_WRITTEN: &str = "kernels.poly";
@@ -521,10 +517,6 @@ end
 
 /// The Cargo profile the benchmarker and the guest build under by default.
 pub(crate) const PROFILE: &str = "release";
-
-/// The target the compose command carries the polysrc units to through the
-/// Cranelift frontend: Pulley bytecode of a 64-bit host.
-pub(crate) const PULLEY_TARGET: &str = "pulley64";
 
 /// The benchmarker's working directory, under the build root.
 pub(crate) const RUN_DIR: &str = "run";

@@ -1,6 +1,6 @@
 //! Reads one PolyASM container through a `polytime::Runtime` of the PolyASM
-//! frontend, which decodes and links the container into the image every
-//! PolyASM lane receives.
+//! frontend, which decodes the container into the program every PolyASM lane
+//! receives.
 
 use std::{
     fs,
@@ -9,10 +9,9 @@ use std::{
 };
 
 use clap::Args;
-use polyasm_format::ir::{Program, Site};
 use polytime::{
     Runtime,
-    core::{geometry::stack_base_for, ir::Image},
+    core::{frontend::Frontend, ir::Program},
     frontend_polyasm::PolyasmFrontend,
 };
 
@@ -49,32 +48,29 @@ pub(crate) struct Listed {
     pub(crate) steps: u32,
 }
 
-/// One container, decoded and linked.
+/// One container, decoded.
 pub(crate) struct Survey {
-    /// The linked image the frontend answers.
-    pub(crate) image: Image,
+    /// The program the frontend answers.
+    pub(crate) image: Program,
     /// Every record, in ordinal order.
     pub(crate) records: Vec<Listed>,
 }
 
 impl Survey {
-    /// Reads the container at `path` through the runtime; the heap ends at
-    /// the private stack of the container's own width, the extent a PolyASM
-    /// lane links the container against.
+    /// Reads the container at `path` through the runtime.
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
         let source = fs::read(path)?;
-        let width = polytime::pointer_width(&source)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let runtime: Runtime<PolyasmFrontend> =
-            Runtime::polyasm(stack_base_for(width));
+        let runtime: Runtime<PolyasmFrontend> = Runtime::default();
         let image = runtime
+            .frontend
             .translate(&source)
             .map_err(|error| io::Error::other(error.to_string()))?;
-        let records = (0..image.records())
-            .map(|record| Listed {
+        let records = (0..)
+            .zip(&image.records)
+            .map(|(record, each)| Listed {
                 record,
-                name: image.record_name(record).into(),
-                steps: image.length(record),
+                name: each.name.clone(),
+                steps: u32::try_from(each.body.len()).unwrap_or(u32::MAX),
             })
             .collect();
         Ok(Self { image, records })
@@ -93,11 +89,12 @@ impl Survey {
 pub(crate) fn inspect(args: &InspectArgs) -> io::Result<()> {
     let survey = Survey::read(&args.artifact)?;
     let mut sink = output::open(&args.output)?;
-    let selected = survey.records.iter().filter(|listed| {
+    let listed = survey.records.iter().zip(&survey.image.records);
+    let selected = listed.filter(|(listed, _)| {
         args.record.is_empty()
             || args.record.iter().any(|part| listed.name.contains(part))
     });
-    for listed in selected {
+    for (listed, each) in selected {
         let Listed {
             record,
             ref name,
@@ -105,14 +102,8 @@ pub(crate) fn inspect(args: &InspectArgs) -> io::Result<()> {
         } = *listed;
         writeln!(sink, "record={record}\tsteps={steps}\tname={name}")?;
         if args.steps {
-            for index in 0..steps {
-                let site = Site { record, index };
-                writeln!(
-                    sink,
-                    "{index}\t{:?}\tcallee={:?}",
-                    survey.image.at(site),
-                    survey.image.callee(site),
-                )?;
+            for (index, step) in each.body.iter().enumerate() {
+                writeln!(sink, "{index}\t{step:?}")?;
             }
         }
     }

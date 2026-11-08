@@ -1,12 +1,13 @@
 use ::polyasm_format::decode;
 use ::polytime_backend_aot::AotBackend;
+use ::polytime_backend_interpret::InterpretBackend;
 use ::polytime_core::{
-    backend::Compile,
+    backend::{Backend, Compile},
     frontend::Frontend,
     ir::{
-        Access, Binary, Bytes, Compare, Convert, Data, Gemm, Import,
-        Instruction, Label, Matrix, Program, Record, Register, Type, Unary,
-        Value,
+        Access, Architecture, Attributes, Binary, Bytes, Compare, Convert,
+        Data, Gemm, Hint, Import, Instruction, Label, Matrix, Program, Record,
+        Register, Type, Unary, Value,
     },
     machine::Machine,
 };
@@ -330,6 +331,25 @@ fn test_frontend_translate_calls() {
 }
 
 #[test]
+fn test_frontend_translate_import_name() {
+    // A declaration that carries `wasm-import-name` imports under its value,
+    // and one without it under its own name.
+    let program = self::translate(
+        "declare i32 @_RNv7___spawn(i32) #0
+         declare i32 @print(i32)
+         define i32 @start(i32 %x) {
+           %y = call i32 @_RNv7___spawn(i32 %x)
+           %z = call i32 @print(i32 %y)
+           ret i32 %z
+         }
+         attributes #0 = { \"wasm-import-module\"=\"env\"
+           \"wasm-import-name\"=\"wasm-direct::runtime::wake\" }",
+    );
+    let names: Vec<_> = program.imports.iter().map(|each| &each.name).collect();
+    assert_eq!(names, ["wasm-direct::runtime::wake", "print"]);
+}
+
+#[test]
 fn test_frontend_translate_switch() {
     // Dense cases take one table and sparse ones a chain of comparisons.
     let text = |second| {
@@ -443,19 +463,185 @@ fn test_frontend_translate_rows() {
 }
 
 #[test]
+fn test_frontend_translate_pieces() {
+    // An access of 3 bytes moves its 2 low bytes and then its third byte.
+    let program = self::translate(
+        "define i32 @odd(ptr %p) {
+           %v = load i24, ptr %p
+           store i24 %v, ptr %p
+           %w = zext i24 %v to i32
+           ret i32 %w
+         }",
+    );
+    let r = self::int;
+    let at = |offset, bytes| Access {
+        address: r(0),
+        offset,
+        bytes,
+        atomic: false,
+    };
+    let binary = |op, to, a, b| Instruction::Binary {
+        op,
+        to: r(to),
+        a: r(a),
+        b: r(b),
+    };
+    let sixteen = |to| Instruction::Const {
+        to: r(to),
+        value: Value::I32(16),
+    };
+    let body = vec![
+        Instruction::Label(Label(3)),
+        Instruction::Load {
+            to: r(1),
+            access: at(0, Bytes::Two),
+            signed: false,
+        },
+        Instruction::Load {
+            to: r(4),
+            access: at(2, Bytes::One),
+            signed: false,
+        },
+        sixteen(5),
+        binary(Binary::Shl, 6, 4, 5),
+        binary(Binary::Or, 1, 1, 6),
+        Instruction::Store {
+            from: r(1),
+            access: at(0, Bytes::Two),
+        },
+        sixteen(7),
+        binary(Binary::ShrU, 8, 1, 7),
+        Instruction::Store {
+            from: r(8),
+            access: at(2, Bytes::One),
+        },
+        Instruction::Move {
+            to: r(2),
+            from: r(1),
+        },
+        Instruction::Return(vec![r(2)]),
+    ];
+    let odd = self::record("odd", vec![r(0)], vec![Type::I32], body);
+    assert_eq!(program.records, [odd]);
+}
+
+#[test]
+fn test_frontend_translate_extremes() {
+    // An atomic maximum loops over exchanges until memory holds the value it
+    // read.
+    let program = self::translate(
+        "define i64 @peak(ptr %p, i64 %v) {
+           %o = atomicrmw umax ptr %p, i64 %v seq_cst
+           ret i64 %o
+         }",
+    );
+    let [read, larger, other] = [5, 6, 8].map(self::int);
+    let [value, old, pick] = [1, 2, 7].map(self::wide);
+    let expected = self::wide(read.index);
+    let access = Access {
+        address: self::int(0),
+        offset: 0,
+        bytes: Bytes::Eight,
+        atomic: true,
+    };
+    let body = vec![
+        Instruction::Label(Label(3)),
+        Instruction::Label(Label(4)),
+        Instruction::Load {
+            to: expected,
+            access,
+            signed: false,
+        },
+        Instruction::Compare {
+            op: Compare::GtU,
+            to: larger,
+            a: expected,
+            b: value,
+        },
+        Instruction::Select {
+            to: pick,
+            condition: larger,
+            then: expected,
+            otherwise: value,
+        },
+        Instruction::Exchange {
+            to: old,
+            access,
+            expected,
+            replacement: pick,
+        },
+        Instruction::Compare {
+            op: Compare::Ne,
+            to: other,
+            a: old,
+            b: expected,
+        },
+        Instruction::Branch {
+            condition: other,
+            to: Label(4),
+        },
+        Instruction::Return(vec![old]),
+    ];
+    let parameters = vec![self::int(0), value];
+    let peak = self::record("peak", parameters, vec![Type::I64], body);
+    assert_eq!(program.records, [peak]);
+}
+
+#[test]
+fn test_frontend_translate_memory_rows() {
+    // The memory intrinsics of WebAssembly spell `MemorySize` and
+    // `MemoryGrow` over the one linear memory.
+    let program = self::translate(
+        "define i32 @grow(i32 %pages) {
+           %size = call i32 @llvm.wasm.memory.size.i32(i32 0)
+           %grown = call i32 @llvm.wasm.memory.grow.i32(i32 0, i32 %pages)
+           ret i32 %grown
+         }",
+    );
+    let [pages, size, grown, first, second] = [0, 1, 2, 4, 5].map(self::int);
+    let body = vec![
+        Instruction::Label(Label(3)),
+        Instruction::Const {
+            to: first,
+            value: Value::I32(0),
+        },
+        Instruction::MemorySize { to: size },
+        Instruction::Const {
+            to: second,
+            value: Value::I32(0),
+        },
+        Instruction::MemoryGrow { to: grown, pages },
+        Instruction::Return(vec![grown]),
+    ];
+    let grow = self::record("grow", vec![pages], vec![Type::I32], body);
+    assert_eq!(program.records, [grow]);
+}
+
+#[test]
+fn test_frontend_translate_barrier() {
+    // An empty inline assembly body, the barrier of `black_box`, reads as
+    // zero rows.
+    let program = self::translate(
+        "define void @kept(ptr %p) {
+           call void asm sideeffect \"\", \"r,~{memory}\"(ptr %p)
+           ret void
+         }",
+    );
+    let body = vec![Instruction::Label(Label(1)), Instruction::Return(vec![])];
+    let kept = self::record("kept", vec![self::int(0)], vec![], body);
+    assert_eq!(program.records, [kept]);
+}
+
+#[test]
 fn test_frontend_translate_stops() {
     // Text outside the grammar of LLVM stops as invalid data, and a construct
     // outside PolyASM IR as unsupported.
     let cases = [
         ("define i32 @f(", ErrorKind::InvalidData),
         (
-            "define i128 @f(i128 %a) { ret i128 %a }",
-            ErrorKind::Unsupported,
-        ),
-        (
-            "define double @f(double %a) {
-               %b = frem double %a, %a
-               ret double %b
+            "define i128 @f(double %a) {
+               %b = fptosi double %a to i128
+               ret i128 %b
              }",
             ErrorKind::Unsupported,
         ),
@@ -474,6 +660,13 @@ fn test_frontend_translate_stops() {
             ErrorKind::Unsupported,
         ),
         (
+            "define void @f() {
+               call void asm sideeffect \"nop\", \"\"()
+               ret void
+             }",
+            ErrorKind::Unsupported,
+        ),
+        (
             "declare void @\"polyasm.softmax\"(i32, i32, i32, i32)
              define void @f(i32 %a) {
                call void @\"polyasm.softmax\"(i32 9, i32 %a, i32 %a, i32 %a)
@@ -486,6 +679,204 @@ fn test_frontend_translate_stops() {
         let stop = LlvmFrontend.translate(text.as_bytes()).unwrap_err();
         assert_eq!(*stop.kind(), kind, "{text}");
     }
+}
+
+#[test]
+fn test_frontend_translate_wide() {
+    // An integer of more than 64 bits spans 64-bit words from the low one on,
+    // and every operation over it reads as rows over those words.
+    let (a, b) = (
+        0x1234_5678_9abc_def0_0fed_cba9_8765_4321_u128,
+        0x2_0003_u128,
+    );
+    let (x, y, z) = (a.cast_signed(), b.cast_signed(), -a.cast_signed());
+    let float = -(2.0_f64.powi(100) + 2.0_f64.powi(48));
+    let cases = [
+        (format!("%r = add i128 {x}, {y}"), a + b),
+        (format!("%r = sub i128 {y}, {x}"), b.wrapping_sub(a)),
+        (format!("%r = mul i128 {x}, {x}"), a.wrapping_mul(a)),
+        (format!("%r = udiv i128 {x}, {y}"), a / b),
+        (format!("%r = srem i128 {z}, {y}"), (z % y).cast_unsigned()),
+        (format!("%r = shl i128 {x}, 100"), a << 100),
+        (format!("%r = ashr i128 {z}, 70"), (z >> 70).cast_unsigned()),
+        (
+            format!("%c = icmp slt i128 {z}, {y}\n%r = zext i1 %c to i128"),
+            1,
+        ),
+        (
+            format!("%t = trunc i128 {z} to i64\n%r = sext i64 %t to i128"),
+            { u128::MAX << 64 | (z.cast_unsigned() & u128::from(u64::MAX)) },
+        ),
+        (
+            format!(
+                "%f = sitofp i128 {} to double
+                 %i = bitcast double %f to i64
+                 %r = zext i64 %i to i128",
+                -(1_i128 << 100 | 1 << 47 | 1)
+            ),
+            u128::from(float.to_bits()),
+        ),
+        (
+            "%w = zext i128 -1 to i256
+             %m = mul i256 %w, %w
+             %h = lshr i256 %m, 128
+             %r = trunc i256 %h to i128"
+                .into(),
+            u128::MAX - 1,
+        ),
+        (
+            format!(
+                "%p = call {{i128, i1}} @llvm.smul.with.overflow.i128(
+                        i128 {x}, i128 {y})
+                 %o = extractvalue {{i128, i1}} %p, 1
+                 %r = zext i1 %o to i128"
+            ),
+            1,
+        ),
+        (
+            format!(
+                "%r = call i128 @llvm.ssub.sat.i128(i128 {z}, i128 {})",
+                i128::MAX
+            ),
+            i128::MIN.cast_unsigned(),
+        ),
+        (format!("%r = call i128 @llvm.abs.i128(i128 {z}, i1 0)"), a),
+        (
+            format!("%r = call i128 @llvm.bswap.i128(i128 {x})"),
+            a.swap_bytes(),
+        ),
+        (
+            format!(
+                "%r = call i128 @llvm.cttz.i128(i128 {}, i1 0)",
+                1_i128 << 100
+            ),
+            100,
+        ),
+        ("%r = call i128 @llvm.cttz.i128(i128 0, i1 0)".into(), 128),
+        (
+            format!(
+                "%c = call i8 @llvm.scmp.i8.i128(i128 {z}, i128 {y})
+                  %r = sext i8 %c to i128"
+            ),
+            u128::MAX,
+        ),
+    ];
+    for (rows, answer) in cases {
+        let text = format!("define i128 @main() {{\n{rows}\nret i128 %r\n}}");
+        let halves = [answer, answer >> 64].map(|half| {
+            Value::I64(u64::try_from(half & u128::from(u64::MAX)).unwrap())
+        });
+        assert_eq!(self::run(&text), halves, "{rows}");
+    }
+}
+
+#[test]
+fn test_frontend_translate_vectors() {
+    // A vector holds one register per element: each operation over elements
+    // reads lane by lane, and inserts, extracts, shuffles and casts to other
+    // shapes move the registers of the elements.
+    let values = self::run(
+        "define {float, float, i128} @main() {
+           %a = insertelement <2 x float> poison, float 1.5, i64 0
+           %b = shufflevector <2 x float> %a, <2 x float> poison,
+                              <2 x i32> zeroinitializer
+           %c = fadd <2 x float> %b, <float 1.0, float 2.0>
+           %d = extractelement <2 x float> %c, i32 1
+           %e = fcmp olt <2 x float> %c, <float 3.0, float 3.0>
+           %f = select <2 x i1> %e, <2 x float> %c, <2 x float> zeroinitializer
+           %g = extractelement <2 x float> %f, i32 1
+           %v = bitcast <4 x i32> <i32 1, i32 2, i32 3, i32 4> to i128
+           %s = insertvalue {float, float, i128} poison, float %d, 0
+           %t = insertvalue {float, float, i128} %s, float %g, 1
+           %u = insertvalue {float, float, i128} %t, i128 %v, 2
+           ret {float, float, i128} %u
+         }",
+    );
+    let answer = [
+        Value::F32(3.5_f32.to_bits()),
+        Value::F32(0),
+        Value::I64(2 << 32 | 1),
+        Value::I64(4 << 32 | 3),
+    ];
+    assert_eq!(values, answer);
+}
+
+#[test]
+fn test_frontend_translate_floats() {
+    // `llvm.round`, `frem`, `llvm.is.fpclass`, `llvm.bitreverse`,
+    // `llvm.is.constant` and the truncation of WebAssembly read as rows of the
+    // base instructions with the answers of their definitions.
+    let values = self::run(
+        "define {double, double, double, i32, i32, i32, i64} @main() {
+           %a = call double @llvm.round.f64(double -2.5)
+           %b = frem double 5.3, -2.0
+           %c = frem double 1.0e300, 3.0
+           %d = call i1 @llvm.is.fpclass.f64(double -0.0, i32 32)
+           %e = call i1 @llvm.is.fpclass.f32(float 0x7FF0000000000000,
+                                             i32 639)
+           %f = call i3 @llvm.bitreverse.i3(i3 1)
+           %g = call i64 @llvm.wasm.trunc.signed.i64.f64(double -7.9)
+           %h = call i1 @llvm.is.constant.i32(i32 5)
+           %p = zext i1 %d to i32
+           %q = zext i1 %e to i32
+           %w = zext i3 %f to i32
+           %x = add i32 %w, %q
+           %y = zext i1 %h to i64
+           %z = add i64 %g, %y
+           %s = insertvalue {double, double, double, i32, i32, i32, i64}
+                            poison, double %a, 0
+           %t = insertvalue {double, double, double, i32, i32, i32, i64}
+                            %s, double %b, 1
+           %u = insertvalue {double, double, double, i32, i32, i32, i64}
+                            %t, double %c, 2
+           %v = insertvalue {double, double, double, i32, i32, i32, i64}
+                            %u, i32 %p, 3
+           %k = insertvalue {double, double, double, i32, i32, i32, i64}
+                            %v, i32 %q, 4
+           %l = insertvalue {double, double, double, i32, i32, i32, i64}
+                            %k, i32 %x, 5
+           %m = insertvalue {double, double, double, i32, i32, i32, i64}
+                            %l, i64 %z, 6
+           ret {double, double, double, i32, i32, i32, i64} %m
+         }",
+    );
+    let answer = [
+        Value::F64((-3.0_f64).to_bits()),
+        Value::F64((5.3_f64 % -2.0).to_bits()),
+        Value::F64((1.0e300_f64 % 3.0).to_bits()),
+        Value::I32(1),
+        Value::I32(1),
+        Value::I32(5),
+        Value::I64((-6_i64).cast_unsigned()),
+    ];
+    assert_eq!(values, answer);
+}
+
+#[test]
+fn test_frontend_translate_hints() {
+    // The call of the hint declaration names the call of a record that
+    // follows it, and the target direction keeps the hint on that call.
+    let program = self::translate(
+        "declare void @polyasm.hint(i8, i8)
+         define i32 @twice(i32 %a) {
+           %b = add i32 %a, %a
+           ret i32 %b
+         }
+         define i32 @main(i32 %a) {
+           %b = call i32 @twice(i32 %a)
+           call void @polyasm.hint(i8 1, i8 2)
+           %c = call i32 @twice(i32 %b)
+           ret i32 %c
+         }",
+    );
+    let hint = Hint {
+        record: 1,
+        call: 1,
+        attributes: Attributes::BOUNDED_MEMORY,
+        architecture: Architecture::Host,
+    };
+    assert_eq!(program.hints, [hint]);
+    assert_eq!(self::carry(&program).unwrap().hints, [hint]);
 }
 
 #[test]
@@ -560,6 +951,7 @@ fn test_frontend_target_keeps() {
             at: 16,
             bytes: b"poly".to_vec(),
         }],
+        hints: Vec::new(),
     };
     let carried = self::carry(&program).unwrap();
     let body = &carried.records[0].body;
@@ -734,6 +1126,81 @@ fn test_frontend_target_round_trip() {
 }
 
 #[test]
+fn test_frontend_target_charges() {
+    // A counter up to a bound the run names, whose turns hold the charges of
+    // fuel alone, carries on to the target in scalars: each landing charges
+    // the steps of its run and branches to a trap at the head of the record
+    // where the fuel falls short.
+    let mut program = self::translate(
+        "define i32 @main(i32 %n) {
+         entry:
+           br label %loop
+         loop:
+           %i = phi i32 [0, %entry], [%next, %loop]
+           %next = add i32 %i, 1
+           %more = icmp ult i32 %next, %n
+           br i1 %more, label %loop, label %exit
+         exit:
+           ret i32 %next
+         }",
+    );
+    program.globals.push(Value::I64(4096));
+    let [fuel, price] = [100, 101].map(self::wide);
+    let flag = self::int(102);
+    let charge = |steps| {
+        vec![
+            Instruction::Const {
+                to: price,
+                value: Value::I64(steps),
+            },
+            Instruction::GlobalGet {
+                to: fuel,
+                global: 0,
+            },
+            Instruction::Compare {
+                op: Compare::LtU,
+                to: flag,
+                a: fuel,
+                b: price,
+            },
+            Instruction::Branch {
+                condition: flag,
+                to: Label(99),
+            },
+            Instruction::Binary {
+                op: Binary::Sub,
+                to: fuel,
+                a: fuel,
+                b: price,
+            },
+            Instruction::GlobalSet {
+                global: 0,
+                from: fuel,
+            },
+        ]
+    };
+    let body = &mut program.records[0].body;
+    let mut charged = vec![
+        Instruction::Jump(Label(98)),
+        Instruction::Label(Label(99)),
+        Instruction::Trap,
+        Instruction::Label(Label(98)),
+    ];
+    let landing = |each: &Instruction| matches!(each, Instruction::Label(_));
+    for run in body.split_inclusive(landing) {
+        let steps = run.iter().map(|each| u64::from(!landing(each))).sum();
+        if steps > 0 {
+            charged.extend(charge(steps));
+        }
+        charged.extend_from_slice(run);
+    }
+    *body = charged;
+    let carried = self::carry(&program).unwrap();
+    assert_eq!(carried.globals, [Value::I64(4096)]);
+    assert!(carried.records[0].body.contains(&Instruction::Trap));
+}
+
+#[test]
 fn test_frontend_target_stops() {
     // A landing the record names zero times stops as invalid data, and an
     // import outside the program as invalid input.
@@ -761,6 +1228,19 @@ fn test_frontend_target_stops() {
 fn translate(text: &str) -> Program {
     let text = format!("target datalayout = \"e-p:32:32\"\n{text}");
     LlvmFrontend.translate(text.as_bytes()).unwrap()
+}
+
+/// Answers the values the entry of `text`, a module of 32-bit addresses,
+/// returns through the interpreted backend.
+fn run(text: &str) -> Vec<Value> {
+    let program = self::translate(text);
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut [],
+    };
+    InterpretBackend.compile(compile).unwrap().unwrap()
 }
 
 /// Carries `program` through LLVM onto the PolyASM machine ahead of time,

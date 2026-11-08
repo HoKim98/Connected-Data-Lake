@@ -56,8 +56,8 @@ case "$(uname -s)" in
     Darwin)
         CDL_PLATFORM=macos
         CDL_FORMAT=cask
-        command -v brew >/dev/null 2>&1 \
-            || fail 'Install Homebrew from https://brew.sh before running this installer.'
+        PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
+        export PATH
         ;;
     MINGW*|MSYS*|CYGWIN*)
         CDL_PLATFORM=windows
@@ -194,7 +194,16 @@ case "$CDL_FORMAT" in
         as_root apk add --allow-untrusted "$CDL_PACKAGE"
         ;;
     cask)
-        NONINTERACTIVE=1 HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask "$CDL_PACKAGE"
+        # The official native package installs Homebrew for Intel and Apple Silicon.
+        if ! command -v brew >/dev/null 2>&1; then
+            CDL_HOMEBREW_PACKAGE=$CDL_WORKDIR/Homebrew.pkg
+            download "$CDL_ORIGIN/downloads/Homebrew.pkg" "$CDL_HOMEBREW_PACKAGE"
+            as_root /usr/sbin/installer -pkg "$CDL_HOMEBREW_PACKAGE" -target /
+        fi
+        NONINTERACTIVE=1 HOMEBREW_NO_ASK=1 brew update
+        NONINTERACTIVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 \
+            HOMEBREW_DEVELOPER=1 \
+            brew install --cask "$CDL_PACKAGE"
         ;;
     winget)
         "$CDL_WINGET" install --manifest "$CDL_PACKAGE" \

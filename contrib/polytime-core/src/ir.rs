@@ -502,6 +502,35 @@ pub struct Record {
     pub body: Vec<Instruction>,
 }
 
+/// The architecture an offload hint asks for, as each machine names its own
+/// in its capabilities.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Architecture {
+    /// The architecture of the machine an instance enters on, the first one
+    /// offered.
+    #[default]
+    Current,
+    Polyasm,
+    Host,
+    Wasm,
+    Gpu,
+    Npu,
+    Dpu,
+    Fpga,
+    Ebpf,
+}
+
+/// One runtime heterogeneous offload hint: the call of ordinal `call` among
+/// the `Call` rows of the record `record` asks a machine of `architecture`
+/// to run the record it enters, which holds `attributes`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    pub record: u32,
+    pub call: u32,
+    pub attributes: Attributes,
+    pub architecture: Architecture,
+}
+
 /// One operation the environment serves, which `Host` calls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
@@ -532,4 +561,6 @@ pub struct Program {
     pub pages: u64,
     /// The bytes linear memory holds on entry.
     pub data: Vec<Data>,
+    /// The offload hints of the calls of the records.
+    pub hints: Vec<Hint>,
 }

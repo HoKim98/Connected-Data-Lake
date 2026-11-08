@@ -11,16 +11,20 @@
     <array>
         <string>/Library/Application Support/Data Pond/bin/wasm-direct-controller</string>
         <string>--subsystem</string>
-        <string>lifecycle,inventory,filesystem,desktop,vpn,relay</string>
+        <!-- 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다." -->
+        <string>accounts,lifecycle,inventory,filesystem,desktop,vpn,relay</string>
         <string>--config</string>
         <string>/Library/Application Support/Data Pond/controller.json</string>
         <string>--state</string>
-        <string>/Library/Application Support/Data Pond/state</string>
-        <string>--no-tray</string>
+        <string>/Library/Application Support/Data Pond</string>
         <string>daemon</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
+        <!-- 교시: "gstreamer 가 설치하는 의존성을 왜 니 좆대로 쳐 없애지? 의존성이 뭔지 몰라?" -->
+        <key>PATH</key><string>/Library/Frameworks/GStreamer.framework/Versions/1.0/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>DYLD_FALLBACK_LIBRARY_PATH</key><string>/Library/Application Support/Data Pond/lib:/Library/Frameworks/GStreamer.framework/Versions/1.0/lib:/usr/lib</string>
+        <key>GST_PLUGIN_SYSTEM_PATH_1_0</key><string>/Library/Frameworks/GStreamer.framework/Versions/1.0/lib/gstreamer-1.0</string>
         <key>GST_REGISTRY_DISABLE</key><string>yes</string>
         <key>GST_REGISTRY_UPDATE</key><string>no</string>
         <key>GST_REGISTRY_FORK</key><string>no</string>

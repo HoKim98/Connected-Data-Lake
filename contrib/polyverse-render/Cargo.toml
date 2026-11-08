@@ -12,10 +12,9 @@ workspace = true
 
 [features]
 default = []
-std = ["polytime/std"]
+std = []
 
 [dependencies]
-polytime = { workspace = true, features = ["machine-shader-engine"] }
 wgpu = { workspace = true, features = [
     "dx12",
     "metal",

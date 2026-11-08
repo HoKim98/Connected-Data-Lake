@@ -18,10 +18,9 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
-polyasm-format = { workspace = true }
+polylogy-graph = { workspace = true }
 polytime = { workspace = true, features = [
     "backend-aot",
-    "backend-jit",
     "frontend-polyasm",
     "machine-device",
     "machine-dpu",
@@ -36,11 +35,8 @@ polytime = { workspace = true, features = [
     "machine-ubpf",
     "machine-verilog",
     "machine-wasm",
-    "placement",
     "plugin-bounds",
     "plugin-loops",
-    "runtime-interpreter",
-    "std",
 ] }
 wasm-direct-core = { workspace = true, features = ["clap", "edma-blocking", "opentelemetry", "std", "tracing"] }
 wasm-direct-example-base = { workspace = true }

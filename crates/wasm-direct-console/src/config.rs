@@ -18,6 +18,8 @@ pub struct Config {
     pub assets: Assets,
     pub vpn: Vpn,
     pub controller_url: String,
+    // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+    pub controller_origins: Vec<String>,
     pub controller_installation: Option<ControllerInstallation>,
     pub auth_proxy_login: Option<String>,
     pub auth_proxy_logout: Option<String>,
@@ -59,6 +61,7 @@ impl Default for Config {
             assets: Assets::default(),
             vpn: Vpn::default(),
             controller_url: String::from("http://127.0.0.1:17832"),
+            controller_origins: Vec::new(),
             controller_installation: None,
             auth_proxy_login: None,
             auth_proxy_logout: None,
@@ -156,14 +159,17 @@ impl Config {
                     || self.issuer.ends_with('/')
                     || self.client_id.is_empty()))
             || self.data_root.is_empty()
-            || !self
-                .controller_url
-                .strip_prefix("http://")
-                .and_then(|address| {
-                    address.parse::<core::net::SocketAddr>().ok()
-                })
-                .is_some_and(|address| {
-                    address.ip().is_loopback() && address.port() != 0
+            // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+            || core::iter::once(&self.controller_url)
+                .chain(&self.controller_origins)
+                .any(|origin| {
+                    !origin.strip_prefix("http://")
+                        .and_then(|address| {
+                            address.parse::<core::net::SocketAddr>().ok()
+                        })
+                        .is_some_and(|address| {
+                            address.ip().is_loopback() && address.port() != 0
+                        })
                 })
             || self.issuer.bytes().any(|b| b <= 32 || b == 127)
         {

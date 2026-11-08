@@ -39,8 +39,11 @@ CDL_VERSION=${CDL_FULL_NAME#*_}
 CDL_VERSION=${CDL_VERSION%%_*}
 CDL_FAMILY=${CDL_FULL_NAME%%_*}_${CDL_FULL_NAME##*_}
 CDL_BYTES=$(wc -c < "$CDL_PACKAGE" | tr -d ' ')
+CDL_PACKAGE_SHA=$(sha256sum "$CDL_PACKAGE")
+CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
 CDL_METADATA=$(jq -cn --argjson bytes "$CDL_BYTES" --arg fullName "$CDL_FULL_NAME" \
-    '{bytes:$bytes,fullName:$fullName}')
+    --arg source "${CDL_ORIGIN%/}/downloads/blobs/$CDL_PACKAGE_SHA.blob" \
+    '{bytes:$bytes,fullName:$fullName,source:$source}')
 mkdir -p "$(dirname -- "$CDL_OUTPUT")"
 cat "$CDL_BOOTSTRAP" "$CDL_PACKAGE" > "$CDL_OUTPUT"
 printf '%s%016x%s' "$CDL_METADATA" "${#CDL_METADATA}" 'DataPondPackage!' >> "$CDL_OUTPUT"

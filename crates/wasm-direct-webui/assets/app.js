@@ -1104,7 +1104,8 @@ async function readInstallationPackages() {
     if(columns.length!==7)throw Error("The installer list is invalid.");
     const [platform,distribution,release,arch,format,,file]=columns;
     // 교시: "Windows 에서 무서명 MSIX 을 Winget 으로 설치하는 것이 원천 불가능하면, msix 대신 exe 설치 파일로 구성한다."
-    const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg"],windows:["exe","msix","winget"]};
+    // 교시: "맥OS 의 경우 brew cask 를 사용한다."
+    const formats={linux:["deb","rpm","pacman","apk"],macos:["pkg","cask"],windows:["exe","msix","winget"]};
     if(!formats[platform]?.includes(format) || !file.match(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/))throw Error("The installer list is invalid.");
     const key=[platform,distribution,release,arch,format].join("/");
     if(seen.has(key))throw Error("The installer list is invalid.");
@@ -1243,7 +1244,8 @@ function filesView() {
   fileDate ??= new Intl.DateTimeFormat("en-US",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
   // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
   // 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다."
-  if((fileLocation || fileRoute) && !nativeController())return heading("Filesystems","")+localControllerNotice();
+  // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+  if((fileLocation || fileRoute) && !nativeController())return heading("Filesystems","")+localControllerNotice()+`<section class="panel"><div class="file-toolbar"><nav class="file-breadcrumb" aria-label="Filesystem path">${button("file-home","/","small",'aria-label="All filesystems"')}</nav></div></section>`;
   if(fileLocation) {
     const parts=fileDirectory.path.split("/").filter(Boolean), writable=fileWritable();
     const crumb=(label,path,current=false)=>button("file-folder",escape(label),"small",`data-id="${escape(path)}" data-folder="${escape(path)}" ${controlAttributes(fileLocation.controller)}${current?' aria-current="location"':""}`);
@@ -1641,7 +1643,7 @@ function showFileMenu(row,x,y) {
   const entry=item?catalogLocations(item.controller).find(location=>location.id===item.id):fileEntry(path);if(!entry)return;closeFileMenu();
   const menu=document.createElement('div');menu.className='file-context-menu';menu.role='menu';menu.setAttribute('aria-label',`${entry.name} actions`);menu.innerHTML=item?fileRootActions(entry,id,true):fileActions(entry,path,true);document.body.append(menu);
   menu.fileOrigin=()=>[...(id?fileCatalog:fileTable).nodes.values()].find(row=>id?row.dataset.fileRoot===id:row.dataset.file===path);
-  menu.style.left=Math.max(8,Math.min(x,innerWidth-menu.offsetWidth-8))+"px";menu.style.top=Math.max(8,Math.min(y,innerHeight-menu.offsetHeight-8))+"px";
+  menu.style.left=Math.max(8,Math.min(x,document.documentElement.clientWidth-menu.offsetWidth-8))+"px";menu.style.top=Math.max(8,Math.min(y,document.documentElement.clientHeight-menu.offsetHeight-8))+"px";
   menu.querySelector('button:not(:disabled)')?.focus();
 }
 // 교시: "각 파일은 좌클릭 시 우측 탭이 열러 메타데이터 등을 자세히 보기를 할 수 있어야 하며"
@@ -1674,6 +1676,8 @@ main.addEventListener('keydown',event=>{const row=event.target.closest('[data-fi
   if(event.key===' '){event.preventDefault();inspectFile(row.dataset.file).catch(error=>notice(error.message,true));}
 });
 document.addEventListener('pointerdown',event=>{fileDrag=undefined;clearFileDrop();if(!event.target.closest('.file-context-menu'))closeFileMenu();});
+// 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+window.addEventListener('resize',closeFileMenu);
 document.addEventListener('keydown',event=>{const menu=$('.file-context-menu');if(!menu)return;
   if(event.key==='Escape'){event.preventDefault();closeFileMenu();return;}
   if(['ArrowDown','ArrowUp','Home','End','Tab'].includes(event.key)){event.preventDefault();const buttons=[...menu.querySelectorAll('button:not(:disabled)')],index=buttons.indexOf(document.activeElement);buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length]?.focus();}
@@ -1849,7 +1853,8 @@ async function refreshFiles() {
     const previous=fileDirectory,order={...fileSort};
     // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
     if(!location){loadFileLocations(true).catch(error=>notice(error.message,true));if(fileRoute&&online(fileRoute.controller))await restoreRoute();return;}
-    if(!fileOnline(location))return;
+    // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+    if(!nativeController() || !fileOnline(location))return;
     // 교시: "Windows 에서는 D: 와 같이 드라이브로"
     Object.assign(location,fileRoot(location.controller,location));
     let result=await directoryCatalog.read(location,previous.path,true,order);
@@ -2672,7 +2677,8 @@ async function action(name,id) {
   if(name==="rename-controller") return dialog("Device name","Sets the name shown in this workspace.",`<label>Name<input name="label" maxlength="256" required value="${escape(controllerName(id))}"></label>`,async data=>{await request(`/api/controllers/${id}`,"PUT",Object.fromEntries(data));await loadWorkspace();});
   if(name==="stop-controller") return dialog("Disconnect device",`This ends the remote connection of ${escape(controllerName(id))}. Run the controller on that device to connect again.`,"",async()=>{await request("/v1/shutdown","POST",{},true,id);if(id===localId)controller=false;else if(record(id))record(id).stopped=true;closeDrawer();render();});
   if(name==="file-home")return navigate("files","");
-  if(name==="file-open"){const item=JSON.parse(id);if(!online(item.controller))return;fileLocation=catalogLocations(item.controller).find(location=>location.id===item.id);return openDirectory();}
+  // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+  if(name==="file-open"){const item=JSON.parse(id);if(!online(item.controller))return;requireLocalController();fileLocation=catalogLocations(item.controller).find(location=>location.id===item.id);return openDirectory();}
   if(name==="file-folder")return openDirectory(id);
   if(name==="file-route-path"){writeRoute(routeURL("files","",{...fileRoute,path:id}));return restoreRoute();}
   if(name==="file-more")return openDirectory(fileDirectory.path,true);

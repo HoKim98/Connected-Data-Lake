@@ -292,11 +292,10 @@ fn build_guest(
     };
     let mut command = cargo(host, toolchain);
     command
-        .args(["-Z", "unstable-options", "build", "--lib", "--package"])
-        .arg(&args.package)
-        .arg("--artifact-dir")
-        .arg(layout.artifacts.join(artifact.directory()));
-    settle(&mut command, args, &layout.guest.join(artifact.directory()));
+        .args(["rustc", "--lib", "--crate-type", "cdylib", "--package"])
+        .arg(&args.package);
+    let mut built = layout.guest.join(artifact.directory());
+    settle(&mut command, args, &built);
     if let Some(features) = artifact.features() {
         command.arg("--features").arg(features);
     }
@@ -304,16 +303,27 @@ fn build_guest(
         Artifact::Native => {}
         Artifact::Wasm => {
             command.arg("--target").arg(WASM_TARGET);
+            built.push(WASM_TARGET);
         }
         Artifact::Poly => {
             let target = &args.polyasm_target;
             let backend = &args.polyasm_backend;
-            command.arg("--target").arg(target).arg("--config").arg(format!(
+            command.args(["-Zbuild-std=core,alloc", "--target", target]);
+            command.arg("--config").arg(format!(
                 "target.{target}.rustflags=[\"-Zcodegen-backend={backend}\"]"
             ));
+            built.push(target);
         }
     }
-    child::status(command)
+    let status = child::status(command)?;
+    if status == 0 {
+        let stem = args.package.replace('-', "_");
+        let directory = built.join(profile_directory(&args.profile));
+        fs::create_dir_all(layout.artifacts.join(artifact.directory()))?;
+        let file = directory.join(artifact.file(&stem));
+        fs::copy(file, layout.artifact(artifact, &stem))?;
+    }
+    Ok(status)
 }
 
 /// Measures every scenario on one lane.

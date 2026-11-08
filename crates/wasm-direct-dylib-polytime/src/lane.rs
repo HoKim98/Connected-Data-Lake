@@ -1,135 +1,92 @@
-//! The two lanes one PolyASM container answers, and the one door above them.
+//! The PolyASM lane: polytime instantiates a PolyASM image the way Wasmtime
+//! instantiates a WebAssembly module.
 //!
-//! A container is entered by emitting it into a shared object and loading the
-//! image, or by decoding it in this process and entering it where it stands.
-//! Which of the two a measurement was taken on is the whole of what the
-//! measurement is *of*, so the lane is declared by [`PolytimeMode`], carried by
-//! [`PolytimeLane`], and read off that one value by every host above.
-//!
-//! It stands here rather than in a host, because both lanes are this crate's:
-//! the image is written by [`crate::compile_shared_object`] under this
-//! engine's shape policy, the reservation an image runs against is
-//! [`crate::reserve_aot_guest_memory`], and the in-process lane is
-//! [`crate::work`]. A host that assembled the two would be writing this
-//! crate's rules a second time, and the binary that did wrote them three times
-//! and disagreed with itself: one command read the interpreter flag, one read
-//! nothing at all, and a third offered a single lane. All three then loaded
-//! whatever shared object happened to lie beside the container.
-//!
-//! # The emitted image is the run's own
-//!
-//! [`PolytimeLane::open`] emits into a directory the lane makes and removes,
-//! and loads the image it just wrote. A lane that took a sibling `.so` answers
-//! "did this run compile?" with whatever an earlier run, an earlier revision or
-//! another engine's flags left in the directory, which is a measurement of a
-//! stranger's artifact reported under this run's name. The container is the
-//! input, the image is the output, and neither stands in for the other.
+//! [`PolytimeLane::open`] reads a container through the PolyASM frontend of a
+//! `polytime::Runtime`. Each [`PolytimeTemplate::instantiate`] lays the guest
+//! state of the program on a fresh host machine, whose imports run the host
+//! functions wasm-direct links under their names, and enters the records a
+//! work publishes under the names
+//! `wasm-direct::guest::<namespace>::<name>::<kind>` there, so a work answers
+//! the calls of
+//! [`::wasm_direct_core::dylib::handle::GuestWorkHandle`] the way a Wasmtime
+//! work does. [`PolytimeMode`] names the backend that lowers each record onto
+//! the host machine.
 
-extern crate alloc;
-extern crate std;
-
+#[cfg(feature = "clap")]
+use alloc::borrow::ToOwned;
 use alloc::{
-    borrow::ToOwned,
-    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
     string::{String, ToString},
+    sync::Arc,
+    vec,
     vec::Vec,
 };
-use core::{
-    ffi::c_void,
-    sync::atomic::{AtomicUsize, Ordering},
-};
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-    thread_local,
-};
+use core::{alloc::Layout, ffi::c_void, mem, ptr};
+use std::{fs, path::Path};
 
+use polytime::{
+    Runtime,
+    backend_aot::AotBackend,
+    backend_jit::JitBackend,
+    core::{
+        consts::PAGE,
+        frontend::Frontend,
+        ir::{Instruction, Program, Type, Value},
+        machine::Environment,
+    },
+    frontend_polyasm::PolyasmFrontend,
+    machine_host::HostMachine,
+    machine_wasm::WasmMachine,
+};
 use wasm_direct_core::{
     dylib::{
         Symbol,
-        abi::{GuestFutureLayout, GuestPoll},
-        handle::GuestWorkHandle,
+        abi::{CURRENT_GUEST, GuestFutureLayout, GuestLayout, GuestPoll},
+        get_symbol, get_symbol_regex,
+        handle::{GuestWorkHandle, GuestWorkHandleExt},
         native::NativeWorkModule,
     },
-    error::{bail, error},
-    primitive::U64Primitive,
+    edma::result::Return,
+    error::{ErrorKind, bail},
+    primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
     result::Result,
+    runtime::{self, Func, GenericType, PrimitiveType},
 };
 
-use crate::{
-    PolytimeEngine, PolytimeEngineBuilder,
-    image::{Module, Template, Work},
-    work::{JitModule, JitTemplate, JitWork},
-};
+use crate::consts::{ALLOC, DEALLOC};
 
-/// Which lane a PolyASM container retires its instructions on.
-///
-/// Declared, ahead of every discovery. A run that reports one lane's name over
-/// the other lane's time has recorded a falsehood, and the two lanes differ by
-/// far more than a constant factor, so no reading of one recovers the other.
-///
-/// [`PolytimeMode::Aot`] emits the container into a shared object under this
-/// engine's shape policy, into a directory the lane makes, and
-/// enters the image it wrote. Every access an image forms is absolute, so a
-/// work of it runs against the reservation the thread entering it made.
-///
-/// [`PolytimeMode::Jit`] writes zero files: the container is carried into
-/// this host's code and loaded into this process's memory when the lane opens
-/// it, and its works are entered there against the reservation the entering
-/// thread made, exactly as an emitted image's are.
-///
-/// [`PolytimeMode::Interpret`] writes nothing and loads nothing: the container
-/// is decoded, linked and stepped here, and each work carries a guest memory
-/// of its own rather than a reservation its thread shares. Which backend
-/// retires a step is what `--polytime-interpreter` admits, and a build that
-/// compiled none answers this lane with a stop rather than with another lane.
+/// Which backend lowers the records of a PolyASM container onto the host
+/// machine.
 ///
 /// Each variant carries one plain line of its own, because a `clap` value
-/// enum prints those lines on a `--help` page: they render no markup and they
-/// are read at a glance. What a lane *is* is stated above instead.
+/// enum prints those lines on a `--help` page.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::ValueEnum))]
 pub enum PolytimeMode {
-    /// emit a shared object, then enter the emitted image
+    /// lower every record when a work is instantiated
     #[default]
     Aot,
-    /// load the container's code into this process, then enter it
+    /// lower each record when a work first enters it
     Jit,
-    /// step the container in this process
-    Interpret,
 }
 
 impl PolytimeMode {
     /// Answers what this lane is called where a report names it.
-    ///
-    /// The same two words the flag takes, so a row carrying a lane and a
-    /// command line declaring one are read against each other without a
-    /// table between them.
     #[inline]
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Aot => "aot",
             Self::Jit => "jit",
-            Self::Interpret => "interpret",
         }
     }
 }
 
 /// A PolyASM lane, as a host that enters a container asks for it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
 pub struct PolytimeLaneBuilder {
-    #[cfg_attr(feature = "clap", command(flatten))]
-    engine: PolytimeEngineBuilder,
-
-    #[cfg_attr(feature = "clap", command(flatten))]
-    settings: crate::settings::PolytimeSettings,
-
     /// Which lane a PolyASM container is entered on
     #[cfg_attr(
         feature = "clap",
@@ -141,50 +98,6 @@ pub struct PolytimeLaneBuilder {
         )
     )]
     mode: PolytimeMode,
-
-    /// Guest work to start when each container opens, as namespace::name
-    #[cfg_attr(
-        feature = "clap",
-        arg(long = "polytime-startup", env = "POLYTIME_STARTUP")
-    )]
-    startup: Option<String>,
-
-    /// Whether a resident NPU deployment holds each work boundary until it
-    /// serves
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-npu-wait",
-            env = "POLYTIME_NPU_WAIT",
-            value_parser = ::clap::builder::FalseyValueParser::new(),
-        )
-    )]
-    npu_wait: bool,
-
-    /// Where a stepped run writes its warm-up record: dynamic steps per
-    /// program step, calls per record and the captured calls a lifted region
-    /// is admitted against
-    #[cfg(feature = "runtime-interpreter")]
-    #[cfg_attr(
-        feature = "clap",
-        arg(long = "polytime-observe", value_name = "DIR")
-    )]
-    observe: Option<::std::path::PathBuf>,
-}
-
-impl Default for PolytimeLaneBuilder {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            engine: PolytimeEngineBuilder::default(),
-            settings: crate::settings::PolytimeSettings::default(),
-            mode: PolytimeMode::default(),
-            startup: None,
-            npu_wait: false,
-            #[cfg(feature = "runtime-interpreter")]
-            observe: None,
-        }
-    }
 }
 
 impl PolytimeLaneBuilder {
@@ -195,128 +108,20 @@ impl PolytimeLaneBuilder {
         self.mode
     }
 
-    /// Creates a [`PolytimeLane`], and makes what the declared lane needs.
-    ///
-    /// A lane this build retires no step on is stopped here rather than where
-    /// a guest is entered, because the stop is a property of the build and
-    /// the flags and is knowable before a container is read. The directory the
-    /// emitted lane writes into is made here for the same reason: a run whose
-    /// images find no home fails before it has measured anything.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "polytime_lane_build",
-        level = Level::INFO,
-        err(Display),
-    )]
+    /// Creates a [`PolytimeLane`].
+    #[inline]
     pub fn build(&self) -> Result<PolytimeLane> {
-        crate::settings::publish(self.settings.clone());
-        let mode = self.mode;
-        let startup = self.startup.as_deref().map(|value| {
-            let Some((namespace, name)) = value
-                .split_once(crate::consts::STARTUP_SEPARATOR)
-                .filter(|(namespace, name)| {
-                    !namespace.is_empty() && !name.is_empty()
-                })
-            else {
-                bail!(InvalidInput, "startup work requires namespace::name")
-            };
-            Ok(Symbol {
-                namespace: namespace.to_owned(),
-                name: name.to_owned(),
-            })
-        }).transpose()?;
-        let engine = self.engine.build()?;
-        #[cfg(feature = "runtime-interpreter")]
-        if let Some(directory) = &self.observe {
-            let mut machine = ::polytime_machine_npu::RngdMachine::default();
-            machine.observe = Some(directory.clone());
-            ::polytime::observe(::polytime_core::warm::ObserverFactory::from(
-                machine,
-            ));
-        }
-
-        let images = match mode {
-            PolytimeMode::Aot | PolytimeMode::Jit => {
-                Some(::tempfile::TempDir::new()?)
-            }
-            PolytimeMode::Interpret => {
-                self::steppable(&engine)?;
-                None
-            }
-        };
-        Ok(PolytimeLane {
-            emitted: AtomicUsize::new(0),
-            engine,
-            images,
-            mode,
-            startup,
-            npu_wait: self.npu_wait,
-        })
+        Ok(PolytimeLane { mode: self.mode })
     }
 }
 
-/// The engine every container is emitted and entered through, and the lane it
-/// is entered on.
+/// The lane every container of a run is entered on.
+#[derive(Clone, Debug)]
 pub struct PolytimeLane {
-    /// How many images this lane has emitted, which is what parts their
-    /// directories.
-    ///
-    /// Two containers of one request carry the same file name from
-    /// different directories, and a second emission sharing a directory would
-    /// overwrite a file the loader has already mapped. Each image therefore
-    /// gets a numbered directory of its own and keeps the container's name
-    /// inside it, which is the name a profile report attributes samples to.
-    emitted: AtomicUsize,
-
-    /// The engine both lanes read their policy off.
-    engine: PolytimeEngine,
-
-    /// Where the emitted lane writes this run's images, made where the lane is
-    /// declared and removed when the lane is dropped.
-    ///
-    /// Held for the whole run rather than per container: an image dropped
-    /// early is a file `perf` reads no symbol out of afterwards, and a work
-    /// lent by a template outlives the call that opened it.
-    images: Option<::tempfile::TempDir>,
-
-    /// The lane every container of this run is entered on.
     mode: PolytimeMode,
-
-    /// The guest work the runtime retains alongside served requests.
-    startup: Option<Symbol<String>>,
-
-    /// Whether a resident NPU deployment of an emitted container holds each
-    /// work boundary until it serves.
-    npu_wait: bool,
 }
 
 impl PolytimeLane {
-    /// Creates the lane an embedded host serves a container on.
-    ///
-    /// The one place a lane is settled by what an image publishes rather than
-    /// by a caller's preference. A served work is handed its request through a
-    /// block allocated in the guest's own heap, and an image publishes one
-    /// entry point per lifecycle role of a work and no door onto that heap:
-    /// the allocator record its entry stubs reserve a work's state through is
-    /// internal to the image. So a served container is entered where it
-    /// stands.
-    ///
-    /// Nothing is stopped here. A host that serves reaches this before it has
-    /// been handed anything, and a stop at that moment would stop a gateway
-    /// that only ever serves guests of other engines. What the lane leaves
-    /// open is answered when a container is opened on it.
-    #[inline]
-    #[must_use]
-    pub const fn hosted(engine: PolytimeEngine) -> Self {
-        Self {
-            emitted: AtomicUsize::new(0),
-            engine,
-            images: None,
-            mode: PolytimeMode::Interpret,
-            startup: None,
-            npu_wait: false,
-        }
-    }
-
     /// Returns the lane every container of this lane is entered on.
     #[inline]
     #[must_use]
@@ -324,1193 +129,644 @@ impl PolytimeLane {
         self.mode
     }
 
-    /// Opens one container on the declared lane.
-    ///
-    /// The AOT lane reads work declarations from the container's sections.
-    /// These declarations need no interpreted module or host placement; the
-    /// emitter links and checks the executable before any work is entered.
-    ///
-    /// The emitted lane compiles here and loads what it just compiled, so the
-    /// image a work is cut from is this process's own output and the question
-    /// "did this run compile?" is answered by this call rather than by the
-    /// contents of a directory.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "polytime_lane_open",
-        level = Level::INFO,
-        fields(mode = ?self.mode, poly = ?poly),
-        err(Display),
-    )]
+    /// Reads one container through the PolyASM frontend of a runtime.
     pub fn open(&self, poly: &Path) -> Result<PolytimeModule> {
-        let (held, mut works, width) = match self.mode {
-            PolytimeMode::Aot => {
-                // A width-unfixed image becomes the fixed-width image of this
-                // engine's instance width here, and every stage below reads
-                // that image by its path.
-                let poly = &match self.images.as_ref() {
-                    Some(images) => self.engine.port_file(
-                        poly,
-                        &images.path().join("ports").join(
-                            self.emitted
-                                .fetch_add(1, Ordering::Relaxed)
-                                .to_string(),
-                        ),
-                    )?,
-                    None => poly.to_owned(),
-                };
-                let progress = crate::settings::settings().aot_progress;
-                if progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT reads work declarations"
-                    );
-                }
-                let bytes = fs::read(poly)?;
-                let width = crate::emitter::pointer_width(&bytes)?;
-                let works = self::aot_works(&bytes)?;
-                if progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT found {} named works",
-                        works.len()
-                    );
-                }
-                let (object, offloads) = self.emit(poly, &bytes)?;
-                if crate::settings::settings().aot_progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT opens shared object {}",
-                        object.display()
-                    );
-                }
-                // SAFETY: the object is the one this call just emitted from
-                // the container it was handed, so its initialization routines
-                // are this crate's own emitter's output.
-                let module = unsafe { self::open_object(&object) }?;
-                if crate::settings::settings().aot_progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT opened shared object"
-                    );
-                }
-                (
-                    Held::Image {
-                        module: Module::Library(module),
-                        poly: poly.to_owned(),
-                        offloads,
-                        lane: PolytimeMode::Aot,
-                    },
-                    works,
-                    width,
-                )
-            }
-            PolytimeMode::Jit => {
-                // The width-unfixed container becomes the fixed-width one of
-                // this engine's instance width; the reservation every work
-                // runs against is read off it by its path.
-                let poly = &match self.images.as_ref() {
-                    Some(images) => self.engine.port_file(
-                        poly,
-                        &images.path().join("ports").join(
-                            self.emitted
-                                .fetch_add(1, Ordering::Relaxed)
-                                .to_string(),
-                        ),
-                    )?,
-                    None => poly.to_owned(),
-                };
-                let bytes = fs::read(poly)?;
-                let width = crate::emitter::pointer_width(&bytes)?;
-                let works = self::aot_works(&bytes)?;
-                let memory = crate::emitter::load_through_llvm(&bytes)?;
-                (
-                    Held::Image {
-                        module: Module::Memory(memory),
-                        poly: poly.to_owned(),
-                        offloads: None,
-                        lane: PolytimeMode::Jit,
-                    },
-                    works,
-                    width,
-                )
-            }
-            PolytimeMode::Interpret => {
-                let read = fs::read(poly)?;
-                let bytes = self.engine.port(&read)?;
-                self::check_unowned_bytes(bytes)?;
-                let width = crate::emitter::pointer_width(bytes)?;
-                let decoded = self.engine.load_bytes(bytes)?;
-                let mut works = Vec::new();
-                for id in decoded.ids() {
-                    let template = decoded.get(id)?;
-                    let Some((namespace, name)) = template.named() else {
-                        continue;
-                    };
-                    works.push((
-                        Symbol { namespace, name },
-                        id,
-                        template.manifest_bytes()?.to_vec(),
-                    ));
-                }
-                self::steppable(&self.engine)?;
-                (Held::Stepped(decoded), works, width)
-            }
-        };
-        works.sort_by(|left, right| left.0.cmp(&right.0));
-        let module = PolytimeModule { held, works, width };
-        if let Some(symbol) = &self.startup {
-            // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-            crate::work::startup(&module, symbol)?;
-        }
-        Ok(module)
-    }
-
-    /// Emits one container into a directory this lane owns, and answers where.
-    ///
-    /// The initialization step of the emitted lane. Nothing here looks beside
-    /// the container, so what is opened afterwards is the image these bytes
-    /// produced under this engine's shape policy.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "polytime_lane_emit",
-        level = Level::INFO,
-        fields(poly = ?poly),
-        err(Display),
-    )]
-    fn emit(
-        &self,
-        poly: &Path,
-        bytes: &[u8],
-    ) -> Result<(PathBuf, Option<Arc<crate::offload::OffloadModule>>)> {
-        let Some(images) = self.images.as_ref() else {
-            bail!(
-                Unsupported,
-                "this lane emits nothing, so {} is written nowhere",
-                poly.display(),
-            )
-        };
-        let nth = self.emitted.fetch_add(1, Ordering::Relaxed);
-        let dir = images.path().join(nth.to_string());
-        fs::create_dir_all(&dir)?;
-        // NPU-hinted call sites bind to the offload module here; their device
-        // stages compile from the calls the guest makes during warm-up, and a
-        // container without one emits its plain image. Outputs stay on the
-        // device until a guest access or a later call reads them;
-        // `--polytime-lazy=false` brings every output back as its call
-        // returns.
-        // The LLVM target hands every resident call site the linear call
-        // protocol; the machine-host lane keeps the source call protocol.
-        let linear = crate::emitter::linear_offloads();
-        let lazy = crate::settings::settings().lazy;
-        let offloads = match crate::offload::open(
-            bytes,
-            lazy,
-            linear,
-            self.npu_wait,
-        ) {
-            Ok(module) => module.map(Arc::new),
-            Err(error) => {
-                ::wasm_direct_core::tracing::warn!(
-                    "Polytime offload of {}: {error}; hinted calls use their \
-                     source bodies",
-                    poly.display()
-                );
-                None
-            }
-        };
-        let object = if let Some(resident) = &offloads {
-            let object = dir.join("module.so");
-            crate::emitter::compile_with_offloads(
-                poly,
-                &object,
-                self.engine.shape(),
-                resident.bindings(),
-            )?;
-            ::wasm_direct_core::tracing::info!(
-                "Polytime prepared {} resident call sites",
-                resident.bindings().len()
-            );
-            object
-        } else {
-            self::emit_into(&self.engine, poly, &dir)?
-        };
-
-        ::wasm_direct_core::tracing::debug!(
-            "Emitted a PolyASM image: {} -> {}",
-            poly.display(),
-            object.display(),
-        );
-        Ok((object, offloads))
+        let source = fs::read(poly)?;
+        let program = PolyasmFrontend.translate(&source)?;
+        let records = (0..)
+            .zip(&program.records)
+            .map(|(record, each)| (each.name.clone(), record))
+            .collect();
+        let imports = self::link(&program)?;
+        Ok(PolytimeModule(Arc::new(PolytimeModuleInner {
+            mode: self.mode,
+            source,
+            program,
+            records,
+            imports,
+        })))
     }
 }
 
-/// One work an emitted image declares: its symbol, its identity and its
-/// manifest bytes.
-type AotWork = (Symbol<String>, u32, Vec<u8>);
+/// A global PolyASM work module.
+#[derive(Clone, Debug)]
+pub struct PolytimeModule(Arc<PolytimeModuleInner>);
 
-/// Discovers the work declarations needed by an emitted image.
-/// The executable and lifecycle codecs read their own wire formats here;
-/// the AOT emitter subsequently links and checks the complete image.
-fn aot_works(bytes: &[u8]) -> Result<Vec<AotWork>> {
-    use ::polyasm_format::{SectionKind, executable, work};
-
-    let container =
-        crate::map_result(::polytime_core::portable::container::decode(bytes))?;
-    let mut executable_section = None;
-    for section in &container.sections {
-        if section.standardized_kind() == SectionKind::PolytimeExecutable
-            && executable_section.replace(section).is_some()
-        {
-            bail!(
-                InvalidData,
-                "PolyASM container has multiple executable sections"
-            )
-        }
-    }
-    let section = executable_section.ok_or_else(|| {
-        error!(InvalidData, "PolyASM container has no executable section")
-    })?;
-    let image = executable::decode(section)
-        .map_err(|error| error!(InvalidData, "PolyASM executable: {error}"))?;
-    let function_count =
-        u32::try_from(image.functions().len()).map_err(|_| {
-            error!(InvalidData, "PolyASM executable has too many functions")
-        })?;
-    if function_count != container.header.function_count
-        || image.entry() != container.header.entry
-    {
-        bail!(
-            InvalidData,
-            "PolyASM executable disagrees with its container header"
-        )
-    }
-    let lifecycle =
-        work::decode_for_module(&container.sections, function_count)
-            .map_err(|error| {
-                error!(InvalidData, "PolyASM work table: {error}")
-            })?
-            .ok_or_else(|| {
-                error!(InvalidData, "PolyASM container publishes no work table")
-            })?;
-    self::check_unowned(&image, Some(&lifecycle))?;
-    let mut works = Vec::with_capacity(lifecycle.works.len());
-    for work in &lifecycle.works {
-        let Some(start) = usize::try_from(work.start)
-            .ok()
-            .and_then(|index| image.functions().get(index))
-        else {
-            bail!(InvalidData, "PolyASM work start record is absent")
-        };
-        let Some((namespace, name)) =
-            crate::symbol::work_label(start.name(), work::Role::Start)
-        else {
-            continue;
-        };
-        let manifest = ::core::ffi::CStr::from_bytes_with_nul(&work.manifest)
-            .map_err(|_| {
-            error!(InvalidData, "PolyASM work publishes no valid manifest")
-        })?;
-        works.push((
-            Symbol {
-                namespace: namespace.to_owned(),
-                name: name.to_owned(),
-            },
-            work.id,
-            manifest.to_bytes().to_vec(),
-        ));
-    }
-    Ok(works)
-}
-
-/// Stops an image that publishes a record its work table and
-/// wasm-direct-core leave unowned, naming every such record.
-///
-/// [`::polytime_core::portable::link::unowned_records`] decides which records
-/// those are and the linker stops the image on the first of them. This is
-/// the reader that holds the names, so the stop a lane answers names each
-/// symbol a guest published by hand rather than a record number.
-fn check_unowned(
-    image: &::polyasm_format::executable::Image,
-    table: Option<&::polyasm_format::work::Table>,
-) -> Result<()> {
-    let unowned =
-        ::polytime_core::portable::link::unowned_records(image, table);
-    if unowned.is_empty() {
-        return Ok(());
-    }
-    let named = unowned
-        .iter()
-        .map(|(record, name)| ::alloc::format!("`{name}` (record {record})"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    bail!(
-        PermissionDenied,
-        "PolyASM image publishes {named} outside its work table and \
-         wasm-direct-core; a guest publishes a function only through \
-         #[export] or #[offload]"
-    )
-}
-
-/// Reads one container far enough to name what it publishes, and stops it
-/// where [`check_unowned`] does.
-fn check_unowned_bytes(bytes: &[u8]) -> Result<()> {
-    use ::polyasm_format::{SectionKind, executable, work};
-
-    let container =
-        crate::map_result(::polytime_core::portable::container::decode(bytes))?;
-    let Some(section) = container.sections.iter().find(|section| {
-        section.standardized_kind() == SectionKind::PolytimeExecutable
-    }) else {
-        return Ok(());
-    };
-    let image = executable::decode(section)
-        .map_err(|error| error!(InvalidData, "PolyASM executable: {error}"))?;
-    let function_count =
-        u32::try_from(image.functions().len()).map_err(|_| {
-            error!(InvalidData, "PolyASM executable has too many functions")
-        })?;
-    let lifecycle =
-        work::decode_for_module(&container.sections, function_count).map_err(
-            |error| error!(InvalidData, "PolyASM work table: {error}"),
-        )?;
-    self::check_unowned(&image, lifecycle.as_ref())
-}
-
-impl PolytimeEngine {
-    /// Compiles one container into a caller-named shared object.
-    ///
-    /// Unlike [`Self::precompile`], the destination is exact. A multi-format
-    /// build names each artifact itself so that a generated WebAssembly module
-    /// becomes the input of the Wasmtime precompiler at once, straight from
-    /// its own path.
-    pub fn compile_shared_object(
-        &self,
-        source: &Path,
-        destination: &Path,
-    ) -> Result<()> {
-        let ports = ::tempfile::TempDir::new()?;
-        crate::compile_shared_object(
-            &self.port_file(source, ports.path())?,
-            destination,
-            self.shape(),
-        )
-    }
-
-    /// Compiles one container into a standalone WebAssembly module.
-    pub fn compile_wasm(
-        &self,
-        source: &Path,
-        destination: &Path,
-    ) -> Result<()> {
-        let ports = ::tempfile::TempDir::new()?;
-        crate::compile_wasm_module(
-            &self.port_file(source, ports.path())?,
-            destination,
-            self.shape(),
-        )
-    }
-
-    /// Leaves an emitted image for every container, in a directory a caller
-    /// names.
-    ///
-    /// What a build command does and what no run does. An image left where a
-    /// later process finds it is an artifact for a reader, a disassembler or a
-    /// debugger, apart from every input a measurement takes: [`PolytimeLane`]
-    /// emits its own, so the lane loads none of what is written here.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "polytime_precompile",
-        level = Level::INFO,
-        fields(files = ?files, dir = ?dir),
-        err(Display),
-    )]
-    pub fn precompile(&self, files: &[PathBuf], dir: &Path) -> Result<()> {
-        let ports = ::tempfile::TempDir::new()?;
-        for source in files {
-            if source.extension().is_none_or(|ext| ext != "poly") {
-                continue;
-            }
-            let destination = self::emit_into(
-                self,
-                &self.port_file(source, ports.path())?,
-                dir,
-            )?;
-
-            ::wasm_direct_core::tracing::debug!(
-                "Compiled a PolyASM shared object: {}",
-                destination.display(),
-            );
-        }
-        Ok(())
-    }
-}
-
-/// Stops an in-process lane this build retires no step on.
-///
-/// The lane a build leaves out at will. What steps a body in this process is
-/// the backend `--polytime-interpreter` admits, and a build that compiled none
-/// answers every work with `LaneUnavailable` once the container has already
-/// been decoded, the routes registered and the request accepted. Asked here,
-/// the same fact is a stop that names the two ways out.
-fn steppable(engine: &PolytimeEngine) -> Result<()> {
-    if engine.interpreter() {
-        return Ok(());
-    }
-    bail!(
-        Unsupported,
-        "the in-process lane retires no step in this build, so a container \
-         enters elsewhere: name `--polytime-mode aot` to enter the \
-         image this run emits, or build with `runtime-interpreter` and pass \
-         `--polytime-interpreter` to step one",
-    )
-}
-
-/// Emits one container into `dir`, and answers where the image landed.
-///
-/// The one call that turns a container into an image, so the shape policy an
-/// image was written under is this engine's on every door that writes one.
-#[::wasm_direct_core::tracing::instrument(
-    name = "polytime_emit_into",
-    level = Level::INFO,
-    fields(poly = ?poly, dir = ?dir),
-    err(Display),
-)]
-fn emit_into(
-    engine: &PolytimeEngine,
-    poly: &Path,
-    dir: &Path,
-) -> Result<PathBuf> {
-    let Some(name) =
-        poly.with_extension("so").file_name().map(ToOwned::to_owned)
-    else {
-        bail!(
-            InvalidInput,
-            "{} names no file to emit an image from",
-            poly.display(),
-        )
-    };
-    let object = dir.join(name);
-    crate::compile_shared_object(poly, &object, engine.shape())?;
-    Ok(object)
-}
-
-/// Opens one native module, and stops what this process leaves unentered.
-///
-/// The door every host opens a shared object through. An object that reaches
-/// guest memory is an emitted PolyASM image: it forms every access against an
-/// absolute address standing in a reservation its own thread made, so entering
-/// one as a plain native guest takes the first access to memory nothing mapped
-/// and the process dies of signal eleven before any work reports anything.
-/// Every measuring script reads that status as the guest having failed, when
-/// what failed is which lane the object was handed to.
-///
-/// The image is asked rather than the filesystem. An object that reaches guest
-/// memory imports the base of it, and one free of that import is a native guest
-/// that genuinely needs no mapping, which is the one distinction a `.poly`
-/// lying beside the object leaves undrawn: a container that was moved, renamed
-/// or left uncopied looks exactly like a guest that had none.
-///
-/// An image is entered through [`PolytimeLane`] and through nothing else, and
-/// the lane emits its own, so the stop names the container instead of the
-/// image.
-///
-/// # Safety
-///
-/// The obligation is [`NativeWorkModule::new`]'s: opening a library runs its
-/// initialization routines, which is conceptually a call of an unknown foreign
-/// function, and unloading it runs its termination routines.
-#[::wasm_direct_core::tracing::instrument(
-    name = "polytime_open_native",
-    level = Level::INFO,
-    fields(object = ?object),
-    err(Display, level = Level::WARN),
-)]
-pub unsafe fn open_native(object: &Path) -> Result<NativeWorkModule> {
-    if crate::addresses_guest_memory(object)? {
-        bail!(
-            InvalidInput,
-            "{} addresses guest memory, so it is a PolyASM image emitted from \
-             a container, apart from native guests: hand this command the \
-             container it was emitted from, which is the input the PolyASM \
-             lane takes, and the image entered is the one that lane writes",
-            object.display(),
-        )
-    }
-    // SAFETY: the obligation is forwarded whole to this caller.
-    unsafe { self::open_object(object) }
-}
-
-/// Opens one shared object a guest of it is entered through.
-///
-/// The half [`open_native`] shares with the lane that emits its own images. An
-/// emitted image reaches guest memory and a native guest stays clear of it,
-/// which is the whole of what parts the two doors; everything after that
-/// question is this.
-///
-/// The library is linked with `-z now`, so every strong import of it resolves
-/// at the moment it is opened, and the loader answers a library with an
-/// unresolved import with one name and a status. The boundary to
-/// [`::wasm_direct_core::error::Error`] keeps the status alone, so a caller of
-/// a measurement build is left holding the two words `invalid data` and
-/// nothing about which file or which symbol. Asked here instead, every strong
-/// import this process defines nothing for is named in the stop: a process
-/// missing thirty-six entry symbols that is told about one fixes nothing and
-/// is told about the next.
-///
-/// # Safety
-///
-/// The obligation is [`open_native`]'s.
-#[::wasm_direct_core::tracing::instrument(
-    name = "polytime_open_object",
-    level = Level::INFO,
-    fields(object = ?object),
-    err(Display, level = Level::WARN),
-)]
-unsafe fn open_object(object: &Path) -> Result<NativeWorkModule> {
-    let progress = crate::settings::settings().aot_progress;
-    if progress {
-        ::wasm_direct_core::tracing::info!("Polytime AOT inspects imports");
-    }
-    let missing = crate::unresolved_imports(object)?;
-    if progress {
-        ::wasm_direct_core::tracing::info!("Polytime AOT inspected imports");
-    }
-    if !missing.is_empty() {
-        bail!(
-            InvalidInput,
-            "{} strong imports of {} are defined by nothing in this process, \
-             and its loader resolves every one of them at open: {missing:?}",
-            missing.len(),
-            object.display(),
-        )
-    }
-    let path: ::wasm_direct_core::path::PathBuf =
-        object.to_owned().try_into()?;
-    if progress {
-        ::wasm_direct_core::tracing::info!("Polytime AOT loads native module");
-    }
-    // SAFETY: the obligation is forwarded whole to this caller.
-    match unsafe { NativeWorkModule::new(&path) } {
-        Ok(module) => {
-            if progress {
-                ::wasm_direct_core::tracing::info!(
-                    "Polytime AOT loaded native module"
-                );
-            }
-            Ok(module)
-        }
-        Err(error) => bail!(
-            InvalidData,
-            "this process opens no library at {}: {error}, and every strong \
-             import of it resolves here, so what the loader stopped is the \
-             file itself",
-            object.display(),
-        ),
-    }
-}
-
-thread_local! {
-    /// What one thread has reserved, one entry per container it has entered.
-    ///
-    /// A reservation is a mapping the kernel placed for the thread that asked,
-    /// and an emitted body reads the base of its linear memory from a symbol
-    /// standing in the calling thread's own block. So a reservation belongs to
-    /// a thread, apart from any run: one made on the thread that opened the image
-    /// and lent to a worker would show its address to the first thread alone
-    /// and leave every other thread's guest with no memory at all.
-    ///
-    /// Kept rather than remade, because the reservation is the guest's whole
-    /// address space and the image's initialized data is copied into it.
-    /// Entering one container twice on one thread against two mappings would
-    /// give the second entry a fresh copy of the guest's statics and leave the
-    /// first entry's guest addressing the older one.
-    static RESERVED: RefCell<HashMap<PathBuf, Arc<AotMemory>>> =
-        RefCell::new(HashMap::new());
-}
-
-type AotMemory = crate::AotGuestMemory;
-
-/// Answers what the calling thread runs one container's emitted works against,
-/// reserving it the first time this thread asks.
-///
-/// The container, apart from the image, because the container's header
-/// carries the whole of the guest's linear memory in bytes and the object
-/// leaves it out.
-/// That is why the emitted lane keeps the container's path beside the image it
-/// wrote.
-#[::wasm_direct_core::tracing::instrument(
-    name = "polytime_reserve",
-    level = Level::INFO,
-    fields(poly = ?poly),
-    err(Display),
-)]
-fn reserve(poly: &Path) -> Result<Arc<AotMemory>> {
-    RESERVED.with(|held| {
-        let mut held = held.borrow_mut();
-        if let Some(reserved) = held.get(poly) {
-            return Ok(reserved.clone());
-        }
-
-        ::wasm_direct_core::tracing::debug!(
-            "Reserving guest memory for this thread: {}",
-            poly.display(),
-        );
-
-        let mapping = crate::reserve_aot_guest_memory(poly)?;
-        let reserved = Arc::new(mapping);
-        held.insert(poly.to_owned(), reserved.clone());
-        Ok(reserved)
-    })
-}
-
-/// Device placement observed at a completed guest work.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ResidentPhase {
-    Cpu,
-    Warming,
-    Serving,
-}
-
-/// One container, opened on the lane a caller declared.
-///
-/// The two lanes are two ways of reaching the same published works, so what a
-/// host does with one is what it does with the other: read the table, pick
-/// works out of it by name, drive them. Nothing above this type names a lane.
-pub struct PolytimeModule {
-    /// What the declared lane left standing to cut works from.
-    held: Held,
-
-    /// Every named work of the container, ordered by the name it publishes.
-    ///
-    /// Read off the container, which is the one place a name survives the
-    /// compiler: a work's numeric identity is folded one-way from the
-    /// namespace and the name. The emitted lane publishes a symbol per
-    /// named work of this same table, so one reading serves both lanes.
-    ///
-    /// A work that answers no name is left out. That is a work no name
-    /// selects rather than an unreadable container.
-    works: Vec<(Symbol<String>, u32, Vec<u8>)>,
-
-    /// The pointer width of the fixed-width image the works are cut from.
-    width: ::polyasm_format::syscall::PointerWidth,
-}
-
-/// What one lane left standing to cut works from.
-enum Held {
-    /// The image this run emitted, and the container it was emitted from.
-    Image {
-        /// The loaded image, which is what a work of this lane is cut from.
-        module: Module,
-        /// The container the image was emitted from, which is what every
-        /// reservation this lane makes is sized from.
-        poly: PathBuf,
-        offloads: Option<Arc<crate::offload::OffloadModule>>,
-        /// The compiled lane that made the image.
-        lane: PolytimeMode,
-    },
-    /// The container itself, decoded onto this process's own runtime.
-    Stepped(JitModule),
+/// A global PolyASM work module.
+#[derive(Debug)]
+struct PolytimeModuleInner {
+    mode: PolytimeMode,
+    /// The container's bytes.
+    source: Vec<u8>,
+    /// The program the container spells.
+    program: Program,
+    /// The ordinal of each record, by name.
+    records: BTreeMap<String, u32>,
+    /// The host function wasm-direct links under the name of each import, by
+    /// ordinal.
+    imports: Vec<Option<Func>>,
 }
 
 impl PolytimeModule {
-    /// Returns the pointer width of the fixed-width image the works of this
-    /// container are cut from, which is the width of every guest address a
-    /// host hands a work.
-    #[inline]
-    #[must_use]
-    pub const fn width(&self) -> ::polyasm_format::syscall::PointerWidth {
-        self.width
-    }
-
-    /// Device placement behind this emitted module.
-    pub fn resident_phase(&self) -> ResidentPhase {
-        match &self.held {
-            Held::Image {
-                offloads: Some(offloads),
-                ..
-            } => offloads.resident_phase(),
-            _ => ResidentPhase::Cpu,
-        }
-    }
-
-    /// Returns the numeric identities addressable on this lane.
-    /// The emitted lane exposes works with published native entry points.
-    #[must_use]
-    pub fn ids(&self) -> Vec<u32> {
-        match &self.held {
-            Held::Image { .. } => {
-                self.works.iter().map(|(_, id, _)| *id).collect()
-            }
-            Held::Stepped(module) => module.ids(),
-        }
-    }
-
-    /// Selects a work by its container identity without interpreting its
-    /// application manifest as a symbol name.
-    pub fn get_id(&self, id: u32) -> Result<PolytimeTemplate> {
-        match &self.held {
-            Held::Image { .. } => {
-                let Some((symbol, _, _)) = self
-                    .works
-                    .iter()
-                    .find(|(_, candidate, _)| *candidate == id)
-                else {
-                    bail!(
-                        NotFound,
-                        "no emitted entry points for work {id:#010x}"
-                    )
-                };
-                self.get(symbol)
-            }
-            Held::Stepped(module) => Ok(PolytimeTemplate {
-                held: TemplateHeld::Stepped(module.get(id)?),
-            }),
-        }
-    }
-
-    /// Answers which lane this container was opened on.
-    ///
-    /// Read off what the open left standing rather than off a flag a caller
-    /// still holds, so a report naming a lane names the lane the works it
-    /// measured were cut on.
-    #[inline]
-    #[must_use]
-    pub const fn mode(&self) -> PolytimeMode {
-        match &self.held {
-            Held::Image { lane, .. } => *lane,
-            Held::Stepped(_) => PolytimeMode::Interpret,
-        }
-    }
-
-    /// Answers what this container's lane is called where a report names it.
-    ///
-    /// The mode's own name, and on a compiled lane the settings carry through
-    /// the Cranelift frontend, that name with the frontend beside it, so a row
-    /// of each frontend's code names the code it measured.
+    /// Answers the lane this module's works are entered on.
     #[inline]
     #[must_use]
     pub fn lane(&self) -> &'static str {
-        match (self.mode(), crate::settings::settings().cranelift_target) {
-            (PolytimeMode::Aot, true) => "aot-cranelift",
-            (PolytimeMode::Jit, true) => "jit-cranelift",
-            (mode, _) => mode.name(),
-        }
+        self.0.mode.name()
     }
 
-    /// Answers every work this container publishes, ordered by name.
-    ///
-    /// By name, apart from position. An ordinal into this table reads as a
-    /// source position and names a different work than a reader means: for the
-    /// yield guest the seventh row is `epipe-stage-2` and the twenty-seventh
-    /// is `yield-now-by-guest`, which is the order the names sort in rather
-    /// than the order the guest's source declares them.
+    /// Answers the bytes of the guest address type: the type of the size the
+    /// allocator record takes, 32 bits for a program of zero such records.
     #[must_use]
+    pub fn width(&self) -> usize {
+        let mut records = self.0.program.records.iter();
+        let wide = records
+            .find(|each| each.name == ALLOC)
+            .and_then(|each| each.parameters.first())
+            .is_some_and(|size| size.ty == Type::I64);
+        [size_of::<u32>(), size_of::<u64>()][usize::from(wide)]
+    }
+
+    /// Lists all available [`Symbol`]s.
     pub fn symbols(&self) -> Vec<Symbol<String>> {
-        self.works
-            .iter()
-            .map(|(named, _, _)| named.clone())
+        let re = get_symbol_regex();
+        self.0
+            .records
+            .keys()
+            .filter_map(|haystack| {
+                let captures = re.captures(haystack)?;
+                let namespace = captures.get(1)?;
+                let name = captures.get(2)?;
+                let kind = captures.get(3)?;
+                if kind.as_str() != "start" {
+                    return None;
+                }
+                Some(Symbol {
+                    namespace: namespace.as_str().to_string(),
+                    name: name.as_str().to_string(),
+                })
+            })
             .collect()
     }
 
-    /// Answers one work of this container by the name it publishes.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "polytime_module_get",
-        level = Level::DEBUG,
-        fields(symbol = ?symbol),
-        err(Display),
-    )]
+    /// Creates a new [`PolytimeTemplate`].
+    #[inline]
     pub fn get(&self, symbol: &Symbol<String>) -> Result<PolytimeTemplate> {
-        let Some((_, id, manifest)) =
-            self.works.iter().find(|(named, _, _)| named == symbol)
-        else {
-            bail!(
-                NotFound,
-                "this container publishes no {}::{}",
-                symbol.namespace,
-                symbol.name,
-            )
-        };
-        let held = match &self.held {
-            Held::Image {
-                module,
-                poly,
-                offloads,
-                ..
-            } => {
-                if crate::settings::settings().aot_progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT gets work {}::{}",
-                        symbol.namespace,
-                        symbol.name
-                    );
-                }
-                // SAFETY: the object is the one this lane emitted from the
-                // container this table was read off, so a symbol it publishes
-                // carries the work ABI this crate's own emitter writes.
-                let template = unsafe {
-                    module.get(symbol.namespace.clone(), symbol.name.clone())
-                }?;
-                TemplateHeld::Image {
-                    poly: poly.clone(),
-                    template,
-                    manifest: manifest.clone(),
-                    offloads: offloads.clone(),
-                }
-            }
-            Held::Stepped(module) => TemplateHeld::Stepped(module.get(*id)?),
-        };
-        Ok(PolytimeTemplate { held })
-    }
-}
-
-/// One work of a container, on the lane the container was opened on.
-pub struct PolytimeTemplate {
-    held: TemplateHeld,
-}
-
-/// What one lane cuts a work from.
-enum TemplateHeld {
-    /// A work of the emitted image, and the container to reserve from.
-    Image {
-        /// The container every work cut from this template is entered against
-        /// a reservation of.
-        poly: PathBuf,
-        /// The published entry points of one work of the image.
-        template: Template,
-        /// The work's declaration read from its container before emission.
-        manifest: Vec<u8>,
-        offloads: Option<Arc<crate::offload::OffloadModule>>,
-    },
-    /// A work of the decoded container.
-    Stepped(JitTemplate),
-}
-
-impl PolytimeTemplate {
-    /// Reads what this work publishes beside itself.
-    ///
-    /// The in-process lane reads it off the work's own manifest, because the
-    /// manifest is a property of the work: allocating a guest memory for every
-    /// candidate only to discard it is a cost a reader stays clear of. An image
-    /// publishes its manifest through the work state its allocator lends, so
-    /// there one work is cut and dropped to read it.
-    pub fn manifest<T>(&self) -> Result<T>
-    where
-        T: ::serde::de::DeserializeOwned,
-    {
-        match &self.held {
-            TemplateHeld::Image { manifest, .. } => {
-                ::serde_json::from_slice(manifest).map_err(|error| {
-                    wasm_direct_core::error::error!(
-                        InvalidData,
-                        "invalid manifest: {error}"
-                    )
-                })
-            }
-            TemplateHeld::Stepped(template) => template.manifest(),
-        }
-    }
-
-    /// Creates one work of this template, on the calling thread.
-    ///
-    /// The reservation is taken here, apart from where the template was made,
-    /// because the thread that enters a guest is the thread that has to have
-    /// mapped its memory. It is bound to the template the work is cut from, so
-    /// a template that holds it outlives no release of it and neither does the
-    /// work, which closes the one order of operations that reaches a body
-    /// whose memory is already gone.
-    ///
-    /// The in-process lane reserves nothing: each of its works carries a guest
-    /// memory of its own.
-    pub fn instantiate(&self) -> Result<PolytimeWork> {
-        let mut held = match &self.held {
-            TemplateHeld::Image {
-                poly,
-                template,
-                offloads,
-                ..
-            } => {
-                if crate::settings::settings().aot_progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT instantiates work"
-                    );
-                }
-                let reserved = self::reserve(poly)?;
-                crate::offload::reback::wait_settled(reserved.base().addr());
-                if crate::settings::settings().aot_progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT reservation obtained"
-                    );
-                }
-                if crate::settings::settings().aot_progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT native work allocator enter"
-                    );
-                }
-                let work =
-                    template.clone().holding(reserved.clone()).instantiate()?;
-                if crate::settings::settings().aot_progress {
-                    ::wasm_direct_core::tracing::info!(
-                        "Polytime AOT native work allocator returned"
-                    );
-                }
-                WorkHeld::Image {
-                    work,
-                    offloads: offloads.clone(),
-                    memory: reserved,
-                    poly: poly.clone(),
-                }
-            }
-            TemplateHeld::Stepped(template) => {
-                WorkHeld::Stepped(Box::new(template.instantiate()?))
-            }
-        };
-        let (params, ret) = match &mut held {
-            WorkHeld::Image { work, .. } => (work.params(), work.ret()),
-            WorkHeld::Stepped(work) => (work.params(), work.ret()),
-        };
-        Ok(PolytimeWork {
-            held,
-            params,
-            ret,
-            allocations: Vec::new(),
+        Ok(PolytimeTemplate {
+            module: self.clone(),
+            symbol: symbol.clone(),
         })
     }
 }
 
-/// One instantiated work of a container, on either lane.
-///
-/// The one handle a host holds. A driver written once against
-/// [`GuestWorkHandle`] reaches both lanes through it, which is what keeps the
-/// lane out of every host above.
+/// A global PolyASM work template.
+#[derive(Clone, Debug)]
+pub struct PolytimeTemplate {
+    module: PolytimeModule,
+    symbol: Symbol<String>,
+}
+
+impl PolytimeTemplate {
+    /// Decodes the manifest the work publishes.
+    #[inline]
+    pub fn manifest<T>(&self) -> Result<T>
+    where
+        T: ::serde::de::DeserializeOwned,
+    {
+        self.instantiate()?.manifest()
+    }
+
+    /// Creates a new [`PolytimeWork`].
+    pub fn instantiate(&self) -> Result<PolytimeWork> {
+        let module = self.module.clone();
+        let inner = &module.0;
+        let linked = module.clone();
+        let host = move |memory: &mut [u8],
+                         import: u32,
+                         arguments: &[Value],
+                         results: &mut [Value]| {
+            let (index, inner) = (import.to_usize(), &linked.0);
+            let Some(Some(func)) = inner.imports.get(index) else {
+                let name = inner.program.imports.get(index).map(|it| &it.name);
+                bail!(Unsupported, "{name:?} links zero host functions")
+            };
+            self::answer(func, memory, arguments, results)
+        };
+        let mut machine = HostMachine::try_from((&inner.program, host))?;
+        let mut lowered = BTreeSet::new();
+        if inner.mode == PolytimeMode::Aot {
+            let runtime = Runtime {
+                frontend: PolyasmFrontend,
+                plugin: (),
+                backend: AotBackend,
+                placement: (),
+            };
+            runtime.run(&inner.source, &mut [&mut machine])?;
+            lowered.extend((0..).zip(&inner.program.records).map(|(r, _)| r));
+        }
+        let base = machine.memory().as_mut_ptr();
+        let Symbol { namespace, name } = &self.symbol;
+        let symbol = |kind| get_symbol(namespace, name, kind);
+        let vtable = PolytimeVTable {
+            start: symbol("start"),
+            poll: symbol("poll"),
+            drop: symbol("drop"),
+            dealloc: symbol("dealloc"),
+            manifest_ptr: symbol("manifest-ptr"),
+            manifest_len: symbol("manifest-len"),
+        };
+        let mut work = PolytimeWork {
+            module,
+            machine,
+            lowered,
+            base,
+            ptr: 0,
+            state: GuestPoll::Ready,
+            layout: GuestFutureLayout::new(
+                Layout::new::<()>(),
+                Layout::new::<()>(),
+                Layout::new::<()>(),
+            ),
+            vtable,
+        };
+
+        // Allocate a temporary `memory layout` space
+        let wide = work.module.width() == size_of::<u64>();
+        let guest_layout = if wide {
+            Layout::new::<GuestFutureLayout<u64>>()
+        } else {
+            Layout::new::<GuestFutureLayout<u32>>()
+        };
+        let (size, align) = (guest_layout.size(), guest_layout.align());
+        let (layout_ptr, _) = work.alloc_raw(size, align)?;
+
+        // Allocate
+        work.ptr = work.call(&symbol("alloc"), &[layout_ptr])?;
+        let layout = work.ptr_from(layout_ptr);
+        // SAFETY: the guest writes its layout at the address it allocated.
+        work.layout = unsafe {
+            if wide {
+                layout
+                    .cast::<GuestFutureLayout<u64>>()
+                    .read_unaligned()
+                    .to_native()
+            } else {
+                layout
+                    .cast::<GuestFutureLayout<u32>>()
+                    .read_unaligned()
+                    .to_native()
+            }
+        };
+
+        // Deallocate the temporary `memory layout` space
+        let (size, align) = (size.to_u64(), align.to_u64());
+        work.call(DEALLOC, &[layout_ptr, size, align])?;
+        Ok(work)
+    }
+}
+
+/// The names of the records one work enters.
+#[derive(Clone, Debug)]
+struct PolytimeVTable {
+    start: String,
+    poll: String,
+    drop: String,
+    dealloc: String,
+    manifest_ptr: String,
+    manifest_len: String,
+}
+
+/// A PolyASM work instance.
 pub struct PolytimeWork {
-    held: WorkHeld,
-    /// The host address of the guest's parameter slot.
-    ///
-    /// Both lanes fix the state block when the work is cut: the image's
-    /// allocator lends it once and the in-process lane maps it once. So the
-    /// slot is resolved here, and every call reads one word instead of
-    /// asking the lane to fold the layout again.
-    params: *mut c_void,
-    /// The host address of the guest's return slot, fixed for the reason
-    /// [`Self::params`] is.
-    ret: *const c_void,
-    allocations: Vec<AotAllocation>,
-}
-
-impl Drop for PolytimeWork {
-    fn drop(&mut self) {
-        if let WorkHeld::Image {
-            memory,
-            offloads: Some(offloads),
-            ..
-        } = &self.held
-        {
-            // The thread's reservation, this work (twice) and its allocations
-            // hold the mapping; no other holder means the memory leaves.
-            let last = Arc::strong_count(memory) <= 3 + self.allocations.len();
-            if let Err(error) =
-                offloads.release_guest_memory(memory.base(), memory.len(), last)
-            {
-                ::wasm_direct_core::tracing::warn!(
-                    "resident guest release: {error}"
-                );
-            }
-        }
-        self.settle();
-    }
+    module: PolytimeModule,
+    machine: HostMachine,
+    /// The ordinals of the records the machine holds lowered.
+    lowered: BTreeSet<u32>,
+    /// The address of linear memory as the last run left it.
+    base: *mut u8,
+    ptr: u64,
+    state: GuestPoll,
+    layout: GuestFutureLayout,
+    vtable: PolytimeVTable,
 }
 
 impl PolytimeWork {
-    /// Settles the guest memory of this finished work when no other work
-    /// runs on it: the copies of the objects it read take the objects' pages.
-    fn settle(&self) {
-        // The thread's reservation, this work (twice: here and in its native
-        // work) and its allocations hold the mapping; any other holder is
-        // another work on it.
-        if let WorkHeld::Image { memory, poly, .. } = &self.held
-            && Arc::strong_count(memory) <= 3 + self.allocations.len()
-            && crate::offload::origin::is_loading(memory.base().addr())
-        {
-            let module = poly
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("");
-            crate::offload::reback::settle_later(
-                memory.base(),
-                memory.len(),
-                module,
-            );
-        }
+    /// Allocates a new box with given memory layout in the guest memory.
+    pub fn alloc_layout(&mut self, layout: Layout) -> Result<(u64, *mut u8)> {
+        let (virt, phy) = self.alloc_raw(layout.size(), layout.align())?;
+        Ok((virt, phy.cast()))
     }
-}
 
-/// A work answer reaches the offload module: the first answer after traced
-/// hinted calls ends the warm-up.
-#[inline]
-fn answered(
-    polled: GuestPoll,
-    offloads: Option<&crate::offload::OffloadModule>,
-) -> GuestPoll {
-    if let (GuestPoll::Ready, Some(offloads)) = (&polled, offloads) {
-        offloads.answered();
-    }
-    polled
-}
-
-type HeapEntry = unsafe extern "C" fn(*mut [u64; 3]) -> u32;
-
-struct AotAllocation {
-    words: [u64; 3],
-    release: HeapEntry,
-    _module: Module,
-    _memory: Arc<AotMemory>,
-}
-
-impl Drop for AotAllocation {
-    fn drop(&mut self) {
-        // SAFETY: the retained module and mapping own this guest allocation.
-        unsafe {
-            (self.release)(&mut self.words);
-        }
-    }
-}
-
-/// What one lane hands a host to drive.
-enum WorkHeld {
-    /// A work of a compiled image.
-    Image {
-        work: Work,
-        memory: Arc<AotMemory>,
-        offloads: Option<Arc<crate::offload::OffloadModule>>,
-        /// The container the work's module came from; its stem names the
-        /// module in telemetry.
-        poly: PathBuf,
-    },
-    /// A work of the decoded container.
-    Stepped(Box<JitWork>),
-}
-
-impl PolytimeWork {
-    /// Allocates `V` through the image's heap record and returns both
-    /// addresses. The work retains the allocation through its complete
-    /// lifecycle.
+    /// Allocates a new uninitialized box in the guest memory.
+    #[inline]
     pub fn alloc_uninit<V>(&mut self) -> Result<(u64, *mut V)> {
-        self.alloc_layout(::core::alloc::Layout::new::<V>())
-            .map(|(address, pointer)| (address, pointer.cast()))
+        self.alloc_raw(size_of::<V>(), align_of::<V>())
+            .map(|(virt, phy)| (virt, phy.cast()))
     }
 
-    /// Allocates a runtime-sized region through the guest heap.
-    /// The work retains its allocation through completion and release.
-    pub fn alloc_layout(&mut self, layout: ::core::alloc::Layout) -> Result<(u64, *mut u8)> {
-        match &mut self.held {
-            WorkHeld::Image { work, memory, .. } => {
-                // SAFETY: these entries are emitted with the three-word heap
-                // ABI.
-                let (allocate, module) = unsafe {
-                    work.image_symbol::<HeapEntry>(b"polytime_heap_alloc")
-                }?;
-                let (release, _) = unsafe {
-                    work.image_symbol::<HeapEntry>(b"polytime_heap_dealloc")
-                }?;
-                let size = layout.size().to_u64();
-                let align = layout.align().to_u64();
-                let mut words = [size, align, 0];
-                let status = unsafe { allocate(&mut words) };
-                let address = words[0];
-                if status != crate::global::machine_statuses().status_returned
-                    || address == 0
-                {
-                    bail!(
-                        OutOfMemory,
-                        "guest heap allocation status={status} \
-                         address={address}"
-                    )
-                }
-                let end = address.checked_add(size).ok_or_else(|| {
-                    error!(OutOfMemory, "guest allocation extent")
-                })?;
-                if end > memory.len().to_u64() || !address.is_multiple_of(align)
-                {
-                    bail!(
-                        InvalidData,
-                        "guest heap allocation extent or alignment"
-                    )
-                }
-                let offset = usize::try_from(address).map_err(|_| {
-                    error!(OutOfMemory, "guest allocation address")
-                })?;
-                let pointer = unsafe { memory.base().add(offset) };
-                self.allocations.push(AotAllocation {
-                    words: [address, size, align],
-                    release,
-                    _module: module,
-                    _memory: memory.clone(),
-                });
-                Ok((address, pointer))
+    /// Allocates a new box of `size` bytes aligned to `align` in the guest
+    /// memory.
+    fn alloc_raw(
+        &mut self,
+        size: usize,
+        align: usize,
+    ) -> Result<(u64, *mut c_void)> {
+        let virt = self.call(ALLOC, &[size.to_u64(), align.to_u64()])?;
+        if virt == 0 {
+            bail!(OutOfMemory, "guest linear memory exhausted")
+        }
+        Ok((virt, self.ptr_from(virt)))
+    }
+
+    /// Enters the record `name` names with `arguments`, lowering first every
+    /// record it reaches where the lane lowers each record at its first
+    /// entry, and answers the bits of its first result.
+    fn call(&mut self, name: &str, arguments: &[u64]) -> Result<u64> {
+        let inner = &self.module.0;
+        let Some(&record) = inner.records.get(name) else {
+            bail!(NotFound, "the image publishes zero records named {name}")
+        };
+        for reached in self::reach(&inner.program, record) {
+            if !self.lowered.insert(reached) {
+                continue;
             }
-            WorkHeld::Stepped(work) => {
-                let size = u32::try_from(layout.size()).map_err(|_| error!(OutOfMemory, "guest allocation size"))?;
-                let align = u32::try_from(layout.align()).map_err(|_| error!(OutOfMemory, "guest allocation alignment"))?;
-                crate::map_result(work.alloc_raw(size, align))
-                    .map(|(address, pointer)| (u64::from(address), pointer.cast()))
+            let mut program = inner.program.clone();
+            program.entry = Some(reached);
+            let source = ::polyasm_format::encode(&program);
+            let runtime = Runtime {
+                frontend: PolyasmFrontend,
+                plugin: (),
+                backend: JitBackend,
+                placement: (),
+            };
+            runtime.run(&source, &mut [&mut self.machine])?;
+        }
+        let each = &inner.program.records[record.to_usize()];
+        let passed: Vec<_> = (each.parameters.iter().zip(arguments))
+            .map(|(parameter, &bits)| self::value(parameter.ty, bits))
+            .collect();
+        let mut results = vec![Value::I64(0); each.results.len()];
+        let run = self.machine.enter(record, &passed, &mut results);
+        self.base = self.machine.memory().as_mut_ptr();
+        run?;
+        Ok(results.first().map_or(0, |&value| self::bits(value)))
+    }
+
+    /// Calls a record of the work on its future and answers its poll.
+    fn poll_with(&mut self, name: &str) -> GuestPoll {
+        match self.call(name, &[self.ptr]) {
+            Ok(state) => state.into(),
+            Err(error) => {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to run a polytime work: {error}"
+                );
+                self.write_err();
+                GuestPoll::Ready
             }
         }
+    }
+
+    #[inline]
+    fn abort(&mut self) {
+        if matches!(self.state, GuestPoll::Pending) {
+            let name = self.vtable.drop.clone();
+            mem::drop(self.call(&name, &[self.ptr]));
+            self.state = GuestPoll::Pending
+        }
+    }
+
+    #[inline]
+    fn ptr(&self) -> *mut c_void {
+        self.ptr_from(self.ptr)
+    }
+
+    #[inline]
+    fn ptr_from(&self, ptr: u64) -> *mut c_void {
+        self.base.wrapping_add(ptr.to_usize()).cast::<c_void>()
+    }
+
+    /// Writes the failure of a run into the return slot of the work.
+    fn write_err(&self) {
+        // SAFETY: the return slot lies inside the future the guest allocated.
+        let ret =
+            unsafe { self.layout.ret_unchecked::<Return<()>>(self.ptr()) };
+        // SAFETY: the guest memory holds the return slot for the call.
+        unsafe { &*ret }.write_err(ErrorKind::Other);
     }
 }
 
 impl GuestWorkHandle for PolytimeWork {
     #[inline]
     fn layout(&self) -> &GuestFutureLayout {
-        match &self.held {
-            WorkHeld::Image { work, .. } => work.layout(),
-            WorkHeld::Stepped(work) => work.layout(),
-        }
+        &self.layout
     }
 
     #[inline]
     fn params(&mut self) -> *mut c_void {
-        self.params
+        // SAFETY: the future spans the parameters at their offset.
+        unsafe { self.layout.params_unchecked(self.ptr()) }
     }
 
     #[inline]
     fn ret(&self) -> *const c_void {
-        self.ret
+        // SAFETY: the future spans the return slot at its offset.
+        unsafe { self.layout.ret_unchecked(self.ptr()) }
     }
 
     #[inline]
     fn start(&mut self) -> GuestPoll {
-        let polled = match &mut self.held {
-            WorkHeld::Image { work, offloads, .. } => {
-                self::answered(work.start(), offloads.as_deref())
-            }
-            WorkHeld::Stepped(work) => work.start(),
-        };
-        if let GuestPoll::Ready = polled {
-            self.settle();
-        }
-        polled
+        let name = self.vtable.start.clone();
+        self.state = self.poll_with(&name);
+        self.state
     }
 
     #[inline]
     fn poll(&mut self) -> GuestPoll {
-        let polled = match &mut self.held {
-            WorkHeld::Image { work, offloads, .. } => {
-                self::answered(work.poll(), offloads.as_deref())
-            }
-            WorkHeld::Stepped(work) => work.poll(),
-        };
-        if let GuestPoll::Ready = polled {
-            self.settle();
+        // Do nothing if the work is complete.
+        if matches!(self.state, GuestPoll::Ready) {
+            return GuestPoll::Ready;
         }
-        polled
+        let name = self.vtable.poll.clone();
+        self.state = self.poll_with(&name);
+        self.state
     }
 
     #[inline]
     fn manifest_ptr(&mut self) -> *const u8 {
-        match &mut self.held {
-            WorkHeld::Image { work, .. } => work.manifest_ptr(),
-            WorkHeld::Stepped(work) => work.manifest_ptr(),
+        let name = self.vtable.manifest_ptr.clone();
+        match self.call(&name, &[]) {
+            Ok(output) => self.ptr_from(output).cast::<u8>().cast_const(),
+            Err(_) => ptr::null(),
         }
     }
 
     #[inline]
     fn manifest_len(&mut self) -> usize {
-        match &mut self.held {
-            WorkHeld::Image { work, .. } => work.manifest_len(),
-            WorkHeld::Stepped(work) => work.manifest_len(),
+        let name = self.vtable.manifest_len.clone();
+        self.call(&name, &[]).map_or(0, ShortPrimitive::to_usize)
+    }
+}
+
+impl Drop for PolytimeWork {
+    #[inline]
+    fn drop(&mut self) {
+        // Do nothing if the guest holds zero futures of this work.
+        if self.ptr == 0 {
+            return;
+        }
+
+        // Abort
+        self.abort();
+
+        // Dealloc
+        let name = self.vtable.dealloc.clone();
+        mem::drop(self.call(&name, &[self.ptr]));
+    }
+}
+
+/// A global PolyASM engine a build carries containers through.
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "clap", derive(::clap::Parser))]
+#[cfg_attr(feature = "clap", group(skip))]
+pub struct PolytimeEngineBuilder {}
+
+impl PolytimeEngineBuilder {
+    /// Creates a new [`PolytimeEngine`].
+    #[inline]
+    pub fn build(&self) -> Result<PolytimeEngine> {
+        Ok(PolytimeEngine)
+    }
+}
+
+/// A global PolyASM engine a build carries containers through.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PolytimeEngine;
+
+impl PolytimeEngine {
+    /// Compiles one container into a standalone WebAssembly module through
+    /// the WebAssembly machine.
+    pub fn compile_wasm(
+        &self,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<()> {
+        let source = fs::read(source)?;
+        let program = PolyasmFrontend.translate(&source)?;
+        let mut machine = WasmMachine::try_from(&program)?;
+        let runtime = Runtime {
+            frontend: PolyasmFrontend,
+            plugin: (),
+            backend: AotBackend,
+            placement: (),
+        };
+        runtime.run(&source, &mut [&mut machine])?;
+        fs::write(destination, Vec::<u8>::from(&machine))?;
+        Ok(())
+    }
+}
+
+/// The host functions wasm-direct links, by name.
+#[derive(Clone, Debug, Default)]
+struct PolytimeLinker {
+    funcs: BTreeMap<String, Func>,
+}
+
+impl runtime::Linker for PolytimeLinker {
+    #[inline]
+    fn add_func(&mut self, name: &str, func: Func) -> Result<()> {
+        self.funcs.insert(name.into(), func);
+        Ok(())
+    }
+
+    #[inline]
+    fn add_func_ref(&mut self, name: &str, func: &Func) -> Result<()> {
+        self.add_func(name, func.clone())
+    }
+}
+
+/// Opens one native module that this process enters.
+///
+/// # Safety
+///
+/// The obligation is [`NativeWorkModule::new`]'s: opening a library runs its
+/// initialization routines, which is conceptually a call of an unknown
+/// foreign function, and unloading it runs its termination routines.
+pub unsafe fn open_native(object: &Path) -> Result<NativeWorkModule> {
+    let path: ::wasm_direct_core::path::PathBuf =
+        object.to_path_buf().try_into()?;
+    // SAFETY: the obligation is forwarded whole to this caller.
+    unsafe { NativeWorkModule::new(&path) }
+}
+
+/// Answers `record` and every record its calls reach, every record of the
+/// program where a call goes through a register.
+fn reach(program: &Program, record: u32) -> BTreeSet<u32> {
+    let mut reached = BTreeSet::from([record]);
+    let mut pending = vec![record];
+    while let Some(each) = pending.pop() {
+        let body = program.records.get(each.to_usize());
+        for instruction in body.into_iter().flat_map(|each| &each.body) {
+            match *instruction {
+                Instruction::Call { record, .. } => {
+                    if reached.insert(record) {
+                        pending.push(record);
+                    }
+                }
+                Instruction::CallIndirect { .. } => {
+                    return (0..)
+                        .zip(&program.records)
+                        .map(|(r, _)| r)
+                        .collect();
+                }
+                _ => {}
+            }
         }
     }
+    reached
+}
+
+/// Answers the value of `ty` whose bits `bits` holds.
+fn value(ty: Type, bits: u64) -> Value {
+    match ty {
+        Type::I32 => Value::I32(bits.low_half()),
+        Type::I64 => Value::I64(bits),
+        Type::F32 => Value::F32(bits.low_half()),
+        Type::F64 => Value::F64(bits),
+    }
+}
+
+/// Answers the bits of `value`.
+fn bits(value: Value) -> u64 {
+    match value {
+        Value::I32(bits) | Value::F32(bits) => u64::from(bits),
+        Value::I64(bits) | Value::F64(bits) => bits,
+    }
+}
+
+/// Answers the host function wasm-direct links under the name of each import
+/// of `program`, by ordinal.
+fn link(program: &Program) -> Result<Vec<Option<Func>>> {
+    let mut linker = PolytimeLinker::default();
+    ::wasm_direct_core::edma::link(&mut linker)?;
+    let imports = program.imports.iter();
+    Ok(imports
+        .map(|each| linker.funcs.get(&each.name).cloned())
+        .collect())
+}
+
+/// Runs `func` on the values of one call of the guest and writes its answers
+/// into `results`, each pointer an address of the linear memory `memory`.
+fn answer(
+    func: &Func,
+    memory: &mut [u8],
+    arguments: &[Value],
+    results: &mut [Value],
+) -> Result<()> {
+    let (args, output) = (func.args(), func.output());
+    let size = args.layout().size().max(output.layout().size());
+    let mut slots = vec![0_u128; size.div_ceil(size_of::<u128>())];
+    let bar = slots.as_mut_ptr().cast::<u8>();
+    let (base, len) = (memory.as_mut_ptr(), memory.len());
+
+    // Load arguments
+    for (ty, &src) in args.types().iter().zip(arguments) {
+        // SAFETY: the slots span every argument at its offset.
+        let dst = unsafe { bar.byte_add(ty.offset()) };
+        self::read(base, len, ty.ty(), src, dst)?;
+    }
+
+    // Lock memory layout
+    // SAFETY: a page is a power of two, and linear memory spans whole pages.
+    let layout = unsafe { GuestLayout::new_unchecked(len, PAGE.to_usize()) };
+    // SAFETY: linear memory stays in place until the call answers.
+    unsafe { CURRENT_GUEST.set_memory(base, layout) };
+
+    // Call
+    (func.as_inner())(bar);
+    // SAFETY: the call answered, and its guest pointers stay unmapped.
+    unsafe { CURRENT_GUEST.clear_memory() };
+
+    // Store outputs
+    for (ty, dst) in output.types().iter().zip(results) {
+        // SAFETY: the slots span every output at its offset.
+        let src = unsafe { bar.byte_add(ty.offset()) };
+        *dst = self::write(base, len, ty.ty(), src, dst.ty())?;
+    }
+    Ok(())
+}
+
+/// Writes the argument `src` into `dst` as `ty` holds it, a pointer as the
+/// address of the byte of linear memory at `base` it names.
+fn read(
+    base: *mut u8,
+    len: usize,
+    ty: GenericType,
+    src: Value,
+    dst: *mut u8,
+) -> Result<()> {
+    let bits = self::bits(src);
+    // SAFETY: `dst` spans one value of `ty`.
+    unsafe {
+        match ty {
+            GenericType::Primitive(ty) => match ty {
+                PrimitiveType::Bool => dst.write(u8::from(bits != 0)),
+                PrimitiveType::I32 | PrimitiveType::U32 => {
+                    dst.cast::<u32>().write(bits.low_half())
+                }
+                PrimitiveType::I64 | PrimitiveType::U64 => {
+                    dst.cast::<u64>().write(bits)
+                }
+                PrimitiveType::I128 | PrimitiveType::U128 => {
+                    bail!(Unsupported, "the polytime lane passes 64-bit values")
+                }
+            },
+            GenericType::ConstPtr | GenericType::MutPtr => {
+                // Boundary check
+                if bits >= len.to_u64() {
+                    bail!(OutOfMemory, "invalid guest pointer conversion")
+                }
+                let host = base.wrapping_add(bits.to_usize());
+                dst.cast::<usize>().write(host.expose_provenance())
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Answers the value of type `to` that `src` holds as `ty`, a pointer as the
+/// offset of the byte of linear memory at `base` it names.
+fn write(
+    base: *mut u8,
+    len: usize,
+    ty: GenericType,
+    src: *const u8,
+    to: Type,
+) -> Result<Value> {
+    // SAFETY: `src` spans one value of `ty`.
+    let bits = unsafe {
+        match ty {
+            GenericType::Primitive(ty) => match ty {
+                PrimitiveType::Bool => u64::from(src.read()),
+                PrimitiveType::I32 | PrimitiveType::U32 => {
+                    u64::from(src.cast::<u32>().read())
+                }
+                PrimitiveType::I64 | PrimitiveType::U64 => {
+                    src.cast::<u64>().read()
+                }
+                PrimitiveType::I128 | PrimitiveType::U128 => {
+                    bail!(Unsupported, "the polytime lane passes 64-bit values")
+                }
+            },
+            GenericType::ConstPtr | GenericType::MutPtr => {
+                // Boundary check
+                let host = src.cast::<usize>().read();
+                let guest = host.wrapping_sub(base.addr());
+                if guest >= len {
+                    bail!(OutOfMemory, "invalid host pointer conversion")
+                }
+                guest.to_u64()
+            }
+        }
+    };
+    Ok(self::value(to, bits))
 }

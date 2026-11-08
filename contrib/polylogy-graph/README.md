@@ -153,15 +153,19 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
 `polytime_core::placement::Placement`, the boundary a polytime backend asks
 once per record; a runtime composes one as the `L` of `polytime::Runtime`.
 
-- `FirstFit` takes the first offered machine whose capabilities meet the
-  record's demands, `Everything` puts every record on one machine, and
-  `Requested` asks the machines the image's request names first and then
-  every machine: the request orders the search and `Demands::met_by`, which
-  reads what the walk established, decides it.
+- A machine takes a record where it spells every instruction family of the
+  record's body and the attributes the guard established cover what it
+  demands. `FirstFit` takes the first offered machine that takes the record,
+  `Everything` puts every record on one machine, and `Requested` asks the
+  machines of the architecture a runtime heterogeneous offload hint on a call
+  of the record names first (`Current` names the first machine offered), then
+  the machines that accelerate a family of the body, and then every machine:
+  the hints and the families order the search and the capabilities decide
+  it.
 - `Inspected` wraps a policy and writes one `Decision` per record (the
-  request, the walk's answer and the placement) into a `Journal`.
-- `Stepping` places for a stepping lane: the default machine, and
-  `Placed::Interpreted` for a record whose requested target the offers lack.
+  families, the established attributes and the placement) into a `Journal`.
+- `Stepping` places for a stepping lane: `None`, the stepping form, for every
+  record.
 - `PerCall` places a record as `Requested` does and refines each call of a
   placed callee between its lane body, the agreeing host kernel and the
   device by E over an `OffloadRoute`: the host vertex beside the caller's

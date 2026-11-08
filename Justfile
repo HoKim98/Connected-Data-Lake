@@ -126,21 +126,18 @@ bench-scenario-epipe NAME *ARGS:
 bench-scenario-nvme *ARGS:
     @just bench-module --package 'wasm-direct-scenario-hello-nvme' --namespace 'scenario' --name 'bench-epipe-with-nvme-cmd' {{ ARGS }}
 
-# Build every `services/ai-inference/<model>` crate, GPT-OSS-120B among them, as a PolyASM HTTP guest for `AI_INFERENCE_TARGET`.
+# Build every `services/ai-inference/<model>` crate, GPT-OSS-120B among them, as a PolyASM HTTP guest image for `AI_INFERENCE_TARGET`.
 build-ai-inference-guests:
-    rustup run "$AI_INFERENCE_TOOLCHAIN" cargo build \
-        -p wasm-direct-service-ai-inference-gpt-oss-120b \
-        -p wasm-direct-service-ai-inference-gpt-oss-20b \
-        -p wasm-direct-service-ai-inference-gpt-oss-20b-v2026-3 \
-        -p wasm-direct-service-ai-inference-meta-llama-3-1-8b-instruct-fp8-dynamic \
-        -p wasm-direct-service-ai-inference-llama-3-1-8b-instruct \
-        -p wasm-direct-service-ai-inference-llama-3-1-8b-instruct-v2026-3 \
-        -p wasm-direct-service-ai-inference-qwen2-5-0-5b-instruct \
-        --target "$AI_INFERENCE_TARGET" --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
-        --profile nostd --no-default-features \
-        --features 'wasm-direct-service-ai-inference-gpt-oss-120b/export,wasm-direct-service-ai-inference-gpt-oss-20b/export,wasm-direct-service-ai-inference-gpt-oss-20b-v2026-3/export,wasm-direct-service-ai-inference-qwen2-5-0-5b-instruct/export,wasm-direct-service-ai-inference-llama-3-1-8b-instruct/export,wasm-direct-service-ai-inference-llama-3-1-8b-instruct-v2026-3/export,wasm-direct-service-ai-inference-meta-llama-3-1-8b-instruct-fp8-dynamic/export' \
-        --config "target.$AI_INFERENCE_TARGET.rustflags=[\"-Zcodegen-backend=llvm\"]" \
-        -Zbuild-std=core,alloc
+    set -e; for model in gpt-oss-120b gpt-oss-20b gpt-oss-20b-v2026-3 \
+        meta-llama-3-1-8b-instruct-fp8-dynamic llama-3-1-8b-instruct \
+        llama-3-1-8b-instruct-v2026-3 qwen2-5-0-5b-instruct; do \
+        RUSTC_BOOTSTRAP=1 rustup run "$AI_INFERENCE_TOOLCHAIN" cargo rustc \
+            -p "wasm-direct-service-ai-inference-$model" --lib --crate-type cdylib \
+            --target "$AI_INFERENCE_TARGET" --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
+            --profile nostd --no-default-features --features export \
+            --config "target.$AI_INFERENCE_TARGET.rustflags=[\"-Zcodegen-backend=llvm\"]" \
+            -Zbuild-std=core,alloc; \
+    done
 
 # Build the scenario binaries and modules into `BENCHMARK_TARGET_DIR`.
 build-benchmark-artifacts-scenarios:
@@ -152,7 +149,7 @@ build-benchmark-artifacts-scenarios:
     @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-scenario-log-filter-local'
     @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-example-dynstat'
 
-# Build every PolyASM guest crate on one lane (`cranelift` or `llvm`) at one pointer width (`32` or `64`) into `POLYASM_GUEST_TARGET_DIR`, one line per guest.
+# Build every PolyASM guest crate as an image on one lane (`cranelift` or `llvm`) at one pointer width (`32` or `64`) into `POLYASM_GUEST_TARGET_DIR`, one line per guest.
 build-polyasm-guests LANE='llvm' WIDTH='32':
     #!/usr/bin/env bash
     set -u
@@ -174,10 +171,11 @@ build-polyasm-guests LANE='llvm' WIDTH='32':
         # A package that also builds for the host names its guest form `works`.
         features=()
         grep -q '^works = ' "$manifest" && features=(--features works)
-        if cargo "+$toolchain" build --offline --release --lib -j 8 \
+        if RUSTC_BOOTSTRAP=1 cargo "+$toolchain" rustc --offline --release --lib -j 8 \
             --package "$package" "${features[@]}" --target "$target" \
             --target-dir "$POLYASM_GUEST_TARGET_DIR/{{ LANE }}" \
-            --config "target.$target.rustflags=[\"-Zcodegen-backend={{ LANE }}\"]"; then
+            --config "target.$target.rustflags=[\"-Zcodegen-backend={{ LANE }}\"]" \
+            --crate-type cdylib -Zbuild-std=core,alloc; then
             results+=("built   $package")
         else
             results+=("failed  $package")

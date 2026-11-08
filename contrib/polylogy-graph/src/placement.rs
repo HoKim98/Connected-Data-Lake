@@ -5,45 +5,37 @@
 //! The placement policies: which machine one record runs on, and which
 //! device of that machine serves one call.
 //!
-//! `polytime_core::placement` holds the boundary (the `Placement` trait, the
-//! question it is asked as [`Asked`], what a record needs as [`Demands`] and
-//! the answer as [`Placed`]), and this module holds the policies that answer
-//! it. Every policy here implements [`Placement`], so a runtime composes one
-//! as the `L` of `polytime::Runtime` and hands it to the backend that asks it
-//! once per record.
+//! `polytime_core::placement` holds the boundary, the `Placement` trait, and
+//! this module holds the policies that answer it. Every policy here
+//! implements [`Placement`], so a runtime composes one as the `L` of
+//! `polytime::Runtime` and hands it to the backend that asks it once per
+//! record.
 //!
-//! # A request orders the search and the walk decides it
+//! # The body orders the search and the capabilities decide it
 //!
-//! An image says which conditions each of its records satisfies, and which
-//! machine it would rather they ran on. Both halves are an offload request:
-//! whoever produced the image wrote them, and a policy weighs them to decide
-//! which machine to ask first. [`Demands::met_by`] reads what a walk over the
-//! record's own steps established ([`Demands::proven`]), and that is what
-//! says yes.
-//!
-//! [`Requested`] is the policy that reads the request, and it reads it for
-//! exactly one thing: which of the offered machines is asked *first*.
-//! [`Demands::met_by`] still says yes, so a forged claim buys a machine a
-//! question alone, and every machine outside the claim is asked afterwards
-//! all the same. A claim reorders the search and keeps its length, which is
-//! the whole of what a request does: the walk names the machines that take a
-//! record, and a record whose claim points at a machine that stops it lands
-//! exactly where a build that skips the claim puts it. So a lie costs speed
-//! and keeps correctness.
+//! A machine takes a record where it spells every family of instructions the
+//! record's body uses and the attributes the guard established cover what the
+//! machine demands. A runtime heterogeneous offload hint on a call asks for
+//! the machine of one architecture, and a complex instruction names an
+//! operation a machine accelerates with engines of its own, so a body that
+//! uses one asks for such a machine. [`Requested`] reads the hints and those
+//! families for exactly one thing: which of the offered machines is asked
+//! *first*, so the order moves a record only among the machines that take
+//! it.
 //!
 //! # What the decision leaves behind
 //!
-//! [`Decision`] is one record's placement beside the two attribute sets that
-//! produced it, and [`Inspected`] is the policy wrapper that writes one per
-//! record into a [`Journal`] while the ordinary placement runs. A reader
-//! asking why a body is where it is reads the request, what the walk
-//! established and the answer on one line, so a placement is read and checked
-//! rather than believed.
+//! [`Decision`] is one record's placement beside the families and the
+//! attributes that produced it, and [`Inspected`] is the policy wrapper that
+//! writes one per record into a [`Journal`] while the ordinary placement
+//! runs. A reader asking why a body is where it is reads the families, the
+//! established attributes and the answer on one line, so a placement is read
+//! and checked rather than believed.
 //!
 //! # The lanes and the devices
 //!
-//! [`Stepping`] places for a lane that steps every record on the default
-//! machine and keeps a record whose requested target the lane lacks off it.
+//! [`Stepping`] places for a lane that steps every record: each record
+//! answers `None`, the stepping form.
 //! [`PerCall`] places a record the way [`Requested`] does and then refines
 //! each call of a placed callee between its lane body, the host kernel that
 //! agrees with it and the device, by the offload efficiency
@@ -59,26 +51,16 @@
 //! that bring it to the committed state ([`Site`]). It decides from the
 //! byte prices of earlier queries and committed metadata alone.
 
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    format,
-    string::String,
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::{
     cell::{Cell, RefCell},
     fmt,
 };
 
-use polyasm_format::{
-    ir::{Architecture, Attributes, Program, Record, Request, Site as IrSite},
-    operands::OpCode,
-};
 use polytime_core::{
-    capability::{Arch, Capabilities},
-    consts::DEFAULT_MACHINE,
-    ir::Image,
-    placement::{Asked, Demands, Placed, Placement},
+    ir::{Architecture, Attributes, Families, Hint, Instruction, Program},
+    machine::Capabilities,
+    placement::Placement,
 };
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
@@ -108,21 +90,27 @@ pub struct FirstFit;
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Entered;
 
-impl<P: Program + ?Sized> Placement<P> for Entered {
+impl Placement for Entered {
     fn name(&self) -> &str {
         "entered"
     }
 
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        if asked.program.entry() == Some(asked.record) {
-            FirstFit.machine_for(asked)
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        if program.entry == Some(record) {
+            FirstFit.machine_for(program, record, established, offers)
         } else {
-            Placed::Interpreted
+            None
         }
     }
 }
 
-impl<P: Program + ?Sized> Placement<P> for FirstFit {
+impl Placement for FirstFit {
     /// Names itself `"first-fit"`, which is the whole of the policy: a reader
     /// who sees this name knows the machine order is the decision.
     #[inline]
@@ -130,23 +118,28 @@ impl<P: Program + ?Sized> Placement<P> for FirstFit {
         "first-fit"
     }
 
-    /// Takes the first machine whose capabilities meet the record's demands.
+    /// Takes the first machine that spells every family of the record's body
+    /// and whose demands the established attributes cover.
     ///
     /// Scanning in the caller's order and stopping at the first fit is what
     /// makes the machine order the preference: nothing here weighs one
     /// machine against another, so a caller that wants a different answer
     /// supplies a different order, with the policy unchanged.
     ///
-    /// A record no machine spells answers `Placed::Interpreted` rather than
-    /// falling back to the default machine, because the default is a machine
-    /// like any other and it stands offered and declined.
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        for (index, capabilities) in asked.offers.iter().enumerate() {
-            if asked.demands.met_by(capabilities) {
-                return Placed::Machine(index);
-            }
-        }
-        Placed::Interpreted
+    /// A record no machine spells answers `None`, the stepping form, rather
+    /// than falling back to the first machine, because the first machine is a
+    /// machine like any other and it stands offered and declined.
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        let families = self::families(program, record);
+        offers
+            .iter()
+            .position(|offer| self::meets(offer, families, established))
     }
 }
 
@@ -154,8 +147,8 @@ impl<P: Program + ?Sized> Placement<P> for FirstFit {
 ///
 /// What every backend did before there is a choice, kept so that a caller
 /// with one machine states that rather than being given a search over a slice
-/// of one. Its default is [`DEFAULT_MACHINE`], which is the
-/// machine every caller offers.
+/// of one. Its default is the first machine, where the identity placement of
+/// `polytime_core` keeps every record.
 #[derive(Copy, Clone, Debug)]
 pub struct Everything {
     /// The machine every record goes to.
@@ -163,17 +156,15 @@ pub struct Everything {
 }
 
 impl Default for Everything {
-    /// Targets [`DEFAULT_MACHINE`], the one index every caller
-    /// is required to supply, so the default is always in range.
+    /// Targets the first machine, which every caller that offers a machine
+    /// supplies.
     #[inline]
     fn default() -> Self {
-        Self {
-            machine: DEFAULT_MACHINE.to_usize(),
-        }
+        Self { machine: 0 }
     }
 }
 
-impl<P: Program + ?Sized> Placement<P> for Everything {
+impl Placement for Everything {
     /// Names itself `"everything"` without naming the machine, so the name
     /// stays stable while the target is configured.
     #[inline]
@@ -181,191 +172,155 @@ impl<P: Program + ?Sized> Placement<P> for Everything {
         "everything"
     }
 
-    /// Answers the configured machine, or `Placed::Interpreted` when the caller
-    /// offered fewer machines than that index.
+    /// Answers the configured machine, or `None` when the caller offered
+    /// fewer machines than that index.
     ///
     /// The bounds check is here, well after construction, because the offers
     /// arrive per call: the same policy value is valid against one caller's
     /// machine list and out of range against another's, and only the call
     /// knows which list it holds.
     #[inline]
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        if self.machine < asked.offers.len() {
-            Placed::Machine(self.machine)
-        } else {
-            Placed::Interpreted
-        }
+    fn machine_for(
+        &self,
+        _program: &Program,
+        _record: u32,
+        _established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        (self.machine < offers.len()).then_some(self.machine)
     }
 }
 
-/// The policy that lets an image's request order the search while the walk
-/// decides it.
+/// The policy that lets the hints of the calls of a record and its body
+/// order the search while the capabilities decide it.
 ///
-/// A guest that wants a body offloaded writes the conditions it believes that
-/// body satisfies, and the image carries them to [`Demands::requested`].
-/// **Every one of those bits is assumed to be a lie.** They are read here for
-/// exactly one thing: which of the offered machines is asked first. What
-/// decides whether a machine takes the record is [`Demands::met_by`], which
-/// reads [`Demands::proven`] alone, so a forged claim buys a machine a
-/// question and leaves the answer to the walk.
+/// A hint on a call that enters the record names an architecture and the
+/// attributes the record holds, and a complex instruction names an operation
+/// a machine accelerates with engines of its own, so the families a body uses
+/// are its request. They are read here for exactly one thing: which of the
+/// offered machines is asked first.
 ///
-/// # The two passes
+/// # The three passes
 ///
-/// A machine states what it needs shown about a body before it will take one,
-/// as [`Capabilities::demanded`]. The request names the conditions the guest
-/// says its body meets, so the machines the request is about are the ones
-/// whose demands the request covers, and they are asked first:
+/// 1. Every machine of the architecture a hint names, in the caller's order,
+///    `Current` naming the first machine offered, where the established
+///    attributes cover the attributes of the hint. A record no hinted call
+///    enters skips this pass.
+/// 2. Every machine that accelerates a family the body uses, in the caller's
+///    order. A body of the integer base alone skips this pass.
+/// 3. Every machine offered, in the caller's order. This is exactly
+///    [`FirstFit`].
 ///
-/// 1. Every machine that demands something the claim names, in the caller's
-///    order. A record that claims nothing is about no machine, so this pass
-///    asks none and an image with no hint in it goes straight to the second.
-/// 2. Every machine offered, in the caller's order. This is exactly
-///    [`FirstFit`], and it is what the record would have got from a build that
-///    read no claim at all.
-///
-/// Both passes ask [`Demands::met_by`] and nothing else, so the claim moves a
-/// record only among the machines the walk already admits. A record no
-/// machine will take answers [`Placed::Interpreted`], the ordinary answer for
-/// a record nothing took, and the same image places a body on an accelerator
-/// where one is offered and steps it where none is, with nothing in the image
-/// changing between the two.
-///
-/// # Why the second pass always runs
-///
-/// Without it the claim decides something after all: a record whose claim
-/// points at a machine that stops it would be stepped although a machine
-/// standing right there would have compiled it, so writing one bit would cost
-/// a body its compilation. The guest would then hold a lever over the
-/// placement of every record it is willing to lie about, which is the
-/// authority this whole module exists to deny it. With it, a lie costs the
-/// accelerator it asked for and nothing else: the answer falls back to the
-/// one the walk alone gives.
-///
-/// # Why the request stays an order
-///
-/// Both halves are needed and each alone falls short. Dropping the ordering
-/// gives [`FirstFit`], which sends every body to the first machine that
-/// spells it and leaves every request unread. Dropping [`Demands::met_by`]
-/// gives a machine chosen by whoever last edited the file. The order runs
-/// first and the walk's answer runs second, and the second alone says yes.
+/// Every pass takes a machine only where it spells every family of the body
+/// and the established attributes cover its demands, so the order moves a
+/// record only among the machines that take it, and a record every machine
+/// declines answers `None`, the stepping form.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Requested;
 
-impl<P: Program + ?Sized> Placement<P> for Requested {
-    /// Names itself `"requested"`, after the field it reads and the only use
-    /// it makes of it.
+impl Placement for Requested {
+    /// Names itself `"requested"`, after the families it reads and the only
+    /// use it makes of them.
     #[inline]
     fn name(&self) -> &str {
         "requested"
     }
 
-    /// Asks the machines the request is about, then asks them all.
-    ///
-    /// The same question ends both passes, so the second answers only a
-    /// machine the first would have answered had the claim named it. Each
-    /// pass reads [`Demands::requested`] for the order alone, and the first
-    /// pass is the last to read it.
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        let claimed = asked.demands.requested;
-        for (index, capabilities) in asked.offers.iter().enumerate() {
-            let asks_for = capabilities.demanded();
-            if asks_for.is_empty() || !claimed.contains(asks_for) {
-                continue;
-            }
-            if asked.demands.met_by(capabilities) {
-                return Placed::Machine(index);
-            }
-        }
-        for (index, capabilities) in asked.offers.iter().enumerate() {
-            if asked.demands.met_by(capabilities) {
-                return Placed::Machine(index);
-            }
-        }
-        Placed::Interpreted
+    /// Asks the machines the hints name, then the machines that accelerate
+    /// the body, then them all.
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        let families = self::families(program, record);
+        let meets =
+            |offer: &Capabilities| self::meets(offer, families, established);
+        let hint = self::hint(program, record)
+            .filter(|hint| established.contains(hint.attributes));
+        let asked = |(k, offer): &(usize, &Capabilities)| {
+            hint.is_some_and(|hint| match hint.architecture {
+                Architecture::Current => *k == 0,
+                architecture => offer.architecture == architecture,
+            }) && meets(offer)
+        };
+        (offers.iter().enumerate().find(asked).map(|(k, _)| k))
+            .or_else(|| {
+                offers.iter().position(|offer| {
+                    offer.accelerates.intersects(families) && meets(offer)
+                })
+            })
+            .or_else(|| offers.iter().position(meets))
     }
 }
 
-/// One record's placement beside the two attribute sets that produced it.
+/// One record's placement beside the families and the attributes that
+/// produced it.
 ///
 /// A placement is a decision taken per record out of three values, and two of
-/// them disappear the moment the answer is written into a slice of
-/// [`Placed`]. That runs a program and leaves too little to check it: a
-/// reader asking why a body is on the host sees one answer for a body that
-/// asked for nothing and for a body that asked for an accelerator and failed
-/// to prove it, although those are opposite states of the same system. This
+/// them disappear the moment the answer is written into a slice of machine
+/// indices. That runs a program and leaves too little to check it: a reader
+/// asking why a body runs on its steps sees one answer for a body whose
+/// families every machine lacks and for a body whose attributes miss a
+/// demand, although those are opposite states of the same system. This
 /// carries all three together, so the question has an answer without
-/// re-running the walk.
+/// re-running the guard.
 ///
 /// It is a statement of what happened and stays an output: nothing reads a
-/// `Decision` to place anything, and [`Demands::met_by`] reads the demands
-/// alone.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+/// `Decision` to place anything.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
-    /// The record placed, in the program's own numbering, and `None` where
-    /// the demands named no record.
-    pub record: Option<u32>,
-    /// What the image claimed, copied from [`Demands::requested`].
-    pub requested: Attributes,
-    /// What the walk established, copied from [`Demands::proven`].
+    /// The record placed, in the program's own numbering.
+    pub record: u32,
+    /// The families of instructions the record's body uses.
+    pub requested: Families,
+    /// What the guard established of the record.
     pub proven: Attributes,
-    /// Where the policy put the record.
-    pub placed: Placed,
-}
-
-impl Decision {
-    /// Answers the decision one policy's answer and one record's demands make
-    /// together.
-    #[inline]
-    pub const fn of(demands: &Demands, placed: Placed) -> Self {
-        Self {
-            record: demands.record,
-            requested: demands.requested,
-            proven: demands.proven,
-            placed,
-        }
-    }
+    /// Where the policy put the record, `None` for the stepping form.
+    pub placed: Option<usize>,
 }
 
 /// Writes one decision the way a reader reads it: one line, three answers.
 ///
-/// `record 3 requested ACCELERATOR proven STATIC_MEMORY placed machine 1`, and
-/// `none` for an attribute set that is empty, a record that names nothing and
-/// a body that took no machine. The flag names are the format's own spelling,
-/// so the line says the same words the guest's source and the machine's
-/// demands do.
+/// `record 3 requested FLOAT|MATRIX proven BOUNDED_MEMORY placed machine 1`,
+/// and `none` for an empty flag set and for a body on the stepping form.
+/// The flag names are the IR's own spelling, so the line says the same words
+/// the machine's capabilities do.
 impl fmt::Display for Decision {
     fn fmt(&self, into: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.record {
-            Some(record) => write!(into, "record {record}")?,
-            None => write!(into, "record none")?,
-        }
+        write!(into, "record {}", self.record)?;
         write!(into, " requested ")?;
-        spell(self.requested, into)?;
+        spell(self.requested.iter_names(), into)?;
         write!(into, " proven ")?;
-        spell(self.proven, into)?;
+        spell(self.proven.iter_names(), into)?;
         match self.placed {
-            Placed::Interpreted => write!(into, " placed none"),
-            Placed::Machine(index) => write!(into, " placed machine {index}"),
+            None => write!(into, " placed none"),
+            Some(index) => write!(into, " placed machine {index}"),
         }
     }
 }
 
-/// Writes one attribute set by the names the format declares.
+/// Writes one flag set by the names the IR declares, `none` for the empty
+/// set.
 ///
-/// The names come from the format's own flag declarations rather than from a
-/// table here, so a claim this build gives a meaning prints under the name
-/// the bit carries.
-fn spell(set: Attributes, into: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if set.is_empty() {
-        return write!(into, "none");
-    }
+/// The names come from the IR's own flag declarations rather than from a
+/// table here, so a flag prints under the name the bit carries.
+fn spell<'a, F>(
+    names: impl Iterator<Item = (&'a str, F)>,
+    into: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
     let mut first = true;
-    for (name, _) in set.iter_names() {
+    for (name, _) in names {
         if !first {
             write!(into, "|")?;
         }
         first = false;
         write!(into, "{name}")?;
+    }
+    if first {
+        write!(into, "none")?;
     }
     Ok(())
 }
@@ -437,7 +392,7 @@ impl Journal {
         entries
             .iter()
             .rev()
-            .find(|decision| decision.record == Some(record))
+            .find(|decision| decision.record == record)
             .copied()
     }
 }
@@ -446,10 +401,9 @@ impl Journal {
 ///
 /// The placement is the one being inspected and stays the wrapped policy's
 /// own: this forwards the question, forwards the answer, and writes the
-/// request, the walk's answer and the placement into a [`Journal`] on the way
-/// past. So a build gets a record of its decisions by wrapping the policy it
-/// already uses, with the backend, the walk and [`Demands::met_by`] all
-/// unchanged.
+/// families, the established attributes and the placement into a [`Journal`]
+/// on the way past. So a build gets a record of its decisions by wrapping the
+/// policy it already uses, with the backend and the guard unchanged.
 pub struct Inspected<'a, L> {
     /// The policy that decides.
     pub policy: L,
@@ -465,7 +419,7 @@ impl<'a, L> Inspected<'a, L> {
     }
 }
 
-impl<P: Program + ?Sized, L: Placement<P>> Placement<P> for Inspected<'_, L> {
+impl<L: Placement> Placement for Inspected<'_, L> {
     /// Names the policy being inspected, because that is what decided.
     #[inline]
     fn name(&self) -> &str {
@@ -473,278 +427,83 @@ impl<P: Program + ?Sized, L: Placement<P>> Placement<P> for Inspected<'_, L> {
     }
 
     /// Asks the policy, writes the answer down, and answers the same.
-    ///
-    /// The demands are read for the record after the answer is taken, so
-    /// what is written is the values the policy was actually asked with.
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        let Asked {
-            program,
-            record,
-            demands,
-            offers,
-            from,
-        } = asked;
-        let placed = self.policy.machine_for(Asked {
-            program,
-            record,
-            demands,
-            offers,
-            from,
-        });
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        let placed =
+            self.policy
+                .machine_for(program, record, established, offers);
         self.journal.write(Decision {
-            record: Some(record),
-            ..Decision::of(demands, placed)
+            record,
+            requested: self::families(program, record),
+            proven: established,
+            placed,
         });
         placed
     }
 }
 
-/// The policy of a lane that steps every record on the default machine.
+/// The policy of a lane that steps every record.
 ///
-/// A stepping lane runs where a program begins and reaches the machines it
-/// offers. A record whose request ([`Program::request`]) names a target that
-/// one of those machines is runs on the default machine, and so does every
-/// record that names none. A record whose request names a target the offers
-/// lack answers [`Placed::Interpreted`]: its producer meant it for that
-/// target, so the lane that asked answers the record unavailable and keeps
-/// the request intact for a lane that holds the target.
+/// Every record answers `None`, the stepping form, so the backend of the lane
+/// runs the whole program on its own steps and lowers zero records into a
+/// machine.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Stepping;
 
-impl<P: Program + ?Sized> Placement<P> for Stepping {
+impl Placement for Stepping {
     /// Names itself `"stepping"`, after the lane it places for.
     #[inline]
     fn name(&self) -> &str {
         "stepping"
     }
 
-    /// Answers [`DEFAULT_MACHINE`], and [`Placed::Interpreted`] for a record
-    /// whose requested target the offers lack.
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        match asked.program.request(asked.record).architecture() {
-            Some(architecture)
-                if !asked
-                    .offers
-                    .iter()
-                    .any(|offer| self::serves(offer, architecture)) =>
-            {
-                Placed::Interpreted
-            }
-            _ => Placed::Machine(DEFAULT_MACHINE.to_usize()),
-        }
-    }
-}
-
-impl Stepping {
-    /// Whether the lane keeps every record of `image` on the default machine
-    /// among `offers`, each record read by its own request.
-    ///
-    /// A host binding a module to the stepping lane asks this once: a record
-    /// whose own request names a target the offers lack belongs to the lane
-    /// that holds the target.
-    pub fn keeps_every(&self, image: &Image, offers: &[Capabilities]) -> bool {
-        image
-            .program()
-            .records()
-            .all(|record| self.keeps(image, offers, record))
-    }
-
-    /// Answers the records the lane leaves to another target among
-    /// `offers`, each record read with the requests its call sites carry.
-    ///
-    /// The answer is what a guard of the lane denies at entry, so a capture
-    /// steps the setup code of an image while a marked call stays on the
-    /// path of the target it names.
-    pub fn left(
+    /// Answers `None`, the stepping form, for every record.
+    #[inline]
+    fn machine_for(
         &self,
-        image: &Image,
-        offers: &[Capabilities],
-    ) -> BTreeSet<u32> {
-        let sites = CallSites { image };
-        image
-            .program()
-            .records()
-            .filter(|&record| !self.keeps(&sites, offers, record))
-            .collect()
-    }
-
-    /// Whether the lane places one record on the default machine.
-    fn keeps<P: Program + ?Sized>(
-        &self,
-        program: &P,
-        offers: &[Capabilities],
-        record: u32,
-    ) -> bool {
-        let home = DEFAULT_MACHINE.to_usize();
-        self.machine_for(Asked {
-            demands: &Demands::NONE,
-            from: home,
-            offers,
-            program,
-            record,
-        }) == Placed::Machine(home)
+        _program: &Program,
+        _record: u32,
+        _established: Attributes,
+        _offers: &[Capabilities],
+    ) -> Option<usize> {
+        None
     }
 }
 
-/// One image read with the record requests its call sites carry.
-///
-/// [`Program::request`] of an image answers what a record's own attribute
-/// asks for. A record also asks for a target through a call site inside it,
-/// and [`Stepping::left`] leaves both kinds to the target they name, so this
-/// view answers a record's own request first and the first call-site
-/// request inside it next. Every other method reads the image unchanged.
-pub(crate) struct CallSites<'a> {
-    /// The image every method reads.
-    pub image: &'a Image,
+/// Answers the families of instructions the body of `record` uses.
+fn families(program: &Program, record: u32) -> Families {
+    let source = program.records.get(record.to_usize());
+    let body = source.into_iter().flat_map(|source| &source.body);
+    body.fold(Families::empty(), |all, each| all | each.families())
 }
 
-impl Program for CallSites<'_> {
-    #[inline]
-    fn entry(&self) -> Option<u32> {
-        self.image.entry()
-    }
-
-    #[inline]
-    fn records(&self) -> u32 {
-        Program::records(self.image)
-    }
-
-    #[inline]
-    fn record(&self, ordinal: u32) -> Option<Record> {
-        self.image.record(ordinal)
-    }
-
-    #[inline]
-    fn record_name(&self, ordinal: u32) -> &str {
-        self.image.record_name(ordinal)
-    }
-
-    #[inline]
-    fn attributes(&self, record: u32) -> Attributes {
-        self.image.attributes(record)
-    }
-
-    fn request(&self, record: u32) -> Request {
-        let program = self.image.program();
-        let Some(function) = program.function_by_record(record) else {
-            return self.image.request(record);
-        };
-        let own = function.requested();
-        if own.architecture().is_some() {
-            return own;
-        }
-        (0..function.count)
-            .filter_map(|index| {
-                function
-                    .first
-                    .checked_add(index)
-                    .and_then(|at| program.at(at))
-            })
-            .map(|step| step.requested)
-            .find(|requested| requested.architecture().is_some())
-            .unwrap_or(own)
-    }
-
-    #[inline]
-    fn length(&self, record: u32) -> u32 {
-        self.image.length(record)
-    }
-
-    #[inline]
-    fn at(&self, site: IrSite) -> Option<OpCode<'_>> {
-        Program::at(self.image, site)
-    }
-
-    #[inline]
-    fn callee(&self, site: IrSite) -> Option<u32> {
-        self.image.callee(site)
-    }
-
-    #[inline]
-    fn counter(&self, site: IrSite) -> Option<u32> {
-        self.image.counter(site)
-    }
-
-    #[inline]
-    fn linked_address(&self, site: IrSite) -> Option<u32> {
-        self.image.linked_address(site)
-    }
-
-    /// Stops a replacement: the view reads an image whose bytes are laid
-    /// out.
-    #[inline]
-    fn replace(
-        &mut self,
-        _site: IrSite,
-        _opcode: &OpCode<'_>,
-    ) -> polyasm_format::result::Result<()> {
-        Err(polyasm_format::error::Error::module(
-            polyasm_format::error::ErrorKind::LimitExceeded,
-        ))
-    }
-
-    #[inline]
-    fn constants(&self) -> &[u8] {
-        self.image.constants()
-    }
-
-    /// Stops a staged step, for the reason [`Program::replace`] stops.
-    #[inline]
-    fn stage(
-        &mut self,
-        _site: IrSite,
-        _opcode: &OpCode<'_>,
-    ) -> polyasm_format::result::Result<()> {
-        Err(polyasm_format::error::Error::module(
-            polyasm_format::error::ErrorKind::LimitExceeded,
-        ))
-    }
-
-    #[inline]
-    fn commit(&mut self) -> polyasm_format::result::Result<()> {
-        Ok(())
-    }
-
-    #[inline]
-    fn encoded(&self) -> Option<&[u8]> {
-        self.image.encoded()
-    }
+/// Answers the hint of the first hinted call that enters `record`.
+fn hint(program: &Program, record: u32) -> Option<Hint> {
+    program.hints.iter().copied().find(|hint| {
+        let caller = program.records.get(hint.record.to_usize());
+        let calls = caller.into_iter().flat_map(|each| &each.body);
+        let mut calls = calls.filter_map(|each| match each {
+            Instruction::Call { record, .. } => Some(*record),
+            _ => None,
+        });
+        calls.nth(hint.call.to_usize()) == Some(record)
+    })
 }
 
-/// Whether one offered machine is the target a request names.
-///
-/// A machine states its instruction set as [`Arch`] and a request names its
-/// target as [`Architecture`], and the two meet at the instruction set. A
-/// request naming a device class (an NPU, a CXL device, a DPU, the host)
-/// meets the machine of that class through the lane that holds it, so every
-/// offer here answers `false` for it.
-const fn serves(offer: &Capabilities, architecture: Architecture) -> bool {
-    match architecture {
-        Architecture::Aarch64 => matches!(offer.arch, Arch::Aarch64),
-        Architecture::Cxl
-        | Architecture::Dpu
-        | Architecture::Host
-        | Architecture::Npu => false,
-        Architecture::Ebpf | Architecture::Xdp => {
-            matches!(offer.arch, Arch::Bpf)
-        }
-        Architecture::Fpga
-        | Architecture::IntelAgilexAt300Mhz
-        | Architecture::XilinxAlveoU250At250Mhz
-        | Architecture::XilinxZynq7000At100Mhz => {
-            matches!(offer.arch, Arch::Verilog)
-        }
-        Architecture::Gpu => {
-            matches!(offer.arch, Arch::Amdgcn | Arch::Nvptx64 | Arch::Spirv)
-        }
-        Architecture::Polyasm => matches!(
-            offer.arch,
-            Arch::Polyasm | Arch::Polyasm32 | Arch::Polyasm64
-        ),
-        Architecture::Riscv64 => matches!(offer.arch, Arch::Riscv64),
-        Architecture::Wasm32 => matches!(offer.arch, Arch::Wasm32),
-        Architecture::X86_64 => matches!(offer.arch, Arch::X86_64),
-    }
+/// Whether `offer` takes a record whose body uses `families` and which holds
+/// the `established` attributes: the machine spells every family, and the
+/// attributes cover what the machine demands.
+const fn meets(
+    offer: &Capabilities,
+    families: Families,
+    established: Attributes,
+) -> bool {
+    offer.spells.contains(families) && established.contains(offer.demands)
 }
 
 /// The route from the host to one leased card and what it measured.
@@ -1129,7 +888,7 @@ impl PerCall {
     }
 }
 
-impl<P: Program + ?Sized> Placement<P> for PerCall {
+impl Placement for PerCall {
     /// Names itself `"per-call"`: the record goes where [`Requested`] puts
     /// it, and [`PerCall::choose`] refines every call of it.
     #[inline]
@@ -1139,8 +898,14 @@ impl<P: Program + ?Sized> Placement<P> for PerCall {
 
     /// Answers what [`Requested`] answers for the record.
     #[inline]
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        Requested.machine_for(asked)
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        Requested.machine_for(program, record, established, offers)
     }
 }
 
@@ -1159,7 +924,7 @@ pub struct Pool {
     pub excluded: Vec<String>,
 }
 
-impl<P: Program + ?Sized> Placement<P> for Pool {
+impl Placement for Pool {
     /// Names itself `"pool"`: the record goes where [`Requested`] puts it,
     /// and the pool names the cards that serve it.
     #[inline]
@@ -1169,8 +934,14 @@ impl<P: Program + ?Sized> Placement<P> for Pool {
 
     /// Answers what [`Requested`] answers for the record.
     #[inline]
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        Requested.machine_for(asked)
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        Requested.machine_for(program, record, established, offers)
     }
 }
 
@@ -1290,7 +1061,7 @@ impl Rent {
     }
 }
 
-impl<P: Program + ?Sized> Placement<P> for Rent {
+impl Placement for Rent {
     /// Names itself after its horizon: `"rent-myopic"` or `"rent-credit"`.
     #[inline]
     fn name(&self) -> &str {
@@ -1302,7 +1073,13 @@ impl<P: Program + ?Sized> Placement<P> for Rent {
 
     /// Answers what [`Requested`] answers for the record.
     #[inline]
-    fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
-        Requested.machine_for(asked)
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        Requested.machine_for(program, record, established, offers)
     }
 }

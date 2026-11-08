@@ -225,35 +225,18 @@ impl Builder {
         for source in &files {
             let extension = source.extension().and_then(|value| value.to_str());
             if extension == Some("poly") {
-                let shared = if explicit {
-                    Emit::requested(&emit, Emit::So)
-                } else {
-                    true
-                };
-                let module = explicit
-                    && (Emit::requested(&emit, Emit::Wasm)
-                        || Emit::requested(&emit, Emit::Cwasm));
+                let shared = explicit && Emit::requested(&emit, Emit::So);
+                let module = !explicit
+                    || Emit::requested(&emit, Emit::Wasm)
+                    || Emit::requested(&emit, Emit::Cwasm);
                 let precompiled =
                     explicit && Emit::requested(&emit, Emit::Cwasm);
 
                 if shared {
-                    cfg_select! {
-                        feature = "dylib-polytime" => {
-                            let engine = polytime_engine
-                                .get_or_try_insert_with(|| polytime.build())?;
-                            let output = self::destination(
-                                source,
-                                artifact_dir.as_deref(),
-                                "so",
-                            )?;
-                            engine.compile_shared_object(source, &output)?;
-                            emitted += 1;
-                        }
-                        _ => ::wasm_direct_core::error::bail!(
-                            Unsupported,
-                            "this build has no PolyASM shared-object emitter",
-                        ),
-                    }
+                    ::wasm_direct_core::error::bail!(
+                        Unsupported,
+                        "the PolyASM machines write no shared object",
+                    );
                 }
 
                 if module {
@@ -261,7 +244,8 @@ impl Builder {
                         feature = "dylib-polytime" => {
                             let engine = polytime_engine
                                 .get_or_try_insert_with(|| polytime.build())?;
-                            let keep = Emit::requested(&emit, Emit::Wasm);
+                            let keep =
+                                !explicit || Emit::requested(&emit, Emit::Wasm);
                             let output = if keep {
                                 self::destination(
                                     source,

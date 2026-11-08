@@ -13,6 +13,39 @@ use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::{assets, consts};
 
+// 교시: "초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할 수
+// 있어야 하고"
+// Windows package deployment reads the public MSIX through HTTP byte ranges.
+fn byte_range(value: &str, length: usize) -> Option<(usize, usize)> {
+    let value = value
+        .trim_ascii()
+        .strip_prefix(consts::DOWNLOAD_BYTE_PREFIX)?;
+    let (start, end) = value.split_once('-')?;
+    if length == 0 {
+        return None;
+    }
+    if start.is_empty() {
+        let count = end.parse::<usize>().ok()?;
+        if count == 0 {
+            return None;
+        }
+        let start = if count >= length { 0 } else { length - count };
+        return Some((start, length));
+    }
+    let start = start.parse::<usize>().ok()?;
+    let end = if end.is_empty() {
+        length
+    } else {
+        let last = end.parse::<usize>().ok()?;
+        if last >= length - 1 { length } else { last + 1 }
+    };
+    if start < end {
+        Some((start, end))
+    } else {
+        None
+    }
+}
+
 pub(super) async fn respond(
     handle: HttpHandle,
     config: &'static Config,
@@ -76,13 +109,72 @@ pub(super) async fn respond(
         name
     };
     let bytes = filesystem.read(&format!("downloads/{name}")).await?;
-    let mut response = handle.ok().await?;
+    let tag = package.map(|(digest, _)| format!("\"{digest}\""));
+    let matches = handle.headers().into_iter().all(|header| {
+        !header.name.eq_ignore_ascii_case(consts::DOWNLOAD_IF_RANGE)
+            || tag
+                .as_deref()
+                .is_some_and(|tag| header.value == tag.as_bytes())
+    });
+    let requested = if head || !matches {
+        None
+    } else {
+        handle.headers().into_iter().find_map(|header| {
+            header
+                .name
+                .eq_ignore_ascii_case(consts::DOWNLOAD_RANGE)
+                .then(|| core::str::from_utf8(header.value).ok())
+                .flatten()
+        })
+    };
+    let selected = requested.and_then(|value| byte_range(value, bytes.len()));
+    if requested.is_some() && selected.is_none() {
+        let mut response = handle
+            .response(consts::DOWNLOAD_RANGE_UNSATISFIABLE)
+            .await?;
+        response.append_header(
+            consts::DOWNLOAD_CONTENT_RANGE,
+            &format!("{} */{}", consts::DOWNLOAD_BYTE_UNIT, bytes.len()),
+        );
+        response.append_header("Access-Control-Allow-Origin", "*");
+        response.append_header(
+            "Access-Control-Expose-Headers",
+            consts::DOWNLOAD_EXPOSE,
+        );
+        response.set_content_length(0);
+        return response.send().await;
+    }
+    let (start, end, partial) = match selected {
+        Some((start, end)) => (start, end, true),
+        None => (0, bytes.len(), false),
+    };
+    let mut response = if partial {
+        handle.response(consts::DOWNLOAD_PARTIAL).await?
+    } else {
+        handle.ok().await?
+    };
+    response.append_header(
+        consts::DOWNLOAD_ACCEPT_RANGES,
+        consts::DOWNLOAD_BYTE_UNIT,
+    );
+    if partial {
+        response.append_header(
+            consts::DOWNLOAD_CONTENT_RANGE,
+            &format!(
+                "{} {}-{}/{}",
+                consts::DOWNLOAD_BYTE_UNIT,
+                start,
+                end - 1,
+                bytes.len()
+            ),
+        );
+    }
     response.append_header("Content-Type", assets::kind(filename));
     response.append_header("X-Content-Type-Options", "nosniff");
     response.append_header("Access-Control-Allow-Origin", "*");
     response.append_header(
         "Access-Control-Expose-Headers",
-        "Content-Disposition, ETag",
+        consts::DOWNLOAD_EXPOSE,
     );
     if let Some((digest, _)) = package {
         response.append_header(
@@ -94,10 +186,10 @@ pub(super) async fn respond(
     } else {
         response.append_header("Cache-Control", "no-cache");
     }
-    response.set_content_length(bytes.len() as u64);
+    response.set_content_length((end - start) as u64);
     if head {
         response.send().await
     } else {
-        response.body(&bytes).await
+        response.body(&bytes[start..end]).await
     }
 }

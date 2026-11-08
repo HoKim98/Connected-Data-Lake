@@ -1,0 +1,29 @@
+[package]
+name = "polytime-machine-linux"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+# The Linux kernel runs the loaded program through its `bpf` system call.
+libc = { workspace = true }
+polytime-core = { workspace = true }
+# The eBPF Machine writes the words of every record.
+polytime-machine-ebpf = { workspace = true }
+# The kernel runs through `std`, which owns `panic_impl` and the allocator.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+[dev-dependencies]
+polytime-backend-aot = { workspace = true }

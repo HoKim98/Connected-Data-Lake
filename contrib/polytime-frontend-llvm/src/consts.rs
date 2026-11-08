@@ -1,13 +1,27 @@
 //! Every constant of this crate.
 
 use ::core::ffi::CStr;
-use ::polytime_core::ir::{Binary, Register, Type, Unary};
+use ::polytime_core::ir::{Architecture, Binary, Register, Type, Unary};
+
+/// The architectures a hint names, by ordinal.
+pub(crate) const ARCHITECTURES: [Architecture; 9] = [
+    Architecture::Current,
+    Architecture::Polyasm,
+    Architecture::Host,
+    Architecture::Wasm,
+    Architecture::Gpu,
+    Architecture::Npu,
+    Architecture::Dpu,
+    Architecture::Fpga,
+    Architecture::Ebpf,
+];
 
 /// The attributes of every function the target direction writes: each record
-/// stays one function, and the pipeline adds zero tables of data and zero
-/// calls of string functions.
+/// stays one function, and the pipeline adds zero vectors, zero tables of data
+/// and zero calls of string functions.
 pub(crate) const ATTRIBUTES: &str = "attributes #0 = { noinline \
-    \"no-builtin-strlen\" \"no-builtin-wcslen\" \"no-jump-tables\"=\"true\" }\n";
+    noimplicitfloat \"no-builtin-strlen\" \"no-builtin-wcslen\" \
+    \"no-jump-tables\"=\"true\" }\n";
 
 /// The address of the first datum, which keeps the low addresses, the null
 /// pointer among them, free of data.
@@ -41,6 +55,14 @@ pub(crate) const ENTRY: &str = "main";
 
 /// The address space whose globals stand for the globals of PolyASM IR.
 pub(crate) const GLOBALS: u32 = 1;
+
+/// The declaration whose call spells the offload hint of the call that
+/// follows it, over the bits of its attributes and the ordinal of its
+/// architecture.
+pub(crate) const HINT: &str = "polyasm.hint";
+
+/// The attribute that holds the name a declaration imports under.
+pub(crate) const IMPORT_NAME: &CStr = c"wasm-import-name";
 
 /// The register of an instruction that answers zero values.
 pub(crate) const NOWHERE: Register = Register {

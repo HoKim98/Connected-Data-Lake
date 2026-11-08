@@ -81,6 +81,9 @@ console:
   # 교시: "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다."
   relayOrigin: https://relay.mobilex.kr
   controllerUrl: http://127.0.0.1:17832
+  # 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+  controllerOrigins:
+    - http://127.0.0.1:17866
   # 교시: "상태 저장소, 설치 경로, 빌드 출력과 브라우저 프로필을 분리한다."
   controllerInstallation: null
   # 교시: "설치 다운로드 버튼도 쉘 스크립트 대신 .exe 등 설치 마법사를 제공해야 한다."

@@ -33,7 +33,6 @@ clap = ["dep:clap", "store"]
 # and the allocator to it. The polyasm32 guest build leaves it off.
 std = [
     "base64?/std",
-    "polyasm/std",
     "serde-json/std",
     "sha2/std",
     "wasm-direct-core/std",
@@ -54,10 +53,8 @@ works = [
 [dependencies]
 base64 = { workspace = true, optional = true, features = ["alloc"] }
 clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
-# `marker::<Accelerator, arch::Host, _>` on the SHA-256 compression function.
-polyasm = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }
-# `compress` exposes `compress256`, the function the host placement hint names.
+# `compress` exposes `compress256`, the compression function of SHA-256.
 sha2 = { workspace = true, features = ["compress"] }
 spin = { workspace = true, features = ["mutex", "spin_mutex"] }
 wasm-direct-core = { workspace = true, features = [

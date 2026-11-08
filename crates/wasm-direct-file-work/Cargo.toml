@@ -24,10 +24,8 @@ build = [
     "dep:clap",
     "dep:libc",
     "dep:polyasm-format",
-    "dep:polytime-backend-aot",
-    "dep:polytime-backend-jit",
-    "dep:polytime-core",
-    "dep:polytime-machine-wasm",
+    "dep:polytime",
+    "wasm-direct-core/sys",
 ]
 
 [dependencies]
@@ -39,11 +37,10 @@ clap = { workspace = true, optional = true, features = [
 libc = { workspace = true, optional = true }
 lzma-rust2 = { workspace = true, features = ["xz"] }
 polyasm-format = { workspace = true, optional = true }
-polytime-backend-aot = { workspace = true, optional = true }
-polytime-backend-jit = { workspace = true, optional = true }
-polytime-core = { workspace = true, optional = true }
-polytime-machine-wasm = { workspace = true, optional = true, features = [
-    "std",
+polytime = { workspace = true, optional = true, features = [
+    "backend-aot",
+    "frontend-polyasm",
+    "machine-wasm",
 ] }
 ruzstd = { workspace = true, features = ["hash"] }
 wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }

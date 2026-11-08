@@ -2,6 +2,7 @@
 //! a PolyASM container for a PolyASM target, a shared object for the host.
 
 use std::{
+    fs,
     path::{self, Path, PathBuf},
     process::Command,
 };
@@ -98,16 +99,16 @@ impl Build<'_> {
             command.arg(format!("+{}", self.toolchain));
         }
         command
-            .args(["-Z", "unstable-options", "build", "--lib", "--package"])
+            .args(["rustc", "--lib", "--crate-type", "cdylib", "--package"])
             .arg(GUEST_PACKAGE)
             .args(["--profile", PROFILE, "--features", self.target.features()])
             .arg("--target-dir")
-            .arg(self.build_dir)
-            .arg("--artifact-dir")
-            .arg(self.artifact_dir);
+            .arg(self.build_dir);
+        let mut built = self.build_dir.to_path_buf();
         if let Some(triple) = self.target.triple() {
+            built.push(triple);
             command
-                .args(["--target", triple])
+                .args(["--target", triple, "-Zbuild-std=core,alloc"])
                 .arg("--config")
                 .arg(format!(
                     "target.{triple}.rustflags=[\"-Zcodegen-backend={}\"]",
@@ -119,6 +120,9 @@ impl Build<'_> {
         if !status.success() {
             bail!(Other, "the guest build ends with {status}")
         }
-        Ok(path::absolute(self.artifact_dir.join(self.target.file()))?)
+        let artifact = self.artifact_dir.join(self.target.file());
+        fs::create_dir_all(self.artifact_dir)?;
+        fs::copy(built.join(PROFILE).join(self.target.file()), &artifact)?;
+        Ok(path::absolute(artifact)?)
     }
 }

@@ -229,6 +229,71 @@ fn test_loops_latches() {
 }
 
 #[test]
+fn test_loops_copies() {
+    // A jump to the landing behind copies, the moves a phi lands through,
+    // returns under the transfer that alone enters the label opening its run:
+    // a branch taking the return, or a jump behind a branch falling through,
+    // past the charges of fuel at the head of the run as well.
+    let [i, n, s, next, flag, t, x, low] =
+        [0, 1, 2, 3, 4, 5, 6, 7].map(self::narrow);
+    let [fuel, price] = [8, 9].map(|index| Register {
+        index,
+        ty: Type::I64,
+    });
+    let copies = |op, taken, rows: &[Instruction]| {
+        let (to, other) = if taken { (1, 2) } else { (2, 1) };
+        let mut body = vec![
+            self::jump(8),
+            self::label(9),
+            Instruction::Trap,
+            self::label(8),
+            self::label(0),
+            self::constant(s, 1),
+            self::binary(Binary::Add, next, i, s),
+            self::compare(op, flag, next, n),
+            self::branch(flag, to),
+            self::jump(other),
+            self::label(1),
+        ];
+        body.extend_from_slice(rows);
+        body.extend([
+            Instruction::Move { to: t, from: next },
+            Instruction::Move { to: i, from: t },
+            self::jump(0),
+            self::label(2),
+            Instruction::Return(Vec::new()),
+        ]);
+        self::ends(body)
+    };
+    let charge = [
+        self::constant(price, 3),
+        Instruction::GlobalGet {
+            to: fuel,
+            global: 0,
+        },
+        self::compare(Compare::LtU, low, fuel, price),
+        self::branch(low, 9),
+        self::binary(Binary::Sub, fuel, fuel, price),
+        Instruction::GlobalSet {
+            global: 0,
+            from: fuel,
+        },
+    ];
+    for rows in [&[][..], &charge] {
+        assert!(copies(Compare::LtU, true, rows));
+        assert!(copies(Compare::GeU, false, rows));
+        assert!(!copies(Compare::GeU, true, rows));
+    }
+    // The comparison counts where the transfer reads it, so a copy writing
+    // its register afterwards keeps the record outside `BOUNDED_LOOPS`.
+    let rewrite = [
+        self::compare(Compare::LtU, x, next, n),
+        Instruction::Move { to: flag, from: x },
+    ];
+    assert!(!copies(Compare::GeU, true, &rewrite));
+}
+
+#[test]
 fn test_loops_shapes() {
     let [i, n, s, flag, x, j, m] = [0, 1, 2, 3, 4, 5, 6].map(self::narrow);
     let back = Instruction::Return(Vec::new());

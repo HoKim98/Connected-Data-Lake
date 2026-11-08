@@ -5,10 +5,7 @@
 use super::consts;
 use clap::Parser;
 use serde::Deserialize;
-use std::{
-    os::windows::process::ExitCodeExt, process::ExitCode, time::Duration,
-};
-use wasm_direct_controller_engine::process::{Batch, Exit, Job, Request, Run};
+use std::{os::windows::process::ExitCodeExt, process::ExitCode};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::{Error, ErrorKind},
@@ -26,9 +23,7 @@ use windows_sys::Win32::{
         },
         LibraryLoader::GetModuleFileNameW,
     },
-    UI::WindowsAndMessaging::{
-        FindWindowW, PostMessageW, WM_CANCELMODE, WM_CLOSE,
-    },
+    UI::WindowsAndMessaging::FindWindowW,
 };
 
 // 교시: "exe 파일은 별도 crate 여야 한다"
@@ -81,14 +76,17 @@ struct Options {
     runtime: RuntimeBuilder,
     #[arg(long, env = consts::TEMP_ENV, hide = true)]
     temporary: String,
-    #[arg(long, env = consts::SYSTEM_ROOT_ENV, hide = true)]
-    system_root: String,
     #[arg(long)]
     silent: bool,
     // 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
     // 수동 업데이트를 허가한다."
     #[arg(long)]
     recover: bool,
+    // 교시: "삭제(초기화 포함) 시에는 Microsoft 가 정의한 데이터 디렉토리 등
+    // 모든 흔적이 사라져야 한다." Package removal deletes the elevated logon
+    // start that installation registered.
+    #[arg(long)]
+    remove: bool,
     #[arg(long)]
     log: Option<String>,
 }
@@ -98,6 +96,8 @@ struct Options {
 struct Package {
     bytes: u64,
     full_name: String,
+    #[cfg(not(feature = "controller-inactive"))]
+    source: String,
 }
 
 async fn read(file: &File, offset: u64, length: usize) -> Result<Vec<u8>> {
@@ -201,109 +201,6 @@ fn drivers(directory: &PathBuf) -> u32 {
     result
 }
 
-// 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
-// 수동 업데이트를 허가한다."
-// The eDMA process batch observes the resident after its tray has retired.
-async fn resident_processes(options: &Options) -> Result<Vec<String>> {
-    let directory = options.system_root.replace('\\', "/");
-    let program = PathBuf::try_from(directory.as_str())?.join(consts::TASKLIST);
-    let request = Request::Batch(Batch {
-        jobs: vec![Run {
-            job: Job::new(consts::TASKLIST, &consts::TASKLIST_ARGUMENTS),
-            program: Some(program.to_string()),
-        }],
-        directory,
-        concurrency: consts::RECOVERY_CONCURRENCY,
-        deadline_ms: u64::from(consts::RECOVERY_PROCESS_WAIT_MILLISECONDS),
-        poll_ms: consts::RECOVERY_POLL_MILLISECONDS,
-    });
-    let response =
-        wasm_direct_controller_engine::wasm_direct_controller_process(
-            serde_json::to_vec(&request)?,
-        )
-        .await?;
-    let responses: Vec<Exit> = serde_json::from_slice(&response)?;
-    let response = responses.first().ok_or(ErrorKind::InvalidData)?;
-    if !response.ok() {
-        return Err(wasm_direct_core::error::error!(
-            ConnectionAborted,
-            "{}",
-            response.reason()
-        ));
-    }
-    Ok(response
-        .stdout
-        .lines()
-        .filter(|line| {
-            line.split('"').nth(consts::PROCESS_NAME_FIELD)
-                == Some(consts::EXECUTABLE)
-        })
-        .filter_map(|line| line.split('"').nth(consts::PROCESS_ID_FIELD))
-        .filter_map(|pid| pid.parse::<u32>().ok())
-        .map(|pid| pid.to_string())
-        .collect())
-}
-
-// 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
-// 수동 업데이트를 허가한다."
-// Deferred packages retain their running resident even when a deployment
-// requests forced registration. This explicit installer recovery first asks
-// the tray owner to finish, then reaps that same owner's tree through eDMA.
-async fn recover_resident(options: &Options) -> Result<()> {
-    let original = resident_processes(options).await?;
-    if original.is_empty() {
-        return Ok(());
-    }
-    let window = unsafe { FindWindowW(consts::TRAY_CLASS, core::ptr::null()) };
-    if !window.is_null() {
-        unsafe {
-            PostMessageW(window, WM_CANCELMODE, 0, 0);
-            PostMessageW(window, WM_CLOSE, 0, 0);
-        }
-    }
-    let mut remaining = original.clone();
-    for _ in 0..consts::RECOVERY_POLLS {
-        builtins::time::sleep(Duration::from_millis(
-            consts::RECOVERY_POLL_MILLISECONDS,
-        ))
-        .await?;
-        remaining = resident_processes(options).await?;
-        if remaining.is_empty() {
-            return Ok(());
-        }
-        if remaining.iter().any(|pid| !original.contains(pid)) {
-            return Err(ErrorKind::ResourceBusy.into());
-        }
-    }
-    let directory = options.system_root.replace('\\', "/");
-    let program = PathBuf::try_from(directory.as_str())?.join(consts::TASKKILL);
-    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-    // 예외는 없다." eDMA creates the native utility without a console window.
-    for pid in remaining {
-        let process = builtins::process::spawn(
-            &program.to_string(),
-            &["/PID", &pid, "/T", "/F"],
-            &directory,
-            "",
-            "",
-        )
-        .await?;
-        let status = builtins::process::wait(
-            process,
-            consts::RECOVERY_PROCESS_WAIT_MILLISECONDS,
-        )
-        .await?;
-        if status < 0 {
-            builtins::process::terminate(process).await?;
-        }
-        builtins::process::release(process).await?;
-    }
-    if !resident_processes(options).await?.is_empty() {
-        return Err(ErrorKind::ResourceBusy.into());
-    }
-    Ok(())
-}
-
 // 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고, 다운로드가
 // 끝나면 임시 디렉토리는 폐기되어야 함은 원칙이다."
 async fn install(options: &Options) -> Result<u32> {
@@ -325,11 +222,9 @@ async fn install(options: &Options) -> Result<u32> {
         let running =
             !unsafe { FindWindowW(consts::TRAY_CLASS, core::ptr::null()) }
                 .is_null();
-        if options.recover {
-            recover_resident(options).await?;
-        }
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
         // 연결이 끊기지 않게 하는 것을 포함한다."
+        #[cfg(feature = "controller-inactive")]
         let deployed = if options.recover {
             wasm_direct_controller_engine::package::recover(
                 &path.to_string(),
@@ -344,42 +239,33 @@ async fn install(options: &Options) -> Result<u32> {
             )
             .await
         };
-        if let Err(error) = deployed {
-            if let Some(log) = &options.log {
-                let file =
-                    File::create(&PathBuf::try_from(log.as_str())?, true)
-                        .await?;
-                let written =
-                    file.write_to(0, format!("{error}\n").as_bytes()).await;
-                let closed = file.close().await;
-                written?;
-                closed?;
-            }
-            return Err(error.into_core());
-        }
+        // 교시: "초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할
+        // 수 있어야 하고"
+        // Native Reset reopens the permanent package origin after temporary
+        // installation files have been removed.
+        #[cfg(not(feature = "controller-inactive"))]
+        let deployed = wasm_direct_controller_engine::package::deploy_uri(
+            &package.source,
+            true,
+            running && !options.recover,
+            options.recover,
+        )
+        .await;
+        deployed.map_err(|error| error.into_core())?;
         let mut result = 0;
-        if !running || options.recover {
+        if !running {
             let installed = staged(&package.full_name)?;
-            if !running {
-                result = drivers(&installed);
-            }
-            // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
-            // 제어가 즉각 가능하게 한다." The resident starts with every
-            // driver result, and WinGet receives that result.
-            // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-            // 예외는 없다."
-            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
-            // The resident outlives this installer. Windows closes the
-            // installer's process handle when installation exits.
-            let _resident = builtins::process::spawn(
-                &installed.join(consts::EXECUTABLE).to_string(),
-                &consts::ARGUMENTS,
-                &installed.to_string(),
-                "",
-                "",
-            )
-            .await?;
+            result = drivers(&installed);
         }
+        // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을
+        // 제공하는 것에 동의한 것이다."
+        // 교시: "가능하면 관리자 권한 승인 창을 띄우는 일이 없거나 최소화되도록
+        // 하라." The elevated installer registers the logon start as an
+        // elevated task, and the Start menu and tray hand off to that one
+        // resident through activation. A fresh install or a recovery starts it
+        // at once; a seamless update keeps the running resident.
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+        crate::task::register(!running || options.recover)?;
         Ok(result)
     }
     .await;
@@ -388,6 +274,19 @@ async fn install(options: &Options) -> Result<u32> {
         result => result,
     };
     let closed = builtins::fs::rmdir(&directory).await;
+    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+    if let Err(error) = &installed
+        && let Some(log) = &options.log
+    {
+        let file =
+            File::create(&PathBuf::try_from(log.replace('\\', "/"))?, true)
+                .await?;
+        let message = format!("{error}\n");
+        let written = file.write_to(0, message.as_bytes()).await;
+        let closed = file.close().await;
+        written?;
+        closed?;
+    }
     let result = installed?;
     removed?;
     closed?;
@@ -399,6 +298,15 @@ pub(super) fn run() -> ExitCode {
         Ok(options) => options,
         Err(_) => return ExitCode::FAILURE,
     };
+    // 교시: "삭제(초기화 포함) 시에는 Microsoft 가 정의한 데이터 디렉토리 등
+    // 모든 흔적이 사라져야 한다." Removal deletes the logon registration with
+    // the package, so the interactive session keeps no elevated start behind.
+    if options.remove {
+        return match crate::task::remove() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let result = options.runtime.clone().try_block_on(install(&options));
     match result {
         Ok(code) => ExitCode::from_raw(code),

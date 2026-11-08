@@ -120,11 +120,12 @@ export class AccountWorkspace {
   }
 
   // 교시: "타인과의 공유를 위해서는 반드시 익명링크를 공유하도록 구현한다."
+  // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." "두 관계는 다대다 관계이자 독립이다."
   shareView(destination = "/") {
     const {escape, icon} = this;
     return this.providers.map(provider => {
       const key = JSON.stringify([provider.providerId, destination]), invitation = this.shares.get(key);
-      return `<article class="account-card"><div class="account-card-title">${icon("shield-check")}<strong>${escape(new URL(provider.issuer).hostname)}</strong></div><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><form id="account-share-${escape(provider.providerId)}" class="account-share-form" data-provider="${escape(provider.providerId)}" data-destination="${escape(destination)}"><label>Link lifetime (seconds)<input type="number" name="ttlSeconds" min="1" step="1" value="${escape(invitation?.lifetime || "")}" placeholder="Deployment limit"></label><button class="button small" type="submit">Share invitation</button></form>${invitation ? `<div class="account-invitation"><input aria-label="Invitation link" readonly value="${escape(invitation.url)}"><button class="button icon-button" data-action="account-copy" data-id="${escape(key)}" aria-label="Copy invitation">${icon("copy")}</button></div>` : ""}</article>`;
+      return `<article class="account-card"><div class="account-card-title">${icon("shield-check")}<strong>${escape(new URL(provider.issuer).hostname)}</strong></div><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><p>Audience: ${escape(provider.audience || "Default")}</p><form id="account-share-${escape(provider.providerId)}" class="account-share-form" data-provider="${escape(provider.providerId)}" data-destination="${escape(destination)}"><label>Link lifetime (seconds)<input type="number" name="ttlSeconds" min="1" step="1" value="${escape(invitation?.lifetime || "")}" placeholder="Deployment limit"></label><button class="button small" type="submit">Share invitation</button></form>${invitation ? `<div class="account-invitation"><input aria-label="Invitation link" readonly value="${escape(invitation.url)}"><button class="button icon-button" data-action="account-copy" data-id="${escape(key)}" aria-label="Copy invitation">${icon("copy")}</button></div>` : ""}</article>`;
     }).join("");
   }
 
@@ -140,7 +141,7 @@ export class AccountWorkspace {
     const providers = this.shareView();
     const connected = this.links.length ? this.links : session?.provider ? [{provider: session.provider, user: session.user}] : [];
     // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." "두 관계는 다대다 관계이자 독립이다."
-    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p></article>`).join("");
+    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><p>Audience: ${escape(provider.audience || "Default")}</p><p>Controller: ${escape(provider.ownerController)}</p></article>`).join("");
     return `<div class="account-sections">${local ? `<section class="panel"><div class="panel-head"><h2>Account providers</h2></div><div class="panel-body"><div class="account-grid">${providers}</div><form id="account-provider-form" class="account-provider-form"><label>Issuer URL<input type="url" name="issuer" required placeholder="https://accounts.example.com/realms/team" autocomplete="url"></label><label>Client ID<input name="clientId" required autocomplete="off"></label><label>Audience<input name="audience" autocomplete="off" placeholder="Optional"></label><button class="button primary" type="submit">Add provider</button></form></div></section>` : ""}<section class="panel"><div class="panel-head"><h2>Linked accounts</h2></div><div class="panel-body">${links ? `<div class="account-grid">${links}</div>` : `<p>Open a shared account invitation to connect an account.</p>`}</div></section></div>`;
   }
 }

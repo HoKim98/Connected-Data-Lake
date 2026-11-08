@@ -1,0 +1,29 @@
+[package]
+name = "polytime-machine-npu"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+libm = { workspace = true }
+polytime-core = { workspace = true }
+polytime-machine-polyasm = { workspace = true }
+wasm-direct-core = { workspace = true }
+
+[dev-dependencies]
+polytime-backend-aot = { workspace = true }
+# An integration test binary links `std`, which owns `panic_impl` and the
+# allocator, so the test build hands those lang items over to it.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

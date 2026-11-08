@@ -18,9 +18,9 @@ use ::alloc::{string::String, vec::Vec};
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Data, Gemm, Import,
-        Instruction, Label, Matrix, Program, Record, Register, Type, Unary,
-        Value,
+        Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
+        Convert, Data, Gemm, Hint, Import, Instruction, Label, Matrix, Program,
+        Record, Register, Type, Unary, Value,
     },
 };
 use ::wasm_direct_core::error::{bail, error};
@@ -106,6 +106,16 @@ impl Bytecode for u64 {
             }
         }
         bail!(InvalidData, "a number runs past 64 bits")
+    }
+}
+
+impl Bytecode for Attributes {
+    fn write(&self, out: &mut Vec<u8>) {
+        self.bits().write(out);
+    }
+
+    fn read(input: &mut &[u8]) -> Result<Self> {
+        u8::read(input).map(Self::from_bits_retain)
     }
 }
 
@@ -205,11 +215,16 @@ bytecode! {
     struct Access { address, offset, bytes, atomic }
     struct Data { at, bytes }
     struct Gemm { element, rows, columns, depth, a, b, c }
+    struct Hint { record, call, attributes, architecture }
     struct Import { name, parameters, results }
     struct Matrix { address, stride }
-    struct Program { entry, records, imports, globals, pages, data }
+    struct Program { entry, records, imports, globals, pages, data, hints }
     struct Record { name, parameters, results, body }
     struct Register { index, ty }
+    enum Architecture {
+        0 Current, 1 Polyasm, 2 Host, 3 Wasm, 4 Gpu, 5 Npu, 6 Dpu, 7 Fpga,
+        8 Ebpf,
+    }
     enum Atomic { 0 Add, 1 Sub, 2 And, 3 Or, 4 Xor, 5 Swap }
     enum Binary {
         0 Add, 1 Sub, 2 Mul, 3 DivS, 4 DivU, 5 RemS, 6 RemU, 7 And, 8 Or,

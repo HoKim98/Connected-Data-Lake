@@ -110,6 +110,7 @@ blocks_in_conditions = "allow" # the tracing instrument macro expands into them
 unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(relaxed_coherence)',                   # generic-array
     'cfg(target_abi, values("polyasm"))',
+    'cfg(target_arch, values("polyasm"))',
     'cfg(target_pointer_width, values("128"))',
 ] }
 

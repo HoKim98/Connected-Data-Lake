@@ -25,14 +25,13 @@ polytime = { workspace = true, features = [
     "backend-jit",
     "frontend-c",
     "frontend-cranelift",
-    "frontend-llvm",
     "frontend-polyasm",
+    "machine-polyasm",
     "plugin-admission",
     "plugin-bounds",
     "plugin-cost",
     "plugin-fuel",
     "plugin-loops",
-    "std",
 ] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde-json = { workspace = true, features = ["std"] }

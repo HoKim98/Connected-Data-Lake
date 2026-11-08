@@ -278,15 +278,24 @@ async fn deploy_options(
     // Windows deployment enters COM synchronously before its async operation
     // exists. Its core worker owns the apartment and every native call while
     // the resident continues serving its existing connection tasks.
-    worker::deploy(path, allow_unsigned, defer_registration, recover).await
+    let location = file_uri(path).await?;
+    deploy_uri(&location, allow_unsigned, defer_registration, recover).await
 }
 
-async fn deploy_native(
-    path: &str,
+// 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며"
+// 교시: "초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할 수
+// 있어야 하고"
+// Windows retains this package origin for its native Reset operation.
+pub async fn deploy_uri(
+    location: &str,
     allow_unsigned: bool,
     defer_registration: bool,
     recover: bool,
 ) -> Result<()> {
+    worker::deploy(location, allow_unsigned, defer_registration, recover).await
+}
+
+async fn file_uri(path: &str) -> Result<String> {
     let path =
         wasm_direct_core::path::PathBuf::try_from(path.replace('\\', "/"))?;
     let metadata = builtins::fs::statx(&path).await?;
@@ -307,7 +316,15 @@ async fn deploy_native(
         location.push(char::from(consts::URI_HEX[usize::from(byte >> 4)]));
         location.push(char::from(consts::URI_HEX[usize::from(byte & 15)]));
     }
+    Ok(location)
+}
 
+async fn deploy_native(
+    location: &str,
+    allow_unsigned: bool,
+    defer_registration: bool,
+    recover: bool,
+) -> Result<()> {
     let _apartment = Apartment::open()?;
     let manager = Interface::activate(consts::PACKAGE_MANAGER)?
         .query(&consts::DEPLOYMENT_MANAGER_IID)?;
@@ -332,7 +349,7 @@ async fn deploy_native(
         )
     })?;
     let factory = Interface::factory(consts::URI, &consts::URI_FACTORY_IID)?;
-    let location = Text::new(&location)?;
+    let location = Text::new(location)?;
     let mut uri = null_mut();
     check(unsafe {
         (factory.table::<UriFactory>().create)(factory.0, location.0, &mut uri)

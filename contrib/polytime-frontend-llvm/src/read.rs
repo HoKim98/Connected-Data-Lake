@@ -1,10 +1,11 @@
 //! The source direction: one LLVM module read into PolyASM IR.
 
 use ::alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
-use ::core::{iter::successors, mem::take, slice};
+use ::core::{ffi::CStr, iter::successors, mem::take, slice};
 use ::llvm_sys::{
     LLVMAtomicOrdering::{self, LLVMAtomicOrderingNotAtomic},
     LLVMAtomicRMWBinOp::{self, *},
+    LLVMAttributeFunctionIndex,
     LLVMIntPredicate::{self, *},
     LLVMOpcode::{self, *},
     LLVMRealPredicate::{self, *},
@@ -21,15 +22,18 @@ use ::polytime_core::{
     Result,
     consts::PAGE,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Data, Gemm, Import,
-        Instruction, Label, Matrix, Program, Record, Register, Type, Unary,
-        Value,
+        Access, Atomic, Attributes, Binary, Bytes, Compare, Convert, Data,
+        Gemm, Hint, Import, Instruction, Label, Matrix, Program, Record,
+        Register, Type, Unary, Value,
     },
 };
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    consts::{BASE, ENTRY, GLOBALS, NOWHERE, STACK, TYPES},
+    consts::{
+        ARCHITECTURES, BASE, ENTRY, GLOBALS, HINT, IMPORT_NAME, NOWHERE, STACK,
+        TYPES,
+    },
     width,
 };
 
@@ -61,6 +65,8 @@ pub(crate) fn read(module: LLVMModuleRef, program: Program) -> Result<Program> {
         count: 0,
         body: Vec::new(),
         frame: None,
+        lane: 0,
+        hint: None,
     };
     // SAFETY: as above.
     let first = unsafe { LLVMGetFirstFunction(module) };
@@ -116,6 +122,10 @@ struct Reader {
     body: Vec<Instruction>,
     /// The stack pointer, the bytes and the global of the open frame.
     frame: Option<(Register, u64, u32)>,
+    /// The element of the vector the open instruction writes.
+    lane: usize,
+    /// The offload hint of the next call of a record.
+    hint: Option<Hint>,
 }
 
 impl Reader {
@@ -218,7 +228,8 @@ impl Reader {
             let label = self.label(block);
             self.push(Instruction::Label(label));
             for node in self::instructions(block) {
-                if opcode(node) != LLVMPHI {
+                for lane in 0..self::lanes(node) {
+                    self.lane = self::index(lane.into());
                     self.instruction(node)?;
                 }
             }
@@ -259,11 +270,11 @@ impl Reader {
         self.frame = Some((sp, size, global));
     }
 
-    /// Reads one instruction other than a phi.
+    /// Reads one instruction other than a phi, at the open lane.
     fn instruction(&mut self, node: Node) -> Result<()> {
         let results = self.values.get(&node.addr()).cloned();
         let results = results.unwrap_or_default();
-        let to = results.first().copied().unwrap_or(NOWHERE);
+        let to = results.get(self.lane).copied().unwrap_or(NOWHERE);
         let (code, nth) = (opcode(node), |k| operand(node, k));
         let bits = self.bits(type_of(node));
         let wide = |reader: &Self| reader.bits(type_of(nth(0)));
@@ -284,6 +295,14 @@ impl Reader {
             LLVMUnreachable if self.body.last() == Some(&Instruction::Trap) => {
             }
             LLVMUnreachable => self.push(Instruction::Trap),
+            LLVMICmp if wide(self) > 64 => {
+                let (op, signed) = self::predicate(icmp(node));
+                let count = self.leaves(type_of(nth(0)))?.len();
+                let a = self.words(nth(0), count, signed)?;
+                let b = self.words(nth(1), count, signed)?;
+                let flag = self.order(op, &a, &b);
+                self.copy(to, flag);
+            }
             LLVMICmp => {
                 let (op, signed) = self::predicate(icmp(node));
                 let a = self.one(nth(0))?;
@@ -297,18 +316,33 @@ impl Reader {
                 self.unary(Unary::Neg, to, from);
             }
             LLVMSelect => {
-                let condition = self.one(nth(0))?;
+                let condition = self.get(nth(0))?;
                 let then = self.get(nth(1))?;
                 let otherwise = self.get(nth(2))?;
                 for (k, &to) in results.iter().enumerate() {
-                    self.select(Some(to), condition, then[k], otherwise[k]);
+                    let flag = *condition.get(k).unwrap_or(&condition[0]);
+                    self.select(Some(to), flag, then[k], otherwise[k]);
                 }
+            }
+            LLVMIntToPtr | LLVMPtrToAddr | LLVMPtrToInt | LLVMSExt
+            | LLVMTrunc | LLVMZExt
+                if bits.max(wide(self)) > 64 =>
+            {
+                let count = results.len();
+                let words = self.words(nth(0), count, code == LLVMSExt)?;
+                self.settle(&results, &words, bits);
             }
             LLVMIntToPtr | LLVMPtrToAddr | LLVMPtrToInt | LLVMSExt
             | LLVMTrunc | LLVMZExt => {
                 let from = self.one(nth(0))?;
                 self.resize(to, from, wide(self), code == LLVMSExt);
                 self.mask(to, bits);
+            }
+            LLVMSIToFP | LLVMUIToFP if wide(self) > 64 => {
+                self.float(to, nth(0), code == LLVMSIToFP)?;
+            }
+            LLVMFPToSI | LLVMFPToUI if bits > 64 => {
+                outside!("a float converted to {bits} bits")
             }
             LLVMFPExt | LLVMFPToSI | LLVMFPToUI | LLVMFPTrunc | LLVMSIToFP
             | LLVMUIToFP => {
@@ -328,7 +362,12 @@ impl Reader {
                 self.mask(to, bits);
             }
             LLVMAddrSpaceCast | LLVMBitCast | LLVMFreeze => {
-                for (&to, from) in results.iter().zip(self.get(nth(0))?) {
+                let from = self.get(nth(0))?;
+                if from.len() != results.len() {
+                    let (source, target) = (type_of(nth(0)), type_of(node));
+                    return self.repack(&from, source, &results, target);
+                }
+                for (&to, from) in results.iter().zip(from) {
                     if to.ty == from.ty {
                         self.copy(to, from);
                     } else {
@@ -373,6 +412,32 @@ impl Reader {
                     self.copy(to, from);
                 }
             }
+            LLVMExtractElement | LLVMInsertElement => {
+                let from = self.get(nth(0))?;
+                let insert = code == LLVMInsertElement;
+                let index = self.one(nth(1 + u32::from(insert)))?;
+                let value = self.one(nth(1))?;
+                self.copy(to, from[0]);
+                for (k, (&each, at)) in from.iter().zip(0..).enumerate() {
+                    let at = self.constant(index.ty, at);
+                    let hit = self.compare(Compare::Eq, index, at);
+                    if insert {
+                        self.select(Some(results[k]), hit, value, each);
+                    } else {
+                        self.select(Some(to), hit, each, to);
+                    }
+                }
+            }
+            LLVMShuffleVector => {
+                let mut from = self.get(nth(0))?;
+                from.extend(self.get(nth(1))?);
+                for (k, &to) in (0..).zip(&results) {
+                    let at = usize::try_from(shuffle(node, k)).ok();
+                    if let Some(&source) = at.and_then(|at| from.get(at)) {
+                        self.copy(to, source);
+                    }
+                }
+            }
             LLVMAtomicCmpXchg | LLVMAtomicRMW => {
                 let address = self.one(nth(0))?;
                 let value = self.one(nth(1))?;
@@ -403,6 +468,13 @@ impl Reader {
                     LLVMAtomicRMWBinOpSub => Atomic::Sub,
                     LLVMAtomicRMWBinOpXchg => Atomic::Swap,
                     LLVMAtomicRMWBinOpXor => Atomic::Xor,
+                    op @ (LLVMAtomicRMWBinOpMax
+                    | LLVMAtomicRMWBinOpMin
+                    | LLVMAtomicRMWBinOpUMax
+                    | LLVMAtomicRMWBinOpUMin) => {
+                        self.extreme(op, to, access, value, width);
+                        return Ok(());
+                    }
                     other => outside!("the atomic {other:?}"),
                 };
                 self.push(Instruction::Atomic {
@@ -414,6 +486,11 @@ impl Reader {
             }
             LLVMFence => self.push(Instruction::Fence),
             LLVMCall => self.call(node, &results)?,
+            LLVMFRem => {
+                let x = self.one(nth(0))?;
+                let y = self.one(nth(1))?;
+                self.remainder(to, x, y);
+            }
             code => {
                 let (op, signed, wraps) = match code {
                     LLVMAdd | LLVMFAdd => (Binary::Add, false, true),
@@ -432,6 +509,9 @@ impl Reader {
                     LLVMXor => (Binary::Xor, false, false),
                     other => outside!("the instruction {other:?}"),
                 };
+                if bits > 64 {
+                    return self.wide(op, signed, node, &results);
+                }
                 let a = self.one(nth(0))?;
                 let b = self.one(nth(1))?;
                 let (a, b) = self.signs(a, b, bits, signed);
@@ -445,7 +525,8 @@ impl Reader {
     }
 
     /// Reads one load or store: of a global of PolyASM IR, or of linear
-    /// memory, each scalar part at its offset.
+    /// memory, each scalar part at its offset, and a part of 3, 5, 6 or 7
+    /// bytes in pieces of 4, 2 and 1 bytes from its low byte on.
     fn access(&mut self, node: Node, to: Vec<Register>) -> Result<()> {
         let load = opcode(node) == LLVMLoad;
         let (pointer, value) = match load {
@@ -465,12 +546,30 @@ impl Reader {
         let atomic = ordering(node) != LLVMAtomicOrderingNotAtomic;
         let leaves = self.leaves(type_of(value))?;
         for (register, (_, bits, offset)) in registers.into_iter().zip(leaves) {
-            let access = self::access(address, offset, bits, atomic)?;
-            let (to, from, signed) = (register, register, false);
-            self.push(match load {
-                true => Instruction::Load { to, access, signed },
-                false => Instruction::Store { from, access },
-            });
+            let (count, mut at) = (bits.div_ceil(8), 0);
+            while at < count {
+                let size = 1 << (count - at).ilog2();
+                let start = offset + u64::from(at);
+                let access = self::access(address, start, 8 * size, atomic)?;
+                let (to, from, signed) = (register, register, false);
+                if at == 0 {
+                    self.push(match load {
+                        true => Instruction::Load { to, access, signed },
+                        false => Instruction::Store { from, access },
+                    });
+                } else if load {
+                    let to = self.fresh(register.ty);
+                    self.push(Instruction::Load { to, access, signed });
+                    let shift = self.constant(to.ty, (8 * at).into());
+                    let part = self.binary(Binary::Shl, to, shift);
+                    self.op(Binary::Or, register, register, part);
+                } else {
+                    let shift = self.constant(from.ty, (8 * at).into());
+                    let from = self.binary(Binary::ShrU, from, shift);
+                    self.push(Instruction::Store { from, access });
+                }
+                at += size;
+            }
         }
         Ok(())
     }
@@ -621,15 +720,39 @@ impl Reader {
     }
 
     /// Reads one call: of an intrinsic, of a row, of a record, of an import,
-    /// or through a register.
+    /// or through a register. An empty inline assembly body without results,
+    /// the barrier of `black_box`, reads as zero rows, as in WebAssembly.
     fn call(&mut self, node: Node, to: &[Register]) -> Result<()> {
         let callee = called(node);
         let count = arguments(node);
         let nodes: Vec<_> = (0..count).map(|k| operand(node, k)).collect();
         let function = kind(callee) == LLVMFunctionValueKind;
         let name = self::name(callee);
+        let mut length = 1;
+        if kind(callee) == LLVMInlineAsmValueKind && to.is_empty() {
+            asm(callee, &raw mut length);
+        }
+        if length == 0 {
+            return Ok(());
+        }
         if function && intrinsic(callee) != 0 {
             return self.intrinsic(node, &name, &nodes, to);
+        }
+        if let (true, HINT, &[attributes, architecture]) =
+            (function, name.as_str(), &nodes[..])
+        {
+            let bits = u8::try_from(self::count(attributes)).unwrap_or(0);
+            self.hint = Some(Hint {
+                record: u32::try_from(self.program.records.len())
+                    .unwrap_or(u32::MAX),
+                call: 0,
+                attributes: Attributes::from_bits_retain(bits),
+                architecture: crate::pick(
+                    &ARCHITECTURES,
+                    self::count(architecture),
+                )?,
+            });
+            return Ok(());
         }
         if let (true, Some(row)) = (function, name.strip_prefix("polyasm.")) {
             let row = row.split('.').next().unwrap_or_default();
@@ -643,6 +766,14 @@ impl Reader {
         let place = self.places.get(&callee.addr()).copied();
         let call = match (function, place) {
             (true, Some(place)) => {
+                if let Some(mut hint) = self.hint.take() {
+                    let call =
+                        |each: &&_| matches!(each, Instruction::Call { .. });
+                    let calls = self.body.iter().filter(call);
+                    hint.call =
+                        u32::try_from(calls.count()).unwrap_or(u32::MAX);
+                    self.program.hints.push(hint);
+                }
                 let record = u32::try_from(place - 1).unwrap_or(u32::MAX);
                 Instruction::Call {
                     record,
@@ -675,7 +806,7 @@ impl Reader {
 
     /// Answers the import of one declaration, adding it on its first call.
     fn import(&mut self, function: Node) -> Result<u32> {
-        let name = self::name(function);
+        let name = self::imported(function);
         let imports = &self.program.imports;
         let found = imports.iter().position(|each| each.name == name);
         if let Some(index) = found {
@@ -764,6 +895,16 @@ impl Reader {
         ) {
             return Ok(());
         }
+        let bits = nodes.first().map_or(0, |&n| self.bits(type_of(n)));
+        let result = self.bits(type_of(node));
+        if bits.max(result) > 64 || (bits == 64 && head == "smul") {
+            return self.wide_intrinsic(head, tail, nodes, results, result);
+        }
+        let vector =
+            |&each: &Node| type_kind(type_of(each)) == LLVMVectorTypeKind;
+        if self::lanes(node) == 1 && nodes.iter().any(vector) {
+            outside!("the intrinsic {name} over a vector")
+        }
         let mut operands = Vec::new();
         for &each in nodes {
             let flag = kind(each) == LLVMConstantIntValueKind;
@@ -771,10 +912,8 @@ impl Reader {
                 operands.push(self.one(each)?);
             }
         }
-        let bits = nodes.first().map_or(0, |&n| self.bits(type_of(n)));
-        let result = self.bits(type_of(node));
         let signed = head.starts_with('s');
-        let to = results.first().copied().unwrap_or(NOWHERE);
+        let to = results.get(self.lane).copied().unwrap_or(NOWHERE);
         match (head, tail, &operands[..]) {
             ("debugtrap" | "trap" | "ubsantrap", ..) => {
                 self.push(Instruction::Trap);
@@ -800,6 +939,34 @@ impl Reader {
                         length,
                     },
                 });
+            }
+            ("wasm", "memory", &[_]) if name.contains(".size") => {
+                self.push(Instruction::MemorySize { to });
+            }
+            ("wasm", "memory", &[_, pages]) if name.contains(".grow") => {
+                self.push(Instruction::MemoryGrow { to, pages });
+            }
+            ("wasm", "trunc", &[from]) => {
+                let op = match name.contains(".signed") {
+                    true => Convert::TruncS,
+                    false => Convert::TruncU,
+                };
+                self.convert(op, to, from);
+            }
+            ("is", "constant", _) => {
+                let value = Value::I32(u32::from(fixed(nodes[0]) != 0));
+                self.push(Instruction::Const { to, value });
+            }
+            ("is", "fpclass", &[x, _]) => self.class(to, x, zext(nodes[1])),
+            ("round", _, &[from]) => {
+                let below = match from.ty {
+                    Type::F32 => 0x3eff_ffff,
+                    _ => 0x3fdf_ffff_ffff_ffff,
+                };
+                let below = self.constant(from.ty, below);
+                let below = self.binary(Binary::Copysign, below, from);
+                let sum = self.binary(Binary::Add, from, below);
+                self.unary(Unary::Trunc, to, sum);
             }
             ("exp", _, &[from]) => self.push(Instruction::Exp { to, from }),
             ("ceil" | "fabs" | "floor" | "nearbyint", _, &[from])
@@ -878,17 +1045,9 @@ impl Reader {
                     self.op(Binary::Sub, to, to, extra);
                 }
             }
-            ("bswap", _, &[a]) => {
-                let mut sum = self.constant(a.ty, 0);
-                let byte = self.constant(a.ty, 0xff);
-                for k in (0..bits).step_by(8) {
-                    let down = self.constant(a.ty, k.into());
-                    let up = self.constant(a.ty, (bits - 8 - k).into());
-                    let part = self.binary(Binary::ShrU, a, down);
-                    let part = self.binary(Binary::And, part, byte);
-                    let part = self.binary(Binary::Shl, part, up);
-                    sum = self.binary(Binary::Or, sum, part);
-                }
+            ("bitreverse" | "bswap", _, &[a]) => {
+                let step = if head == "bswap" { 8 } else { 1 };
+                let sum = self.reverse(a, bits, step);
                 self.copy(to, sum);
             }
             ("fshl" | "fshr", _, &[a, b, c]) => {
@@ -1023,6 +1182,684 @@ impl Reader {
         })
     }
 
+    /// Writes into `to` the value `access` reads while it writes there the
+    /// larger or the smaller of that value and `value`, integers of `bits`
+    /// bits, as `op` names: a loop of exchanges, as WebAssembly spells it.
+    fn extreme(
+        &mut self,
+        op: LLVMAtomicRMWBinOp,
+        to: Register,
+        access: Access,
+        value: Register,
+        bits: u32,
+    ) {
+        let (order, signed) = match op {
+            LLVMAtomicRMWBinOpMax => (Compare::GtS, true),
+            LLVMAtomicRMWBinOpMin => (Compare::LtS, true),
+            LLVMAtomicRMWBinOpUMax => (Compare::GtU, false),
+            _ => (Compare::LtU, false),
+        };
+        let head = Label(self.number());
+        self.push(Instruction::Label(head));
+        let expected = self.fresh(to.ty);
+        self.push(Instruction::Load {
+            to: expected,
+            access,
+            signed: false,
+        });
+        let (x, y) = self.signs(expected, value, bits, signed);
+        let keep = self.compare(order, x, y);
+        let replacement = self.select(None, keep, expected, value);
+        self.push(Instruction::Exchange {
+            to,
+            access,
+            expected,
+            replacement,
+        });
+        let condition = self.compare(Compare::Ne, to, expected);
+        self.push(Instruction::Branch {
+            condition,
+            to: head,
+        });
+    }
+
+    /// Reads `op`, signed where `signed` holds, over integers of more than 64
+    /// bits through their 64-bit words.
+    fn wide(
+        &mut self,
+        op: Binary,
+        signed: bool,
+        node: Node,
+        to: &[Register],
+    ) -> Result<()> {
+        let (bits, count) = (self.bits(type_of(node)), to.len());
+        let a = self.words(operand(node, 0), count, signed)?;
+        let b = self.words(operand(node, 1), count, signed)?;
+        let words = match op {
+            Binary::Add | Binary::Sub => {
+                self.carry(op == Binary::Sub, &a, &b).0
+            }
+            Binary::Mul => self.product(&a, &b),
+            Binary::Shl | Binary::ShrS | Binary::ShrU => {
+                self.shift(op, &a, b[0])
+            }
+            Binary::DivS | Binary::DivU | Binary::RemS | Binary::RemU => {
+                let remainder = matches!(op, Binary::RemS | Binary::RemU);
+                self.divide(&a, &b, signed, remainder)
+            }
+            _ => {
+                let pairs = a.iter().zip(&b);
+                pairs.map(|(&x, &y)| self.binary(op, x, y)).collect()
+            }
+        };
+        self.settle(to, &words, bits);
+        Ok(())
+    }
+
+    /// Reads one call of an LLVM intrinsic over integers of more than 64
+    /// bits, or one signed product of 64 bits, through their 64-bit words.
+    fn wide_intrinsic(
+        &mut self,
+        head: &str,
+        tail: &str,
+        nodes: &[Node],
+        results: &[Register],
+        result: u32,
+    ) -> Result<()> {
+        let bits = self.bits(type_of(nodes[0]));
+        let count = self.leaves(type_of(nodes[0]))?.len();
+        let signed = head.starts_with('s') || head == "abs";
+        let a = self.words(nodes[0], count, signed)?;
+        let zero = self.constant(Type::I64, 0);
+        let negative = self.compare(Compare::LtS, a[count - 1], zero);
+        if head == "abs" {
+            let words = self.flip(&a, negative);
+            self.settle(results, &words, bits);
+            return Ok(());
+        }
+        if head == "bswap" && bits % 64 == 0 {
+            let mut words = Vec::new();
+            for &word in a.iter().rev() {
+                words.push(self.reverse(word, 64, 8));
+            }
+            self.settle(results, &words, bits);
+            return Ok(());
+        }
+        if head == "cttz" {
+            let mut sum = self.fresh(Type::I64);
+            self.unary(Unary::Ctz, sum, a[count - 1]);
+            let width = self.constant(Type::I64, 64);
+            for &word in a[..count - 1].iter().rev() {
+                let low = self.fresh(Type::I64);
+                self.unary(Unary::Ctz, low, word);
+                let up = self.binary(Binary::Add, sum, width);
+                let empty = self.compare(Compare::Eq, word, zero);
+                sum = self.select(None, empty, up, low);
+            }
+            let limit = self.constant(Type::I64, bits.into());
+            let above = self.compare(Compare::GtU, sum, limit);
+            let mut words = vec![self.select(None, above, limit, sum)];
+            words.resize(count, zero);
+            self.settle(results, &words, bits);
+            return Ok(());
+        }
+        let b = self.words(nodes[1], count, signed)?;
+        let (above, below) = self::orders(signed);
+        match (head, tail) {
+            ("scmp" | "ucmp", _) => {
+                let high = self.order(above, &a, &b);
+                let low = self.order(below, &a, &b);
+                let order = self.binary(Binary::Sub, high, low);
+                self.resize(results[0], order, 32, true);
+                self.mask(results[0], result);
+            }
+            ("smax" | "smin" | "umax" | "umin", _) => {
+                let op = if head.ends_with("max") { above } else { below };
+                let condition = self.order(op, &a, &b);
+                let pairs = a.iter().zip(&b);
+                let words: Vec<_> = pairs
+                    .map(|(&x, &y)| self.select(None, condition, x, y))
+                    .collect();
+                self.settle(results, &words, bits);
+            }
+            (_, "sat" | "with") => {
+                let op = match &head[1..] {
+                    "add" => Binary::Add,
+                    "sub" => Binary::Sub,
+                    _ => Binary::Mul,
+                };
+                let (value, flag) = self.exact(op, signed, &a, &b, bits);
+                if tail == "with" {
+                    self.settle(&results[..count], &value, bits);
+                    self.copy(results[count], flag);
+                    return Ok(());
+                }
+                let (top, mut words) = (self::share(bits, count), Vec::new());
+                for (k, &each) in value.iter().enumerate() {
+                    let all = u64::from(op == Binary::Add) * u64::MAX;
+                    let (low, high) = match (signed, k + 1 == count) {
+                        (true, true) => (1 << (top - 1), self::ones(top) >> 1),
+                        (true, false) => (0, u64::MAX),
+                        (false, _) => (all, all),
+                    };
+                    let [low, high] =
+                        [low, high].map(|n| self.constant(Type::I64, n));
+                    let limit = self.select(None, negative, low, high);
+                    words.push(self.select(None, flag, limit, each));
+                }
+                self.settle(results, &words, bits);
+            }
+            _ => outside!("the intrinsic {head}.{tail} over {bits} bits"),
+        }
+        Ok(())
+    }
+
+    /// Answers `op` of the words `a` and `b`, integers of `bits` bits, and the
+    /// register holding `1` where it departs from the exact answer over twice
+    /// the words.
+    fn exact(
+        &mut self,
+        op: Binary,
+        signed: bool,
+        a: &[Register],
+        b: &[Register],
+        bits: u32,
+    ) -> (Vec<Register>, Register) {
+        let count = 2 * a.len();
+        let a = self.extend(a.to_vec(), bits, count, signed);
+        let b = self.extend(b.to_vec(), bits, count, signed);
+        let exact = match op {
+            Binary::Mul => self.product(&a, &b),
+            _ => self.carry(op == Binary::Sub, &a, &b).0,
+        };
+        let value: Vec<_> =
+            (0..count / 2).map(|_| self.fresh(Type::I64)).collect();
+        self.settle(&value, &exact, bits);
+        let back = self.extend(value.clone(), bits, count, signed);
+        let mut flag = self.constant(Type::I32, 0);
+        for (&x, &y) in back.iter().zip(&exact) {
+            let other = self.compare(Compare::Ne, x, y);
+            flag = self.binary(Binary::Or, flag, other);
+        }
+        (value, flag)
+    }
+
+    /// Answers the 64-bit words of the integer `node`, `count` of them from
+    /// the low one on, its sign filling the bits above it where `signed`
+    /// holds and zero elsewhere.
+    fn words(
+        &mut self,
+        node: Node,
+        count: usize,
+        signed: bool,
+    ) -> Result<Vec<Register>> {
+        let (registers, bits) = (self.get(node)?, self.bits(type_of(node)));
+        Ok(self.extend(registers, bits, count, signed))
+    }
+
+    /// Answers `words`, the registers of an integer of `bits` bits, as
+    /// `count` words of 64 bits, its sign filling the bits above it where
+    /// `signed` holds and zero elsewhere.
+    fn extend(
+        &mut self,
+        mut words: Vec<Register>,
+        bits: u32,
+        count: usize,
+        signed: bool,
+    ) -> Vec<Register> {
+        let (last, top) = (words.len() - 1, self::share(bits, words.len()));
+        words[last] = self.widen(words[last], top, signed, Type::I64);
+        let fill = match signed {
+            true => {
+                let shift = self.constant(Type::I64, 63);
+                self.binary(Binary::ShrS, words[last], shift)
+            }
+            false => self.constant(Type::I64, 0),
+        };
+        words.resize(count, fill);
+        words
+    }
+
+    /// Writes the words `from` into `to`, the registers of an integer of
+    /// `bits` bits, the last one cleared above its share of the bits.
+    fn settle(&mut self, to: &[Register], from: &[Register], bits: u32) {
+        for (&to, &from) in to.iter().zip(from) {
+            self.resize(to, from, 64, false);
+        }
+        self.mask(to[to.len() - 1], self::share(bits, to.len()));
+    }
+
+    /// Answers the sum of the words `a` and `b`, or their difference where
+    /// `sub` holds, each word carrying into the next, with the carry out of
+    /// the last.
+    fn carry(
+        &mut self,
+        sub: bool,
+        a: &[Register],
+        b: &[Register],
+    ) -> (Vec<Register>, Register) {
+        let op = if sub { Binary::Sub } else { Binary::Add };
+        let mut carry = self.constant(Type::I64, 0);
+        let mut words = Vec::new();
+        for (&x, &y) in a.iter().zip(b) {
+            let part = self.binary(op, x, y);
+            let word = self.binary(op, part, carry);
+            let pairs = match sub {
+                true => [(x, part), (part, word)],
+                false => [(part, x), (word, part)],
+            };
+            let [first, second] =
+                pairs.map(|(p, q)| self.compare(Compare::LtU, p, q));
+            let out = self.binary(Binary::Or, first, second);
+            carry = self.widen(out, 1, false, Type::I64);
+            words.push(word);
+        }
+        (words, carry)
+    }
+
+    /// Answers the product of the words `a` and `b`, wrapped to their count:
+    /// the product of each two words adds its two halves at their place.
+    fn product(&mut self, a: &[Register], b: &[Register]) -> Vec<Register> {
+        let zero = self.constant(Type::I64, 0);
+        let mut sum = vec![zero; a.len()];
+        for (i, &x) in a.iter().enumerate() {
+            for (j, &y) in b.iter().enumerate().take(a.len() - i) {
+                let mut term = vec![zero; a.len()];
+                term[i + j] = self.binary(Binary::Mul, x, y);
+                if i + j + 1 < a.len() {
+                    term[i + j + 1] = self.high(x, y);
+                }
+                sum = self.carry(false, &sum, &term).0;
+            }
+        }
+        sum
+    }
+
+    /// Answers the high word of the 128-bit product of the words `a` and
+    /// `b`, from the products of their 32-bit halves.
+    fn high(&mut self, a: Register, b: Register) -> Register {
+        let ty = Type::I64;
+        let [half, low] = [32, self::ones(32)].map(|n| self.constant(ty, n));
+        let [a1, b1] = [a, b].map(|x| self.binary(Binary::ShrU, x, half));
+        let [a0, b0] = [a, b].map(|x| self.binary(Binary::And, x, low));
+        let pairs = [(a0, b0), (a0, b1), (a1, b0), (a1, b1)];
+        let [p00, p01, p10, p11] =
+            pairs.map(|(x, y)| self.binary(Binary::Mul, x, y));
+        let [m01, m10] = [p01, p10].map(|x| self.binary(Binary::And, x, low));
+        let middle = self.binary(Binary::ShrU, p00, half);
+        let middle = self.binary(Binary::Add, middle, m01);
+        let middle = self.binary(Binary::Add, middle, m10);
+        let [h01, h10, hm] =
+            [p01, p10, middle].map(|x| self.binary(Binary::ShrU, x, half));
+        let sum = self.binary(Binary::Add, p11, h01);
+        let sum = self.binary(Binary::Add, sum, h10);
+        self.binary(Binary::Add, sum, hm)
+    }
+
+    /// Answers the words `a` shifted by `op` over the amount `by`: whole
+    /// words first, then the bits left, the words past the end holding the
+    /// sign for `ShrS` and zero elsewhere.
+    fn shift(
+        &mut self,
+        op: Binary,
+        a: &[Register],
+        by: Register,
+    ) -> Vec<Register> {
+        let ty = Type::I64;
+        let fill = match op {
+            Binary::ShrS => {
+                let shift = self.constant(ty, 63);
+                self.binary(Binary::ShrS, a[a.len() - 1], shift)
+            }
+            _ => self.constant(ty, 0),
+        };
+        let (near, back) = match op {
+            Binary::Shl => (Binary::Shl, Binary::ShrU),
+            _ => (Binary::ShrU, Binary::Shl),
+        };
+        let mut words = a.to_vec();
+        if op == Binary::Shl {
+            words.reverse();
+        }
+        let [six, last, one] = [6, 63, 1].map(|n| self.constant(ty, n));
+        let whole = self.binary(Binary::ShrU, by, six);
+        let part = self.binary(Binary::And, by, last);
+        let rest = self.binary(Binary::Sub, last, part);
+        let mut moved = Vec::new();
+        for k in 0..words.len() {
+            let mut word = fill;
+            for (j, &each) in words.iter().enumerate().skip(k) {
+                let at = self.constant(ty, self::amount(j - k));
+                let hit = self.compare(Compare::Eq, whole, at);
+                word = self.select(None, hit, each, word);
+            }
+            moved.push(word);
+        }
+        let mut words = Vec::new();
+        for (k, &word) in moved.iter().enumerate() {
+            let next = moved.get(k + 1).copied().unwrap_or(fill);
+            let high = self.binary(near, word, part);
+            let low = self.binary(back, next, one);
+            let low = self.binary(back, low, rest);
+            words.push(self.binary(Binary::Or, high, low));
+        }
+        if op == Binary::Shl {
+            words.reverse();
+        }
+        words
+    }
+
+    /// Answers the comparison `op` of the words `a` and `b`: the last pair
+    /// compares as `op` names, and each lower pair unsigned where every pair
+    /// above it holds equal words.
+    fn order(
+        &mut self,
+        op: Compare,
+        a: &[Register],
+        b: &[Register],
+    ) -> Register {
+        let last = a.len() - 1;
+        let low = if last == 0 { op } else { self::unsigned(op) };
+        let mut flag = self.compare(low, a[0], b[0]);
+        for k in 1..=last {
+            let op = if k == last { op } else { self::unsigned(op) };
+            let high = self.compare(op, a[k], b[k]);
+            let same = self.compare(Compare::Eq, a[k], b[k]);
+            flag = self.select(None, same, flag, high);
+        }
+        flag
+    }
+
+    /// Answers the words `a` negated where `negative` holds.
+    fn flip(&mut self, a: &[Register], negative: Register) -> Vec<Register> {
+        let zero = self.constant(Type::I64, 0);
+        let (negated, _) = self.carry(true, &vec![zero; a.len()], a);
+        let pairs = a.iter().zip(negated);
+        pairs
+            .map(|(&x, y)| self.select(None, negative, y, x))
+            .collect()
+    }
+
+    /// Answers `a`, an integer of `bits` bits, with its parts of `step` bits
+    /// in reverse order.
+    fn reverse(&mut self, a: Register, bits: u32, step: u32) -> Register {
+        let mut sum = self.constant(a.ty, 0);
+        let low = self.constant(a.ty, self::ones(step));
+        for k in (0..bits).step_by(self::index(step.into())) {
+            let down = self.constant(a.ty, k.into());
+            let up = self.constant(a.ty, (bits - step - k).into());
+            let part = self.binary(Binary::ShrU, a, down);
+            let part = self.binary(Binary::And, part, low);
+            let part = self.binary(Binary::Shl, part, up);
+            sum = self.binary(Binary::Or, sum, part);
+        }
+        sum
+    }
+
+    /// Answers the quotient of the words `a` and `b`, or the remainder where
+    /// `remainder` holds, signed where `signed` holds: one loop moves the
+    /// bits of the magnitude of `a` from the top into the remainder, which
+    /// gives up the magnitude of `b` wherever it holds it.
+    fn divide(
+        &mut self,
+        a: &[Register],
+        b: &[Register],
+        signed: bool,
+        remainder: bool,
+    ) -> Vec<Register> {
+        let (ty, count) = (Type::I64, a.len());
+        let zero = self.constant(ty, 0);
+        let [x, y] = [a, b].map(|words| match signed {
+            true => self.compare(Compare::LtS, words[count - 1], zero),
+            false => self.constant(Type::I32, 0),
+        });
+        let (left, right) = (self.flip(a, x), self.flip(b, y));
+        let mut held = |from: Register| {
+            let to = self.fresh(ty);
+            self.copy(to, from);
+            to
+        };
+        let quotient: Vec<_> = left.into_iter().map(&mut held).collect();
+        let rest: Vec<_> = (0..count).map(|_| held(zero)).collect();
+        let steps = self.constant(ty, 64 * self::amount(count));
+        let [counter, one] = [steps, self.constant(ty, 1)];
+        let head = Label(self.number());
+        self.push(Instruction::Label(head));
+        let both = [&quotient[..], &rest[..]].concat();
+        let both = self.shift(Binary::Shl, &both, one);
+        let (low, high) = both.split_at(count);
+        let (less, borrow) = self.carry(true, high, &right);
+        let fits = self.compare(Compare::Eq, borrow, zero);
+        for k in 0..count {
+            self.select(Some(rest[k]), fits, less[k], high[k]);
+            self.copy(quotient[k], low[k]);
+        }
+        let bit = self.widen(fits, 1, false, ty);
+        self.op(Binary::Or, quotient[0], quotient[0], bit);
+        self.op(Binary::Sub, counter, counter, one);
+        let more = self.compare(Compare::Ne, counter, zero);
+        self.push(Instruction::Branch {
+            condition: more,
+            to: head,
+        });
+        if remainder {
+            return self.flip(&rest, x);
+        }
+        let sign = self.binary(Binary::Xor, x, y);
+        self.flip(&quotient, sign)
+    }
+
+    /// Writes the integer `node` of more than 64 bits into the float `to`,
+    /// signed where `signed` holds: the 64 bits from the leading one of its
+    /// magnitude, each bit below them gathered into the last of them, round
+    /// once, and a power of two scales the answer.
+    fn float(&mut self, to: Register, node: Node, signed: bool) -> Result<()> {
+        let count = self.leaves(type_of(node))?.len();
+        let words = self.words(node, count, signed)?;
+        let (ty, last) = (Type::I64, count - 1);
+        let zero = self.constant(ty, 0);
+        let negative = match signed {
+            true => self.compare(Compare::LtS, words[last], zero),
+            false => self.constant(Type::I32, 0),
+        };
+        let words = self.flip(&words, negative);
+        let mut lead = self.fresh(ty);
+        self.unary(Unary::Clz, lead, words[last]);
+        for k in (0..last).rev() {
+            let above = self.constant(ty, 64 * self::amount(last - k));
+            let empty = self.compare(Compare::Eq, lead, above);
+            let more = self.fresh(ty);
+            self.unary(Unary::Clz, more, words[k]);
+            let sum = self.binary(Binary::Add, lead, more);
+            lead = self.select(None, empty, sum, lead);
+        }
+        let words = self.shift(Binary::Shl, &words, lead);
+        let mut top = words[last];
+        for &word in &words[..last] {
+            let filled = self.compare(Compare::Ne, word, zero);
+            let filled = self.widen(filled, 1, false, ty);
+            top = self.binary(Binary::Or, top, filled);
+        }
+        let value = self.fresh(to.ty);
+        self.convert(Convert::FloatU, value, top);
+        let (digits, bias) = if to.ty == Type::F32 {
+            (23, 127)
+        } else {
+            (52, 1023)
+        };
+        let exponent = self.constant(ty, bias + 64 * self::amount(last));
+        let exponent = self.binary(Binary::Sub, exponent, lead);
+        let digits = self.constant(ty, digits);
+        let exponent = self.binary(Binary::Shl, exponent, digits);
+        let scale = self.fresh(self::integer(to.ty));
+        self.resize(scale, exponent, 64, false);
+        let power = self.fresh(to.ty);
+        self.convert(Convert::Reinterpret, power, scale);
+        let product = self.binary(Binary::Mul, value, power);
+        let negated = self.fresh(to.ty);
+        self.unary(Unary::Neg, negated, product);
+        self.select(Some(to), negative, negated, product);
+        Ok(())
+    }
+
+    /// Writes into `to` whether the float `x` falls in a class of `mask`,
+    /// whose ten bits name in the order of LLVM the signaling and the quiet
+    /// NaN, the negative infinity, normal, subnormal and zero, and the
+    /// positive zero, subnormal, normal and infinity.
+    fn class(&mut self, to: Register, x: Register, mask: u64) {
+        let value = self.bits_of(x);
+        let (ty, size) = (value.ty, width(value.ty));
+        let digits = if size == 32 { 23 } else { 52 };
+        let infinity = self::ones(size - 1 - digits) << digits;
+        let quiet = infinity + (1 << (digits - 1));
+        let bounds = [
+            0,
+            1,
+            1 << digits,
+            infinity,
+            infinity + 1,
+            quiet,
+            1 << (size - 1),
+        ];
+        let zero = self.constant(ty, 0);
+        let signs = [Compare::LtS, Compare::GeS]
+            .map(|op| self.compare(op, value, zero));
+        let all = self.constant(ty, self::ones(size - 1));
+        let magnitude = self.binary(Binary::And, value, all);
+        let mut flag = self.constant(Type::I32, 0);
+        let spans = [(4, 5), (5, 6), (3, 4), (2, 3), (1, 2), (0, 1)];
+        let spans = spans.into_iter().chain([(0, 1), (1, 2), (2, 3), (3, 4)]);
+        for (k, (low, high)) in (0..).zip(spans) {
+            if mask >> k & 1 == 0 {
+                continue;
+            }
+            let [low, high] =
+                [low, high].map(|at| self.constant(ty, bounds[at]));
+            let above = self.compare(Compare::GeU, magnitude, low);
+            let below = self.compare(Compare::LtU, magnitude, high);
+            let mut hit = self.binary(Binary::And, above, below);
+            if k >= 2 {
+                hit = self.binary(Binary::And, hit, signs[usize::from(k >= 6)]);
+            }
+            flag = self.binary(Binary::Or, flag, hit);
+        }
+        self.copy(to, flag);
+    }
+
+    /// Writes the remainder of the floats `x` over `y` into `to`, exact: the
+    /// multiples of `|y|` by powers of two, from the largest one up to `|x|`
+    /// down to `|y|`, each leave `|x|` wherever they fit, and every
+    /// subtraction holds its answer exactly.
+    fn remainder(&mut self, to: Register, x: Register, y: Register) {
+        let ty = x.ty;
+        let [rest, step, unit] = [x, y, y].map(|from| {
+            let to = self.fresh(ty);
+            self.unary(Unary::Abs, to, from);
+            to
+        });
+        let [zero, half, infinity] =
+            [0.0, 0.5, f64::INFINITY].map(|n| self.real(ty, n));
+        let positive = self.compare(Compare::Gt, unit, zero);
+        let finite = self.compare(Compare::Lt, unit, infinity);
+        let bounded = self.compare(Compare::Lt, rest, infinity);
+        let usual = self.binary(Binary::And, positive, finite);
+        let usual = self.binary(Binary::And, usual, bounded);
+        let [grow, shrink, done] = [(); 3].map(|()| Label(self.number()));
+        let rare = self.fresh(Type::I32);
+        self.unary(Unary::Eqz, rare, usual);
+        self.push(Instruction::Branch {
+            condition: rare,
+            to: done,
+        });
+        self.push(Instruction::Label(grow));
+        let double = self.binary(Binary::Add, step, step);
+        let fits = self.compare(Compare::Le, double, rest);
+        self.select(Some(step), fits, double, step);
+        self.push(Instruction::Branch {
+            condition: fits,
+            to: grow,
+        });
+        self.push(Instruction::Label(shrink));
+        let less = self.binary(Binary::Sub, rest, step);
+        let fits = self.compare(Compare::Ge, rest, step);
+        self.select(Some(rest), fits, less, rest);
+        self.op(Binary::Mul, step, step, half);
+        let more = self.compare(Compare::Ge, step, unit);
+        self.push(Instruction::Branch {
+            condition: more,
+            to: shrink,
+        });
+        self.push(Instruction::Label(done));
+        let answer = self.binary(Binary::Copysign, rest, x);
+        let nan = self.binary(Binary::Sub, infinity, infinity);
+        let whole = self.compare(Compare::Eq, unit, infinity);
+        let keep = self.binary(Binary::And, whole, bounded);
+        let other = self.select(None, keep, x, nan);
+        self.select(Some(to), usual, answer, other);
+    }
+
+    /// Writes the bits of `from`, the parts of a value of `source`, into
+    /// `to`, the parts of `target`: each part of `to` gathers through a
+    /// 64-bit integer every part of `from` its bytes cover.
+    fn repack(
+        &mut self,
+        from: &[Register],
+        source: Ty,
+        to: &[Register],
+        target: Ty,
+    ) -> Result<()> {
+        let parts = self.leaves(source)?;
+        for (&to, (_, bits, at)) in to.iter().zip(self.leaves(target)?) {
+            let mut sum = self.constant(Type::I64, 0);
+            for (&from, &(_, size, start)) in from.iter().zip(&parts) {
+                let end = start + u64::from(size.div_ceil(8));
+                if end <= at || start >= at + u64::from(bits.div_ceil(8)) {
+                    continue;
+                }
+                let part = self.bits_of(from);
+                let part = self.widen(part, width(part.ty), false, Type::I64);
+                let shift = self.constant(Type::I64, start.abs_diff(at) * 8);
+                let op = if start >= at {
+                    Binary::Shl
+                } else {
+                    Binary::ShrU
+                };
+                let part = self.binary(op, part, shift);
+                sum = self.binary(Binary::Or, sum, part);
+            }
+            let value = self.fresh(self::integer(to.ty));
+            self.resize(value, sum, 64, false);
+            self.mask(value, bits);
+            if to.ty.float() {
+                self.convert(Convert::Reinterpret, to, value);
+            } else {
+                self.copy(to, value);
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers a fresh register holding `number` at the float type `ty`.
+    fn real(&mut self, ty: Type, number: f64) -> Register {
+        let double = self.constant(Type::F64, number.to_bits());
+        if ty == Type::F64 {
+            return double;
+        }
+        let to = self.fresh(ty);
+        self.convert(Convert::Demote, to, double);
+        to
+    }
+
+    /// Answers the bits of `from` in an integer register.
+    fn bits_of(&mut self, from: Register) -> Register {
+        if !from.ty.float() {
+            return from;
+        }
+        let to = self.fresh(self::integer(from.ty));
+        self.convert(Convert::Reinterpret, to, from);
+        to
+    }
+
     /// Answers the leaf the indices of an aggregate of `ty` start at.
     fn start(&self, mut ty: Ty, indices: &[u32]) -> Result<usize> {
         let mut start = 0;
@@ -1083,6 +1920,13 @@ impl Reader {
             LLVMVoidTypeKind => return Ok(()),
             LLVMIntegerTypeKind if bits <= 32 => Type::I32,
             LLVMIntegerTypeKind if bits <= 64 => Type::I64,
+            LLVMIntegerTypeKind => {
+                for k in 0..bits.div_ceil(64) {
+                    let at = offset + 8 * u64::from(k);
+                    leaves.push((Type::I64, (bits - 64 * k).min(64), at));
+                }
+                return Ok(());
+            }
             LLVMFloatTypeKind => Type::F32,
             LLVMDoubleTypeKind => Type::F64,
             LLVMPointerTypeKind => self.address,
@@ -1093,9 +1937,9 @@ impl Reader {
                 }
                 return Ok(());
             }
-            LLVMArrayTypeKind => {
+            LLVMArrayTypeKind | LLVMVectorTypeKind => {
                 let size = size_of(self.layout, element(ty));
-                for k in 0..length(ty) {
+                for k in 0..self::span(ty) {
                     self.leaf(element(ty), offset + k * size, leaves)?;
                 }
                 return Ok(());
@@ -1112,6 +1956,7 @@ impl Reader {
             LLVMIntegerTypeKind => int_width(ty),
             LLVMFloatTypeKind => 32,
             LLVMPointerTypeKind => width(self.address),
+            LLVMVectorTypeKind => self.bits(element(ty)),
             _ => 64,
         }
     }
@@ -1121,7 +1966,21 @@ impl Reader {
         let ty = type_of(node);
         let count = match type_kind(ty) {
             LLVMStructTypeKind => fields(ty),
-            LLVMArrayTypeKind => u32::try_from(length(ty)).unwrap_or(u32::MAX),
+            LLVMArrayTypeKind | LLVMVectorTypeKind => {
+                u32::try_from(self::span(ty)).unwrap_or(u32::MAX)
+            }
+            LLVMIntegerTypeKind if self.bits(ty) > 64 => {
+                let number = match kind(node) {
+                    LLVMConstantIntValueKind => self::digits(node)?,
+                    _ => i128::from(self.scalar(node)?),
+                };
+                for k in 0..self.leaves(ty)?.len() {
+                    let word = (number >> (64 * k).min(127)).cast_unsigned();
+                    let word = u64::try_from(word & u128::from(u64::MAX));
+                    numbers.push(word.unwrap_or(0));
+                }
+                return Ok(());
+            }
             _ => {
                 numbers.push(self.scalar(node)?);
                 return Ok(());
@@ -1178,7 +2037,7 @@ impl Reader {
             },
             other => outside!("the constant {other:?}"),
         };
-        Ok(number & self::ones(bits))
+        Ok(number & self::ones(bits.min(64)))
     }
 
     /// Answers the registers of `node`, writing a constant into fresh ones.
@@ -1190,12 +2049,18 @@ impl Reader {
         let mut numbers = Vec::new();
         self.scalars(node, &mut numbers)?;
         let leaves = leaves.into_iter().zip(numbers);
-        Ok(leaves.map(|((ty, ..), n)| self.constant(ty, n)).collect())
+        let each = |((ty, bits, _), n): (Leaf, u64)| (ty, n & self::ones(bits));
+        Ok(leaves
+            .map(each)
+            .map(|(ty, n)| self.constant(ty, n))
+            .collect())
     }
 
-    /// Answers the register of the scalar `node`.
+    /// Answers the register of the scalar `node`, or of its element at the
+    /// open lane.
     fn one(&mut self, node: Node) -> Result<Register> {
-        match self.get(node)?.first() {
+        let registers = self.get(node)?;
+        match registers.get(self.lane).or(registers.first()) {
             Some(&register) => Ok(register),
             None => bail!(InvalidData, "an operand holds zero values"),
         }
@@ -1441,6 +2306,26 @@ fn count(node: Node) -> usize {
     }
 }
 
+/// Answers the unsigned form of the integer comparison `op`.
+const fn unsigned(op: Compare) -> Compare {
+    match op {
+        Compare::GeS => Compare::GeU,
+        Compare::GtS => Compare::GtU,
+        Compare::LeS => Compare::LeU,
+        Compare::LtS => Compare::LtU,
+        other => other,
+    }
+}
+
+/// Answers the integer type as wide as `ty`.
+const fn integer(ty: Type) -> Type {
+    match ty {
+        Type::F32 => Type::I32,
+        Type::F64 => Type::I64,
+        other => other,
+    }
+}
+
 /// Answers the low `bits` bits all set.
 const fn ones(bits: u32) -> u64 {
     u64::MAX >> (64 - bits)
@@ -1451,6 +2336,68 @@ fn index(number: u64) -> usize {
     usize::try_from(number).unwrap_or(usize::MAX)
 }
 
+/// Answers `count` as a number.
+fn amount(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// Answers the bits the last of `count` words of an integer of `bits` bits
+/// holds.
+fn share(bits: u32, count: usize) -> u32 {
+    bits - 64 * u32::try_from(count - 1).unwrap_or(0)
+}
+
+/// Answers the count of lanes the reader reads `node` in: one per element of
+/// the vector an operation over elements writes, zero for a phi, whose moves
+/// the transfers into its block write, and one elsewhere.
+fn lanes(node: Node) -> u32 {
+    let (code, ty) = (opcode(node), type_of(node));
+    let whole = matches!(
+        code,
+        LLVMAddrSpaceCast
+            | LLVMBitCast
+            | LLVMExtractValue
+            | LLVMFreeze
+            | LLVMInsertElement
+            | LLVMInsertValue
+            | LLVMLoad
+            | LLVMSelect
+            | LLVMShuffleVector
+    ) || (code == LLVMCall && intrinsic(called(node)) == 0);
+    match (code, type_kind(ty)) {
+        (LLVMPHI, _) => 0,
+        (_, LLVMVectorTypeKind) if !whole => elements(ty),
+        _ => 1,
+    }
+}
+
+/// Answers the count of the elements of the array or vector `ty`.
+fn span(ty: Ty) -> u64 {
+    match type_kind(ty) {
+        LLVMVectorTypeKind => elements(ty).into(),
+        _ => length(ty),
+    }
+}
+
+/// Answers the integer constant `node` from its text, which spells its value
+/// in decimal after its type.
+fn digits(node: Node) -> Result<i128> {
+    // SAFETY: LLVM answers the text of the node as a string it owns, which
+    // the call releases after the read.
+    let number = unsafe {
+        let text = LLVMPrintValueToString(node);
+        let words = CStr::from_ptr(text).to_str().ok();
+        let number =
+            words.and_then(|each| each.rsplit(' ').next()?.parse().ok());
+        LLVMDisposeMessage(text);
+        number
+    };
+    match number {
+        Some(number) => Ok(number),
+        None => outside!("an integer constant beyond 128 bits"),
+    }
+}
+
 /// Answers the name of `node`.
 fn name(node: Node) -> String {
     let mut length = 0;
@@ -1458,6 +2405,25 @@ fn name(node: Node) -> String {
     let bytes = unsafe {
         let name = LLVMGetValueName2(node, &raw mut length);
         slice::from_raw_parts(name.cast::<u8>(), length)
+    };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Answers the name the declaration `function` imports under: the value of
+/// its `IMPORT_NAME` attribute, or its own name.
+fn imported(function: Node) -> String {
+    let mut length = 0;
+    let count = u32::try_from(IMPORT_NAME.count_bytes()).unwrap_or(0);
+    // SAFETY: LLVM answers the attribute of the declaration, and the bytes of
+    // its value and their count.
+    let bytes = unsafe {
+        let (index, key) = (LLVMAttributeFunctionIndex, IMPORT_NAME.as_ptr());
+        let found = LLVMGetStringAttributeAtIndex(function, index, key, count);
+        if found.is_null() {
+            return self::name(function);
+        }
+        let value = LLVMGetStringAttributeValue(found, &raw mut length);
+        slice::from_raw_parts(value.cast::<u8>(), self::index(length.into()))
     };
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -1509,6 +2475,7 @@ llvm! {
     alignment(node: Node) -> u32 = LLVMGetAlignment;
     allocated(node: Node) -> Ty = LLVMGetAllocatedType;
     arguments(node: Node) -> u32 = LLVMGetNumArgOperands;
+    asm(node: Node, length: *mut usize) -> *const ::core::ffi::c_char = LLVMGetInlineAsmAsmString;
     bitcast(node: Node, ty: Ty) -> Node = LLVMConstBitCast;
     called(node: Node) -> Node = LLVMGetCalledValue;
     case(node: Node, index: u32) -> Node = LLVMGetSwitchCaseValue;
@@ -1516,9 +2483,11 @@ llvm! {
     const_opcode(node: Node) -> LLVMOpcode = LLVMGetConstOpcode;
     defined(node: Node) -> u32 = LLVMCountBasicBlocks;
     element(ty: Ty) -> Ty = LLVMGetElementType;
+    elements(ty: Ty) -> u32 = LLVMGetVectorSize;
     fcmp(node: Node) -> LLVMRealPredicate = LLVMGetFCmpPredicate;
     field(ty: Ty, index: u32) -> Ty = LLVMStructGetTypeAtIndex;
     fields(ty: Ty) -> u32 = LLVMCountStructElementTypes;
+    fixed(node: Node) -> i32 = LLVMIsConstant;
     icmp(node: Node) -> LLVMIntPredicate = LLVMGetICmpPredicate;
     incoming(node: Node, index: u32) -> Node = LLVMGetIncomingValue;
     incoming_block(node: Node, index: u32) -> Block = LLVMGetIncomingBlock;
@@ -1539,6 +2508,7 @@ llvm! {
     returns(ty: Ty) -> Ty = LLVMGetReturnType;
     rmw(node: Node) -> LLVMAtomicRMWBinOp = LLVMGetAtomicRMWBinOp;
     sext(node: Node) -> i64 = LLVMConstIntGetSExtValue;
+    shuffle(node: Node, index: u32) -> i32 = LLVMGetMaskValue;
     size_of(layout: LLVMTargetDataRef, ty: Ty) -> u64 = LLVMABISizeOfType;
     source(node: Node) -> Ty = LLVMGetGEPSourceElementType;
     space(ty: Ty) -> u32 = LLVMGetPointerAddressSpace;

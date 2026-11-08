@@ -19,3 +19,15 @@ pub(crate) const DOWNLOAD_COLUMNS: usize = 7;
 pub(crate) const DOWNLOAD_DIGEST_COLUMN: usize = 5;
 pub(crate) const DOWNLOAD_FILENAME_COLUMN: usize = 6;
 pub(crate) const DOWNLOAD_DIGEST_LENGTH: usize = 64;
+// 교시: "초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할 수
+// 있어야 하고"
+pub(crate) const DOWNLOAD_PARTIAL: u16 = 206;
+pub(crate) const DOWNLOAD_RANGE_UNSATISFIABLE: u16 = 416;
+pub(crate) const DOWNLOAD_RANGE: &str = "Range";
+pub(crate) const DOWNLOAD_IF_RANGE: &str = "If-Range";
+pub(crate) const DOWNLOAD_ACCEPT_RANGES: &str = "Accept-Ranges";
+pub(crate) const DOWNLOAD_CONTENT_RANGE: &str = "Content-Range";
+pub(crate) const DOWNLOAD_BYTE_UNIT: &str = "bytes";
+pub(crate) const DOWNLOAD_BYTE_PREFIX: &str = "bytes=";
+pub(crate) const DOWNLOAD_EXPOSE: &str =
+    "Content-Disposition, ETag, Accept-Ranges, Content-Range";

@@ -129,11 +129,17 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
         linux:pacman) CDL_EXTENSION=.pkg.tar.zst; CDL_MAGIC=28b52ffd ;;
         linux:apk) CDL_EXTENSION=.apk; CDL_MAGIC=1f8b ;;
         macos:pkg) CDL_EXTENSION=.pkg; CDL_MAGIC=78617221 ;;
+        macos:cask) CDL_EXTENSION=.rb; CDL_MAGIC= ;;
         windows:msix) CDL_EXTENSION=.msix; CDL_MAGIC=504b0304 ;;
         windows:exe) CDL_EXTENSION=.exe; CDL_MAGIC=4d5a ;;
         windows:winget) CDL_EXTENSION=.winget; CDL_MAGIC= ;;
         *) fail "Invalid native package target: $CDL_GROUP" ;;
     esac
+    # 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이 일절 없어야 한다."
+    if [ "$CDL_PLATFORM:$CDL_FORMAT" = macos:cask ]; then
+        [ -s "$CDL_RELEASES/Homebrew.pkg" ] \
+            || fail 'The macOS cask requires its official Homebrew.pkg bootstrap package.'
+    fi
     set -- "$CDL_GROUP"/*"$CDL_EXTENSION"
     [ "$#" = 1 ] && [ -s "$1" ] || fail "Expected one native package: $CDL_GROUP"
     CDL_PACKAGE=$1
@@ -154,6 +160,10 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
     CDL_FILENAME=wasm-direct-installer-$CDL_PLATFORM-$CDL_DISTRIBUTION-$CDL_RELEASE-$CDL_PUBLIC_ARCH$CDL_EXTENSION
     if [ "$CDL_PLATFORM" = windows ]; then
         CDL_FILENAME=wasm-direct-installer-windows-$CDL_RELEASE-$CDL_ARCH$CDL_EXTENSION
+    fi
+    # 교시: "맥OS 의 경우 brew cask 를 사용한다."
+    if [ "$CDL_PLATFORM" = macos ]; then
+        CDL_FILENAME=wasm-direct-installer-macos-$CDL_ARCH$CDL_EXTENSION
     fi
     publish "$CDL_PACKAGE" "$CDL_FILENAME"
     if [ "$CDL_PLATFORM:$CDL_FORMAT" = windows:exe ]; then
@@ -196,6 +206,8 @@ for CDL_FILE in "$CDL_DOWNLOADS"/*; do
         --source "$CDL_FILE" \
         --name "downloads/${CDL_FILE##*/}"
 done
+# 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로 마운트해 서빙해야 한다."
+chmod -R a+rX "$CDL_OUT/public"
 printf 'Prepared installer: %s\n' "$CDL_INSTALL/controller.sh"
 printf 'Prepared package catalog: %s\n' "$CDL_DOWNLOADS/installers.tsv"
 printf 'Prepared release image volume: %s\n' "$CDL_OUT/public"

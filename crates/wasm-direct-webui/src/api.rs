@@ -368,6 +368,12 @@ fn controller_origins(config: &Config) -> Vec<alloc::string::String> {
         address.set_port(port);
         origins.push(format!("http://{address}"));
     }
+    // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+    for origin in &config.controller_origins {
+        if !origins.contains(origin) {
+            origins.push(origin.clone());
+        }
+    }
     origins
 }
 

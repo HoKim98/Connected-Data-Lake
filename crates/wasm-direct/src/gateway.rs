@@ -154,7 +154,7 @@ impl EngineSet {
 
         // The image's pointer width names the guest address type a handle
         // travels as.
-        let wide = module.width().bytes() == ::core::mem::size_of::<u64>();
+        let wide = module.width() == ::core::mem::size_of::<u64>();
 
         // get the work
         let template = module.get(&Symbol {

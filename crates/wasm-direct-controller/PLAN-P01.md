@@ -1,5 +1,7 @@
 <!-- codex-document-policy: structured -->
 
+Current native-VM authority: PLAN.md preserves the user's explicit instruction to execute other operating systems in their respective VMs. The original VM-scoped requirements retain their disjoint source/guest ownership within the same three workers. Physical Windows/macOS machines, completed states, fixed estimates, first-start timestamps and every unrelated prohibition remain preserved. Use actual native guests and PLAN.md's current Chrome-headless execution requirement with the genuine Ho Kim account. Preserve existing browser sessions and the single environment owner. Earlier visible-browser descriptions retain their completed-result scope.
+
 Current X11 input rule: the exact command "xtest 같은 소리하네" requires existing wasm-direct-x11 Rust/eDMA input paths under A09. Remove direct XTest/libXtst calls, helpers and separately introduced native input bypasses while preserving actual pointer and keyboard behavior and the fixed task records.
 
 Current XCB rule: the exact command "xcb 같은 소리하네" excludes XCB helpers, direct libxcb calls and parallel XCB transport bypasses. Use the existing wasm-direct-x11 Rust/eDMA connection and protocol implementation within A09 as specified in PLAN.md.

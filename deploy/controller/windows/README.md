@@ -6,6 +6,8 @@
 
 WinGet installs a GUI-free unsigned Rust EXE from the separate [wasm-direct-installer crate](../../../crates/wasm-direct-installer/) through `get.mobilex.kr`. The EXE contains the package and deploys it through Microsoft's elevated `AllowUnsigned` API. Windows owns application registration, uninstall and per-user application data. MSIX generation remains available for Store submission.
 
+The [inactive Windows build](../../../hack/controller/build-inactive-windows.sh) links the controller entrypoint with supplied compiled dependencies and an empty controller feature set. Pair that executable with the installer's `controller-inactive` feature and [inactive package manifest](msix/InactiveAppxManifest.xml). This package starts the controller with an empty argument list and installs no subsystem drivers; the controller waits on its eDMA queue. The regular installer and package manifest retain their existing subsystem selection.
+
 ## 패키지 작성
 
 패키징은 기존 WSL 빌드 콘솔에서 [POSIX 셸 스크립트](../../../hack/controller/package-windows.sh)로 실행합니다. 기존 빌드 target 아래의 소스와 스테이징 폴더를 지정합니다. Partner Center 발급값은 저장소와 컨테이너 빌드 문맥에서 제외되는 루트 `.env`의 `WASM_DIRECT_MSIX_IDENTITY`, `WASM_DIRECT_MSIX_PUBLISHER`, `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME`에 설정합니다. 스크립트가 `.env`를 읽으며, 이미 설정된 환경변수가 우선합니다. 다른 비공개 파일은 `--env-file`로 지정합니다. 경로는 WSL의 POSIX 경로로 입력합니다.
@@ -31,7 +33,8 @@ Unsigned packaging appends Microsoft's unsigned publisher OID to the supplied pu
 ```sh
 sh hack/controller/icon-windows.sh --output target/controller-build/icons
 export WASM_DIRECT_WINDOWS_ICON="$PWD/target/controller-build/icons/data-pond.res"
-cargo build --release --target x86_64-pc-windows-msvc -p wasm-direct-installer
+cargo rustc --release --target x86_64-pc-windows-msvc -p wasm-direct-installer \
+  -- -C target-feature=+crt-static
 sh hack/controller/package-winget.sh \
   --bootstrap target/x86_64-pc-windows-msvc/release/wasm-direct-installer.exe \
   --package target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.msix \
@@ -39,6 +42,8 @@ sh hack/controller/package-winget.sh \
   --output target/controller-build/downloads/wasm-direct-installer-windows-11-x86_64.exe \
   --publisher 'Ho Kim'
 ```
+
+The installer links its C runtime statically so the single EXE starts on a clean Windows installation. Conditional package recovery uses the native package manager's application-shutdown option; package deployment and resident startup retain their eDMA owner tasks.
 
 컨트롤러와 설치 EXE의 빌드는 `WASM_DIRECT_WINDOWS_ICON`으로 지정한 네이티브 아이콘 리소스를 연결합니다. [아이콘 작성 스크립트](../../../hack/controller/icon-windows.sh)는 패키지의 투명 PNG를 ICO로 묶고 LLVM 리소스 컴파일러로 출력합니다. `--llvm-rc`는 리소스 컴파일러 경로를 선택합니다. Windows 탐색기는 EXE에 포함된 아이콘을 표시하며, 패키지 앱과 바로 가기는 같은 원본의 unplated 리소스를 사용합니다.
 

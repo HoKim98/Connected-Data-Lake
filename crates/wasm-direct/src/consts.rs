@@ -61,31 +61,11 @@ pub(crate) mod gateway {
 }
 
 /// Constants of [`crate::machine`].
-#[cfg(feature = "machine-targets")]
+#[cfg(all(feature = "bench", feature = "machine-targets"))]
 pub(crate) mod machine {
-    /// Alignment of the initial PolyASM stack offset used by the GPU
-    /// launcher.
-    pub(crate) const GPU_STACK_ALIGNMENT: u64 = 16;
-
-    /// The object buffer one machine emits its artifact into.
-    pub(crate) const OBJECT_BYTES: usize = 16 << 20;
-
     /// The header line every `PERF.csv` machine benchmark table starts with.
     pub(crate) const PERF_HEADER: &str = concat!(
         "date,guest,lane,rustc,toolchain,case,lower_ns,estimate_ns,upper_ns,",
         "samples,measurement_s,poly_md5,so_md5,outcome\n",
     );
-
-    /// Constants of [`crate::machine::ubpf`].
-    pub(crate) mod ubpf {
-        /// Includes every reachable record, the selected entry function
-        /// among them.
-        pub(crate) const UBPF_INSTRUCTION_CAPACITY: usize = 8192;
-    }
-
-    /// Constants of [`crate::machine::vm`].
-    pub(crate) mod vm {
-        /// The captured output one CPU guest execution keeps at most.
-        pub(crate) const OUTPUT_BYTES: usize = 16 << 20;
-    }
 }

@@ -1,7 +1,7 @@
 //! The guest library compiled into a PolyASM image by a PolyASM toolchain.
 
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -18,21 +18,23 @@ pub fn build(
 ) -> io::Result<PathBuf> {
     let status = Command::new(cargo)
         .arg(format!("+{toolchain}"))
-        .args(["-Z", "unstable-options", "build", "--release", "--lib"])
+        .args(["rustc", "--release", "--lib", "--crate-type", "cdylib"])
         .args(["--package", GUEST_PACKAGE, "--target", GUEST_TARGET])
+        .arg("-Zbuild-std=core,alloc")
         .arg("--config")
         .arg(format!(
             "target.{GUEST_TARGET}.rustflags=[\"{GUEST_CODEGEN}\"]"
         ))
         .arg("--target-dir")
         .arg(build_dir)
-        .arg("--artifact-dir")
-        .arg(artifact_dir)
         .status()?;
     if !status.success() {
         return Err(io::Error::other(format!(
             "the {toolchain} toolchain stopped on the guest with {status}"
         )));
     }
+    let built = build_dir.join(GUEST_TARGET).join("release");
+    fs::create_dir_all(artifact_dir)?;
+    fs::copy(built.join(GUEST_IMAGE), artifact_dir.join(GUEST_IMAGE))?;
     Ok(artifact_dir.join(GUEST_IMAGE))
 }

@@ -17,6 +17,10 @@ version = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+# 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는 아무것도 하지 않고 무한히 대기만 하는 상태가 된다."
+controller-inactive = []
+
 [build-dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 
@@ -25,7 +29,7 @@ clap = { workspace = true, features = ["derive", "env", "std"] }
 serde = { workspace = true, features = ["derive", "std"] }
 serde-json = { workspace = true, features = ["std"] }
 # 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며"
-wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", features = ["lifecycle", "process"] }
+wasm-direct-controller-engine = { path = "../wasm-direct-controller-engine", features = ["lifecycle"] }
 wasm-direct-core = { workspace = true, features = [
     "builtins-full",
     "builtins-process",

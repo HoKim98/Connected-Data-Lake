@@ -18,7 +18,8 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
-polytime = { workspace = true, features = ["placement", "std"] }
+polylogy-graph = { workspace = true }
+polytime = { workspace = true }
 serde = { workspace = true, features = ["derive", "std"] }
 serde-json = { workspace = true, features = ["std"] }
 wasm-direct-core = { workspace = true, features = ["clap", "edma-blocking", "opentelemetry", "serde-json", "std", "tracing"] }

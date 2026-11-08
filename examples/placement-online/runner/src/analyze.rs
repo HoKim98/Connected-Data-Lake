@@ -16,10 +16,8 @@
 use std::collections::BTreeMap;
 
 use clap::ValueEnum;
-use polytime::{
-    Runtime,
-    placement::placement::{Horizon, Rent, Site},
-};
+use polylogy_graph::placement::{Horizon, Rent, Site};
+use polytime::Runtime;
 use serde::Serialize;
 use wasm_direct_example_placement_online_guest::{
     online::Observation, scenario::Scenario,
@@ -158,8 +156,13 @@ pub(crate) fn replay(
         Policy::Myopic => Horizon::Myopic,
         _ => Horizon::Credit,
     };
-    let runtime = Runtime::new((), (), (), Rent::new(horizon));
-    let rent = runtime.placement();
+    let runtime = Runtime {
+        frontend: (),
+        plugin: (),
+        backend: (),
+        placement: Rent::new(horizon),
+    };
+    let rent = &runtime.placement;
     let mut last = BTreeMap::new();
     let mut cursor = None;
     let mut steps = Vec::with_capacity(stream.len());

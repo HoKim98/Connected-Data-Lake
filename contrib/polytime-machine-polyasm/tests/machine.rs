@@ -1,9 +1,9 @@
 use ::polyasm_format::{Bytecode, decode, encode};
 use ::polytime_core::{
     ir::{
-        Access, Atomic, Attributes, Binary, Bytes, Compare, Convert, Data,
-        Families, Gemm, Import, Instruction, Label, Matrix, Program, Record,
-        Register, Type, Unary, Value,
+        Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
+        Convert, Data, Families, Gemm, Hint, Import, Instruction, Label,
+        Matrix, Program, Record, Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -16,6 +16,7 @@ fn test_machine_capabilities() {
         spells: Families::all(),
         accelerates: Families::empty(),
         demands: Attributes::empty(),
+        architecture: Architecture::Polyasm,
     };
     assert_eq!(PolyasmMachine::default().capabilities(), capabilities);
 }
@@ -351,6 +352,12 @@ fn program() -> Program {
         data: vec![Data {
             at: 1 << 20,
             bytes: b"polyasm".to_vec(),
+        }],
+        hints: vec![Hint {
+            record: 0,
+            call: 0,
+            attributes: Attributes::BOUNDED_LOOPS,
+            architecture: Architecture::Gpu,
         }],
     }
 }

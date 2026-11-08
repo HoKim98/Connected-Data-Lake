@@ -114,7 +114,7 @@ Enter these product facts into the questionnaire, then use its issued regional r
 
 Each public filename redirects with HTTP 307 to `/downloads/blobs/<sha256sum>.blob`. The blob response retains the public filename in `Content-Disposition`. The console's Windows installation page presents the WinGet command. Package publication and clean-machine installation remain tracked in [TODO.md](TODO.md).
 
-[package-windows.sh](../../hack/controller/package-windows.sh) assembles the MSIX. [package-winget.sh](../../hack/controller/package-winget.sh) embeds that package in the Rust installer and writes its manifest and REST metadata. The installer installs its bundled drivers, deploys the package and activates the controller. Its source uses `AddPackageOptions.AllowUnsigned`; the executable's elevated token supplies the required OS privileges.
+[package-windows.sh](../../hack/controller/package-windows.sh) assembles the MSIX. [package-winget.sh](../../hack/controller/package-winget.sh) embeds that package in the Rust installer and writes its manifest and REST metadata, including the package's immutable HTTPS blob URI. The installer installs its bundled drivers, supplies that URI to Windows package deployment and activates the controller. Windows retains the public package origin independently of temporary installer extraction. The download service supports HTTP byte ranges for Windows package delivery. The installer uses `AddPackageOptions.AllowUnsigned`; the executable's elevated token supplies the required OS privileges.
 
 The unsigned development package uses Microsoft's special publisher OID. A Store submission uses the assigned Partner Center publisher identity, which produces a distinct package identity. Microsoft describes unsigned installation as a development facility and documents signed distribution separately. The requested unsigned WinGet distribution remains the development delivery path. [Unsigned packages](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package), [Store package requirements](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements)
 
@@ -303,7 +303,9 @@ The `winget` feature of `wasm-direct-webui` serves the Data Pond REST source at 
 
 단일 진단 작업이 eDMA 요청 큐를 받아 생애주기별 plain 로그 하나를 소유한다. 파생 작업도 같은 진단 작업에 기록을 제출한다. 로그 보관 수를 넘으면 가장 오래된 로그를 제거하고, 바이트 상한 안에서 중요한 진단 기록을 보관한다. JSON의 로그 설정은 컨트롤러 시작에 적용한다.
 
-Windows 설정의 **앱 → 설치된 앱 → Data Pond → 고급 옵션**에서 **데이터**와 **총 사용량**을 표시하고, **초기화**로 사용자별 앱 데이터를 삭제한다. `config.json`과 `logs`는 이 사용자 저장소에 포함된다. 이 동작의 실행 상태는 `STATUS.md`의 **Microsoft 앱 데이터·사용량·초기화** 항목에 표시한다. 리소스 원장·계정 바인딩·VPN·작업 상태의 추가 저장 파일 정리는 **단일 JSON·생애주기 로그·메모리 상태** 항목에서 관리한다. [Windows 설정과 같은 초기화 동작](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync)
+Windows Settings **Apps → Installed apps → Data Pond → Advanced options** reports the package size and the application-data usage of the Microsoft-managed user store. Uninstall on that page or in the Installed apps list stops the resident, unregisters the package and deletes its user store after the Windows confirmation flyout. Reset runs the Windows repair sequence of a sideloaded package: Add from the recorded package source with default deployment options, then Remove, StageUserData and Register. Remove, StageUserData and Register delete `config.json` and `logs`, stop the resident and register the package again. The Add step checks the package signature; the unsigned package returns `0x800B0100` at that step, and Settings displays "We couldn't reset this app. Try again in a bit." A successful Settings Reset result uses the signed package route of B35. Normal installation through the Rust installer restores the same package identity with the explicit unsigned deployment option. [Windows Reset behavior](https://learn.microsoft.com/en-us/windows/msix/desktop/managing-your-msix-reset-and-repair), [unsigned deployment option](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.addpackageoptions.allowunsigned)
+
+On the native Windows 11 VM with build `26300.9711` (`KB5127648`), the first repair step re-adds the source that the initial Add or Stage recorded for the package. A later manifest registration of the installed package, an App Installer file association and a separate Stage and Register pair keep that same first step. A development-mode registration from an unpacked layout runs Remove, StageUserData and Register; Windows rejects Remove with `0x80073CFA` and accepts StageUserData for packages outside development mode (`0x80073CF9`). Add takes package files, and Stage with `StageInPlace` checks the signature of an unpacked layout (`0x800B0100`). Data Pond uses the single Add operation with its permanent package origin and its ordinary MSIX identity. [Reset API](https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync), [registration API](https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.registerpackagebyuriasync), [App Installer repair URIs](https://learn.microsoft.com/en-us/windows/msix/app-installer/how-to-create-appinstaller-file), [unsigned packages](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package)
 
 ## Native package distribution
 
@@ -311,7 +313,7 @@ Windows 설정의 **앱 → 설치된 앱 → Data Pond → 고급 옵션**에�
 `get.mobilex.kr`의 `installers.tsv`에서 패키지 경로를 읽는다. 배포 메타데이터는
 메모리에 유지하며 임시 저장소에는 다운로드 패키지 파일 하나를 만든다.
 Linux는 네이티브 패키지 관리자가 의존성 설치를 담당한다. macOS는 다운로드한
-패키지를 Installer로 연다. Windows 계열 셸은 `get.mobilex.kr/winget`의
+cask를 Homebrew로 설치한다. Windows 계열 셸은 `get.mobilex.kr/winget`의
 `DataPond` REST 공급원을 등록하고 `HoKim.DataPond`를 WinGet으로 설치한다.
 WinGet은 해당 카탈로그의 Rust EXE를 실행하여 포함된 MSIX와 드라이버를 설치한다.
 WSL은 해당 Linux 배포판의 경로를 사용한다.
@@ -322,7 +324,7 @@ WSL은 해당 Linux 배포판의 경로를 사용한다.
 | Fedora·RHEL·SUSE | `--format rpm` | DNF·YUM·Zypper 의존성 해결, systemd 서비스, RPM 제거 |
 | Arch Linux | `--format pacman` | ALPM 의존성 해결, systemd 서비스, pacman 제거 |
 | Alpine Linux | `--format apk` | APK 의존성 해결, OpenRC 서비스, apk 제거 |
-| macOS | `--format pkg` | Installer 소개·라이선스·완료 화면, LaunchDaemon, 패키지에 포함된 로컬 제거 마법사 |
+| macOS | `--format pkg` | Homebrew cask, unsigned native package, launchd startup and package-manager removal |
 | Windows | MSIX, Rust EXE, WinGet 매니페스트와 REST 메타데이터 | WinGet의 EXE 실행, Windows 패키지 배포와 제거, 사용자 세션의 자동 시작 |
 
 [Linux 패키지 조립](../../hack/controller/package-linux.sh)은 `--distribution`,
@@ -340,22 +342,39 @@ ELF 의존성은 `rpmbuild`가 수집한다. APK 빌드에는 배포 키를
 APT가 설치한다. 기반 배포판의 LTS 선택은
 [Ubuntu 공식 릴리스 목록](https://ubuntu.com/project/docs/release-team/list-of-releases/)을 따른다.
 
-macOS 빌드는 로컬 payload와 Apple `pkgbuild`·`productbuild`·`xcrun`을 사용한다.
-기본 설정은 4 KiB 이내이며, 실행 파일과 동적 라이브러리는 payload에 함께
-공급한다. `.env`의 `WASM_DIRECT_MACOS_SIGNING_IDENTITY`는 Developer ID
-Installer 인증서, `WASM_DIRECT_MACOS_NOTARY_PROFILE`은 Keychain의 공증
-자격 정보 프로필을 선택한다. 빌드에서 서명·공증을 처리하고 티켓을 패키지에
-첨부하여 오프라인 설치 자료를 완성한다. 설치된
-`/Library/Application Support/Data Pond/Uninstall Data Pond.pkg`는 macOS
-Installer를 통해 서비스를 종료하고 앱 폴더·설정·로그 및 설치 영수증을
-정리한다. 실제 패키지 산출에는 macOS 빌드 환경과 해당 인증서·프로필이 필요하다.
-설치 훅은 LaunchDaemon의 부팅 실행을 등록한다. 설치 트랜잭션 내부의 daemon
-실행은 생략하여 설치 중 네트워크 접근을 차단한다. 설치를 마친 상태에서
-서비스를 자동 시작하는 연결에는 OS 설치 완료 이벤트를 처리하는 런타임 작업이
-필요하며, `pkgutil --pkg-info-plist`의 패키지 영수증과 설치 트랜잭션을 함께
-판정해야 한다.
-[Apple의 패키지 배포 지침](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution),
-[공증 도구](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+The macOS builder uses native `pkgbuild` and `productbuild` with the controller payload
+and a configuration template of at most 4 KiB. `WASM_DIRECT_MACOS_IDENTIFIER`
+selects the existing package and launchd identity. The builder generates an
+unsigned `.pkg` and a cask containing its checksum, architecture, public download
+URL and complete GStreamer runtime dependencies. The `--gstreamer-runtime`
+input selects the official universal macOS runtime package.
+Its complete component payloads and package identities accompany the
+controller in one unsigned native package. The launchd environment selects
+that distribution's framework libraries, plugins and commands. Existing
+Homebrew packages remain installed. The official development package supplies
+headers and libraries to the build environment.
+[GStreamer macOS packages](https://gstreamer.freedesktop.org/download/),
+[native framework layout](https://gstreamer.freedesktop.org/documentation/installing/on-mac-osx.html)
+The public installer downloads the cask from
+`get.mobilex.kr` and runs `brew install --cask` on that package definition,
+using Homebrew's documented developer option for the downloaded cask path.
+When Homebrew is absent, the same entry installs the official native
+`Homebrew.pkg` from `get.mobilex.kr`. The release inputs include Homebrew 6.0.0's
+package, which supports both Intel and Apple Silicon. Existing Homebrew
+installations retain their prefix and packages; normal `brew update` supplies
+the current package-manager definitions before installing the cask.
+[Homebrew 6.0.0 native package](https://github.com/Homebrew/brew/blob/6.0.0/docs/Installation.md)
+
+```sh
+curl -fsSL https://get.mobilex.kr | sh
+```
+
+The package installs under `/Library/Application Support/Data Pond`. Its launchd
+job starts Data Pond with the selected subsystems. Package replacement preserves
+the existing configuration and running job. Homebrew removal stops the job and
+removes its receipt, payload and Data Pond state directory through the cask's
+declarative `uninstall` entry. Actual native-VM acceptance remains in `STATUS.md`.
+[Homebrew cask package lifecycle](https://docs.brew.sh/Cask-Cookbook)
 
 [공표 스크립트](../../hack/controller/publish.sh)는 네이티브 패키지를
 `--releases`의 컨트롤러·드라이버·릴리스 메타데이터와 함께 `downloads/`에
@@ -608,11 +627,9 @@ aggregate device and tap are released. Capture preserves speaker routing and
 mute state. The app bundle supplies `NSAudioCaptureUsageDescription` for the
 system recording permission prompt.
 
-The Mac installer is `/install/controller-macos.sh`. It checks the release
-SHA-256 values before replacing the app and installs a per-user LaunchAgent.
-An unsuccessful service restart restores the previous app and configuration.
-The menu-bar application retains the console URL on its menu item; its Cocoa
-callbacks do not retain a second controller configuration.
+The macOS entry uses the common `https://get.mobilex.kr` Bourne installer.
+Homebrew consumes its cask, installs the native package and owns removal.
+The package's launchd hook preserves an existing resident and configuration.
 
 The desktop toolbar can lock the mouse for relative game input. The browser
 requests unadjusted movement when available; Windows uses `SendInput`, Linux

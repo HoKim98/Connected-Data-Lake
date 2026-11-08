@@ -38,7 +38,20 @@ Color {
 
 `horizontal`이 `0.5`이면 색은 빨강 `0.5`, 초록 `0.5`, 파랑 `0.25`, 알파 `1.0`입니다.
 
-## 3. 화면에 표시하기
+## 3. 작업으로 공개하기
+
+```rust
+#[export(namespace = "polyverse")]
+pub async fn palette() -> Result<()> {
+    require_always::<BoundedLoops, _>(polyasm_entry);
+    black_box(polyasm_entry(black_box(0.5)));
+    Ok(())
+}
+```
+
+`#[export]`는 `palette`를 `polyverse/palette` 작업으로 공개하고, 작업은 가운데 열 `0.5`를 셰이딩합니다. `require_always`는 `polyasm_entry`를 이미지의 레코드로 남기고, 그 레코드의 모든 반복이 끝나는지 컴파일러에 묻습니다.
+
+## 4. 화면에 표시하기
 
 runner는 `wasm-direct run --gui --gui-color rgba`로 Polyverse 창을 엽니다. 각 픽셀의 계산을 맡을 machine은 polytime placement가 고릅니다.
 

@@ -67,7 +67,7 @@ fn owned_controller() -> io::Result<Option<executor::Executor<96>>> {
                 .map_err(io::Error::other)?;
             return executor::Executable::kernel::<96>(&fs::read(program)?, &fs::read(relation)?, &ordering, channel);
         }
-        executor::Executable::load::<96>(fs::read(program)?, fs::read(relation)?, &[])
+        executor::Executable::load::<96>(fs::read(program)?)
     })().map_err(|error| error.to_string()));
     executor::Executor::open(image.as_ref().map_err(|error| io::Error::other(error.clone()))?.clone()).map(Some)
 }

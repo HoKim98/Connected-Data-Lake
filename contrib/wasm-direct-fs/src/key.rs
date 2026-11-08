@@ -1,13 +1,9 @@
-//! SHA-256 object keys. The compression function carries the host placement
-//! hint (`marker::<Accelerator, arch::Host, _>`): a host that admits it
-//! against the PolyASM interpreter runs the rounds natively, and every other
-//! host runs the guest body. Both give the same key.
+//! SHA-256 object keys.
 
 use crate::consts::key::{BLOCK, INITIAL};
-use polyasm::property::{Accelerator, arch, marker};
 
-/// Runs the compression function over whole 64-byte blocks: one hinted call
-/// per run of blocks, so a host serves a 1 MiB part in one call.
+/// Runs the compression function over whole 64-byte blocks: one call per run
+/// of blocks, so a 1 MiB part takes one call.
 fn compress(state: &mut [u32; 8], bytes: &[u8]) {
     let count = bytes.len() / BLOCK;
     if count == 0 {
@@ -17,7 +13,7 @@ fn compress(state: &mut [u32; 8], bytes: &[u8]) {
     // with alignment 1, and `count` blocks lie inside `bytes`.
     let blocks =
         unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast(), count) };
-    marker::<Accelerator, arch::Host, _>(sha2::compress256)(state, blocks);
+    sha2::compress256(state, blocks);
 }
 
 /// A running SHA-256 over the bytes of one object.

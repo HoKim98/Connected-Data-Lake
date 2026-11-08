@@ -1,43 +1,38 @@
 //! Runs one unit per frontend through every plugin and backend the facade
 //! redistributes, each composed into a `polytime::Runtime`.
 //!
-//! The C frontend reads the kernel unit, keeps the bitcode clang writes
-//! from it and writes its container, the LLVM frontend reads that bitcode
-//! into the records and directives the C frontend answers, the PolyASM
-//! frontend reads the guest container and the container the C frontend
-//! writes, and the polysrc frontend reads every unit this runner names, once
-//! into PolyASM IR alone and once carried on into Pulley bytecode. One chain
-//! of every
-//! plugin rewrites each program, and each backend answers the extent its walk
-//! asks of a machine: the ahead-of-time backend for the loaded program, the
-//! stepping and lazy backends for its entry. Every answer is one
-//! `key<TAB>value` fact; a component that stops writes its stop as the fact
-//! and the command ends with a failure once every unit has run.
+//! The C frontend reads the kernel unit and writes its program as the image
+//! the PolyASM frontend reads beside the guest image, and the Cranelift
+//! frontend reads every polysrc unit this runner names. One chain of every
+//! plugin rewrites each program, and each backend carries it onto the PolyASM
+//! machine: the ahead-of-time backend every record, the interpreted and the
+//! just-in-time backends the entry. Every answer is one `key<TAB>value` fact;
+//! a component that stops writes its stop as the fact and the command ends
+//! with a failure once every unit has run.
 
 use std::{
-    fmt::{self, Display},
+    fmt::Debug,
     fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use clap::Args;
-use polyasm_format::ir::Program;
 use polytime::Runtime;
-use polytime::backend_aot::AheadOfTime;
+use polytime::backend_aot::AotBackend;
 use polytime::backend_interpret::InterpretBackend;
 use polytime::backend_jit::JitBackend;
 use polytime::core::{
-    backend::{Extent, Reach},
-    capability::Capabilities,
+    Result,
+    backend::Backend,
     frontend::Frontend,
-    geometry::{guest_address_bytes, stack_base_for},
-    plugin::{ChainPlugin, Guard},
+    machine::Machine,
+    plugin::{Guard, Plugin},
 };
 use polytime::frontend_c::CFrontend;
 use polytime::frontend_cranelift::CraneliftFrontend;
-use polytime::frontend_llvm::LlvmFrontend;
 use polytime::frontend_polyasm::PolyasmFrontend;
+use polytime::machine_polyasm::PolyasmMachine;
 use polytime::plugin_admission::AdmissionPlugin;
 use polytime::plugin_bounds::BoundsPlugin;
 use polytime::plugin_cost::CostPlugin;
@@ -46,9 +41,8 @@ use polytime::plugin_loops::LoopsPlugin;
 
 use crate::{
     consts::{
-        ARTIFACTS_DIR, C_UNIT, COMPOSE_BITCODE, COMPOSE_DIR,
-        COMPOSE_FACTS_FILE, COMPOSE_WRITTEN, PACKAGE, POLYSRC_UNITS,
-        PULLEY_TARGET,
+        ARTIFACTS_DIR, C_UNIT, COMPOSE_DIR, COMPOSE_FACTS_FILE,
+        COMPOSE_WRITTEN, PACKAGE, POLYSRC_UNITS,
     },
     lane::Artifact,
     output::Facts,
@@ -67,48 +61,37 @@ pub(crate) struct ComposeArgs {
     #[arg(long, value_name = "PATH", default_value = C_UNIT)]
     c_unit: PathBuf,
 
-    #[command(flatten)]
-    c: CFrontend,
+    /// The language Clang reads the C unit as: `c` or `c++`
+    #[arg(long, value_name = "LANGUAGE", default_value = "c")]
+    c_language: String,
 
     /// Where the facts of the composition are written; `compose.tsv` under
     /// the build root by default
     #[arg(long, value_name = "PATH")]
     output: Option<PathBuf>,
 
-    #[command(flatten)]
-    cost: CostPlugin,
+    /// The cost budget of each record, unbounded by default
+    #[arg(long, value_name = "PRICE")]
+    cost: Option<u64>,
 
-    #[command(flatten)]
-    fuel: FuelPlugin,
+    /// The steps the runs of one instance take in all, unbounded by default
+    #[arg(long, value_name = "STEPS")]
+    fuel: Option<u64>,
 }
 
 /// Every plugin the facade redistributes, chained in the order a guard
-/// reads them: admission first, then bounds over the whole guest window,
-/// loops, fuel and cost.
-type Checks = ChainPlugin<
+/// reads them: admission first, then bounds, loops, fuel and cost.
+type Checks = (
     AdmissionPlugin,
-    ChainPlugin<
-        BoundsPlugin,
-        ChainPlugin<LoopsPlugin, ChainPlugin<FuelPlugin, CostPlugin>>,
-    >,
->;
+    (BoundsPlugin, (LoopsPlugin, (FuelPlugin, CostPlugin))),
+);
 
 impl ComposeArgs {
     /// Answers a fresh chain of every plugin under this command's options.
     fn checks(&self) -> Checks {
-        ChainPlugin {
-            first: AdmissionPlugin::default(),
-            second: ChainPlugin {
-                first: BoundsPlugin::from(guest_address_bytes()),
-                second: ChainPlugin {
-                    first: LoopsPlugin::default(),
-                    second: ChainPlugin {
-                        first: self.fuel,
-                        second: self.cost.clone(),
-                    },
-                },
-            },
-        }
+        let (fuel, cost) = (self.fuel.into(), self.cost.into());
+        let tail = (LoopsPlugin::default(), (fuel, cost));
+        (AdmissionPlugin::default(), (BoundsPlugin, tail))
     }
 }
 
@@ -139,25 +122,16 @@ pub(crate) fn compose(
             .join(Artifact::Poly.directory())
             .join(Artifact::Poly.file(&PACKAGE.replace('-', "_")))
     });
-    let (c, bitcode) = kept(&args.c, root.join(COMPOSE_BITCODE));
+    let c = CFrontend::from(args.c_language.as_str());
     let mut stopped = false;
-    stopped |= through(
-        &mut facts,
-        args,
-        "c",
-        |_| Runtime::new(c.clone(), (), (), ()),
-        unit(&args.c_unit),
-    )?;
+    stopped |=
+        through(&mut facts, args, "c", || c.clone(), unit(&args.c_unit))?;
     let written = root.join(COMPOSE_WRITTEN);
     let container = match fs::read(&args.c_unit) {
         Ok(source) => c
             .translate(&source)
-            .map_err(|error| error.to_string())
-            .and_then(|program| {
-                program.encoded().map(<[u8]>::to_vec).ok_or_else(|| {
-                    String::from("the C frontend answers no container")
-                })
-            }),
+            .map(|program| ::polyasm_format::encode(&program))
+            .map_err(|error| error.to_string()),
         Err(error) => Err(error.to_string()),
     };
     match container {
@@ -173,13 +147,6 @@ pub(crate) fn compose(
             facts.say("compose_c_container_stop", error)?;
         }
     }
-    stopped |= through(
-        &mut facts,
-        args,
-        "llvm",
-        |_| Runtime::new(LlvmFrontend::default(), (), (), ()),
-        unit(&bitcode),
-    )?;
     let mut containers = unit(&poly).unwrap_or_default();
     if let Ok(mut held) = unit(&written) {
         containers.append(&mut held);
@@ -188,13 +155,7 @@ pub(crate) fn compose(
         &mut facts,
         args,
         "polyasm",
-        |source| -> Runtime<PolyasmFrontend> {
-            Runtime::polyasm(
-                polytime::pointer_width(source)
-                    .ok()
-                    .and_then(stack_base_for),
-            )
-        },
+        PolyasmFrontend::default,
         if containers.is_empty() {
             unit(&poly)
         } else {
@@ -212,21 +173,7 @@ pub(crate) fn compose(
         &mut facts,
         args,
         "polysrc",
-        |_| Runtime::new(CraneliftFrontend::default(), (), (), ()),
-        units,
-    )?;
-    let units = Ok(POLYSRC_UNITS
-        .iter()
-        .map(|(name, source)| Unit {
-            name: (*name).into(),
-            source: source.as_bytes().to_vec(),
-        })
-        .collect::<Vec<_>>());
-    stopped |= through(
-        &mut facts,
-        args,
-        "pulley",
-        |_| Runtime::new(pulley(), (), (), ()),
+        CraneliftFrontend::default,
         units,
     )?;
     Ok(if stopped {
@@ -234,30 +181,6 @@ pub(crate) fn compose(
     } else {
         ExitCode::SUCCESS
     })
-}
-
-/// Answers the C frontend of this command set to keep the bitcode clang
-/// writes from the C unit, and the place it keeps it at: the place the
-/// command line names, or `bitcode` where the command line leaves it open.
-fn kept(frontend: &CFrontend, bitcode: PathBuf) -> (CFrontend, PathBuf) {
-    let mut frontend = frontend.clone();
-    let bitcode = match &frontend.bitcode {
-        Some(path) => PathBuf::from(path),
-        None => {
-            frontend.bitcode = Some(bitcode.to_string_lossy().into_owned());
-            bitcode
-        }
-    };
-    (frontend, bitcode)
-}
-
-/// Answers the Cranelift frontend set to carry PolyASM IR on through
-/// Cranelift's Pulley ISA into the container's Pulley bytecode, every other
-/// setting at its default.
-fn pulley() -> CraneliftFrontend {
-    let mut frontend = CraneliftFrontend::default();
-    frontend.target = Some(String::from(PULLEY_TARGET));
-    frontend
 }
 
 /// Reads one unit off disk, named after its file.
@@ -270,19 +193,16 @@ fn unit(path: &Path) -> io::Result<Vec<Unit>> {
     }])
 }
 
-/// Runs every unit through the runtime `runtime` composes for it, under the
-/// plugin chain and each backend, and answers whether any of them stopped;
-/// units that stay unread stop the frontend by name.
-fn through<F>(
+/// Runs every unit through the frontend `frontend` builds, under the plugin
+/// chain and each backend on the PolyASM machine, and answers whether any of
+/// them stopped; units that stay unread stop the frontend by name.
+fn through<F: Frontend>(
     facts: &mut Facts,
     args: &ComposeArgs,
     name: &str,
-    runtime: impl Fn(&[u8]) -> Runtime<F>,
+    frontend: impl Fn() -> F,
     units: io::Result<Vec<Unit>>,
-) -> io::Result<bool>
-where
-    F: Frontend,
-{
+) -> io::Result<bool> {
     let units = match units {
         Ok(units) => units,
         Err(error) => {
@@ -290,58 +210,36 @@ where
             return Ok(true);
         }
     };
-    let capabilities = Capabilities::NATIVE;
+    let offers = [PolyasmMachine::default().capabilities()];
     let mut stopped = false;
     for unit in &units {
         let key = format!("compose_{name}_{}", unit.name);
-        let composed = runtime(&unit.source).with_plugin(args.checks());
+        let checks = args.checks();
         let program =
-            composed.translate(&unit.source).and_then(|mut program| {
-                composed.transform(&mut program, &capabilities)?;
+            frontend().translate(&unit.source).and_then(|mut program| {
+                checks.transform(&mut program, &offers)?;
                 Ok(program)
             });
-        let program = match program {
-            Ok(program) => program,
-            Err(error) => {
-                stopped = true;
-                facts.say(format!("{key}_stop"), error)?;
-                continue;
-            }
-        };
+        if let Err(error) = program {
+            stopped = true;
+            facts.say(format!("{key}_stop"), error)?;
+            continue;
+        }
         let mut roles = Vec::new();
-        composed
-            .plugin()
-            .names(&mut |role| roles.push(role.as_str()));
+        checks.names(&mut |role| roles.push(role.to_owned()));
         facts.say(format!("{key}_plugins"), roles.join(","))?;
-        let entered = program.entry().map_or(Reach::Loaded, Reach::Entered);
-        let extents = [
-            (
-                "aot",
-                runtime(&unit.source)
-                    .with_plugin(args.checks())
-                    .with_backend(AheadOfTime::default())
-                    .extent(&program, Reach::Loaded, &capabilities),
-            ),
+        let source = &unit.source;
+        let answers = [
+            ("aot", self::run(frontend(), args, AotBackend, source)),
             (
                 "interpret",
-                runtime(&unit.source)
-                    .with_plugin(args.checks())
-                    .with_backend(InterpretBackend::default())
-                    .extent(&program, entered, &capabilities),
+                self::run(frontend(), args, InterpretBackend, source),
             ),
-            (
-                "jit",
-                runtime(&unit.source)
-                    .with_plugin(args.checks())
-                    .with_backend(JitBackend::default())
-                    .extent(&program, entered, &capabilities),
-            ),
+            ("jit", self::run(frontend(), args, JitBackend, source)),
         ];
-        for (backend, extent) in extents {
-            match extent {
-                Ok(extent) => {
-                    facts.say(format!("{key}_{backend}"), Spelled(extent))?
-                }
+        for (backend, answer) in answers {
+            match answer {
+                Ok(answer) => facts.say(format!("{key}_{backend}"), answer)?,
                 Err(error) => {
                     stopped = true;
                     facts.say(format!("{key}_{backend}_stop"), error)?;
@@ -352,19 +250,21 @@ where
     Ok(stopped)
 }
 
-/// One extent, spelled as its three counts.
-struct Spelled(Extent);
-
-impl Display for Spelled {
-    fn fmt(&self, into: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Extent {
-            records,
-            directives,
-            widest,
-        } = self.0;
-        write!(
-            into,
-            "records={records} directives={directives} widest={widest}"
-        )
-    }
+/// Runs `source` through the runtime of `frontend`, the plugin chain and
+/// `backend` on a fresh PolyASM machine, and spells the artifact.
+fn run<F: Frontend, B: Backend<Artifact: Debug>>(
+    frontend: F,
+    args: &ComposeArgs,
+    backend: B,
+    source: &[u8],
+) -> Result<String> {
+    let runtime = Runtime {
+        frontend,
+        plugin: args.checks(),
+        backend,
+        placement: (),
+    };
+    let artifact =
+        runtime.run(source, &mut [&mut PolyasmMachine::default()])?;
+    Ok(format!("{artifact:?}"))
 }

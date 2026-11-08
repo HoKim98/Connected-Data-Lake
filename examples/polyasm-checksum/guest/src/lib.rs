@@ -1,8 +1,12 @@
 //! A byte checksum summing every byte of one buffer, an empty one included.
 
+#![feature(type_alias_impl_trait)]
 #![no_std]
 
-use wasm_direct_core as _;
+use core::hint::black_box;
+
+use polyasm::{BoundedMemory, require_always};
+use wasm_direct_core::{export, result::Result};
 
 /// Sums every byte of the buffer, wrapping at 64 bits.
 #[inline(always)]
@@ -12,8 +16,12 @@ pub fn checksum(bytes: &[u8]) -> u64 {
         .fold(0_u64, |sum, byte| sum.wrapping_add(u64::from(*byte)))
 }
 
-/// Publishes the byte loop as this crate's PolyASM entry point.
-pub fn polyasm_entry(bytes: &[u8]) -> u64 {
+/// `polyasm/checksum`: the sum the entry answers for the bytes 0, 1, 127,
+/// 128 and 255; the compiler keeps the entry as a record whose every access
+/// stays inside linear memory.
+#[export(namespace = "polyasm", name = "checksum")]
+pub async fn sum() -> Result<u64> {
+    require_always::<BoundedMemory, _>(checksum);
     let checksum = cfg_select! {
         target_arch = "polyasm" => {{
             use polyasm::property::{Native, arch, offload};
@@ -21,5 +29,5 @@ pub fn polyasm_entry(bytes: &[u8]) -> u64 {
         }},
         _ => checksum,
     };
-    checksum(bytes)
+    Ok(checksum(black_box(&[0, 1, 127, 128, 255])))
 }

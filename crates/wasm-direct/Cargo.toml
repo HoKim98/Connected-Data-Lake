@@ -61,33 +61,27 @@ machine-sources = [
     "polytime/frontend-llvm",
 ]
 machine-targets = [
-    "dep:naga",
-    "dep:polyasm-format",
-    "dep:polylogy-graph",
     "dep:polytime",
-    "dep:polytime-core",
-    "dep:polytime-machine-device",
-    "dep:polytime-machine-dpu",
-    "dep:polytime-machine-ebpf",
-    "dep:polytime-machine-gpu",
-    "dep:polytime-machine-host",
-    "dep:polytime-machine-linux",
-    "dep:polytime-machine-qemu",
-    "dep:polytime-machine-shader",
-    "dep:polytime-machine-sigbpf",
-    "dep:polytime-machine-ubpf",
-    "dep:polytime-machine-verilog",
-    "dep:wgpu",
     "polytime/backend-aot",
     "polytime/frontend-polyasm",
+    "polytime/machine-device",
+    "polytime/machine-dpu",
+    "polytime/machine-ebpf",
+    "polytime/machine-gpu",
+    "polytime/machine-host",
+    "polytime/machine-linux",
+    "polytime/machine-qemu",
+    "polytime/machine-shader",
+    "polytime/machine-sigbpf",
+    "polytime/machine-ubpf",
+    "polytime/machine-verilog",
     "polytime/plugin-bounds",
     "polytime/plugin-cost",
     "polytime/plugin-fuel",
     "polytime/plugin-loops",
-    "polytime/plugin-signal",
 ]
 npu = ["dylib-polytime", "wasm-direct-dylib-polytime/npu"]
-polyverse = ["dep:polyverse", "machine-targets", "polyverse/window"]
+polyverse = ["machine-targets"]
 runtime-interpreter = ["wasm-direct-dylib-polytime?/runtime-interpreter"]
 runtime-jit = ["wasm-direct-dylib-polytime?/runtime-jit"]
 
@@ -205,33 +199,10 @@ serde-json = { workspace = true, features = ["std"] }
 wasm-direct-fs = { workspace = true, features = ["clap", "std", "store"] }
 
 # Polytime
-naga = { workspace = true, optional = true, features = ["wgsl-in"] }
-polyasm-format = { workspace = true, optional = true }
-polylogy-graph = { workspace = true, optional = true }
-polytime = { workspace = true, optional = true, features = ["std"] }
-polytime-core = { workspace = true, optional = true }
-polytime-machine-device = { workspace = true, optional = true, features = [
-    "std",
-] }
-polytime-machine-dpu = { workspace = true, optional = true }
-polytime-machine-ebpf = { workspace = true, optional = true }
-polytime-machine-gpu = { workspace = true, optional = true }
-polytime-machine-host = { workspace = true, optional = true }
-polytime-machine-linux = { workspace = true, optional = true, features = [
-    "std",
-] }
-polytime-machine-qemu = { workspace = true, optional = true }
-polytime-machine-shader = { workspace = true, optional = true, features = [
-    "engine",
-] }
-polytime-machine-sigbpf = { workspace = true, optional = true, features = ["std"] }
-polytime-machine-ubpf = { workspace = true, optional = true }
-polytime-machine-verilog = { workspace = true, optional = true }
-polyverse = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true }
 wasm-direct-dylib-polytime = { workspace = true, optional = true, features = [
     "clap",
 ] }
-wgpu = { workspace = true, optional = true, features = ["std", "wgsl"] }
 
 # Watcher
 notify = { workspace = true }
