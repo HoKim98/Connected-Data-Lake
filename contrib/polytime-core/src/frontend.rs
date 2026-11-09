@@ -27,6 +27,26 @@ pub trait Frontend {
     }
 }
 
+/// Two frontends together: the first reads the source and the second carries
+/// PolyASM IR to the target.
+impl<A: Frontend, B: Frontend> Frontend for (A, B) {
+    fn language(&self) -> &str {
+        self.0.language()
+    }
+
+    fn translate(&self, source: &[u8]) -> Result<Program> {
+        self.0.translate(source)
+    }
+
+    fn target<T: Backend + ?Sized>(
+        &self,
+        backend: &T,
+        compile: Compile<'_, '_>,
+    ) -> Result<T::Artifact> {
+        self.1.target(backend, compile)
+    }
+}
+
 /// The frontend that reads zero languages into the program of zero records.
 impl Frontend for () {
     fn language(&self) -> &str {

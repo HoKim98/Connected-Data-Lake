@@ -62,7 +62,10 @@ pub(super) const LISTENER_ATTEMPTS: usize = 32;
 pub(super) const LISTENER_PORT_START: u16 = 49152;
 pub(super) const LISTENER_PORT_COUNT: u16 = 16384;
 pub(super) const LISTENER_BACKLOG: i32 = 4;
-pub(super) const DISCOVERY_TIMEOUT_SECONDS: u64 = 20;
+// 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는 상황'을
+// 원칙으로 하며" A freshly installed package loads its GStreamer plugins
+// for the first time within this discovery.
+pub(super) const DISCOVERY_TIMEOUT_SECONDS: u64 = 120;
 pub(super) const SOURCE_PROBE_TIMEOUT_SECONDS: u64 = 5;
 
 #[cfg(windows)]

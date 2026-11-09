@@ -7,33 +7,36 @@ h2 { font-size: 13px; font-weight: 500; margin: 0 0 16px; color: var(--vscode-de
 .eyebrow { font-size: 10px; letter-spacing: .16em; color: var(--vscode-descriptionForeground); }
 button { font: inherit; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 0; border-radius: 3px; padding: 6px 12px; cursor: pointer; }
 button:hover { background: var(--vscode-button-hoverBackground); }
-button:focus-visible, a:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
-#actions, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+button.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* 교시: "화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." */
 .grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; grid-auto-rows: 38px; }
-.card { padding: 16px; border: 1px solid var(--vscode-panel-border); border-radius: 5px; min-width: 0; overflow: auto; background: var(--vscode-sideBar-background); }
+.card { display: flex; flex-direction: column; padding: 16px; border: 1px solid var(--vscode-panel-border); border-radius: 5px; min-width: 0; overflow: auto; background: var(--vscode-sideBar-background); }
 .value { font-size: clamp(20px, 3vw, 34px); line-height: 1.2; font-weight: 500; font-variant-numeric: tabular-nums; }
 .muted { color: var(--vscode-descriptionForeground); font-size: 12px; }
 .metric { display: flex; flex-direction: column; gap: 10px; justify-content: center; height: 100%; }
-meter { width: 100%; height: 5px; accent-color: var(--vscode-progressBar-background); }
-.list { display: flex; flex-direction: column; gap: 8px; }
+.bar { flex-shrink: 0; width: 100%; height: 5px; border-radius: 3px; background: var(--vscode-panel-border); overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--vscode-charts-blue); }
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 8px; }
+.panel-head h2 { margin: 0; }
+.panel-head button { padding: 2px 10px; }
+.list { display: flex; flex-direction: column; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--vscode-panel-border); }
 .row:last-child { border-bottom: 0; }
-.row strong { display: block; font-weight: 500; }
-.summary { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: flex-start; }
-/* 교시: "최소한의 깔끔하고 우아하고 정렬된 디자인으로 구현한다." */
-[data-kind="resources"] h2 { margin-bottom: 4px; }
-.summary > div { display: flex; align-items: baseline; gap: 8px; }
-.summary strong { font-size: 20px; font-weight: 500; }
-.empty { display: grid; justify-items: center; align-content: center; gap: 16px; min-height: 220px; text-align: center; }
-.gallery { display: grid; grid-template-columns: repeat(auto-fit,minmax(230px,1fr)); gap: 12px; }
-.gallery button { text-align: left; min-height: 100px; background: var(--vscode-sideBar-background); color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); }
-table { width: 100%; border-collapse: collapse; text-align: left; }
-th { font-size: 11px; font-weight: 500; color: var(--vscode-descriptionForeground); }
-td, th { padding: 10px 12px; border-bottom: 1px solid var(--vscode-panel-border); }
-td:first-child, th:first-child { padding-left: 0; }
-input { font: inherit; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); padding: 5px; }
-.layout-tools { display: flex; gap: 6px; margin-bottom: 10px; }
-.layout-tools input { width: 44px; }
+.row > span { display: flex; flex-direction: column; min-width: 0; }
+.row strong { font-weight: 500; }
+.capacity { align-items: flex-end; min-width: 140px; }
+.summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; align-items: stretch; height: 100%; }
+.summary button { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-width: 0; padding: 4px 10px; font-size: 12px; }
+.summary strong { font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+/* 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다." */
+.topology { display: block; width: 100%; flex: 1; min-height: 0; }
+.topology .link { stroke: var(--vscode-panel-border); stroke-width: 1.5; }
+.topology .link.vpn { stroke: var(--vscode-charts-blue); stroke-dasharray: 5 4; }
+.topology .node { fill: var(--vscode-charts-blue); }
+.topology .hub { fill: var(--vscode-foreground); }
+.topology text { fill: var(--vscode-foreground); font-size: 10px; text-anchor: middle; }
 #desktop { display: block; width: 100%; height: calc(100vh - 150px); object-fit: contain; outline: 0; }
 @media (max-width: 640px) { body { padding: 16px; } .grid { display: flex; flex-direction: column; } .card { min-height: 150px; } header { align-items: flex-start; flex-direction: column; } }

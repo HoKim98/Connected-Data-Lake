@@ -1,15 +1,18 @@
 //! The engines of the extension functions the host machine accelerates: each
 //! function of the math, matrix, cipher and vector sets runs as the host
 //! processor spells it, over the values its record takes and copies of the
-//! regions of linear memory they name. A region past the end of linear
-//! memory, a product whose extents reach past its matrices, and a lane past
-//! the lanes of its vector trap before the function runs.
+//! regions of linear memory they name, and each function of the memory set
+//! runs over linear memory itself through the vector code of the host. A
+//! region past the end of linear memory, a product whose extents reach past
+//! its matrices, and a lane past the lanes of its vector trap before the
+//! function runs.
 
 use ::alloc::{vec, vec::Vec};
-use ::core::mem::size_of;
+use ::core::{mem::size_of, ops::Range};
 use ::polyasm_plugin_cipher as cipher;
 use ::polyasm_plugin_math as math;
 use ::polyasm_plugin_matrix::{self as matrix, Shape};
+use ::polyasm_plugin_memory as memory;
 use ::polyasm_plugin_vector::{self as vector, U8x16};
 use ::polytime_core::{
     Result,
@@ -37,6 +40,8 @@ pub(crate) enum Function {
     Cipher(cipher::Name),
     /// A function of the vector set.
     Vector(vector::Name),
+    /// A function of the memory set.
+    Memory(memory::Name),
 }
 
 impl Function {
@@ -49,22 +54,23 @@ impl Function {
             matrix::consts::NAMESPACE => name.parse().ok().map(Self::Matrix),
             cipher::consts::NAMESPACE => name.parse().ok().map(Self::Cipher),
             vector::consts::NAMESPACE => name.parse().ok().map(Self::Vector),
+            memory::consts::NAMESPACE => name.parse().ok().map(Self::Memory),
             _ => None,
         }
     }
 
     /// Runs the function over linear memory and the type and the bits of
-    /// each parameter of its record, and answers the bits of the value it
+    /// each parameter of its record, and answers the bits of each value it
     /// returns.
     pub(crate) fn run(
         self,
         linear: &mut [u8],
         words: &[(Type, u64)],
-    ) -> Result<Option<u64>> {
+    ) -> Result<[Option<u64>; 2]> {
         let mut call = Call {
             linear,
             words,
-            answer: None,
+            answer: [None; 2],
         };
         match self {
             Self::Math(name) => match name {
@@ -114,6 +120,7 @@ impl Function {
                 }
             },
             Self::Vector(name) => self::vectors(&mut call, name),
+            Self::Memory(name) => call.memory(name),
         }?;
         Ok(call.answer)
     }
@@ -385,8 +392,8 @@ struct Call<'a> {
     linear: &'a mut [u8],
     /// The type and the bits of each parameter.
     words: &'a [(Type, u64)],
-    /// The bits of the value the call answers.
-    answer: Option<u64>,
+    /// The bits of each value the call answers.
+    answer: [Option<u64>; 2],
 }
 
 impl Call<'_> {
@@ -553,6 +560,75 @@ impl Call<'_> {
         self.write(5, &c)
     }
 
+    /// Runs the function of the memory set `name` names: a copy, a fill or a
+    /// comparison over the regions of the addresses of parameters 0 and 1
+    /// and the count of bytes of parameter 2, or a search of the haystack of
+    /// parameters 0 and 1 for the bytes of parameters 2 to 4 or the needle of
+    /// parameters 2 and 3, which answers the tag and the offset of its
+    /// `Option`.
+    fn memory(&mut self, name: memory::Name) -> Result<()> {
+        let [a, b, c] = [2, 3, 4].map(|k| self.byte(k));
+        let found = match name {
+            memory::Name::Copy | memory::Name::CopyWithin => {
+                let (to, from) = (self.span(0, 2)?, self.span(1, 2)?);
+                self.linear.copy_within(from, to.start);
+                return Ok(());
+            }
+            memory::Name::Fill => {
+                let (to, value) = (self.span(0, 2)?, self.byte(1));
+                self.linear[to].fill(value);
+                return Ok(());
+            }
+            memory::Name::Compare => {
+                let (a, b) = (self.span(0, 2)?, self.span(1, 2)?);
+                let answer = self::compare(&self.linear[a], &self.linear[b]);
+                self.answer(answer);
+                return Ok(());
+            }
+            memory::Name::Find => ::memchr::memchr(a, self.bytes(0)?),
+            memory::Name::FindLast => ::memchr::memrchr(a, self.bytes(0)?),
+            memory::Name::FindTwo => ::memchr::memchr2(a, b, self.bytes(0)?),
+            memory::Name::FindLastTwo => {
+                ::memchr::memrchr2(a, b, self.bytes(0)?)
+            }
+            memory::Name::FindThree => {
+                ::memchr::memchr3(a, b, c, self.bytes(0)?)
+            }
+            memory::Name::FindLastThree => {
+                ::memchr::memrchr3(a, b, c, self.bytes(0)?)
+            }
+            memory::Name::FindSubstring => {
+                ::memchr::memmem::find(self.bytes(0)?, self.bytes(2)?)
+            }
+        };
+        let tag = u64::from(found.is_some());
+        let offset = found.unwrap_or_default().to_u64();
+        self.answer = [Some(tag), Some(offset)];
+        Ok(())
+    }
+
+    /// Answers the region of linear memory from the address of parameter
+    /// `at` on over the count of bytes of parameter `count`, or traps where
+    /// it passes the end of linear memory.
+    fn span(&self, at: usize, count: usize) -> Result<Range<usize>> {
+        let count = self.word(count)?;
+        let start = engine::span(self.linear, self.word(at)?, count, 1)?;
+        Ok(start..start + count.to_usize())
+    }
+
+    /// Answers the bytes of the address and the count of parameters `k` and
+    /// `k + 1`.
+    fn bytes(&self, k: usize) -> Result<&[u8]> {
+        Ok(&self.linear[self.span(k, k + 1)?])
+    }
+
+    /// Answers the byte the low bits of parameter `k` hold, zero past the
+    /// parameters of the record.
+    fn byte(&self, k: usize) -> u8 {
+        let word = self.words.get(k).map_or(0, |&(_, bits)| bits);
+        word.to_le_bytes()[0]
+    }
+
     /// Answers the bits of parameter `k`.
     fn word(&self, k: usize) -> Result<u64> {
         let Some(&(_, bits)) = self.words.get(k) else {
@@ -642,8 +718,19 @@ impl Call<'_> {
         let mut word = 0_u64;
         let bytes = value.as_bytes();
         word.as_mut_bytes()[..bytes.len()].copy_from_slice(bytes);
-        self.answer = Some(word);
+        self.answer = [Some(word), None];
     }
+}
+
+/// Answers zero where `a` and `b` hold the same bytes, and otherwise the
+/// first byte of `a` that differs less the byte of `b` at its place, over
+/// runs of 32 bytes the host compares as vectors.
+fn compare(a: &[u8], b: &[u8]) -> i32 {
+    let runs = a.as_chunks::<32>().0.iter().zip(b.as_chunks::<32>().0);
+    let same = 32 * runs.take_while(|(x, y)| x == y).count();
+    let mut pairs = a[same..].iter().zip(&b[same..]);
+    let differ = pairs.find(|(x, y)| x != y);
+    differ.map_or(0, |(&x, &y)| i32::from(x) - i32::from(y))
 }
 
 /// One value an extension function takes: a scalar its parameter holds, or

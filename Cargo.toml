@@ -30,6 +30,7 @@ members = [
     "contrib/polyasm-plugin-cipher",
     "contrib/polyasm-plugin-math",
     "contrib/polyasm-plugin-matrix",
+    "contrib/polyasm-plugin-memory",
     "contrib/polyasm-plugin-operator",
     "contrib/polyasm-plugin-vector",
     "contrib/polyasm-rust",
@@ -131,6 +132,7 @@ polyasm-format = { path = "contrib/polyasm-format" }
 polyasm-plugin-cipher = { path = "contrib/polyasm-plugin-cipher" }
 polyasm-plugin-math = { path = "contrib/polyasm-plugin-math" }
 polyasm-plugin-matrix = { path = "contrib/polyasm-plugin-matrix" }
+polyasm-plugin-memory = { path = "contrib/polyasm-plugin-memory" }
 polyasm-plugin-operator = { path = "contrib/polyasm-plugin-operator" }
 polyasm-plugin-vector = { path = "contrib/polyasm-plugin-vector" }
 polydoom-engine = { path = "contrib/polydoom/engine" }
@@ -245,6 +247,7 @@ lalrpop-util = { version = "=0.23", default-features = false }
 libc = { version = "=0.2", default-features = false }
 libm = { version = "=0.2", default-features = false }
 lzma-rust2 = { version = "=0.23", default-features = false }
+memchr = { version = "=2.8", default-features = false }
 minijinja = { version = "=2.24", default-features = false }
 notify = { version = "=8.2", default-features = false, features = [
     "macos_fsevent",

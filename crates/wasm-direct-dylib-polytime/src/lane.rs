@@ -10,7 +10,10 @@
 //! the calls of
 //! [`::wasm_direct_core::dylib::handle::GuestWorkHandle`] the way a Wasmtime
 //! work does. [`PolytimeMode`] names the backend that lowers each record onto
-//! the host machine. The `Fleet` of `polylogy-graph` places the records of
+//! the host machine; with `runtime-llvm` the first work of the ahead-of-time
+//! lane carries every record through the LLVM frontend to native code of the
+//! host processor, which the host machine of every work of the module runs.
+//! The `Fleet` of `polylogy-graph` places the records of
 //! every work as one instance of the user of the lane, the host machine
 //! seated on the machine vertex of the polylogy graph the lane reads.
 
@@ -26,13 +29,16 @@ use alloc::{
 use core::{
     alloc::Layout,
     ffi::c_void,
-    mem, ptr,
+    mem::{self, replace},
+    ptr, slice,
     sync::atomic::{AtomicU32, Ordering},
 };
+#[cfg(feature = "runtime-llvm")]
+use polytime::frontend_llvm::LlvmFrontend;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 use polylogy_graph::{
@@ -69,6 +75,32 @@ use wasm_direct_core::{
 };
 
 use crate::consts::{ALLOC, DEALLOC, HOME};
+
+cfg_select! {
+    feature = "runtime-llvm" => {
+        /// Answers the host machine that holds the native code of the program
+        /// of `inner`: the PolyASM frontend reads the container, and the LLVM
+        /// frontend carries every record to native code of the host processor.
+        fn native(inner: &PolytimeModuleInner) -> Option<HostMachine> {
+            let mut machine = HostMachine::try_from(&inner.program).ok()?;
+            let runtime = Runtime {
+                frontend: (PolyasmFrontend, LlvmFrontend),
+                plugin: (),
+                backend: (),
+                placement: (),
+            };
+            runtime.run(&inner.source, &mut [&mut machine]).ok()?;
+            Some(machine)
+        }
+    }
+    _ => {
+        /// Answers zero host machines of native code, which a lane of the
+        /// LLVM frontend alone writes.
+        fn native(_inner: &PolytimeModuleInner) -> Option<HostMachine> {
+            None
+        }
+    }
+}
 
 /// Which backend lowers the records of a PolyASM container onto the host
 /// machine.
@@ -215,6 +247,7 @@ impl PolytimeLane {
             program,
             records,
             imports,
+            native: OnceLock::new(),
         })))
     }
 }
@@ -237,6 +270,9 @@ struct PolytimeModuleInner {
     /// The host function wasm-direct links under the name of each import, by
     /// ordinal.
     imports: Vec<Option<Func>>,
+    /// The host machine that holds the native code of the program, which the
+    /// first work of the ahead-of-time lane writes and every work shares.
+    native: OnceLock<Option<HostMachine>>,
 }
 
 impl PolytimeModule {
@@ -324,10 +360,18 @@ impl PolytimeTemplate {
             };
             self::answer(func, memory, arguments, results)
         };
-        let mut machine = HostMachine::try_from((&inner.program, host))?;
-        let mut lowered = BTreeSet::new();
+        let aot = inner.mode == PolytimeMode::Aot;
+        let native =
+            aot.then(|| inner.native.get_or_init(|| self::native(inner)));
+        let mut machine = match native.and_then(Option::as_ref) {
+            Some(native) => {
+                HostMachine::try_from((&inner.program, host, native))?
+            }
+            None => HostMachine::try_from((&inner.program, host))?,
+        };
+        let lowered = vec![aot; inner.program.records.len()];
         let instance = inner.seats.next.fetch_add(1, Ordering::Relaxed);
-        if inner.mode == PolytimeMode::Aot {
+        if aot {
             let fleet = inner.seats.fleet.lock();
             let fleet = fleet.unwrap_or_else(PoisonError::into_inner);
             let runtime = Runtime {
@@ -337,12 +381,16 @@ impl PolytimeTemplate {
                 placement: inner.seats.instance(&fleet, instance),
             };
             runtime.run(&inner.source, &mut [&mut machine])?;
-            lowered.extend((0..).zip(&inner.program.records).map(|(r, _)| r));
             self::seated(&fleet, instance);
         }
         let base = machine.memory().as_mut_ptr();
         let Symbol { namespace, name } = &self.symbol;
-        let symbol = |kind| get_symbol(namespace, name, kind);
+        let symbol = |kind| {
+            inner
+                .records
+                .get(&get_symbol(namespace, name, kind))
+                .copied()
+        };
         let vtable = PolytimeVTable {
             start: symbol("start"),
             poll: symbol("poll"),
@@ -365,6 +413,10 @@ impl PolytimeTemplate {
                 Layout::new::<()>(),
             ),
             vtable,
+            future: Value::I64(0),
+            answer: [Value::I64(0)],
+            passed: Vec::new(),
+            answers: Vec::new(),
         };
 
         // Allocate a temporary `memory layout` space
@@ -378,7 +430,10 @@ impl PolytimeTemplate {
         let (layout_ptr, _) = work.alloc_raw(size, align)?;
 
         // Allocate
-        work.ptr = work.call(&symbol("alloc"), &[layout_ptr])?;
+        let alloc = get_symbol(namespace, name, "alloc");
+        work.ptr = work.call(&alloc, &[layout_ptr])?;
+        work.future =
+            self::value([Type::I32, Type::I64][usize::from(wide)], work.ptr);
         let layout = work.ptr_from(layout_ptr);
         // SAFETY: the guest writes its layout at the address it allocated.
         work.layout = unsafe {
@@ -402,15 +457,15 @@ impl PolytimeTemplate {
     }
 }
 
-/// The names of the records one work enters.
-#[derive(Clone, Debug)]
+/// The records one work enters, where the image publishes them.
+#[derive(Copy, Clone, Debug)]
 struct PolytimeVTable {
-    start: String,
-    poll: String,
-    drop: String,
-    dealloc: String,
-    manifest_ptr: String,
-    manifest_len: String,
+    start: Option<u32>,
+    poll: Option<u32>,
+    drop: Option<u32>,
+    dealloc: Option<u32>,
+    manifest_ptr: Option<u32>,
+    manifest_len: Option<u32>,
 }
 
 /// A PolyASM work instance.
@@ -419,14 +474,22 @@ pub struct PolytimeWork {
     machine: HostMachine,
     /// The instance of the user of the lane this work runs as.
     instance: u32,
-    /// The ordinals of the records the machine holds lowered.
-    lowered: BTreeSet<u32>,
-    /// The address of linear memory as the last run left it.
+    /// Whether the machine holds each record lowered, by ordinal.
+    lowered: Vec<bool>,
+    /// The address of linear memory, in place for the life of the machine.
     base: *mut u8,
     ptr: u64,
     state: GuestPoll,
     layout: GuestFutureLayout,
     vtable: PolytimeVTable,
+    /// The value of the future of the work, which every poll passes.
+    future: Value,
+    /// The value the last poll answered.
+    answer: [Value; 1],
+    /// The values the last entry passed.
+    passed: Vec<Value>,
+    /// The values the last entry answered.
+    answers: Vec<Value>,
 }
 
 impl PolytimeWork {
@@ -457,16 +520,59 @@ impl PolytimeWork {
         Ok((virt, self.ptr_from(virt)))
     }
 
-    /// Enters the record `name` names with `arguments`, lowering first every
-    /// record it reaches where the lane lowers each record at its first
-    /// entry, and answers the bits of its first result.
+    /// Enters the record `name` names with `arguments`.
     fn call(&mut self, name: &str, arguments: &[u64]) -> Result<u64> {
-        let inner = &self.module.0;
-        let Some(&record) = inner.records.get(name) else {
+        let Some(&record) = self.module.0.records.get(name) else {
             bail!(NotFound, "the image publishes zero records named {name}")
         };
+        self.enter(Some(record), arguments)
+    }
+
+    /// Enters `record` with `arguments`, lowering first every record it
+    /// reaches where the lane lowers each record at its first entry, and
+    /// answers the bits of its first result.
+    fn enter(&mut self, record: Option<u32>, arguments: &[u64]) -> Result<u64> {
+        let Some(record) = record else {
+            bail!(NotFound, "the image publishes zero records of this work")
+        };
+        if !self.lowered.get(record.to_usize()).copied().unwrap_or(true) {
+            self.lower(record)?;
+        }
+        let inner = &self.module.0;
+        let each = &inner.program.records[record.to_usize()];
+        let passed = (each.parameters.iter().zip(arguments))
+            .map(|(parameter, &bits)| self::value(parameter.ty, bits));
+        self.passed.clear();
+        self.passed.extend(passed);
+        self.answers.clear();
+        self.answers.resize(each.results.len(), Value::I64(0));
+        self.machine
+            .enter(record, &self.passed, &mut self.answers)?;
+        Ok(self.answers.first().map_or(0, |&value| self::bits(value)))
+    }
+
+    /// Enters `record` on the future of the work, lowering first every record
+    /// it reaches where the lane lowers each record at its first entry, and
+    /// answers the bits of its poll.
+    fn step(&mut self, record: Option<u32>) -> Result<u64> {
+        let Some(record) = record else {
+            bail!(NotFound, "the image publishes zero records of this work")
+        };
+        if !self.lowered.get(record.to_usize()).copied().unwrap_or(true) {
+            self.lower(record)?;
+        }
+        let future = slice::from_ref(&self.future);
+        self.machine.enter(record, future, &mut self.answer)?;
+        Ok(self::bits(self.answer[0]))
+    }
+
+    /// Lowers every record `record` reaches that the machine holds unlowered.
+    #[cold]
+    fn lower(&mut self, record: u32) -> Result<()> {
+        let inner = &self.module.0;
         for reached in self::reach(&inner.program, record) {
-            if !self.lowered.insert(reached) {
+            let lowered = self.lowered.get_mut(reached.to_usize());
+            if lowered.is_none_or(|each| replace(each, true)) {
                 continue;
             }
             let mut program = inner.program.clone();
@@ -483,20 +589,12 @@ impl PolytimeWork {
             runtime.run(&source, &mut [&mut self.machine])?;
             self::seated(&fleet, self.instance);
         }
-        let each = &inner.program.records[record.to_usize()];
-        let passed: Vec<_> = (each.parameters.iter().zip(arguments))
-            .map(|(parameter, &bits)| self::value(parameter.ty, bits))
-            .collect();
-        let mut results = vec![Value::I64(0); each.results.len()];
-        let run = self.machine.enter(record, &passed, &mut results);
-        self.base = self.machine.memory().as_mut_ptr();
-        run?;
-        Ok(results.first().map_or(0, |&value| self::bits(value)))
+        Ok(())
     }
 
     /// Calls a record of the work on its future and answers its poll.
-    fn poll_with(&mut self, name: &str) -> GuestPoll {
-        match self.call(name, &[self.ptr]) {
+    fn poll_with(&mut self, record: Option<u32>) -> GuestPoll {
+        match self.step(record) {
             Ok(state) => state.into(),
             Err(error) => {
                 ::wasm_direct_core::tracing::warn!(
@@ -511,8 +609,7 @@ impl PolytimeWork {
     #[inline]
     fn abort(&mut self) {
         if matches!(self.state, GuestPoll::Pending) {
-            let name = self.vtable.drop.clone();
-            mem::drop(self.call(&name, &[self.ptr]));
+            mem::drop(self.enter(self.vtable.drop, &[self.ptr]));
             self.state = GuestPoll::Pending
         }
     }
@@ -557,8 +654,7 @@ impl GuestWorkHandle for PolytimeWork {
 
     #[inline]
     fn start(&mut self) -> GuestPoll {
-        let name = self.vtable.start.clone();
-        self.state = self.poll_with(&name);
+        self.state = self.poll_with(self.vtable.start);
         self.state
     }
 
@@ -568,15 +664,13 @@ impl GuestWorkHandle for PolytimeWork {
         if matches!(self.state, GuestPoll::Ready) {
             return GuestPoll::Ready;
         }
-        let name = self.vtable.poll.clone();
-        self.state = self.poll_with(&name);
+        self.state = self.poll_with(self.vtable.poll);
         self.state
     }
 
     #[inline]
     fn manifest_ptr(&mut self) -> *const u8 {
-        let name = self.vtable.manifest_ptr.clone();
-        match self.call(&name, &[]) {
+        match self.enter(self.vtable.manifest_ptr, &[]) {
             Ok(output) => self.ptr_from(output).cast::<u8>().cast_const(),
             Err(_) => ptr::null(),
         }
@@ -584,8 +678,8 @@ impl GuestWorkHandle for PolytimeWork {
 
     #[inline]
     fn manifest_len(&mut self) -> usize {
-        let name = self.vtable.manifest_len.clone();
-        self.call(&name, &[]).map_or(0, ShortPrimitive::to_usize)
+        let length = self.enter(self.vtable.manifest_len, &[]);
+        length.map_or(0, ShortPrimitive::to_usize)
     }
 }
 
@@ -607,8 +701,7 @@ impl Drop for PolytimeWork {
         self.abort();
 
         // Dealloc
-        let name = self.vtable.dealloc.clone();
-        mem::drop(self.call(&name, &[self.ptr]));
+        mem::drop(self.enter(self.vtable.dealloc, &[self.ptr]));
     }
 }
 

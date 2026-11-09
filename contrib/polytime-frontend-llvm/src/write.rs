@@ -1,23 +1,32 @@
 //! The target direction: PolyASM IR written as one LLVM module, in the
-//! spelling the source direction reads.
+//! spelling the source direction reads, or in the native spelling the code
+//! generation of LLVM carries to the processor running the process.
 
 use ::alloc::{
-    collections::BTreeSet,
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
+use ::core::{mem::offset_of, slice::from_ref};
 use ::polytime_core::{
     Result,
+    consts::PAGE,
     ir::{
         Access, Atomic, Binary, Compare, Convert, Extension, Hint, Import,
         Instruction, Label, Program, Record, Register, Type, Unary, Value,
     },
+    machine::Native,
 };
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    consts::{ARCHITECTURES, ATTRIBUTES, GLOBALS, HINT, NAME, NAMESPACE},
+    consts::{
+        ARCHITECTURES, ATTRIBUTES, GLOBALS, HINT, METADATA, NAME, NAMESPACE,
+        NATIVE, REACH,
+    },
     width,
 };
 
@@ -26,34 +35,99 @@ use crate::{
 /// ordinal `k` as `@g<k>` of `GLOBALS`, and each register as one slot of the
 /// frame that the pipeline of LLVM lifts into its values, and each hint as
 /// the call of its declaration ahead of the call it names.
-pub(crate) fn write(program: &Program) -> Result<String> {
-    let body = program.records.iter().flat_map(|record| &record.body);
-    let address = body.filter_map(self::address).next();
-    let bits = width(address.unwrap_or(Type::I64));
-    let layout = format!("e-p:{bits}:{bits}-i64:64-n32:64");
-    let mut out = format!("target datalayout = \"{layout}\"\n");
-    for (k, &value) in program.globals.iter().enumerate() {
-        let (ty, value) = (self::name(value.ty()), self::constant(value));
-        out += &format!("@g{k} = addrspace({GLOBALS}) global {ty} {value}\n");
-    }
-    for import in &program.imports {
-        let parameters = import.parameters.iter().copied().map(self::name);
-        let parameters = parameters.collect::<Vec<_>>().join(", ");
-        let results = self::returns(import.results.iter().copied());
-        let name = &import.name;
-        out += &format!("declare {results} @\"{name}\"({parameters})\n");
+///
+/// The native spelling of `native` passes the address of the [`Native`] words
+/// ahead of the parameters of each function and reaches linear memory, the
+/// globals and the entries of the machine through those words, the record of
+/// an accelerated function entering the engine of the machine. The module
+/// defines the records `native` names, each with the function `@e<k>` that
+/// enters the record of ordinal `k` over the passed words, and declares every
+/// other record.
+pub(crate) fn write(
+    program: &Program,
+    native: Option<Spelling<'_>>,
+) -> Result<String> {
+    let mut out = String::new();
+    if native.is_none() {
+        let body = program.records.iter().flat_map(|record| &record.body);
+        let address = body.filter_map(self::address).next();
+        let bits = width(address.unwrap_or(Type::I64));
+        let layout = format!("e-p:{bits}:{bits}-i64:64-n32:64");
+        out = format!("target datalayout = \"{layout}\"\n");
+        for (k, &value) in program.globals.iter().enumerate() {
+            let (ty, value) = (self::name(value.ty()), self::constant(value));
+            out +=
+                &format!("@g{k} = addrspace({GLOBALS}) global {ty} {value}\n");
+        }
+        for import in &program.imports {
+            let parameters = import.parameters.iter().copied().map(self::name);
+            let parameters = parameters.collect::<Vec<_>>().join(", ");
+            let results = self::returns(import.results.iter().copied());
+            let name = &import.name;
+            out += &format!("declare {results} @\"{name}\"({parameters})\n");
+        }
     }
     let (imports, hints) = (&program.imports, &program.hints);
     let mut writer = Writer {
         imports,
         hints,
+        native,
+        records: program.records.len(),
         ..Writer::default()
     };
+    writer.guarded = native.is_some_and(|it| it.guards >= REACH);
+    let Some(native) = native else {
+        for (k, record) in program.records.iter().enumerate() {
+            out += &writer.record(k, record)?;
+        }
+        writer.rows.iter().for_each(|row| out += row);
+        return Ok(out + ATTRIBUTES);
+    };
     for (k, record) in program.records.iter().enumerate() {
-        out += &writer.record(k, record)?;
+        let parameters = record.parameters.iter().map(|each| each.ty);
+        let parameters = parameters.map(self::name).collect::<Vec<_>>();
+        let results = self::returns(record.results.iter().copied());
+        out += &match native.defines.get(k) {
+            Some(&true) => writer.record(k, record)? + &writer.entry(k, record),
+            _ => format!(
+                "declare hidden {results} @r{k}(ptr{})\n",
+                parameters
+                    .iter()
+                    .map(|it| format!(", {it}"))
+                    .collect::<String>()
+            ),
+        };
     }
-    writer.rows.iter().for_each(|row| out += row);
-    Ok(out + ATTRIBUTES)
+    let count = program.records.len();
+    let defined = (0..).zip(&program.records);
+    let calls = defined
+        .filter(|&(k, _)| native.defines.get(k) == Some(&true))
+        .flat_map(|(_, each)| &each.body);
+    let mut indirect =
+        calls.filter(|each| matches!(each, Instruction::CallIndirect { .. }));
+    if indirect.next().is_some() {
+        let table: Vec<_> = (0..count).map(|k| format!("ptr @r{k}")).collect();
+        let table = table.join(", ");
+        out +=
+            &format!("@table = internal constant [{count} x ptr] [{table}]\n");
+    }
+    Ok(out + NATIVE + METADATA)
+}
+
+/// The native spelling of one module.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Spelling<'p> {
+    /// Whether the machine accelerates the extension function of each record.
+    pub(crate) extensions: &'p [bool],
+    /// Whether the module defines each record, which other modules declare.
+    pub(crate) defines: &'p [bool],
+    /// Whether each register a record writes once stands as one value of
+    /// LLVM, which the write dominates in every program a compiler writes
+    /// from values of single assignment.
+    pub(crate) once: bool,
+    /// The bytes from the address of linear memory on in which every access
+    /// past the end of linear memory traps by the hardware of the machine.
+    pub(crate) guards: u64,
 }
 
 /// The writer of one program.
@@ -63,10 +137,24 @@ struct Writer<'p> {
     imports: &'p [Import],
     /// The offload hints of the program.
     hints: &'p [Hint],
+    /// The native spelling of the module.
+    native: Option<Spelling<'p>>,
+    /// The count of records of the program.
+    records: usize,
+    /// Whether the hardware of the machine traps every access of the program
+    /// past the end of linear memory inside `REACH` bytes.
+    guarded: bool,
+    /// Whether the open record leaves each access past the end of linear
+    /// memory to the hardware of the machine, guarding the reach alone.
+    hardware: bool,
+    /// The words the calls of entries of the open function pass at most.
+    words: usize,
     /// The body of the open function.
     text: String,
     /// The registers of the open record, each one slot of its frame.
     slots: BTreeSet<u32>,
+    /// The registers of the open record held as values of LLVM.
+    direct: BTreeSet<u32>,
     /// The count of the values and blocks of the open function.
     count: u32,
     /// Whether the open block takes more instructions.
@@ -80,12 +168,42 @@ struct Writer<'p> {
 impl Writer<'_> {
     /// Answers the function of the record of ordinal `k`.
     fn record(&mut self, k: usize, record: &Record) -> Result<String> {
-        (self.text, self.count) = (String::new(), 0);
-        (self.open, self.trap) = (true, false);
-        self.slots = record.parameters.iter().map(|each| each.index).collect();
+        (self.text, self.count, self.words) = (String::new(), 0, 0);
+        (self.open, self.trap) = (true, self.native.is_some());
+        let mut writes = BTreeMap::<u32, u32>::new();
+        let body = record.body.iter().flat_map(self::writes);
+        for each in record.parameters.iter().chain(body) {
+            *writes.entry(each.index).or_default() += 1;
+        }
+        let once = writes.into_iter().filter(|&(_, count)| count == 1);
+        let once: BTreeSet<_> = once.map(|(index, _)| index).collect();
+        self.direct.clone_from(&once);
+        if !self.native.is_some_and(|it| it.once) {
+            self.direct.clear();
+        }
+        let parameters = record.parameters.iter().map(|each| each.index);
+        self.slots =
+            parameters.filter(|it| !self.direct.contains(it)).collect();
+        let engine = self.native.and_then(|it| it.extensions.get(k).copied());
+        let engine = engine == Some(true);
+        if engine {
+            self.extend(k, record);
+        }
+        let near = record
+            .body
+            .iter()
+            .filter_map(self::access)
+            .all(|it| it.offset < REACH / 2);
+        self.hardware = self.guarded && near;
+        let body = match self.hardware {
+            true => Cow::Owned(self::unguarded(&record.body, &once)),
+            false => Cow::Borrowed(&record.body[..]),
+        };
         let mut calls = 0_u32;
-        for instruction in &record.body {
-            if let Instruction::Call { .. } = instruction {
+        for instruction in body.iter().filter(|_| !engine) {
+            if let Instruction::Call { .. } = instruction
+                && self.native.is_none()
+            {
                 let at = |each: &&Hint| {
                     usize::try_from(each.record) == Ok(k) && each.call == calls
                 };
@@ -105,19 +223,46 @@ impl Writer<'_> {
         if self.open {
             self.instruction(&Instruction::Trap)?;
         }
-        if self.trap {
+        if self.trap && self.native.is_none() {
             self.text += "trap:\n  call void @llvm.trap()\n  unreachable\n";
         }
         let mut head = String::new();
+        let mut parameters = Vec::new();
+        if self.native.is_some() {
+            self.text += "trap:\n";
+            self.open = true;
+            let entry = self.field(offset_of!(Native, trap), "ptr");
+            self.line(&format!("call void {entry}(ptr %env)"));
+            self.end("unreachable");
+            let globals = offset_of!(Native, globals);
+            head += "  %m = load ptr, ptr %env, !invariant.load !0\n";
+            head +=
+                &format!("  %gp = getelementptr i8, ptr %env, i64 {globals}\n");
+            head += "  %g = load ptr, ptr %gp, !invariant.load !0\n";
+            head += &format!("  %w = alloca [{} x i64]\n", self.words);
+            parameters.push("ptr %env".to_string());
+        }
         for slot in &self.slots {
             head += &format!("  %s{slot} = alloca i64\n");
             head += &format!("  store i64 0, ptr %s{slot}\n");
         }
-        let mut parameters = Vec::new();
         for (i, each) in record.parameters.iter().enumerate() {
-            parameters.push(format!("{} %a{i}", self::name(each.ty)));
+            let (ty, index) = (self::name(each.ty), each.index);
+            let parameter = format!("{ty} %a{i}");
+            head += &match self.direct.contains(&index) {
+                true => format!("  %v{index} = bitcast {parameter} to {ty}\n"),
+                false => format!("  store {parameter}, ptr %s{index}\n"),
+            };
+            parameters.push(parameter);
+        }
+        if self.native.is_some() {
+            let limit = offset_of!(Native, limit);
+            head += "  %sp = call ptr @llvm.stacksave.p0()\n";
             head +=
-                &format!("  store {}, ptr %s{}\n", parameters[i], each.index);
+                &format!("  %lp = getelementptr i8, ptr %env, i64 {limit}\n");
+            head += "  %l = load ptr, ptr %lp, !invariant.load !0\n";
+            head += "  %low = icmp ult ptr %sp, %l\n";
+            head += "  br i1 %low, label %trap, label %go\ngo:\n";
         }
         let parameters = parameters.join(", ");
         let results = self::returns(record.results.iter().copied());
@@ -125,7 +270,12 @@ impl Writer<'_> {
             let Extension { namespace, name } = each;
             format!(" \"{NAMESPACE}\"=\"{namespace}\" \"{NAME}\"=\"{name}\"")
         });
-        let linkage = if identity.is_some() { "weak " } else { "" };
+        let linkage = match (self.native, &identity) {
+            (Some(_), _) => "hidden ",
+            (None, Some(_)) => "weak ",
+            (None, None) => "",
+        };
+        let identity = identity.filter(|_| self.native.is_none());
         let identity = identity.unwrap_or_default();
         let define = format!(
             "define {linkage}{results} @r{k}({parameters}) #0{identity} {{\n"
@@ -133,8 +283,139 @@ impl Writer<'_> {
         Ok(define + &head + &self.text + "}\n")
     }
 
+    /// Writes the body of the record of ordinal `k` as the call of the engine
+    /// of its extension function.
+    fn extend(&mut self, k: usize, record: &Record) {
+        self.words = record.parameters.len().max(record.results.len());
+        self.put(&record.parameters);
+        let entry = self.field(offset_of!(Native, extend), "ptr");
+        let status =
+            self.temp(&format!("call i32 {entry}(ptr %env, ptr %w, i32 {k})"));
+        self.check(&status);
+        let mut parts = Vec::new();
+        for (i, &ty) in record.results.iter().enumerate() {
+            let at = self.temp(&format!("getelementptr i64, ptr %w, i64 {i}"));
+            let bits = self.temp(&format!("load i64, ptr {at}"));
+            let value = self.unword(ty, &bits);
+            parts.push(format!("{} {value}", self::name(ty)));
+        }
+        let ty = self::returns(record.results.iter().copied());
+        self.answer(&ty, &parts);
+    }
+
+    /// Answers the function `@e<k>`, which enters the record of ordinal `k`
+    /// over the passed words.
+    fn entry(&mut self, k: usize, record: &Record) -> String {
+        (self.text, self.count, self.open) = (String::new(), 0, true);
+        let words = self.field(offset_of!(Native, words), "ptr");
+        let mut values = vec!["ptr %env".to_string()];
+        for (i, each) in record.parameters.iter().enumerate() {
+            let at =
+                self.temp(&format!("getelementptr i64, ptr {words}, i64 {i}"));
+            let bits = self.temp(&format!("load i64, ptr {at}"));
+            let value = self.unword(each.ty, &bits);
+            values.push(format!("{} {value}", self::name(each.ty)));
+        }
+        let ty = self::returns(record.results.iter().copied());
+        let call = format!("call {ty} @r{k}({})", values.join(", "));
+        if record.results.is_empty() {
+            self.line(&call);
+        }
+        let answer = record.results.first().map(|_| self.temp(&call));
+        for (i, &each) in record.results.iter().enumerate() {
+            let mut value = answer.clone().unwrap_or_default();
+            if record.results.len() > 1 {
+                value = self.temp(&format!("extractvalue {ty} {value}, {i}"));
+            }
+            let bits = self.word(each, &value);
+            let at =
+                self.temp(&format!("getelementptr i64, ptr {words}, i64 {i}"));
+            self.line(&format!("store i64 {bits}, ptr {at}"));
+        }
+        self.end("ret i32 0");
+        format!("define hidden i32 @e{k}(ptr %env) #0 {{\n{}}}\n", self.text)
+    }
+
+    /// Writes `instruction` in the native spelling where it reaches the
+    /// [`Native`] words or the code table, and answers whether it does.
+    fn natively(&mut self, instruction: &Instruction) -> bool {
+        match *instruction {
+            Instruction::Host {
+                import,
+                ref arguments,
+                ref results,
+            } => {
+                self.words = self.words.max(arguments.len()).max(results.len());
+                self.put(arguments);
+                let entry = self.field(offset_of!(Native, host), "ptr");
+                let call = format!("call i32 {entry}(ptr %env, i32 {import}");
+                let status = self.temp(&format!("{call}, ptr %w)"));
+                self.check(&status);
+                for (i, &to) in results.iter().enumerate() {
+                    let at = self
+                        .temp(&format!("getelementptr i64, ptr %w, i64 {i}"));
+                    let bits = self.temp(&format!("load i64, ptr {at}"));
+                    let value = self.unword(to.ty, &bits);
+                    self.set(to, &value);
+                }
+            }
+            Instruction::GlobalGet { to, global } => {
+                let at = self
+                    .temp(&format!("getelementptr i64, ptr %g, i64 {global}"));
+                let ty = self::name(to.ty);
+                let value =
+                    self.temp(&format!("load {ty}, ptr {at}, !tbaa !3"));
+                self.set(to, &value);
+            }
+            Instruction::GlobalSet { global, from } => {
+                let value = self.values(&[from]).join("");
+                let at = self
+                    .temp(&format!("getelementptr i64, ptr %g, i64 {global}"));
+                self.line(&format!("store {value}, ptr {at}, !tbaa !3"));
+            }
+            Instruction::MemorySize { to } => {
+                let bytes = self.field(offset_of!(Native, bytes), "i64");
+                let shift = PAGE.trailing_zeros();
+                let pages = self.temp(&format!("lshr i64 {bytes}, {shift}"));
+                let pages = self.unword(to.ty, &pages);
+                self.set(to, &pages);
+            }
+            Instruction::MemoryGrow { to, pages } => {
+                let value = self.get(pages);
+                let word = self.word(pages.ty, &value);
+                let entry = self.field(offset_of!(Native, grow), "ptr");
+                let call = format!("call i64 {entry}(ptr %env, i64 {word})");
+                let before = self.temp(&call);
+                let before = self.unword(to.ty, &before);
+                self.set(to, &before);
+            }
+            Instruction::CallIndirect {
+                callee,
+                ref arguments,
+                ref results,
+            } => {
+                let (ty, value) = (self::name(callee.ty), self.get(callee));
+                let count = self.records;
+                let past =
+                    self.temp(&format!("icmp uge {ty} {value}, {count}"));
+                self.guard(&past);
+                let index = self.word(callee.ty, &value);
+                let at = format!("getelementptr ptr, ptr @table, i64 {index}");
+                let at = self.temp(&at);
+                let pointer = self.temp(&format!("load ptr, ptr {at}"));
+                self.call(&pointer, arguments, results);
+            }
+            Instruction::Trap => self.end("br label %trap"),
+            _ => return false,
+        }
+        true
+    }
+
     /// Writes one instruction.
     fn instruction(&mut self, instruction: &Instruction) -> Result<()> {
+        if self.native.is_some() && self.natively(instruction) {
+            return Ok(());
+        }
         if let Some((name, registers, answer)) = crate::encode(instruction) {
             self.row(name, answer, &registers);
             return Ok(());
@@ -245,7 +526,9 @@ impl Writer<'_> {
                 let (pointer, memory) = self.pointer(to.ty, access);
                 let (atomic, order, align) = self::order(access);
                 let load = format!("load {atomic}{memory}, ptr {pointer}");
-                let value = self.temp(&format!("{load}{order}, align {align}"));
+                let tag = self.tag();
+                let value =
+                    self.temp(&format!("{load}{order}, align {align}{tag}"));
                 let value = self.widen(value, &memory, to.ty, signed);
                 self.set(to, &value);
             }
@@ -254,8 +537,9 @@ impl Writer<'_> {
                 let (atomic, order, align) = self::order(access);
                 let value = self.narrow(from, &memory);
                 let store = format!("store {atomic}{memory} {value}");
+                let tag = self.tag();
                 self.line(&format!(
-                    "{store}, ptr {pointer}{order}, align {align}"
+                    "{store}, ptr {pointer}{order}, align {align}{tag}"
                 ));
             }
             Instruction::Atomic {
@@ -313,6 +597,8 @@ impl Writer<'_> {
                 self.line(&format!("store {value}, {global}"));
             }
             Instruction::MemoryCopy { to, from, length } => {
+                self.region(to, length);
+                self.region(from, length);
                 let (to, from) = (self.address(to), self.address(from));
                 let (ty, length) = (self::name(length.ty), self.get(length));
                 let values = format!("ptr {to}, ptr {from}, {ty} {length}");
@@ -320,6 +606,7 @@ impl Writer<'_> {
                 self.line(&format!("call void {callee}({values}, i1 false)"));
             }
             Instruction::MemoryFill { to, value, length } => {
+                self.region(to, length);
                 let (to, value) = (self.address(to), self.narrow(value, "i8"));
                 let (ty, length) = (self::name(length.ty), self.get(length));
                 let values = format!("ptr {to}, i8 {value}, {ty} {length}");
@@ -338,8 +625,13 @@ impl Writer<'_> {
     fn ret(&mut self, values: &[Register]) {
         let ty = self::returns(values.iter().map(|each| each.ty));
         let parts = self.values(values);
+        self.answer(&ty, &parts);
+    }
+
+    /// Writes the return of `parts`, each value after its type, as `ty`.
+    fn answer(&mut self, ty: &str, parts: &[String]) {
         let value = match parts[..] {
-            [] => ty,
+            [] => ty.to_string(),
             [ref one] => one.clone(),
             _ => {
                 let mut value = "poison".to_string();
@@ -564,7 +856,11 @@ impl Writer<'_> {
         arguments: &[Register],
         results: &[Register],
     ) {
-        let values = self.values(arguments).join(", ");
+        let mut values = self.values(arguments);
+        if self.native.is_some() {
+            values.insert(0, "ptr %env".to_string());
+        }
+        let values = values.join(", ");
         let ty = self::returns(results.iter().map(|each| each.ty));
         let call = format!("call {ty} {callee}({values})");
         if results.is_empty() {
@@ -604,6 +900,11 @@ impl Writer<'_> {
             false => format!("i{}", 8 * bytes),
         };
         let address = access.address;
+        if self.native.is_some() {
+            let align = if access.atomic { bytes } else { 1 };
+            let span = access.offset + u64::from(bytes);
+            return (self.place(address, access.offset, (align, span)), memory);
+        }
         let offset = self::signed(access.offset, width(address.ty));
         if offset == 0 {
             return (self.address(address), memory);
@@ -615,8 +916,119 @@ impl Writer<'_> {
 
     /// Answers the pointer to the address `register` holds.
     fn address(&mut self, register: Register) -> String {
+        if self.native.is_some() {
+            return self.place(register, 0, (1, 0));
+        }
         let (ty, value) = (self::name(register.ty), self.get(register));
         self.temp(&format!("inttoptr {ty} {value} to ptr"))
+    }
+
+    /// Answers the pointer to the byte of linear memory at the address
+    /// `register` holds plus `offset`, in the native spelling, which branches
+    /// to the trap off the alignment of `align` bytes and, where the hardware
+    /// guards the record, past the reach of `span` bytes from the address.
+    fn place(
+        &mut self,
+        register: Register,
+        offset: u64,
+        (align, span): (u8, u64),
+    ) -> String {
+        let value = self.get(register);
+        let mut at = self.word(register.ty, &value);
+        if self.hardware {
+            self.bound(&at, &span.to_string());
+        }
+        if offset != 0 {
+            let offset = offset.cast_signed();
+            at = self.temp(&format!("add i64 {at}, {offset}"));
+        }
+        if align > 1 {
+            let low = self.temp(&format!("and i64 {at}, {}", align - 1));
+            let off = self.temp(&format!("icmp ne i64 {low}, 0"));
+            self.guard(&off);
+        }
+        self.temp(&format!("getelementptr i8, ptr %m, i64 {at}"))
+    }
+
+    /// Branches to the trap where `span` bytes from the word `at` on pass the
+    /// reach inside which the hardware of the machine traps.
+    fn bound(&mut self, at: &str, span: &str) {
+        let past = self.temp(&format!("icmp ugt i64 {span}, {REACH}"));
+        self.guard(&past);
+        let room = self.temp(&format!("sub i64 {REACH}, {span}"));
+        let over = self.temp(&format!("icmp ugt i64 {at}, {room}"));
+        self.guard(&over);
+    }
+
+    /// Branches to the trap where the region of `length` bytes from the
+    /// address `register` holds on passes the reach inside which the hardware
+    /// of the machine traps.
+    fn region(&mut self, register: Register, length: Register) {
+        if self.hardware {
+            let (at, span) = (self.get(register), self.get(length));
+            let (at, span) =
+                (self.word(register.ty, &at), self.word(length.ty, &span));
+            self.bound(&at, &span);
+        }
+    }
+
+    /// Answers the tag of an access to linear memory, in the native spelling.
+    fn tag(&self) -> &'static str {
+        if self.native.is_some() {
+            ", !tbaa !5"
+        } else {
+            ""
+        }
+    }
+
+    /// Answers the value of `ty` the [`Native`] words hold at `offset`.
+    fn field(&mut self, offset: usize, ty: &str) -> String {
+        let at =
+            self.temp(&format!("getelementptr i8, ptr %env, i64 {offset}"));
+        self.temp(&format!("load {ty}, ptr {at}, !tbaa !3"))
+    }
+
+    /// Writes the word of each of `registers` into the words `%w` names.
+    fn put(&mut self, registers: &[Register]) {
+        for (i, &each) in registers.iter().enumerate() {
+            let value = self.get(each);
+            let word = self.word(each.ty, &value);
+            let at = self.temp(&format!("getelementptr i64, ptr %w, i64 {i}"));
+            self.line(&format!("store i64 {word}, ptr {at}"));
+        }
+    }
+
+    /// Branches to the trap where the entry status `status` holds a value
+    /// other than zero.
+    fn check(&mut self, status: &str) {
+        let stop = self.temp(&format!("icmp ne i32 {status}, 0"));
+        self.guard(&stop);
+    }
+
+    /// Answers the word of 64 bits that `value` of `ty` holds.
+    fn word(&mut self, ty: Type, value: &str) -> String {
+        match ty {
+            Type::I32 => self.temp(&format!("zext i32 {value} to i64")),
+            Type::I64 => value.to_string(),
+            Type::F32 => {
+                let bits = self.temp(&format!("bitcast float {value} to i32"));
+                self.temp(&format!("zext i32 {bits} to i64"))
+            }
+            Type::F64 => self.temp(&format!("bitcast double {value} to i64")),
+        }
+    }
+
+    /// Answers the value of `ty` the word of 64 bits `bits` holds.
+    fn unword(&mut self, ty: Type, bits: &str) -> String {
+        match ty {
+            Type::I32 => self.temp(&format!("trunc i64 {bits} to i32")),
+            Type::I64 => bits.to_string(),
+            Type::F32 => {
+                let low = self.temp(&format!("trunc i64 {bits} to i32"));
+                self.temp(&format!("bitcast i32 {low} to float"))
+            }
+            Type::F64 => self.temp(&format!("bitcast i64 {bits} to double")),
+        }
     }
 
     /// Answers the value of `register` cut to the integer type `memory`.
@@ -662,6 +1074,9 @@ impl Writer<'_> {
 
     /// Answers the value `register` holds.
     fn get(&mut self, register: Register) -> String {
+        if self.direct.contains(&register.index) {
+            return format!("%v{}", register.index);
+        }
         self.slots.insert(register.index);
         let ty = self::name(register.ty);
         self.temp(&format!("load {ty}, ptr %s{}", register.index))
@@ -669,9 +1084,13 @@ impl Writer<'_> {
 
     /// Writes `value` into `register`.
     fn set(&mut self, register: Register, value: &str) {
-        self.slots.insert(register.index);
-        let ty = self::name(register.ty);
-        self.line(&format!("store {ty} {value}, ptr %s{}", register.index));
+        let (ty, index) = (self::name(register.ty), register.index);
+        if self.direct.contains(&index) {
+            return self
+                .line(&format!("%v{index} = bitcast {ty} {value} to {ty}"));
+        }
+        self.slots.insert(index);
+        self.line(&format!("store {ty} {value}, ptr %s{index}"));
     }
 
     /// Writes `expression` into a fresh value and answers its name.
@@ -719,6 +1138,122 @@ impl Writer<'_> {
     fn number(&mut self) -> u32 {
         self.count += 1;
         self.count - 1
+    }
+}
+
+/// Answers `body` past each bounds guard the hardware of the machine holds: a
+/// branch under a value that derives from `MemorySize`, to a landing that
+/// traps, drops, and such a branch past which a jump to a landing that traps
+/// follows becomes a jump to its own landing. A value derives from
+/// `MemorySize` in the same run of instructions, or anywhere in the record for
+/// the registers of `once`, which the record writes once.
+fn unguarded(body: &[Instruction], once: &BTreeSet<u32>) -> Vec<Instruction> {
+    let mut landings = BTreeSet::new();
+    let mut pending = Vec::new();
+    for each in body {
+        match *each {
+            Instruction::Label(Label(label)) => pending.push(label),
+            Instruction::Trap => landings.extend(pending.drain(..)),
+            _ => pending.clear(),
+        }
+    }
+    let mut sized = BTreeSet::new();
+    let mut out = Vec::with_capacity(body.len());
+    let mut k = 0;
+    while let Some(each) = body.get(k) {
+        k += 1;
+        if let Instruction::Branch { condition, to } = *each
+            && sized.contains(&condition.index)
+        {
+            if landings.contains(&to.0) {
+                continue;
+            }
+            if let Some(&Instruction::Jump(Label(next))) = body.get(k)
+                && landings.contains(&next)
+            {
+                out.push(Instruction::Jump(to));
+                k += 1;
+                continue;
+            }
+        }
+        let inputs = self::inputs(each);
+        let derived = inputs.iter().any(|it| sized.contains(&it.index));
+        match *each {
+            Instruction::Label(_) => sized.retain(|it| once.contains(it)),
+            Instruction::MemorySize { to } => _ = sized.insert(to.index),
+            _ => {
+                for written in self::writes(each) {
+                    match derived {
+                        true => sized.insert(written.index),
+                        false => sized.remove(&written.index),
+                    };
+                }
+            }
+        }
+        out.push(each.clone());
+    }
+    out
+}
+
+/// Answers the registers the result of `instruction` derives from, for each
+/// operation over values alone.
+fn inputs(instruction: &Instruction) -> Vec<Register> {
+    match *instruction {
+        Instruction::Move { from, .. }
+        | Instruction::Convert { from, .. }
+        | Instruction::Unary { from, .. } => vec![from],
+        Instruction::Binary { a, b, .. }
+        | Instruction::Compare { a, b, .. } => {
+            vec![a, b]
+        }
+        Instruction::Select {
+            condition,
+            then,
+            otherwise,
+            ..
+        } => vec![condition, then, otherwise],
+        _ => Vec::new(),
+    }
+}
+
+/// Answers the access of linear memory of `instruction`.
+fn access(instruction: &Instruction) -> Option<Access> {
+    match *instruction {
+        Instruction::Load { access, .. }
+        | Instruction::Store { access, .. }
+        | Instruction::Atomic { access, .. }
+        | Instruction::Exchange { access, .. }
+        | Instruction::Notify { access, .. }
+        | Instruction::Wait { access, .. } => Some(access),
+        _ => None,
+    }
+}
+
+/// Answers the registers `instruction` writes.
+fn writes(instruction: &Instruction) -> &[Register] {
+    match instruction {
+        Instruction::Const { to, .. }
+        | Instruction::Move { to, .. }
+        | Instruction::Select { to, .. }
+        | Instruction::Unary { to, .. }
+        | Instruction::Binary { to, .. }
+        | Instruction::Compare { to, .. }
+        | Instruction::Convert { to, .. }
+        | Instruction::Load { to, .. }
+        | Instruction::Atomic { to, .. }
+        | Instruction::Exchange { to, .. }
+        | Instruction::Notify { to, .. }
+        | Instruction::Wait { to, .. }
+        | Instruction::GlobalGet { to, .. }
+        | Instruction::MemorySize { to }
+        | Instruction::MemoryGrow { to, .. }
+        | Instruction::TableGet { to, .. }
+        | Instruction::TableSize { to, .. }
+        | Instruction::TableGrow { to, .. } => from_ref(to),
+        Instruction::Call { results, .. }
+        | Instruction::CallIndirect { results, .. }
+        | Instruction::Host { results, .. } => results,
+        _ => &[],
     }
 }
 

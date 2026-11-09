@@ -446,14 +446,18 @@ pub async fn refresh(provider: &Provider, input: &Value) -> Result<Value> {
     if user.sub != subject {
         return Err(ErrorKind::PermissionDenied.into());
     }
+    // OpenID Connect Core 12.2: a refresh-grant ID Token keeps the original
+    // issuer, subject and audience. The nonce comparison runs when the caller
+    // holds the original nonce; the controller's own refresh holds none.
     if let Some(identity) = tokens["id_token"].as_str() {
-        let claims = auth::signed_claims(identity, &keys)?;
-        let nonce = if claims.get("nonce").is_some() {
-            Some(input["nonce"].as_str().ok_or(ErrorKind::InvalidInput)?)
-        } else {
-            None
-        };
-        identity_claims(provider, identity, access, &keys, now, nonce)?;
+        identity_claims(
+            provider,
+            identity,
+            access,
+            &keys,
+            now,
+            input["nonce"].as_str(),
+        )?;
     }
     if tokens.get("refresh_token").is_none() {
         tokens["refresh_token"] = refresh.into();

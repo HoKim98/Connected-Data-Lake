@@ -18,32 +18,20 @@ pub const INSTALL_NOTICE: &str = "You can install or reinstall the controller wi
 // 수량을 아주 간단히 보여주고"
 pub const CONSOLE_OPTIONS: &str = r#"{
   "second": 1000,
-  "onlineSeconds": 90,
-  "renewBefore": 30000,
   "pollInterval": 1000,
   "heartbeat": 1000,
-  "columns": 12,
-  "rows": 48,
-  "sessionKey": "dataPond.session",
-  "consoleOrigin": "https://console.mobilex.kr",
   "panelType": "dataPond.dashboard",
   "desktopType": "dataPond.desktop",
   "fileScheme": "data-pond",
-  "loginPath": "/v1/login",
   "navigate": "dataPond.navigate",
-  "signIn": "dataPond.signIn",
   "files": "dataPond.openFiles",
   "desktops": "dataPond.openDesktops",
   "mount": "dataPond.mount",
+  "unmount": "dataPond.unmount",
   "openFolder": "dataPond.openFolder",
   "operations": {"/v1/files": "files", "/v1/desktop": "desktop", "/v1/vpn": "vpn"},
-  "sections": [
-    {"label": "Dashboards", "icon": "dashboard", "view": "dashboard", "children": true},
-    {"label": "Filesystems", "icon": "files", "view": "files", "children": true},
-    {"label": "Remote Desktops", "icon": "remote", "view": "desktops"},
-    {"label": "Resources", "icon": "layers", "view": "resources"},
-    {"label": "Topology", "icon": "type-hierarchy", "view": "topology"},
-    {"label": "Devices", "icon": "device-desktop", "view": "devices"},
-    {"label": "Account", "icon": "account", "view": "account"}
-  ]
+  "desktop": {"monitor": "all", "width": 1920, "height": 1080, "fps": 60, "bitrateKbps": 12000, "codec": "h264", "encoder": "auto", "audio": false, "audioSource": "", "input": true},
+  "requestBytes": 32,
+  "installing": "dataPond.installing",
+  "installSeconds": 600
 }"#;

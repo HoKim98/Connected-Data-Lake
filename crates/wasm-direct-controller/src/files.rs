@@ -197,6 +197,17 @@ async fn locations(
                 && mount.state == "mounted"
                 && mount.path.is_empty()
         });
+        // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
+        // 언마운트가능한 상태로 하라."
+        // Detach removes the drive before periodic owner collection. The
+        // browsing root follows the current native mount table immediately.
+        #[cfg(windows)]
+        let mount = match mount {
+            Some(mount) if crate::mount::snapshot(&mount.target)? => {
+                Some(mount)
+            }
+            _ => None,
+        };
         // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼
         // 구성해야 한다." Explicit mounts keep their own browsing root.
         if scope.is_none()

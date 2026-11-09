@@ -1,16 +1,21 @@
 //! The x86-64 spelling of every PolyASM instruction on the host.
 //!
-//! Each virtual register holds one eight-byte slot of the frame at `rbx`. A
-//! base instruction loads its operands from their slots into `rax`, `rcx`,
-//! `rdx`, `xmm0` and `xmm1`, applies the x86-64 instructions of its operation
-//! and stores the answer into the slot of its target. Linear memory lies at
-//! `r15`, each guest address passes through `rsi`, and the state lies at
-//! `r14`. A bulk move of linear memory, a global, the growth of linear memory
-//! and an import call the engine entry with the record and the ticket of the
-//! instruction, and the record of an extension function the machine
-//! accelerates calls the entry of its engine with the record. The code
-//! reaches the second level of x86-64, whose SSE4.1 rounds floats and whose
-//! POPCNT counts bits.
+//! Each virtual register holds the place the layout of its record gives it:
+//! a general register, a register `xmm`, an eight-byte slot of the frame at
+//! `rsp`, or zero places for a constant each use spells. A base instruction
+//! reads its operands from their places, through `rax`, `rcx`, `rdx`, `xmm0`
+//! and `xmm1` where its x86-64 form asks, and writes the answer into the
+//! place of its target. A comparison whose answer the next branch alone reads
+//! sets the flags that branch reads, a transfer to a landing that opens a
+//! trap alone transfers to the trap of the record, and a jump to the landing
+//! that follows writes zero code. Linear memory lies at `r15`, the state at
+//! `r14`, and the globals in the bits the state holds. A bulk move of linear
+//! memory calls its engine entry, the growth of linear memory and an import
+//! call the engine entry with the record and the ticket of the instruction
+//! over the passed words, and the record of an extension function the
+//! machine accelerates calls the entry of its engine with the record. The
+//! code reaches the second level of x86-64, whose SSE4.1 rounds floats and
+//! whose POPCNT counts bits.
 
 use ::alloc::{vec, vec::Vec};
 use ::polytime_core::{
@@ -30,12 +35,13 @@ use ::wasm_direct_core::{
 use crate::{
     HostMachine,
     consts::{
-        A, AE, B, BE, BYTES, E, ENTRIES, EXTEND, G, GE, L, LE, MEMORY, NE, NP,
-        P, R14, R15, RAX, RBX, RCX, RDI, RDX, RECORDS, REGISTERS, RSI, S,
-        SERVE, WORDS, XMM0, XMM1,
+        A, AE, B, BE, BYTES, COPY, E, ENTRIES, EXTEND, FILL, G, GE, GLOBALS, L,
+        LE, NE, NP, P, R14, R15, RAX, RCX, RDI, RDX, RECORDS, REGISTERS, RSI,
+        RSP, S, SERVE, WORDS, XMM0, XMM1,
     },
     engine,
     extension::{Engine, Function},
+    layout::Place,
     text::{Operand, Target, field},
 };
 
@@ -61,16 +67,21 @@ impl Emitter for HostMachine {
     }
 
     fn emit_jump(&mut self, to: Label) -> Result<()> {
-        self.text.name(to);
-        self.text.jump(None, Target::Label(to));
+        let target = self.target(to);
+        self.text.jump(None, target);
         Ok(())
     }
 
     fn emit_branch(&mut self, condition: Register, to: Label) -> Result<()> {
-        self.get(RAX, condition)?;
-        self.alu(0x85, self::wide(condition.ty), RAX, RAX);
-        self.text.name(to);
-        self.text.jump(Some(NE), Target::Label(to));
+        let target = self.target(to);
+        if let Place::Known(bits) = self.place(condition)? {
+            if bits != 0 {
+                self.text.jump(None, target);
+            }
+            return Ok(());
+        }
+        self.nonzero(condition)?;
+        self.text.jump(Some(NE), target);
         Ok(())
     }
 
@@ -88,8 +99,8 @@ impl Emitter for HostMachine {
         let wide = self::wide(index.ty);
         self.text.op(&[], wide, &[0x81], 7, self::reg(RAX));
         self.text.imm32(count.cast_unsigned());
-        self.text.name(default);
-        self.text.jump(Some(AE), Target::Label(default));
+        let default = self.target(default);
+        self.text.jump(Some(AE), default);
         // lea rcx, [rip + table]
         self.text.put(&[0x48, 0x8d, 0x0d]);
         let table = self.text.hole();
@@ -99,7 +110,9 @@ impl Emitter for HostMachine {
         self.alu(0x01, true, RAX, RCX);
         self.text.op(&[], false, &[0xff], 4, self::reg(RAX));
         self.text.land(table);
-        self.text.table(targets);
+        let targets: Vec<_> =
+            targets.iter().map(|&each| self.target(each)).collect();
+        self.text.table(&targets);
         Ok(())
     }
 
@@ -112,16 +125,16 @@ impl Emitter for HostMachine {
         if record.to_usize() >= self.state.table.len() {
             bail!(InvalidInput, "record {record} lies outside the program")
         }
-        self.pass(arguments)?;
-        // mov rax, [r14 + entries]; mov ecx, record; mov rdi, r14
+        let Ok(at) = i32::try_from(u64::from(record) * 8) else {
+            bail!(InvalidInput, "record {record} lies past the code table")
+        };
+        self.pass(arguments, 0)?;
+        // mov rax, [r14 + entries]; call [rax + 8 · record]
         self.text.op(&[], true, &[0x8b], RAX, field(ENTRIES));
-        self.text.constant(RCX, u64::from(record));
-        self.text.op(&[], true, &[0x89], R14, self::reg(RDI));
-        // call [rax + 8 · rcx]
-        let entry = self::memory(RAX, Some((RCX, 3)), 0);
+        let entry = self::memory(RAX, None, i64::from(at));
         self.text.op(&[], false, &[0xff], 2, entry);
         self.resume();
-        self.take(results)
+        self.take(results, 0)
     }
 
     fn emit_call_indirect(
@@ -130,18 +143,17 @@ impl Emitter for HostMachine {
         arguments: &[Register],
         results: &[Register],
     ) -> Result<()> {
-        self.pass(arguments)?;
+        self.pass(arguments, 0)?;
         self.get(RAX, callee)?;
         // cmp rax, [r14 + records]; jae trap
         self.text.op(&[], true, &[0x3b], RAX, field(RECORDS));
         self.text.jump(Some(AE), Target::Trap);
-        // mov rcx, [r14 + entries]; mov rdi, r14; call [rcx + 8 · rax]
+        // mov rcx, [r14 + entries]; call [rcx + 8 · rax]
         self.text.op(&[], true, &[0x8b], RCX, field(ENTRIES));
-        self.text.op(&[], true, &[0x89], R14, self::reg(RDI));
         let entry = self::memory(RCX, Some((RAX, 3)), 0);
         self.text.op(&[], false, &[0xff], 2, entry);
         self.resume();
-        self.take(results)
+        self.take(results, 0)
     }
 
     fn emit_host(
@@ -150,15 +162,16 @@ impl Emitter for HostMachine {
         arguments: &[Register],
         results: &[Register],
     ) -> Result<()> {
-        self.serve(Instruction::Host {
+        let host = Instruction::Host {
             import,
-            arguments: arguments.to_vec(),
-            results: results.to_vec(),
-        })
+            arguments: self::numbered(arguments, 0),
+            results: self::numbered(results, arguments.len()),
+        };
+        self.serve(host, arguments, results)
     }
 
     fn emit_return(&mut self, values: &[Register]) -> Result<()> {
-        self.pass(values)?;
+        self.pass(values, 0)?;
         // xor eax, eax; jmp exit
         self.text.put(&[0x31, 0xc0]);
         self.text.jump(None, Target::Exit);
@@ -171,13 +184,43 @@ impl Emitter for HostMachine {
     }
 
     fn emit_const(&mut self, to: Register, value: Value) -> Result<()> {
-        self.text.constant(RAX, engine::bits(value));
-        self.put(RAX, to)
+        let bits = engine::bits(value);
+        match self.place(to)? {
+            Place::Known(_) => {}
+            Place::General(number) => self.text.constant(number, bits),
+            Place::Vector(number) if bits == 0 => {
+                self.sse(&[], 0x57, number, number);
+            }
+            Place::Slot(slot) if i32::try_from(bits).is_ok() => {
+                // mov qword [slot], imm32
+                self.text.op(&[], true, &[0xc7], 0, self::slot(slot));
+                self.text.imm32(engine::low(bits));
+            }
+            Place::Vector(_) | Place::Slot(_) => {
+                self.text.constant(RAX, bits);
+                self.put(RAX, to)?;
+            }
+        }
+        Ok(())
     }
 
     fn emit_move(&mut self, to: Register, from: Register) -> Result<()> {
-        self.load(RAX, from)?;
-        self.put(RAX, to)
+        let (target, source) = (self.place(to)?, self.place(from)?);
+        match (target, source) {
+            _ if target == source => Ok(()),
+            (_, Place::Known(bits)) => {
+                let value = engine::value(to.ty, bits);
+                self.emit_const(to, value)
+            }
+            (Place::General(number), _) => self.load(number, from),
+            (Place::Vector(number), _) => self.fget(number, from),
+            (_, Place::General(number)) => self.put(number, to),
+            (_, Place::Vector(number)) => self.fput(number, to),
+            _ => {
+                self.load(RAX, from)?;
+                self.put(RAX, to)
+            }
+        }
     }
 
     fn emit_select(
@@ -238,12 +281,13 @@ impl Emitter for HostMachine {
                 self.flag(E);
             }
             Unary::Extend8S | Unary::Extend16S => {
-                let at = self.slot(from)?;
+                // movsx rax, al or ax
+                self.get(RAX, from)?;
                 let code = if op == Unary::Extend8S { 0xbe } else { 0xbf };
-                self.text.op(&[], wide, &[0x0f, code], RAX, at);
+                self.text.op(&[], wide, &[0x0f, code], RAX, self::reg(RAX));
             }
             Unary::Extend32S => {
-                let at = self.slot(from)?;
+                let at = self.integer(from, RAX)?;
                 self.text.op(&[], true, &[0x63], RAX, at);
             }
             Unary::Abs | Unary::Neg => {
@@ -255,10 +299,11 @@ impl Emitter for HostMachine {
                 self.alu(if abs { 0x21 } else { 0x31 }, wide, RAX, RCX);
             }
             Unary::Sqrt => {
-                let at = self.slot(from)?;
+                let at = self.float_operand(from, XMM0)?;
+                let target = self.vector(to)?;
                 let scalar = self::scalar(ty);
-                self.text.op(scalar, false, &[0x0f, 0x51], XMM0, at);
-                return self.fput(XMM0, to);
+                self.text.op(scalar, false, &[0x0f, 0x51], target, at);
+                return self.fput(target, to);
             }
             Unary::Ceil | Unary::Floor | Unary::Trunc | Unary::Nearest => {
                 // roundss or roundsd with the mode and the precision mask
@@ -268,11 +313,12 @@ impl Emitter for HostMachine {
                     Unary::Ceil => 0xa,
                     _ => 0xb,
                 };
-                let at = self.slot(from)?;
+                let at = self.float_operand(from, XMM0)?;
+                let target = self.vector(to)?;
                 let round = [0x0f, 0x3a, if wide { 0x0b } else { 0x0a }];
-                self.text.op(&[0x66], false, &round, XMM0, at);
+                self.text.op(&[0x66], false, &round, target, at);
                 self.text.put(&[mode]);
-                return self.fput(XMM0, to);
+                return self.fput(target, to);
             }
         }
         self.put(RAX, to)
@@ -293,18 +339,43 @@ impl Emitter for HostMachine {
             return self.float(op, to, a, b);
         }
         let wide = self::wide(ty);
-        self.get(RAX, a)?;
-        self.get(RCX, b)?;
-        match op {
-            Binary::Mul => {
-                self.text.op(&[], wide, &[0x0f, 0xaf], RAX, self::reg(RCX));
+        if op == Binary::Shl && self.text.layout.size(a) {
+            // mov target, [r14 + bytes]
+            let into = self.general(to)?;
+            self.text.op(&[], true, &[0x8b], into, field(BYTES));
+            return self.put(into, to);
+        }
+        if matches!(
+            op,
+            Binary::DivS | Binary::DivU | Binary::RemS | Binary::RemU
+        ) {
+            self.get(RAX, a)?;
+            self.get(RCX, b)?;
+            return self.divide(op, wide, to);
+        }
+        // An operation whose order the answer keeps reads its operands the
+        // other way round where its target holds `b`.
+        let swapped = matches!(
+            op,
+            Binary::Add | Binary::Mul | Binary::And | Binary::Or | Binary::Xor
+        ) && self.place(to)? == self.place(b)?;
+        let (a, b) = if swapped { (b, a) } else { (a, b) };
+        let target = match self.place(to)? {
+            Place::General(number)
+                if self.place(b)? != Place::General(number) =>
+            {
+                number
             }
+            _ => RAX,
+        };
+        let known = self.immediate(b, wide)?;
+        match op {
             Binary::Shl
             | Binary::ShrS
             | Binary::ShrU
             | Binary::Rotl
             | Binary::Rotr => {
-                // shl, sar, shr, rol or ror rax, cl
+                // shl, sar, shr, rol or ror of the target by imm8 or by cl
                 let code = match op {
                     Binary::Shl => 4,
                     Binary::ShrS => 7,
@@ -312,23 +383,55 @@ impl Emitter for HostMachine {
                     Binary::Rotl => 0,
                     _ => 1,
                 };
-                self.text.op(&[], wide, &[0xd3], code, self::reg(RAX));
+                match known {
+                    Some(bits) => {
+                        self.get(target, a)?;
+                        let count = bits & (self::bits(ty) - 1);
+                        let rm = self::reg(target);
+                        self.text.op(&[], wide, &[0xc1], code, rm);
+                        self.text.put(&count.to_le_bytes()[..1]);
+                    }
+                    None => {
+                        self.get(RCX, b)?;
+                        self.get(target, a)?;
+                        let rm = self::reg(target);
+                        self.text.op(&[], wide, &[0xd3], code, rm);
+                    }
+                }
             }
-            Binary::DivS | Binary::DivU | Binary::RemS | Binary::RemU => {
-                return self.divide(op, wide, to);
+            Binary::Mul => {
+                self.get(target, a)?;
+                if let Some(bits) = known {
+                    // imul target, target, imm32
+                    let rm = self::reg(target);
+                    self.text.op(&[], wide, &[0x69], target, rm);
+                    self.text.imm32(engine::low(bits));
+                } else {
+                    let rm = self.integer(b, RCX)?;
+                    self.text.op(&[], wide, &[0x0f, 0xaf], target, rm);
+                }
             }
             _ => {
-                let code = match op {
-                    Binary::Add => 0x01,
-                    Binary::Sub => 0x29,
-                    Binary::And => 0x21,
-                    Binary::Or => 0x09,
-                    _ => 0x31,
+                // op target, imm32 or op target, r/m
+                let (extension, code) = match op {
+                    Binary::Add => (0, 0x03),
+                    Binary::Sub => (5, 0x2b),
+                    Binary::And => (4, 0x23),
+                    Binary::Or => (1, 0x0b),
+                    _ => (6, 0x33),
                 };
-                self.alu(code, wide, RAX, RCX);
+                self.get(target, a)?;
+                if let Some(bits) = known {
+                    let rm = self::reg(target);
+                    self.text.op(&[], wide, &[0x81], extension, rm);
+                    self.text.imm32(engine::low(bits));
+                } else {
+                    let rm = self.integer(b, RCX)?;
+                    self.text.op(&[], wide, &[code], target, rm);
+                }
             }
         }
-        self.put(RAX, to)
+        self.put(target, to)
     }
 
     fn emit_compare(
@@ -339,36 +442,11 @@ impl Emitter for HostMachine {
         b: Register,
     ) -> Result<()> {
         let ty = a.ty;
-        let (code, swap) = match (op, ty.float()) {
-            (Compare::Eq, _) => (E, false),
-            (Compare::Ne, _) => (NE, false),
-            (Compare::LtS, false) => (L, false),
-            (Compare::LtU, false) => (B, false),
-            (Compare::GtS, false) => (G, false),
-            (Compare::GtU, false) => (A, false),
-            (Compare::LeS, false) => (LE, false),
-            (Compare::LeU, false) => (BE, false),
-            (Compare::GeS, false) => (GE, false),
-            (Compare::GeU, false) => (AE, false),
-            (Compare::Gt, true) => (A, false),
-            (Compare::Ge, true) => (AE, false),
-            (Compare::Lt, true) => (A, true),
-            (Compare::Le, true) => (AE, true),
-            _ => bail!(InvalidData, "{op:?} lies outside {ty:?}"),
-        };
+        let (code, swap) = self::condition(op, ty)?;
+        self.flags(ty, a, b, swap)?;
         if !ty.float() {
-            self.get(RAX, a)?;
-            self.get(RCX, b)?;
-            self.alu(0x39, self::wide(ty), RAX, RCX);
             self.flag(code);
             return self.put(RAX, to);
-        }
-        self.fget(XMM0, a)?;
-        self.fget(XMM1, b)?;
-        if swap {
-            self.ucomis(ty, XMM1, XMM0);
-        } else {
-            self.ucomis(ty, XMM0, XMM1);
         }
         // setcc al, then for equality setnp cl; and al, cl or setp cl; or
         // al, cl; movzx eax, al
@@ -399,16 +477,20 @@ impl Emitter for HostMachine {
             (Convert::Wrap | Convert::ExtendU, false, false)
                 if !same && wrap == self::wide(source) =>
             {
-                // mov eax, [slot]
-                let at = self.slot(from)?;
-                self.text.op(&[], false, &[0x8b], RAX, at);
+                // mov target32, r/m32
+                let at = self.integer(from, RAX)?;
+                let into = self.general(to)?;
+                self.text.op(&[], false, &[0x8b], into, at);
+                return self.put(into, to);
             }
             (Convert::ExtendS, false, false)
                 if !same && source == Type::I32 =>
             {
-                // movsxd rax, [slot]
-                let at = self.slot(from)?;
-                self.text.op(&[], true, &[0x63], RAX, at);
+                // movsxd target, r/m32
+                let at = self.integer(from, RAX)?;
+                let into = self.general(to)?;
+                self.text.op(&[], true, &[0x63], into, at);
+                return self.put(into, to);
             }
             (Convert::Reinterpret, float, _)
                 if same && float != target.float() =>
@@ -416,22 +498,25 @@ impl Emitter for HostMachine {
                 self.get(RAX, from)?;
             }
             (Convert::FloatS, false, true) => {
-                let at = self.slot(from)?;
+                let at = self.integer(from, RAX)?;
+                let into = self.vector(to)?;
                 let scalar = self::scalar(target);
                 let wide = self::wide(source);
-                self.text.op(scalar, wide, &[0x0f, 0x2a], XMM0, at);
-                return self.fput(XMM0, to);
+                self.text.op(scalar, wide, &[0x0f, 0x2a], into, at);
+                return self.fput(into, to);
             }
             (Convert::FloatU, false, true) => return self.unsigned(to, from),
             (Convert::Demote, true, true) if source == Type::F64 && !same => {
-                let at = self.slot(from)?;
-                self.text.op(&[0xf2], false, &[0x0f, 0x5a], XMM0, at);
-                return self.fput(XMM0, to);
+                let at = self.float_operand(from, XMM0)?;
+                let into = self.vector(to)?;
+                self.text.op(&[0xf2], false, &[0x0f, 0x5a], into, at);
+                return self.fput(into, to);
             }
             (Convert::Promote, true, true) if source == Type::F32 && !same => {
-                let at = self.slot(from)?;
-                self.text.op(&[0xf3], false, &[0x0f, 0x5a], XMM0, at);
-                return self.fput(XMM0, to);
+                let at = self.float_operand(from, XMM0)?;
+                let into = self.vector(to)?;
+                self.text.op(&[0xf3], false, &[0x0f, 0x5a], into, at);
+                return self.fput(into, to);
             }
             (
                 Convert::TruncS
@@ -453,6 +538,14 @@ impl Emitter for HostMachine {
         signed: bool,
     ) -> Result<()> {
         let at = self.address(access)?;
+        if let Place::Vector(number) = self.place(to)?
+            && to.ty.bytes() == access.bytes
+        {
+            // movss or movsd xmm, [m]
+            let scalar = self::scalar(to.ty);
+            self.text.op(scalar, false, &[0x0f, 0x10], number, at);
+            return Ok(());
+        }
         let wide = self::wide(to.ty);
         let (wide, opcode): (bool, &[u8]) = match (access.bytes, signed) {
             (Bytes::One, false) => (false, &[0x0f, 0xb6]),
@@ -463,12 +556,37 @@ impl Emitter for HostMachine {
             (Bytes::Four, _) => (false, &[0x8b]),
             (Bytes::Eight, _) => (true, &[0x8b]),
         };
-        self.text.op(&[], wide, opcode, RAX, at);
-        self.put(RAX, to)
+        let into = self.general(to)?;
+        self.text.op(&[], wide, opcode, into, at);
+        self.put(into, to)
     }
 
     fn emit_store(&mut self, from: Register, access: Access) -> Result<()> {
         let at = self.address(access)?;
+        let bytes = access.bytes;
+        let place = self.place(from)?;
+        match place {
+            Place::Vector(number)
+                if !access.atomic && from.ty.bytes() == bytes =>
+            {
+                // movss or movsd [m], xmm
+                let scalar = self::scalar(from.ty);
+                self.text.op(scalar, false, &[0x0f, 0x11], number, at);
+                return Ok(());
+            }
+            // A byte of `rbp` or `rdi` takes a REX prefix the store spells
+            // through `rcx` alone.
+            Place::General(number)
+                if !access.atomic
+                    && (bytes != Bytes::One || !(4..8).contains(&number)) =>
+            {
+                let (prefixes, wide, code) =
+                    self::sized(bytes, [0x88, 0x89], false);
+                self.text.op(prefixes, wide, &[code], number, at);
+                return Ok(());
+            }
+            _ => {}
+        }
         self.load(RCX, from)?;
         // xchg for the sequential consistency of an atomic store, mov
         // elsewhere
@@ -477,7 +595,7 @@ impl Emitter for HostMachine {
         } else {
             [0x88, 0x89]
         };
-        let (prefixes, wide, code) = self::sized(access.bytes, codes, false);
+        let (prefixes, wide, code) = self::sized(bytes, codes, false);
         self.text.op(prefixes, wide, &[code], RCX, at);
         Ok(())
     }
@@ -555,19 +673,41 @@ impl Emitter for HostMachine {
     }
 
     fn emit_global_get(&mut self, to: Register, global: u32) -> Result<()> {
-        self.serve(Instruction::GlobalGet { to, global })
+        // mov rax, [r14 + globals]; mov target, [rax + 8 · global]
+        let at = self.global(global)?;
+        self.text.op(&[], true, &[0x8b], RAX, field(GLOBALS));
+        if let Place::Vector(number) = self.place(to)? {
+            let scalar = self::scalar(Type::F64);
+            self.text.op(scalar, false, &[0x0f, 0x10], number, at);
+            return Ok(());
+        }
+        let into = self.general(to)?;
+        self.text.op(&[], true, &[0x8b], into, at);
+        self.put(into, to)
     }
 
     fn emit_global_set(&mut self, global: u32, from: Register) -> Result<()> {
-        self.serve(Instruction::GlobalSet { global, from })
+        // mov rax, [r14 + globals]; mov [rax + 8 · global], source
+        let at = self.global(global)?;
+        self.text.op(&[], true, &[0x8b], RAX, field(GLOBALS));
+        let source = match self.place(from)? {
+            Place::General(number) => number,
+            _ => {
+                self.load(RCX, from)?;
+                RCX
+            }
+        };
+        self.text.op(&[], true, &[0x89], source, at);
+        Ok(())
     }
 
     fn emit_memory_size(&mut self, to: Register) -> Result<()> {
-        // mov rax, [r14 + bytes]; shr rax, the bits of one page
-        self.text.op(&[], true, &[0x8b], RAX, field(BYTES));
-        self.text.op(&[], true, &[0xc1], 5, self::reg(RAX));
+        // mov target, [r14 + bytes]; shr target, the bits of one page
+        let into = self.general(to)?;
+        self.text.op(&[], true, &[0x8b], into, field(BYTES));
+        self.text.op(&[], true, &[0xc1], 5, self::reg(into));
         self.text.put(&PAGE.trailing_zeros().to_le_bytes()[..1]);
-        self.put(RAX, to)
+        self.put(into, to)
     }
 
     fn emit_memory_grow(
@@ -575,7 +715,16 @@ impl Emitter for HostMachine {
         to: Register,
         pages: Register,
     ) -> Result<()> {
-        self.serve(Instruction::MemoryGrow { to, pages })
+        let [pages_word, to_word] =
+            [(pages, 0), (to, 1)].map(|(each, k)| Register {
+                index: k,
+                ty: each.ty,
+            });
+        let grow = Instruction::MemoryGrow {
+            to: to_word,
+            pages: pages_word,
+        };
+        self.serve(grow, &[pages], &[to])
     }
 
     fn emit_memory_copy(
@@ -584,7 +733,7 @@ impl Emitter for HostMachine {
         from: Register,
         length: Register,
     ) -> Result<()> {
-        self.serve(Instruction::MemoryCopy { to, from, length })
+        self.bulk(COPY, [to, from, length])
     }
 
     fn emit_memory_fill(
@@ -593,7 +742,7 @@ impl Emitter for HostMachine {
         value: Register,
         length: Register,
     ) -> Result<()> {
-        self.serve(Instruction::MemoryFill { to, value, length })
+        self.bulk(FILL, [to, value, length])
     }
 
     fn emit_extension(
@@ -608,47 +757,327 @@ impl Emitter for HostMachine {
         let Some(ordinal) = self.open else {
             bail!(InvalidInput, "an extension arrives outside a record")
         };
-        let results: Vec<_> =
-            record.results.iter().map(|&ty| self.register(ty)).collect();
-        for &register in record.parameters.iter().chain(&results) {
-            self.slot(register)?;
-        }
+        let results: Vec<_> = (0..)
+            .zip(&record.results)
+            .map(|(index, &ty)| Register { index, ty })
+            .collect();
         self.text.engine = Some(Engine {
             function,
-            parameters: record.parameters.clone(),
-            results: results.clone(),
+            parameters: self::numbered(&record.parameters, 0),
+            results,
         });
-        // mov rdi, r14; mov rsi, rbx; mov edx, record; call [r14 + extend]
+        self.words(record.results.len())?;
+        self.pass(&record.parameters, 0)?;
+        // mov rdi, r14; mov rsi, [r14 + words]; mov edx, record;
+        // call [r14 + extend]; the answers stand in the passed words
         self.text.op(&[], true, &[0x89], R14, self::reg(RDI));
-        self.text.op(&[], true, &[0x89], RBX, self::reg(RSI));
+        self.text.op(&[], true, &[0x8b], RSI, field(WORDS));
         self.text.constant(RDX, ordinal.to_u64());
         self.text.op(&[], false, &[0xff], 2, field(EXTEND));
         self.resume();
-        self.emit_return(&results)
+        // xor eax, eax; jmp exit
+        self.text.put(&[0x31, 0xc0]);
+        self.text.jump(None, Target::Exit);
+        Ok(())
     }
 }
 
 impl HostMachine {
-    /// Writes the words a call passes or a return answers from `registers`.
-    fn pass(&mut self, registers: &[Register]) -> Result<()> {
-        self.words(registers.len())?;
-        // mov rdx, [r14 + words]; mov rax, [slot]; mov [rdx + 8 · k], rax
-        self.text.op(&[], true, &[0x8b], RDX, field(WORDS));
-        for (k, &register) in (0..).step_by(8).zip(registers) {
-            self.load(RAX, register)?;
-            self.text.op(&[], true, &[0x89], RAX, self::word(k));
+    /// Writes the instructions of `body`. A comparison or an `Eqz` whose
+    /// register the next branch alone reads sets the flags that branch reads,
+    /// a branch to the landing right after the jump that follows it
+    /// transfers to the landing of that jump where its condition fails, and
+    /// a jump to the landing that follows, past landings that open a trap
+    /// alone, writes zero code and skips those landings.
+    pub(crate) fn body(&mut self, body: &[Instruction]) -> Result<()> {
+        let mut at = 0;
+        while let Some(instruction) = body.get(at) {
+            let branch = match body.get(at + 1) {
+                Some(&Instruction::Branch { condition, to }) => {
+                    Some((condition, to))
+                }
+                _ => None,
+            };
+            if let (Some((address, bytes, n)), Some((_, label))) =
+                (self.text.layout.bound(at), branch)
+            {
+                // lea rax, [address + n]; cmp rax, bytes; ja target
+                match self.place(address)? {
+                    Place::General(number) => {
+                        let at = self::memory(number, None, n.to_i64());
+                        self.text.op(&[], true, &[0x8d], RAX, at);
+                    }
+                    _ => {
+                        self.get(RAX, address)?;
+                        self.text.op(&[], true, &[0x81], 0, self::reg(RAX));
+                        self.text.imm32(engine::low(n));
+                    }
+                }
+                let rm = self.integer(bytes, RCX)?;
+                self.text.op(&[], true, &[0x3b], RAX, rm);
+                let target = self.target(label);
+                self.text.jump(Some(A), target);
+                at += 2;
+                continue;
+            }
+            if let (Some((first, second)), Some((_, label))) =
+                (self.text.layout.joined(at), branch)
+            {
+                for each in [first, second] {
+                    if let Instruction::Compare { op, a, b, .. } = body[each] {
+                        self.fuse(op, [a, b], label, None)?;
+                    }
+                }
+                at += 2;
+                continue;
+            }
+            match (instruction, branch) {
+                (
+                    &(Instruction::Compare { to, .. }
+                    | Instruction::Binary { to, .. }),
+                    _,
+                ) if self.text.layout.deferred(to) => {
+                    at += 1;
+                    continue;
+                }
+                (&Instruction::MemorySize { to }, _)
+                    if self.text.layout.size(to) =>
+                {
+                    at += 1;
+                    continue;
+                }
+                (
+                    &Instruction::Compare { op, to, a, b },
+                    Some((read, label)),
+                ) if read == to && self.text.layout.once(to) => {
+                    let past = self::past(body, at + 2, label);
+                    let inverted = self.fuse(op, [a, b], label, past)?;
+                    at += if inverted { 3 } else { 2 };
+                    continue;
+                }
+                (
+                    &Instruction::Unary {
+                        op: Unary::Eqz,
+                        to,
+                        from,
+                    },
+                    Some((read, label)),
+                ) if read == to && self.text.layout.once(to) => {
+                    self.nonzero(from)?;
+                    if let Some(past) = self::past(body, at + 2, label) {
+                        let target = self.target(past);
+                        self.text.jump(Some(NE), target);
+                        at += 3;
+                    } else {
+                        let target = self.target(label);
+                        self.text.jump(Some(E), target);
+                        at += 2;
+                    }
+                    continue;
+                }
+                (&Instruction::Branch { condition, to }, _)
+                    if !matches!(self.place(condition)?, Place::Known(_)) =>
+                {
+                    if let Some(past) = self::past(body, at + 1, to) {
+                        self.nonzero(condition)?;
+                        let target = self.target(past);
+                        self.text.jump(Some(E), target);
+                        at += 2;
+                        continue;
+                    }
+                }
+                (&Instruction::Jump(label), _) => {
+                    let mut next = at + 1;
+                    while let (
+                        Some(&Instruction::Label(skipped)),
+                        Some(Instruction::Trap),
+                    ) = (body.get(next), body.get(next + 1))
+                        && skipped != label
+                        && self.text.layout.trap(skipped)
+                    {
+                        next += 2;
+                    }
+                    if body.get(next) == Some(&Instruction::Label(label)) {
+                        at = next;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            self.emit(instruction)?;
+            at += 1;
         }
         Ok(())
     }
 
-    /// Reads the words a call passes or a return answers into `registers`.
-    pub(crate) fn take(&mut self, registers: &[Register]) -> Result<()> {
-        self.words(registers.len())?;
-        // mov rdx, [r14 + words]; mov rax, [rdx + 8 · k]; mov [slot], rax
+    /// Writes the comparison `op` of `a` and `b` and the transfer to `label`
+    /// where it holds, or the transfer to `past` where it fails, the landing
+    /// of the jump `label` lands right after; answers `true` for the transfer
+    /// to `past`.
+    fn fuse(
+        &mut self,
+        op: Compare,
+        [a, b]: [Register; 2],
+        label: Label,
+        past: Option<Label>,
+    ) -> Result<bool> {
+        let ty = a.ty;
+        let (code, swap) = self::condition(op, ty)?;
+        self.flags(ty, a, b, swap)?;
+        match (op, ty.float(), past) {
+            (Compare::Eq, true, _) => {
+                // jp over; je target
+                let target = self.target(label);
+                let over = self.text.ahead(Some(P));
+                self.text.jump(Some(E), target);
+                self.text.land(over);
+            }
+            (Compare::Ne, true, _) => {
+                // jne target; jp target
+                let target = self.target(label);
+                self.text.jump(Some(NE), target);
+                self.text.jump(Some(P), target);
+            }
+            // The condition code of the failure inverts the low bit, and the
+            // unordered pair fails `above` and `above or equal` alike.
+            (_, _, Some(past)) => {
+                let target = self.target(past);
+                self.text.jump(Some(code ^ 1), target);
+                return Ok(true);
+            }
+            _ => {
+                let target = self.target(label);
+                self.text.jump(Some(code), target);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Writes the flags of `a` against `b`: `cmp` over integers, `ucomiss`
+    /// or `ucomisd` over floats, `b` against `a` where `swap` holds.
+    fn flags(
+        &mut self,
+        ty: Type,
+        a: Register,
+        b: Register,
+        swap: bool,
+    ) -> Result<()> {
+        let wide = self::wide(ty);
+        if !ty.float() {
+            let left = match self.place(a)? {
+                Place::General(number) => number,
+                _ => {
+                    self.get(RAX, a)?;
+                    RAX
+                }
+            };
+            if let Some(bits) = self.immediate(b, wide)? {
+                // cmp left, imm32
+                self.text.op(&[], wide, &[0x81], 7, self::reg(left));
+                self.text.imm32(engine::low(bits));
+            } else {
+                // cmp left, r/m
+                let rm = self.integer(b, RCX)?;
+                self.text.op(&[], wide, &[0x3b], left, rm);
+            }
+            return Ok(());
+        }
+        let (a, b) = if swap { (b, a) } else { (a, b) };
+        let left = match self.place(a)? {
+            Place::Vector(number) => number,
+            _ => {
+                self.fget(XMM0, a)?;
+                XMM0
+            }
+        };
+        let rm = self.float_operand(b, XMM1)?;
+        let prefixes: &[u8] = if ty == Type::F64 { &[0x66] } else { &[] };
+        self.text.op(prefixes, false, &[0x0f, 0x2e], left, rm);
+        Ok(())
+    }
+
+    /// Writes the flags of `register` against zero.
+    fn nonzero(&mut self, register: Register) -> Result<()> {
+        let wide = self::wide(register.ty);
+        match self.place(register)? {
+            Place::General(number) => {
+                self.alu(0x85, wide, number, number);
+            }
+            Place::Slot(slot) => {
+                // cmp [slot], 0
+                self.text.op(&[], wide, &[0x83], 7, self::slot(slot));
+                self.text.put(&[0]);
+            }
+            _ => {
+                self.get(RAX, register)?;
+                self.alu(0x85, wide, RAX, RAX);
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers the landing a transfer to `label` reaches: the trap of the
+    /// record where the landing of `label` opens a trap alone.
+    fn target(&mut self, label: Label) -> Target {
+        self.text.name(label);
+        if self.text.layout.trap(label) {
+            Target::Trap
+        } else {
+            Target::Label(label)
+        }
+    }
+
+    /// Writes the words a call passes or a return answers from `registers`,
+    /// from the word `first` on.
+    fn pass(&mut self, registers: &[Register], first: usize) -> Result<()> {
+        self.words(first + registers.len())?;
+        // mov rdx, [r14 + words]; mov [rdx + 8 · k], source
         self.text.op(&[], true, &[0x8b], RDX, field(WORDS));
-        for (k, &register) in (0..).step_by(8).zip(registers) {
-            self.text.op(&[], true, &[0x8b], RAX, self::word(k));
-            self.put(RAX, register)?;
+        for (k, &register) in (first..).zip(registers) {
+            let word = self::word(k.to_i64() * 8);
+            match self.place(register)? {
+                Place::General(number) => {
+                    self.text.op(&[], true, &[0x89], number, word);
+                }
+                Place::Vector(number) => {
+                    let scalar = self::scalar(Type::F64);
+                    self.text.op(scalar, false, &[0x0f, 0x11], number, word);
+                }
+                _ => {
+                    self.load(RAX, register)?;
+                    self.text.op(&[], true, &[0x89], RAX, word);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the words a call passes or a return answers into `registers`,
+    /// from the word `first` on.
+    pub(crate) fn take(
+        &mut self,
+        registers: &[Register],
+        first: usize,
+    ) -> Result<()> {
+        self.words(first + registers.len())?;
+        // mov rdx, [r14 + words]; mov target, [rdx + 8 · k]
+        self.text.op(&[], true, &[0x8b], RDX, field(WORDS));
+        for (k, &register) in (first..).zip(registers) {
+            let word = self::word(k.to_i64() * 8);
+            match self.place(register)? {
+                Place::Known(_) => {}
+                Place::General(number) => {
+                    self.text.op(&[], true, &[0x8b], number, word);
+                }
+                Place::Vector(number) => {
+                    let scalar = self::scalar(Type::F64);
+                    self.text.op(scalar, false, &[0x0f, 0x10], number, word);
+                }
+                Place::Slot(_) => {
+                    self.text.op(&[], true, &[0x8b], RAX, word);
+                    self.put(RAX, register)?;
+                }
+            }
         }
         Ok(())
     }
@@ -661,25 +1090,29 @@ impl HostMachine {
         let passed = &mut self.state.passed;
         if passed.len() < count {
             passed.resize(count, 0);
+            self.state.refresh();
         }
         Ok(())
     }
 
-    /// Writes the return from a call: the address of linear memory again,
-    /// and the exit of a status other than zero.
+    /// Writes the return from a call: the exit of a status other than zero.
+    /// Linear memory keeps its address for the whole life of the machine, so
+    /// `r15` holds it across every call.
     fn resume(&mut self) {
-        // mov r15, [r14 + memory]; the flags of eax; jnz exit
-        self.text.op(&[], true, &[0x8b], R15, field(MEMORY));
+        // the flags of eax; jnz exit
         self.alu(0x85, false, RAX, RAX);
         self.text.jump(Some(NE), Target::Exit);
     }
 
-    /// Writes the call of the engine entry over `instruction`.
-    fn serve(&mut self, instruction: Instruction) -> Result<()> {
-        let (registers, _) = self::names(&instruction);
-        for register in registers {
-            self.slot(register)?;
-        }
+    /// Writes the call of the engine entry over `instruction`, whose
+    /// registers name the passed words: `inputs` pass from the first word on
+    /// and `outputs` land from the word past them on.
+    fn serve(
+        &mut self,
+        instruction: Instruction,
+        inputs: &[Register],
+        outputs: &[Register],
+    ) -> Result<()> {
         let record = self.open.and_then(|k| u32::try_from(k).ok());
         let Some(record) = record else {
             bail!(InvalidInput, "an instruction arrives outside a record")
@@ -688,26 +1121,69 @@ impl HostMachine {
             bail!(InvalidInput, "record {record} serves past u32::MAX tickets")
         };
         self.text.services.push(instruction);
-        // mov rdi, r14; mov rsi, rbx; mov edx, record; mov ecx, ticket;
-        // call [r14 + serve]
+        self.words(inputs.len() + outputs.len())?;
+        self.pass(inputs, 0)?;
+        // mov rdi, r14; mov rsi, [r14 + words]; mov edx, record;
+        // mov ecx, ticket; call [r14 + serve]
         self.text.op(&[], true, &[0x89], R14, self::reg(RDI));
-        self.text.op(&[], true, &[0x89], RBX, self::reg(RSI));
+        self.text.op(&[], true, &[0x8b], RSI, field(WORDS));
         self.text.constant(RDX, u64::from(record));
         self.text.constant(RCX, u64::from(ticket));
         self.text.op(&[], false, &[0xff], 2, field(SERVE));
         self.resume();
+        self.take(outputs, inputs.len())
+    }
+
+    /// Writes the call of the engine entry at `entry` of a bulk move of
+    /// linear memory over its target, its value or source, and its length.
+    fn bulk(&mut self, entry: usize, operands: [Register; 3]) -> Result<()> {
+        // mov rsi, to; mov rdx, value or from; mov rcx, length; mov rdi, r14;
+        // call [r14 + entry]
+        for (number, register) in [RSI, RDX, RCX].into_iter().zip(operands) {
+            self.get(number, register)?;
+        }
+        self.text.op(&[], true, &[0x89], R14, self::reg(RDI));
+        self.text.op(&[], false, &[0xff], 2, field(entry));
+        self.resume();
         Ok(())
     }
 
-    /// Writes the guest address of `access` into `rsi` and answers the
-    /// operand of linear memory it reaches. An atomic access traps off the
-    /// alignment of its bytes.
+    /// Answers the operand of the bits of `global`, at `rax` plus eight bytes
+    /// for each global ahead of it.
+    fn global(&mut self, global: u32) -> Result<Operand> {
+        if global.to_usize() >= self.state.bits.len() {
+            bail!(InvalidData, "global {global} lies past the end")
+        }
+        let Ok(at) = i32::try_from(u64::from(global) * 8) else {
+            bail!(InvalidData, "global {global} lies past the end")
+        };
+        Ok(self::memory(RAX, None, i64::from(at)))
+    }
+
+    /// Answers the operand of linear memory `access` reaches: at the address
+    /// register itself where a general register holds it, at the constant
+    /// address where it fits a displacement, and through `rsi` elsewhere. An
+    /// atomic access traps off the alignment of its bytes.
     fn address(&mut self, access: Access) -> Result<Operand> {
-        self.get(RSI, access.address)?;
         let near = i32::try_from(access.offset).ok();
         if let Some(near) = near.filter(|_| !access.atomic) {
-            return Ok(self::memory(R15, Some((RSI, 0)), i64::from(near)));
+            let near = i64::from(near);
+            match self.place(access.address)? {
+                Place::General(number) => {
+                    return Ok(self::memory(R15, Some((number, 0)), near));
+                }
+                Place::Known(bits) => {
+                    let at = bits.checked_add(access.offset);
+                    if let Some(at) = at.and_then(|at| i32::try_from(at).ok()) {
+                        return Ok(self::memory(R15, None, i64::from(at)));
+                    }
+                }
+                Place::Vector(_) | Place::Slot(_) => {}
+            }
+            self.get(RSI, access.address)?;
+            return Ok(self::memory(R15, Some((RSI, 0)), near));
         }
+        self.get(RSI, access.address)?;
         if access.offset != 0 {
             // mov rcx, offset; add rsi, rcx
             self.text.constant(RCX, access.offset);
@@ -723,54 +1199,174 @@ impl HostMachine {
         Ok(self::memory(R15, Some((RSI, 0)), 0))
     }
 
-    /// Answers the slot of `register`, raising the frame over it.
-    fn slot(&mut self, register: Register) -> Result<Operand> {
+    /// Answers the place of `register` in the layout of the open record.
+    fn place(&mut self, register: Register) -> Result<Place> {
         let index = register.index;
         if index >= REGISTERS {
             bail!(InvalidInput, "register {index} lies past the frame")
         }
         self.text.raise(register);
-        let displacement = i64::from(register.index) * 8;
-        Ok(self::memory(RBX, None, displacement))
+        Ok(self.text.layout.place(register))
+    }
+
+    /// Answers the constant `register` holds where an immediate of 32 bits
+    /// spells it, sign-extended in 64 bits where `wide` holds.
+    fn immediate(
+        &mut self,
+        register: Register,
+        wide: bool,
+    ) -> Result<Option<u64>> {
+        Ok(match self.place(register)? {
+            Place::Known(bits)
+                if !wide || i32::try_from(bits.cast_signed()).is_ok() =>
+            {
+                Some(bits)
+            }
+            _ => None,
+        })
+    }
+
+    /// Answers the general register an answer for `register` lands in: the
+    /// general register of its place, or `rax`.
+    fn general(&mut self, register: Register) -> Result<u8> {
+        Ok(match self.place(register)? {
+            Place::General(number) => number,
+            _ => RAX,
+        })
+    }
+
+    /// Answers the register `xmm` an answer for `register` lands in: the
+    /// register of its place, or `xmm0`.
+    fn vector(&mut self, register: Register) -> Result<u8> {
+        Ok(match self.place(register)? {
+            Place::Vector(number) => number,
+            _ => XMM0,
+        })
+    }
+
+    /// Answers the integer operand of `register`: its general register or
+    /// its slot, or the general register `scratch` its bits land in.
+    fn integer(&mut self, register: Register, scratch: u8) -> Result<Operand> {
+        match self.place(register)? {
+            Place::General(number) => Ok(self::reg(number)),
+            Place::Slot(slot) => Ok(self::slot(slot)),
+            Place::Known(_) | Place::Vector(_) => {
+                self.get(scratch, register)?;
+                Ok(self::reg(scratch))
+            }
+        }
+    }
+
+    /// Answers the float operand of `register`: its register `xmm` or its
+    /// slot, or the register `xmm` of the number `scratch` its bits land in.
+    fn float_operand(
+        &mut self,
+        register: Register,
+        scratch: u8,
+    ) -> Result<Operand> {
+        match self.place(register)? {
+            Place::Vector(number) => Ok(self::reg(number)),
+            Place::Slot(slot) => Ok(self::slot(slot)),
+            Place::Known(_) | Place::General(_) => {
+                self.fget(scratch, register)?;
+                Ok(self::reg(scratch))
+            }
+        }
     }
 
     /// Loads the bits of `register` at the width of its type into the
-    /// integer register `to`.
+    /// general register `to`.
     fn get(&mut self, to: u8, register: Register) -> Result<()> {
-        let at = self.slot(register)?;
-        self.text.op(&[], self::wide(register.ty), &[0x8b], to, at);
-        Ok(())
+        let wide = self::wide(register.ty);
+        self.read(to, register, wide)
     }
 
-    /// Loads the whole slot of `register` into the integer register `to`.
+    /// Loads the whole bits of `register` into the general register `to`.
     fn load(&mut self, to: u8, register: Register) -> Result<()> {
-        let at = self.slot(register)?;
-        self.text.op(&[], true, &[0x8b], to, at);
+        self.read(to, register, true)
+    }
+
+    /// Loads the bits of `register`, all 64 where `wide` holds and the low 32
+    /// elsewhere, into the general register `to`.
+    fn read(&mut self, to: u8, register: Register, wide: bool) -> Result<()> {
+        match self.place(register)? {
+            Place::Known(bits) => self.text.constant(to, bits),
+            Place::General(number) if number == to => {}
+            Place::General(number) => self.alu(0x89, wide, to, number),
+            Place::Vector(number) => {
+                // movq or movd to, xmm
+                let rm = self::reg(to);
+                self.text.op(&[0x66], wide, &[0x0f, 0x7e], number, rm);
+            }
+            Place::Slot(slot) => {
+                self.text.op(&[], wide, &[0x8b], to, self::slot(slot));
+            }
+        }
         Ok(())
     }
 
-    /// Stores the integer register `from` into the whole slot of `register`.
+    /// Stores the general register `from` into the place of `register`.
     fn put(&mut self, from: u8, register: Register) -> Result<()> {
-        let at = self.slot(register)?;
-        self.text.op(&[], true, &[0x89], from, at);
+        match self.place(register)? {
+            Place::Known(_) => {}
+            Place::General(number) if number == from => {}
+            Place::General(number) => self.alu(0x89, true, number, from),
+            Place::Vector(number) => {
+                // movq xmm, from
+                let rm = self::reg(from);
+                self.text.op(&[0x66], true, &[0x0f, 0x6e], number, rm);
+            }
+            Place::Slot(slot) => {
+                self.text.op(&[], true, &[0x89], from, self::slot(slot));
+            }
+        }
         Ok(())
     }
 
     /// Loads the float `register` holds into the register `xmm` of the
     /// number `to`.
     fn fget(&mut self, to: u8, register: Register) -> Result<()> {
-        let at = self.slot(register)?;
-        let scalar = self::scalar(register.ty);
-        self.text.op(scalar, false, &[0x0f, 0x10], to, at);
+        match self.place(register)? {
+            Place::Known(0) => self.sse(&[], 0x57, to, to),
+            Place::Known(bits) => {
+                // mov rcx, bits; movq xmm, rcx
+                self.text.constant(RCX, bits);
+                let rm = self::reg(RCX);
+                self.text.op(&[0x66], true, &[0x0f, 0x6e], to, rm);
+            }
+            Place::Vector(number) if number == to => {}
+            Place::Vector(number) => self.sse(&[], 0x28, to, number),
+            Place::General(number) => {
+                let rm = self::reg(number);
+                self.text.op(&[0x66], true, &[0x0f, 0x6e], to, rm);
+            }
+            Place::Slot(slot) => {
+                let scalar = self::scalar(register.ty);
+                let at = self::slot(slot);
+                self.text.op(scalar, false, &[0x0f, 0x10], to, at);
+            }
+        }
         Ok(())
     }
 
-    /// Stores the float of the register `xmm` of the number `from` into
-    /// `register`.
+    /// Stores the float of the register `xmm` of the number `from` into the
+    /// place of `register`.
     fn fput(&mut self, from: u8, register: Register) -> Result<()> {
-        let at = self.slot(register)?;
-        let scalar = self::scalar(register.ty);
-        self.text.op(scalar, false, &[0x0f, 0x11], from, at);
+        match self.place(register)? {
+            Place::Known(_) => {}
+            Place::Vector(number) if number == from => {}
+            Place::Vector(number) => self.sse(&[], 0x28, number, from),
+            Place::General(number) => {
+                // movq to, xmm
+                let rm = self::reg(number);
+                self.text.op(&[0x66], true, &[0x0f, 0x7e], from, rm);
+            }
+            Place::Slot(slot) => {
+                let scalar = self::scalar(register.ty);
+                let at = self::slot(slot);
+                self.text.op(scalar, false, &[0x0f, 0x11], from, at);
+            }
+        }
         Ok(())
     }
 
@@ -891,10 +1487,18 @@ impl HostMachine {
                     Binary::Sub => 0x5c,
                     _ => 0x5e,
                 };
-                self.fget(XMM0, a)?;
-                let at = self.slot(b)?;
-                self.text.op(scalar, false, &[0x0f, code], XMM0, at);
-                self.fput(XMM0, to)
+                let into = match self.place(to)? {
+                    Place::Vector(number)
+                        if self.place(b)? != Place::Vector(number) =>
+                    {
+                        number
+                    }
+                    _ => XMM0,
+                };
+                self.fget(into, a)?;
+                let at = self.float_operand(b, XMM1)?;
+                self.text.op(scalar, false, &[0x0f, code], into, at);
+                self.fput(into, to)
             }
         }
     }
@@ -1220,6 +1824,53 @@ pub(crate) fn names(instruction: &Instruction) -> (Vec<Register>, Vec<Label>) {
     (registers, labels)
 }
 
+/// Answers the landing of the jump at `at` of `body` where `label` lands
+/// right after it.
+fn past(body: &[Instruction], at: usize, label: Label) -> Option<Label> {
+    match (body.get(at), body.get(at + 1)) {
+        (Some(&Instruction::Jump(past)), Some(&Instruction::Label(next)))
+            if next == label =>
+        {
+            Some(past)
+        }
+        _ => None,
+    }
+}
+
+/// Answers the condition code `op` sets over values of `ty`, and whether
+/// the comparison reads its operands the other way round.
+fn condition(op: Compare, ty: Type) -> Result<(u8, bool)> {
+    Ok(match (op, ty.float()) {
+        (Compare::Eq, _) => (E, false),
+        (Compare::Ne, _) => (NE, false),
+        (Compare::LtS, false) => (L, false),
+        (Compare::LtU, false) => (B, false),
+        (Compare::GtS, false) => (G, false),
+        (Compare::GtU, false) => (A, false),
+        (Compare::LeS, false) => (LE, false),
+        (Compare::LeU, false) => (BE, false),
+        (Compare::GeS, false) => (GE, false),
+        (Compare::GeU, false) => (AE, false),
+        (Compare::Gt, true) => (A, false),
+        (Compare::Ge, true) => (AE, false),
+        (Compare::Lt, true) => (A, true),
+        (Compare::Le, true) => (AE, true),
+        _ => bail!(InvalidData, "{op:?} lies outside {ty:?}"),
+    })
+}
+
+/// Answers the registers of `registers` renumbered as the passed words they
+/// cross in, from the word `first` on.
+fn numbered(registers: &[Register], first: usize) -> Vec<Register> {
+    (first..)
+        .zip(registers)
+        .map(|(k, each)| Register {
+            index: u32::try_from(k).unwrap_or(u32::MAX),
+            ty: each.ty,
+        })
+        .collect()
+}
+
 /// Answers the bits of the float `x` of `ty`.
 #[expect(
     clippy::as_conversions,
@@ -1259,6 +1910,11 @@ fn power(exponent: u64) -> f64 {
 /// Answers the operand of the integer register `number`.
 const fn reg(number: u8) -> Operand {
     Operand::Register(number)
+}
+
+/// Answers the operand of the slot `slot` of the frame at `rsp`.
+pub(crate) fn slot(slot: u32) -> Operand {
+    self::memory(RSP, None, i64::from(slot) * 8)
 }
 
 /// Answers the prefix of the scalar float operations of `ty`.

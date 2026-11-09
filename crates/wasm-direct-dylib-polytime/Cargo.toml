@@ -29,6 +29,9 @@ npu = ["polytime/machine-npu", "std"]
 # ahead-of-time and the just-in-time backends every lane links.
 runtime-interpreter = ["polytime/backend-interpret"]
 runtime-jit = ["polytime/backend-jit"]
+# Carries the ahead-of-time lane through the LLVM frontend, whose target
+# direction writes native code of the host processor for the host machine.
+runtime-llvm = ["polytime/frontend-llvm"]
 
 # Every PolyASM crate reaches `tracing` through `wasm-direct-core`, so its
 # switch turns their events on as well.

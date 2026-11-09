@@ -28,7 +28,7 @@ tracing = [
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
 serde-json = { workspace = true, features = ["std"] }
 wasm-direct-core = { workspace = true, features = ["builtins-epipe", "clap", "edma-blocking", "epipe-parser", "runtime", "std"] }
-wasm-direct-dylib-polytime = { workspace = true, features = ["clap", "npu", "runtime-interpreter", "runtime-jit"] }
+wasm-direct-dylib-polytime = { workspace = true, features = ["clap", "npu", "runtime-interpreter", "runtime-jit", "runtime-llvm"] }
 wasm-direct-example-base = { workspace = true }
 wasm-direct-example-operators-guest = { workspace = true, features = ["host"] }
 wasm-direct-fs = { workspace = true, features = ["store"] }

@@ -1,8 +1,8 @@
 {
   "name": "data-pond",
   "displayName": "Data Pond",
-  "description": "Open the Data Pond console with VS Code commands, navigation, status, and file editing.",
-  "version": "0.2.14",
+  "description": "Control Data Pond from VS Code with native views, commands, status counts and a dashboard.",
+  "version": "0.3.0",
   "publisher": "ulagbulag",
   "license": "GPL-3.0-or-later WITH Classpath-exception-2.0",
   "repository": {"type": "git", "url": "https://github.com/SmartX-Team/Connected-Data-Lake"},
@@ -16,28 +16,35 @@
   "contributes": {
     "resourceLabelFormatters": [{"scheme": "data-pond", "formatting": {"label": "${path}", "separator": "/"}}],
     "commands": [
-      {"command": "dataPond.openConsole", "title": "Open Console", "category": "Data Pond", "icon": {"light": "assets/data-pond.png", "dark": "assets/data-pond.png"}},
+      {"command": "dataPond.openConsole", "title": "Open Console", "category": "Data Pond", "icon": "$(dashboard)"},
       {"command": "dataPond.showPanel", "title": "Show Panel", "category": "Data Pond"},
-      {"command": "dataPond.signIn", "title": "Sign In", "category": "Data Pond", "icon": "$(account)"},
       {"command": "dataPond.openFiles", "title": "Open Filesystems", "category": "Data Pond", "icon": "$(files)"},
       {"command": "dataPond.openDesktops", "title": "Open Remote Desktops", "category": "Data Pond", "icon": "$(remote)"},
+      {"command": "dataPond.navigate", "title": "Open", "category": "Data Pond"},
       {"command": "dataPond.mount", "title": "Mount on This PC", "category": "Data Pond", "icon": "$(database)"},
+      {"command": "dataPond.unmount", "title": "Unmount", "category": "Data Pond", "icon": "$(debug-disconnect)"},
       {"command": "dataPond.openFolder", "title": "Open in Explorer", "category": "Data Pond", "icon": "$(folder-opened)"},
       {"command": "dataPond.installController", "title": "Install or Reinstall Controller", "category": "Data Pond"}
     ],
-    "viewsContainers": {"activitybar": [{"id": "dataPond", "title": "Data Pond", "icon": "assets/data-pond.png"}]},
-    "views": {"dataPond": [{"id": "dataPond.console", "name": "Data Pond"}]},
+    "viewsContainers": {"activitybar": [{"id": "dataPond", "title": "Data Pond", "icon": "assets/data-pond.svg"}]},
+    "views": {"dataPond": [{"id": "dataPond.console", "name": "Console"}]},
     "menus": {
       "commandPalette": [
+        {"command": "dataPond.navigate", "when": "false"},
         {"command": "dataPond.mount", "when": "false"},
+        {"command": "dataPond.unmount", "when": "false"},
         {"command": "dataPond.openFolder", "when": "false"}
       ],
       "view/item/context": [
-        {"command": "dataPond.openFolder", "when": "view == dataPond.console && viewItem == dataPond.directory", "group": "inline@1"},
-        {"command": "dataPond.mount", "when": "view == dataPond.console && viewItem == dataPond.directory", "group": "inline@2"}
+        {"command": "dataPond.openFolder", "when": "view == dataPond.console && viewItem =~ /^dataPond\\.(directory|mounted)$/", "group": "inline@1"},
+        {"command": "dataPond.mount", "when": "view == dataPond.console && viewItem == dataPond.directory", "group": "inline@2"},
+        {"command": "dataPond.unmount", "when": "view == dataPond.console && viewItem == dataPond.mounted", "group": "inline@2"}
       ],
-      "view/title": [{"command": "dataPond.openConsole", "when": "view == dataPond.console", "group": "navigation"}],
-      "editor/title": [{"command": "dataPond.openConsole", "group": "navigation@1"}]
+      "view/title": [
+        {"command": "dataPond.openConsole", "when": "view == dataPond.console", "group": "navigation@1"},
+        {"command": "dataPond.openFiles", "when": "view == dataPond.console", "group": "navigation@2"},
+        {"command": "dataPond.openDesktops", "when": "view == dataPond.console", "group": "navigation@3"}
+      ]
     }
   }
 }

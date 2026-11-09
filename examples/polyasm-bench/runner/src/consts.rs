@@ -15,8 +15,8 @@ pub(crate) const BENCHMARK_JSON: &str = "benchmark.json";
 pub(crate) const BENCHMARKER: &str = "wasm-direct";
 
 /// The benchmarker features a run takes by default.
-pub(crate) const BENCHMARKER_FEATURES: &str =
-    "bench,dylib-polytime,dylib-wasm-wasmtime,runtime-interpreter,runtime-jit";
+pub(crate) const BENCHMARKER_FEATURES: &str = "bench,dylib-polytime,\
+    dylib-wasm-wasmtime,runtime-interpreter,runtime-jit,runtime-llvm";
 
 /// Where every build tree, artifact and record of a run stands by default.
 pub(crate) const BUILD_ROOT: &str = "target/polyasm-bench";

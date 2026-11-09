@@ -40,6 +40,10 @@ pub struct Connection {
     pub parameters: Parameters,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<crate::nvme::Namespace>,
+    // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+    // A local console client names the console origin the controller admits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 impl Connection {
@@ -392,7 +396,13 @@ async fn bounded<T>(
 }
 
 async fn connect(connection: &Connection) -> Result<(Socket, Option<u32>)> {
-    let mut socket = Socket::connect(&connection.url).await?;
+    let origin = connection.origin.as_deref().map(|origin| [(ORIGIN, origin)]);
+    let mut socket = Socket::connect_with_headers(
+        &connection.url,
+        None,
+        origin.as_ref().map_or(&[][..], |headers| &headers[..]),
+    )
+    .await?;
     let result = async {
         let (mut receiver, sender) = socket.split();
         // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."

@@ -23,8 +23,8 @@
 | A17     | Local-controller mount routing                                           | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | -                     | 2026-10-30T18:24:07Z     |
 | A18 | Mounted drive letters and existing-editor visibility | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-11-07T09:03:37Z |
 | A19     | Local HTTP resource backend and stateless console boundary               | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | -                     | 2026-10-30T22:05:18Z     |
-| A20 | Direct resource connection and VPN hole punching | ☐ 부재 | ☑ 실행가능 | ☐ 구현금지 | - | 2026-11-02T22:03:08Z |
-| A21 | Controller transport selection and low-volume relay rendezvous | ☐ 부재 | ☑ 실행가능 | ☐ 구현금지 | - | 2026-11-01T22:05:19Z |
+| A20 | Direct resource connection and VPN hole punching | ☐ 구현중 | ☑ 실행가능 | ☐ 구현금지 | controller_worker | - |
+| A21 | Controller transport selection and low-volume relay rendezvous | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | - | - |
 | A22     | latest-tag image publication and prior-image cleanup                     | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | -                        |
 | A23     | static/public assets in a separate SCRATCH image volume                  | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T17:07:39Z     |
 | A24     | Controller migration cleanup                                             | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | -                     | 2026-10-30T22:24:29Z     |
@@ -36,9 +36,9 @@
 | A30     | NVMe-over-WebSocket bandwidth and latency optimization                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | A31     | Automatic response-system and channel configuration                      | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | A32     | Channel response exercise and learned-rule improvement                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
-| A33     | VSCode-native console shell, commands, counts, panels, and actions       | ☐ 부재 | ☐ 부재 | ☐ 부재 | -                     | -                        |
-| A34     | VSCode controller detection, consent, and unified installation command   | ☐ 부재 | ☐ 부재 | ☐ 부재 | -                     | -                        |
-| A35 | Local Windows control | ☐ 구현중 | 관계없음 | 관계없음 | controller_worker | - |
+| A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☐ 부재 | ☐ 부재 | - | - |
+| A34 | VSCode controller detection, consent, and unified installation command | ☑ 실행가능 | ☐ 부재 | ☐ 부재 | - | - |
+| A35 | Local Windows control | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A36 | x86_64 and aarch64 native packages and controllers | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B02     | Installation introduction                                                | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:43:35Z     |
 | B03     | OS detection and symbols                                                 | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:44:35Z     |
@@ -60,7 +60,7 @@
 | B19     | Subsystem task and queue ownership                                       | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | -                     | 2026-11-01T08:06:24Z     |
 | B20 | Subsystem feature and runtime selection | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | - | 2026-10-30T21:46:28Z |
 | B21 | Empty-feature idle runtime | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | - | 2026-11-02T06:28:52Z |
-| B22 | Windows VPN connectivity | ☐ 부재 | ☑ 실행가능 | ☐ 구현금지 | - | - |
+| B22 | Windows VPN connectivity | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | - | - |
 | B23 | Connection-preserving DLL handoff | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B24 | Connection-preserving resident rollout | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B25     | Release discovery and update polling                                     | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현금지 | -                     | 2026-10-30T22:08:57Z     |
@@ -82,7 +82,7 @@
 | D02     | All eight Store README requirements and Data Pond name                   | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:01:28.043Z |
 | D03     | Unsigned package, fallback EXE and installation identity                 | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:57:40Z     |
 | D04 | Data usage, reset and complete product removal | ☐ 구현금지 | 관계없음 | 관계없음 | - | 2026-11-07T09:22:46Z |
-| D05 | Automatic update and constrained recovery | ☐ 부재 | 관계없음 | 관계없음 | - | 2026-10-30T17:53:00Z |
+| D05 | Automatic update and constrained recovery | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D06     | Anonymous public HTTP semantics                                          | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | -                        |
 | D07     | Independent KV PolyASM product                                           | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | -                        |
 | D08     | Independent generic relay product                                        | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | -                        |

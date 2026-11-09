@@ -1,22 +1,31 @@
 //! The host Machine, whose target is the x86-64 processor running the
 //! process.
 //!
-//! The machine writes each record as one native function over a frame of
-//! eight-byte slots, one slot per virtual register, and maps the function
-//! executable at the close of the record. Every base instruction becomes
-//! x86-64 instructions over the slots, a call enters the code of its record
-//! through the code table, and every run enters on a stack the machine maps,
-//! whose frames trap past the budget of that stack. Block
-//! moves for `MemoryCopy` and `MemoryFill`, the globals, the growth of linear
-//! memory and imports reach the engines of the machine through one entry. The
-//! record of an extension function of the math, matrix, cipher and vector sets
-//! enters its engine through a second entry, which runs the function of its
-//! set as the host processor spells it. The machine holds the guest
-//! state, linear memory at one address for its whole life and the globals
-//! of the program it lays, and `Environment::enter` runs the code of a
-//! record on that state.
+//! The machine writes each record as one native function and maps the
+//! function executable at the close of the record. The layout of the record
+//! gives each virtual register a general register, a register `xmm` or an
+//! eight-byte slot of the frame from its live range, slots taken again past
+//! their ranges, and the frame starts at zero in the registers alone that
+//! live at the entry. Every base instruction becomes x86-64 instructions over
+//! those places, a call enters the code of its record through the code
+//! table, and every run enters on a stack the machine maps, whose frames trap
+//! past the budget of that stack. `MemoryCopy` and `MemoryFill` call their
+//! engine entries, the growth of linear memory and imports reach the engines
+//! of the machine through one entry, and the globals stand in bits the native
+//! code reads and writes during each run. The record of an extension function
+//! of the math, matrix, cipher, vector and memory sets enters its engine
+//! through a second entry, which runs the function of its set as the host
+//! processor spells it. The machine holds the guest state, linear memory at one
+//! address for its whole life and the globals of the program it lays, and
+//! `Environment::enter` runs the code of a record on that state.
+//!
+//! `Machine::load` takes the object of native code a frontend compiles for
+//! the processor running the process: the machine lays its sections in one
+//! mapping, links its relocations, and enters each record through the
+//! function of the object from then on, over the [`Native`] words at the head
+//! of the state.
 
-#![feature(macro_metavar_expr_concat)]
+#![feature(macro_metavar_expr_concat, sync_unsafe_cell, thread_local)]
 #![no_std]
 
 extern crate alloc;
@@ -25,26 +34,30 @@ mod consts;
 mod emit;
 mod engine;
 mod extension;
+mod layout;
+mod memory;
+mod object;
 mod text;
 
-use ::alloc::{boxed::Box, vec, vec::Vec};
+use ::alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use ::core::{
     fmt,
     iter::repeat_with,
-    mem::{take, transmute},
+    mem::{replace, take, transmute},
     ptr,
 };
 use ::libc::{
     MAP_ANONYMOUS, MAP_FAILED, MAP_NORESERVE, MAP_PRIVATE, PROT_EXEC,
-    PROT_READ, PROT_WRITE, c_void,
+    PROT_NONE, PROT_READ, PROT_WRITE, c_void,
 };
 use ::polytime_core::{
     Result,
     consts::PAGE,
     ir::{
-        Architecture, Attributes, Extension, Instruction, Program, Type, Value,
+        Architecture, Attributes, Extension, Import, Instruction, Program,
+        Record, Type, Value,
     },
-    machine::{Capabilities, Environment, Machine},
+    machine::{Capabilities, Emitter, Environment, Machine, Native},
 };
 use ::wasm_direct_core::{
     error::{Error, bail},
@@ -53,12 +66,18 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        ABSENT, ABSENT_CODE, ACCELERATES, ENTER, EXTENSIONS, RESERVE, ROOM,
-        SPELLS, STACK, TRAP,
+        ABSENT, ABSENT_CODE, ACCELERATES, ENTER, EXTENSIONS, LEAVE, NATIVE,
+        ROOM, SPELLS, STACK, TRAP,
     },
     extension::{Engine, Function},
+    layout::Layout,
+    memory::Linear,
     text::Text,
 };
+
+/// The engine entry of a bulk move of linear memory over the state, its
+/// target, its value or source, and its length.
+type Bulk = extern "C" fn(*mut State, u64, u64, u64) -> u32;
 
 /// The answer of the consumer to an import: linear memory, the ordinal of the
 /// import, its arguments and its results.
@@ -67,19 +86,25 @@ type Answer = dyn FnMut(&mut [u8], u32, &[Value], &mut [Value]) -> Result<()>
     + Sync;
 
 /// The Machine of the host processor; `HostMachine::try_from(&program)` lays
-/// the guest state of `program` ahead of every record, and
+/// the guest state of `program` ahead of every record,
 /// `HostMachine::try_from((&program, host))` hands every import to `host`, the
-/// answer of the consumer over linear memory.
+/// answer of the consumer over linear memory, and
+/// `HostMachine::try_from((&program, host, &machine))` runs the native code
+/// `machine` holds over a guest state of its own.
 #[derive(Debug, Default)]
 pub struct HostMachine {
     /// The guest state the native code runs on.
     state: State,
-    /// The code and the result types of each record the machine closes.
-    laid: Vec<Option<Laid>>,
+    /// The code of each record the machine closes.
+    laid: Vec<Option<Code>>,
+    /// The code each run of a record enters, by ordinal.
+    doors: Vec<Door>,
     /// The code of every record outside the machine.
     absent: Option<Code>,
     /// The stack every run enters on and the code of `ENTER`.
     stack: Option<(Code, Code)>,
+    /// The native code a frontend compiles, which the machine loads.
+    native: Option<Arc<Loaded>>,
     /// The ordinal of the open record.
     open: Option<usize>,
     /// The text of the open record.
@@ -114,6 +139,27 @@ where
     }
 }
 
+/// Lays a fresh guest state of `program` over the native code `machine`
+/// holds, which every instance shares, and hands every import to `host`.
+impl<H> TryFrom<(&Program, H, &HostMachine)> for HostMachine
+where
+    H: FnMut(&mut [u8], u32, &[Value], &mut [Value]) -> Result<()>,
+    H: Send + Sync + 'static,
+{
+    type Error = Error;
+
+    fn try_from(
+        (program, host, machine): (&Program, H, &HostMachine),
+    ) -> Result<Self> {
+        let mut fresh = Self::try_from((program, host))?;
+        fresh.native.clone_from(&machine.native);
+        fresh.state.native.trap = machine.state.native.trap;
+        fresh.state.code = machine.state.code;
+        fresh.open_doors();
+        Ok(fresh)
+    }
+}
+
 /// The guest state of the host: linear memory, the globals and the code of
 /// the records the machine closes.
 impl Environment for HostMachine {
@@ -122,13 +168,18 @@ impl Environment for HostMachine {
     }
 
     fn grow(&mut self, pages: u64) -> Option<u64> {
-        let before = engine::grow(&mut self.state.linear, pages);
+        let before = self.state.linear.grow(pages);
         self.state.refresh();
         before
     }
 
     fn globals(&mut self) -> &mut [Value] {
-        &mut self.state.globals
+        let state = &mut self.state;
+        for (value, &cell) in state.globals.iter_mut().zip(&state.bits) {
+            *value = engine::value(value.ty(), cell);
+        }
+        state.handed = true;
+        &mut state.globals
     }
 
     fn host(
@@ -141,46 +192,46 @@ impl Environment for HostMachine {
         engine::host(host, linear, import, arguments, results)
     }
 
+    #[inline(always)]
     fn enter(
         &mut self,
         record: u32,
         arguments: &[Value],
         results: &mut [Value],
     ) -> Result<()> {
-        let laid = self.laid.get(record.to_usize()).and_then(Option::as_ref);
-        let (Some(laid), Some((stack, enter))) = (laid, &self.stack) else {
-            bail!(Unsupported, "record {record} lies outside this environment")
+        let door = self.doors.get(record.to_usize());
+        let top = self.stack.as_ref().map(|(it, _)| it.at + it.length);
+        let Some((door, top)) = door.filter(|it| it.entry != 0).zip(top) else {
+            return self::outside(record);
         };
         let state = &mut self.state;
         let count = arguments.len().max(results.len());
         if state.passed.len() < count {
-            state.passed.resize(count, 0);
+            state.widen(count);
         }
-        state.passed.fill(0);
+        if arguments.len() < count {
+            state.passed[arguments.len()..count].fill(0);
+        }
         for (word, &value) in state.passed.iter_mut().zip(arguments) {
             *word = engine::bits(value);
         }
-        state.limit = stack.at + ROOM;
-        state.refresh();
-        let code = ptr::with_exposed_provenance::<()>(enter.at);
-        // SAFETY: the mapping holds `ENTER`, which calls the code the machine
-        // wrote for the record on the stack whose top it takes: a function of
-        // the C calling convention over the state, which spans the slots of
-        // every frame, the code table and the passed words the code reaches.
+        if replace(&mut state.handed, false) {
+            for (cell, &value) in state.bits.iter_mut().zip(&state.globals) {
+                *cell = engine::bits(value);
+            }
+        }
+        let code = ptr::with_exposed_provenance::<()>(door.enter);
+        // SAFETY: the mapping holds `ENTER` or `NATIVE`, which calls the code
+        // of the record on the stack whose top it takes: a function of the C
+        // calling convention over the state, which spans the slots of every
+        // frame, the code table and the passed words the code reaches.
         let run: extern "C" fn(*mut State, usize, usize) -> u32 =
             unsafe { transmute(code) };
-        let status = run(state, laid.code.at, stack.at + stack.length);
-        if let Some(stop) = state.stop.take() {
-            return Err(stop);
+        let status = memory::within(state, || run(state, door.entry, top));
+        if status != 0 {
+            state.stopped(record, status)?;
         }
-        match status {
-            TRAP => bail!(Interrupted, "record {record} traps"),
-            ABSENT => {
-                bail!(Unsupported, "record {record} calls off this machine")
-            }
-            _ => {}
-        }
-        let answers = results.iter_mut().zip(&state.passed).zip(&laid.results);
+        let answers = results.iter_mut().zip(&state.passed).zip(&door.results);
         for ((answer, &word), &ty) in answers {
             *answer = engine::value(ty, word);
         }
@@ -189,8 +240,8 @@ impl Environment for HostMachine {
 }
 
 /// The x86-64 target of the host, which spells the families of `SPELLS` and
-/// accelerates the memory family and the math, matrix, cipher and vector
-/// sets.
+/// accelerates the memory family and the math, matrix, cipher, vector and
+/// memory sets.
 impl Machine for HostMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -204,6 +255,52 @@ impl Machine for HostMachine {
 
     fn accelerates(&self, extension: &Extension) -> bool {
         Function::of(extension).is_some()
+    }
+
+    /// Answers the bytes of the mapping of linear memory, every byte of it
+    /// past the end of linear memory open to zero accesses, whose faults in
+    /// native code trap the run.
+    fn guards(&self) -> u64 {
+        if SPELLS.is_empty() {
+            return 0;
+        }
+        self.state.linear.reach()
+    }
+
+    /// Lays the sections of the objects in one mapping, links them and enters
+    /// each record through its function `e<k>` from then on, `NATIVE` saving
+    /// every register the C calling convention keeps and `LEAVE` taking them
+    /// back at a trap.
+    fn load(&mut self, program: &Program, objects: &[Vec<u8>]) -> Result<bool> {
+        if SPELLS.is_empty() {
+            return Ok(false);
+        }
+        if self.absent.is_none() {
+            self.lay(program)?;
+        }
+        let head = [&NATIVE[..], &LEAVE[..]].concat();
+        let records = program.records.len();
+        let (code, entries) = object::link(&head, objects, records)?;
+        let leave = ptr::with_exposed_provenance::<()>(code.at + NATIVE.len());
+        // SAFETY: the mapping holds `LEAVE` there, a function of the C calling
+        // convention over the state that leaves the run `NATIVE` entered.
+        let leave: extern "C" fn(*mut Native) = unsafe { transmute(leave) };
+        self.state.native.trap = Some(leave);
+        self.state.code = (code.at, code.at + code.length);
+        memory::hold();
+        let whole = entries.iter().all(|&at| at != 0);
+        let alone = program.records.iter().map(|each| {
+            let extension = each.extension.as_ref();
+            whole && !extension.is_some_and(|it| self.accelerates(it))
+        });
+        let alone = alone.collect();
+        self.native = Some(Arc::new(Loaded {
+            code,
+            entries,
+            alone,
+        }));
+        self.open_doors();
+        Ok(true)
     }
 
     fn open(&mut self, program: &Program, record: u32) -> Result<()> {
@@ -220,6 +317,9 @@ impl Machine for HostMachine {
         };
         self.text = Text::default();
         self.open = Some(ordinal);
+        if self.alone(ordinal) {
+            return Ok(());
+        }
         for &each in &source.parameters {
             self.text.raise(each);
         }
@@ -229,29 +329,71 @@ impl Machine for HostMachine {
             labels.into_iter().for_each(|each| self.text.name(each));
         }
         self.text.results.clone_from(&source.results);
+        let (registers, labels) = (self.text.registers, self.text.labels);
+        let (parameters, body) = (&source.parameters, &source.body);
+        self.text.layout = Layout::lay(parameters, body, registers, labels);
         self.text.prologue();
-        self.take(&source.parameters)
+        self.take(&source.parameters, 0)
+    }
+
+    /// Writes the engine of the extension function `record` holds where this
+    /// machine accelerates the function, and its body elsewhere.
+    fn emit_record(&mut self, record: &Record) -> Result<()> {
+        match record.extension {
+            Some(ref extension) if self.accelerates(extension) => {
+                self.emit_extension(extension, record)
+            }
+            _ if self.open.is_some_and(|k| self.alone(k)) => Ok(()),
+            _ => self.body(&record.body),
+        }
     }
 
     fn close(&mut self) -> Result<usize> {
         let Some(ordinal) = self.open.take() else {
             bail!(InvalidInput, "a close arrives with zero records open")
         };
+        if self.alone(ordinal) {
+            return Ok(0);
+        }
         let mut text = take(&mut self.text);
         text.finish()?;
         let code = self::map(&text.bytes)?;
         self.state.table[ordinal] = code.at;
         self.state.services[ordinal] = text.services;
         self.state.engines[ordinal] = text.engine;
-        self.laid[ordinal] = Some(Laid {
-            code,
-            results: text.results,
-        });
+        let native =
+            self.native.as_ref().and_then(|it| it.entries.get(ordinal));
+        if let Some(((_, enter), door)) = (self.stack.as_ref())
+            .zip(self.doors.get_mut(ordinal))
+            .filter(|_| native.is_none_or(|&at| at == 0))
+        {
+            (door.enter, door.entry) = (enter.at, code.at);
+        }
+        self.laid[ordinal] = Some(code);
         Ok(text.bytes.len())
     }
 }
 
 impl HostMachine {
+    /// Answers `true` where the native code alone runs the record of
+    /// `ordinal`, whose code the machine then writes zero bytes of.
+    fn alone(&self, ordinal: usize) -> bool {
+        let alone = self.native.as_ref().map(|each| each.alone.get(ordinal));
+        alone.flatten() == Some(&true)
+    }
+
+    /// Opens the door of each record the loaded native code defines.
+    fn open_doors(&mut self) {
+        let Some(native) = self.native.as_ref() else {
+            return;
+        };
+        for (door, &entry) in self.doors.iter_mut().zip(&native.entries) {
+            if entry != 0 {
+                (door.enter, door.entry) = (native.code.at, entry);
+            }
+        }
+    }
+
     /// Lays linear memory, its data, the globals and the code table of
     /// `program`, each record outside the machine until it closes.
     fn lay(&mut self, program: &Program) -> Result<()> {
@@ -259,13 +401,10 @@ impl HostMachine {
         let bytes = pages
             .checked_mul(PAGE)
             .and_then(|n| usize::try_from(n).ok());
-        let mut linear = Vec::new();
-        let reserved =
-            |&n: &usize| linear.try_reserve_exact(n.max(RESERVE)).is_ok();
-        let Some(bytes) = bytes.filter(reserved) else {
+        let Some(bytes) = bytes else {
             bail!(OutOfMemory, "{pages} pages pass the memory of the host")
         };
-        linear.resize(bytes, 0);
+        let mut linear = Linear::map(bytes)?;
         for data in &program.data {
             let start = usize::try_from(data.at).ok();
             let span = |at: usize| Some(at..at.checked_add(data.bytes.len())?);
@@ -277,47 +416,68 @@ impl HostMachine {
         }
         let absent = self::map(&ABSENT_CODE)?;
         let count = program.records.len();
+        let stack = self::fresh(STACK)?;
         self.state = State {
             linear,
             globals: program.globals.clone(),
+            bits: program.globals.iter().copied().map(engine::bits).collect(),
             table: vec![absent.at; count],
             services: vec![Vec::new(); count],
             engines: vec![None; count],
+            imports: program.imports.clone(),
             ..State::default()
         };
+        self.state.native.limit = stack.at + ROOM;
         self.state.refresh();
         self.laid = repeat_with(|| None).take(count).collect();
+        let door = |each: &Record| Door {
+            results: each.results.clone(),
+            ..Door::default()
+        };
+        self.doors = program.records.iter().map(door).collect();
         self.absent = Some(absent);
-        self.stack = Some((self::fresh(STACK)?, self::map(&ENTER)?));
+        self.stack = Some((stack, self::map(&ENTER)?));
         Ok(())
     }
 }
 
 /// The guest state of the machine. The native code reads the leading words
-/// at the offsets `consts` names.
+/// at the offsets `consts` names: the [`Native`] words, the words of the
+/// leave and the code table.
 #[repr(C)]
 #[derive(Debug, Default)]
 struct State {
-    /// The address of linear memory.
-    memory: usize,
-    /// The bytes linear memory spans.
-    bytes: u64,
-    /// The address of the words a call passes and a return answers.
-    words: usize,
+    /// The words every native code reads: linear memory, the passed words,
+    /// the limit of the frames, the globals and the entries of the engines.
+    native: Native,
+    /// The stack address of the saves of `NATIVE`, which every leave of the
+    /// native code of a frontend takes again.
+    resume: usize,
     /// The address of the code of each record, by ordinal.
     entries: usize,
     /// The count of records the code table spans.
     records: u64,
-    /// The lowest stack address a frame of the run reaches.
-    limit: usize,
     /// The engine entry.
     serve: Option<extern "C" fn(*mut State, *mut u64, u32, u32) -> u32>,
-    /// The entry of the engines of extension functions.
-    extend: Option<extern "C" fn(*mut State, *mut u64, u32) -> u32>,
+    /// The engine entry of `MemoryCopy`.
+    copy: Option<Bulk>,
+    /// The engine entry of `MemoryFill`.
+    fill: Option<Bulk>,
+    /// The imports of the program, by ordinal.
+    imports: Vec<Import>,
     /// Linear memory, which grows inside the capacity `lay` reserves once.
-    linear: Vec<u8>,
+    linear: Linear,
+    /// The addresses of the native code the machine loads, from the first
+    /// byte to the end, `LEAVE` lying `NATIVE` bytes past the first.
+    code: (usize, usize),
     /// The globals.
     globals: Vec<Value>,
+    /// The bits of each global, which the native code reads and writes during
+    /// a run.
+    bits: Vec<u64>,
+    /// Whether the consumer holds the globals, whose values the next run
+    /// takes into the bits.
+    handed: bool,
     /// The words a call passes and a return answers.
     passed: Vec<u64>,
     /// The address of the code of each record, by ordinal.
@@ -333,15 +493,45 @@ struct State {
 }
 
 impl State {
+    /// Widens the passed words to `count` words and writes the addresses the
+    /// native code reads.
+    #[cold]
+    fn widen(&mut self, count: usize) {
+        self.passed.resize(count, 0);
+        self.refresh();
+    }
+
+    /// Answers the stop of a run of `record` that answered `status`: the stop
+    /// of the engine that stopped it, its trap or its call off this machine.
+    #[cold]
+    fn stopped(&mut self, record: u32, status: u32) -> Result<()> {
+        if let Some(stop) = self.stop.take() {
+            return Err(stop);
+        }
+        match status {
+            TRAP => bail!(Interrupted, "record {record} traps"),
+            ABSENT => {
+                bail!(Unsupported, "record {record} calls off this machine")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Writes the addresses and the counts the native code reads.
     fn refresh(&mut self) {
-        self.memory = self.linear.as_mut_ptr().expose_provenance();
-        self.bytes = self.linear.len().to_u64();
-        self.words = self.passed.as_mut_ptr().expose_provenance();
+        let native = &mut self.native;
+        native.memory = self.linear.as_mut_ptr().expose_provenance();
+        native.bytes = self.linear.len().to_u64();
+        native.words = self.passed.as_mut_ptr().expose_provenance();
+        native.globals = self.bits.as_mut_ptr().expose_provenance();
+        native.host = Some(engine::imported);
+        native.grow = Some(engine::grown);
+        native.extend = Some(engine::extend);
         self.entries = self.table.as_ptr().expose_provenance();
         self.records = self.table.len().to_u64();
         self.serve = Some(engine::service);
-        self.extend = Some(engine::extend);
+        self.copy = Some(engine::copy);
+        self.fill = Some(engine::fill);
     }
 }
 
@@ -355,11 +545,30 @@ impl fmt::Debug for Host {
     }
 }
 
-/// The code of one closed record and the types of the values it returns.
+/// The native code a frontend compiles for the records of a program.
 #[derive(Debug)]
-struct Laid {
-    /// The code.
+struct Loaded {
+    /// The code of `NATIVE`, then of `LEAVE`, then the sections of the
+    /// object.
     code: Code,
+    /// The address of the function that enters each record, or zero where
+    /// the object holds none, by ordinal.
+    entries: Vec<usize>,
+    /// Whether the native code alone runs each record, by ordinal: every
+    /// record where the objects define the function of each record, but the
+    /// records of the extension functions the machine accelerates.
+    alone: Vec<bool>,
+}
+
+/// The code a run of one record enters and the types of the values it
+/// returns.
+#[derive(Clone, Debug, Default)]
+struct Door {
+    /// The address of `ENTER` or `NATIVE`, which calls the code of the record
+    /// on the stack of the machine.
+    enter: usize,
+    /// The address of the code of the record, zero outside the machine.
+    entry: usize,
     /// The types of the values the record returns.
     results: Vec<Type>,
 }
@@ -382,6 +591,12 @@ impl Drop for Code {
     }
 }
 
+/// Answers the stop of an entry of `record`, which lies outside the machine.
+#[cold]
+fn outside(record: u32) -> Result<()> {
+    bail!(Unsupported, "record {record} lies outside this environment")
+}
+
 /// Maps `length` fresh writable bytes, each page taken at its first touch,
 /// and answers the mapping.
 fn fresh(length: usize) -> Result<Code> {
@@ -402,9 +617,31 @@ fn fresh(length: usize) -> Result<Code> {
     })
 }
 
+/// Maps `length` bytes open to zero accesses, which no page backs, and
+/// answers the mapping.
+fn reserve(length: usize) -> Result<Code> {
+    let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+    // SAFETY: an anonymous private mapping takes fresh pages of the process.
+    let at = unsafe {
+        ::libc::mmap(ptr::null_mut(), length, PROT_NONE, flags, -1, 0)
+    };
+    if at == MAP_FAILED {
+        bail!(OutOfMemory, "the host maps zero pages for {length} bytes")
+    }
+    Ok(Code {
+        at: at.expose_provenance(),
+        length,
+    })
+}
+
 /// Maps `text` executable and answers the mapping.
 fn map(text: &[u8]) -> Result<Code> {
-    let code = self::fresh(text.len().max(1))?;
+    self::fill(self::fresh(text.len().max(1))?, text)
+}
+
+/// Copies `text` into the head of the fresh mapping `code`, which spans it,
+/// maps `code` executable and answers it.
+fn fill(code: Code, text: &[u8]) -> Result<Code> {
     let at = ptr::with_exposed_provenance_mut::<c_void>(code.at);
     let length = code.length;
     // SAFETY: the mapping spans `length` writable bytes, the text among them.

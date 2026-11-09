@@ -7,8 +7,8 @@
 use ::alloc::vec::Vec;
 use ::polytime_core::{
     Result,
-    consts::PAGE,
     ir::{Binary, Instruction, Register, Type, Unary, Value},
+    machine::Native,
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -66,13 +66,13 @@ pub(crate) extern "C" fn service(
 /// Runs the engine of the extension function of `record` over the frame at
 /// `frame`, and answers zero, or `STOP` with the stop in the state.
 pub(crate) extern "C" fn extend(
-    state: *mut State,
+    state: *mut Native,
     frame: *mut u64,
     record: u32,
 ) -> u32 {
     // SAFETY: the native code passes the state of the machine it runs on,
-    // which the run borrows whole.
-    let state = unsafe { &mut *state };
+    // which opens with its native words and which the run borrows whole.
+    let state = unsafe { &mut *state.cast::<State>() };
     let frame = Frame(frame);
     let engine = state.engines.get(record.to_usize());
     let Some(Some(Engine {
@@ -92,9 +92,94 @@ pub(crate) extern "C" fn extend(
     let count = parameters.len().min(PARAMETERS);
     match function.run(&mut state.linear, &words[..count]) {
         Ok(answer) => {
-            for (&to, bits) in results.iter().zip(answer) {
+            for (&to, bits) in results.iter().zip(answer.into_iter().flatten()) {
                 frame.set(to, bits);
             }
+            0
+        }
+        Err(stop) => {
+            state.stop = Some(stop);
+            STOP
+        }
+    }
+}
+
+/// Runs the import `import` for native code over the words at `words`, its
+/// arguments from the first word on and its results in their place, and
+/// answers zero, or `STOP` with the stop in the state.
+pub(crate) extern "C" fn imported(
+    state: *mut Native,
+    import: u32,
+    words: *mut u64,
+) -> u32 {
+    // SAFETY: the native code passes the state of the machine it runs on,
+    // which opens with its native words and which the run borrows whole.
+    let state = unsafe { &mut *state.cast::<State>() };
+    let served = self::import(state, import, Frame(words));
+    state.refresh();
+    match served {
+        Ok(()) => 0,
+        Err(stop) => {
+            state.stop = Some(stop);
+            STOP
+        }
+    }
+}
+
+/// Grows linear memory by `pages` for native code, and answers the pages
+/// before, or every bit set past the capacity the machine reserves.
+pub(crate) extern "C" fn grown(state: *mut Native, pages: u64) -> u64 {
+    // SAFETY: the native code passes the state of the machine it runs on,
+    // which opens with its native words and which the run borrows whole.
+    let state = unsafe { &mut *state.cast::<State>() };
+    let before = state.linear.grow(pages);
+    state.refresh();
+    before.unwrap_or(u64::MAX)
+}
+
+/// Copies `length` bytes of linear memory from `from` to `to`, the regions
+/// apart or overlapping, and answers zero, or `STOP` with the trap of a region
+/// past the end in the state.
+pub(crate) extern "C" fn copy(
+    state: *mut State,
+    to: u64,
+    from: u64,
+    length: u64,
+) -> u32 {
+    // SAFETY: the native code passes the state of the machine it runs on,
+    // which the run borrows whole.
+    let state = unsafe { &mut *state };
+    let linear = &mut state.linear;
+    let source = self::span(linear, from, length, 1);
+    match source.and_then(|from| Ok((from, self::span(linear, to, length, 1)?)))
+    {
+        Ok((from, to)) => {
+            linear.copy_within(from..from + length.to_usize(), to);
+            0
+        }
+        Err(stop) => {
+            state.stop = Some(stop);
+            STOP
+        }
+    }
+}
+
+/// Fills `length` bytes of linear memory from `to` on with the low byte of
+/// `value`, and answers zero, or `STOP` with the trap of a region past the
+/// end in the state.
+pub(crate) extern "C" fn fill(
+    state: *mut State,
+    to: u64,
+    value: u64,
+    length: u64,
+) -> u32 {
+    // SAFETY: the native code passes the state of the machine it runs on,
+    // which the run borrows whole.
+    let state = unsafe { &mut *state };
+    match self::span(&state.linear, to, length, 1) {
+        Ok(to) => {
+            let byte = value.to_le_bytes()[0];
+            state.linear[to..to + length.to_usize()].fill(byte);
             0
         }
         Err(stop) => {
@@ -153,7 +238,7 @@ fn serve(
             *held = self::value(from.ty, frame.get(from));
         }
         Instruction::MemoryGrow { to, pages } => {
-            let before = self::grow(linear, frame.get(pages));
+            let before = linear.grow(frame.get(pages));
             frame.set(to, before.unwrap_or(u64::MAX));
         }
         Instruction::MemoryCopy { to, from, length } => {
@@ -173,6 +258,36 @@ fn serve(
     Ok(())
 }
 
+/// Runs the import `import` over `frame`, its arguments from the first word
+/// on and its results in their place.
+fn import(state: &mut State, import: u32, frame: Frame) -> Result<()> {
+    let State {
+        linear,
+        host,
+        imports,
+        ..
+    } = state;
+    let Some(each) = imports.get(import.to_usize()) else {
+        bail!(InvalidData, "import {import} lies past the end")
+    };
+    let word =
+        |(index, &ty)| self::value(ty, frame.get(Register { index, ty }));
+    let given: Vec<_> = (0..).zip(&each.parameters).map(word).collect();
+    let mut held: Vec<_> =
+        each.results.iter().map(|&ty| self::value(ty, 0)).collect();
+    self::host(host, linear, import, &given, &mut held)?;
+    for (index, &value) in (0..).zip(&held) {
+        frame.set(
+            Register {
+                index,
+                ty: value.ty(),
+            },
+            self::bits(value),
+        );
+    }
+    Ok(())
+}
+
 /// Runs the import `import` on `arguments` through the answer of the consumer
 /// over `linear` and writes its answers into `results`.
 pub(crate) fn host(
@@ -186,16 +301,6 @@ pub(crate) fn host(
         bail!(Unsupported, "import {import} lies outside this environment")
     };
     answer(linear, import, arguments, results)
-}
-
-/// Grows linear memory by `pages` in place and answers the count of pages
-/// before, or `None` past the capacity the machine reserves.
-pub(crate) fn grow(linear: &mut Vec<u8>, pages: u64) -> Option<u64> {
-    let before = linear.len().to_u64() / PAGE;
-    let extra = usize::try_from(pages.checked_mul(PAGE)?).ok()?;
-    let total = linear.len().checked_add(extra)?;
-    (total <= linear.capacity()).then(|| linear.resize(total, 0))?;
-    Some(before)
 }
 
 /// Answers the offset of the region of `count` elements of `n` bytes at
@@ -263,7 +368,7 @@ pub(crate) fn value(ty: Type, bits: u64) -> Value {
 }
 
 /// Answers the low 32 bits of `number`.
-fn low(number: u64) -> u32 {
+pub(crate) fn low(number: u64) -> u32 {
     let [a, b, c, d, ..] = number.to_le_bytes();
     u32::from_le_bytes([a, b, c, d])
 }

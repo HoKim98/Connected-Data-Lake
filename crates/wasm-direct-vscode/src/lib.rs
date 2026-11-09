@@ -1,4 +1,4 @@
-//! Data Pond's Windows VS Code application and native installation owner.
+//! Data Pond's Windows VS Code console and native installation owner.
 
 #![cfg_attr(
     all(windows, any(feature = "console", feature = "installer")),
@@ -9,6 +9,8 @@ extern crate alloc;
 
 #[cfg(all(windows, feature = "console"))]
 mod connection;
+#[cfg(feature = "console")]
+mod console;
 mod consts;
 #[cfg(all(windows, feature = "filesystem"))]
 mod filesystem;
@@ -23,7 +25,8 @@ pub fn console_options() -> String {
     consts::CONSOLE_OPTIONS.into()
 }
 
-// 교시: "VS Code 에 당장 에이전트를 붙여라."
+// 교시: "vscode 지원을 추가한다. 즉, vscode extension 형태로도 컨트롤러를
+// 설치하고, 콘솔 제어가 가능하게 한다."
 #[napi(object)]
 pub struct Console {
     pub title: String,

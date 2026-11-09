@@ -230,9 +230,7 @@ async fn probe_owner(endpoint: Endpoint, timeout: u64, reply: ProbeReply) {
                 _ => None,
             })
         });
-        probes.push(Box::pin(async move {
-            ProbeEvent::Address(work.await)
-        }));
+        probes.push(Box::pin(async move { ProbeEvent::Address(work.await) }));
     }
     probes.push(Box::pin(async move {
         ProbeEvent::Elapsed(
@@ -411,19 +409,20 @@ async fn request_stopping(
     let tail = url
         .strip_prefix(RELAY_ORIGIN)
         .and_then(|path| path.strip_prefix(RELAY_PATH));
-    // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계." The account-credential
-    // identity probe keeps its public relay bearer; every other forwarded peer
-    // call reaches the peer's strong authentication and mints a real token.
-    let forwarded = settings.subsystems.accounts()
-        && tail.is_some_and(|suffix| {
+    // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계." The relay list and the
+    // account-credential identity probe keep their public relay bearer; every
+    // other peer call, forwarded or direct over the VPN, reaches the peer's
+    // strong authentication and mints a real token.
+    let peer_call = settings.subsystems.accounts()
+        && tail.is_none_or(|suffix| {
             suffix.starts_with('/') && !suffix.ends_with(RELAY_IDENTITY)
         });
     // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다.
     // 이 정보는 로컬 컨트롤러에 있다."
-    // A relay-forwarded peer call reaches the peer's strong authentication.
+    // A peer call reaches the peer's strong authentication.
     // The stored refresh token mints a real access token the peer validates;
     // the derivable account subject never becomes that peer authority.
-    let bearer = if forwarded
+    let bearer = if peer_call
         && wasm_direct_console::oidc::account_hint(token).is_err()
     {
         minted_bearer(settings, token).await
@@ -432,9 +431,9 @@ async fn request_stopping(
     };
     let authorization = format!("Bearer {bearer}");
     let namespace = if settings.subsystems.accounts()
-        && tail.is_some_and(|suffix| {
-            suffix.is_empty() || suffix.starts_with('/')
-        }) {
+        && tail
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+    {
         // 교시: "token 관리는 Ops 의 영역으로, 릴레이 서버는 token 값을
         // 마치 Map<token, Map<key, V>> 에서의 token 취급할 뿐이다."
         // "상대방이 나와 같은 버전을 사용하고 있으므로 호환성을 챙겨야 할

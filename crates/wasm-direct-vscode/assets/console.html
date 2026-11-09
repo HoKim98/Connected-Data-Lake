@@ -1,15 +1,16 @@
 <!doctype html>
-<!-- 교시: "extension 형태의 콘솔 제어는 console.mobilex.kr 화면을 webview 형태로 띄우는 것을 기본으로 하고" -->
+<!-- 교시: "클릭한 경우 vscode extension 전용 대시보드로 안내, 여기서 대시보드는 콘솔의 것과 그대로 연동" -->
+<!-- 교시: "즉, vscode extension 은 console.mobilex.kr WebUI webview 를 사용하지 않는다." -->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src {{console}}; style-src {{source}}; script-src {{source}};">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{source}}; script-src {{source}}; img-src {{source}} data:;">
   <title>Data Pond</title>
   <link rel="stylesheet" href="{{style}}">
 </head>
 <body>
-  <iframe id="console" title="Data Pond Console" src="{{console}}/?vscode=1" allow="autoplay; fullscreen; clipboard-read; clipboard-write; local-network-access; local-network; loopback-network"></iframe>
+  <main id="dashboard"></main>
   <script src="{{script}}"></script>
 </body>
 </html>

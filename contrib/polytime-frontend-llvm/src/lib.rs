@@ -20,22 +20,34 @@
 //! As a target it writes PolyASM IR as LLVM IR in the same spelling, runs the
 //! machine-neutral pipeline of LLVM over it with zero target machine, reads
 //! the answer back, and hands the program to the backend, whose machines are
-//! the target. LLVM lives in this crate alone.
+//! the target. For a machine of `Architecture::Host` it writes the native
+//! spelling instead, runs the pipeline and the code generation of LLVM for the
+//! processor running the process, and hands the object to that machine; once
+//! the machine loads it, the backend compiles the program as it stands. LLVM
+//! lives in this crate alone.
 
 #![feature(decl_macro)]
 #![no_std]
 
 extern crate alloc;
+extern crate std;
 
 mod consts;
 mod read;
 mod write;
 
 use ::alloc::{vec, vec::Vec};
-use ::core::ptr::null_mut;
+use ::core::{cmp::Reverse, num::NonZero, ptr::null_mut};
 use ::inkwell::{
-    context::Context, memory_buffer::MemoryBuffer, module::Module,
+    OptimizationLevel,
+    context::Context,
+    memory_buffer::MemoryBuffer,
+    module::Module,
     passes::PassBuilderOptions,
+    targets::{
+        CodeModel, FileType, InitializationConfig, RelocMode, Target,
+        TargetMachine,
+    },
 };
 use ::llvm_sys::{
     error::LLVMConsumeError, transforms::pass_builder::LLVMRunPasses,
@@ -44,9 +56,11 @@ use ::polytime_core::{
     Result,
     backend::{Backend, Compile},
     frontend::Frontend,
-    ir::{Instruction, Program, Register, Type},
+    ir::{Architecture, Instruction, Program, Register, Type},
+    machine::Machine,
 };
-use ::wasm_direct_core::error::bail;
+use ::std::thread::{available_parallelism, scope};
+use ::wasm_direct_core::error::{bail, error};
 
 use self::consts::PIPELINE;
 
@@ -65,15 +79,35 @@ impl Frontend for LlvmFrontend {
         read::read(module.as_mut_ptr(), Program::default())
     }
 
-    /// Carries the program through the pipeline of LLVM, keeping its records,
-    /// imports, globals and data in place, and compiles the answer.
+    /// Carries the program to native code where the first machine of
+    /// `Architecture::Host` loads it, and elsewhere through the pipeline of
+    /// LLVM, keeping its records, imports, globals and data in place, and
+    /// compiles the answer.
     fn target<B: Backend + ?Sized>(
         &self,
         backend: &B,
         compile: Compile<'_, '_>,
     ) -> Result<B::Artifact> {
+        let program = compile.program;
+        let host = |each: &&mut &mut dyn Machine| {
+            each.capabilities().architecture == Architecture::Host
+        };
+        if let Some(machine) = compile.machines.iter_mut().find(host) {
+            let extensions = program.records.iter().map(|each| {
+                each.extension
+                    .as_ref()
+                    .is_some_and(|it| machine.accelerates(it))
+            });
+            let extensions = extensions.collect::<Vec<_>>();
+            let objects =
+                self::native(program, (&extensions, machine.guards()));
+            let loaded = |objects: Vec<_>| machine.load(program, &objects);
+            if objects.and_then(loaded).unwrap_or(false) {
+                return backend.compile(compile);
+            }
+        }
         let context = Context::create();
-        let text = write::write(compile.program)?;
+        let text = write::write(compile.program, None)?;
         let module = self::module(&context, text.as_bytes())?;
         let options = PassBuilderOptions::create();
         let (pipeline, options) = (PIPELINE.as_ptr(), options.as_mut_ptr());
@@ -115,6 +149,102 @@ fn module<'c>(context: &'c Context, source: &[u8]) -> Result<Module<'c>> {
     match context.create_module_from_ir(buffer) {
         Ok(module) => Ok(module),
         Err(message) => bail!(InvalidData, "LLVM stops the source: {message}"),
+    }
+}
+
+/// Answers the objects the code generation of LLVM writes for the processor
+/// running the process from the native spelling of `program`, where
+/// `extensions` holds whether the machine accelerates the extension function
+/// of each record: one object for each part of the records, the parts of
+/// alike counts of instructions, each compiled on a thread of its own.
+fn native(program: &Program, machine: (&[bool], u64)) -> Result<Vec<Vec<u8>>> {
+    cfg_select! {
+        feature = "hosted" => {}
+        _ => {
+            let config = InitializationConfig::default();
+            if let Err(message) = Target::initialize_native(&config) {
+                bail!(Unsupported, "LLVM holds zero native target: {message}")
+            }
+        }
+    }
+    let threads = available_parallelism().map_or(1, NonZero::get);
+    let mut parts = vec![(0, vec![false; program.records.len()]); threads];
+    let mut sizes: Vec<_> = (0..).zip(&program.records).collect();
+    sizes.sort_by_key(|(_, each)| Reverse(each.body.len()));
+    for (k, each) in sizes {
+        let lightest = parts.iter_mut().min_by_key(|(load, _)| *load);
+        if let Some((load, defines)) = lightest {
+            (*load, defines[k]) = (*load + each.body.len() + 1, true);
+        }
+    }
+    parts.retain(|(load, _)| *load > 0);
+    scope(|scope| {
+        let threads: Vec<_> = (parts.iter())
+            .map(|(_, defines)| {
+                scope.spawn(|| self::object(program, machine, defines))
+            })
+            .collect();
+        let objects = threads.into_iter().map(|each| each.join());
+        let objects = objects.map(|each| {
+            each.unwrap_or_else(|_| {
+                bail!(Interrupted, "a thread of the code generation stops")
+            })
+        });
+        objects.collect()
+    })
+}
+
+/// Answers the object of the records `defines` names, the code generation of
+/// LLVM writing it for the processor running the process.
+fn object(
+    program: &Program,
+    (extensions, guards): (&[bool], u64),
+    defines: &[bool],
+) -> Result<Vec<u8>> {
+    let context = Context::create();
+    let spelling = |once| write::Spelling {
+        extensions,
+        defines,
+        once,
+        guards,
+    };
+    let text = write::write(program, Some(spelling(true)))?;
+    let module = match self::module(&context, text.as_bytes()) {
+        Ok(module) if module.verify().is_ok() => module,
+        _ => {
+            let text = write::write(program, Some(spelling(false)))?;
+            self::module(&context, text.as_bytes())?
+        }
+    };
+    let triple = TargetMachine::get_default_triple();
+    let target = Target::from_triple(&triple);
+    let target = target.map_err(|message| error!(Unsupported, "{message}"))?;
+    let cpu = TargetMachine::get_host_cpu_name();
+    let features = TargetMachine::get_host_cpu_features();
+    let (cpu, features) = (cpu.to_string_lossy(), features.to_string_lossy());
+    let (level, model) = (OptimizationLevel::Aggressive, CodeModel::Default);
+    let Some(machine) = target.create_target_machine(
+        &triple,
+        &cpu,
+        &features,
+        level,
+        RelocMode::PIC,
+        model,
+    ) else {
+        bail!(Unsupported, "LLVM builds zero machines for the processor")
+    };
+    module.set_triple(&triple);
+    module.set_data_layout(&machine.get_target_data().get_data_layout());
+    let pipeline = PIPELINE.to_string_lossy();
+    let options = PassBuilderOptions::create();
+    if let Err(message) = module.run_passes(&pipeline, &machine, options) {
+        bail!(InvalidData, "LLVM stops its pipeline: {message}")
+    }
+    match machine.write_to_memory_buffer(&module, FileType::Object) {
+        Ok(object) => Ok(object.as_slice().to_vec()),
+        Err(message) => {
+            bail!(InvalidData, "LLVM writes zero objects: {message}")
+        }
     }
 }
 

@@ -399,9 +399,7 @@ impl State {
                 .read(move |ledger| Ok(ledger.relay_registered(&subject)))
                 .await?;
             if registered {
-                return Ok(serde_json::to_value(
-                    self.identity.info().await,
-                )?);
+                return Ok(serde_json::to_value(self.identity.info().await)?);
             }
         }
         let user = self.principal(token, local).await?;
@@ -553,7 +551,30 @@ impl State {
         // 컨트롤러를 통해야 한다."
         // Local account control retains the authenticated account bearer
         // through the native request boundary and remote controller checks.
-        let credential = self.workspace.credential(&user.sub, token).await?;
+        let credential =
+            match self.workspace.credential(&user.sub, token).await? {
+                // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의
+                // 모든 제어가 즉각 가능하게 한다."
+                // A local console request without a browser session reaches
+                // remote controllers through the account's relay binding.
+                #[cfg(feature = "relay")]
+                None if local && token.is_empty() => {
+                    let subject = user.sub.clone();
+                    self.settings
+                        .preferences
+                        .as_ref()
+                        .ok_or(ErrorKind::NotConnected)?
+                        .read(move |state| {
+                            Ok(state
+                                .accounts
+                                .get(&subject)
+                                .map(|account| account.relay.clone())
+                                .filter(|relay| !relay.is_empty()))
+                        })
+                        .await?
+                }
+                credential => credential,
+            };
         let token = if local && token.is_empty() {
             credential.as_deref().unwrap_or(token)
         } else {
@@ -2603,7 +2624,8 @@ async fn serve_owned(
         // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
         // 제거되도록 하라."
         // The HTTP owner receives Stop directly on its eDMA queue while
-        // background owners retain their admitted operations through completion.
+        // background owners retain their admitted operations through
+        // completion.
         let stop = state.settings.shutdown.watch().await?;
         let (answer, closed, peer_closed, stopped) = {
             let service = local_connections.next().fuse();

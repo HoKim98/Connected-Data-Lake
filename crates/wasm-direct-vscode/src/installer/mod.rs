@@ -63,55 +63,39 @@ async fn present() -> Result<bool> {
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
     // 예외는 없다."
     // The eDMA task retains each probe until its socket completes.
-    let mut failure = None;
     for origin in origins {
         let address = origin.as_str().ok_or(ErrorKind::InvalidData)?;
-        let result = resident(address).await;
-        // 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를 묻는
-        // 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
-        // A failed probe must not hide a controller at the next address or
-        // turn an uncertain result into an installation prompt.
-        match result {
-            Ok(true) => return Ok(true),
-            Ok(false) => {},
-            Err(error) if failure.is_none() => failure = Some(error),
-            Err(_) => {},
+        if resident(address).await {
+            return Ok(true);
         }
-    }
-    if let Some(error) = failure {
-        return Err(error);
     }
     Ok(false)
 }
 
-async fn resident(address: &str) -> Result<bool> {
+// 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를 묻는
+// 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
+// A controller answers its loopback information path; every other outcome
+// at a published address names its absence there.
+async fn resident(address: &str) -> bool {
     let url = format!("{address}{}", consts::INFO);
-    let response = match wasm_direct_tls::request(Request {
+    let Ok(response) = wasm_direct_tls::request(Request {
         method: consts::GET,
         url: &url,
         headers: &[],
         body: &[],
     })
     .await
-    {
-        Ok(response) => response,
-        Err(error) if *error.kind() == ErrorKind::ConnectionRefused => {
-            return Ok(false);
-        }
-        Err(error) => return Err(error),
+    else {
+        return false;
     };
-    // 교시: "컨트롤러 부재를 확인한 경우 사용자에게 설치 의사를
-    // 묻는 질문창을 vscode 의 기본 질문 기능을 활용해 정중히 묻고"
-    if response.status != consts::OK {
-        return Ok(false);
-    }
     #[derive(Deserialize)]
     struct Resident {
         #[serde(default)]
         controller: bool,
     }
-    Ok(serde_json::from_slice::<Resident>(&response.body)
-        .is_ok_and(|resident| resident.controller))
+    response.status == consts::OK
+        && serde_json::from_slice::<Resident>(&response.body)
+            .is_ok_and(|resident| resident.controller)
 }
 
 pub struct Installation;

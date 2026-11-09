@@ -517,6 +517,7 @@ impl State {
                     }
                     let connections = (1..=PROJECTION_QUEUES).map(|id| Connection {
                         namespace: None,
+                        origin: None,
                         url: relay.clone(),
                         authentication: json!({"role":"viewer","session":session_id,"queue":id,"token":token}),
                         parameters: Parameters {id, depth:PROJECTION_DEPTH, bytes:PROJECTION_BYTES},

@@ -35,6 +35,41 @@ pub(super) async fn read(
     )?)
 }
 
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+// The local account binding supplies the same opaque relay namespace to
+// the resident collector while its local reply remains immediately usable.
+fn credential(
+    state: &crate::configuration::Resident,
+    user: &User,
+    token: String,
+) -> String {
+    #[cfg(feature = "relay")]
+    let token = state
+        .accounts
+        .get(&user.sub)
+        .filter(|account| !account.relay.is_empty())
+        .map_or(token, |account| account.relay.clone());
+    #[cfg(not(feature = "relay"))]
+    let _ = (state, user);
+    token
+}
+
+// 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각
+// 가능하게 한다."
+// A local console request without a browser session reaches remote
+// controllers through the same account binding the collector uses.
+pub(super) async fn local_credential(
+    user: &User,
+    token: String,
+) -> Result<String> {
+    let package = crate::platform::package::Package::current()?
+        .ok_or(ErrorKind::NotFound)?;
+    let state =
+        crate::configuration::state(&package.state.join(crate::consts::CONFIG))
+            .await?;
+    Ok(credential(&state, user, token))
+}
+
 // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
 // The selected implementation forwards the resident's complete workspace.
 pub(super) async fn response(
@@ -52,17 +87,7 @@ pub(super) async fn response(
     {
         return Err(ErrorKind::InvalidData.into());
     }
-    // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-    // The local account binding supplies the same opaque relay namespace to
-    // the resident collector while its local reply remains immediately usable.
-    #[cfg(feature = "relay")]
-    let token = state
-        .accounts
-        .get(&user.sub)
-        .filter(|account| !account.relay.is_empty())
-        .map_or(request.token, |account| account.relay.clone());
-    #[cfg(not(feature = "relay"))]
-    let token = request.token;
+    let token = credential(&state, &user, request.token);
     host.call(serde_json::to_vec(&Call::Execute {
         user,
         path: super::consts::WORKSPACE.into(),

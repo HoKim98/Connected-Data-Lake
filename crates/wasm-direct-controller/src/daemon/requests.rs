@@ -406,13 +406,12 @@ pub(super) async fn run(
                         &mut serial,
                         commands.tx.detach(),
                         async move {
-                            let answer = crate::time::sleep(
-                                Duration::from_millis(
+                            let answer =
+                                crate::time::sleep(Duration::from_millis(
                                     handoff::RESUME_MILLISECONDS,
-                                ),
-                            )
-                            .await
-                            .map(|_| handoff::Reply::Resume);
+                                ))
+                                .await
+                                .map(|_| handoff::Reply::Resume);
                             Completed::Resume(resume_key, answer)
                         },
                     );

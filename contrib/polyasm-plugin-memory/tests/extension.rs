@@ -1,0 +1,88 @@
+use ::polyasm_plugin_memory::{Name, consts::NAMESPACE};
+
+#[test]
+fn test_memory_regions() {
+    use ::polyasm_plugin_memory::{__compare, __copy, __copy_within, __fill};
+
+    let mut bytes = *b"abcdef";
+    let at = bytes.as_mut_ptr();
+    // SAFETY: every region lies inside `bytes` or a literal.
+    unsafe {
+        __copy(at, b"xy".as_ptr(), 2);
+        assert_eq!(&bytes, b"xycdef");
+        __copy_within(at.add(1), at, 4);
+        assert_eq!(&bytes, b"xxycdf");
+        __copy_within(at, at.add(2), 4);
+        assert_eq!(&bytes, b"ycdfdf");
+        __fill(at.add(1), b'z', 3);
+        assert_eq!(&bytes, b"yzzzdf");
+        __fill(at, 0, 0);
+        assert_eq!(__compare(b"abc".as_ptr(), b"abc".as_ptr(), 3), 0);
+        assert_eq!(__compare(b"abc".as_ptr(), b"abd".as_ptr(), 3), -1);
+        assert_eq!(__compare(b"b".as_ptr(), b"a".as_ptr(), 1), 1);
+        assert_eq!(__compare([200].as_ptr(), [100].as_ptr(), 1), 100);
+        assert_eq!(__compare(b"x".as_ptr(), b"y".as_ptr(), 0), 0);
+    }
+}
+
+#[test]
+fn test_memory_searches() {
+    use ::polyasm_plugin_memory::{
+        __find, __find_last, __find_last_three, __find_last_two,
+        __find_substring, __find_three, __find_two,
+    };
+
+    let haystack = b"abcabc";
+    assert_eq!(__find(haystack, b'c'), Some(2));
+    assert_eq!(__find(haystack, b'z'), None);
+    assert_eq!(__find(b"", b'a'), None);
+    assert_eq!(__find_last(haystack, b'c'), Some(5));
+    assert_eq!(__find_last(haystack, b'z'), None);
+    assert_eq!(__find_two(haystack, b'z', b'b'), Some(1));
+    assert_eq!(__find_two(haystack, b'y', b'z'), None);
+    assert_eq!(__find_last_two(haystack, b'a', b'z'), Some(3));
+    assert_eq!(__find_three(haystack, b'x', b'y', b'c'), Some(2));
+    assert_eq!(__find_three(haystack, b'x', b'y', b'z'), None);
+    assert_eq!(__find_last_three(haystack, b'b', b'x', b'y'), Some(4));
+    assert_eq!(__find_substring(b"records record", b"record"), Some(0));
+    assert_eq!(__find_substring(b"xrecord", b"record"), Some(1));
+    assert_eq!(__find_substring(b"aab", b"ab"), Some(1));
+    assert_eq!(__find_substring(b"abc", b""), Some(0));
+    assert_eq!(__find_substring(b"", b""), Some(0));
+    assert_eq!(__find_substring(b"ab", b"abc"), None);
+    assert_eq!(__find_substring(b"abab", b"ba"), Some(1));
+    assert_eq!(__find_substring(b"abab", b"bb"), None);
+}
+
+#[test]
+fn test_memory_names() {
+    let names = [
+        ("copy", Name::Copy),
+        ("copy_within", Name::CopyWithin),
+        ("fill", Name::Fill),
+        ("compare", Name::Compare),
+        ("find", Name::Find),
+        ("find_last", Name::FindLast),
+        ("find_two", Name::FindTwo),
+        ("find_last_two", Name::FindLastTwo),
+        ("find_three", Name::FindThree),
+        ("find_last_three", Name::FindLastThree),
+        ("find_substring", Name::FindSubstring),
+    ];
+    for (name, function) in names {
+        assert_eq!(name.parse(), Ok(function));
+    }
+    let every = |name| match name {
+        Name::Copy | Name::CopyWithin | Name::Fill | Name::Compare => "region",
+        Name::Find
+        | Name::FindLast
+        | Name::FindTwo
+        | Name::FindLastTwo
+        | Name::FindThree
+        | Name::FindLastThree
+        | Name::FindSubstring => "search",
+    };
+    assert_eq!(every(Name::FindSubstring), "search");
+    assert_eq!("memchr".parse::<Name>(), Err(()));
+    assert_eq!(NAMESPACE, "memory");
+}

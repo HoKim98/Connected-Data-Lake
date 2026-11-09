@@ -31,7 +31,7 @@ CDL_VERSION=$(jq -er '.version' "$CDL_SOURCE/package.json")
 CDL_ENGINE=$(jq -er '.engines.vscode' "$CDL_SOURCE/package.json")
 CDL_OUTPUT=$(CDPATH= cd -- "$(dirname -- "$CDL_OUTPUT")" && pwd)/$(basename -- "$CDL_OUTPUT")
 cp "$CDL_NATIVE" "$CDL_STAGING/extension/data-pond.node"
-cp "$CDL_SOURCE/package.json" "$CDL_SOURCE/extension.js" "$CDL_SOURCE/identity.json" "$CDL_SOURCE/README.md" "$CDL_STAGING/extension/"
+cp "$CDL_SOURCE/package.json" "$CDL_SOURCE/extension.js" "$CDL_SOURCE/README.md" "$CDL_STAGING/extension/"
 cp "$CDL_ROOT/LICENSE" "$CDL_STAGING/extension/LICENSE"
 cp "$CDL_SOURCE/assets/"* "$CDL_STAGING/extension/assets/"
 cp "$CDL_SOURCE/content-types.xml" "$CDL_STAGING/[Content_Types].xml"

@@ -90,6 +90,7 @@ polyverse = [
 ]
 runtime-interpreter = ["wasm-direct-dylib-polytime?/runtime-interpreter"]
 runtime-jit = ["wasm-direct-dylib-polytime?/runtime-jit"]
+runtime-llvm = ["wasm-direct-dylib-polytime?/runtime-llvm"]
 
 # Compatibility / Wasmer
 wasmer-full = [

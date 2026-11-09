@@ -1,6 +1,7 @@
 //! The Machine role: the target, the state of a guest on it, and the emission
 //! of every PolyASM instruction.
 
+use ::alloc::vec::Vec;
 use ::wasm_direct_core::error::bail;
 
 use crate::{
@@ -27,6 +28,39 @@ pub struct Capabilities {
     /// The namespaces of the extension sets the machine spells with engines
     /// of its own.
     pub extensions: &'static [&'static str],
+}
+
+/// The words at the head of the environment of native code. Each function of
+/// the native code a frontend compiles takes the address of these words ahead
+/// of its parameters, and the machine that loads the code keeps them current
+/// for every run. Each entry takes the address of these words first.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Native {
+    /// The address of linear memory, in place for the life of the machine.
+    pub memory: usize,
+    /// The bytes linear memory spans.
+    pub bytes: u64,
+    /// The address of the words an entry of a record reads its parameters
+    /// from and writes its results into.
+    pub words: usize,
+    /// The lowest stack address a frame of a run reaches.
+    pub limit: usize,
+    /// The address of the bits of the globals, eight bytes each.
+    pub globals: usize,
+    /// The entry that leaves the run as a trap.
+    pub trap: Option<extern "C" fn(*mut Native)>,
+    /// The entry of an import over its ordinal and the words of its
+    /// arguments, which its results replace; it answers zero, or another
+    /// status ahead of a trap.
+    pub host: Option<extern "C" fn(*mut Native, u32, *mut u64) -> u32>,
+    /// The entry that grows linear memory by its pages and answers the pages
+    /// before, or every bit set where memory keeps its size.
+    pub grow: Option<extern "C" fn(*mut Native, u64) -> u64>,
+    /// The entry of the engine of an extension function over the words of
+    /// its parameters, which its results replace, and the ordinal of its
+    /// record; it answers zero, or another status ahead of a trap.
+    pub extend: Option<extern "C" fn(*mut Native, *mut u64, u32) -> u32>,
 }
 
 /// The state of a guest running on a machine.
@@ -592,6 +626,30 @@ pub trait Machine: Emitter + Environment {
     /// `extension` with an engine of its own in place of its fallback body.
     fn accelerates(&self, _extension: &Extension) -> bool {
         false
+    }
+
+    /// Answers the bytes from the address of linear memory on in which every
+    /// access of native code past the end of linear memory traps by the
+    /// hardware of this machine, zero for a machine whose code guards each
+    /// access with instructions.
+    fn guards(&self) -> u64 {
+        0
+    }
+
+    /// Loads `objects`, the native code a frontend compiles from `program`
+    /// for the processor of a machine of `Architecture::Host`, and answers
+    /// `true` where the record of ordinal `k` enters the function `e<k>` of
+    /// the objects from then on; each object reaches the global symbols of
+    /// the others. Each such function takes the address of the
+    /// [`Native`] words alone, reads the parameters of its record from the
+    /// words that `words` names, writes its results there and answers zero.
+    /// A machine of zero native code answers `false`.
+    fn load(
+        &mut self,
+        _program: &Program,
+        _objects: &[Vec<u8>],
+    ) -> Result<bool> {
+        Ok(false)
     }
 
     /// Opens the record of the ordinal `record` of `program` for emission.

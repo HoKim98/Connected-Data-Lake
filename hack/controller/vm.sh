@@ -16,6 +16,7 @@ CDL_PORT=22260
 CDL_OS=ubuntu
 CDL_DISPLAY=1
 CDL_HTTP_PORT=0
+CDL_LAN="socket,id=lan,mcast=239.192.77.1:47700,localaddr=127.0.0.1"
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || fail "Missing value: $1"
     case "$1" in
@@ -48,6 +49,7 @@ done
         -drive "id=system,if=none,file=$CDL_ROOT/guest.qcow2,format=qcow2" \
         -device ide-hd,bus=sata.0,drive=system \
         -netdev "user,id=network,hostfwd=tcp:127.0.0.1:$CDL_PORT-:22,hostfwd=tcp:10.38.36.88:$CDL_PORT-:22" \
+        -netdev "$CDL_LAN" \
         -vnc "10.38.36.88:$CDL_DISPLAY,password=on,websocket=$((6080 + CDL_DISPLAY))" \
         -display none -serial "file:$CDL_ROOT/serial.log" -monitor none \
         -qmp "unix:$CDL_ROOT/monitor,server=on,wait=off" \
@@ -60,6 +62,7 @@ done
                 --ctrl "type=unixio,path=$CDL_TPM_ROOT/socket" \
                 --daemon --pid "file=$CDL_TPM_ROOT/pid"
             set -- "$@" -cpu host -machine smm=on -device "e1000e,netdev=network,mac=52:54$CDL_MAC" \
+                -device "e1000e,netdev=lan,mac=52:55$CDL_MAC" \
                 -global driver=cfi.pflash01,property=secure,value=on \
                 -chardev "socket,id=chrtpm,path=$CDL_TPM_ROOT/socket" \
                 -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0 \
@@ -73,6 +76,7 @@ done
                 -smp 4,cores=2,sockets=1,threads=2 \
                 -device 'isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc' \
                 -smbios type=2 -device "virtio-net-pci,netdev=network,mac=52:54$CDL_MAC" \
+                -device "virtio-net-pci,netdev=lan,mac=52:55$CDL_MAC" \
                 -audiodev none,id=audio -device ich9-intel-hda -device hda-duplex,audiodev=audio \
                 -drive "id=boot,if=none,snapshot=on,format=qcow2,file=$CDL_ROOT/OpenCore.qcow2" \
                 -device ide-hd,bus=sata.2,drive=boot \
@@ -88,7 +92,7 @@ done
 [ -d "$CDL_ROOT" ] || fail 'Supply the directory containing the Ubuntu cloud image base.img.'
 CDL_ROOT=$(CDPATH= cd -- "$CDL_ROOT" && pwd -P)
 [ -r "$CDL_ROOT/base.img" ] || fail 'The Ubuntu cloud image is required.'
-[ ! -e "$CDL_ROOT/guest.qcow2" ] || fail 'This guest directory already contains a VM.'
+[ ! -e "$CDL_ROOT/qemu.pid" ] || fail 'This guest already has a process.'
 case "$CDL_PORT" in ''|*[!0-9]*) fail 'Invalid SSH port.' ;; esac
 [ "$CDL_PORT" -ge 1024 ] && [ "$CDL_PORT" -le 65535 ] || fail 'Invalid SSH port.'
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || fail 'KVM access is required.'
@@ -101,6 +105,7 @@ for CDL_TOOL in "$CDL_QEMU" qemu-img genisoimage ssh-keygen; do
     command -v "$CDL_TOOL" >/dev/null 2>&1 || fail "Missing VM tool: $CDL_TOOL"
 done
 
+[ -e "$CDL_ROOT/guest.qcow2" ] || {
 ssh-keygen -q -t ed25519 -N '' -C data-pond-vm -f "$CDL_ROOT/identity"
 CDL_PUBLIC_KEY=$(cat "$CDL_ROOT/identity.pub")
 cat > "$CDL_ROOT/user-data" <<EOF
@@ -133,10 +138,11 @@ EOF
 genisoimage -quiet -output "$CDL_ROOT/seed.iso" -volid cidata -joliet -rock \
     "$CDL_ROOT/user-data" "$CDL_ROOT/meta-data" "$CDL_ROOT/network-config"
 qemu-img create -f qcow2 -F qcow2 -b "$CDL_ROOT/base.img" "$CDL_ROOT/guest.qcow2" 32G
+}
 case "$CDL_QEMU" in
     qemu-system-x86_64) set -- -machine q35,accel=kvm ;;
     qemu-system-aarch64)
-        cp /usr/share/AAVMF/AAVMF_VARS.fd "$CDL_ROOT/OVMF_VARS.fd"
+        [ -e "$CDL_ROOT/OVMF_VARS.fd" ] || cp /usr/share/AAVMF/AAVMF_VARS.fd "$CDL_ROOT/OVMF_VARS.fd"
         set -- -machine virt,accel=kvm,gic-version=3 \
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
             -drive "if=pflash,format=raw,file=$CDL_ROOT/OVMF_VARS.fd"
@@ -155,6 +161,8 @@ fi
     -drive "file=$CDL_ROOT/seed.iso,format=raw,if=virtio,readonly=on" \
     -netdev "$CDL_NETWORK" \
     -device virtio-net-pci,netdev=network \
+    -netdev "$CDL_LAN" \
+    -device "virtio-net-pci,netdev=lan,mac=$(printf '52:55:00:00:%02x:%02x' $((CDL_PORT / 256)) $((CDL_PORT % 256)))" \
     -object rng-random,filename=/dev/urandom,id=random \
     -device virtio-rng-pci,rng=random \
     -display none -serial "file:$CDL_ROOT/serial.log" -monitor none \

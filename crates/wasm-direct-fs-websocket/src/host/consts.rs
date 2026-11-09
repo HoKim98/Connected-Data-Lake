@@ -9,3 +9,5 @@ pub(super) const MAX_AUTHENTICATION: usize = 32768;
 pub(super) const CONNECT_SECONDS: u64 = 10;
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 pub(super) const RECONNECT_MILLIS: u64 = 100;
+// 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+pub(super) const ORIGIN: &str = "Origin";

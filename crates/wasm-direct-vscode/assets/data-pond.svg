@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다." -->
+  <!-- 교시: "Data Pond 이미지 배경은 투명이어야 한다." -->
+  <mask id="waves">
+    <rect width="24" height="24" fill="#fff"/>
+    <g fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round">
+      <path d="M5 8.8q1-1.2 2 0t2 0t2 0t2 0t2 0t2 0t2 0"/>
+      <path d="M5 12q1-1.2 2 0t2 0t2 0t2 0t2 0t2 0t2 0"/>
+      <path d="M5 15.2q1-1.2 2 0t2 0t2 0t2 0t2 0t2 0t2 0"/>
+    </g>
+  </mask>
+  <ellipse cx="12" cy="12" rx="11" ry="8.3" fill="#000" mask="url(#waves)"/>
+</svg>

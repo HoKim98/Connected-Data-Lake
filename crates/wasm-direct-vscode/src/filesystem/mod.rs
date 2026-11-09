@@ -3,7 +3,6 @@
 mod consts;
 
 use alloc::collections::BTreeMap;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use napi::{
     Env, Status, Task,
     bindgen_prelude::{AsyncTask, Buffer},
@@ -243,21 +242,14 @@ pub fn filesystem(ready: Ready) -> AsyncTask<Owner> {
 }
 
 impl Request {
-    fn key(&self) -> Result<(String, String, String, String)> {
-        let claims =
-            self.token.split('.').nth(1).ok_or(ErrorKind::InvalidData)?;
-        let claims: Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(claims)
-                .map_err(|_| ErrorKind::InvalidData)?,
-        )?;
-        let account = claims["sub"].as_str().ok_or(ErrorKind::InvalidData)?;
-        Ok((
+    // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
+    // The local controller owns one session per filesystem location.
+    fn key(&self) -> (String, String, String) {
+        (
             self.base.clone(),
-            account.into(),
             self.controller.clone(),
             self.location.clone(),
-        ))
+        )
     }
 
     async fn open(&self, runtime: RuntimeBuilder) -> Result<Session> {
@@ -295,6 +287,7 @@ impl Request {
                     bytes: consts::BYTES,
                 },
                 namespace: None,
+                origin: Some(crate::connection::CONSOLE_ORIGIN.into()),
             }],
         )
         .await
@@ -308,7 +301,7 @@ async fn run(
     requests: TypedRx<Option<Request>>,
 ) -> Result<()> {
     let mut sessions =
-        BTreeMap::<(String, String, String, String), Session>::new();
+        BTreeMap::<(String, String, String), Session>::new();
     let mut active = FuturesUnordered::new();
     let mut result = async {
         loop {
@@ -334,14 +327,7 @@ async fn run(
             let Some(request) = request else {
                 break;
             };
-            let key = match request.key() {
-                Ok(key) => key,
-                Err(error) => {
-                    request.reply.send(Err(error)).await?;
-                    request.reply.close().await?;
-                    continue;
-                }
-            };
+            let key = request.key();
             if !sessions.contains_key(&key) {
                 match request.open(runtime.clone()).await {
                     Ok(session) => {

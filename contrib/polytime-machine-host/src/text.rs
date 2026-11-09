@@ -1,4 +1,4 @@
-//! The x86-64 text of one record: its bytes, the frame it spans and the
+//! The x86-64 text of one record: its bytes, the layout of its frame and the
 //! landings its transfers wait for.
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
@@ -13,8 +13,10 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{B, LIMIT, MEMORY, R14, R15, RAX, RBX, RDI, REGISTERS, RSP, TRAP},
+    consts::{B, LIMIT, R14, RAX, REGISTERS, RSP, TRAP},
+    emit::slot,
     extension::Engine,
+    layout::{Layout, Place},
 };
 
 /// One operand of an instruction.
@@ -47,7 +49,7 @@ pub(crate) enum Target {
 pub(crate) struct Text {
     /// The code bytes.
     pub(crate) bytes: Vec<u8>,
-    /// The count of registers the frame spans.
+    /// The count of registers the record names.
     pub(crate) registers: u32,
     /// The number of the next fresh label.
     pub(crate) labels: u32,
@@ -57,14 +59,15 @@ pub(crate) struct Text {
     pub(crate) engine: Option<Engine>,
     /// The types of the values the record returns.
     pub(crate) results: Vec<Type>,
+    /// The place of each register of the record.
+    pub(crate) layout: Layout,
     /// The offset of each label the record marks.
     landings: BTreeMap<u32, usize>,
     /// Each field of four bytes waiting for its landing, with the offset its
     /// displacement counts from.
     waiting: Vec<(usize, Target, usize)>,
-    /// The fields of the prologue holding the bytes and the words of the
-    /// frame.
-    frame: [usize; 2],
+    /// The field of the prologue holding the bytes of the frame.
+    frame: usize,
 }
 
 impl Text {
@@ -197,12 +200,11 @@ impl Text {
 
     /// Writes the table of a switch: the displacement from its start to each
     /// target, four bytes each.
-    pub(crate) fn table(&mut self, targets: &[Label]) {
+    pub(crate) fn table(&mut self, targets: &[Target]) {
         let start = self.bytes.len();
-        for &label in targets {
-            self.name(label);
+        for &target in targets {
             let field = self.hole();
-            self.waiting.push((field, Target::Label(label), start));
+            self.waiting.push((field, target, start));
         }
     }
 
@@ -217,27 +219,59 @@ impl Text {
         self.labels = self.labels.max(label.0.saturating_add(1));
     }
 
-    /// Writes the prologue: the saves of `rbx`, `r14` and `r15`, the state
-    /// and linear memory, and the frame below the stack, which traps past
-    /// the limit and starts at zero.
+    /// Writes the prologue: the saves of each register the layout saves, the
+    /// frame below the stack, which traps past the limit, and zero in each
+    /// register that starts at zero. The state lies in `r14` and linear
+    /// memory in `r15` from the entry of the run on.
     pub(crate) fn prologue(&mut self) {
-        // push rbx; push r14; push r15
-        self.put(&[0x53, 0x41, 0x56, 0x41, 0x57]);
-        // mov r14, rdi; mov r15, [r14 + memory]
-        self.op(&[], true, &[0x89], RDI, Operand::Register(R14));
-        self.op(&[], true, &[0x8b], R15, self::field(MEMORY));
+        // push each saved register
+        for at in 0..self.layout.saved.len() {
+            let number = self.layout.saved[at];
+            self.stack(0x50, number);
+        }
         // sub rsp, frame; cmp rsp, [r14 + limit]; jb trap
         self.op(&[], true, &[0x81], 5, Operand::Register(RSP));
-        self.frame[0] = self.hole();
+        self.frame = self.hole();
         self.op(&[], true, &[0x3b], RSP, self::field(LIMIT));
         self.jump(Some(B), Target::Trap);
-        // mov rbx, rsp; mov rdi, rsp; mov ecx, words
-        self.op(&[], true, &[0x89], RSP, Operand::Register(RBX));
-        self.op(&[], true, &[0x89], RSP, Operand::Register(RDI));
-        self.put(&[0xb9]);
-        self.frame[1] = self.hole();
-        // xor eax, eax; rep stosq
-        self.put(&[0x31, 0xc0, 0xf3, 0x48, 0xab]);
+        // xor r32, r32; xorps xmm, xmm; or mov qword [slot], 0
+        for at in 0..self.layout.zeroed.len() {
+            let register = self.layout.zeroed[at];
+            match self.layout.place(register) {
+                Place::General(number) => {
+                    self.op(
+                        &[],
+                        false,
+                        &[0x31],
+                        number,
+                        Operand::Register(number),
+                    );
+                }
+                Place::Vector(number) => {
+                    self.op(
+                        &[],
+                        false,
+                        &[0x0f, 0x57],
+                        number,
+                        Operand::Register(number),
+                    );
+                }
+                Place::Slot(at) => {
+                    self.op(&[], true, &[0xc7], 0, slot(at));
+                    self.imm32(0);
+                }
+                Place::Known(_) => {}
+            }
+        }
+    }
+
+    /// Writes `push` of `0x50` or `pop` of `0x58` over the general register
+    /// `number`.
+    fn stack(&mut self, code: u8, number: u8) {
+        if number >= 8 {
+            self.put(&[0x41]);
+        }
+        self.put(&[code | (number & 7)]);
     }
 
     /// Writes the tails, which answer zero past the end of the body, leave
@@ -246,14 +280,25 @@ impl Text {
         if self.registers > REGISTERS {
             bail!(InvalidInput, "the frame spans {} registers", self.registers)
         }
-        let bytes = self.registers.next_multiple_of(2) * 8;
+        // The return address and each saved register take one word each
+        // above the slots, and an even count of words keeps `rsp` at 16
+        // bytes at every call.
+        let words = self.layout.slots.to_usize() + 1 + self.layout.saved.len();
+        let slots = self.layout.slots.to_usize() + words % 2;
+        let Ok(bytes) = u32::try_from(slots * 8) else {
+            bail!(InvalidInput, "the frame spans {slots} slots")
+        };
         // xor eax, eax
         self.put(&[0x31, 0xc0]);
-        // add rsp, frame; pop r15; pop r14; pop rbx; ret
+        // add rsp, frame; pop each saved register; ret
         let exit = self.bytes.len();
         self.op(&[], true, &[0x81], 0, Operand::Register(RSP));
         self.imm32(bytes);
-        self.put(&[0x41, 0x5f, 0x41, 0x5e, 0x5b, 0xc3]);
+        for at in (0..self.layout.saved.len()).rev() {
+            let number = self.layout.saved[at];
+            self.stack(0x58, number);
+        }
+        self.put(&[0xc3]);
         // mov eax, TRAP; jmp exit
         let trap = self.bytes.len();
         self.constant(RAX, u64::from(TRAP));
@@ -261,9 +306,8 @@ impl Text {
         if i32::try_from(self.bytes.len()).is_err() {
             bail!(InvalidInput, "the code spans {} bytes", self.bytes.len())
         }
-        let [at, count] = self.frame;
+        let at = self.frame;
         self.fill(at, bytes.to_usize(), 0);
-        self.fill(count, (bytes / 8).to_usize(), 0);
         for (field, target, from) in take(&mut self.waiting) {
             let to = match target {
                 Target::Label(label) => self.landings.get(&label.0).copied(),

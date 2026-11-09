@@ -9,7 +9,7 @@ use ::polytime_core::{
         Data, Extension, Hint, Import, Instruction, Label, Program, Record,
         Register, Type, Value,
     },
-    machine::Machine,
+    machine::{Capabilities, Emitter, Environment, Machine},
 };
 use ::polytime_frontend_llvm::LlvmFrontend;
 use ::polytime_machine_polyasm::PolyasmMachine;
@@ -1264,6 +1264,115 @@ fn test_frontend_target_stops() {
             ..Program::default()
         };
         assert_eq!(*self::carry(&program).unwrap_err().kind(), kind);
+    }
+}
+
+#[test]
+fn test_frontend_target_native() {
+    // A machine of the processor running the process takes one relocatable
+    // object of that processor, which defines the entry `e<k>` of each
+    // record, and the backend then opens every record on the machine.
+    let [a, b, c] = [0, 1, 2].map(self::int);
+    let body = vec![
+        Instruction::Binary {
+            op: Binary::Add,
+            to: c,
+            a,
+            b,
+        },
+        Instruction::Return(vec![c]),
+    ];
+    let call = vec![
+        Instruction::Call {
+            record: 0,
+            arguments: vec![a, a],
+            results: vec![c],
+        },
+        Instruction::Return(vec![c]),
+    ];
+    let program = Program {
+        records: vec![
+            self::record("add", vec![a, b], vec![Type::I32], body),
+            self::record("twice", vec![a], vec![Type::I32], call),
+        ],
+        ..Program::default()
+    };
+    let mut loader = Loader::default();
+    let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&AotBackend, compile).unwrap();
+    assert!(loader.object.starts_with(b"\x7fELF"));
+    for entry in [&b"\0e0\0"[..], b"\0e1\0"] {
+        let named = loader.object.windows(entry.len()).any(|it| it == entry);
+        assert!(named, "{entry:?}");
+    }
+    assert_eq!(loader.opened, 2);
+}
+
+/// A machine of the processor running the process, which keeps the object it
+/// loads and counts the records it opens.
+#[derive(Default)]
+struct Loader {
+    object: Vec<u8>,
+    opened: u32,
+}
+
+impl Emitter for Loader {
+    fn register(&mut self, ty: Type) -> Register {
+        Register { index: 0, ty }
+    }
+
+    fn label(&mut self) -> Label {
+        Label(0)
+    }
+}
+
+impl Environment for Loader {
+    fn memory(&mut self) -> &mut [u8] {
+        &mut []
+    }
+}
+
+impl Machine for Loader {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            architecture: Architecture::Host,
+            ..Capabilities::default()
+        }
+    }
+
+    fn load(
+        &mut self,
+        _program: &Program,
+        objects: &[Vec<u8>],
+    ) -> ::wasm_direct_core::result::Result<bool> {
+        self.object = objects.concat();
+        Ok(true)
+    }
+
+    fn open(
+        &mut self,
+        _program: &Program,
+        _record: u32,
+    ) -> ::wasm_direct_core::result::Result<()> {
+        self.opened += 1;
+        Ok(())
+    }
+
+    fn emit_record(
+        &mut self,
+        _record: &Record,
+    ) -> ::wasm_direct_core::result::Result<()> {
+        Ok(())
+    }
+
+    fn close(&mut self) -> ::wasm_direct_core::result::Result<usize> {
+        Ok(0)
     }
 }
 

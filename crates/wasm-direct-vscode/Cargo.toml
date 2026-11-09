@@ -16,20 +16,17 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# 교시: "VS Code 에 당장 에이전트를 붙여라."
+# 교시: "vscode 지원을 추가한다. 즉, vscode extension 형태로도 컨트롤러를
+# 설치하고, 콘솔 제어가 가능하게 한다."
 [lib]
 crate-type = ["cdylib"]
 
 [features]
 default = ["console", "filesystem", "installer"]
 console = [
-    "dep:base64",
     "dep:serde",
     "dep:serde-json",
-    "dep:serde-urlencoded",
-    "dep:sha2",
     "dep:wasm-direct-core",
-    "dep:wasm-direct-http",
     "dep:wasm-direct-tls",
     "dep:windows-sys",
 ]
@@ -48,18 +45,14 @@ installer = [
 ]
 
 [dependencies]
-base64 = { workspace = true, optional = true, features = ["std"] }
-napi = { version = "3.15", default-features = false, features = ["dyn-symbols", "napi4"] }
+napi ={ version = "3.15", default-features = false, features = ["dyn-symbols", "napi4"] }
 napi-derive = { version = "3.5", default-features = false }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 serde-json = { workspace = true, optional = true, features = ["std"] }
-serde-urlencoded = { workspace = true, optional = true }
 serde-yaml = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "builtins-process", "edma-windows", "macros", "std"] }
 wasm-direct-fs-driver = { path = "../wasm-direct-fs-driver", default-features = false, optional = true }
 wasm-direct-fs-websocket = { workspace = true, optional = true, features = ["host"] }
-wasm-direct-http = { workspace = true, optional = true, features = ["runtime", "std"] }
 wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]

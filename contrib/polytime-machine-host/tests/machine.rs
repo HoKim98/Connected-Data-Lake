@@ -6,14 +6,16 @@ use ::polytime_core::{
     Result,
     backend::{Backend, Compile},
     consts::PAGE,
+    frontend::Frontend,
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Extension, Families, Instruction, Label, Program,
-        Record, Register, Type, Unary, Value,
+        Convert, Data, Extension, Families, Import, Instruction, Label,
+        Program, Record, Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
     plugin::{Guard, Plugin},
 };
+use ::polytime_frontend_llvm::LlvmFrontend;
 use ::polytime_machine_host::HostMachine;
 use ::polytime_plugin_bounds::BoundsPlugin;
 use ::polytime_plugin_fuel::FuelPlugin;
@@ -1372,6 +1374,12 @@ fn test_machine_open_close() {
     machine.emit(&Instruction::Return(Vec::new())).unwrap();
     assert!(machine.close().unwrap() > 0);
     machine.enter(0, &[], &mut []).unwrap();
+    // A record closed again runs its newest code.
+    machine.open(&program, 0).unwrap();
+    machine.emit(&Instruction::Trap).unwrap();
+    assert!(machine.close().unwrap() > 0);
+    let stop = machine.enter(0, &[], &mut []).unwrap_err();
+    assert_eq!(*stop.kind(), ErrorKind::Interrupted);
 }
 
 #[test]
@@ -1457,6 +1465,358 @@ fn test_machine_environment() {
     };
     let stop = HostMachine::try_from(&outside).unwrap_err();
     assert_eq!(*stop.kind(), ErrorKind::InvalidInput);
+}
+
+#[test]
+fn test_machine_places() {
+    // Twenty values live across a loop and past it, more than the machine
+    // registers hold, and each keeps its value in the place it takes.
+    let held: Vec<_> = (0..20).map(|k| self::at(k, Type::I64)).collect();
+    let [count, sum, one] = [20, 21, 22].map(|k| self::at(k, Type::I64));
+    let done = self::at(23, Type::I32);
+    let adds = held
+        .iter()
+        .map(|&each| self::binary(Binary::Add, sum, sum, each));
+    let mut body = vec![
+        self::constant(sum, Value::I64(0)),
+        self::constant(one, Value::I64(1)),
+        Instruction::Label(Label(0)),
+        Instruction::Unary {
+            op: Unary::Eqz,
+            to: done,
+            from: count,
+        },
+        Instruction::Branch {
+            condition: done,
+            to: Label(1),
+        },
+    ];
+    body.extend(adds.clone());
+    body.extend([
+        self::binary(Binary::Sub, count, count, one),
+        Instruction::Jump(Label(0)),
+        Instruction::Label(Label(1)),
+    ]);
+    body.extend(adds);
+    body.push(Instruction::Return(vec![sum]));
+    let mut arguments: Vec<_> = (1..=20).map(Value::I64).collect();
+    arguments.push(Value::I64(3));
+    let values = self::answers(&arguments, vec![Type::I64], body);
+    assert_eq!(values.unwrap(), [Value::I64(210 * 4)]);
+    // An integer and a float live across a call whose callee writes the
+    // registers every call clobbers.
+    let [x, answer, total] = [0, 2, 3].map(|k| self::at(k, Type::I64));
+    let [y, z] = [1, 4].map(|k| self::at(k, Type::F64));
+    let caller = vec![
+        Instruction::Call {
+            record: 1,
+            arguments: Vec::new(),
+            results: vec![answer],
+        },
+        self::binary(Binary::Add, total, x, answer),
+        Instruction::Return(vec![total, y]),
+    ];
+    let callee = vec![
+        self::constant(z, self::f64(2.5)),
+        self::binary(Binary::Add, z, z, z),
+        self::constant(answer, Value::I64(7)),
+        Instruction::Return(vec![answer]),
+    ];
+    let program = self::program(vec![
+        self::record(vec![x, y], vec![Type::I64, Type::F64], caller),
+        self::record(Vec::new(), vec![Type::I64], callee),
+    ]);
+    let arguments = [Value::I64(35), self::f64(1.5)];
+    let (values, _) = self::run(&program, &arguments).unwrap();
+    assert_eq!(values, [Value::I64(42), self::f64(1.5)]);
+    // A register a path reads ahead of every write holds zero.
+    let [condition, read] = [self::at(0, Type::I32), self::at(1, Type::I64)];
+    let body = vec![
+        Instruction::Branch {
+            condition,
+            to: Label(0),
+        },
+        self::constant(read, Value::I64(5)),
+        Instruction::Label(Label(0)),
+        Instruction::Return(vec![read]),
+    ];
+    for (taken, value) in [(1, 0), (0, 5)] {
+        let arguments = [Value::I32(taken)];
+        let values = self::answers(&arguments, vec![Type::I64], body.clone());
+        assert_eq!(values.unwrap(), [Value::I64(value)]);
+    }
+    // A selection of two comparisons that one branch to a trap reads, a
+    // comparison its branch reads alone and a branch past a jump, and the
+    // bytes of linear memory through `MemorySize`.
+    let [a, b, bound, pages, page, bytes] =
+        [0, 1, 2, 3, 4, 5].map(|k| self::at(k, Type::I64));
+    let [low, high, flag, equal, picked] =
+        [6, 7, 8, 9, 10].map(|k| self::at(k, Type::I32));
+    let compare = |op, to, a, b| Instruction::Compare { op, to, a, b };
+    let body = vec![
+        Instruction::Jump(Label(1)),
+        Instruction::Label(Label(0)),
+        Instruction::Trap,
+        Instruction::Label(Label(1)),
+        self::constant(bound, Value::I64(10)),
+        compare(Compare::LtU, low, a, bound),
+        compare(Compare::LtU, high, b, bound),
+        self::constant(flag, Value::I32(1)),
+        Instruction::Select {
+            to: picked,
+            condition: low,
+            then: flag,
+            otherwise: high,
+        },
+        Instruction::Branch {
+            condition: picked,
+            to: Label(0),
+        },
+        Instruction::MemorySize { to: pages },
+        self::constant(page, Value::I64(16)),
+        self::binary(Binary::Shl, bytes, pages, page),
+        compare(Compare::Eq, equal, a, b),
+        Instruction::Branch {
+            condition: equal,
+            to: Label(2),
+        },
+        Instruction::Jump(Label(3)),
+        Instruction::Label(Label(2)),
+        Instruction::Return(vec![bytes]),
+        Instruction::Label(Label(3)),
+        Instruction::Return(vec![a]),
+    ];
+    for (pair, value) in [((20, 20), Some(65_536)), ((20, 30), Some(20))] {
+        let arguments = [pair.0, pair.1].map(Value::I64);
+        let values = self::answers(&arguments, vec![Type::I64], body.clone());
+        assert_eq!(values.ok(), value.map(|each| vec![Value::I64(each)]));
+    }
+    for pair in [(3, 20), (20, 3)] {
+        let arguments = [pair.0, pair.1].map(Value::I64);
+        let stop = self::answers(&arguments, vec![Type::I64], body.clone());
+        assert_eq!(*stop.unwrap_err().kind(), ErrorKind::Interrupted);
+    }
+    // The guard of a region of four bytes at a widened 32-bit address.
+    let narrow = self::at(0, Type::I32);
+    let [address, room, four] = [1, 2, 3].map(|k| self::at(k, Type::I64));
+    let mut body = body[..4].to_vec();
+    body.extend([
+        Instruction::Convert {
+            op: Convert::ExtendU,
+            to: address,
+            from: narrow,
+        },
+        Instruction::MemorySize { to: pages },
+        self::constant(page, Value::I64(16)),
+        self::binary(Binary::Shl, bytes, pages, page),
+        compare(Compare::LtU, low, bytes, address),
+        self::binary(Binary::Sub, room, bytes, address),
+        self::constant(four, Value::I64(4)),
+        compare(Compare::LtU, high, room, four),
+        self::constant(flag, Value::I32(1)),
+        Instruction::Select {
+            to: picked,
+            condition: low,
+            then: flag,
+            otherwise: high,
+        },
+        Instruction::Branch {
+            condition: picked,
+            to: Label(0),
+        },
+        Instruction::Load {
+            to: equal,
+            access: self::access(address, 0, Bytes::Four, false),
+            signed: false,
+        },
+        Instruction::Return(vec![equal]),
+    ]);
+    let arguments = [Value::I32(65_532)];
+    let values = self::answers(&arguments, vec![Type::I32], body.clone());
+    assert_eq!(values.unwrap(), [Value::I32(0)]);
+    for at in [65_533, u32::MAX] {
+        let arguments = [Value::I32(at)];
+        let stop = self::answers(&arguments, vec![Type::I32], body.clone());
+        assert_eq!(*stop.unwrap_err().kind(), ErrorKind::Interrupted);
+    }
+}
+
+#[test]
+fn test_machine_native() {
+    // The native code the LLVM frontend writes, with zero records the machine
+    // emits itself, sums the words a loop stores into linear memory, doubles
+    // the sum through a call and again through the code table, keeps it in a
+    // global, grows linear memory, runs an import, and runs again past the
+    // trap of a division by zero.
+    let r = |k| self::at(k, Type::I32);
+    let (top, end) = (Label(0), Label(1));
+    let access = self::access(r(7), 0, Bytes::Four, false);
+    let entry = vec![
+        self::constant(r(1), Value::I32(0)),
+        self::constant(r(2), Value::I32(0)),
+        self::constant(r(3), Value::I32(4)),
+        self::constant(r(4), Value::I32(1024)),
+        self::constant(r(9), Value::I32(1)),
+        Instruction::Label(top),
+        Instruction::Compare {
+            op: Compare::GeU,
+            to: r(5),
+            a: r(1),
+            b: r(0),
+        },
+        Instruction::Branch {
+            condition: r(5),
+            to: end,
+        },
+        self::binary(Binary::Mul, r(6), r(1), r(3)),
+        self::binary(Binary::Add, r(7), r(6), r(4)),
+        Instruction::Store { from: r(1), access },
+        Instruction::Load {
+            to: r(8),
+            access,
+            signed: false,
+        },
+        self::binary(Binary::Add, r(2), r(2), r(8)),
+        self::binary(Binary::Add, r(1), r(1), r(9)),
+        Instruction::Jump(top),
+        Instruction::Label(end),
+        Instruction::Call {
+            record: 1,
+            arguments: vec![r(2)],
+            results: vec![r(10)],
+        },
+        self::constant(r(11), Value::I32(1)),
+        Instruction::CallIndirect {
+            callee: r(11),
+            arguments: vec![r(10)],
+            results: vec![r(12)],
+        },
+        Instruction::GlobalSet {
+            global: 0,
+            from: r(12),
+        },
+        Instruction::GlobalGet {
+            to: r(13),
+            global: 0,
+        },
+        Instruction::MemoryGrow {
+            to: r(15),
+            pages: r(9),
+        },
+        Instruction::MemorySize { to: r(16) },
+        Instruction::Host {
+            import: 0,
+            arguments: vec![r(13)],
+            results: vec![r(17)],
+        },
+        Instruction::Return(vec![r(13), r(15), r(16), r(17)]),
+    ];
+    let double = vec![
+        self::binary(Binary::Add, r(1), r(0), r(0)),
+        Instruction::Return(vec![r(1)]),
+    ];
+    let divide = vec![
+        self::binary(Binary::DivU, r(2), r(0), r(1)),
+        Instruction::Return(vec![r(2)]),
+    ];
+    let program = Program {
+        imports: vec![Import {
+            name: "plus".into(),
+            parameters: vec![Type::I32],
+            results: vec![Type::I32],
+        }],
+        globals: vec![Value::I32(0)],
+        ..self::program(vec![
+            self::record(vec![r(0)], vec![Type::I32; 4], entry),
+            self::record(vec![r(0)], vec![Type::I32], double),
+            self::record(vec![r(0), r(1)], vec![Type::I32], divide),
+        ])
+    };
+    let host =
+        |_: &mut [u8], _: u32, arguments: &[Value], results: &mut [Value]| {
+            let [Value::I32(x)] = *arguments else {
+                panic!("{arguments:?} reach the host")
+            };
+            results[0] = Value::I32(x + 1);
+            Ok(())
+        };
+    let mut machine = HostMachine::try_from((&program, host)).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&(), compile).unwrap();
+    let expected = [180, 1, 2, 181].map(Value::I32);
+    let mut values = [Value::I32(0); 4];
+    machine.enter(0, &[Value::I32(10)], &mut values).unwrap();
+    assert_eq!(values, expected);
+    assert_eq!(machine.globals(), [Value::I32(180)]);
+    // A machine over the native code of another runs on a fresh guest state.
+    let mut fresh = HostMachine::try_from((&program, host, &machine)).unwrap();
+    fresh.enter(0, &[Value::I32(10)], &mut values).unwrap();
+    assert_eq!(values, expected);
+    let mut quotient = [Value::I32(0)];
+    let arguments = [Value::I32(7), Value::I32(0)];
+    let stop = machine.enter(2, &arguments, &mut quotient).unwrap_err();
+    assert_eq!(*stop.kind(), ErrorKind::Interrupted);
+    machine
+        .enter(2, &[Value::I32(7), Value::I32(2)], &mut quotient)
+        .unwrap();
+    assert_eq!(quotient, [Value::I32(3)]);
+    machine.enter(0, &[Value::I32(3)], &mut values).unwrap();
+    assert_eq!(values, [12, 2, 3, 13].map(Value::I32));
+    let stop = machine.load(&program, &[b"\x7fELF".to_vec()]).unwrap_err();
+    assert_eq!(*stop.kind(), ErrorKind::InvalidData);
+}
+
+#[test]
+fn test_machine_native_bounds() {
+    // The native code of a program the bounds plugin guards reads inside
+    // linear memory, the hardware of the machine traps each load past the end
+    // and past the reach of 32 bits, and the machine runs again past each trap.
+    let [address, to] = [0, 1].map(|k| self::at(k, Type::I32));
+    let body = vec![
+        Instruction::Load {
+            to,
+            access: self::access(address, 4, Bytes::Four, false),
+            signed: false,
+        },
+        Instruction::Return(vec![to]),
+    ];
+    let grow = vec![
+        Instruction::MemoryGrow { to, pages: address },
+        Instruction::Return(vec![to]),
+    ];
+    let mut program = self::program(vec![
+        self::record(vec![address], vec![Type::I32], body),
+        self::record(vec![address], vec![Type::I32], grow),
+    ]);
+    program.data = vec![Data {
+        at: 8,
+        bytes: vec![1, 2, 3, 4],
+    }];
+    let mut machine = HostMachine::try_from(&program).unwrap();
+    assert_eq!(machine.guards(), 2 << 32);
+    let offers = [machine.capabilities()];
+    BoundsPlugin.transform(&mut program, &offers).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&(), compile).unwrap();
+    let mut results = [Value::I32(0)];
+    for at in [65_533, 0x7fff_0000, u32::MAX] {
+        let stop = machine.enter(0, &[Value::I32(at)], &mut results);
+        assert_eq!(*stop.unwrap_err().kind(), ErrorKind::Interrupted, "{at}");
+        machine.enter(0, &[Value::I32(4)], &mut results).unwrap();
+        assert_eq!(results, [Value::I32(0x0403_0201)]);
+    }
 }
 
 /// Answers the values each operation of `ops` writes over the two

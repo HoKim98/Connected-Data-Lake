@@ -580,13 +580,20 @@ async fn route(
         call(host, Call::Logout(user.sub)).await?;
         return Ok(json!({"ok":true}));
     }
+    // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가
+    // 즉각 가능하게 한다."
+    let token = if request.local && request.token.is_empty() {
+        workspace::local_credential(&user, request.token).await?
+    } else {
+        request.token
+    };
     call(
         host,
         Call::Execute {
             user,
             path: request.path,
             method: request.method,
-            token: request.token,
+            token,
             body: request.body,
         },
     )
